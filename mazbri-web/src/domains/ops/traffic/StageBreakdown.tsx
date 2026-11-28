@@ -9,13 +9,17 @@ import type {
 } from "@/types/api/call-monitor";
 import { canDrillToTrace, isTraceExpired } from "@/utils/ops/trace-link";
 import { useOpsRole } from "../shared/opsHelpers";
-import { computeStageBreakdown, formatStageShare } from "./stage-breakdown";
+import {
+  computeStageBreakdown,
+  formatStageShare,
+  formatUsAsMs,
+} from "./stage-breakdown";
 
 export interface StageBreakdownProps {
   requestId?: string;
   traceId?: string;
   timestamp?: string | number | null;
-  totalDurationMs?: number;
+  totalDurationUs?: number;
   stages?: CallStageEntry[] | null;
   calls?: CallStageAccessRow[] | null;
   onOpenTrace?: (traceId: string) => void;
@@ -25,7 +29,7 @@ export function StageBreakdown({
   requestId = "",
   traceId = "",
   timestamp = null,
-  totalDurationMs,
+  totalDurationUs,
   stages: preloadedStages = null,
   calls: preloadedCalls = null,
   onOpenTrace,
@@ -65,9 +69,9 @@ export function StageBreakdown({
     () =>
       computeStageBreakdown(rows, {
         calls: callRows,
-        totalDurationMs,
+        totalDurationUs,
       }),
-    [rows, callRows, totalDurationMs],
+    [rows, callRows, totalDurationUs],
   );
 
   const expired = isTraceExpired(timestamp);
@@ -116,7 +120,7 @@ export function StageBreakdown({
                 />
               </div>
               <span className="text-right font-mono-tech font-semibold tabular-nums text-foreground">
-                {model.summaryBar.ms} ms
+                {formatUsAsMs(model.summaryBar.us)}
               </span>
             </div>
           )}
@@ -156,7 +160,7 @@ export function StageBreakdown({
                 />
               </div>
               <span className="text-right font-mono-tech tabular-nums text-muted-foreground">
-                {bar.ms} ms ({formatStageShare(bar.share)})
+                {formatUsAsMs(bar.us)} ({formatStageShare(bar.share)})
               </span>
             </div>
           ))}

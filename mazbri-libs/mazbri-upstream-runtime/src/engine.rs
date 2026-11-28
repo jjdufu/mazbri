@@ -1089,7 +1089,7 @@ impl Trace {
         };
         self.timings.push(StageTiming {
             name,
-            ms: elapsed_ms(started),
+            us: mazbri_core::num::micros_u64(started.elapsed()),
             ok,
         });
     }

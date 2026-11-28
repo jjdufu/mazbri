@@ -14,7 +14,7 @@ export const CALLS_FILTER_KEYS = [
   "client_ip",
   "api_key_id",
   "status_code",
-  "duration_ms_gte",
+  "duration_us_gte",
 ] as const;
 
 export type CallsFilterKey = (typeof CALLS_FILTER_KEYS)[number];

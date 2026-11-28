@@ -4,13 +4,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 默认每 N 条 info 阶段日志打 1 条（失败/慢请求仍全量）。
 const DEFAULT_SAMPLE_N: u64 = 20;
-const SLOW_STAGE_MS: u64 = 10;
+const SLOW_STAGE_US: u64 = 10_000;
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
-pub fn should_log_stage_info(stage_ms: u64) -> bool {
-    if stage_ms >= SLOW_STAGE_MS {
+pub fn should_log_stage_info(stage_us: u64) -> bool {
+    if stage_us >= SLOW_STAGE_US {
         return true;
     }
     let n = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -180,19 +180,19 @@ impl StageCtx {
     }
 }
 
-/// 统一输出阶段日志：注入 `service`、`stage_name`、`stage_ms`、请求 / 链路 ID 与 [`StageCtx`] 的维度，
+/// 统一输出阶段日志：注入 `service`、`stage_name`、`stage_us`、请求 / 链路 ID 与 [`StageCtx`] 的维度，
 /// 调用方只写本阶段特有的字段（不得再重复写上述字段）。
 ///
-/// `stage_log!(info, "gateway.stage", &ctx, &stage_ids, "upstream", ms, result, message = "...")`
+/// `stage_log!(info, "gateway.stage", &ctx, &stage_ids, "upstream", us, result, message = "...")`
 macro_rules! stage_log {
-    ($level:ident, $target:literal, $ctx:expr, $ids:expr, $name:expr, $ms:expr, $($rest:tt)+) => {{
+    ($level:ident, $target:literal, $ctx:expr, $ids:expr, $name:expr, $us:expr, $($rest:tt)+) => {{
         let ctx: &$crate::gateway::stage_log::StageCtx = $ctx;
         let ids: &$crate::gateway::stage_log::StageSpanIds = $ids;
         tracing::$level!(
             target: $target,
             service = "mazbri-gateway",
             stage_name = $name,
-            stage_ms = $ms,
+            stage_us = $us,
             request_id = %ctx.request_id,
             trace_id = %ids.trace_id,
             span_id = %ids.span_id,

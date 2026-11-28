@@ -171,7 +171,7 @@ fn parse_search(
                 request_id,
                 tenant_code,
                 product_id,
-                duration_ms_gte: q.min_duration_ms,
+                duration_us_gte: q.min_duration_ms.map(|ms| ms.saturating_mul(1_000)),
                 event_target: Some(EventTarget::Gateway),
                 start_time: DateTime::<Utc>::from_timestamp(start, 0).map(|t| t.to_rfc3339()),
                 end_time: DateTime::<Utc>::from_timestamp(end, 0).map(|t| t.to_rfc3339()),

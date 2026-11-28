@@ -348,15 +348,15 @@ pub struct CallMonitorParams {
     #[serde(default)]
     pub filters: Option<String>,
     #[serde(default)]
-    pub duration_ms_gt: Option<u64>,
+    pub duration_us_gt: Option<u64>,
     #[serde(default)]
-    pub duration_ms_gte: Option<u64>,
+    pub duration_us_gte: Option<u64>,
     #[serde(default)]
-    pub duration_ms_lt: Option<u64>,
+    pub duration_us_lt: Option<u64>,
     #[serde(default)]
-    pub duration_ms_lte: Option<u64>,
+    pub duration_us_lte: Option<u64>,
     #[serde(default)]
-    pub duration_ms_eq: Option<u64>,
+    pub duration_us_eq: Option<u64>,
     #[serde(default)]
     pub status_code_gt: Option<u16>,
     #[serde(default)]
@@ -368,9 +368,9 @@ pub struct CallMonitorParams {
     #[serde(default)]
     pub status_code_neq: Option<u16>,
     #[serde(default)]
-    pub upstream_service_time_ms_gt: Option<u64>,
+    pub upstream_service_time_us_gt: Option<u64>,
     #[serde(default)]
-    pub upstream_service_time_ms_gte: Option<u64>,
+    pub upstream_service_time_us_gte: Option<u64>,
     pub serial_no: Option<String>,
     /// Exact trace id (gateway and bypass rows of one call share it).
     #[serde(default)]
@@ -401,11 +401,11 @@ pub struct CallMonitorItem {
     pub response_time: serde_json::Value,
     pub client_ip: String,
     pub request_ip: String,
-    pub duration_ms: u64,
-    pub upstream_service_time_ms: u64,
-    pub dependency_wait_ms: u64,
-    pub internal_ms: u64,
-    pub post_response_ms: u64,
+    pub duration_us: u64,
+    pub upstream_service_time_us: u64,
+    pub dependency_wait_us: u64,
+    pub internal_us: u64,
+    pub post_response_us: u64,
     pub status_code: u16,
     pub response_result: String,
     /// 业务成功（与 analytics `is_success_row` 对齐）。
@@ -448,24 +448,24 @@ fn push_numeric_filters(
 ) {
     let numeric = [
         (
-            "duration_ms_gt",
-            params.duration_ms_gt.map(|v| v.to_string()),
+            "duration_us_gt",
+            params.duration_us_gt.map(|v| v.to_string()),
         ),
         (
-            "duration_ms_gte",
-            params.duration_ms_gte.map(|v| v.to_string()),
+            "duration_us_gte",
+            params.duration_us_gte.map(|v| v.to_string()),
         ),
         (
-            "duration_ms_lt",
-            params.duration_ms_lt.map(|v| v.to_string()),
+            "duration_us_lt",
+            params.duration_us_lt.map(|v| v.to_string()),
         ),
         (
-            "duration_ms_lte",
-            params.duration_ms_lte.map(|v| v.to_string()),
+            "duration_us_lte",
+            params.duration_us_lte.map(|v| v.to_string()),
         ),
         (
-            "duration_ms_eq",
-            params.duration_ms_eq.map(|v| v.to_string()),
+            "duration_us_eq",
+            params.duration_us_eq.map(|v| v.to_string()),
         ),
         (
             "status_code_gt",
@@ -488,12 +488,12 @@ fn push_numeric_filters(
             params.status_code_neq.map(|v| v.to_string()),
         ),
         (
-            "upstream_service_time_ms_gt",
-            params.upstream_service_time_ms_gt.map(|v| v.to_string()),
+            "upstream_service_time_us_gt",
+            params.upstream_service_time_us_gt.map(|v| v.to_string()),
         ),
         (
-            "upstream_service_time_ms_gte",
-            params.upstream_service_time_ms_gte.map(|v| v.to_string()),
+            "upstream_service_time_us_gte",
+            params.upstream_service_time_us_gte.map(|v| v.to_string()),
         ),
     ];
     for (key, value) in numeric {
@@ -919,11 +919,11 @@ fn map_call_monitor_item(
         .get(&channel_id)
         .or_else(|| channel_names.get(&channel_code));
     let status_code = u16::saturating_from(u64_field(&row, "status_code"));
-    let duration_ms = u64_field(&row, "duration_ms");
-    let upstream_service_time_ms = u64_field(&row, "upstream_service_time_ms");
-    let dependency_wait_ms = u64_field(&row, "dependency_wait_ms");
-    let internal_ms = u64_field(&row, "internal_ms");
-    let post_response_ms = u64_field(&row, "post_response_ms");
+    let duration_us = u64_field(&row, "duration_us");
+    let upstream_service_time_us = u64_field(&row, "upstream_service_time_us");
+    let dependency_wait_us = u64_field(&row, "dependency_wait_us");
+    let internal_us = u64_field(&row, "internal_us");
+    let post_response_us = u64_field(&row, "post_response_us");
     let cache_hit = bool_field(&row, "cache_hit");
     let fallback_used = bool_field(&row, "fallback_used");
     let base_channel_name = first_non_empty(&[
@@ -972,11 +972,11 @@ fn map_call_monitor_item(
             .unwrap_or(serde_json::Value::Null),
         client_ip: string_field(&row, "client_ip"),
         request_ip: string_field(&row, "client_ip"),
-        duration_ms,
-        upstream_service_time_ms,
-        dependency_wait_ms,
-        internal_ms,
-        post_response_ms,
+        duration_us,
+        upstream_service_time_us,
+        dependency_wait_us,
+        internal_us,
+        post_response_us,
         status_code,
         // Access logs store Envoy-style flags as `response_flags` (ok → "-", UF/UT/…).
         // Historical/schema name `response_result` is rarely populated; prefer flags.

@@ -433,8 +433,9 @@
         "channelNameUpstream": "Upstream / Channel",
         "responseTime": "Timestamp",
         "requestIp": "Request IP",
-        "customerLatency": "Duration",
-        "upstreamLatency": "Duration",
+        "customerLatency": "Total",
+        "upstreamLatency": "Upstream",
+        "internalLatency": "Platform",
         "statusCode": "Status Code",
         "responseResult": "Response"
       },
@@ -483,8 +484,10 @@
           "channelName": "Channel Name",
           "responseTime": "Response Time",
           "latency": "Latency",
-          "internalLatency": "Internal Processing",
-          "postResponseLatency": "Post-response",
+          "totalLatency": "Total",
+          "upstreamLatency": "Upstream",
+          "internalLatency": "Platform",
+          "postResponseLatency": "Async Post",
           "statusCode": "Status Code",
           "requestIp": "Request IP",
           "responseResult": "Response Result",
@@ -4379,8 +4382,8 @@
       "errorCode": "Error code",
       "statusCode": "Status code",
       "upstreamStatusCode": "Upstream status",
-      "durationMs": "Latency",
-      "upstreamServiceTimeMs": "Upstream latency",
+      "durationUs": "Total latency",
+      "upstreamServiceTimeUs": "Upstream latency",
       "name": "Name",
       "contactEmail": "Contact email",
       "contactPerson": "Contact person",
@@ -4918,7 +4921,38 @@
         "billing": "Billing",
         "upstreamDuration": "Upstream (ms)",
         "outbox": "Outbox",
-        "relatedRecords": "Related Records"
+        "relatedRecords": "Related Records",
+        "attribution": "Latency Attribution",
+        "views": {
+          "journey": "Flow",
+          "ranking": "Hotspots",
+          "waterfall": "Waterfall"
+        },
+        "buckets": {
+          "upstream": "Upstream",
+          "transit": "RPC Transit",
+          "storage": "Storage",
+          "gateway": "Gateway",
+          "bypass": "Bypass",
+          "other": "Other"
+        },
+        "journey": {
+          "ingress": "Request & Auth",
+          "cache": "Response Cache",
+          "upstream": "Upstream Call",
+          "egress": "Response Return",
+          "service": "Service Call",
+          "asyncBilling": "Async Billing",
+          "asyncCount": "{count} linked"
+        },
+        "inspect": "Inspect",
+        "businessAttrs": "Business",
+        "technicalAttrs": "Technical",
+        "ranking": {
+          "excludeUpstream": "Exclude upstream",
+          "operation": "Operation",
+          "share": "Share"
+        }
       },
       "billing": {
         "retries": "Retries",

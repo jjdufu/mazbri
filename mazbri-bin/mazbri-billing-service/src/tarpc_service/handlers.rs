@@ -57,11 +57,15 @@ fn log_access(
             user_agent: None,
         })
         .timing(AccessTimingFields {
-            duration_ms: billing_service_duration_ms.unwrap_or(0),
-            upstream_service_time_ms: None,
-            dependency_wait_ms: 0,
-            internal_ms: 0,
-            post_response_ms: 0,
+            duration_us: billing_service_duration_ms
+                .unwrap_or(0)
+                .saturating_mul(1_000),
+            upstream_service_time_us: None,
+            dependency_wait_us: 0,
+            internal_us: billing_service_duration_ms
+                .unwrap_or(0)
+                .saturating_mul(1_000),
+            post_response_us: 0,
         })
         .network(AccessNetworkFields {
             upstream_host: None,

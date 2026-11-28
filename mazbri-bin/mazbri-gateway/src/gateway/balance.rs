@@ -150,7 +150,7 @@ async fn skip_check(
     mut timing: GatewayRequestTiming,
     stage_start: Instant,
 ) -> Response {
-    timing.balance_check_ms = mazbri_core::num::millis_u64(stage_start.elapsed());
+    timing.balance_check_us = mazbri_core::num::micros_u64(stage_start.elapsed());
     request.extensions_mut().insert(timing);
     next.run(request).await
 }
@@ -158,7 +158,7 @@ async fn skip_check(
 struct StageTimes {
     stage: StageCtx,
     stage_start: Instant,
-    product_detail_lookup_ms: u128,
+    product_detail_lookup_us: u64,
     check_balance_started_at: Instant,
 }
 
@@ -180,7 +180,7 @@ fn reject_insufficient(
         "Balance check rejected request due to insufficient balance"
     );
     let bal_elapsed = times.stage_start.elapsed();
-    let bal_ms = mazbri_core::num::millis_u64(bal_elapsed);
+    let bal_us = mazbri_core::num::micros_u64(bal_elapsed);
     super::stage_log::mark_stage_span_failed(bal_span, "balance_check");
     let stage_ids = super::stage_log::span_ids_of(bal_span);
     stage_log!(
@@ -189,9 +189,9 @@ fn reject_insufficient(
         &times.stage,
         &stage_ids,
         "balance_check",
-        bal_ms,
-        product_detail_lookup_ms = times.product_detail_lookup_ms,
-        check_balance_ms = times.check_balance_started_at.elapsed().as_millis(),
+        bal_us,
+        product_detail_lookup_us = times.product_detail_lookup_us,
+        check_balance_us = mazbri_core::num::micros_u64(times.check_balance_started_at.elapsed()),
         allowed = false,
         cache_source,
         message = "Gateway balance check stage rejected request",
@@ -218,7 +218,7 @@ fn log_infra_failure(
         "Balance check infra failure (timeout/pool/billing)"
     );
     let bal_elapsed = times.stage_start.elapsed();
-    let bal_ms = mazbri_core::num::millis_u64(bal_elapsed);
+    let bal_us = mazbri_core::num::micros_u64(bal_elapsed);
     super::stage_log::mark_stage_span_failed(bal_span, "balance_check");
     let stage_ids = super::stage_log::span_ids_of(bal_span);
     stage_log!(
@@ -227,9 +227,9 @@ fn log_infra_failure(
         &times.stage,
         &stage_ids,
         "balance_check",
-        bal_ms,
-        product_detail_lookup_ms = times.product_detail_lookup_ms,
-        check_balance_ms = times.check_balance_started_at.elapsed().as_millis(),
+        bal_us,
+        product_detail_lookup_us = times.product_detail_lookup_us,
+        check_balance_us = mazbri_core::num::micros_u64(times.check_balance_started_at.elapsed()),
         allowed = fail_open,
         cache_source,
         message = "Gateway balance check stage failed",
@@ -244,18 +244,18 @@ fn estimate_cost(product_detail: &TenantProductDetail) -> Decimal {
 
 fn log_allowed(bal_span: &tracing::Span, cache_source: &'static str, times: &StageTimes) {
     let bal_elapsed = times.stage_start.elapsed();
-    let bal_ms = mazbri_core::num::millis_u64(bal_elapsed);
+    let bal_us = mazbri_core::num::micros_u64(bal_elapsed);
     let stage_ids = super::stage_log::span_ids_of(bal_span);
-    if super::stage_log::should_log_stage_info(bal_ms) {
+    if super::stage_log::should_log_stage_info(bal_us) {
         stage_log!(
             info,
             "gateway.stage",
             &times.stage,
             &stage_ids,
             "balance_check",
-            bal_ms,
-            product_detail_lookup_ms = times.product_detail_lookup_ms,
-            check_balance_ms = times.check_balance_started_at.elapsed().as_millis(),
+            bal_us,
+            product_detail_lookup_us = times.product_detail_lookup_us,
+            check_balance_us = mazbri_core::num::micros_u64(times.check_balance_started_at.elapsed()),
             allowed = true,
             cache_source,
             message = "Gateway balance check stage completed",
@@ -432,11 +432,11 @@ async fn enforce_product_and_balance_gate_inner(
         }
     };
     let product_detail_lookup_elapsed = product_detail_lookup_started_at.elapsed();
-    let product_detail_lookup_ms = product_detail_lookup_elapsed.as_millis();
-    timing.product_detail_lookup_ms = mazbri_core::num::millis_u64(product_detail_lookup_elapsed);
+    let product_detail_lookup_us = mazbri_core::num::micros_u64(product_detail_lookup_elapsed);
+    timing.product_detail_lookup_us = product_detail_lookup_us;
 
     let Some(billing_state) = state.billing_state.as_ref() else {
-        timing.balance_check_ms = mazbri_core::num::millis_u64(stage_start.elapsed());
+        timing.balance_check_us = mazbri_core::num::micros_u64(stage_start.elapsed());
         return Ok((product_detail, BalanceReservationGuard::none(tenant_id)));
     };
 
@@ -459,7 +459,7 @@ async fn enforce_product_and_balance_gate_inner(
     let times = StageTimes {
         stage: stage_ctx,
         stage_start,
-        product_detail_lookup_ms,
+        product_detail_lookup_us,
         check_balance_started_at,
     };
     match decision {
@@ -475,7 +475,7 @@ async fn enforce_product_and_balance_gate_inner(
                 tenant_id,
                 estimated_cost,
             );
-            timing.balance_check_ms = mazbri_core::num::millis_u64(stage_start.elapsed());
+            timing.balance_check_us = mazbri_core::num::micros_u64(stage_start.elapsed());
             log_allowed(bal_span, cache_source, &times);
             Ok((product_detail, guard))
         }
@@ -496,7 +496,7 @@ async fn enforce_product_and_balance_gate_inner(
                 BALANCE_PRECHECK_TOTAL
                     .with_label_values(&["l3", "fail_open"])
                     .inc();
-                timing.balance_check_ms = mazbri_core::num::millis_u64(stage_start.elapsed());
+                timing.balance_check_us = mazbri_core::num::micros_u64(stage_start.elapsed());
                 Ok((product_detail, BalanceReservationGuard::none(tenant_id)))
             } else {
                 Err(ProxyError::ServiceUnavailable("balance check unavailable".to_string()).into())

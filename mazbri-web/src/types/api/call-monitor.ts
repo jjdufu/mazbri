@@ -9,18 +9,18 @@ export interface CallMonitorQuery {
   q?: string;
 
   filters?: string;
-  duration_ms_gt?: number;
-  duration_ms_gte?: number;
-  duration_ms_lt?: number;
-  duration_ms_lte?: number;
-  duration_ms_eq?: number;
+  duration_us_gt?: number;
+  duration_us_gte?: number;
+  duration_us_lt?: number;
+  duration_us_lte?: number;
+  duration_us_eq?: number;
   status_code_gt?: number;
   status_code_gte?: number;
   status_code_lt?: number;
   status_code_lte?: number;
   status_code_neq?: number;
-  upstream_service_time_ms_gt?: number;
-  upstream_service_time_ms_gte?: number;
+  upstream_service_time_us_gt?: number;
+  upstream_service_time_us_gte?: number;
   serial_no?: string;
   tenant_name?: string;
   supplier?: string;
@@ -47,10 +47,11 @@ export interface CallMonitorItem {
   response_time: string | number | null;
   client_ip?: string;
   request_ip: string;
-  duration_ms: number;
-  upstream_service_time_ms: number;
-  internal_ms: number;
-  post_response_ms: number;
+  duration_us: number;
+  upstream_service_time_us: number;
+  dependency_wait_us?: number;
+  internal_us: number;
+  post_response_us: number;
   status_code: number;
   /** 业务成功（后端 SSOT） */
   success: boolean;
@@ -121,9 +122,9 @@ export interface CallStageAccessRow {
   attempt_order: number;
   path: string;
   status_code: number;
-  duration_ms: number;
-  upstream_service_time_ms: number;
-  internal_ms: number;
+  duration_us: number;
+  upstream_service_time_us: number;
+  internal_us: number;
   error_code: string;
 }
 
@@ -134,7 +135,7 @@ export interface CallStageEntry {
   request_id: string;
   attempt_order: number;
   stage_name: string;
-  stage_ms: number;
+  stage_us: number;
   status_code: number;
   error_code: string;
   error_stage: string;

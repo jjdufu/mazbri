@@ -398,16 +398,16 @@ const EXEMPLAR_WINDOW_SECS: u32 = 300;
 /// 每个事件附带的样例 trace 数。
 const EXEMPLAR_LIMIT: u32 = 5;
 
-/// 告警样例 trace 查询：表达式涉及上游耗时时按 `upstream_service_time_ms` 取样，否则按总耗时。
+/// 告警样例 trace 查询：表达式涉及上游耗时时按 `upstream_service_time_us` 取样，否则按总耗时。
 fn exemplar_query(
     expr: &str,
     labels: &std::collections::BTreeMap<String, String>,
     now: i64,
 ) -> OlapQuery {
     let metric = if expr.contains("upstream") {
-        ExemplarMetric::UpstreamServiceTimeMs
+        ExemplarMetric::UpstreamServiceTimeUs
     } else {
-        ExemplarMetric::DurationMs
+        ExemplarMetric::DurationUs
     };
     let label = |key: &str| labels.get(key).filter(|v| !v.is_empty()).cloned();
     OlapQuery::ExemplarTraces(ExemplarParams {
@@ -478,14 +478,14 @@ mod tests {
         else {
             panic!("expected exemplar query");
         };
-        assert_eq!(p.metric, ExemplarMetric::UpstreamServiceTimeMs);
+        assert_eq!(p.metric, ExemplarMetric::UpstreamServiceTimeUs);
         assert_eq!(p.ts, 1_700_000_000);
         assert_eq!(p.filters.supplier_code.as_deref(), Some("upupt-rest"));
         assert!(p.filters.product_id.is_none());
         let OlapQuery::ExemplarTraces(p) = exemplar_query("p99_latency_ms", &labels, 1) else {
             panic!("expected exemplar query");
         };
-        assert_eq!(p.metric, ExemplarMetric::DurationMs);
+        assert_eq!(p.metric, ExemplarMetric::DurationUs);
     }
 
     #[test]

@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import {
   Badge,
   Button,
   Card,
   CopyableText,
   DataTablePage,
+  Drawer,
   EmptyState,
   EntityDetailLayout,
   SegmentedControl,
@@ -15,9 +16,11 @@ import {
   type DataTableColumn,
   type EntityDetailMetaItem,
 } from "@/components/ui";
+import { getChartThemeTokens } from "@/components/charts/EChartBox";
 import { fetchCallStages } from "@/api/call-monitor";
 import { fetchTrace, fetchTraceBilling } from "@/api/traces";
 import { useT } from "@/locales";
+import { useThemeStore } from "@/stores/theme";
 import type { CallStageAccessRow } from "@/types/api/call-monitor";
 import type {
   LinkedSpan,
@@ -40,6 +43,20 @@ import {
 } from "@/utils/ops/opsRoutes";
 import { showErrorToast } from "@/utils/ui/message-guard";
 import { toLocationHref } from "../shared/opsHelpers";
+import { formatUsAsMs } from "../traffic/stage-breakdown";
+import { TraceAttributionBar } from "./TraceAttributionBar";
+import { TraceJourneyView } from "./TraceJourneyView";
+import { TraceRankingView } from "./TraceRankingView";
+import {
+  buildTraceJourney,
+  classifySpanBucket,
+  computeLatencyBreakdown,
+  computeSpanRanking,
+  extractSpanSummary,
+  extractTraceBusinessMeta,
+  splitSpanAttributes,
+  type AttributionBucketKey,
+} from "./trace-journey";
 import {
   computeSelfSegments,
   computeTreeConnectors,
@@ -52,19 +69,14 @@ import {
 
 const SELF_BADGE_THRESHOLD_NS = 50_000;
 
-const PALETTE = [
-  "#5d87ff",
-  "#059669",
-  "#d97706",
-  "#7c3aed",
-  "#0d9488",
-  "#ea580c",
-  "#0284c7",
-  "#dc2626",
-  "#64748b",
-  "#14b8a6",
-  "#9333ea",
-];
+type TraceViewMode = "journey" | "ranking" | "waterfall";
+
+function parseInitialViewMode(raw: string | null): TraceViewMode {
+  if (raw === "waterfall" || raw === "ranking" || raw === "journey") {
+    return raw;
+  }
+  return "journey";
+}
 
 function KeyValueList({ value }: { value: Record<string, unknown> }) {
   const entries = Object.entries(value ?? {}).sort(([a], [b]) =>
@@ -124,6 +136,7 @@ function defaultSelection(d: TraceDetail, wantedSpan: string): string {
 
 export function TraceDetailPage() {
   const { t } = useT();
+  const isDark = useThemeStore((s) => s.isDark);
   const navigate = useNavigate();
   const params = useParams<{ traceId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -133,8 +146,18 @@ export function TraceDetailPage() {
   const [missing, setMissing] = useState(false);
   const [detail, setDetail] = useState<TraceDetail | null>(null);
   const [selectedId, setSelectedId] = useState("");
+  const [inspectorOpen, setInspectorOpen] = useState(() =>
+    Boolean(searchParams.get("span")),
+  );
+  const [showTechAttrs, setShowTechAttrs] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [viewMode, setViewMode] = useState<TraceViewMode>(() =>
+    parseInitialViewMode(searchParams.get("view")),
+  );
   const [scaleMode, setScaleMode] = useState<WaterfallScaleMode>("linear");
+  const [activeBucket, setActiveBucket] =
+    useState<AttributionBucketKey | null>(null);
+  const [excludeUpstream, setExcludeUpstream] = useState(false);
   const [panelTab, setPanelTab] = useState<"attributes" | "events" | "links">(
     "attributes",
   );
@@ -168,23 +191,31 @@ export function TraceDetailPage() {
 
     const mine = ++seqRef.current;
     const ctrl = new AbortController();
+    const wantedSpan = searchParams.get("span") ?? "";
+    const fallbackReq = searchParams.get("request_id") ?? "";
+
     setMissing(false);
     setDetail(null);
     setCollapsed(new Set());
+    setActiveBucket(null);
+    setExcludeUpstream(false);
+    setInspectorOpen(Boolean(wantedSpan));
+    setShowTechAttrs(false);
     setScaleMode("linear");
     setLoading(true);
     setCallsLoading(true);
     setBilling([]);
     setBillingError("");
 
-    const wantedSpan = searchParams.get("span") ?? "";
-    const fallbackReq = searchParams.get("request_id") ?? "";
-
     fetchTrace(traceId, startHint, ctrl.signal)
       .then((res) => {
         if (mine !== seqRef.current || ctrl.signal.aborted) return;
         setDetail(res);
         setSelectedId(defaultSelection(res, wantedSpan));
+        const hasFoldable = Boolean(
+          findFoldableUpstream(res.start_ns, res.end_ns, res.spans),
+        );
+        setScaleMode(hasFoldable ? "fold-upstream" : "linear");
       })
       .catch((error: unknown) => {
         if (mine !== seqRef.current || ctrl.signal.aborted) return;
@@ -240,6 +271,11 @@ export function TraceDetailPage() {
     return () => ctrl.abort();
   }, [traceId]);
 
+  const palette = useMemo(
+    () => getChartThemeTokens(isDark).palette,
+    [isDark],
+  );
+
   const serviceIndex = useMemo(() => {
     const map = new Map<string, number>();
     (detail?.services ?? []).forEach((s, i) => map.set(s, i));
@@ -248,22 +284,36 @@ export function TraceDetailPage() {
 
   const serviceColor = (service: string): string => {
     const idx = serviceIndex.get(service);
-    if (idx !== undefined) return PALETTE[idx % PALETTE.length]!;
+    if (idx !== undefined) return palette[idx % palette.length]!;
     let hash = 0;
     for (const ch of service) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-    return PALETTE[hash % PALETTE.length]!;
+    return palette[hash % palette.length]!;
   };
+
+  const bizMeta = useMemo(
+    () => (detail ? extractTraceBusinessMeta(detail) : null),
+    [detail],
+  );
+
+  const breakdown = useMemo(
+    () => (detail ? computeLatencyBreakdown(detail) : null),
+    [detail],
+  );
+
+  const journeyItems = useMemo(
+    () => (detail ? buildTraceJourney(detail) : []),
+    [detail],
+  );
+
+  const rankingRows = useMemo(
+    () => (detail ? computeSpanRanking(detail, excludeUpstream) : []),
+    [detail, excludeUpstream],
+  );
 
   const errorCount = useMemo(
     () => detail?.spans.filter((s) => s.error).length ?? 0,
     [detail?.spans],
   );
-
-  const rootOperationName = useMemo(() => {
-    const spans = detail?.spans ?? [];
-    const root = spans.find((s) => !s.parent_span_id) ?? spans[0];
-    return root ? `${root.service_name} · ${root.span_name}` : "";
-  }, [detail?.spans]);
 
   const childrenByParent = useMemo(() => {
     const map = new Map<string, TraceSpan[]>();
@@ -327,6 +377,11 @@ export function TraceDetailPage() {
         span.child_count > 0 && span.self_duration_ns >= SELF_BADGE_THRESHOLD_NS
           ? `${baseDur} · ${selfPrefix} ${formatTraceMs(span.self_duration_ns)}`
           : baseDur;
+      const summary = extractSpanSummary(span);
+      const bucket =
+        span.transit_req_ns !== null || span.transit_resp_ns !== null
+          ? ("transit" as const)
+          : classifySpanBucket(span);
 
       return {
         span,
@@ -337,6 +392,8 @@ export function TraceDetailPage() {
         selfSegments,
         durLabel,
         durPlacement: resolveWaterfallDurPlacement(safeLeft, safeWidth),
+        inlineTag: summary.inlineTag,
+        bucket,
       };
     });
   }, [detail, collapsed, projector, childrenByParent, t]);
@@ -344,6 +401,11 @@ export function TraceDetailPage() {
   const selected = useMemo(
     () => detail?.spans.find((s) => s.span_id === selectedId) ?? null,
     [detail?.spans, selectedId],
+  );
+
+  const splitAttrs = useMemo(
+    () => splitSpanAttributes(selected?.attributes),
+    [selected?.attributes],
   );
 
   const spanEvents = useMemo<TraceSpanEvent[]>(() => {
@@ -365,8 +427,11 @@ export function TraceDetailPage() {
     [detail?.linked_from, selectedId],
   );
 
-  const selectSpan = (id: string) => {
+  const inspectSpan = (id: string) => {
     setSelectedId(id);
+    setInspectorOpen(true);
+    setShowTechAttrs(false);
+    setPanelTab("attributes");
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -377,9 +442,21 @@ export function TraceDetailPage() {
     );
   };
 
+  const closeInspector = () => {
+    setInspectorOpen(false);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("span");
+        return next;
+      },
+      { replace: true },
+    );
+  };
+
   const openLinked = (targetTraceId: string, spanId: string) => {
     if (targetTraceId === traceId) {
-      selectSpan(spanId);
+      inspectSpan(spanId);
       return;
     }
     void navigate(
@@ -404,60 +481,51 @@ export function TraceDetailPage() {
           </span>
         ),
       },
-      {
-        label: t("ops.traces.columns.duration"),
-        value: (
-          <span className="font-mono-tech tabular-nums">
-            {detail.duration_ms.toFixed(2)} ms
-          </span>
-        ),
-      },
     ];
-    if (detail.upstream_wire_ns !== null) {
+    if (bizMeta?.tenantCode) {
       items.push({
-        label: t("ops.traces.detail.upstreamWire"),
+        label: t("ops.traces.form.tenant"),
         value: (
-          <span className="font-mono-tech tabular-nums">
-            {formatTraceMs(detail.upstream_wire_ns)}
-          </span>
+          <span className="font-mono-tech">{bizMeta.tenantCode}</span>
         ),
       });
     }
-    if (detail.platform_overhead_ns !== null) {
+    if (bizMeta?.productId) {
       items.push({
-        label: t("ops.traces.detail.platformOverhead"),
+        label: t("ops.traces.form.product"),
         value: (
-          <span className="font-mono-tech tabular-nums">
-            {formatTraceMs(detail.platform_overhead_ns)}
-          </span>
+          <span className="font-mono-tech">{bizMeta.productId}</span>
         ),
       });
     }
-    items.push(
-      {
-        label: t("ops.traces.columns.spans"),
+    if (bizMeta?.supplierCode) {
+      items.push({
+        label: t("ops.calls.stages.columns.supplier"),
         value: (
-          <span className="font-mono-tech tabular-nums">
-            {detail.spans.length}
-          </span>
+          <span className="font-mono-tech">{bizMeta.supplierCode}</span>
         ),
-      },
-      {
+      });
+    }
+    items.push({
+      label: t("ops.traces.columns.duration"),
+      value: (
+        <span className="font-mono-tech tabular-nums">
+          {detail.duration_ms.toFixed(2)} ms
+        </span>
+      ),
+    });
+    if (errorCount > 0) {
+      items.push({
         label: t("ops.traces.columns.errors"),
         value: (
-          <span
-            className={cn(
-              "font-mono-tech tabular-nums",
-              errorCount > 0 && "text-danger-fg font-semibold",
-            )}
-          >
+          <span className="font-mono-tech tabular-nums text-danger-fg font-semibold">
             {errorCount}
           </span>
         ),
-      },
-    );
+      });
+    }
     return items;
-  }, [detail, errorCount, t]);
+  }, [detail, bizMeta, errorCount, t]);
 
   const logColumns = useMemo<DataTableColumn<CallStageAccessRow>[]>(
     () => [
@@ -471,7 +539,7 @@ export function TraceDetailPage() {
       {
         id: "target",
         header: t("ops.calls.stages.columns.source"),
-        minWidth: 130,
+        minWidth: 110,
         accessorKey: "target",
       },
       {
@@ -528,20 +596,20 @@ export function TraceDetailPage() {
         accessorKey: "status_code",
       },
       {
-        id: "duration_ms",
+        id: "duration_us",
         header: t("ops.calls.stages.columns.duration"),
         width: 100,
         align: "right",
         mono: true,
-        cell: (r) => `${r.duration_ms} ms`,
+        cell: (r) => formatUsAsMs(r.duration_us),
       },
       {
-        id: "upstream_service_time_ms",
+        id: "upstream_service_time_us",
         header: t("ops.traces.detail.upstreamDuration"),
         width: 120,
         align: "right",
         mono: true,
-        cell: (r) => `${r.upstream_service_time_ms} ms`,
+        cell: (r) => formatUsAsMs(r.upstream_service_time_us),
       },
       {
         id: "error_code",
@@ -621,18 +689,31 @@ export function TraceDetailPage() {
     [t],
   );
 
+  const httpStatusNum = bizMeta?.httpStatus ? Number(bizMeta.httpStatus) : NaN;
+  const headerBadge = bizMeta?.httpStatus ? (
+    <Badge
+      variant={
+        Number.isFinite(httpStatusNum) && httpStatusNum >= 400
+          ? "danger"
+          : "outline"
+      }
+      className="font-mono-tech"
+    >
+      HTTP {bizMeta.httpStatus}
+    </Badge>
+  ) : undefined;
+
+  const hasTechSection =
+    Boolean(selected?.span_id) ||
+    Object.keys(splitAttrs.technical).length > 0 ||
+    Object.keys(selected?.resource ?? {}).length > 0;
+
   return (
     <EntityDetailLayout
       title={t("ops.traces.detail.title")}
       code={traceId}
       status={detail ? (errorCount > 0 ? "ERROR" : "OK") : undefined}
-      badges={
-        rootOperationName ? (
-          <Badge variant="outline" className="font-mono-tech">
-            {rootOperationName}
-          </Badge>
-        ) : undefined
-      }
+      badges={headerBadge}
       meta={metaItems}
       onBack={() =>
         void navigate(toLocationHref(buildTraceSearchRoute()))
@@ -656,476 +737,330 @@ export function TraceDetailPage() {
           <span>{t("layout.loading")}</span>
         </Card>
       ) : detail ? (
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px] items-start">
-          {/* Waterfall panel */}
-          <Card className="p-3.5 space-y-2.5 overflow-x-auto">
-            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-              {detail.services.map((svc) => (
-                <span key={svc} className="inline-flex items-center gap-1.5">
-                  <span
-                    className="h-2.5 w-2.5 rounded-sm shrink-0"
-                    style={{ backgroundColor: serviceColor(svc) }}
-                  />
-                  <span>{svc}</span>
-                </span>
-              ))}
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm border-2 border-warning-fg shrink-0" />
-                <span>{t("ops.traces.detail.criticalPath")}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-danger-fg shrink-0" />
-                <span>{t("ops.traces.detail.error")}</span>
-              </span>
-
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setCollapsed(new Set())}
-                >
-                  {t("ops.traces.detail.expandAll")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() =>
-                    setCollapsed(
-                      new Set(
-                        detail.spans
-                          .filter((s) => s.depth >= 1 && s.child_count > 0)
-                          .map((s) => s.span_id),
-                      ),
-                    )
-                  }
-                >
-                  {t("ops.traces.detail.collapseAll")}
-                </Button>
-                {foldableUpstream && (
-                  <SegmentedControl
-                    value={scaleMode}
-                    onChange={setScaleMode}
-                    items={[
-                      {
-                        key: "linear",
-                        label: t("ops.traces.detail.scaleLinear"),
-                      },
-                      {
-                        key: "fold-upstream",
-                        label: t("ops.traces.detail.scaleFoldUpstream"),
-                      },
-                    ]}
-                  />
-                )}
-              </div>
+        <Card className="p-4 space-y-4 overflow-x-auto">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-3.5">
+            <div className="min-w-[260px] flex-1 max-w-[680px]">
+              {breakdown && (
+                <TraceAttributionBar
+                  breakdown={breakdown}
+                  isDark={isDark}
+                  mode={viewMode === "journey" ? "summary" : "detailed"}
+                  activeBucket={activeBucket}
+                  onToggleBucket={setActiveBucket}
+                />
+              )}
             </div>
 
-            {/* Axis header */}
-            <div className="grid grid-cols-[clamp(220px,35%,340px)_minmax(240px,1fr)] items-center">
-              <div />
-              <div className="relative h-5 border-b border-border text-[11px] font-mono-tech tabular-nums text-muted-foreground">
-                {projector.ticks.map((tick, idx) => (
-                  <span
-                    key={`${tick.percent}-${idx}`}
-                    style={
-                      idx === projector.ticks.length - 1
-                        ? { right: 0 }
-                        : { left: `${tick.percent}%` }
-                    }
-                    className={cn(
-                      "absolute whitespace-nowrap",
-                      idx > 0 &&
-                        idx < projector.ticks.length - 1 &&
-                        "-translate-x-1/2",
-                    )}
-                  >
-                    {tick.label}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <SegmentedControl
+                value={viewMode}
+                onChange={(next) => {
+                  setViewMode(next);
+                  if (next === "journey") setActiveBucket(null);
+                }}
+                items={[
+                  {
+                    key: "journey",
+                    label: t("ops.traces.detail.views.journey"),
+                  },
+                  {
+                    key: "ranking",
+                    label: t("ops.traces.detail.views.ranking"),
+                  },
+                  {
+                    key: "waterfall",
+                    label: t("ops.traces.detail.views.waterfall"),
+                  },
+                ]}
+              />
+            </div>
+          </div>
+
+          {viewMode === "journey" && (
+            <TraceJourneyView
+              items={journeyItems}
+              selectedId={selectedId}
+              isDark={isDark}
+              serviceColor={serviceColor}
+              onInspectSpan={inspectSpan}
+              onOpenLinked={openLinked}
+            />
+          )}
+
+          {viewMode === "ranking" && (
+            <TraceRankingView
+              rows={rankingRows}
+              selectedId={selectedId}
+              isDark={isDark}
+              excludeUpstream={excludeUpstream}
+              activeBucket={activeBucket}
+              serviceColor={serviceColor}
+              onExcludeUpstreamChange={setExcludeUpstream}
+              onSelectSpan={inspectSpan}
+            />
+          )}
+
+          {viewMode === "waterfall" && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                {detail.services.map((svc) => (
+                  <span key={svc} className="inline-flex items-center gap-1.5">
+                    <span
+                      className="h-2.5 w-2.5 rounded-sm shrink-0"
+                      style={{ backgroundColor: serviceColor(svc) }}
+                    />
+                    <span>{svc}</span>
                   </span>
                 ))}
-              </div>
-            </div>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm border-2 border-warning-fg shrink-0" />
+                  <span>{t("ops.traces.detail.criticalPath")}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-danger-fg shrink-0" />
+                  <span>{t("ops.traces.detail.error")}</span>
+                </span>
+                <span className="font-mono-tech tabular-nums text-[11px]">
+                  {detail.spans.length} {t("ops.traces.columns.spans")}
+                </span>
 
-            {/* Span rows */}
-            <div className="divide-y divide-border-subtle/50">
-              {visibleRows.map((row) => {
-                const isSelected = selectedId === row.span.span_id;
-                const barColor = row.span.error
-                  ? "var(--danger-fg)"
-                  : serviceColor(row.span.service_name);
-                return (
-                  <div
-                    key={row.span.span_id}
-                    onClick={() => selectSpan(row.span.span_id)}
-                    className={cn(
-                      "grid grid-cols-[clamp(220px,35%,340px)_minmax(240px,1fr)] items-center min-h-[26px] text-xs cursor-pointer border-l-3 transition-colors",
-                      row.span.critical
-                        ? "border-l-warning-fg"
-                        : "border-l-transparent",
-                      isSelected
-                        ? "bg-primary-soft/65"
-                        : "hover:bg-hover-bg/65",
-                    )}
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setCollapsed(new Set())}
                   >
-                    <div className="flex items-center gap-1 h-6 pl-1 pr-2 overflow-hidden whitespace-nowrap">
-                      <span className="inline-flex items-stretch h-6 shrink-0">
-                        {row.indent.guides.map((g, gi) => (
-                          <span
-                            key={gi}
-                            className="relative inline-block w-3.5 h-6"
-                          >
-                            {g === "pipe" && (
-                              <span className="absolute inset-y-0 left-1.5 border-l border-border" />
-                            )}
-                          </span>
-                        ))}
-                        {row.indent.connector !== "none" && (
-                          <span className="relative inline-block w-3.5 h-6">
-                            <span
-                              className={cn(
-                                "absolute top-0 left-1.5 border-l border-border",
-                                row.indent.connector === "tee" ? "h-6" : "h-3",
-                              )}
-                            />
-                            <span className="absolute top-3 left-1.5 w-2 border-t border-border" />
-                          </span>
-                        )}
-                      </span>
-
-                      {row.span.child_count > 0 ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setCollapsed((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(row.span.span_id)) {
-                                next.delete(row.span.span_id);
-                              } else {
-                                next.add(row.span.span_id);
-                              }
-                              return next;
-                            });
-                          }}
-                          className="w-3.5 text-center text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
-                        >
-                          {collapsed.has(row.span.span_id) ? "▸" : "▾"}
-                        </button>
-                      ) : (
-                        <span className="w-3.5 text-center text-muted-foreground/45 shrink-0">
-                          ·
-                        </span>
-                      )}
-
-                      <span
-                        className="h-2 w-2 rounded-full shrink-0"
-                        style={{
-                          backgroundColor: serviceColor(row.span.service_name),
-                        }}
-                      />
-                      <span className="text-muted-foreground shrink-0">
-                        {row.span.service_name}
-                      </span>
-                      <span
-                        title={row.span.span_name}
-                        className={cn(
-                          "truncate font-mono-tech",
-                          row.span.error
-                            ? "text-danger-fg font-medium"
-                            : "text-foreground",
-                        )}
-                      >
-                        {row.span.span_name}
-                      </span>
-                    </div>
-
-                    <div className="relative h-[22px] overflow-hidden rounded-sm bg-muted/60">
-                      {projector.breakZone && (
-                        <span
-                          style={{
-                            left: `${projector.breakZone.left}%`,
-                            width: `${projector.breakZone.width}%`,
-                          }}
-                          className="pointer-events-none absolute inset-y-0 border-x border-dashed border-border bg-muted/80"
-                        />
-                      )}
-
-                      <span
-                        style={{
-                          left: `${row.left}%`,
-                          width: `${row.width}%`,
-                          backgroundColor: row.isContainer
-                            ? "transparent"
-                            : barColor,
-                          borderColor: barColor,
-                        }}
-                        className={cn(
-                          "absolute top-[5px] block h-3 rounded-sm",
-                          row.isContainer ? "border" : "opacity-90",
-                          row.span.critical && "ring-1 ring-warning-fg",
-                        )}
-                      />
-
-                      {row.selfSegments.map((seg, si) => (
-                        <span
-                          key={si}
-                          style={{
-                            left: `${seg.left}%`,
-                            width: `${seg.width}%`,
-                            backgroundColor: barColor,
-                          }}
-                          className="pointer-events-none absolute top-[5px] block h-3 rounded-xs opacity-90"
-                        />
-                      ))}
-
-                      <span
-                        style={row.durPlacement.style}
-                        className={cn(
-                          "absolute top-[3px] z-10 rounded-xs px-1 text-[11px] leading-4 font-mono-tech tabular-nums whitespace-nowrap text-foreground bg-card/90",
-                          row.durPlacement.mode === "inside-bar" &&
-                            "border border-border-subtle",
-                        )}
-                      >
-                        {row.durLabel}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </Card>
-
-          {/* Sticky Span Inspector */}
-          <Card className="p-4 space-y-3 xl:sticky xl:top-4 xl:max-h-[calc(100vh-120px)] xl:overflow-y-auto">
-            {selected ? (
-              <>
-                <div className="space-y-1.5">
-                  <h3 className="text-sm font-semibold text-foreground break-all font-mono-tech">
-                    {selected.span_name}
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-medium text-foreground">
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{
-                          backgroundColor: serviceColor(selected.service_name),
-                        }}
-                      />
-                      {selected.service_name}
-                    </span>
-                    <Badge variant="outline">{selected.span_kind}</Badge>
-                    {selected.error && (
-                      <Badge variant="danger">{selected.status_code}</Badge>
-                    )}
-                    {selected.critical && (
-                      <Badge variant="warning">
-                        {t("ops.traces.detail.criticalPath")}
-                      </Badge>
-                    )}
-                  </div>
+                    {t("ops.traces.detail.expandAll")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() =>
+                      setCollapsed(
+                        new Set(
+                          detail.spans
+                            .filter((s) => s.depth >= 1 && s.child_count > 0)
+                            .map((s) => s.span_id),
+                        ),
+                      )
+                    }
+                  >
+                    {t("ops.traces.detail.collapseAll")}
+                  </Button>
+                  {foldableUpstream && (
+                    <SegmentedControl
+                      value={scaleMode}
+                      onChange={setScaleMode}
+                      items={[
+                        {
+                          key: "fold-upstream",
+                          label: t("ops.traces.detail.scaleFoldUpstream"),
+                        },
+                        {
+                          key: "linear",
+                          label: t("ops.traces.detail.scaleLinear"),
+                        },
+                      ]}
+                    />
+                  )}
                 </div>
+              </div>
 
-                <dl className="divide-y divide-border-subtle rounded-lg border border-border overflow-hidden text-xs">
-                  <SpanDescRow label={t("ops.traces.detail.spanId")}>
-                    <CopyableText value={selected.span_id} mono />
-                  </SpanDescRow>
-                  <SpanDescRow label={t("ops.traces.detail.parentSpan")}>
-                    {selected.parent_span_id ? (
-                      <CopyableText value={selected.parent_span_id} mono />
-                    ) : (
-                      "—"
-                    )}
-                  </SpanDescRow>
-                  <SpanDescRow label={t("ops.traces.columns.duration")}>
-                    <span className="font-mono-tech tabular-nums">
-                      {formatTraceMs(selected.duration_ns)}
+              {/* Axis header */}
+              <div className="grid grid-cols-[clamp(260px,36%,420px)_minmax(280px,1fr)] items-center">
+                <div />
+                <div className="relative h-5 border-b border-border text-[11px] font-mono-tech tabular-nums text-muted-foreground">
+                  {projector.ticks.map((tick, idx) => (
+                    <span
+                      key={`${tick.percent}-${idx}`}
+                      style={
+                        idx === projector.ticks.length - 1
+                          ? { right: 0 }
+                          : { left: `${tick.percent}%` }
+                      }
+                      className={cn(
+                        "absolute whitespace-nowrap",
+                        idx > 0 &&
+                          idx < projector.ticks.length - 1 &&
+                          "-translate-x-1/2",
+                      )}
+                    >
+                      {tick.label}
                     </span>
-                  </SpanDescRow>
-                  {selected.child_count > 0 && (
-                    <SpanDescRow label={t("ops.traces.detail.selfDuration")}>
-                      <span className="font-mono-tech tabular-nums">
-                        {formatTraceMs(selected.self_duration_ns)}
-                      </span>
-                    </SpanDescRow>
-                  )}
-                  {selected.transit_req_ns !== null && (
-                    <SpanDescRow label={t("ops.traces.detail.transitReq")}>
-                      <span className="font-mono-tech tabular-nums">
-                        {formatTraceMs(selected.transit_req_ns)}
-                      </span>
-                    </SpanDescRow>
-                  )}
-                  {selected.transit_resp_ns !== null && (
-                    <SpanDescRow label={t("ops.traces.detail.transitResp")}>
-                      <span className="font-mono-tech tabular-nums">
-                        {formatTraceMs(selected.transit_resp_ns)}
-                      </span>
-                    </SpanDescRow>
-                  )}
-                  <SpanDescRow label={t("ops.traces.detail.offset")}>
-                    <span className="font-mono-tech tabular-nums">
-                      {formatTraceMs(selected.start_ns - detail.start_ns)}
-                    </span>
-                  </SpanDescRow>
-                  {selected.status_message && (
-                    <SpanDescRow label={t("ops.traces.detail.status")}>
-                      {selected.status_message}
-                    </SpanDescRow>
-                  )}
-                </dl>
+                  ))}
+                </div>
+              </div>
 
-                <Tabs
-                  value={panelTab}
-                  onChange={setPanelTab}
-                  items={[
-                    {
-                      key: "attributes",
-                      label: t("ops.traces.detail.attributes"),
-                    },
-                    {
-                      key: "events",
-                      label: t("ops.traces.detail.events"),
-                      count: spanEvents.length,
-                    },
-                    {
-                      key: "links",
-                      label: t("ops.traces.detail.links"),
-                      count: spanLinks.length + spanLinkedFrom.length,
-                    },
-                  ]}
-                />
+              {/* Span rows */}
+              <div className="divide-y divide-border-subtle/50">
+                {visibleRows.map((row) => {
+                  const isSelected =
+                    inspectorOpen && selectedId === row.span.span_id;
+                  const dimmed =
+                    activeBucket !== null && activeBucket !== row.bucket;
+                  const barColor = row.span.error
+                    ? "var(--danger-fg)"
+                    : serviceColor(row.span.service_name);
+                  return (
+                    <div
+                      key={row.span.span_id}
+                      onClick={() => inspectSpan(row.span.span_id)}
+                      className={cn(
+                        "grid grid-cols-[clamp(260px,36%,420px)_minmax(280px,1fr)] items-center min-h-[26px] text-xs cursor-pointer border-l-3 transition-colors",
+                        row.span.critical
+                          ? "border-l-warning-fg"
+                          : "border-l-transparent",
+                        isSelected
+                          ? "bg-primary-soft/65"
+                          : "hover:bg-hover-bg/65",
+                        dimmed && "opacity-35",
+                      )}
+                    >
+                      <div className="flex items-center gap-1 h-6 pl-1 pr-2 overflow-hidden whitespace-nowrap">
+                        <span className="inline-flex items-stretch h-6 shrink-0">
+                          {row.indent.guides.map((g, gi) => (
+                            <span
+                              key={gi}
+                              className="relative inline-block w-3.5 h-6"
+                            >
+                              {g === "pipe" && (
+                                <span className="absolute inset-y-0 left-1.5 border-l border-border" />
+                              )}
+                            </span>
+                          ))}
+                          {row.indent.connector !== "none" && (
+                            <span className="relative inline-block w-3.5 h-6">
+                              <span
+                                className={cn(
+                                  "absolute top-0 left-1.5 border-l border-border",
+                                  row.indent.connector === "tee"
+                                    ? "h-6"
+                                    : "h-3",
+                                )}
+                              />
+                              <span className="absolute top-3 left-1.5 w-2 border-t border-border" />
+                            </span>
+                          )}
+                        </span>
 
-                {panelTab === "attributes" && (
-                  <div className="space-y-3">
-                    <KeyValueList value={selected.attributes} />
-                    <div className="border-t border-border-subtle pt-2.5 space-y-1.5">
-                      <h4 className="text-xs font-semibold text-foreground">
-                        {t("ops.traces.detail.resource")}
-                      </h4>
-                      <KeyValueList value={selected.resource} />
-                    </div>
-                  </div>
-                )}
+                        {row.span.child_count > 0 ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCollapsed((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(row.span.span_id)) {
+                                  next.delete(row.span.span_id);
+                                } else {
+                                  next.add(row.span.span_id);
+                                }
+                                return next;
+                              });
+                            }}
+                            className="w-3.5 text-center text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
+                          >
+                            {collapsed.has(row.span.span_id) ? "▸" : "▾"}
+                          </button>
+                        ) : (
+                          <span className="w-3.5 text-center text-muted-foreground/45 shrink-0">
+                            ·
+                          </span>
+                        )}
 
-                {panelTab === "events" && (
-                  <div className="space-y-2">
-                    {spanEvents.length === 0 ? (
-                      <EmptyState title={t("ops.charts.empty")} />
-                    ) : (
-                      spanEvents.map((ev, i) => (
-                        <div
-                          key={i}
+                        <span
+                          className="h-2 w-2 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: serviceColor(
+                              row.span.service_name,
+                            ),
+                          }}
+                        />
+                        <span className="text-muted-foreground shrink-0">
+                          {row.span.service_name}
+                        </span>
+                        <span
+                          title={
+                            row.inlineTag
+                              ? `${row.span.span_name} · ${row.inlineTag}`
+                              : row.span.span_name
+                          }
                           className={cn(
-                            "rounded-md border border-border p-2.5 space-y-1.5 text-xs",
-                            isErrorEvent(ev) && "border-l-3 border-l-danger-fg",
+                            "truncate font-mono-tech",
+                            row.span.error
+                              ? "text-danger-fg font-medium"
+                              : "text-foreground",
                           )}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-foreground">
-                              {ev.name || t("ops.traces.detail.event")}
-                            </span>
-                            <span className="font-mono-tech text-[11px] text-muted-foreground">
-                              {typeof ev.time === "number"
-                                ? `+${formatTraceMs(ev.time - detail.start_ns)}`
-                                : (ev.time ?? "")}
-                            </span>
-                          </div>
-                          <KeyValueList value={ev.attributes ?? {}} />
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
+                          {row.span.span_name}
+                        </span>
+                        {row.inlineTag && (
+                          <span className="hidden sm:inline-block truncate rounded-sm bg-muted/70 px-1 text-[10px] font-mono-tech text-muted-foreground max-w-[160px] shrink-0">
+                            {row.inlineTag}
+                          </span>
+                        )}
+                      </div>
 
-                {panelTab === "links" && (
-                  <div className="space-y-2 text-xs">
-                    {spanLinks.length === 0 && spanLinkedFrom.length === 0 ? (
-                      <EmptyState title={t("ops.charts.empty")} />
-                    ) : (
-                      <>
-                        {spanLinks.map((link) => (
-                          <div
-                            key={`${link.trace_id}-${link.span_id}`}
-                            className="flex flex-wrap items-center gap-1.5"
-                          >
-                            <span className="text-muted-foreground">
-                              {t("ops.traces.detail.linksTo")}
-                            </span>
-                            <Button
-                              type="button"
-                              variant="link"
-                              size="xs"
-                              className="px-1 font-mono-tech"
-                              onClick={() =>
-                                openLinked(link.trace_id, link.span_id)
-                              }
-                            >
-                              {link.trace_id} / {link.span_id}
-                            </Button>
-                          </div>
-                        ))}
-                        {spanLinkedFrom.map((link) => (
-                          <div
-                            key={`${link.trace_id}-${link.span_id}`}
-                            className="flex flex-wrap items-center gap-1.5"
-                          >
-                            <span className="text-muted-foreground">
-                              {t("ops.traces.detail.linkedFrom")}
-                            </span>
-                            <Button
-                              type="button"
-                              variant="link"
-                              size="xs"
-                              className="px-1"
-                              onClick={() =>
-                                openLinked(link.trace_id, link.span_id)
-                              }
-                            >
-                              {link.service_name} · {link.span_name}
-                            </Button>
-                          </div>
-                        ))}
-                      </>
-                    )}
-                  </div>
-                )}
-              </>
-            ) : (
-              <EmptyState title={t("ops.traces.detail.selectSpan")} />
-            )}
-          </Card>
-        </div>
-      ) : null}
+                      <div className="relative h-[22px] overflow-hidden rounded-sm bg-muted/60">
+                        {projector.breakZone && (
+                          <span
+                            style={{
+                              left: `${projector.breakZone.left}%`,
+                              width: `${projector.breakZone.width}%`,
+                            }}
+                            className="pointer-events-none absolute inset-y-0 border-x border-dashed border-border bg-muted/80"
+                          />
+                        )}
 
-      {detail && detail.linked_from.length > 0 && (
-        <Card className="p-4 space-y-2">
-          <h3 className="text-xs font-semibold text-foreground">
-            {t("ops.traces.detail.asyncTitle")}
-          </h3>
-          <div className="space-y-1.5">
-            {detail.linked_from.map((link) => (
-              <div
-                key={`${link.trace_id}-${link.span_id}`}
-                className="flex flex-wrap items-center gap-2 text-xs"
-              >
-                <Badge variant="outline">{link.service_name}</Badge>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  onClick={() => openLinked(link.trace_id, link.span_id)}
-                >
-                  {link.span_name} · {link.trace_id}
-                </Button>
-                <span className="font-mono-tech text-muted-foreground">
-                  ← {link.linked_span_id}
-                </span>
+                        <span
+                          style={{
+                            left: `${row.left}%`,
+                            width: `${row.width}%`,
+                            backgroundColor: row.isContainer
+                              ? "transparent"
+                              : barColor,
+                            borderColor: barColor,
+                          }}
+                          className={cn(
+                            "absolute top-[5px] block h-3 rounded-sm",
+                            row.isContainer ? "border" : "opacity-90",
+                            row.span.critical && "ring-1 ring-warning-fg",
+                          )}
+                        />
+
+                        {row.selfSegments.map((seg, si) => (
+                          <span
+                            key={si}
+                            style={{
+                              left: `${seg.left}%`,
+                              width: `${seg.width}%`,
+                              backgroundColor: barColor,
+                            }}
+                            className="pointer-events-none absolute top-[5px] block h-3 rounded-xs opacity-90"
+                          />
+                        ))}
+
+                        <span
+                          style={row.durPlacement.style}
+                          className={cn(
+                            "absolute top-[3px] z-10 rounded-xs px-1 text-[11px] leading-4 font-mono-tech tabular-nums whitespace-nowrap text-foreground bg-card/90",
+                            row.durPlacement.mode === "inside-bar" &&
+                              "border border-border-subtle",
+                          )}
+                        >
+                          {row.durLabel}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            ))}
-          </div>
+            </div>
+          )}
         </Card>
-      )}
+      ) : null}
 
       {/* Related Logs & Billing */}
       <Card className="overflow-hidden">
@@ -1175,6 +1110,257 @@ export function TraceDetailPage() {
           />
         )}
       </Card>
+
+      {/* On-demand Span Inspector Drawer */}
+      <Drawer
+        open={inspectorOpen && Boolean(selected)}
+        onClose={closeInspector}
+        size="md"
+        title={
+          selected ? (
+            <span className="font-mono-tech break-all">
+              {selected.span_name}
+            </span>
+          ) : (
+            t("ops.traces.detail.inspect")
+          )
+        }
+        subtitle={
+          selected ? (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-medium text-foreground">
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{
+                    backgroundColor: serviceColor(selected.service_name),
+                  }}
+                />
+                {selected.service_name}
+              </span>
+              {selected.error && (
+                <Badge variant="danger">{selected.status_code}</Badge>
+              )}
+              {selected.critical && (
+                <Badge variant="warning">
+                  {t("ops.traces.detail.criticalPath")}
+                </Badge>
+              )}
+            </div>
+          ) : undefined
+        }
+      >
+        {selected && detail && (
+          <div className="space-y-4">
+            <dl className="divide-y divide-border-subtle rounded-lg border border-border overflow-hidden text-xs">
+              <SpanDescRow label={t("ops.traces.columns.duration")}>
+                <span className="font-mono-tech tabular-nums">
+                  {formatTraceMs(selected.duration_ns)}
+                </span>
+              </SpanDescRow>
+              {selected.child_count > 0 && (
+                <SpanDescRow label={t("ops.traces.detail.selfDuration")}>
+                  <span className="font-mono-tech tabular-nums">
+                    {formatTraceMs(selected.self_duration_ns)}
+                  </span>
+                </SpanDescRow>
+              )}
+              {selected.transit_req_ns !== null && (
+                <SpanDescRow label={t("ops.traces.detail.transitReq")}>
+                  <span className="font-mono-tech tabular-nums">
+                    {formatTraceMs(selected.transit_req_ns)}
+                  </span>
+                </SpanDescRow>
+              )}
+              {selected.transit_resp_ns !== null && (
+                <SpanDescRow label={t("ops.traces.detail.transitResp")}>
+                  <span className="font-mono-tech tabular-nums">
+                    {formatTraceMs(selected.transit_resp_ns)}
+                  </span>
+                </SpanDescRow>
+              )}
+              <SpanDescRow label={t("ops.traces.detail.offset")}>
+                <span className="font-mono-tech tabular-nums">
+                  {formatTraceMs(selected.start_ns - detail.start_ns)}
+                </span>
+              </SpanDescRow>
+              {selected.status_message && (
+                <SpanDescRow label={t("ops.traces.detail.status")}>
+                  {selected.status_message}
+                </SpanDescRow>
+              )}
+            </dl>
+
+            <Tabs
+              value={panelTab}
+              onChange={setPanelTab}
+              items={[
+                {
+                  key: "attributes",
+                  label: t("ops.traces.detail.attributes"),
+                },
+                {
+                  key: "events",
+                  label: t("ops.traces.detail.events"),
+                  count: spanEvents.length,
+                },
+                {
+                  key: "links",
+                  label: t("ops.traces.detail.links"),
+                  count: spanLinks.length + spanLinkedFrom.length,
+                },
+              ]}
+            />
+
+            {panelTab === "attributes" && (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <h4 className="text-xs font-semibold text-foreground">
+                    {t("ops.traces.detail.businessAttrs")}
+                  </h4>
+                  <KeyValueList value={splitAttrs.business} />
+                </div>
+
+                {hasTechSection && (
+                  <div className="border-t border-border-subtle pt-2.5 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowTechAttrs((v) => !v)}
+                      aria-expanded={showTechAttrs}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      {showTechAttrs ? (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      )}
+                      <span>{t("ops.traces.detail.technicalAttrs")}</span>
+                    </button>
+
+                    {showTechAttrs && (
+                      <div className="space-y-3 pl-1">
+                        <dl className="divide-y divide-border-subtle rounded-lg border border-border overflow-hidden text-xs">
+                          <SpanDescRow label={t("ops.traces.detail.spanId")}>
+                            <CopyableText value={selected.span_id} mono />
+                          </SpanDescRow>
+                          <SpanDescRow label={t("ops.traces.detail.parentSpan")}>
+                            {selected.parent_span_id ? (
+                              <CopyableText
+                                value={selected.parent_span_id}
+                                mono
+                              />
+                            ) : (
+                              "—"
+                            )}
+                          </SpanDescRow>
+                          <SpanDescRow label="Kind">
+                            <span className="font-mono-tech">
+                              {selected.span_kind}
+                            </span>
+                          </SpanDescRow>
+                        </dl>
+                        {Object.keys(splitAttrs.technical).length > 0 && (
+                          <KeyValueList value={splitAttrs.technical} />
+                        )}
+                        {Object.keys(selected.resource ?? {}).length > 0 && (
+                          <div className="border-t border-border-subtle pt-2 space-y-1.5">
+                            <h5 className="text-xs font-semibold text-foreground">
+                              {t("ops.traces.detail.resource")}
+                            </h5>
+                            <KeyValueList value={selected.resource} />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {panelTab === "events" && (
+              <div className="space-y-2">
+                {spanEvents.length === 0 ? (
+                  <EmptyState title={t("ops.charts.empty")} />
+                ) : (
+                  spanEvents.map((ev, i) => (
+                    <div
+                      key={i}
+                      className={cn(
+                        "rounded-md border border-border p-2.5 space-y-1.5 text-xs",
+                        isErrorEvent(ev) && "border-l-3 border-l-danger-fg",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-foreground">
+                          {ev.name || t("ops.traces.detail.event")}
+                        </span>
+                        <span className="font-mono-tech text-[11px] text-muted-foreground">
+                          {typeof ev.time === "number"
+                            ? `+${formatTraceMs(ev.time - detail.start_ns)}`
+                            : (ev.time ?? "")}
+                        </span>
+                      </div>
+                      <KeyValueList value={ev.attributes ?? {}} />
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {panelTab === "links" && (
+              <div className="space-y-2 text-xs">
+                {spanLinks.length === 0 && spanLinkedFrom.length === 0 ? (
+                  <EmptyState title={t("ops.charts.empty")} />
+                ) : (
+                  <>
+                    {spanLinks.map((link) => (
+                      <div
+                        key={`${link.trace_id}-${link.span_id}`}
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
+                        <span className="text-muted-foreground">
+                          {t("ops.traces.detail.linksTo")}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="xs"
+                          className="px-1 font-mono-tech"
+                          onClick={() =>
+                            openLinked(link.trace_id, link.span_id)
+                          }
+                        >
+                          {link.trace_id} / {link.span_id}
+                        </Button>
+                      </div>
+                    ))}
+                    {spanLinkedFrom.map((link) => (
+                      <div
+                        key={`${link.trace_id}-${link.span_id}`}
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
+                        <span className="text-muted-foreground">
+                          {t("ops.traces.detail.linkedFrom")}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="xs"
+                          className="px-1"
+                          onClick={() =>
+                            openLinked(link.trace_id, link.span_id)
+                          }
+                        >
+                          {link.service_name} · {link.span_name}
+                        </Button>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </Drawer>
     </EntityDetailLayout>
   );
 }

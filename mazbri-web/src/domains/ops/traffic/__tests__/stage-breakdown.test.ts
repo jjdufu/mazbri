@@ -3,11 +3,15 @@ import { test } from "node:test";
 import type { CallStageEntry } from "@/types/api/call-monitor";
 import { TRACE_RETENTION_MS, canDrillToTrace } from "@/utils/ops/trace-link";
 import { resolveWaterfallDurPlacement } from "../../traces/waterfall-layout";
-import { computeStageBreakdown, formatStageShare } from "../stage-breakdown";
+import {
+  computeStageBreakdown,
+  formatStageShare,
+  formatUsAsMs,
+} from "../stage-breakdown";
 
 function makeStage(
   stage_name: string,
-  stage_ms: number,
+  stage_us: number,
   overrides: Partial<CallStageEntry> = {},
 ): CallStageEntry {
   return {
@@ -17,7 +21,7 @@ function makeStage(
     request_id: "req-1",
     attempt_order: 0,
     stage_name,
-    stage_ms,
+    stage_us,
     status_code: 200,
     error_code: "",
     error_stage: "",
@@ -27,32 +31,32 @@ function makeStage(
   };
 }
 
-test("computeStageBreakdown separates platform_summary and computes sub-stage share against totalMs", () => {
+test("computeStageBreakdown separates platform_summary and computes sub-stage share against totalUs", () => {
   const model = computeStageBreakdown([
-    makeStage("platform_summary", 103),
-    makeStage("upstream_http", 101, { attempt_order: 1 }),
+    makeStage("platform_summary", 103_000),
+    makeStage("upstream_http", 101_000, { attempt_order: 1 }),
   ]);
 
   assert.ok(model.summaryBar);
-  assert.equal(model.summaryBar.ms, 103);
+  assert.equal(model.summaryBar.us, 103_000);
   assert.equal(model.unsampledSubStages, false);
   assert.equal(model.subBars.length, 1);
-  assert.equal(model.subBars[0]?.ms, 101);
+  assert.equal(model.subBars[0]?.us, 101_000);
   assert.equal(model.subBars[0]?.share, 98.1);
   assert.equal(formatStageShare(model.subBars[0]!.share), "98.1%");
 });
 
 test("computeStageBreakdown flags unsampledSubStages when only platform_summary exists", () => {
-  const model = computeStageBreakdown([makeStage("platform_summary", 42)]);
+  const model = computeStageBreakdown([makeStage("platform_summary", 42_000)]);
   assert.ok(model.summaryBar);
-  assert.equal(model.summaryBar.ms, 42);
+  assert.equal(model.summaryBar.us, 42_000);
   assert.equal(model.subBars.length, 0);
   assert.equal(model.unsampledSubStages, true);
 });
 
 test("computeStageBreakdown falls back to gateway call duration when platform_summary is absent", () => {
   const model = computeStageBreakdown(
-    [makeStage("auth_verify", 10), makeStage("upstream_http", 80)],
+    [makeStage("auth_verify", 10_000), makeStage("upstream_http", 80_000)],
     {
       calls: [
         {
@@ -67,18 +71,25 @@ test("computeStageBreakdown falls back to gateway call duration when platform_su
           attempt_order: 0,
           path: "/v1/query",
           status_code: 200,
-          duration_ms: 100,
-          upstream_service_time_ms: 80,
-          internal_ms: 20,
+          duration_us: 100_000,
+          upstream_service_time_us: 80_000,
+          internal_us: 20_000,
           error_code: "",
         },
       ],
     },
   );
   assert.equal(model.summaryBar, null);
-  assert.equal(model.totalMs, 100);
+  assert.equal(model.totalUs, 100_000);
   assert.equal(model.subBars[0]?.share, 10);
   assert.equal(model.subBars[1]?.share, 80);
+});
+
+test("formatUsAsMs formats microsecond latencies to 2 decimal ms", () => {
+  assert.equal(formatUsAsMs(0), "0.00 ms");
+  assert.equal(formatUsAsMs(180), "0.18 ms");
+  assert.equal(formatUsAsMs(4_330), "4.33 ms");
+  assert.equal(formatUsAsMs(null), "0.00 ms");
 });
 
 test("7-day trace retention guard blocks expired rows and non-admin roles", () => {

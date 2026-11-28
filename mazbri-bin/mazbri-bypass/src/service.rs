@@ -404,14 +404,14 @@ impl MazbriBypassServiceImpl {
             emit_config_cache_miss(&req, &trace_context, &outcome.response.error);
             return (outcome, trace_id);
         }
-        let duration_ms = mazbri_core::num::millis_u64(start_time.elapsed());
+        let duration_us = mazbri_core::num::micros_u64(start_time.elapsed());
         let snapshot = self.capture_log_snapshot(
             req,
             trace_context,
             spec.as_deref(),
             &outcome.response,
             std::mem::take(&mut outcome.stage_timings),
-            duration_ms,
+            duration_us,
         );
         self.enqueue_log_snapshot(snapshot);
         (outcome, trace_id)
@@ -441,7 +441,7 @@ impl MazbriBypassServiceImpl {
         spec: Option<&ChannelEgressSpec>,
         response: &upstream_proto::InvokeResponse,
         stage_timings: Vec<StageTiming>,
-        duration_ms: u64,
+        duration_us: u64,
     ) -> BypassLogSnapshot {
         let request_bytes = req.payload_json.len() as u64;
         BypassLogSnapshot {
@@ -467,7 +467,7 @@ impl MazbriBypassServiceImpl {
             upstream_meta: response.upstream_meta.clone(),
             retry_reasons: response.retry_reasons.clone(),
             stage_timings,
-            duration_ms,
+            duration_us,
         }
     }
 
@@ -557,7 +557,7 @@ impl MazbriBypassServiceImpl {
         drop(decode_span);
         stage_timings.push(StageTiming {
             name: "response_decode".into(),
-            ms: mazbri_core::num::millis_u64(decode_start.elapsed()),
+            us: mazbri_core::num::micros_u64(decode_start.elapsed()),
             ok: response.success,
         });
         OnceOutcome {
@@ -644,7 +644,7 @@ fn finalize_invoke_response(
         failed.upstream_meta = result
             .upstream_meta
             .clone()
-            .filter(|m| m.status > 0)
+            .filter(|m| m.status > 0 || m.latency_us > 0 || m.latency_ms > 0)
             .map(proto_upstream_meta);
         failed
     } else {
@@ -869,7 +869,7 @@ struct BypassLogSnapshot {
     upstream_meta: Option<upstream_proto::InvokeUpstreamMeta>,
     retry_reasons: Vec<String>,
     stage_timings: Vec<StageTiming>,
-    duration_ms: u64,
+    duration_us: u64,
 }
 
 impl BypassLogSnapshot {
@@ -885,7 +885,7 @@ impl BypassLogSnapshot {
                 target: "bypass.stage",
                 service = %self.service_name,
                 stage_name = %stage.name,
-                stage_ms = stage.ms,
+                stage_us = stage.us,
                 request_id = %self.trace_context.request_id,
                 trace_id = %self.trace_context.trace_id,
                 span_id = %self.trace_context.span_id,
@@ -936,7 +936,16 @@ impl BypassLogSnapshot {
         let outbound = |f: fn(&upstream_proto::InvokeUpstreamMeta) -> &str| {
             meta.map(f).filter(|s| !s.is_empty()).map(str::to_string)
         };
-        let upstream_wire_ms = meta.map_or(0, |m| m.upstream_wire_ms);
+        let upstream_wire_us = meta
+            .map_or(0, |m| {
+                if m.upstream_wire_us > 0 {
+                    m.upstream_wire_us
+                } else {
+                    m.upstream_wire_ms.saturating_mul(1_000)
+                }
+            })
+            .min(self.duration_us);
+        let internal_us = self.duration_us.saturating_sub(upstream_wire_us);
 
         let event = AccessLogEvent::builder(self.service_name.as_ref().to_string())
             .message(format!("request_completed mode={adapter}"))
@@ -967,11 +976,11 @@ impl BypassLogSnapshot {
                 user_agent: non_empty(&self.user_agent),
             })
             .timing(AccessTimingFields {
-                duration_ms: self.duration_ms,
-                upstream_service_time_ms: Some(upstream_wire_ms),
-                dependency_wait_ms: 0,
-                internal_ms: self.duration_ms.saturating_sub(upstream_wire_ms),
-                post_response_ms: 0,
+                duration_us: self.duration_us,
+                upstream_service_time_us: Some(upstream_wire_us),
+                dependency_wait_us: 0,
+                internal_us,
+                post_response_us: 0,
             })
             .network(AccessNetworkFields {
                 upstream_host,
@@ -1121,6 +1130,27 @@ mod retry_passthrough_tests {
         let meta = resp.upstream_meta.expect("meta");
         assert_eq!(meta.upstream_wire_ms, 0);
         assert_eq!(meta.upstream_wire_us, 450);
+    }
+
+    #[test]
+    fn finalize_failure_preserves_upstream_wire_us_even_without_http_status() {
+        let mut r = result(false);
+        r.error_code = Some("UPSTREAM_TIMEOUT".into());
+        r.error_message = Some("timed out".into());
+        r.upstream_meta = Some(UpstreamMeta {
+            status: 0,
+            adapter: "http_json".into(),
+            latency_ms: 300,
+            latency_us: 300_450,
+            ..Default::default()
+        });
+        let resp = super::finalize_invoke_response(r, "http_json", 0.301);
+        assert!(!resp.success);
+        let meta = resp
+            .upstream_meta
+            .expect("timeout failure with wire time must keep upstream_meta");
+        assert_eq!(meta.status, 0);
+        assert_eq!(meta.upstream_wire_us, 300_450);
     }
 
     #[tokio::test]

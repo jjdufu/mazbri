@@ -186,13 +186,13 @@ pub(crate) async fn record_usage_charge(
     prebuilt: Option<UsageOutboxEvent>,
     produced: bool,
     reserved_amount: Decimal,
-) -> u128 {
+) -> u64 {
     let started_at = Instant::now();
     let Some(billing_state) = state.billing_state.as_ref() else {
         if let Some(cache) = state.balance_cache.as_ref() {
             cache.release(ctx.tenant_id, reserved_amount);
         }
-        return started_at.elapsed().as_millis();
+        return mazbri_core::num::micros_u64(started_at.elapsed());
     };
     let (usage_outbox_event, billable) = match prebuilt {
         Some(event) => (event, true),
@@ -202,7 +202,7 @@ pub(crate) async fn record_usage_charge(
         if let Some(cache) = state.balance_cache.as_ref() {
             cache.release(ctx.tenant_id, reserved_amount);
         }
-        return started_at.elapsed().as_millis();
+        return mazbri_core::num::micros_u64(started_at.elapsed());
     }
     let calc_result = usage_outbox_event.billing_result.clone();
     if produced {
@@ -210,7 +210,7 @@ pub(crate) async fn record_usage_charge(
         if let Some(cache) = state.balance_cache.as_ref() {
             cache.settle(ctx.tenant_id, reserved_amount, calc_result.amount);
         }
-        return started_at.elapsed().as_millis();
+        return mazbri_core::num::micros_u64(started_at.elapsed());
     }
     let service = &billing_state.billing_service;
     match deliver_usage_event(service, usage_outbox_event, CHARGE_RETRY_ATTEMPTS).await {
@@ -243,7 +243,7 @@ pub(crate) async fn record_usage_charge(
             defer_usage_event(service, *event);
         }
     }
-    started_at.elapsed().as_millis()
+    mazbri_core::num::micros_u64(started_at.elapsed())
 }
 
 /// In-request retries before handing the event to the background retry queue.
@@ -478,9 +478,9 @@ async fn run_post_response_work(
         args.usage_event_produced,
         args.reserved_amount,
     );
-    let ((), billing_record_ms) = tokio::join!(callback_task, billing_task);
+    let ((), billing_record_us) = tokio::join!(callback_task, billing_task);
     let post_elapsed = started_at.elapsed();
-    let post_response_ms = mazbri_core::num::millis_u64(post_elapsed);
+    let post_response_us = mazbri_core::num::micros_u64(post_elapsed);
     let stage_ids = super::stage_log::stage_span("post_response", post_elapsed)
         .product(&args.req.product_id)
         .record_with_parent(parent);
@@ -490,11 +490,11 @@ async fn run_post_response_work(
         &args.stage_ctx,
         &stage_ids,
         "post_response",
-        post_response_ms,
+        post_response_us,
         method = %args.req.method,
         path = %args.req.path,
-        post_response_ms,
-        billing_record_ms,
+        post_response_us,
+        billing_record_us,
         upstream_route = ?args.upstream_route.as_ref().map(|route| (&route.supplier_code, &route.channel_code, &route.upstream_url)),
         message = "Gateway post-response work completed",
     );

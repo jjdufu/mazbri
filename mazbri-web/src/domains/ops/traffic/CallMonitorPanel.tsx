@@ -78,8 +78,9 @@ import { showErrorToast, showWarningToast } from "@/utils/ui/message-guard";
 import { StructuredFilterBar } from "../shared/StructuredFilterBar";
 import { toLocationHref, useOpsRole } from "../shared/opsHelpers";
 import { StageBreakdown } from "./StageBreakdown";
+import { formatStageShare, formatUsAsMs } from "./stage-breakdown";
 
-const NUMERIC_QUERY_KEYS = new Set(["status_code", "duration_ms_gte"]);
+const NUMERIC_QUERY_KEYS = new Set(["status_code", "duration_us_gte"]);
 const TIME_ZONE = "Asia/Shanghai";
 
 const DETAIL_COPYABLE_KEYS = new Set([
@@ -266,8 +267,8 @@ export function CallMonitorPanel({
       if (NUMERIC_QUERY_KEYS.has(key)) {
         const n = Number(value);
         if (!Number.isFinite(n)) continue;
-        if (key === "duration_ms_gte") {
-          out.push({ field: "duration_ms", op: "gte", value: n });
+        if (key === "duration_us_gte") {
+          out.push({ field: "duration_us", op: "gte", value: n });
         } else {
           out.push({ field: key, op: "eq", value: n });
         }
@@ -949,11 +950,21 @@ export function CallMonitorPanel({
                   <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
                     {t("operations.monitoring.columns.statusCode")}
                   </th>
-                  <th className="h-9 px-3 pr-6 text-right font-medium whitespace-nowrap">
+                  <th className="h-9 px-3 text-right font-medium whitespace-nowrap">
                     {mode === "customer"
                       ? t("operations.monitoring.columns.customerLatency")
                       : t("operations.monitoring.columns.upstreamLatency")}
                   </th>
+                  {mode === "customer" && (
+                    <>
+                      <th className="h-9 px-3 text-right font-medium whitespace-nowrap">
+                        {t("operations.monitoring.columns.upstreamLatency")}
+                      </th>
+                      <th className="h-9 px-3 pr-5 text-right font-medium whitespace-nowrap">
+                        {t("operations.monitoring.columns.internalLatency")}
+                      </th>
+                    </>
+                  )}
                   <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
                     {mode === "customer"
                       ? t("operations.monitoring.columns.tenantName")
@@ -988,7 +999,7 @@ export function CallMonitorPanel({
                   const expanded = expandedKeys.has(rowKey);
                   const rowTs = row.timestamp ?? row.response_time;
                   const tip = channelTooltip(row);
-                  const colCount = mode === "customer" ? 10 : 8;
+                  const colCount = mode === "customer" ? 12 : 8;
                   return (
                     <React.Fragment key={rowKey}>
                       <tr className="transition-colors hover:bg-hover-bg/75">
@@ -1014,11 +1025,21 @@ export function CallMonitorPanel({
                             {row.status_code || "—"}
                           </Badge>
                         </td>
-                        <td className="px-3 py-2.5 pr-6 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap">
+                        <td className="px-3 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap">
                           {mode === "customer"
-                            ? `${row.duration_ms} ms`
-                            : `${row.upstream_service_time_ms} ms`}
+                            ? formatUsAsMs(row.duration_us)
+                            : formatUsAsMs(row.upstream_service_time_us)}
                         </td>
+                        {mode === "customer" && (
+                          <>
+                            <td className="px-3 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
+                              {formatUsAsMs(row.upstream_service_time_us)}
+                            </td>
+                            <td className="px-3 py-2.5 pr-5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
+                              {formatUsAsMs(row.internal_us)}
+                            </td>
+                          </>
+                        )}
                         <td className="max-w-[160px] truncate px-3 py-2.5 align-middle">
                           {mode === "customer"
                             ? row.tenant_name || row.tenant_id || "—"
@@ -1078,8 +1099,8 @@ export function CallMonitorPanel({
                               requestId={row.serial_no}
                               traceId={row.trace_id}
                               timestamp={rowTs}
-                              totalDurationMs={
-                                mode === "customer" ? row.duration_ms : undefined
+                              totalDurationUs={
+                                mode === "customer" ? row.duration_us : undefined
                               }
                               onOpenTrace={(tid) => {
                                 if (!canDrillToTrace(rowTs, isAdmin)) return;
@@ -1243,24 +1264,19 @@ export function CallMonitorPanel({
                   </span>
                 </DetailRow>
                 <DetailRow
-                  label={
-                    mode === "customer"
-                      ? t("operations.monitoring.columns.customerLatency")
-                      : t("operations.monitoring.columns.upstreamLatency")
-                  }
+                  label={t("operations.monitoring.detail.labels.totalLatency")}
                 >
-                  <span className="font-mono-tech tabular-nums">
-                    {mode === "customer"
-                      ? `${currentDetail.duration_ms} ms`
-                      : `${currentDetail.upstream_service_time_ms} ms`}
-                  </span>
-                </DetailRow>
-                <DetailRow
-                  label={t("operations.monitoring.detail.labels.internalLatency")}
-                >
-                  <span className="font-mono-tech tabular-nums">
-                    {currentDetail.internal_ms} ms
-                  </span>
+                  <LatencyComposition
+                    durationUs={currentDetail.duration_us}
+                    upstreamUs={currentDetail.upstream_service_time_us}
+                    internalUs={currentDetail.internal_us}
+                    upstreamLabel={t(
+                      "operations.monitoring.detail.labels.upstreamLatency",
+                    )}
+                    internalLabel={t(
+                      "operations.monitoring.detail.labels.internalLatency",
+                    )}
+                  />
                 </DetailRow>
                 <DetailRow
                   label={t(
@@ -1268,7 +1284,7 @@ export function CallMonitorPanel({
                   )}
                 >
                   <span className="font-mono-tech tabular-nums">
-                    {currentDetail.post_response_ms} ms
+                    {formatUsAsMs(currentDetail.post_response_us)}
                   </span>
                 </DetailRow>
                 <DetailRow
@@ -1357,8 +1373,8 @@ export function CallMonitorPanel({
                 timestamp={
                   currentDetail.timestamp ?? currentDetail.response_time
                 }
-                totalDurationMs={
-                  mode === "customer" ? currentDetail.duration_ms : undefined
+                totalDurationUs={
+                  mode === "customer" ? currentDetail.duration_us : undefined
                 }
                 onOpenTrace={(tid) => {
                   const ts =
@@ -1402,6 +1418,65 @@ export function CallMonitorPanel({
           </div>
         )}
       </Drawer>
+    </div>
+  );
+}
+
+function LatencyComposition({
+  durationUs,
+  upstreamUs,
+  internalUs,
+  upstreamLabel,
+  internalLabel,
+}: {
+  durationUs: number;
+  upstreamUs: number;
+  internalUs: number;
+  upstreamLabel: string;
+  internalLabel: string;
+}) {
+  const total = Math.max(0, durationUs);
+  const up = Math.max(0, upstreamUs);
+  const internal = Math.max(0, internalUs);
+  const upPct = total > 0 ? Number(((up / total) * 100).toFixed(1)) : 0;
+  const internalPct =
+    total > 0 ? Number(Math.max(0, 100 - upPct).toFixed(1)) : 0;
+
+  return (
+    <div className="space-y-1.5">
+      <div className="font-mono-tech font-semibold tabular-nums text-foreground">
+        {formatUsAsMs(total)}
+      </div>
+      {total > 0 && (
+        <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
+          {up > 0 && (
+            <div
+              className="h-full bg-primary"
+              style={{ width: `${Math.min(100, upPct)}%` }}
+            />
+          )}
+          {internal > 0 && (
+            <div
+              className="h-full bg-amber-500/80"
+              style={{ width: `${Math.min(100, internalPct)}%` }}
+            />
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground font-mono-tech tabular-nums">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-full bg-primary" />
+          <span>{upstreamLabel}</span>
+          <span className="text-foreground">{formatUsAsMs(up)}</span>
+          {total > 0 && <span>({formatStageShare(upPct)})</span>}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-full bg-amber-500/80" />
+          <span>{internalLabel}</span>
+          <span className="text-foreground">{formatUsAsMs(internal)}</span>
+          {total > 0 && <span>({formatStageShare(internalPct)})</span>}
+        </span>
+      </div>
     </div>
   );
 }

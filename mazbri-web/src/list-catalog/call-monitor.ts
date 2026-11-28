@@ -117,19 +117,19 @@ const FIELD = {
     ops: NUMBER_OPS,
     label_key: "listFilters.fields.upstreamStatusCode",
   },
-  duration_ms: {
-    field: "duration_ms",
+  duration_us: {
+    field: "duration_us",
     value_type: "uint",
     ops: ["eq", "gt", "gte", "lt", "lte", "between"],
-    label_key: "listFilters.fields.durationMs",
-    unit: "ms",
+    label_key: "listFilters.fields.durationUs",
+    unit: "μs",
   },
-  upstream_service_time_ms: {
-    field: "upstream_service_time_ms",
+  upstream_service_time_us: {
+    field: "upstream_service_time_us",
     value_type: "uint",
     ops: ["eq", "gt", "gte", "lt", "lte", "between"],
-    label_key: "listFilters.fields.upstreamServiceTimeMs",
-    unit: "ms",
+    label_key: "listFilters.fields.upstreamServiceTimeUs",
+    unit: "μs",
   },
 } as const satisfies Record<string, FilterFieldDef>;
 
@@ -161,12 +161,12 @@ export const callMonitorCatalog: ResourceFilterCatalog = {
     {
       id: "latency_gt_100",
       label_key: "listFilters.quick.latencyGt100",
-      filters: [{ field: "duration_ms", op: "gt", value: 100 }],
+      filters: [{ field: "duration_us", op: "gt", value: 100_000 }],
     },
     {
       id: "latency_gt_500",
       label_key: "listFilters.quick.latencyGt500",
-      filters: [{ field: "duration_ms", op: "gt", value: 500 }],
+      filters: [{ field: "duration_us", op: "gt", value: 500_000 }],
     },
     ...STATUS_QUICK,
   ],
@@ -187,7 +187,7 @@ export const customerCallMonitorCatalog: ResourceFilterCatalog = {
     FIELD.product_id,
     withLabel(FIELD.channel_code, "operations.monitoring.columns.channelName"),
     withLabel(FIELD.client_ip, "operations.monitoring.columns.requestIp"),
-    withLabel(FIELD.duration_ms, "operations.monitoring.columns.customerLatency"),
+    withLabel(FIELD.duration_us, "operations.monitoring.columns.customerLatency"),
     withLabel(FIELD.status_code, "operations.monitoring.columns.statusCode"),
     FIELD.error_code,
   ],
@@ -195,12 +195,12 @@ export const customerCallMonitorCatalog: ResourceFilterCatalog = {
     {
       id: "latency_gt_100",
       label_key: "listFilters.quick.latencyGt100",
-      filters: [{ field: "duration_ms", op: "gt", value: 100 }],
+      filters: [{ field: "duration_us", op: "gt", value: 100_000 }],
     },
     {
       id: "latency_gt_500",
       label_key: "listFilters.quick.latencyGt500",
-      filters: [{ field: "duration_ms", op: "gt", value: 500 }],
+      filters: [{ field: "duration_us", op: "gt", value: 500_000 }],
     },
     ...STATUS_QUICK,
   ],
@@ -223,7 +223,7 @@ export const upstreamCallMonitorCatalog: ResourceFilterCatalog = {
       "operations.monitoring.columns.channelNameUpstream",
     ),
     withLabel(
-      FIELD.upstream_service_time_ms,
+      FIELD.upstream_service_time_us,
       "operations.monitoring.columns.upstreamLatency",
     ),
     withLabel(FIELD.status_code, "operations.monitoring.columns.statusCode"),
@@ -233,12 +233,12 @@ export const upstreamCallMonitorCatalog: ResourceFilterCatalog = {
     {
       id: "upstream_latency_gt_100",
       label_key: "listFilters.quick.latencyGt100",
-      filters: [{ field: "upstream_service_time_ms", op: "gt", value: 100 }],
+      filters: [{ field: "upstream_service_time_us", op: "gt", value: 100_000 }],
     },
     {
       id: "upstream_latency_gt_500",
       label_key: "listFilters.quick.latencyGt500",
-      filters: [{ field: "upstream_service_time_ms", op: "gt", value: 500 }],
+      filters: [{ field: "upstream_service_time_us", op: "gt", value: 500_000 }],
     },
     ...STATUS_QUICK,
   ],

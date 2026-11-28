@@ -6,30 +6,58 @@
 //! （包住鉴权、限流与处理函数）建立，成功和失败两条访问日志路径读到的是同一份。
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 tokio::task_local! {
     static RETRY_LEDGER: RetryLedger;
 }
 
+#[derive(Debug, Default)]
+struct RetryLedgerInner {
+    reasons: Mutex<Vec<String>>,
+    /// 本次请求累计的上游纯网络等待时间（微秒），覆盖所有渠道尝试、重试与超时。
+    upstream_wire_us: AtomicU64,
+}
+
 #[derive(Debug, Clone, Default)]
-pub struct RetryLedger(Arc<Mutex<Vec<String>>>);
+pub struct RetryLedger(Arc<RetryLedgerInner>);
 
 impl RetryLedger {
     fn push(&self, reason: String) {
         self.0
+            .reasons
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(reason);
+    }
+
+    fn add_upstream_wire_us(&self, us: u64) {
+        if us > 0 {
+            let _ = self
+                .0
+                .upstream_wire_us
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_add(us))
+                });
+        }
     }
 
     /// 已记下的重试原因（按发生顺序）。
     #[must_use]
     pub fn reasons(&self) -> Vec<String> {
         self.0
+            .reasons
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// 已累计的上游网络耗时（微秒）。
+    #[must_use]
+    pub fn upstream_wire_us(&self) -> u64 {
+        self.0.upstream_wire_us.load(Ordering::Relaxed)
     }
 }
 
@@ -43,6 +71,22 @@ pub async fn scope_retry_ledger<F: Future>(future: F) -> (F::Output, RetryLedger
 /// 记一次重发；不在请求作用域内（如单测、后台任务）时忽略。
 pub fn note_retry(reason: &str) {
     let _ = RETRY_LEDGER.try_with(|ledger| ledger.push(reason.to_string()));
+}
+
+/// 累加本次尝试的上游纯网络耗时；不在请求作用域内时忽略。
+pub fn note_upstream_wire(duration: Duration) {
+    let us = mazbri_core::num::micros_u64(duration);
+    if us > 0 {
+        let _ = RETRY_LEDGER.try_with(|ledger| ledger.add_upstream_wire_us(us));
+    }
+}
+
+/// 当前请求已累计的上游网络耗时（微秒）；不在作用域内时为 0。
+#[must_use]
+pub fn current_upstream_wire_us() -> u64 {
+    RETRY_LEDGER
+        .try_with(RetryLedger::upstream_wire_us)
+        .unwrap_or(0)
 }
 
 /// 记 bypass 透传的内部重试：每个原因一项；原因少于次数时用 `upstream_internal` 补齐。
@@ -90,9 +134,23 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn ledger_accumulates_upstream_wire_us_across_attempts() {
+        let ((), ledger) = scope_retry_ledger(async {
+            note_upstream_wire(Duration::from_micros(1_250));
+            note_upstream_wire(Duration::from_micros(3_400));
+            note_upstream_wire(Duration::ZERO);
+            assert_eq!(current_upstream_wire_us(), 4_650);
+        })
+        .await;
+        assert_eq!(ledger.upstream_wire_us(), 4_650);
+    }
+
     #[test]
     fn outside_scope_is_a_no_op() {
         note_retry("transport");
+        note_upstream_wire(Duration::from_millis(5));
         assert_eq!(current_retry_reasons(), Vec::<String>::new());
+        assert_eq!(current_upstream_wire_us(), 0);
     }
 }

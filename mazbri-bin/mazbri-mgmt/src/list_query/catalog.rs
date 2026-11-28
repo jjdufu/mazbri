@@ -229,7 +229,7 @@ const CALL_MONITOR_FIELDS: &[FilterFieldDef] = &[
         sql_expr: "upstream_status_code",
     },
     FilterFieldDef {
-        field: "duration_ms",
+        field: "duration_us",
         value_type: FilterValueType::Uint,
         ops: &[
             FilterOp::Eq,
@@ -241,10 +241,10 @@ const CALL_MONITOR_FIELDS: &[FilterFieldDef] = &[
         ],
         in_q: false,
         requires_time_window: false,
-        sql_expr: "duration_ms",
+        sql_expr: "duration_us",
     },
     FilterFieldDef {
-        field: "upstream_service_time_ms",
+        field: "upstream_service_time_us",
         value_type: FilterValueType::Uint,
         ops: &[
             FilterOp::Eq,
@@ -256,7 +256,7 @@ const CALL_MONITOR_FIELDS: &[FilterFieldDef] = &[
         ],
         in_q: false,
         requires_time_window: false,
-        sql_expr: "upstream_service_time_ms",
+        sql_expr: "upstream_service_time_us",
     },
 ];
 

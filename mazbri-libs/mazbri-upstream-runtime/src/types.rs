@@ -286,7 +286,7 @@ pub struct StageSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageTiming {
     pub name: String,
-    pub ms: u64,
+    pub us: u64,
     pub ok: bool,
 }
 

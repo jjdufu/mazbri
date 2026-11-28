@@ -633,6 +633,7 @@ fn critical_path(
             let covered = i128::from(spans[i].duration_ns) * 100;
             list.len() == 1
                 || child_count(i) > 0
+                || spans[i].span_kind == "SPAN_KIND_CLIENT"
                 || covered < i128::from(parent_ns) * SUMMARY_COVERAGE_PERCENT
         })
         .collect();
@@ -1500,6 +1501,30 @@ mod tests {
                 "auth",
             ]
         );
+    }
+
+    #[test]
+    fn critical_path_keeps_dominant_client_span() {
+        let mut wire = span("upstream_wire", Some("upstream.http"), 350, 10_500);
+        wire.service_name = "mazbri-bypass".to_string();
+        wire.span_kind = "SPAN_KIND_CLIENT".to_string();
+
+        let spans = vec![
+            span("upstream.http", None, 300, 10_550),
+            span("egress_build", Some("upstream.http"), 310, 320),
+            span("upstream_auth", Some("upstream.http"), 330, 340),
+            wire,
+        ];
+        let (ordered, path) = build_tree(spans);
+        assert!(
+            path.iter().any(|id| id == "upstream_wire"),
+            "expected upstream_wire in critical path, got {path:?}"
+        );
+        let wire_node = ordered
+            .iter()
+            .find(|s| s.span_id == "upstream_wire")
+            .expect("wire node");
+        assert!(wire_node.critical);
     }
 
     #[test]

@@ -305,7 +305,7 @@ pub const CALL_MONITOR_FIELDS: &[FieldDef] = &[
         temporal: false,
     },
     FieldDef {
-        field: "duration_ms",
+        field: "duration_us",
         ops: &[
             FilterOp::Eq,
             FilterOp::Gt,
@@ -319,7 +319,7 @@ pub const CALL_MONITOR_FIELDS: &[FieldDef] = &[
         temporal: false,
     },
     FieldDef {
-        field: "upstream_service_time_ms",
+        field: "upstream_service_time_us",
         ops: &[
             FilterOp::Eq,
             FilterOp::Gt,
@@ -398,36 +398,36 @@ pub fn filters_have_timestamp(filters: &[ListFilter]) -> bool {
 
 /// `collect_flat_numeric_filters` 的入参：各个扁平数值过滤条件。
 pub struct FlatNumericFilters {
-    pub duration_ms_gt: Option<u64>,
-    pub duration_ms_gte: Option<u64>,
-    pub duration_ms_lt: Option<u64>,
-    pub duration_ms_lte: Option<u64>,
-    pub duration_ms_eq: Option<u64>,
+    pub duration_us_gt: Option<u64>,
+    pub duration_us_gte: Option<u64>,
+    pub duration_us_lt: Option<u64>,
+    pub duration_us_lte: Option<u64>,
+    pub duration_us_eq: Option<u64>,
     pub status_code_gt: Option<u16>,
     pub status_code_gte: Option<u16>,
     pub status_code_lt: Option<u16>,
     pub status_code_lte: Option<u16>,
     pub status_code_neq: Option<u16>,
-    pub upstream_service_time_ms_gt: Option<u64>,
-    pub upstream_service_time_ms_gte: Option<u64>,
+    pub upstream_service_time_us_gt: Option<u64>,
+    pub upstream_service_time_us_gte: Option<u64>,
 }
 
 /// Collect flat filter params from typed optional fields into `ListFilter` list.
 #[must_use]
 pub fn collect_flat_numeric_filters(params: &FlatNumericFilters) -> Vec<ListFilter> {
     let FlatNumericFilters {
-        duration_ms_gt,
-        duration_ms_gte,
-        duration_ms_lt,
-        duration_ms_lte,
-        duration_ms_eq,
+        duration_us_gt,
+        duration_us_gte,
+        duration_us_lt,
+        duration_us_lte,
+        duration_us_eq,
         status_code_gt,
         status_code_gte,
         status_code_lt,
         status_code_lte,
         status_code_neq,
-        upstream_service_time_ms_gt,
-        upstream_service_time_ms_gte,
+        upstream_service_time_us_gt,
+        upstream_service_time_us_gte,
     } = params;
     let mut out = Vec::new();
     let push_u64 = |out: &mut Vec<ListFilter>, field: &str, op: FilterOp, v: Option<u64>| {
@@ -448,11 +448,11 @@ pub fn collect_flat_numeric_filters(params: &FlatNumericFilters) -> Vec<ListFilt
             });
         }
     };
-    push_u64(&mut out, "duration_ms", FilterOp::Gt, *duration_ms_gt);
-    push_u64(&mut out, "duration_ms", FilterOp::Gte, *duration_ms_gte);
-    push_u64(&mut out, "duration_ms", FilterOp::Lt, *duration_ms_lt);
-    push_u64(&mut out, "duration_ms", FilterOp::Lte, *duration_ms_lte);
-    push_u64(&mut out, "duration_ms", FilterOp::Eq, *duration_ms_eq);
+    push_u64(&mut out, "duration_us", FilterOp::Gt, *duration_us_gt);
+    push_u64(&mut out, "duration_us", FilterOp::Gte, *duration_us_gte);
+    push_u64(&mut out, "duration_us", FilterOp::Lt, *duration_us_lt);
+    push_u64(&mut out, "duration_us", FilterOp::Lte, *duration_us_lte);
+    push_u64(&mut out, "duration_us", FilterOp::Eq, *duration_us_eq);
     push_u16(&mut out, "status_code", FilterOp::Gt, *status_code_gt);
     push_u16(&mut out, "status_code", FilterOp::Gte, *status_code_gte);
     push_u16(&mut out, "status_code", FilterOp::Lt, *status_code_lt);
@@ -460,15 +460,15 @@ pub fn collect_flat_numeric_filters(params: &FlatNumericFilters) -> Vec<ListFilt
     push_u16(&mut out, "status_code", FilterOp::Neq, *status_code_neq);
     push_u64(
         &mut out,
-        "upstream_service_time_ms",
+        "upstream_service_time_us",
         FilterOp::Gt,
-        *upstream_service_time_ms_gt,
+        *upstream_service_time_us_gt,
     );
     push_u64(
         &mut out,
-        "upstream_service_time_ms",
+        "upstream_service_time_us",
         FilterOp::Gte,
-        *upstream_service_time_ms_gte,
+        *upstream_service_time_us_gte,
     );
     out
 }

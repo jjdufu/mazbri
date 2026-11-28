@@ -269,6 +269,9 @@ async fn invoke_bypass(
             .await;
         if let Ok(ref response) = response {
             record_internal_retries(ctx.mode, response.internal_retries, &response.retry_reasons);
+            crate::gateway::retry_ledger::note_upstream_wire(upstream_wire_duration_of(
+                response.upstream_meta.as_ref(),
+            ));
         }
         match response {
             Ok(response) if !response.success => {
@@ -406,6 +409,7 @@ async fn execute_plain_request(
             .execute_request(contract_id, addr, req_to_send)
             .await;
         let wire_duration = call_started.elapsed();
+        crate::gateway::retry_ledger::note_upstream_wire(wire_duration);
         match response {
             Ok(response) => {
                 if !response.success {

@@ -22,21 +22,21 @@ pub struct GatewayHttpPath(pub String);
 #[derive(Debug, Clone)]
 pub struct GatewayRequestTiming {
     pub started_at: Instant,
-    pub auth_ms: u64,
-    pub ratelimit_ms: u64,
-    pub balance_check_ms: u64,
-    pub tenant_validation_ms: u64,
-    pub product_detail_lookup_ms: u64,
-    /// Pure upstream wire time from bypass (`upstream_meta.upstream_wire_ms`); 0 on cache/CBPro hit.
-    pub upstream_ms: u64,
-    pub post_response_ms: u64,
-    pub cache_lookup_ms: u64,
-    pub route_match_ms: u64,
-    pub channel_rl_wait_ms: u64,
-    /// gateway↔bypass RTT minus `upstream_ms`.
-    pub bypass_hop_ms: u64,
-    pub billing_enqueue_ms: u64,
-    pub nonce_ms: u64,
+    pub auth_us: u64,
+    pub ratelimit_us: u64,
+    pub balance_check_us: u64,
+    pub tenant_validation_us: u64,
+    pub product_detail_lookup_us: u64,
+    /// Pure upstream wire time from bypass / ledger (`upstream_wire_us`); 0 on cache hit.
+    pub upstream_us: u64,
+    pub post_response_us: u64,
+    pub cache_lookup_us: u64,
+    pub route_match_us: u64,
+    pub channel_rl_wait_us: u64,
+    /// gateway↔bypass RTT minus `upstream_us`.
+    pub bypass_hop_us: u64,
+    pub billing_enqueue_us: u64,
+    pub nonce_us: u64,
     /// Populated by ratelimit middleware for egress bandwidth settle + usage bytes.
     pub bandwidth_prepaid: Option<BandwidthPrepaid>,
 }
@@ -45,19 +45,19 @@ impl GatewayRequestTiming {
     pub fn new(started_at: Instant) -> Self {
         Self {
             started_at,
-            auth_ms: 0,
-            ratelimit_ms: 0,
-            balance_check_ms: 0,
-            tenant_validation_ms: 0,
-            product_detail_lookup_ms: 0,
-            upstream_ms: 0,
-            post_response_ms: 0,
-            cache_lookup_ms: 0,
-            route_match_ms: 0,
-            channel_rl_wait_ms: 0,
-            bypass_hop_ms: 0,
-            billing_enqueue_ms: 0,
-            nonce_ms: 0,
+            auth_us: 0,
+            ratelimit_us: 0,
+            balance_check_us: 0,
+            tenant_validation_us: 0,
+            product_detail_lookup_us: 0,
+            upstream_us: 0,
+            post_response_us: 0,
+            cache_lookup_us: 0,
+            route_match_us: 0,
+            channel_rl_wait_us: 0,
+            bypass_hop_us: 0,
+            billing_enqueue_us: 0,
+            nonce_us: 0,
             bandwidth_prepaid: None,
         }
     }

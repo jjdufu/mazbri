@@ -75,11 +75,11 @@ struct HandlerCtx<'a> {
 /// 幂等检查结果：重放已完成明文封装或持有 60s 租约继续处理。
 enum IdempotencyStage {
     Replay {
-        ms: u64,
+        us: u64,
         replayed: ReplayedIdempotencyResponse,
     },
     Proceed {
-        ms: u64,
+        us: u64,
         guard: Option<IdempotencyInFlightGuard>,
     },
 }
@@ -92,7 +92,7 @@ struct FetchedResponse {
     from_cache: bool,
     from_cbpro_fallback: bool,
     cache_key: String,
-    cache_lookup_ms: u64,
+    cache_lookup_us: u64,
     cache_lookup_elapsed: Duration,
     /// Full-precision wall duration of `fetch_response` for `OTel` upstream span and hop calculation.
     fetch_wall_duration: Duration,
@@ -319,9 +319,9 @@ async fn run_request_prepare_stage(
     let tenant_validation_started_at = Instant::now();
     let tid_started = Instant::now();
     let tenant_uuid = validate_claims_tenant(args.claims, args.request_id)?;
-    let tenant_id_validation_ms = mazbri_core::num::millis_u64(tid_started.elapsed());
+    let tenant_id_validation_us = mazbri_core::num::micros_u64(tid_started.elapsed());
 
-    let (req, crypto_profile, request_was_encrypted, request_validate_ms) =
+    let (req, crypto_profile, request_was_encrypted, request_validate_us) =
         decrypt_and_validate_payload(DecryptPayloadArgs {
             state: args.state,
             claims: args.claims,
@@ -365,14 +365,14 @@ async fn run_request_prepare_stage(
         }
     };
     match idempotency_stage(&ctx, tenant_uuid).await? {
-        IdempotencyStage::Replay { ms, replayed } => {
+        IdempotencyStage::Replay { us, replayed } => {
             balance_guard.release_now();
             record_prepare_timing(
                 prepare_span,
                 &ctx,
                 request_was_encrypted,
                 tenant_validation_started_at,
-                [tenant_id_validation_ms, request_validate_ms, ms],
+                [tenant_id_validation_us, request_validate_us, us],
                 args.timing,
             );
             Ok(Ok(PreparedRequestOutcome::Replay {
@@ -382,13 +382,13 @@ async fn run_request_prepare_stage(
                 replayed,
             }))
         }
-        IdempotencyStage::Proceed { ms, guard } => {
+        IdempotencyStage::Proceed { us, guard } => {
             record_prepare_timing(
                 prepare_span,
                 &ctx,
                 request_was_encrypted,
                 tenant_validation_started_at,
-                [tenant_id_validation_ms, request_validate_ms, ms],
+                [tenant_id_validation_us, request_validate_us, us],
                 args.timing,
             );
             Ok(Ok(PreparedRequestOutcome::Proceed {
@@ -453,8 +453,8 @@ async fn decrypt_and_validate_payload(
     drop(transport_span);
     let request_validate_started_at = Instant::now();
     req.validate()?;
-    let request_validate_ms = mazbri_core::num::millis_u64(request_validate_started_at.elapsed());
-    Ok((req, crypto_profile, request_was_encrypted, request_validate_ms))
+    let request_validate_us = mazbri_core::num::micros_u64(request_validate_started_at.elapsed());
+    Ok((req, crypto_profile, request_was_encrypted, request_validate_us))
 }
 
 fn record_prepare_timing(
@@ -462,20 +462,20 @@ fn record_prepare_timing(
     ctx: &HandlerCtx<'_>,
     request_was_encrypted: bool,
     started_at: Instant,
-    stage_ms: [u64; 3],
+    stage_us: [u64; 3],
     timing: &mut GatewayRequestTiming,
 ) {
     let elapsed = started_at.elapsed();
-    timing.tenant_validation_ms = mazbri_core::num::millis_u64(elapsed);
+    timing.tenant_validation_us = mazbri_core::num::micros_u64(elapsed);
     log_request_prepare(
         prepare_span,
         ctx,
         request_was_encrypted,
         [
-            stage_ms[0],
-            stage_ms[1],
-            stage_ms[2],
-            timing.tenant_validation_ms,
+            stage_us[0],
+            stage_us[1],
+            stage_us[2],
+            timing.tenant_validation_us,
         ],
     );
 }
@@ -711,7 +711,7 @@ async fn run_route_match_stage(
     let out = resolve_request_cache_key(ctx, tenant_uuid, snapshot_enabled)
         .instrument(route_span)
         .await;
-    timing.route_match_ms = mazbri_core::num::millis_u64(started_at.elapsed());
+    timing.route_match_us = mazbri_core::num::micros_u64(started_at.elapsed());
     out
 }
 
@@ -728,7 +728,7 @@ async fn run_upstream_stage(
         product_id = %ctx.req.product_id,
         tenant_code = %ctx.claims.tenant_code,
         mode = tracing::field::Empty,
-        upstream_wire_ms = tracing::field::Empty,
+        upstream_wire_us = tracing::field::Empty,
     );
     let res = fetch_response(
         ctx,
@@ -861,10 +861,10 @@ async fn build_idempotency_replay_response(
 
 fn emit_replay_access_log(ctx: &HandlerCtx<'_>, args: &ReplayResponseArgs<'_>) {
     let serialized = &args.replayed.serialized;
-    let elapsed_ms = mazbri_core::num::millis_u64(args.timing.started_at.elapsed());
-    let dependency_wait_ms = args.timing.ratelimit_ms
-        + args.timing.balance_check_ms
-        + args.timing.product_detail_lookup_ms;
+    let elapsed_us = mazbri_core::num::micros_u64(args.timing.started_at.elapsed());
+    let dependency_wait_us = args.timing.ratelimit_us
+        + args.timing.balance_check_us
+        + args.timing.product_detail_lookup_us;
     let header_str = |name: &str| {
         args.headers
             .get(name)
@@ -893,11 +893,11 @@ fn emit_replay_access_log(ctx: &HandlerCtx<'_>, args: &ReplayResponseArgs<'_>) {
             user_agent: Some(args.user_agent.to_string()),
         })
         .timing(AccessTimingFields {
-            duration_ms: elapsed_ms,
-            upstream_service_time_ms: Some(0),
-            dependency_wait_ms,
-            internal_ms: elapsed_ms,
-            post_response_ms: 0,
+            duration_us: elapsed_us,
+            upstream_service_time_us: Some(0),
+            dependency_wait_us,
+            internal_us: elapsed_us,
+            post_response_us: 0,
         })
         .billing(AccessBillingFields {
             event_id: args.replayed.epoch_id.to_string(),
@@ -932,14 +932,17 @@ fn record_fetched_timing(
     fetched: &FetchedResponse,
     timing: &mut GatewayRequestTiming,
 ) {
-    timing.cache_lookup_ms = fetched.cache_lookup_ms;
+    timing.cache_lookup_us = fetched.cache_lookup_us;
     let live_upstream = !(fetched.from_cache || fetched.from_cbpro_fallback);
-    let wire_duration = if live_upstream {
+    let ledger_wire_us = super::retry_ledger::current_upstream_wire_us();
+    let wire_duration = if ledger_wire_us > 0 {
+        Duration::from_micros(ledger_wire_us)
+    } else if live_upstream {
         fetched.response.upstream_wire_duration
     } else {
         Duration::ZERO
     };
-    timing.upstream_ms = mazbri_core::num::millis_u64(wire_duration);
+    timing.upstream_us = mazbri_core::num::micros_u64(wire_duration);
     let hop_duration = if live_upstream {
         fetched
             .fetch_wall_duration
@@ -948,23 +951,23 @@ fn record_fetched_timing(
     } else {
         Duration::ZERO
     };
-    timing.bypass_hop_ms = mazbri_core::num::millis_u64(hop_duration);
-    log_upstream_stage(upstream_span, ctx, timing.upstream_ms, fetched);
+    timing.bypass_hop_us = mazbri_core::num::micros_u64(hop_duration);
+    log_upstream_stage(upstream_span, ctx, timing.upstream_us, fetched);
 }
 
 fn log_request_prepare(
     prepare_span: &tracing::Span,
     ctx: &HandlerCtx<'_>,
     request_was_encrypted: bool,
-    stage_ms: [u64; 4],
+    stage_us: [u64; 4],
 ) {
     let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
     let [
-        tenant_id_validation_ms,
-        request_validate_ms,
-        idempotency_ms,
-        tenant_validation_ms,
-    ] = stage_ms;
+        tenant_id_validation_us,
+        request_validate_us,
+        idempotency_us,
+        tenant_validation_us,
+    ] = stage_us;
     let stage_ids = super::stage_log::span_ids_of(prepare_span);
     stage_log!(
         info,
@@ -972,14 +975,14 @@ fn log_request_prepare(
         &StageCtx::new(&request_id, claims, &req.product_id),
         &stage_ids,
         "request_prepare",
-        tenant_validation_ms,
+        tenant_validation_us,
         method = %req.method,
         path = %req.path,
         encrypted_request = request_was_encrypted,
-        tenant_id_validation_ms,
-        request_validate_ms,
-        idempotency_ms,
-        tenant_validation_ms,
+        tenant_id_validation_us,
+        request_validate_us,
+        idempotency_us,
+        tenant_validation_us,
         message = "Gateway request preparation stage completed",
     );
 }
@@ -987,7 +990,7 @@ fn log_request_prepare(
 fn log_upstream_stage(
     upstream_span: &tracing::Span,
     ctx: &HandlerCtx<'_>,
-    upstream_ms: u64,
+    upstream_us: u64,
     fetched: &FetchedResponse,
 ) {
     let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
@@ -1003,8 +1006,8 @@ fn log_upstream_stage(
     };
     upstream_span.record("mode", route.map_or("", |r| r.upstream_mode.as_str()));
     upstream_span.record(
-        "upstream_wire_ms",
-        i64::try_from(upstream_ms).unwrap_or(i64::MAX),
+        "upstream_wire_us",
+        i64::try_from(upstream_us).unwrap_or(i64::MAX),
     );
     if !(200..300).contains(&status) {
         super::stage_log::mark_stage_span_failed(upstream_span, "upstream");
@@ -1016,10 +1019,10 @@ fn log_upstream_stage(
         &StageCtx::new(&request_id, claims, &req.product_id).route(route),
         &stage_ids,
         "upstream",
-        upstream_ms,
+        upstream_us,
         method = %req.method,
         path = %req.path,
-        upstream_service_time_ms = upstream_ms,
+        upstream_service_time_us = upstream_us,
         from_cache = fetched.from_cache,
         upstream_mode = %route.map_or("", |r| r.upstream_mode.as_str()),
         contract_id = %route.map_or("", |r| r.contract_id.as_str()),
@@ -1077,20 +1080,20 @@ fn log_transport_stage(
             method = %req.method,
             path = %req.path,
             encrypted_request = true,
-            transport_profile_ms = crypto_timing.transport_profile,
-            transport_total_ms = crypto_timing.transport_total,
-            crypto_total_ms = crypto_timing.transport_total,
-            crypto_profile_ms = crypto_timing.transport_profile,
-            crypto_envelope_ms = crypto_timing.envelope,
-            crypto_preflight_ms = crypto_timing.preflight,
-            crypto_nonce_ms = crypto_timing.nonce,
-            crypto_tenant_key_ms = crypto_timing.tenant_key,
-            crypto_tenant_key_db_ms = crypto_timing.tenant_key_db,
-            crypto_tenant_key_root_material_ms = crypto_timing.tenant_key_root_material,
-            crypto_tenant_key_local_ms = crypto_timing.tenant_key_local,
-            crypto_signature_ms = crypto_timing.signature,
-            crypto_decrypt_ms = crypto_timing.decrypt,
-            crypto_parse_ms = crypto_timing.parse,
+            transport_profile_us = crypto_timing.transport_profile,
+            transport_total_us = crypto_timing.transport_total,
+            crypto_total_us = crypto_timing.transport_total,
+            crypto_profile_us = crypto_timing.transport_profile,
+            crypto_envelope_us = crypto_timing.envelope,
+            crypto_preflight_us = crypto_timing.preflight,
+            crypto_nonce_us = crypto_timing.nonce,
+            crypto_tenant_key_us = crypto_timing.tenant_key,
+            crypto_tenant_key_db_us = crypto_timing.tenant_key_db,
+            crypto_tenant_key_root_material_us = crypto_timing.tenant_key_root_material,
+            crypto_tenant_key_local_us = crypto_timing.tenant_key_local,
+            crypto_signature_us = crypto_timing.signature,
+            crypto_decrypt_us = crypto_timing.decrypt,
+            crypto_parse_us = crypto_timing.parse,
             message = "Gateway transport stage completed",
         );
     } else {
@@ -1104,8 +1107,8 @@ fn log_transport_stage(
             method = %req.method,
             path = %req.path,
             encrypted_request = false,
-            transport_profile_ms = crypto_timing.transport_profile,
-            transport_total_ms = crypto_timing.transport_total,
+            transport_profile_us = crypto_timing.transport_profile,
+            transport_total_us = crypto_timing.transport_total,
             message = "Gateway transport stage completed",
         );
     }
@@ -1118,7 +1121,7 @@ async fn idempotency_stage(
     let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
     let Some(fingerprint) = req.fingerprint.as_deref().filter(|fp| !fp.trim().is_empty()) else {
         return Ok(IdempotencyStage::Proceed {
-            ms: 0,
+            us: 0,
             guard: None,
         });
     };
@@ -1143,7 +1146,7 @@ async fn idempotency_stage(
         }
     };
     let idempotency_elapsed = idempotency_started_at.elapsed();
-    let idempotency_ms = mazbri_core::num::millis_u64(idempotency_elapsed);
+    let idempotency_us = mazbri_core::num::micros_u64(idempotency_elapsed);
     let stage_ids = super::stage_log::span_ids_of(&idem_span);
     drop(idem_span);
     match outcome {
@@ -1154,7 +1157,7 @@ async fn idempotency_stage(
                 &StageCtx::new(&request_id, claims, &req.product_id),
                 &stage_ids,
                 "idempotency",
-                idempotency_ms,
+                idempotency_us,
                 method = %req.method,
                 path = %req.path,
                 fingerprint = %fingerprint,
@@ -1162,7 +1165,7 @@ async fn idempotency_stage(
                 message = "Gateway idempotency replay of completed fingerprint",
             );
             Ok(IdempotencyStage::Replay {
-                ms: idempotency_ms,
+                us: idempotency_us,
                 replayed,
             })
         }
@@ -1173,7 +1176,7 @@ async fn idempotency_stage(
                 &StageCtx::new(&request_id, claims, &req.product_id),
                 &stage_ids,
                 "idempotency",
-                idempotency_ms,
+                idempotency_us,
                 method = %req.method,
                 path = %req.path,
                 fingerprint = %fingerprint,
@@ -1181,7 +1184,7 @@ async fn idempotency_stage(
                 message = "Gateway idempotency stage completed",
             );
             Ok(IdempotencyStage::Proceed {
-                ms: idempotency_ms,
+                us: idempotency_us,
                 guard: Some(guard),
             })
         }
@@ -1219,7 +1222,7 @@ async fn resolve_product_detail(
         },
     };
     let product_detail_lookup_elapsed = product_detail_lookup_started_at.elapsed();
-    timing.product_detail_lookup_ms = mazbri_core::num::millis_u64(product_detail_lookup_elapsed);
+    timing.product_detail_lookup_us = mazbri_core::num::micros_u64(product_detail_lookup_elapsed);
     if tenant_product_detail.is_none() {
         super::stage_log::mark_stage_span_failed(&prod_span, "product_detail_lookup");
     }
@@ -1231,10 +1234,10 @@ async fn resolve_product_detail(
         &StageCtx::new(&request_id, claims, &req.product_id),
         &stage_ids,
         "product_detail_lookup",
-        timing.product_detail_lookup_ms,
+        timing.product_detail_lookup_us,
         method = %req.method,
         path = %req.path,
-        product_detail_lookup_ms = timing.product_detail_lookup_ms,
+        product_detail_lookup_us = timing.product_detail_lookup_us,
         message = "Gateway product detail lookup stage completed",
     );
     tenant_product_detail.ok_or_else(|| {
@@ -1282,7 +1285,7 @@ async fn fetch_response(
     } else {
         (None, Duration::ZERO, super::stage_log::StageSpanIds::default())
     };
-    let cache_lookup_ms = mazbri_core::num::millis_u64(cache_lookup_elapsed);
+    let cache_lookup_us = mazbri_core::num::micros_u64(cache_lookup_elapsed);
     if let Some(cached) = cache_hit {
         let matched_route =
             super::execution::match_primary_route_metadata(&state.proxy_state, claims, req);
@@ -1292,7 +1295,7 @@ async fn fetch_response(
             &StageCtx::new(&request_id, claims, &req.product_id).route(matched_route.as_ref()),
             &cache_stage_ids,
             "response_cache",
-            cache_lookup_ms,
+            cache_lookup_us,
             path = %req.path,
             cache_key = %cache_key,
             message = "Gateway response cache hit",
@@ -1305,7 +1308,7 @@ async fn fetch_response(
             from_cache: true,
             from_cbpro_fallback: false,
             cache_key,
-            cache_lookup_ms,
+            cache_lookup_us,
             cache_lookup_elapsed,
             fetch_wall_duration,
         });
@@ -1329,7 +1332,7 @@ async fn fetch_response(
                 from_cache: false,
                 from_cbpro_fallback: resp.from_cbpro_fallback,
                 cache_key,
-                cache_lookup_ms,
+                cache_lookup_us,
                 cache_lookup_elapsed,
                 fetch_wall_duration,
             })
@@ -1408,7 +1411,7 @@ fn serialize_stage(
         }
     };
     let response_serialize_elapsed = response_serialize_started_at.elapsed();
-    let response_serialize_ms = mazbri_core::num::millis_u64(response_serialize_elapsed);
+    let response_serialize_us = mazbri_core::num::micros_u64(response_serialize_elapsed);
     let stage_ids = super::stage_log::span_ids_of(&ser_span);
     drop(ser_span);
     stage_log!(
@@ -1417,7 +1420,7 @@ fn serialize_stage(
         &StageCtx::new(&request_id, claims, &req.product_id),
         &stage_ids,
         "response_serialize",
-        response_serialize_ms,
+        response_serialize_us,
         method = %req.method,
         path = %req.path,
         response_body_kind = serialized_response.body_kind,
@@ -1494,7 +1497,7 @@ async fn encrypt_stage(
         }
     };
     let response_encrypt_elapsed = response_encrypt_started_at.elapsed();
-    let response_encrypt_ms = mazbri_core::num::millis_u64(response_encrypt_elapsed);
+    let response_encrypt_us = mazbri_core::num::micros_u64(response_encrypt_elapsed);
     let stage_ids = super::stage_log::span_ids_of(&enc_span);
     drop(enc_span);
     stage_log!(
@@ -1503,10 +1506,10 @@ async fn encrypt_stage(
         &StageCtx::new(&request_id, claims, &req.product_id),
         &stage_ids,
         "response_encrypt",
-        response_encrypt_ms,
+        response_encrypt_us,
         method = %req.method,
         path = %req.path,
-        response_encrypt_ms,
+        response_encrypt_us,
         message = "Gateway response encryption stage completed",
     );
     Ok(Some(encrypted))
@@ -1519,8 +1522,8 @@ fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'_>) {
     let billing_enqueue_started = Instant::now();
     let (usage_event, usage_event_produced, billing_fields) =
         prepare_usage_event(ctx, done, service_total_ms);
-    done.timing.billing_enqueue_ms =
-        mazbri_core::num::millis_u64(billing_enqueue_started.elapsed());
+    done.timing.billing_enqueue_us =
+        mazbri_core::num::micros_u64(billing_enqueue_started.elapsed());
     let stage_ctx = StageCtx::new(&ctx.request_id, ctx.claims, &req.product_id)
         .route(fetched.upstream_route.as_ref());
     spawn_post_response_tasks(
@@ -1551,22 +1554,31 @@ fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'_>) {
     );
     let timing = &*done.timing;
     let elapsed = timing.started_at.elapsed();
-    let customer_total_ms = mazbri_core::num::millis_u64(elapsed);
-    let dependency_wait_ms =
-        timing.ratelimit_ms + timing.balance_check_ms + timing.product_detail_lookup_ms;
+    let duration_us = mazbri_core::num::micros_u64(elapsed);
+    let dependency_wait_us =
+        timing.ratelimit_us + timing.balance_check_us + timing.product_detail_lookup_us;
     let live_upstream = !(fetched.from_cache || fetched.from_cbpro_fallback);
-    let wire_duration = if live_upstream {
-        fetched.response.upstream_wire_duration
+    let ledger_wire_us = super::retry_ledger::current_upstream_wire_us();
+    let raw_wire_us = if ledger_wire_us > 0 {
+        ledger_wire_us
+    } else if live_upstream {
+        mazbri_core::num::micros_u64(fetched.response.upstream_wire_duration)
     } else {
-        Duration::ZERO
+        0
     };
-    let internal_duration = elapsed.saturating_sub(wire_duration);
-    let internal_ms = mazbri_core::num::millis_u64(internal_duration);
+    let upstream_service_time_us = raw_wire_us.min(duration_us);
+    let internal_us = duration_us.saturating_sub(upstream_service_time_us);
     let upstream_mode = fetched
         .upstream_route
         .as_ref()
         .map_or("unknown", |r| r.upstream_mode.as_str());
-    observe_proxy_histograms(req, upstream_mode, elapsed, internal_duration, wire_duration);
+    observe_proxy_histograms(
+        req,
+        upstream_mode,
+        elapsed,
+        Duration::from_micros(internal_us),
+        Duration::from_micros(upstream_service_time_us),
+    );
     let stage_ids = super::stage_log::current_stage_span_ids();
     if super::stage_log::always_log_stage() {
         stage_log!(
@@ -1575,36 +1587,32 @@ fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'_>) {
             &stage_ctx,
             &stage_ids,
             "platform_summary",
-            customer_total_ms,
-            duration_ms = customer_total_ms,
-            platform_local_ms = internal_ms,
-            upstream_wait_ms = timing.upstream_ms,
-            dependency_wait_ms,
-            balance_check_ms = timing.balance_check_ms,
-            ratelimit_ms = timing.ratelimit_ms,
-            product_detail_lookup_ms = timing.product_detail_lookup_ms,
-            cache_lookup_ms = timing.cache_lookup_ms,
-            route_match_ms = timing.route_match_ms,
-            channel_rl_wait_ms = timing.channel_rl_wait_ms,
-            bypass_hop_ms = timing.bypass_hop_ms,
-            billing_enqueue_ms = timing.billing_enqueue_ms,
-            nonce_ms = timing.nonce_ms,
-            message = "Gateway platform timing summary (upstream_ms = pure wire; internal_ms = total - upstream_ms)",
+            duration_us,
+            duration_us,
+            platform_local_us = internal_us,
+            upstream_wait_us = upstream_service_time_us,
+            dependency_wait_us,
+            balance_check_us = timing.balance_check_us,
+            ratelimit_us = timing.ratelimit_us,
+            product_detail_lookup_us = timing.product_detail_lookup_us,
+            cache_lookup_us = timing.cache_lookup_us,
+            route_match_us = timing.route_match_us,
+            channel_rl_wait_us = timing.channel_rl_wait_us,
+            bypass_hop_us = timing.bypass_hop_us,
+            billing_enqueue_us = timing.billing_enqueue_us,
+            nonce_us = timing.nonce_us,
+            message = "Gateway platform timing summary (upstream_wait_us = pure wire; platform_local_us = duration_us - upstream_wait_us)",
         );
     }
     emit_gateway_access_log(
         ctx,
         done,
         AccessTimingFields {
-            duration_ms: customer_total_ms,
-            upstream_service_time_ms: Some(if fetched.from_cache || fetched.from_cbpro_fallback {
-                0
-            } else {
-                timing.upstream_ms
-            }),
-            dependency_wait_ms,
-            internal_ms,
-            post_response_ms: timing.post_response_ms,
+            duration_us,
+            upstream_service_time_us: Some(upstream_service_time_us),
+            dependency_wait_us,
+            internal_us,
+            post_response_us: timing.post_response_us,
         },
         billing_fields,
     );

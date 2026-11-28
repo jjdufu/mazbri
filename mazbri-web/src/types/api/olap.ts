@@ -79,8 +79,8 @@ export interface SlowRow {
   product_id: string;
   channel_code: string;
   status_code: number;
-  duration_ms: number;
-  upstream_service_time_ms: number;
+  duration_us: number;
+  upstream_service_time_us: number;
   error_code: string;
 }
 
@@ -89,8 +89,8 @@ export interface ExemplarRow {
   ts: number;
   trace_id: string;
   request_id: string;
-  value_ms: number;
-  p99_ms: number;
+  value_us: number;
+  p99_us: number;
 }
 
 export interface ErrorCellRow {

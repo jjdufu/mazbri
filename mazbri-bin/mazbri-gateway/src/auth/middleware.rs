@@ -203,17 +203,17 @@ fn log_auth_stage(
     encrypted_request: bool,
 ) {
     let auth_elapsed = started_at.elapsed();
-    let auth_stage_ms = mazbri_core::num::millis_u64(auth_elapsed);
+    let auth_stage_us = mazbri_core::num::micros_u64(auth_elapsed);
     mazbri_core::trace_spans::set_span_attr(auth_span, "tenant_code", claims.tenant_code.clone());
     let stage_ids = crate::gateway::stage_log::span_ids_of(auth_span);
-    if crate::gateway::stage_log::should_log_stage_info(auth_stage_ms) {
+    if crate::gateway::stage_log::should_log_stage_info(auth_stage_us) {
         stage_log!(
             info,
             "gateway.stage",
             &StageCtx::new(request_id, claims, ""),
             &stage_ids,
             "auth",
-            auth_stage_ms,
+            auth_stage_us,
             auth_mode = "bearer",
             kid = kid,
             encrypted_request,
@@ -360,7 +360,7 @@ async fn jwt_auth_stage(
         parts.extensions.insert(tenant_context);
     }
     if let Some(timing) = parts.extensions.get_mut::<GatewayRequestTiming>() {
-        timing.auth_ms = mazbri_core::num::millis_u64(started_at.elapsed());
+        timing.auth_us = mazbri_core::num::micros_u64(started_at.elapsed());
     }
     let encrypted_request = matches!(
         parts.extensions.get::<GatewayRequestPayload>(),
@@ -471,7 +471,7 @@ pub async fn ratelimit_middleware(
                 request_bytes,
             })
     });
-    timing.ratelimit_ms = mazbri_core::num::millis_u64(stage_start.elapsed());
+    timing.ratelimit_us = mazbri_core::num::micros_u64(stage_start.elapsed());
     match decision {
         LocalRateLimitDecision::Allow {
             policy_version,
@@ -543,9 +543,9 @@ fn log_ratelimit_allow_stage(
     rl_elapsed: std::time::Duration,
     prepaid: BandwidthPrepaid,
 ) {
-    let rl_ms = mazbri_core::num::millis_u64(rl_elapsed);
+    let rl_us = mazbri_core::num::micros_u64(rl_elapsed);
     let stage_ids = crate::gateway::stage_log::span_ids_of(rl_span);
-    if crate::gateway::stage_log::should_log_stage_info(rl_ms) {
+    if crate::gateway::stage_log::should_log_stage_info(rl_us) {
         stage_log!(
             info,
             "gateway.stage",
@@ -557,7 +557,7 @@ fn log_ratelimit_allow_stage(
             ),
             &stage_ids,
             "ratelimit",
-            rl_ms,
+            rl_us,
             api_endpoint = %api_endpoint,
             policy_version = prepaid.policy_version,
             snapshot_age_ms = prepaid.snapshot_age_ms,
@@ -603,7 +603,7 @@ fn build_ratelimit_deny_rejection(
             "Client IP rate limit triggered on untrusted proxy peer carrying X-Forwarded-For/X-Real-IP; configure server.trusted_proxies if behind a reverse proxy"
         );
     }
-    let rl_ms = mazbri_core::num::millis_u64(deny.rl_elapsed);
+    let rl_us = mazbri_core::num::micros_u64(deny.rl_elapsed);
     crate::gateway::stage_log::mark_stage_span_failed(rl_span, "ratelimit");
     let stage_ids = crate::gateway::stage_log::span_ids_of(rl_span);
     stage_log!(
@@ -617,7 +617,7 @@ fn build_ratelimit_deny_rejection(
         ),
         &stage_ids,
         "ratelimit",
-        rl_ms,
+        rl_us,
         api_endpoint = %deny.api_endpoint,
         policy_version = deny.policy_version,
         retry_after_ms = deny.retry_after_ms,

@@ -38,15 +38,15 @@ pub struct RequestLogQueryRequest {
     #[serde(default)]
     pub filters: Option<String>,
     #[serde(default)]
-    pub duration_ms_gt: Option<u64>,
+    pub duration_us_gt: Option<u64>,
     #[serde(default)]
-    pub duration_ms_gte: Option<u64>,
+    pub duration_us_gte: Option<u64>,
     #[serde(default)]
-    pub duration_ms_lt: Option<u64>,
+    pub duration_us_lt: Option<u64>,
     #[serde(default)]
-    pub duration_ms_lte: Option<u64>,
+    pub duration_us_lte: Option<u64>,
     #[serde(default)]
-    pub duration_ms_eq: Option<u64>,
+    pub duration_us_eq: Option<u64>,
     #[serde(default)]
     pub status_code_gt: Option<u16>,
     #[serde(default)]
@@ -58,9 +58,9 @@ pub struct RequestLogQueryRequest {
     #[serde(default)]
     pub status_code_neq: Option<u16>,
     #[serde(default)]
-    pub upstream_service_time_ms_gt: Option<u64>,
+    pub upstream_service_time_us_gt: Option<u64>,
     #[serde(default)]
-    pub upstream_service_time_ms_gte: Option<u64>,
+    pub upstream_service_time_us_gte: Option<u64>,
     #[serde(default)]
     pub request_id: Option<String>,
     #[serde(default)]
@@ -211,13 +211,13 @@ pub struct RequestLogItem {
     pub path: String,
     pub route_template: String,
     pub status_code: u16,
-    pub duration_ms: u64,
+    pub duration_us: u64,
     pub upstream_host: String,
     pub upstream_status_code: u16,
-    pub upstream_service_time_ms: u64,
-    pub dependency_wait_ms: u64,
-    pub internal_ms: u64,
-    pub post_response_ms: u64,
+    pub upstream_service_time_us: u64,
+    pub dependency_wait_us: u64,
+    pub internal_us: u64,
+    pub post_response_us: u64,
     pub request_bytes: u64,
     pub response_bytes: u64,
     pub client_ip: String,
@@ -264,13 +264,13 @@ impl From<RequestLogEntry> for RequestLogItem {
             path: entry.path,
             route_template: entry.route_template,
             status_code: entry.status_code,
-            duration_ms: entry.duration_ms,
+            duration_us: entry.duration_us,
             upstream_host: entry.upstream_host,
             upstream_status_code: entry.upstream_status_code,
-            upstream_service_time_ms: entry.upstream_service_time_ms,
-            dependency_wait_ms: entry.dependency_wait_ms,
-            internal_ms: entry.internal_ms,
-            post_response_ms: entry.post_response_ms,
+            upstream_service_time_us: entry.upstream_service_time_us,
+            dependency_wait_us: entry.dependency_wait_us,
+            internal_us: entry.internal_us,
+            post_response_us: entry.post_response_us,
             request_bytes: entry.request_bytes,
             response_bytes: entry.response_bytes,
             client_ip: entry.client_ip,
@@ -326,18 +326,18 @@ pub(super) fn parse_request_filters(
         .map_err(list_query_error)?;
     filters.extend(mazbri_analytics::list_query::collect_flat_numeric_filters(
         &mazbri_analytics::list_query::FlatNumericFilters {
-            duration_ms_gt: req.duration_ms_gt,
-            duration_ms_gte: req.duration_ms_gte,
-            duration_ms_lt: req.duration_ms_lt,
-            duration_ms_lte: req.duration_ms_lte,
-            duration_ms_eq: req.duration_ms_eq,
+            duration_us_gt: req.duration_us_gt,
+            duration_us_gte: req.duration_us_gte,
+            duration_us_lt: req.duration_us_lt,
+            duration_us_lte: req.duration_us_lte,
+            duration_us_eq: req.duration_us_eq,
             status_code_gt: req.status_code_gt,
             status_code_gte: req.status_code_gte,
             status_code_lt: req.status_code_lt,
             status_code_lte: req.status_code_lte,
             status_code_neq: req.status_code_neq,
-            upstream_service_time_ms_gt: req.upstream_service_time_ms_gt,
-            upstream_service_time_ms_gte: req.upstream_service_time_ms_gte,
+            upstream_service_time_us_gt: req.upstream_service_time_us_gt,
+            upstream_service_time_us_gte: req.upstream_service_time_us_gte,
         },
     ));
     mazbri_analytics::list_query::validate_filters(&filters).map_err(list_query_error)?;

@@ -226,11 +226,11 @@ impl ClickHouseClient {
         };
 
         tracing::debug!(
-            "Aggregated request logs: total={}, avg_duration={:.2}ms, avg_upstream_service_time={:.2}ms, avg_dependency_wait={:.2}ms, routes={}, statuses={}, time_buckets={}",
+            "Aggregated request logs: total={}, avg_duration={:.2}us, avg_upstream_service_time={:.2}us, avg_dependency_wait={:.2}us, routes={}, statuses={}, time_buckets={}",
             summary.total,
-            summary.avg_duration_ms,
-            summary.avg_upstream_service_time_ms,
-            summary.avg_dependency_wait_ms,
+            summary.avg_duration_us,
+            summary.avg_upstream_service_time_us,
+            summary.avg_dependency_wait_us,
             by_route.len(),
             by_status.len(),
             by_time.len()
@@ -268,11 +268,11 @@ fn assemble_aggregation(
         period_start: params.start_time,
         period_end: params.end_time,
         total_requests: summary.total,
-        avg_duration_ms: summary.avg_duration_ms,
-        avg_upstream_service_time_ms: summary.avg_upstream_service_time_ms,
-        avg_dependency_wait_ms: summary.avg_dependency_wait_ms,
-        avg_internal_ms: summary.avg_internal_ms,
-        avg_post_response_ms: summary.avg_post_response_ms,
+        avg_duration_us: summary.avg_duration_us,
+        avg_upstream_service_time_us: summary.avg_upstream_service_time_us,
+        avg_dependency_wait_us: summary.avg_dependency_wait_us,
+        avg_internal_us: summary.avg_internal_us,
+        avg_post_response_us: summary.avg_post_response_us,
         by_route,
         by_status,
         by_time,

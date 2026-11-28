@@ -392,7 +392,7 @@ struct UpstreamAggRow {
 fn upstream_sql() -> &'static str {
     "SELECT supplier_code, toUInt64(count()) AS calls, \
      toUInt64(countIf(status_code >= 500 OR error_class IN ('timeout','upstream_error','connect_error'))) AS errors, \
-     toFloat64(quantileTDigest(0.99)(duration_ms)) AS p99_ms \
+     toFloat64(quantileTDigest(0.99)(duration_us)) / 1000.0 AS p99_ms \
      FROM request_logs FINAL \
      WHERE event_target = 'bypass' \
        AND timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \

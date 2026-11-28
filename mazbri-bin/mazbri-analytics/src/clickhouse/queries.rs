@@ -249,7 +249,7 @@ pub fn build_request_log_conditions(params: &RequestLogQueryParams) -> Result<Ve
 
 const REQUEST_LOG_SELECT_COLS: &str = "timestamp, `service`, host, instance_id, event_target, message, request_id, trace_id, span_id, parent_span_id, \
          tenant_id, tenant_code, product_id, supplier_id, supplier_code, channel_id, channel_code, attempt_order, method, protocol, host_header, path, route_template, \
-         status_code, duration_ms, upstream_host, upstream_status_code, upstream_service_time_ms, dependency_wait_ms, internal_ms, post_response_ms, request_bytes, response_bytes, client_ip, xff, user_agent, cache_hit, fallback_used, retry_count, error_code, error_stage, response_flags, \
+         status_code, duration_us, upstream_host, upstream_status_code, upstream_service_time_us, dependency_wait_us, internal_us, post_response_us, request_bytes, response_bytes, client_ip, xff, user_agent, cache_hit, fallback_used, retry_count, error_code, error_stage, response_flags, \
          error_source, retry_reasons, api_key_id, client_request_id, upstream_request_id, log_file, raw";
 
 #[must_use]
@@ -368,7 +368,7 @@ pub fn build_request_stages_sql(request_ids: &[String]) -> Result<BoundCond> {
     let placeholders = vec!["?"; binds.len()].join(", ");
     Ok(BoundCond {
         sql: format!(
-            "SELECT timestamp, `service`, event_target, request_id, attempt_order, stage_name, stage_ms, \
+            "SELECT timestamp, `service`, event_target, request_id, attempt_order, stage_name, stage_us, \
              status_code, error_code, error_stage, toString(upstream_mode) AS upstream_mode, toString(result) AS result \
              FROM request_stage_logs FINAL WHERE request_id IN ({placeholders}) \
              ORDER BY request_id, timestamp, attempt_order LIMIT {MAX_STAGE_ROWS}"
@@ -414,11 +414,11 @@ pub fn build_aggregation_summary_sql(where_clause: &BoundCond) -> BoundCond {
     BoundCond {
         sql: format!(
             "SELECT toUInt64(count()) AS total, \
-            ifNotFinite(AVG(duration_ms), 0) AS avg_duration_ms, \
-            ifNotFinite(AVG(upstream_service_time_ms), 0) AS avg_upstream_service_time_ms, \
-            ifNotFinite(AVG(dependency_wait_ms), 0) AS avg_dependency_wait_ms, \
-            ifNotFinite(AVG(internal_ms), 0) AS avg_internal_ms, \
-            ifNotFinite(AVG(post_response_ms), 0) AS avg_post_response_ms \
+            ifNotFinite(AVG(duration_us), 0) AS avg_duration_us, \
+            ifNotFinite(AVG(upstream_service_time_us), 0) AS avg_upstream_service_time_us, \
+            ifNotFinite(AVG(dependency_wait_us), 0) AS avg_dependency_wait_us, \
+            ifNotFinite(AVG(internal_us), 0) AS avg_internal_us, \
+            ifNotFinite(AVG(post_response_us), 0) AS avg_post_response_us \
             FROM request_logs FINAL{}",
             where_clause.sql
         ),
@@ -518,7 +518,7 @@ pub fn build_upstream_usage_summary_bound(
                 toUInt64({SQL_COUNT_SUCCESSES}) AS success_calls, \
                 toUInt64({SQL_COUNT_FAILURES}) AS failed_calls, \
                 toUInt64(sum(request_bytes + response_bytes)) AS total_payload_bytes, \
-                toUInt64(sum(duration_ms)) AS total_latency_ms \
+                toUInt64(intDiv(sum(duration_us), 1000)) AS total_latency_ms \
              FROM request_logs FINAL \
              WHERE {where_clause} \
              GROUP BY supplier_id, supplier_code, channel_id, channel_code"
@@ -570,7 +570,7 @@ pub fn build_upstream_hourly_usage_bound(
                 toUInt64({SQL_COUNT_SUCCESSES}) AS success_calls, \
                 toUInt64({SQL_COUNT_FAILURES}) AS failed_calls, \
                 toUInt64(sum(request_bytes + response_bytes)) AS total_payload_bytes, \
-                toUInt64(sum(duration_ms)) AS total_latency_ms \
+                toUInt64(intDiv(sum(duration_us), 1000)) AS total_latency_ms \
              FROM request_logs FINAL \
              WHERE {where_clause} \
              GROUP BY window_start_unix, supplier_id, supplier_code, channel_id, channel_code \

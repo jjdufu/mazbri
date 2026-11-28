@@ -433,8 +433,9 @@
         "channelNameUpstream": "上游/通道",
         "responseTime": "时间戳",
         "requestIp": "请求 IP",
-        "customerLatency": "耗时",
-        "upstreamLatency": "耗时",
+        "customerLatency": "总耗时",
+        "upstreamLatency": "上游耗时",
+        "internalLatency": "平台耗时",
         "statusCode": "返回码",
         "responseResult": "响应"
       },
@@ -483,8 +484,10 @@
           "channelName": "通道名称",
           "responseTime": "响应时间",
           "latency": "时延",
-          "internalLatency": "内部处理耗时",
-          "postResponseLatency": "后置耗时",
+          "totalLatency": "总耗时",
+          "upstreamLatency": "上游耗时",
+          "internalLatency": "平台耗时",
+          "postResponseLatency": "异步后处理",
           "statusCode": "返回码",
           "requestIp": "请求 IP",
           "responseResult": "响应结果",
@@ -4379,8 +4382,8 @@
       "errorCode": "错误码",
       "statusCode": "状态码",
       "upstreamStatusCode": "上游状态码",
-      "durationMs": "时延",
-      "upstreamServiceTimeMs": "上游时延",
+      "durationUs": "总耗时",
+      "upstreamServiceTimeUs": "上游耗时",
       "name": "名称",
       "contactEmail": "联系邮箱",
       "contactPerson": "联系人",
@@ -4918,7 +4921,38 @@
         "billing": "计费流水",
         "upstreamDuration": "上游耗时 (ms)",
         "outbox": "落账状态",
-        "relatedRecords": "关联记录"
+        "relatedRecords": "关联记录",
+        "attribution": "耗时归因",
+        "views": {
+          "journey": "流程",
+          "ranking": "排行",
+          "waterfall": "瀑布"
+        },
+        "buckets": {
+          "upstream": "上游网络",
+          "transit": "跨服传输",
+          "storage": "存储依赖",
+          "gateway": "网关自身",
+          "bypass": "Bypass 自身",
+          "other": "其他"
+        },
+        "journey": {
+          "ingress": "请求接入与校验",
+          "cache": "响应缓存",
+          "upstream": "上游调用",
+          "egress": "响应返回",
+          "service": "服务处理",
+          "asyncBilling": "异步计费",
+          "asyncCount": "{count} 条关联链路"
+        },
+        "inspect": "详情",
+        "businessAttrs": "业务属性",
+        "technicalAttrs": "技术参数",
+        "ranking": {
+          "excludeUpstream": "排除上游",
+          "operation": "操作",
+          "share": "占比"
+        }
       },
       "billing": {
         "retries": "重试",

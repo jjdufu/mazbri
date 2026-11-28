@@ -280,9 +280,9 @@ impl Metric {
     fn expr(self) -> &'static str {
         match self {
             Self::Count => "toFloat64(countMerge(c))",
-            Self::P50 => "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[1])",
-            Self::P95 => "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[2])",
-            Self::P99 => "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[3])",
+            Self::P50 => "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[1]) / 1000.0",
+            Self::P95 => "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[2]) / 1000.0",
+            Self::P99 => "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[3]) / 1000.0",
             Self::RequestBytes => "toFloat64(sumMerge(request_bytes))",
             Self::ResponseBytes => "toFloat64(sumMerge(response_bytes))",
             Self::Cost => "toFloat64(sumMerge(cost))",
@@ -378,7 +378,7 @@ pub struct SlowRequestsParams {
     pub start: i64,
     pub end: i64,
     #[serde(default)]
-    pub min_duration_ms: Option<u64>,
+    pub min_duration_us: Option<u64>,
     #[serde(default)]
     pub limit: Option<u32>,
     #[serde(default, flatten)]
@@ -390,15 +390,15 @@ pub struct SlowRequestsParams {
 #[serde(rename_all = "snake_case")]
 pub enum ExemplarMetric {
     #[default]
-    DurationMs,
-    UpstreamServiceTimeMs,
+    DurationUs,
+    UpstreamServiceTimeUs,
 }
 
 impl ExemplarMetric {
     fn column(self) -> &'static str {
         match self {
-            Self::DurationMs => "duration_ms",
-            Self::UpstreamServiceTimeMs => "upstream_service_time_ms",
+            Self::DurationUs => "duration_us",
+            Self::UpstreamServiceTimeUs => "upstream_service_time_us",
         }
     }
 }
@@ -592,8 +592,8 @@ pub struct SlowRow {
     pub product_id: String,
     pub channel_code: String,
     pub status_code: u16,
-    pub duration_ms: u64,
-    pub upstream_service_time_ms: u64,
+    pub duration_us: u64,
+    pub upstream_service_time_us: u64,
     pub error_code: String,
 }
 
@@ -602,8 +602,8 @@ pub struct ExemplarRow {
     pub ts: u32,
     pub trace_id: String,
     pub request_id: String,
-    pub value_ms: u64,
-    pub p99_ms: f64,
+    pub value_us: u64,
+    pub p99_us: f64,
 }
 
 #[derive(Debug, Clone, Serialize, clickhouse::Row, Deserialize)]
@@ -936,11 +936,11 @@ impl OlapQuery {
         let text = match self {
             Self::TopByDim(p) => top_by_dim_sql(p, &mut binds),
             Self::LatencyQuantiles(p) => format!(
-                "SELECT ts, count, toFloat64(dq[1]) AS duration_p50, toFloat64(dq[2]) AS duration_p95, \
-                 toFloat64(dq[3]) AS duration_p99, toFloat64(iq[1]) AS internal_p50, \
-                 toFloat64(iq[2]) AS internal_p95, toFloat64(iq[3]) AS internal_p99, \
-                 toFloat64(uq[1]) AS upstream_p50, toFloat64(uq[2]) AS upstream_p95, \
-                 toFloat64(uq[3]) AS upstream_p99 FROM ({inner})",
+                "SELECT ts, count, toFloat64(dq[1]) / 1000.0 AS duration_p50, toFloat64(dq[2]) / 1000.0 AS duration_p95, \
+                 toFloat64(dq[3]) / 1000.0 AS duration_p99, toFloat64(iq[1]) / 1000.0 AS internal_p50, \
+                 toFloat64(iq[2]) / 1000.0 AS internal_p95, toFloat64(iq[3]) / 1000.0 AS internal_p99, \
+                 toFloat64(uq[1]) / 1000.0 AS upstream_p50, toFloat64(uq[2]) / 1000.0 AS upstream_p95, \
+                 toFloat64(uq[3]) / 1000.0 AS upstream_p99 FROM ({inner})",
                 inner = trend_sql(p, &mut binds, LATENCY_MEASURES),
             ),
             Self::LatencyBreakdown(p) => latency_breakdown_sql(p, &mut binds),
@@ -1039,8 +1039,8 @@ fn stage_quantiles_sql(p: &StageParams, binds: &mut Vec<String>) -> String {
             " AND product_id = ?".to_string()
         });
     format!(
-        "SELECT stage_name, count, toFloat64(q[1]) AS p50, toFloat64(q[2]) AS p95, \
-         toFloat64(q[3]) AS p99 FROM (SELECT stage_name, countMerge(c) AS count, \
+        "SELECT stage_name, count, toFloat64(q[1]) / 1000.0 AS p50, toFloat64(q[2]) / 1000.0 AS p95, \
+         toFloat64(q[3]) / 1000.0 AS p99 FROM (SELECT stage_name, countMerge(c) AS count, \
          quantilesTDigestMerge(0.5, 0.95, 0.99)(stage_q) AS q FROM stage_agg_1m \
          WHERE {win}{product} GROUP BY stage_name) ORDER BY stage_name"
     )
@@ -1055,10 +1055,10 @@ fn latency_breakdown_sql(p: &BreakdownParams, binds: &mut Vec<String>) -> String
     let filters = filter_clause(&p.filters, binds);
     format!(
         "SELECT product_id, count() AS count, \
-         toFloat64(quantileTDigest(0.99)(internal_ms)) AS internal_p99, \
-         toFloat64(quantileTDigest(0.99)(dependency_wait_ms)) AS dependency_wait_p99, \
-         toFloat64(quantileTDigest(0.99)(upstream_service_time_ms)) AS upstream_p99, \
-         toFloat64(quantileTDigest(0.99)(post_response_ms)) AS post_response_p99 \
+         toFloat64(quantileTDigest(0.99)(internal_us)) / 1000.0 AS internal_p99, \
+         toFloat64(quantileTDigest(0.99)(dependency_wait_us)) / 1000.0 AS dependency_wait_p99, \
+         toFloat64(quantileTDigest(0.99)(upstream_service_time_us)) / 1000.0 AS upstream_p99, \
+         toFloat64(quantileTDigest(0.99)(post_response_us)) / 1000.0 AS post_response_p99 \
          FROM request_logs FINAL WHERE event_target = 'gateway' AND {win}{filters} \
          GROUP BY product_id ORDER BY count DESC LIMIT {limit}",
         limit = clamp_limit(p.limit, 20),
@@ -1073,16 +1073,21 @@ fn latency_heatmap_sql(p: &TrendParams, binds: &mut Vec<String>) -> String {
     let win = window_clause(w, "timestamp", binds);
     let filters = filter_clause(&p.filters, binds);
     let bucket = p.bucket.unwrap_or_else(|| w.default_bucket());
-    let edges = HISTOGRAM_EDGES_MS
+    let edges_ms = HISTOGRAM_EDGES_MS
         .iter()
         .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let edges_us = HISTOGRAM_EDGES_MS
+        .iter()
+        .map(|ms| ms.saturating_mul(1_000).to_string())
         .collect::<Vec<_>>()
         .join(", ");
     format!(
         "SELECT ts, le_ms, count() AS count FROM ( \
            SELECT {bucket} AS ts, \
-           arrayElement([{edges}, 18446744073709551615], \
-             arrayFirstIndex(e -> duration_ms <= e, [{edges}, 18446744073709551615])) AS le_ms \
+           arrayElement([{edges_ms}, 18446744073709551615], \
+             arrayFirstIndex(e -> duration_us <= e, [{edges_us}, 18446744073709551615])) AS le_ms \
            FROM request_logs FINAL \
            WHERE event_target = 'gateway' AND {win}{filters} \
          ) GROUP BY ts, le_ms ORDER BY ts, le_ms",
@@ -1106,7 +1111,7 @@ fn exemplar_traces_sql(p: &ExemplarParams, binds: &mut Vec<String>) -> String {
         "WITH (SELECT quantileTDigest(0.99)({column}) FROM request_logs FINAL \
            WHERE event_target = 'gateway' AND {win}{filters_inner}) AS p99 \
          SELECT toUInt32(toUnixTimestamp(timestamp)) AS ts, trace_id, request_id, \
-         toUInt64({column}) AS value_ms, toFloat64(ifNull(p99, 0)) AS p99_ms FROM request_logs FINAL \
+         toUInt64({column}) AS value_us, toFloat64(ifNull(p99, 0)) AS p99_us FROM request_logs FINAL \
          WHERE event_target = 'gateway' AND {win}{filters_outer} \
            AND trace_id != '' AND {column} >= p99 \
          ORDER BY {column} DESC LIMIT {limit}"
@@ -1121,36 +1126,36 @@ fn slow_requests_sql(p: &SlowRequestsParams, binds: &mut Vec<String>) -> String 
     let win = window_clause(w, "timestamp", binds);
     let filters = filter_clause(&p.filters, binds);
     let limit = clamp_limit(p.limit, 50);
-    if let Some(min) = p.min_duration_ms {
+    if let Some(min) = p.min_duration_us {
         return format!(
             "SELECT toUInt32(toUnixTimestamp(timestamp)) AS ts, request_id, trace_id, \
-             tenant_code, product_id, channel_code, status_code, duration_ms, \
-             upstream_service_time_ms, error_code FROM request_logs FINAL \
-             WHERE event_target = 'gateway' AND {win} AND duration_ms >= {min}{filters} \
-             ORDER BY duration_ms DESC LIMIT {limit}"
+             tenant_code, product_id, channel_code, status_code, duration_us, \
+             upstream_service_time_us, error_code FROM request_logs FINAL \
+             WHERE event_target = 'gateway' AND {win} AND duration_us >= {min}{filters} \
+             ORDER BY duration_us DESC LIMIT {limit}"
         );
     }
     let win_r = window_clause(w, "timestamp", binds);
     let filters_outer = filter_clause(&p.filters, binds);
     format!(
         "WITH thr AS ( \
-           SELECT product_id, quantileTDigest(0.99)(duration_ms) * 2 AS min_ms \
+           SELECT product_id, quantileTDigest(0.99)(duration_us) * 2 AS min_us \
            FROM request_logs FINAL \
            WHERE event_target = 'gateway' AND {win}{filters} \
            GROUP BY product_id \
          ) \
          SELECT toUInt32(toUnixTimestamp(r.timestamp)) AS ts, r.request_id AS request_id, \
          r.trace_id AS trace_id, r.tenant_code AS tenant_code, r.product_id AS product_id, \
-         r.channel_code AS channel_code, r.status_code AS status_code, r.duration_ms AS duration_ms, \
-         r.upstream_service_time_ms AS upstream_service_time_ms, r.error_code AS error_code \
+         r.channel_code AS channel_code, r.status_code AS status_code, r.duration_us AS duration_us, \
+         r.upstream_service_time_us AS upstream_service_time_us, r.error_code AS error_code \
          FROM ( \
            SELECT timestamp, request_id, trace_id, tenant_code, product_id, channel_code, \
-                  status_code, duration_ms, upstream_service_time_ms, error_code \
+                  status_code, duration_us, upstream_service_time_us, error_code \
            FROM request_logs FINAL \
            WHERE event_target = 'gateway' AND {win_r}{filters_outer} \
          ) AS r INNER JOIN thr ON r.product_id = thr.product_id \
-         WHERE r.duration_ms >= thr.min_ms \
-         ORDER BY r.duration_ms DESC LIMIT {limit}"
+         WHERE r.duration_us >= thr.min_us \
+         ORDER BY r.duration_us DESC LIMIT {limit}"
     )
 }
 
@@ -1228,14 +1233,19 @@ fn call_histogram_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
     };
     let win = window_clause(w, "timestamp", binds);
     let filters = filter_clause(&p.filters, binds);
-    let edges = HISTOGRAM_EDGES_MS
+    let edges_ms = HISTOGRAM_EDGES_MS
         .iter()
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join(", ");
+    let edges_us = HISTOGRAM_EDGES_MS
+        .iter()
+        .map(|ms| ms.saturating_mul(1_000).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
-        "SELECT arrayElement([{edges}, 18446744073709551615], \
-         arrayFirstIndex(e -> duration_ms <= e, [{edges}, 18446744073709551615])) AS le_ms, \
+        "SELECT arrayElement([{edges_ms}, 18446744073709551615], \
+         arrayFirstIndex(e -> duration_us <= e, [{edges_us}, 18446744073709551615])) AS le_ms, \
          count() AS count FROM request_logs FINAL \
          WHERE event_target = 'gateway' AND {win}{filters} \
          GROUP BY le_ms ORDER BY le_ms"
@@ -1260,7 +1270,7 @@ fn supplier_sla_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
          countIf(error_class IN ({SUPPLIER_FAILURE_CLASSES})) AS failures, \
          countIf(error_class = 'timeout') AS timeouts, \
          countIf(retry_count > 0) AS retried, countIf(fallback_used = 1) AS fallbacks, \
-         toFloat64(quantileTDigest(0.95)(upstream_service_time_ms)) AS upstream_p95_ms \
+         toFloat64(quantileTDigest(0.95)(upstream_service_time_us)) / 1000.0 AS upstream_p95_ms \
          FROM request_logs FINAL WHERE event_target = 'gateway' AND {win} \
          AND supplier_code != ''{filters} \
          GROUP BY supplier_code, channel_code ORDER BY supplier_code, channel_code LIMIT 1000"
@@ -1327,7 +1337,7 @@ fn product_rank_sql(p: &ProductRankParams, binds: &mut Vec<String>) -> String {
            SELECT product_id, \
              toUInt64(count()) AS req_count, \
              toFloat64(countIf({SQL_IS_FAILURE})) AS err_count, \
-             toFloat64(quantileTDigest(0.95)(duration_ms)) AS p95, \
+             toFloat64(quantileTDigest(0.95)(duration_us)) / 1000.0 AS p95, \
              toFloat64(sum(cost)) AS cost \
            FROM request_logs FINAL \
            WHERE event_target = 'gateway' AND product_id != '' AND {cur_win} \
@@ -1405,7 +1415,7 @@ fn tenant_overview_sql(p: &TenantScopedParams, binds: &mut Vec<String>) -> Strin
     format!(
         "SELECT tenant_code, count() AS calls, \
          100 * toFloat64({SQL_COUNT_SUCCESSES}) / greatest(toFloat64(count()), 1) AS success_rate, \
-         toFloat64(quantileTDigest(0.95)(duration_ms)) AS p95_ms, \
+         toFloat64(quantileTDigest(0.95)(duration_us)) / 1000.0 AS p95_ms, \
          toString(sum(cost)) AS cost \
          FROM request_logs FINAL WHERE event_target = 'gateway' AND {win} AND tenant_code = ? \
          GROUP BY tenant_code"
@@ -1573,9 +1583,9 @@ mod tests {
                 .expect("valid");
         q.validate().expect("valid params");
         let sql = q.sql();
-        assert!(sql.text.contains("quantileTDigest(0.99)(duration_ms)"));
+        assert!(sql.text.contains("quantileTDigest(0.99)(duration_us)"));
         assert!(sql.text.contains("toDateTime(1699999940, 'UTC')"));
-        assert!(sql.text.contains("duration_ms >= p99"));
+        assert!(sql.text.contains("duration_us >= p99"));
         assert_eq!(sql.binds, vec!["p1".to_string(), "p1".to_string()]);
         let wide = parse(
             r#"{"template":"exemplar_traces","params":{"ts":1700000000,"window_secs":7200}}"#,
@@ -1673,7 +1683,7 @@ mod tests {
         ))
         .expect("valid");
         let text = q.sql().text;
-        assert!(text.starts_with("SELECT ts, count, toFloat64(dq[1]) AS duration_p50"));
+        assert!(text.starts_with("SELECT ts, count, toFloat64(dq[1]) / 1000.0 AS duration_p50"));
         assert!(text.ends_with(')'));
     }
 
@@ -1717,11 +1727,11 @@ mod tests {
         assert!(sql.contains("trace_id"));
         assert!(sql.contains("quantileTDigest(0.99)"));
         let fixed = parse(&format!(
-            r#"{{"template":"slow_requests","params":{{{},"min_duration_ms":500}}}}"#,
+            r#"{{"template":"slow_requests","params":{{{},"min_duration_us":500000}}}}"#,
             win(H1)
         ))
         .expect("valid");
-        assert!(fixed.sql().text.contains("duration_ms >= 500"));
+        assert!(fixed.sql().text.contains("duration_us >= 500000"));
     }
 
     #[test]
@@ -1769,7 +1779,7 @@ mod tests {
             win(H1)
         ))
         .expect("ok");
-        assert!(b.sql().text.contains("dependency_wait_ms"));
+        assert!(b.sql().text.contains("dependency_wait_us"));
         let n = parse(&format!(
             r#"{{"template":"new_error_codes","params":{{{}}}}}"#,
             win(H1)
@@ -1836,7 +1846,7 @@ mod tests {
             format!(r#"{{"template":"latency_heatmap","params":{{{}}}}}"#, win(H1)),
             r#"{"template":"exemplar_traces","params":{"ts":1700000000}}"#.to_string(),
             format!(r#"{{"template":"slow_requests","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"slow_requests","params":{{{},"min_duration_ms":200}}}}"#, win(H1)),
+            format!(r#"{{"template":"slow_requests","params":{{{},"min_duration_us":200000}}}}"#, win(H1)),
             format!(r#"{{"template":"error_matrix","params":{{{}}}}}"#, win(H1)),
             format!(r#"{{"template":"error_attribution","params":{{{}}}}}"#, win(H1)),
             format!(r#"{{"template":"response_flags","params":{{{}}}}}"#, win(H1)),

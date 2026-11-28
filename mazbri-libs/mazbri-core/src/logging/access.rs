@@ -36,11 +36,11 @@ pub struct AccessHttpFields {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct AccessTimingFields {
-    pub duration_ms: u64,
-    pub upstream_service_time_ms: Option<u64>,
-    pub dependency_wait_ms: u64,
-    pub internal_ms: u64,
-    pub post_response_ms: u64,
+    pub duration_us: u64,
+    pub upstream_service_time_us: Option<u64>,
+    pub dependency_wait_us: u64,
+    pub internal_us: u64,
+    pub post_response_us: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -121,13 +121,13 @@ pub struct AccessLogEvent {
     pub path: String,
     pub route_template: String,
     pub status_code: u16,
-    pub duration_ms: u64,
+    pub duration_us: u64,
     pub upstream_host: String,
     pub upstream_status_code: u16,
-    pub upstream_service_time_ms: u64,
-    pub dependency_wait_ms: u64,
-    pub internal_ms: u64,
-    pub post_response_ms: u64,
+    pub upstream_service_time_us: u64,
+    pub dependency_wait_us: u64,
+    pub internal_us: u64,
+    pub post_response_us: u64,
     pub request_bytes: u64,
     pub response_bytes: u64,
     pub client_ip: String,
@@ -191,13 +191,13 @@ pub struct AccessLogEventBuilder {
     path: String,
     route_template: String,
     status_code: u16,
-    duration_ms: u64,
+    duration_us: u64,
     upstream_host: Option<String>,
     upstream_status_code: Option<u16>,
-    upstream_service_time_ms: Option<u64>,
-    dependency_wait_ms: u64,
-    internal_ms: u64,
-    post_response_ms: u64,
+    upstream_service_time_us: Option<u64>,
+    dependency_wait_us: u64,
+    internal_us: u64,
+    post_response_us: u64,
     request_bytes: u64,
     response_bytes: u64,
     client_ip: Option<String>,
@@ -247,13 +247,13 @@ impl AccessLogEventBuilder {
             path: String::new(),
             route_template: String::new(),
             status_code: 0,
-            duration_ms: 0,
+            duration_us: 0,
             upstream_host: None,
             upstream_status_code: None,
-            upstream_service_time_ms: None,
-            dependency_wait_ms: 0,
-            internal_ms: 0,
-            post_response_ms: 0,
+            upstream_service_time_us: None,
+            dependency_wait_us: 0,
+            internal_us: 0,
+            post_response_us: 0,
             request_bytes: 0,
             response_bytes: 0,
             client_ip: None,
@@ -320,11 +320,11 @@ impl AccessLogEventBuilder {
 
     #[must_use]
     pub fn timing(mut self, fields: AccessTimingFields) -> Self {
-        self.duration_ms = fields.duration_ms;
-        self.upstream_service_time_ms = fields.upstream_service_time_ms;
-        self.dependency_wait_ms = fields.dependency_wait_ms;
-        self.internal_ms = fields.internal_ms;
-        self.post_response_ms = fields.post_response_ms;
+        self.duration_us = fields.duration_us;
+        self.upstream_service_time_us = fields.upstream_service_time_us;
+        self.dependency_wait_us = fields.dependency_wait_us;
+        self.internal_us = fields.internal_us;
+        self.post_response_us = fields.post_response_us;
         self
     }
 
@@ -393,13 +393,13 @@ impl AccessLogEventBuilder {
             path: self.path,
             route_template: self.route_template,
             status_code: self.status_code,
-            duration_ms: self.duration_ms,
+            duration_us: self.duration_us,
             upstream_host: self.upstream_host.unwrap_or_default(),
             upstream_status_code: self.upstream_status_code.unwrap_or_default(),
-            upstream_service_time_ms: self.upstream_service_time_ms.unwrap_or_default(),
-            dependency_wait_ms: self.dependency_wait_ms,
-            internal_ms: self.internal_ms,
-            post_response_ms: self.post_response_ms,
+            upstream_service_time_us: self.upstream_service_time_us.unwrap_or_default(),
+            dependency_wait_us: self.dependency_wait_us,
+            internal_us: self.internal_us,
+            post_response_us: self.post_response_us,
             request_bytes: self.request_bytes,
             response_bytes: self.response_bytes,
             client_ip: self.client_ip.unwrap_or_default(),
@@ -837,13 +837,13 @@ macro_rules! emit_access_log_for_target {
             path = %$event.path,
             route_template = %$event.route_template,
             status_code = $event.status_code,
-            duration_ms = $event.duration_ms,
+            duration_us = $event.duration_us,
             upstream_host = %$event.upstream_host,
             upstream_status_code = $event.upstream_status_code,
-            upstream_service_time_ms = $event.upstream_service_time_ms,
-            dependency_wait_ms = $event.dependency_wait_ms,
-            internal_ms = $event.internal_ms,
-            post_response_ms = $event.post_response_ms,
+            upstream_service_time_us = $event.upstream_service_time_us,
+            dependency_wait_us = $event.dependency_wait_us,
+            internal_us = $event.internal_us,
+            post_response_us = $event.post_response_us,
             request_bytes = $event.request_bytes,
             response_bytes = $event.response_bytes,
             client_ip = %$event.client_ip,
@@ -910,13 +910,13 @@ fn emit_access_log_generic(target: &str, event: &AccessLogEvent) {
         path = %event.path,
         route_template = %event.route_template,
         status_code = event.status_code,
-        duration_ms = event.duration_ms,
+        duration_us = event.duration_us,
         upstream_host = %event.upstream_host,
         upstream_status_code = event.upstream_status_code,
-        upstream_service_time_ms = event.upstream_service_time_ms,
-        dependency_wait_ms = event.dependency_wait_ms,
-        internal_ms = event.internal_ms,
-        post_response_ms = event.post_response_ms,
+        upstream_service_time_us = event.upstream_service_time_us,
+        dependency_wait_us = event.dependency_wait_us,
+        internal_us = event.internal_us,
+        post_response_us = event.post_response_us,
         request_bytes = event.request_bytes,
         response_bytes = event.response_bytes,
         client_ip = %event.client_ip,

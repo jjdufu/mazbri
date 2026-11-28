@@ -118,6 +118,9 @@ pub async fn rejection_access_log_middleware(
         || classify_outcome(&error_code, &error_stage, status.as_u16()),
         |o| o.0,
     );
+    let duration_us = mazbri_core::num::micros_u64(started_at.elapsed());
+    let upstream_service_time_us = ledger.upstream_wire_us().min(duration_us);
+    let internal_us = duration_us.saturating_sub(upstream_service_time_us);
     emit_rejection_log(&RejectionLog {
         trace_context: &trace_context,
         headers: &headers,
@@ -129,7 +132,9 @@ pub async fn rejection_access_log_middleware(
         error_stage,
         outcome,
         retry_reasons: ledger.reasons(),
-        duration_ms: mazbri_core::num::millis_u64(started_at.elapsed()),
+        duration_us,
+        upstream_service_time_us,
+        internal_us,
     });
     response
 }
@@ -145,7 +150,9 @@ struct RejectionLog<'a> {
     error_stage: String,
     outcome: OutcomeClass,
     retry_reasons: Vec<String>,
-    duration_ms: u64,
+    duration_us: u64,
+    upstream_service_time_us: u64,
+    internal_us: u64,
 }
 
 fn emit_rejection_log(log: &RejectionLog<'_>) {
@@ -191,11 +198,11 @@ fn emit_rejection_log(log: &RejectionLog<'_>) {
             user_agent: header_str("user-agent"),
         })
         .timing(AccessTimingFields {
-            duration_ms: log.duration_ms,
-            upstream_service_time_ms: Some(0),
-            dependency_wait_ms: 0,
-            internal_ms: log.duration_ms,
-            post_response_ms: 0,
+            duration_us: log.duration_us,
+            upstream_service_time_us: Some(log.upstream_service_time_us),
+            dependency_wait_us: 0,
+            internal_us: log.internal_us,
+            post_response_us: 0,
         })
         .network(AccessNetworkFields {
             client_ip: Some(log.client_ip.clone()),
@@ -261,5 +268,21 @@ mod tests {
         assert_eq!(taken.tenant_code.as_deref(), Some("T"));
         assert_eq!(taken.product_id.as_deref(), Some("8000000001"));
         assert!(slot.take().tenant_code.is_none());
+    }
+
+    #[tokio::test]
+    async fn rejection_timing_attributes_ledger_wire_us_and_preserves_identity() {
+        let ((), ledger) = scope_retry_ledger(async {
+            super::super::retry_ledger::note_upstream_wire(std::time::Duration::from_micros(
+                12_500,
+            ));
+        })
+        .await;
+        let duration_us = 15_000_u64;
+        let upstream_us = ledger.upstream_wire_us().min(duration_us);
+        let internal_us = duration_us.saturating_sub(upstream_us);
+        assert_eq!(upstream_us, 12_500);
+        assert_eq!(internal_us, 2_500);
+        assert_eq!(upstream_us + internal_us, duration_us);
     }
 }

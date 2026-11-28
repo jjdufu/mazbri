@@ -344,7 +344,9 @@ export function OverviewPage() {
               tab: "customer",
               start,
               end,
-              filters: { duration_ms_gte: Math.max(0, Math.floor(point.value)) },
+              filters: {
+                duration_us_gte: Math.max(0, Math.floor(point.value * 1000)),
+              },
             }),
           ),
         );
@@ -363,7 +365,7 @@ export function OverviewPage() {
           return;
         }
         const threshold = Math.floor(
-          Math.min(...rows.map((r) => r.p99_ms || r.value_ms)),
+          Math.min(...rows.map((r) => (r.p99_us || r.value_us) / 1000)),
         );
         void navigate(
           toLocationHref(

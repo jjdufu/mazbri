@@ -115,6 +115,8 @@ async fn run_channel_attempt(
     let method = req.method.as_str();
     let retry_safe = is_retry_safe_request(req);
     let timeout_duration = Duration::from_millis(channel.switch_condition.timeout_ms);
+    let attempt_started = std::time::Instant::now();
+    let wire_before_us = crate::gateway::retry_ledger::current_upstream_wire_us();
     let timeout_result = tokio::time::timeout(
         timeout_duration,
         breaker.execute_with_classifier(
@@ -149,6 +151,11 @@ async fn run_channel_attempt(
     if let Ok(result) = timeout_result {
         handle_channel_circuit_result(result, channel, product_id, method, mode, request_id)
     } else {
+        let already_recorded_us =
+            crate::gateway::retry_ledger::current_upstream_wire_us().saturating_sub(wire_before_us);
+        let remaining_us =
+            mazbri_core::num::micros_u64(attempt_started.elapsed()).saturating_sub(already_recorded_us);
+        crate::gateway::retry_ledger::note_upstream_wire(Duration::from_micros(remaining_us));
         breaker.record_failure("upstream timeout");
         warn!(
             "[{}] upstream HTTP/2 request timed out for channel [{}] product [{}]",
