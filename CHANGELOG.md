@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.1](https://github.com/jjdufu/mazbri/compare/v0.7.0...v0.7.1) (2026-11-29)
+
+
+### Features
+
+* **observability,webui,analytics,gateway:** 统一调用日志微秒级耗时并重构链路详情页为运营友好三视图 ([0a6949c](https://github.com/jjdufu/mazbri/commit/0a6949cc236a48209679db0430071804a1a14f14))
+* **webui,analytics:** 升级工作台视觉与顶栏标题布局、统一 20 行分页并隔离基础设施容器指标 ([8ed0467](https://github.com/jjdufu/mazbri/commit/8ed0467de50d3bd7ebe371f16a1bdd332be8de9e))
+
 ## [0.7.0](https://github.com/jjdufu/mazbri/compare/v0.6.8...v0.7.0) (2026-11-28)
 
 
