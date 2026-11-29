@@ -3,13 +3,27 @@ import { createPortal } from "react-dom";
 
 export interface PageHeaderSlotContextValue {
   readonly hasHost: boolean;
+  readonly tabsSlotEl: HTMLDivElement | null;
   readonly slotEl: HTMLDivElement | null;
 }
 
 export const PageHeaderSlotContext = createContext<PageHeaderSlotContextValue>({
   hasHost: false,
+  tabsSlotEl: null,
   slotEl: null,
 });
+
+export interface PageHeaderTabsProps {
+  children: ReactNode;
+}
+
+export function PageHeaderTabs({ children }: PageHeaderTabsProps) {
+  const { hasHost, tabsSlotEl } = useContext(PageHeaderSlotContext);
+  if (hasHost) {
+    return tabsSlotEl ? createPortal(children, tabsSlotEl) : null;
+  }
+  return <div className="flex items-center shrink-0">{children}</div>;
+}
 
 export interface PageHeaderActionsProps {
   children: ReactNode;

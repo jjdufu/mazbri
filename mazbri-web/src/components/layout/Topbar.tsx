@@ -28,10 +28,18 @@ import { formatThemeTooltip, useThemeStore } from "@/stores/theme";
 import { ROLE_ADMIN, ROLE_FINANCE, ROLE_VIEWER } from "@/utils/ops/roles";
 
 export interface TopbarProps {
+  pageTitle?: string;
+  isPrimaryHeading?: boolean;
+  scrolled?: boolean;
   onOpenCommandPalette?: () => void;
 }
 
-export function Topbar({ onOpenCommandPalette }: TopbarProps = {}) {
+export function Topbar({
+  pageTitle,
+  isPrimaryHeading = true,
+  scrolled = false,
+  onOpenCommandPalette,
+}: TopbarProps = {}) {
   const location = useLocation();
   const { t, locale, toggleLocale } = useT();
   const info = useAuthStore((s) => s.info);
@@ -73,20 +81,39 @@ export function Topbar({ onOpenCommandPalette }: TopbarProps = {}) {
     <>
       <header
         data-testid="app-topbar"
-        className="sticky top-0 z-30 h-11 bg-canvas-bg/92 backdrop-blur-md px-3.5 md:px-5 flex items-center justify-between gap-2 shrink-0"
+        data-scrolled={scrolled ? "true" : "false"}
+        className="absolute inset-x-0 top-0 z-30 h-12 mazbri-glass-topbar md:rounded-t-xl px-5 md:px-6 flex items-center justify-between md:grid md:grid-cols-[1fr_minmax(220px,400px)_1fr] gap-3 shrink-0"
       >
-        <span className="sr-only">Mazbri</span>
+        <div className="flex items-center min-w-0">
+          {pageTitle ? (
+            isPrimaryHeading ? (
+              <h1
+                key={pageTitle}
+                className="text-[15px] font-semibold tracking-tight text-foreground truncate mazbri-title-enter"
+              >
+                {pageTitle}
+              </h1>
+            ) : (
+              <span
+                key={pageTitle}
+                className="text-[15px] font-semibold tracking-tight text-foreground/85 truncate mazbri-title-enter"
+              >
+                {pageTitle}
+              </span>
+            )
+          ) : (
+            <span className="sr-only">Mazbri</span>
+          )}
+        </div>
 
-        <div className="hidden lg:block w-28 shrink-0" aria-hidden="true" />
-
-        {/* Top-Center: Soft Sunken Command Palette Trigger (xBlueNode Parity) */}
-        <div className="flex-1 flex justify-center min-w-0">
+        {/* Top-Center: Borderless Soft Sunken Command Palette Trigger (xBlueNode parity + frosted tone) */}
+        <div className="flex flex-1 md:flex-none justify-center min-w-0">
           <button
             type="button"
             data-testid="global-cmdk-trigger"
             onClick={onOpenCommandPalette}
             aria-label={isZh ? "打开命令面板" : "Open command palette"}
-            className="inline-flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-md border border-border-subtle bg-control-bg px-3 text-xs text-muted-foreground hover:text-foreground hover:bg-control-hover hover:border-border-hover active:scale-[0.99] transition-all duration-150 cursor-pointer"
+            className="inline-flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-border-subtle bg-control-bg/75 dark:bg-control-bg/80 px-3 text-xs text-muted-foreground hover:text-foreground hover:bg-control-hover hover:border-border-hover active:scale-[0.99] transition-all duration-150 cursor-pointer"
           >
             <span className="inline-flex items-center gap-2 min-w-0">
               <Search className="h-3.5 w-3.5 text-xblue shrink-0" />
@@ -101,7 +128,7 @@ export function Topbar({ onOpenCommandPalette }: TopbarProps = {}) {
         </div>
 
         {/* Top-Right: Unified Borderless Action Cluster (Lock + Locale + Auto-A Theme + User Pill) */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center justify-end gap-1 shrink-0 md:justify-self-end">
           <Tooltip content={t("topBar.user.lockScreen")} side="bottom">
             <IconButton
               size="md"

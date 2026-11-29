@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { Info, Plus, RefreshCw } from "lucide-react";
 import {
+  DEFAULT_PAGE_SIZE,
   ActionChip,
   Button,
   ConfirmDialog,
@@ -119,7 +120,7 @@ export function AlertRulesPanel() {
   const [keyword, setKeyword] = useState("");
   const [listFilters, setListFilters] = useState<ListFilter[]>([]);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -463,6 +464,7 @@ export function AlertRulesPanel() {
   return (
     <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
       <DataTablePage
+        toolbarInHeader
         columns={columns}
         data={pagedRules}
         getRowId={(r) => r.id}
@@ -471,7 +473,6 @@ export function AlertRulesPanel() {
         page={page}
         pageSize={pageSize}
         total={filteredRules.length}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(next) => {
           setPageSize(next);

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router";
 import { BellOff, X } from "lucide-react";
 import {
+  DEFAULT_PAGE_SIZE,
   ActionChip,
   Badge,
   Button,
@@ -75,7 +76,7 @@ export function AlertEventsPanel() {
   const [listFilters, setListFilters] = useState<ListFilter[]>([]);
   const [refreshInterval, setRefreshInterval] = useState(30);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState<AlertEvent[]>([]);
@@ -490,6 +491,7 @@ export function AlertEventsPanel() {
   return (
     <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
       <DataTablePage
+        toolbarInHeader
         columns={columns}
         data={filteredRows}
         getRowId={(r) => r.id}
@@ -499,7 +501,6 @@ export function AlertEventsPanel() {
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[20, 50, 100]}
         onPageChange={(nextPage) => setPage(nextPage)}
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize);

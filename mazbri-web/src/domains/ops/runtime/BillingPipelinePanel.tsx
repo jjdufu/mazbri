@@ -12,6 +12,7 @@ import {
   isMetricSeriesEmpty,
 } from "@/components/charts";
 import {
+  DEFAULT_PAGE_SIZE,
   Card,
   DataTablePage,
   StatCard,
@@ -74,9 +75,9 @@ export function BillingPipelinePanel({
   const [failuresTotal, setFailuresTotal] = useState(0);
   const [deadLettersTotal, setDeadLettersTotal] = useState(0);
   const [failurePage, setFailurePage] = useState(1);
-  const [failurePageSize, setFailurePageSize] = useState(20);
+  const [failurePageSize, setFailurePageSize] = useState(DEFAULT_PAGE_SIZE);
   const [deadPage, setDeadPage] = useState(1);
-  const [deadPageSize, setDeadPageSize] = useState(20);
+  const [deadPageSize, setDeadPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   const [series, setSeries] = useState<Record<ChartMetric, MetricSeries | null>>(
     () =>
@@ -523,7 +524,6 @@ export function BillingPipelinePanel({
             page={failurePage}
             pageSize={failurePageSize}
             total={failuresTotal}
-            pageSizeOptions={[10, 20, 50]}
             onPageChange={(nextPage) => {
               setFailurePage(nextPage);
               void loadFailuresPage(nextPage, failurePageSize);
@@ -552,7 +552,6 @@ export function BillingPipelinePanel({
             page={deadPage}
             pageSize={deadPageSize}
             total={deadLettersTotal}
-            pageSizeOptions={[10, 20, 50]}
             onPageChange={(nextPage) => {
               setDeadPage(nextPage);
               void loadDeadLettersPage(nextPage, deadPageSize);

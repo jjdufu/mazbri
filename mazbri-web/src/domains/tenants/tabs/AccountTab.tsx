@@ -15,6 +15,7 @@ import {
   type TenantSpend,
 } from "@/api/tenant";
 import {
+  DEFAULT_PAGE_SIZE,
   Badge,
   Button,
   DataTablePage,
@@ -93,7 +94,7 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [txTotal, setTxTotal] = useState(0);
   const [txPage, setTxPage] = useState(1);
-  const [txPageSize, setTxPageSize] = useState(20);
+  const [txPageSize, setTxPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [txFilter, setTxFilter] = useState<TxFilterType>("");
 
   // Recharge modal
@@ -597,7 +598,6 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
         page={txPage}
         pageSize={txPageSize}
         total={txTotal}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setTxPage}
         onPageSizeChange={(nextSize) => {
           setTxPageSize(nextSize);

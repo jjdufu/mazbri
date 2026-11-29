@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { Award, Settings, ShieldCheck } from "lucide-react";
-import { PageHeaderActions } from "@/components/layout";
+import { PageHeaderTabs } from "@/components/layout";
 import { ConfirmDialog, Tabs } from "@/components/ui";
 import { useT } from "@/locales";
 import { BasicSettingsTab } from "./BasicSettingsTab";
@@ -64,7 +64,7 @@ export function SystemSettingsPage() {
 
   return (
     <div className="space-y-4 min-w-0" data-testid="system-settings-page">
-      <PageHeaderActions>
+      <PageHeaderTabs>
         <Tabs<PlatformTab>
           variant="inline"
           value={activeTab}
@@ -90,7 +90,7 @@ export function SystemSettingsPage() {
             },
           ]}
         />
-      </PageHeaderActions>
+      </PageHeaderTabs>
 
       {activeTab === "basic" && (
         <BasicSettingsTab onDirtyChange={setTabDirty} />

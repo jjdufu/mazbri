@@ -19,6 +19,7 @@ import {
 import { CsvImportModal } from "@/components/common/CsvImportModal";
 import { ExportDropdown } from "@/components/common/ExportDropdown";
 import {
+  DEFAULT_PAGE_SIZE,
   Button,
   ConfirmDialog,
   CopyableText,
@@ -34,7 +35,7 @@ import {
   callbackDeliveriesCatalog,
   callbackSubscriptionsCatalog,
 } from "@/list-catalog/callbacks";
-import { PageHeaderActions } from "@/components/layout";
+import { PageHeaderTabs } from "@/components/layout";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { ListFilter } from "@/types/list-query";
@@ -98,7 +99,7 @@ export function CallbacksPage() {
     [],
   );
   const [subPage, setSubPage] = useState(1);
-  const [subPageSize, setSubPageSize] = useState(20);
+  const [subPageSize, setSubPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [subTotal, setSubTotal] = useState(0);
   const [subQInput, setSubQInput] = useState("");
   const [subAppliedQ, setSubAppliedQ] = useState("");
@@ -116,7 +117,7 @@ export function CallbacksPage() {
   const [delLoading, setDelLoading] = useState(false);
   const [deliveries, setDeliveries] = useState<CallbackDeliveryLog[]>([]);
   const [delPage, setDelPage] = useState(1);
-  const [delPageSize, setDelPageSize] = useState(20);
+  const [delPageSize, setDelPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [delTotal, setDelTotal] = useState(0);
   const [delQInput, setDelQInput] = useState("");
   const [delAppliedQ, setDelAppliedQ] = useState("");
@@ -647,14 +648,14 @@ export function CallbacksPage() {
       className="flex flex-col flex-1 min-h-0 gap-4 min-w-0"
       data-testid="callbacks-page"
     >
-      <PageHeaderActions>
+      <PageHeaderTabs>
         <Tabs
           variant="inline"
           items={tabItems}
           value={activeTab}
           onChange={handleTabChange}
         />
-      </PageHeaderActions>
+      </PageHeaderTabs>
 
       {loadedTabs.has("subscriptions") && (
         <div
@@ -665,6 +666,7 @@ export function CallbacksPage() {
           }
         >
           <DataTablePage
+            toolbarInHeader={activeTab === "subscriptions"}
             columns={subscriptionColumns}
             data={subscriptions}
             getRowId={(row) => row.id}
@@ -675,7 +677,6 @@ export function CallbacksPage() {
             page={subPage}
             pageSize={subPageSize}
             total={subTotal}
-            pageSizeOptions={[10, 20, 50]}
             onPageChange={setSubPage}
             onPageSizeChange={(next) => {
               setSubPageSize(next);
@@ -767,6 +768,7 @@ export function CallbacksPage() {
           }
         >
           <DataTablePage
+            toolbarInHeader={activeTab === "deliveries"}
             columns={deliveryColumns}
             data={deliveries}
             getRowId={(row) => row.id}
@@ -774,7 +776,6 @@ export function CallbacksPage() {
             page={delPage}
             pageSize={delPageSize}
             total={delTotal}
-            pageSizeOptions={[10, 20, 50]}
             onPageChange={setDelPage}
             onPageSizeChange={(next) => {
               setDelPageSize(next);

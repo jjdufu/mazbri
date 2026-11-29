@@ -691,6 +691,7 @@ impl GreptimeDBClient {
                 params.service.as_deref(),
                 &self.service_targets,
                 rate_window(step),
+                &self.container_scope,
             )?;
             let mut series = self
                 .prometheus_range_values(&query, params.start, params.end, step)
@@ -1102,42 +1103,99 @@ fn container_group_by(detail: bool) -> &'static str {
 }
 const FS_FILTER: &str = r#"filesystem=~"ext4|xfs|overlay",mountpoint!~"/etc/(hosts|hostname|resolv\\.conf)|/(proc|sys|dev|run)($|/.*)""#;
 
+/// 容器指标隔离范围：避免同宿主机其它 Docker Compose 项目或 K8s 命名空间的容器混入。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ContainerScope {
+    pub(super) compose_project: Option<String>,
+    pub(super) k8s_namespace: Option<String>,
+}
+
+impl ContainerScope {
+    pub(super) fn from_config(config: &crate::config::GreptimeDBConfig) -> Self {
+        let normalize = |raw: &str| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
+        Self {
+            compose_project: normalize(&config.container_compose_project),
+            k8s_namespace: config.container_k8s_namespace.as_deref().and_then(normalize),
+        }
+    }
+
+    fn docker_filter(&self) -> String {
+        match &self.compose_project {
+            Some(project) => format!(
+                r#"{CONTAINER_DOCKER_FILTER},container_label_com_docker_compose_project="{project}""#
+            ),
+            None => CONTAINER_DOCKER_FILTER.to_string(),
+        }
+    }
+
+    fn k8s_filter(&self) -> String {
+        match &self.k8s_namespace {
+            Some(ns) => format!(
+                r#"{CONTAINER_K8S_FILTER},container_label_io_kubernetes_pod_namespace="{ns}""#
+            ),
+            None => CONTAINER_K8S_FILTER.to_string(),
+        }
+    }
+}
+
 /// 单侧容器序列（docker 或 k8s identity 过滤）。
 fn container_side(metric: &str, filter: &str, selectors_suffix: &str) -> String {
     format!("{metric}{{{filter}{selectors_suffix}}}")
 }
 
 /// `metric{docker} or metric{k8s}`（gauge / 裸序列用；**不可**再包进 rate/changes/increase）。
-pub(super) fn container_or(metric: &str, selectors_suffix: &str) -> String {
+pub(super) fn container_or(
+    metric: &str,
+    scope: &ContainerScope,
+    selectors_suffix: &str,
+) -> String {
     format!(
         "{} or {}",
-        container_side(metric, CONTAINER_DOCKER_FILTER, selectors_suffix),
-        container_side(metric, CONTAINER_K8S_FILTER, selectors_suffix),
+        container_side(metric, &scope.docker_filter(), selectors_suffix),
+        container_side(metric, &scope.k8s_filter(), selectors_suffix),
     )
 }
 
 /// Greptime 不接受 `rate(a or b[w])`，须写成 `rate(a[w]) or rate(b[w])`。
-pub(super) fn container_rate_or(metric: &str, window: u64, selectors_suffix: &str) -> String {
+pub(super) fn container_rate_or(
+    metric: &str,
+    window: u64,
+    scope: &ContainerScope,
+    selectors_suffix: &str,
+) -> String {
     format!(
         "rate({}[{window}s]) or rate({}[{window}s])",
-        container_side(metric, CONTAINER_DOCKER_FILTER, selectors_suffix),
-        container_side(metric, CONTAINER_K8S_FILTER, selectors_suffix),
+        container_side(metric, &scope.docker_filter(), selectors_suffix),
+        container_side(metric, &scope.k8s_filter(), selectors_suffix),
     )
 }
 
-pub(super) fn container_changes_or(metric: &str, window: u64, selectors_suffix: &str) -> String {
+pub(super) fn container_changes_or(
+    metric: &str,
+    window: u64,
+    scope: &ContainerScope,
+    selectors_suffix: &str,
+) -> String {
     format!(
         "changes({}[{window}s]) or changes({}[{window}s])",
-        container_side(metric, CONTAINER_DOCKER_FILTER, selectors_suffix),
-        container_side(metric, CONTAINER_K8S_FILTER, selectors_suffix),
+        container_side(metric, &scope.docker_filter(), selectors_suffix),
+        container_side(metric, &scope.k8s_filter(), selectors_suffix),
     )
 }
 
-fn container_increase_or(metric: &str, window: u64, selectors_suffix: &str) -> String {
+fn container_increase_or(
+    metric: &str,
+    window: u64,
+    scope: &ContainerScope,
+    selectors_suffix: &str,
+) -> String {
     format!(
         "increase({}[{window}s]) or increase({}[{window}s])",
-        container_side(metric, CONTAINER_DOCKER_FILTER, selectors_suffix),
-        container_side(metric, CONTAINER_K8S_FILTER, selectors_suffix),
+        container_side(metric, &scope.docker_filter(), selectors_suffix),
+        container_side(metric, &scope.k8s_filter(), selectors_suffix),
     )
 }
 
@@ -1318,11 +1376,11 @@ fn metric_catalog_infra() -> Vec<MetricCatalogItem> {
         .collect()
 }
 
-fn infra_query(metric: &str, window: u64) -> Option<String> {
+fn infra_query(metric: &str, window: u64, scope: &ContainerScope) -> Option<String> {
     infra_query_pipeline(metric, window)
         .or_else(|| infra_query_middleware(metric, window))
         .or_else(|| infra_query_host(metric, window))
-        .or_else(|| infra_query_container(metric, window))
+        .or_else(|| infra_query_container(metric, window, scope))
 }
 
 fn infra_query_pipeline(metric: &str, window: u64) -> Option<String> {
@@ -1444,36 +1502,36 @@ fn infra_query_host(metric: &str, window: u64) -> Option<String> {
     })
 }
 
-fn infra_query_container(metric: &str, window: u64) -> Option<String> {
+fn infra_query_container(metric: &str, window: u64, scope: &ContainerScope) -> Option<String> {
     let by = container_group_by(false);
     Some(match metric {
         "container_cpu_cores" => format!(
             "sum by ({by}) ({})",
-            container_rate_or("container_cpu_usage_seconds_total", window, "")
+            container_rate_or("container_cpu_usage_seconds_total", window, scope, "")
         ),
         "container_memory_mb" => format!(
             "sum by ({by}) ({}) / 1048576",
-            container_or("container_memory_working_set_bytes", "")
+            container_or("container_memory_working_set_bytes", scope, "")
         ),
         "container_restarts" => format!(
             "sum by ({by}) ({})",
-            container_changes_or("container_start_time_seconds", window, "")
+            container_changes_or("container_start_time_seconds", window, scope, "")
         ),
         "container_oom_events" => format!(
             "sum by ({by}) ({})",
-            container_increase_or("container_oom_events_total", window, "")
+            container_increase_or("container_oom_events_total", window, scope, "")
         ),
         "container_fs_usage_mb" => format!(
             "sum by ({by}) ({}) / 1048576",
-            container_or("container_fs_usage_bytes", "")
+            container_or("container_fs_usage_bytes", scope, "")
         ),
         "container_network_rx_bytes" => format!(
             "sum by ({by}) ({})",
-            container_rate_or("container_network_receive_bytes_total", window, "")
+            container_rate_or("container_network_receive_bytes_total", window, scope, "")
         ),
         "container_network_tx_bytes" => format!(
             "sum by ({by}) ({})",
-            container_rate_or("container_network_transmit_bytes_total", window, "")
+            container_rate_or("container_network_transmit_bytes_total", window, scope, "")
         ),
         _ => return None,
     })
@@ -1931,6 +1989,7 @@ fn build_metric_query(
     service: Option<&str>,
     targets: &[ServiceMetricTarget],
     window: u64,
+    scope: &ContainerScope,
 ) -> Result<String> {
     let filter = endpoint_filter(service, targets)?;
     Ok(match metric {
@@ -1998,7 +2057,7 @@ fn build_metric_query(
                 .or_else(|| flow_cache_query(other, window))
                 .or_else(|| business_query(other, window))
                 .or_else(|| assets_query(other, window))
-                .or_else(|| infra_query(other, window))
+                .or_else(|| infra_query(other, window, scope))
                 .ok_or_else(|| AnalyticsError::Config(format!("Unsupported metric: {other}")));
         }
     })
@@ -2075,6 +2134,19 @@ fn label_filter_suffix(filter: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn default_test_scope() -> ContainerScope {
+        ContainerScope::from_config(&crate::config::GreptimeDBConfig::default())
+    }
+
+    fn build_metric_query(
+        metric: &str,
+        service: Option<&str>,
+        targets: &[ServiceMetricTarget],
+        window: u64,
+    ) -> Result<String> {
+        super::build_metric_query(metric, service, targets, window, &default_test_scope())
+    }
 
     #[test]
     fn filter_uses_service_label() -> Result<()> {
@@ -2271,6 +2343,48 @@ mod tests {
         for &(key, _, _, _) in INFRA_CATALOG {
             build_metric_query(key, None, &t, 60)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn container_scope_filters_compose_project_and_k8s_namespace() -> Result<()> {
+        let t = default_service_targets();
+        let default_q = build_metric_query("container_cpu_cores", None, &t, 60)?;
+        assert!(
+            default_q.contains(r#"container_label_com_docker_compose_project="mazbri""#),
+            "{default_q}"
+        );
+        assert!(
+            !default_q.contains("container_label_io_kubernetes_pod_namespace="),
+            "{default_q}"
+        );
+
+        let k8s_cfg = crate::config::GreptimeDBConfig {
+            http_url: "http://logs.greptimedb.local:4000".into(),
+            container_compose_project: "  ".into(),
+            container_k8s_namespace: Some("mazbri-prod".into()),
+            ..crate::config::GreptimeDBConfig::default()
+        };
+        assert!(k8s_cfg.validate().is_ok());
+        let k8s_scope = ContainerScope::from_config(&k8s_cfg);
+        assert_eq!(k8s_scope.compose_project, None);
+        assert_eq!(k8s_scope.k8s_namespace.as_deref(), Some("mazbri-prod"));
+        let k8s_q = super::build_metric_query("container_memory_mb", None, &t, 60, &k8s_scope)?;
+        assert!(
+            !k8s_q.contains("container_label_com_docker_compose_project="),
+            "{k8s_q}"
+        );
+        assert!(
+            k8s_q.contains(r#"container_label_io_kubernetes_pod_namespace="mazbri-prod""#),
+            "{k8s_q}"
+        );
+
+        let bad_cfg = crate::config::GreptimeDBConfig {
+            http_url: "http://logs.greptimedb.local:4000".into(),
+            container_compose_project: r#"mazbri""#.into(),
+            ..crate::config::GreptimeDBConfig::default()
+        };
+        assert!(bad_cfg.validate().is_err());
         Ok(())
     }
 

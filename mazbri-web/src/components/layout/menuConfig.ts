@@ -270,6 +270,18 @@ export function resolveMenuPageHeader(pathname: string): MenuItem | null {
   return null;
 }
 
+export function resolveActiveMenuItem(pathname: string): MenuItem | null {
+  const activePath = resolveActiveMenuPath(pathname);
+  for (const group of MENU_GROUPS) {
+    for (const item of group.items) {
+      if (item.path === activePath) {
+        return item;
+      }
+    }
+  }
+  return null;
+}
+
 export function resolveDefaultHomePath(role: RoleLike): string {
   const groups = getFilteredMenuGroups(role);
   return groups[0]?.items[0]?.path ?? "/operations/tenants";

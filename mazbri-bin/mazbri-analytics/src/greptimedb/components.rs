@@ -377,22 +377,29 @@ impl GreptimeDBClient {
         Ok([pg, redis, ch, parts, under].into_iter().flatten().collect())
     }
 
-    /// 拉取 cAdvisor 容器读数。
+    /// 拉取 cAdvisor 容器读数（按 [`ContainerScope`] 隔离当前平台项目/命名空间）。
     pub(super) async fn load_container_readings(&self) -> Result<ContainerReadings> {
         let sum = |inner: String| format!("sum by ({CONTAINER_BY}) ({inner})");
         let max = |inner: String| format!("max by ({CONTAINER_BY}) ({inner})");
-        let running_q = max(container_or("container_start_time_seconds", ""));
+        let scope = &self.container_scope;
+        let running_q = max(container_or("container_start_time_seconds", scope, ""));
         let restarts_q = sum(container_changes_or(
             "container_start_time_seconds",
             RESTART_LOOKBACK_SECS,
+            scope,
             "",
         ));
         let cpu_q = sum(container_rate_or(
             "container_cpu_usage_seconds_total",
             CONTAINER_RATE_SECS,
+            scope,
             "",
         ));
-        let mem_q = sum(container_or("container_memory_working_set_bytes", ""));
+        let mem_q = sum(container_or(
+            "container_memory_working_set_bytes",
+            scope,
+            "",
+        ));
         let (running, restarts, cpu, memory) = tokio::try_join!(
             self.query_instant_vector(&running_q),
             self.query_instant_vector(&restarts_q),

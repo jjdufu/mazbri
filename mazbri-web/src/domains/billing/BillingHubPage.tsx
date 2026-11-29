@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { BarChart3, CheckSquare, FileText } from "lucide-react";
-import { PageHeaderActions } from "@/components/layout";
+import { PageHeaderActions, PageHeaderTabs } from "@/components/layout";
 import { Select, Tabs, type SelectOptionItem, type TabOption } from "@/components/ui";
 import { AutoRefreshControl } from "@/domains/ops/shared/OpsTimeBar";
 import { useT } from "@/locales";
@@ -106,40 +106,35 @@ export function BillingHubPage() {
       className="flex flex-col flex-1 min-h-0 gap-4 min-w-0"
       data-testid="billing-hub-page"
     >
-      <PageHeaderActions>
-        <div className="flex flex-wrap items-center justify-end gap-2.5">
-          {activeTab === "overview" && (
-            <>
-              <div className="flex items-center gap-1.5">
-                <Select
-                  value={String(overviewDays)}
-                  options={daysOptions}
-                  onChange={(e) => setOverviewDays(Number(e.target.value) || 30)}
-                  className="w-24"
-                  aria-label={t("ops.units.days")}
-                />
-                <AutoRefreshControl
-                  refreshInterval={overviewRefresh}
-                  onRefreshIntervalChange={setOverviewRefresh}
-                  onRefresh={() => setOverviewReloadTick((n) => n + 1)}
-                  loading={overviewLoading}
-                  includeFiveMinutes
-                />
-              </div>
-              <span
-                className="hidden sm:inline-block h-4 w-px bg-border-subtle"
-                aria-hidden="true"
-              />
-            </>
-          )}
-          <Tabs
-            variant="inline"
-            items={tabs}
-            value={activeTab}
-            onChange={handleTabChange}
-          />
-        </div>
-      </PageHeaderActions>
+      <PageHeaderTabs>
+        <Tabs
+          variant="inline"
+          items={tabs}
+          value={activeTab}
+          onChange={handleTabChange}
+        />
+      </PageHeaderTabs>
+
+      {activeTab === "overview" && (
+        <PageHeaderActions>
+          <div className="flex items-center gap-1.5">
+            <Select
+              value={String(overviewDays)}
+              options={daysOptions}
+              onChange={(e) => setOverviewDays(Number(e.target.value) || 30)}
+              className="w-24"
+              aria-label={t("ops.units.days")}
+            />
+            <AutoRefreshControl
+              refreshInterval={overviewRefresh}
+              onRefreshIntervalChange={setOverviewRefresh}
+              onRefresh={() => setOverviewReloadTick((n) => n + 1)}
+              loading={overviewLoading}
+              includeFiveMinutes
+            />
+          </div>
+        </PageHeaderActions>
+      )}
 
       {visited.has("overview") && (
         <div

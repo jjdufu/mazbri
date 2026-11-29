@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
-import { PageHeaderActions } from "@/components/layout";
+import { PageHeaderTabs } from "@/components/layout";
 import { Tabs, type TabOption } from "@/components/ui";
 import { useT } from "@/locales";
 import { ChannelListTab } from "./ChannelListTab";
@@ -64,14 +64,14 @@ export function UpstreamSupplyPage() {
       className="flex flex-col flex-1 min-h-0 gap-4 min-w-0"
       data-testid="upstream-supply-page"
     >
-      <PageHeaderActions>
+      <PageHeaderTabs>
         <Tabs
           variant="inline"
           items={tabItems}
           value={activeTab}
           onChange={handleTabChange}
         />
-      </PageHeaderActions>
+      </PageHeaderTabs>
 
       {loadedTabs.has("suppliers") && (
         <div
@@ -82,6 +82,7 @@ export function UpstreamSupplyPage() {
           }
         >
           <SupplierListTab
+            active={activeTab === "suppliers"}
             refreshToken={refreshToken}
             onOpenAccess={() => setAccessOpen(true)}
           />
@@ -111,7 +112,7 @@ export function UpstreamSupplyPage() {
               : "hidden"
           }
         >
-          <ConnectorDraftsTab />
+          <ConnectorDraftsTab active={activeTab === "drafts"} />
         </div>
       )}
 

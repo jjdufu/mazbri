@@ -13,6 +13,7 @@ import {
   type ExportDropdownItem,
 } from "@/components/common/ExportDropdown";
 import {
+  DEFAULT_PAGE_SIZE,
   Button,
   ConfirmDialog,
   CopyableText,
@@ -68,7 +69,7 @@ export function TenantListPage() {
   const [rows, setRows] = useState<Tenant[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [loading, setLoading] = useState(false);
 
   const [qInput, setQInput] = useState("");
@@ -571,6 +572,7 @@ export function TenantListPage() {
   return (
     <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
       <DataTablePage<Tenant>
+        toolbarInHeader
         testId="tenant-list-page"
         columns={columns}
         data={rows}
@@ -587,7 +589,6 @@ export function TenantListPage() {
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize);

@@ -472,84 +472,60 @@ export function LoginPage() {
   const localeTooltip = locale === LanguageEnum.ZH ? "English" : "中文";
 
   return (
-    <div className="min-h-screen w-full flex bg-canvas-bg text-foreground">
-      <section className="hidden lg:flex lg:w-[44%] xl:w-[46%] bg-brand-hero-bg text-slate-200 flex-col justify-between p-10 relative overflow-hidden shrink-0">
-        <div className="flex items-center gap-2.5">
-          <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <Shield className="h-4 w-4" />
-          </span>
-          <span className="text-base font-semibold tracking-tight text-white">
-            Mazbri
-          </span>
-        </div>
+    <div className="min-h-screen w-full flex flex-col mazbri-auth-stage text-foreground overflow-hidden">
+      <header className="relative z-10 flex items-center justify-end gap-1.5 px-6 py-4 shrink-0">
+        <Button
+          type="button"
+          variant="ghost"
+          size="md"
+          onClick={toggleLocale}
+          aria-label={localeTooltip}
+          data-testid="login-locale-btn"
+          className="px-2.5 font-mono-tech text-xs"
+        >
+          {locale === LanguageEnum.ZH ? "中/EN" : "EN/中"}
+        </Button>
 
-        <div className="space-y-4 max-w-md">
-          <h1 className="text-2xl font-semibold tracking-tight text-white leading-snug">
-            {t("login.leftView.title")}
-          </h1>
-        </div>
+        <Tooltip content={themeTooltip} side="bottom">
+          <IconButton
+            size="md"
+            onClick={toggleTheme}
+            aria-label={themeTooltip}
+            data-testid="login-theme-btn"
+          >
+            {theme === "auto" ? (
+              <AutoThemeIcon className="h-4 w-4 shrink-0" />
+            ) : theme === "dark" ? (
+              <Moon className="h-4 w-4 shrink-0" />
+            ) : (
+              <Sun className="h-4 w-4 shrink-0" />
+            )}
+          </IconButton>
+        </Tooltip>
+      </header>
 
-        <div className="text-xs text-slate-400 font-mono-tech">
-          Mazbri Gateway Console
-        </div>
-      </section>
-
-      <section className="flex-1 flex flex-col bg-canvas-bg min-w-0">
-        <div className="flex items-center justify-between lg:justify-end gap-2 px-6 py-4 shrink-0">
-          <div className="flex items-center gap-2 lg:hidden">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
-              <Shield className="h-4 w-4" />
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 pb-12">
+        <div className="w-full max-w-[400px] space-y-6">
+          <div className="flex flex-col items-center text-center space-y-2.5 select-none">
+            <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-[0_10px_28px_-6px_color-mix(in_srgb,var(--primary)_55%,transparent),inset_0_1px_0_rgba(255,255,255,0.32)]">
+              <Shield className="h-5 w-5" />
             </span>
-            <span className="text-sm font-semibold text-foreground">
-              Mazbri
-            </span>
+            <div className="space-y-1">
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">
+                Mazbri
+              </h1>
+              <p className="text-xs text-muted-foreground">
+                {t("login.leftView.title")}
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              onClick={toggleLocale}
-              aria-label={localeTooltip}
-              data-testid="login-locale-btn"
-              className="px-2 font-mono-tech text-xs"
-            >
-              {locale === LanguageEnum.ZH ? "中/EN" : "EN/中"}
-            </Button>
-
-            <Tooltip content={themeTooltip} side="bottom">
-              <IconButton
-                size="md"
-                onClick={toggleTheme}
-                aria-label={themeTooltip}
-                data-testid="login-theme-btn"
-              >
-                {theme === "auto" ? (
-                  <AutoThemeIcon className="h-4 w-4 shrink-0" />
-                ) : theme === "dark" ? (
-                  <Moon className="h-4 w-4 shrink-0" />
-                ) : (
-                  <Sun className="h-4 w-4 shrink-0" />
-                )}
-              </IconButton>
-            </Tooltip>
-          </div>
-        </div>
-
-        <div className="flex-1 flex items-center justify-center px-4 pb-10">
-          <Card className="w-full max-w-md p-6 sm:p-8 shadow-sm">
+          <Card className="w-full rounded-2xl p-6 sm:p-7 mazbri-glass-card">
             {step === "login" && (
               <form
                 onSubmit={(e) => void handleLoginSubmit(e)}
                 className="space-y-4"
               >
-                <div>
-                  <h2 className="text-lg font-semibold text-foreground">
-                    {t("login.title")}
-                  </h2>
-                </div>
-
                 <FormField
                   label={locale === LanguageEnum.ZH ? "账号" : "Username"}
                   htmlFor="login-username-input"
@@ -564,6 +540,7 @@ export function LoginPage() {
                     autoComplete="username"
                     placeholder={t("login.placeholder.username")}
                     data-testid="login-username"
+                    className="h-9 bg-white/75 dark:bg-white/[0.06]"
                     onChange={(e) => {
                       setUsername(e.target.value);
                       if (loginError.username) {
@@ -589,6 +566,7 @@ export function LoginPage() {
                     autoComplete="current-password"
                     placeholder={t("login.placeholder.password")}
                     data-testid="login-password"
+                    className="h-9 bg-white/75 dark:bg-white/[0.06]"
                     onChange={(e) => {
                       setPassword(e.target.value);
                       if (loginError.password) {
@@ -601,15 +579,17 @@ export function LoginPage() {
                   />
                 </FormField>
 
-                <Button
-                  type="submit"
-                  variant="primary"
-                  loading={loading}
-                  data-testid="login-submit"
-                  className="w-full"
-                >
-                  {t("login.btnText")}
-                </Button>
+                <div className="pt-1">
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    loading={loading}
+                    data-testid="login-submit"
+                    className="h-9 w-full"
+                  >
+                    {t("login.btnText")}
+                  </Button>
+                </div>
               </form>
             )}
 
@@ -917,8 +897,12 @@ export function LoginPage() {
               </form>
             )}
           </Card>
+
+          <p className="text-center text-[11px] text-muted-foreground/65 font-mono-tech select-none">
+            Mazbri Gateway Console
+          </p>
         </div>
-      </section>
+      </main>
     </div>
   );
 }

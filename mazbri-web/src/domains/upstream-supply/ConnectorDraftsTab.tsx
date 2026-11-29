@@ -13,6 +13,7 @@ import {
 } from "@/api/upstream-connectors";
 import { ExportDropdown } from "@/components/common/ExportDropdown";
 import {
+  DEFAULT_PAGE_SIZE,
   Button,
   ConfirmDialog,
   DataTablePage,
@@ -36,7 +37,9 @@ import {
   type WorkbenchImportTab,
 } from "./WorkbenchImportModal";
 
-export function ConnectorDraftsTab() {
+export function ConnectorDraftsTab({
+  active = true,
+}: { active?: boolean } = {}) {
   const { t } = useT();
   const navigate = useNavigate();
   const role = useAuthStore((s) => s.info.role);
@@ -45,7 +48,7 @@ export function ConnectorDraftsTab() {
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState<ConnectorDraft[]>([]);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
   const [keywordInput, setKeywordInput] = useState("");
   const [appliedKeyword, setAppliedKeyword] = useState("");
@@ -308,6 +311,7 @@ export function ConnectorDraftsTab() {
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0">
       <DataTablePage
+        toolbarInHeader={active}
         columns={columns}
         data={rows}
         getRowId={(row) => row.id}
@@ -323,7 +327,6 @@ export function ConnectorDraftsTab() {
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(next) => {
           setPageSize(next);

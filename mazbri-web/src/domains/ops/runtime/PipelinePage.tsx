@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { PageHeaderActions } from "@/components/layout";
+import { PageHeaderActions, PageHeaderTabs } from "@/components/layout";
 import { Tabs, type TabOption } from "@/components/ui";
 import { useT } from "@/locales";
 import {
@@ -57,30 +57,24 @@ export function PipelinePage() {
 
   return (
     <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
-      <PageHeaderActions>
-        <div className="flex flex-wrap items-center justify-end gap-2.5">
-          <OpsTimeBar
-            value={timeRange}
-            onChange={setTimeRange}
-            refreshInterval={refreshInterval}
-            onRefreshIntervalChange={setRefreshInterval}
-            onRefresh={() => setReloadTick((v) => v + 1)}
+      {tabOptions.length > 1 && (
+        <PageHeaderTabs>
+          <Tabs
+            variant="inline"
+            items={tabOptions}
+            value={activeTab}
+            onChange={setActiveTab}
           />
-          {tabOptions.length > 1 && (
-            <>
-              <span
-                className="hidden sm:inline-block h-4 w-px bg-border-subtle"
-                aria-hidden="true"
-              />
-              <Tabs
-                variant="inline"
-                items={tabOptions}
-                value={activeTab}
-                onChange={setActiveTab}
-              />
-            </>
-          )}
-        </div>
+        </PageHeaderTabs>
+      )}
+      <PageHeaderActions>
+        <OpsTimeBar
+          value={timeRange}
+          onChange={setTimeRange}
+          refreshInterval={refreshInterval}
+          onRefreshIntervalChange={setRefreshInterval}
+          onRefresh={() => setReloadTick((v) => v + 1)}
+        />
       </PageHeaderActions>
 
       {activeTab === "billing" && isBiz && (

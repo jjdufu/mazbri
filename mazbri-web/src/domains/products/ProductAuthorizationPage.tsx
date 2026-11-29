@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
-import { PageHeaderActions } from "@/components/layout";
+import { PageHeaderTabs } from "@/components/layout";
 import { Tabs, type TabOption } from "@/components/ui";
 import { useT } from "@/locales";
 import { AuthorizationListTab } from "./AuthorizationListTab";
@@ -53,14 +53,14 @@ export function ProductAuthorizationPage() {
       className="flex flex-col flex-1 min-h-0 gap-4 min-w-0"
       data-testid="product-authorization-page"
     >
-      <PageHeaderActions>
+      <PageHeaderTabs>
         <Tabs
           variant="inline"
           items={tabItems}
           value={activeTab}
           onChange={handleTabChange}
         />
-      </PageHeaderActions>
+      </PageHeaderTabs>
 
       {loadedTabs.has("products") && (
         <div
@@ -70,7 +70,7 @@ export function ProductAuthorizationPage() {
               : "hidden"
           }
         >
-          <ProductListTab />
+          <ProductListTab active={activeTab === "products"} />
         </div>
       )}
 
@@ -82,7 +82,7 @@ export function ProductAuthorizationPage() {
               : "hidden"
           }
         >
-          <AuthorizationListTab />
+          <AuthorizationListTab active={activeTab === "authorizations"} />
         </div>
       )}
     </div>

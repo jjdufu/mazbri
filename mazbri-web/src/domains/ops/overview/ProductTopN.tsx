@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Info, Search } from "lucide-react";
 import {
+  DEFAULT_PAGE_SIZE,
   Card,
   DataTablePage,
   Input,
@@ -47,7 +48,7 @@ export function ProductTopN({ window: win, reloadTick }: ProductTopNProps) {
   const [zeroBadgeCount, setZeroBadgeCount] = useState(0);
   const [zeroQuery, setZeroQuery] = useState("");
   const [zeroPage, setZeroPage] = useState(1);
-  const [zeroPageSize, setZeroPageSize] = useState(10);
+  const [zeroPageSize, setZeroPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   const activeSeqRef = useRef(0);
   const zeroSeqRef = useRef(0);
@@ -344,7 +345,6 @@ export function ProductTopN({ window: win, reloadTick }: ProductTopNProps) {
           page={zeroPage}
           pageSize={zeroPageSize}
           total={zeroTotal}
-          pageSizeOptions={[10, 20, 50]}
           onPageChange={(nextPage) => {
             setZeroPage(nextPage);
             if (win) void loadZeroPage(win, nextPage, zeroPageSize, zeroQuery, false);

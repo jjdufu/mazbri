@@ -57,7 +57,7 @@ export function SettingsSectionLayout({
 
       {dirty && (
         <div className="sticky bottom-3 z-20 flex justify-end pointer-events-none">
-          <div className="pointer-events-auto inline-flex items-center gap-3 rounded-lg border border-primary/35 bg-card px-3.5 py-2 shadow-lg">
+          <div className="pointer-events-auto inline-flex items-center gap-3 rounded-lg border border-primary/40 mazbri-glass-popover px-3.5 py-2">
             <span className="text-xs font-medium text-foreground">
               {dirtyLabel ?? tx("有未保存改动", "Unsaved changes")}
             </span>

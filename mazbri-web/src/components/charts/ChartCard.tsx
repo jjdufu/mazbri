@@ -88,7 +88,7 @@ export function ChartCard({
         ) : (
           <div className="relative">
             {loading && (
-              <div className="absolute inset-0 z-10 flex items-center justify-center rounded-md bg-card/65 backdrop-blur-[1px]">
+              <div className="absolute inset-0 z-10 flex items-center justify-center rounded-md bg-card/65 backdrop-blur-[2px]">
                 <Loader2 className="h-4 w-4 animate-spin text-primary" />
               </div>
             )}
@@ -104,7 +104,7 @@ export function ChartCard({
       <div
         data-testid={testId}
         className={cn(
-          "rounded-lg border border-border-subtle bg-card text-card-foreground overflow-hidden",
+          "rounded-xl border border-border-subtle bg-card text-card-foreground overflow-hidden",
           className,
         )}
       >

@@ -56,7 +56,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "rounded-lg border border-border bg-card text-card-foreground shadow-[0_1px_2px_rgba(15,23,42,0.025)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.055)]",
+        "rounded-xl border border-border mazbri-card text-card-foreground",
         className,
       )}
       {...props}
@@ -778,7 +778,7 @@ export function Select({
               maxWidth: "min(420px, calc(100vw - 16px))",
               zIndex: 80,
             }}
-            className="rounded-lg border border-border bg-card text-card-foreground shadow-lg overflow-hidden"
+            className="rounded-lg border mazbri-glass-popover text-card-foreground overflow-hidden"
           >
             {enableSearch && (
               <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5 bg-muted/40">
@@ -1001,6 +1001,7 @@ export function Textarea({
 export interface PageHeaderProps {
   title: React.ReactNode;
   subtitle?: React.ReactNode;
+  tabs?: React.ReactNode;
   badges?: React.ReactNode;
   actions?: React.ReactNode;
   className?: string;
@@ -1009,6 +1010,7 @@ export interface PageHeaderProps {
 export function PageHeader({
   title,
   subtitle,
+  tabs,
   badges,
   actions,
   className,
@@ -1016,15 +1018,16 @@ export function PageHeader({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-between gap-3 pb-1",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-1",
         className,
       )}
     >
       <div className="min-w-0 space-y-0.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-base font-semibold tracking-tight text-foreground">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <h1 className="text-base font-semibold tracking-tight text-foreground shrink-0">
             {title}
           </h1>
+          {tabs}
           {badges}
         </div>
         {subtitle && (
@@ -1032,7 +1035,7 @@ export function PageHeader({
         )}
       </div>
       {actions && (
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-2 ml-auto min-w-0">
           {actions}
         </div>
       )}
@@ -1119,7 +1122,7 @@ export function Tabs<K extends string>({
       role="tablist"
       className={cn(
         isInline
-          ? "inline-flex max-w-full items-center gap-1 border-b border-border-subtle overflow-x-auto"
+          ? "inline-flex max-w-full items-center gap-1 overflow-x-auto"
           : "flex items-center gap-1 border-b border-border-subtle overflow-x-auto",
         className,
       )}
@@ -1215,12 +1218,15 @@ export function SegmentedControl<K extends string>({
   );
 }
 
+export const DEFAULT_PAGE_SIZE = 20;
+export const DEFAULT_PAGE_SIZE_OPTIONS = [20, 50, 100] as const;
+
 export function Pagination({
   page,
   pageSize,
   total,
   onPageChange,
-  pageSizeOptions,
+  pageSizeOptions = DEFAULT_PAGE_SIZE_OPTIONS,
   onPageSizeChange,
   className,
 }: {
@@ -1362,11 +1368,11 @@ export function Modal({
       onMouseDown={(e) => {
         if (closeOnBackdrop && e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center mazbri-glass-backdrop p-4"
     >
       <Card
         className={cn(
-          "w-full max-h-[88vh] rounded-lg flex flex-col overflow-hidden shadow-xl",
+          "w-full max-h-[88vh] rounded-lg flex flex-col overflow-hidden mazbri-glass-dialog",
           OVERLAY_SIZE_CLASSES[size],
         )}
       >
@@ -1395,7 +1401,7 @@ export function Modal({
           {children}
         </div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3 bg-card shrink-0">
+          <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3 bg-muted/20 shrink-0">
             {footer}
           </div>
         )}
@@ -1444,11 +1450,11 @@ export function Drawer({
       onMouseDown={(e) => {
         if (closeOnBackdrop && e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end mazbri-glass-backdrop"
     >
       <div
         className={cn(
-          "w-full h-full bg-card text-card-foreground border-l border-border flex flex-col shadow-2xl",
+          "w-full h-full mazbri-glass-dialog text-card-foreground border-l flex flex-col",
           OVERLAY_SIZE_CLASSES[size],
         )}
       >
@@ -1477,7 +1483,7 @@ export function Drawer({
           {children}
         </div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3 bg-card shrink-0">
+          <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3 bg-muted/20 shrink-0">
             {footer}
           </div>
         )}
@@ -1578,7 +1584,7 @@ export function Popover({
               right: coords.right,
             }}
             className={cn(
-              "z-[60] rounded-lg border border-border bg-card text-card-foreground shadow-lg",
+              "z-[60] rounded-lg border mazbri-glass-popover text-card-foreground",
               contentClassName,
             )}
           >
@@ -1708,7 +1714,7 @@ export function Tooltip({
               transform: transformStyle,
               zIndex: 90,
             }}
-            className="pointer-events-none max-w-xs rounded-md border border-border bg-card px-2.5 py-1.5 text-xs text-foreground shadow-md"
+            className="pointer-events-none max-w-xs rounded-md border mazbri-glass-popover px-2.5 py-1.5 text-xs text-foreground"
           >
             {content}
           </div>,
@@ -1867,7 +1873,7 @@ export function ToastHost() {
           role="status"
           data-toast-variant={item.variant}
           className={cn(
-            "pointer-events-auto flex items-center gap-2.5 w-auto max-w-full rounded-lg border bg-card px-3.5 py-2.5 text-xs text-foreground shadow-lg",
+            "pointer-events-auto flex items-center gap-2.5 w-auto max-w-full rounded-lg border mazbri-glass-popover px-3.5 py-2.5 text-xs text-foreground",
             item.variant === "success" && "border-success-fg/40",
             item.variant === "error" && "border-danger-fg/45",
             item.variant === "warning" && "border-warning-border",

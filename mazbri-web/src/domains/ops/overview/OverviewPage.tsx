@@ -159,7 +159,7 @@ function OverviewKpiCard({
       <button
         type="button"
         onClick={onClick}
-        className="w-full rounded-lg border border-border bg-card p-3.5 text-left space-y-1.5 transition-colors hover:border-primary/50 hover:bg-hover-bg/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        className="w-full rounded-xl border border-border mazbri-card mazbri-card-interactive p-3.5 text-left space-y-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
       >
         {inner}
       </button>
@@ -573,10 +573,10 @@ export function OverviewPage() {
       {/* Active alerts compact strip */}
       <div
         className={cn(
-          "rounded-lg border px-4",
+          "rounded-xl border px-4",
           firingCount > 0
-            ? "border-danger-fg/40 bg-danger-fg/8"
-            : "border-border bg-card",
+            ? "border-danger-fg/40 bg-danger-fg/8 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+            : "border-border mazbri-card",
         )}
       >
         <div className="flex min-h-[44px] flex-wrap items-center justify-between gap-3 py-1.5">

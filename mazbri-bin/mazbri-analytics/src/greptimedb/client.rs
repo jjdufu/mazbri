@@ -35,6 +35,7 @@ pub struct GreptimeDBClient {
     pub(super) client: Client,
     pub query_timeout_secs: u64,
     pub(super) service_targets: Vec<crate::greptimedb::ServiceMetricTarget>,
+    pub(super) container_scope: super::metrics::ContainerScope,
 }
 impl GreptimeDBClient {
     /// # Errors
@@ -68,6 +69,7 @@ impl GreptimeDBClient {
             client,
             query_timeout_secs: config.query_timeout_secs,
             service_targets,
+            container_scope: super::metrics::ContainerScope::from_config(config),
         })
     }
     async fn execute_query_columns_rows(

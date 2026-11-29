@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { deleteAdmin, fetchAdminList } from "@/api/admin";
 import {
+  DEFAULT_PAGE_SIZE,
   Badge,
   Button,
   ConfirmDialog,
@@ -41,7 +42,7 @@ export function UsersPage() {
   const [rows, setRows] = useState<AdminUser[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [loading, setLoading] = useState(false);
 
   const [qInput, setQInput] = useState("");
@@ -371,6 +372,7 @@ export function UsersPage() {
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0">
       <DataTablePage<AdminUser>
+        toolbarInHeader
         testId="users-page"
         columns={columns}
         data={rows}
@@ -387,7 +389,6 @@ export function UsersPage() {
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize);

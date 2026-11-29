@@ -25,6 +25,7 @@ import {
 import { CsvImportModal } from "@/components/common/CsvImportModal";
 import { ExportDropdown } from "@/components/common/ExportDropdown";
 import {
+  DEFAULT_PAGE_SIZE,
   Badge,
   Button,
   ConfirmDialog,
@@ -167,7 +168,7 @@ export function ProductRoutesSection({
   const [loading, setLoading] = useState(false);
   const [tableData, setTableData] = useState<RouteRule[]>([]);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
   const [qInput, setQInput] = useState("");
   const [appliedQ, setAppliedQ] = useState("");
@@ -1264,7 +1265,6 @@ export function ProductRoutesSection({
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(next) => {
           setPageSize(next);

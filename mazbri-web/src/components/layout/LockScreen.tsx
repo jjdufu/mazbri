@@ -190,12 +190,16 @@ export function LockScreen() {
           data-testid="lock-screen-overlay"
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-canvas-bg/95 backdrop-blur-md p-4"
+          className="fixed inset-0 z-[70] flex items-center justify-center mazbri-lock-backdrop p-4"
         >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-8 mazbri-lock-dots"
+          />
           <Card
             className={cn(
-              "w-full max-w-sm p-6 space-y-5 shadow-xl",
-              shaking && "mazbri-shake",
+              "relative z-10 w-full max-w-sm rounded-2xl p-6 space-y-5 mazbri-glass-card",
+              shaking && "animate-mazbri-shake",
             )}
           >
             <div className="flex flex-col items-center gap-2 text-center">

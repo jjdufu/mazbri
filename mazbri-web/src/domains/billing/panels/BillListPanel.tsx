@@ -20,6 +20,7 @@ import {
   type ExportDropdownItem,
 } from "@/components/common/ExportDropdown";
 import {
+  DEFAULT_PAGE_SIZE,
   Badge,
   Button,
   ConfirmDialog,
@@ -92,7 +93,7 @@ function toIsoAtBoundary(date: string, endOfDay = false): string {
   return new Date(`${date}T${suffix}+08:00`).toISOString();
 }
 
-export function BillListPanel({ active: _active = true }: BillListPanelProps) {
+export function BillListPanel({ active = true }: BillListPanelProps) {
   const { t } = useT();
   const role = useAuthStore((s) => s.info.role);
   const canWrite = isBizRole(role);
@@ -101,7 +102,7 @@ export function BillListPanel({ active: _active = true }: BillListPanelProps) {
   const [bills, setBills] = useState<Bill[]>([]);
   const [summary, setSummary] = useState<BillListSummary | null>(null);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
 
   const [qInput, setQInput] = useState("");
@@ -748,6 +749,7 @@ export function BillListPanel({ active: _active = true }: BillListPanelProps) {
       data-testid="billing-bills-panel"
     >
       <DataTablePage<Bill>
+        toolbarInHeader={active}
         columns={columns}
         data={bills}
         getRowId={(row) => row.id}
@@ -759,7 +761,6 @@ export function BillListPanel({ active: _active = true }: BillListPanelProps) {
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(next) => {
           setPageSize(next);

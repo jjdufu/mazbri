@@ -12,6 +12,7 @@ import {
   fetchAuditLogList,
 } from "@/api/audit";
 import {
+  DEFAULT_PAGE_SIZE,
   Badge,
   Button,
   CopyableText,
@@ -65,7 +66,7 @@ export function AuditLogsPage() {
   const [rawLogs, setRawLogs] = useState<AuditLog[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [loading, setLoading] = useState(false);
 
   const [qInput, setQInput] = useState("");
@@ -430,6 +431,7 @@ export function AuditLogsPage() {
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0">
       <DataTablePage<GroupedAuditRow<AuditLog>>
+        toolbarInHeader
         testId="audit-logs-page"
         columns={columns}
         data={displayData}
@@ -446,7 +448,6 @@ export function AuditLogsPage() {
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize);

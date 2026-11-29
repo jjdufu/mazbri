@@ -10,6 +10,7 @@ import {
   type Updater,
 } from "@tanstack/react-table";
 import { Loader2 } from "lucide-react";
+import { PageHeaderActions } from "@/components/layout/PageHeaderActions";
 import { cn } from "./cn";
 import { Card, EmptyState, PageHeader, Pagination } from "./primitives";
 import { useUiTx } from "./tx";
@@ -61,6 +62,8 @@ export interface DataTablePageProps<T> {
   onPageSizeChange?: (pageSize: number) => void;
   onRowClick?: (row: T) => void;
   rowClassName?: (row: T) => string;
+  framed?: boolean;
+  toolbarInHeader?: boolean;
   className?: string;
   tableClassName?: string;
   testId?: string;
@@ -121,6 +124,8 @@ export function DataTablePage<T extends RowData>({
   onPageSizeChange,
   onRowClick,
   rowClassName,
+  framed = false,
+  toolbarInHeader = false,
   className,
   tableClassName,
   testId,
@@ -246,7 +251,9 @@ export function DataTablePage<T extends RowData>({
         : batchActions
       : null;
 
-  const hasToolbar = Boolean(filters || actions || resolvedBatchActions);
+  const hasHeaderToolbar = toolbarInHeader && Boolean(filters || actions);
+  const showInlineToolbar = !toolbarInHeader && Boolean(filters || actions || resolvedBatchActions);
+  const showBatchStrip = toolbarInHeader && Boolean(hasSelection || resolvedBatchActions);
   const showPagination =
     typeof page === "number" &&
     typeof pageSize === "number" &&
@@ -256,10 +263,207 @@ export function DataTablePage<T extends RowData>({
   const rows = table.getRowModel().rows;
   const headerGroups = table.getHeaderGroups();
 
+  const surfaceBody = (
+    <>
+      {showInlineToolbar && (
+        <div
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-2.5 shrink-0",
+            framed ? "px-4 pt-3.5 pb-2.5" : "pb-3",
+          )}
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {filters}
+            {hasSelection && (
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-primary-soft px-2 py-1 text-xs font-medium text-primary">
+                {tx(
+                  `已选 ${selectedIds.length} 项`,
+                  `${selectedIds.length} selected`,
+                )}
+              </span>
+            )}
+            {resolvedBatchActions}
+          </div>
+          {actions && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
+              {actions}
+            </div>
+          )}
+        </div>
+      )}
+
+      {showBatchStrip && (
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-2 shrink-0",
+            framed ? "px-4 pt-3 pb-2" : "pb-2.5",
+          )}
+        >
+          {hasSelection && (
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-primary-soft px-2 py-1 text-xs font-medium text-primary">
+              {tx(
+                `已选 ${selectedIds.length} 项`,
+                `${selectedIds.length} selected`,
+              )}
+            </span>
+          )}
+          {resolvedBatchActions}
+        </div>
+      )}
+
+      <div className="relative flex-1 min-h-0 overflow-auto">
+        {loading && rows.length > 0 && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-canvas-bg/55 backdrop-blur-[2px]">
+            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+          </div>
+        )}
+
+        {loading && rows.length === 0 ? (
+          <div className="flex h-full min-h-[200px] items-center justify-center gap-2 py-14 text-xs text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin text-primary" />
+            <span>{tx("加载中…", "Loading…")}</span>
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="flex h-full min-h-[200px] items-center justify-center p-4">
+            <EmptyState
+              title={emptyText ?? tx("暂无数据", "No data")}
+              action={emptyAction}
+            />
+          </div>
+        ) : (
+          <table
+            className={cn(
+              "w-full border-collapse text-xs text-foreground",
+              tableClassName,
+            )}
+          >
+            <thead>
+              {headerGroups.map((headerGroup) => (
+                <tr
+                  key={headerGroup.id}
+                  className={cn(
+                    "border-b border-border-subtle/80 text-muted-foreground",
+                    framed
+                      ? "bg-muted/35"
+                      : "bg-slate-900/[0.035] dark:bg-white/[0.04]",
+                  )}
+                >
+                  {headerGroup.headers.map((header, headerIdx) => {
+                    const colId = header.column.id;
+                    const meta = colMetaById.get(colId);
+                    const isSelectCol = colId === "__select__";
+                    const align = meta?.align ?? "left";
+                    const isFirst = headerIdx === 0;
+                    const isLast = headerIdx === headerGroup.headers.length - 1;
+                    return (
+                      <th
+                        key={header.id}
+                        style={{
+                          width: isSelectCol ? 40 : meta?.width,
+                          minWidth: meta?.minWidth,
+                        }}
+                        className={cn(
+                          "h-9 px-3 font-medium whitespace-nowrap select-none",
+                          !framed && isFirst && "rounded-l-lg",
+                          !framed && isLast && "rounded-r-lg",
+                          isSelectCol && "w-10 text-center px-3",
+                          !isSelectCol && align === "left" && "text-left",
+                          !isSelectCol && align === "center" && "text-center",
+                          !isSelectCol &&
+                            align === "right" &&
+                            "text-right pr-6",
+                          meta?.headerClassName,
+                        )}
+                      >
+                        {header.isPlaceholder
+                          ? null
+                          : flexRender(
+                              header.column.columnDef.header,
+                              header.getContext(),
+                            )}
+                      </th>
+                    );
+                  })}
+                </tr>
+              ))}
+            </thead>
+            <tbody className="divide-y divide-border-subtle/75">
+              {rows.map((row) => {
+                const selected = selectable && row.getIsSelected();
+                return (
+                  <tr
+                    key={row.id}
+                    onClick={
+                      onRowClick ? () => onRowClick(row.original) : undefined
+                    }
+                    className={cn(
+                      "group/row transition-colors hover:bg-row-hover",
+                      selected && "bg-xblue-soft/65 hover:bg-xblue-soft",
+                      onRowClick && "cursor-pointer",
+                      rowClassName?.(row.original),
+                    )}
+                  >
+                    {row.getAllCells().map((cell) => {
+                      const colId = cell.column.id;
+                      const meta = colMetaById.get(colId);
+                      const isSelectCol = colId === "__select__";
+                      const align = meta?.align ?? "left";
+                      return (
+                        <td
+                          key={cell.id}
+                          className={cn(
+                            "px-3 py-3 align-middle",
+                            isSelectCol && "w-10 text-center px-3",
+                            !isSelectCol && align === "left" && "text-left",
+                            !isSelectCol &&
+                              align === "center" &&
+                              "text-center",
+                            !isSelectCol &&
+                              align === "right" &&
+                              "text-right pr-6 tabular-nums",
+                            meta?.mono && "font-mono-tech",
+                            meta?.className,
+                          )}
+                        >
+                          {flexRender(
+                            cell.column.columnDef.cell,
+                            cell.getContext(),
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {showPagination && (
+        <div
+          className={cn(
+            "mt-auto border-t border-border-subtle/75 shrink-0",
+            framed ? "px-4 py-2.5" : "pt-3 pb-0.5",
+          )}
+        >
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            total={total}
+            onPageChange={onPageChange}
+            pageSizeOptions={pageSizeOptions}
+            onPageSizeChange={onPageSizeChange}
+          />
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div
       data-testid={testId}
-      className={cn("flex flex-col flex-1 min-h-0 space-y-4 min-w-0", className)}
+      className={cn("flex flex-col flex-1 min-h-0 space-y-3 min-w-0", className)}
     >
       {title && (
         <PageHeader
@@ -270,162 +474,24 @@ export function DataTablePage<T extends RowData>({
         />
       )}
 
-      <Card className="flex flex-col flex-1 min-h-0 overflow-hidden">
-        {hasToolbar && (
-          <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 pt-3.5 pb-2.5 shrink-0">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              {filters}
-              {hasSelection && (
-                <span className="inline-flex items-center gap-1.5 rounded-md bg-primary-soft px-2 py-1 text-xs font-medium text-primary">
-                  {tx(
-                    `已选 ${selectedIds.length} 项`,
-                    `${selectedIds.length} selected`,
-                  )}
-                </span>
-              )}
-              {resolvedBatchActions}
-            </div>
-            {actions && (
-              <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
-                {actions}
-              </div>
-            )}
+      {hasHeaderToolbar && (
+        <PageHeaderActions>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {filters}
+            {actions}
           </div>
-        )}
+        </PageHeaderActions>
+      )}
 
-        <div className="relative flex-1 min-h-0 overflow-auto">
-          {loading && rows.length > 0 && (
-            <div className="absolute inset-0 z-10 flex items-center justify-center bg-card/65 backdrop-blur-[1px]">
-              <Loader2 className="h-5 w-5 animate-spin text-primary" />
-            </div>
-          )}
-
-          {loading && rows.length === 0 ? (
-            <div className="flex h-full min-h-[200px] items-center justify-center gap-2 py-14 text-xs text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin text-primary" />
-              <span>{tx("加载中…", "Loading…")}</span>
-            </div>
-          ) : rows.length === 0 ? (
-            <div className="flex h-full min-h-[200px] items-center justify-center p-4">
-              <EmptyState
-                title={emptyText ?? tx("暂无数据", "No data")}
-                action={emptyAction}
-              />
-            </div>
-          ) : (
-            <table
-              className={cn(
-                "w-full border-collapse text-xs text-foreground",
-                tableClassName,
-              )}
-            >
-              <thead>
-                {headerGroups.map((headerGroup) => (
-                  <tr
-                    key={headerGroup.id}
-                    className="border-y border-border-subtle bg-muted/45 text-muted-foreground"
-                  >
-                    {headerGroup.headers.map((header) => {
-                      const colId = header.column.id;
-                      const meta = colMetaById.get(colId);
-                      const isSelectCol = colId === "__select__";
-                      const align = meta?.align ?? "left";
-                      return (
-                        <th
-                          key={header.id}
-                          style={{
-                            width: isSelectCol ? 40 : meta?.width,
-                            minWidth: meta?.minWidth,
-                          }}
-                          className={cn(
-                            "h-9 px-3 font-medium whitespace-nowrap select-none",
-                            isSelectCol && "w-10 text-center px-3",
-                            !isSelectCol && align === "left" && "text-left",
-                            !isSelectCol && align === "center" && "text-center",
-                            !isSelectCol &&
-                              align === "right" &&
-                              "text-right pr-6",
-                            meta?.headerClassName,
-                          )}
-                        >
-                          {header.isPlaceholder
-                            ? null
-                            : flexRender(
-                                header.column.columnDef.header,
-                                header.getContext(),
-                              )}
-                        </th>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </thead>
-              <tbody className="divide-y divide-border-subtle">
-                {rows.map((row) => {
-                  const selected = selectable && row.getIsSelected();
-                  return (
-                    <tr
-                      key={row.id}
-                      onClick={
-                        onRowClick ? () => onRowClick(row.original) : undefined
-                      }
-                      className={cn(
-                        "group/row transition-colors hover:bg-row-hover",
-                        selected && "bg-xblue-soft/65 hover:bg-xblue-soft",
-                        onRowClick && "cursor-pointer",
-                        rowClassName?.(row.original),
-                      )}
-                    >
-                      {row.getAllCells().map((cell) => {
-                        const colId = cell.column.id;
-                        const meta = colMetaById.get(colId);
-                        const isSelectCol = colId === "__select__";
-                        const align = meta?.align ?? "left";
-                        return (
-                          <td
-                            key={cell.id}
-                            className={cn(
-                              "px-3 py-3 align-middle",
-                              isSelectCol && "w-10 text-center px-3",
-                              !isSelectCol && align === "left" && "text-left",
-                              !isSelectCol &&
-                                align === "center" &&
-                                "text-center",
-                              !isSelectCol &&
-                                align === "right" &&
-                                "text-right pr-6 tabular-nums",
-                              meta?.mono && "font-mono-tech",
-                              meta?.className,
-                            )}
-                          >
-                            {flexRender(
-                              cell.column.columnDef.cell,
-                              cell.getContext(),
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
+      {framed ? (
+        <Card className="flex flex-col flex-1 min-h-0 overflow-hidden">
+          {surfaceBody}
+        </Card>
+      ) : (
+        <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
+          {surfaceBody}
         </div>
-
-        {showPagination && (
-          <div className="mt-auto border-t border-border-subtle px-4 py-2.5 shrink-0">
-            <Pagination
-              page={page}
-              pageSize={pageSize}
-              total={total}
-              onPageChange={onPageChange}
-              pageSizeOptions={pageSizeOptions}
-              onPageSizeChange={onPageSizeChange}
-            />
-          </div>
-        )}
-      </Card>
+      )}
     </div>
   );
 }

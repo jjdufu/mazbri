@@ -4,32 +4,36 @@
   :root {
     color-scheme: light;
     --app-frame: #eef1f6;
-    --brand-hero-bg: #0b1120;
+    --brand-hero-bg: #070b14;
     --sidebar-bg: #eef1f6;
     --sidebar-fg: #475569;
     --sidebar-muted: #64748b;
-    --sidebar-hover: rgba(30, 64, 175, 0.105);
+    --sidebar-hover: rgba(30, 64, 175, 0.09);
     --sidebar-active: #ffffff;
     --sidebar-active-fg: #1e50d8;
-    --canvas-bg: #f5f7fb;
+    --canvas-bg: #f8fbff;
+    --canvas-glow-primary: rgba(59, 130, 246, 0.085);
+    --canvas-glow-secondary: rgba(14, 165, 233, 0.072);
+    --canvas-glow-tertiary: rgba(99, 102, 241, 0.052);
+    --canvas-wash: linear-gradient(180deg, #fbfdff 0%, #f7faff 54%, #f3f7fe 100%);
     --background: #ffffff;
     --card: #ffffff;
     --panel-bg: #ffffff;
     --foreground: #0f172a;
     --card-foreground: #0f172a;
-    --muted: #f1f4f9;
+    --muted: #f1f5f9;
     --muted-foreground: #475569;
-    --control-bg: #f1f4f9;
-    --control-hover: #e1e7f2;
-    --control-border: rgba(15, 23, 42, 0.09);
-    --border: rgba(15, 23, 42, 0.09);
-    --border-subtle: rgba(15, 23, 42, 0.06);
+    --control-bg: #f1f5f9;
+    --control-hover: #e2e8f0;
+    --control-border: rgba(15, 23, 42, 0.085);
+    --border: rgba(15, 23, 42, 0.085);
+    --border-subtle: rgba(15, 23, 42, 0.055);
     --border-hover: rgba(37, 99, 235, 0.42);
-    --input: rgba(15, 23, 42, 0.16);
-    --hover-bg: rgba(30, 64, 175, 0.09);
-    --nav-hover-bg: rgba(30, 64, 175, 0.105);
-    --active-bg: rgba(30, 64, 175, 0.16);
-    --row-hover: rgba(37, 99, 235, 0.055);
+    --input: rgba(15, 23, 42, 0.14);
+    --hover-bg: rgba(30, 64, 175, 0.085);
+    --nav-hover-bg: rgba(30, 64, 175, 0.095);
+    --active-bg: rgba(30, 64, 175, 0.15);
+    --row-hover: rgba(37, 99, 235, 0.048);
     --primary: #2563eb;
     --primary-hover: #1d4ed8;
     --primary-foreground: #ffffff;
@@ -54,6 +58,63 @@
     --warning-border: var(--status-warn-border);
     --danger-fg: var(--status-err-fg);
     --success-fg: var(--status-ok-fg);
+
+    /* Crystalline glass & optical surface tokens (light) */
+    --card-surface-bg: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.94) 0%,
+      rgba(255, 255, 255, 0.88) 100%
+    );
+    --card-surface-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.03),
+      0 6px 18px -8px rgba(15, 23, 42, 0.055),
+      inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    --card-surface-hover-shadow:
+      0 2px 6px rgba(15, 23, 42, 0.045),
+      0 12px 26px -10px rgba(37, 99, 235, 0.13),
+      inset 0 1px 0 rgba(255, 255, 255, 1);
+    --sheet-shadow:
+      0 2px 18px -6px rgba(15, 23, 42, 0.06),
+      0 1px 2px rgba(15, 23, 42, 0.025);
+    --glass-topbar-scrolled-bg: linear-gradient(
+      180deg,
+      rgba(248, 250, 253, 0.82) 0%,
+      rgba(248, 250, 253, 0.68) 100%
+    );
+    --glass-topbar-scrolled-shadow: 0 8px 22px -14px rgba(15, 23, 42, 0.14);
+    --glass-popover-bg: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.86) 0%,
+      rgba(250, 252, 255, 0.78) 100%
+    );
+    --glass-popover-border: rgba(15, 23, 42, 0.09);
+    --glass-popover-shadow:
+      0 14px 36px -10px rgba(15, 23, 42, 0.13),
+      0 4px 12px -4px rgba(15, 23, 42, 0.05),
+      inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    --glass-dialog-bg: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.92) 0%,
+      rgba(250, 252, 255, 0.88) 100%
+    );
+    --glass-dialog-border: rgba(15, 23, 42, 0.1);
+    --glass-dialog-shadow:
+      0 24px 60px -18px rgba(15, 23, 42, 0.2),
+      0 6px 18px -6px rgba(15, 23, 42, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    --glass-card-bg: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.82) 0%,
+      rgba(255, 255, 255, 0.68) 100%
+    );
+    --glass-card-border: rgba(255, 255, 255, 0.82);
+    --glass-card-shadow:
+      0 24px 64px -20px rgba(15, 23, 42, 0.13),
+      0 4px 16px -4px rgba(15, 23, 42, 0.05),
+      0 0 0 1px rgba(15, 23, 42, 0.065),
+      inset 0 1px 0 rgba(255, 255, 255, 1);
+    --glass-backdrop-bg: rgba(15, 23, 42, 0.26);
+    --lock-backdrop-bg: rgba(247, 250, 254, 0.72);
   }
 
   .dark {
@@ -66,8 +127,12 @@
     --sidebar-hover: rgba(148, 184, 248, 0.13);
     --sidebar-active: #141a25;
     --sidebar-active-fg: #8ab4f8;
-    --canvas-bg: #0c1018;
-    --background: #0c1018;
+    --canvas-bg: #0b101b;
+    --canvas-glow-primary: rgba(56, 130, 246, 0.145);
+    --canvas-glow-secondary: rgba(56, 189, 248, 0.092);
+    --canvas-glow-tertiary: rgba(99, 102, 241, 0.08);
+    --canvas-wash: linear-gradient(180deg, #0d1321 0%, #0b101a 56%, #090d16 100%);
+    --background: #0b1019;
     --card: #141a25;
     --panel-bg: #141a25;
     --foreground: #f8fafc;
@@ -76,15 +141,15 @@
     --muted-foreground: #b8c7dc;
     --control-bg: #202a3c;
     --control-hover: #2e3d56;
-    --control-border: rgba(226, 232, 240, 0.22);
-    --border: rgba(226, 232, 240, 0.16);
-    --border-subtle: rgba(226, 232, 240, 0.11);
-    --border-hover: rgba(138, 180, 248, 0.72);
-    --input: rgba(226, 232, 240, 0.34);
+    --control-border: rgba(226, 232, 240, 0.18);
+    --border: rgba(226, 232, 240, 0.13);
+    --border-subtle: rgba(226, 232, 240, 0.09);
+    --border-hover: rgba(138, 180, 248, 0.68);
+    --input: rgba(226, 232, 240, 0.28);
     --hover-bg: rgba(148, 184, 248, 0.18);
     --nav-hover-bg: rgba(148, 184, 248, 0.13);
     --active-bg: rgba(148, 184, 248, 0.28);
-    --row-hover: rgba(138, 180, 248, 0.11);
+    --row-hover: rgba(138, 180, 248, 0.1);
     --primary: #3367d6;
     --primary-hover: #4378ea;
     --primary-foreground: #ffffff;
@@ -95,6 +160,60 @@
     --xblue-soft: rgba(138, 180, 248, 0.18);
     --xblue-soft-hover: rgba(138, 180, 248, 0.28);
     --accent-primary: #8ab4f8;
+
+    /* Crystalline glass & optical surface tokens (dark) */
+    --card-surface-bg: linear-gradient(
+      180deg,
+      rgba(22, 31, 47, 0.88) 0%,
+      rgba(16, 22, 34, 0.92) 100%
+    );
+    --card-surface-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.36),
+      0 8px 24px -12px rgba(0, 0, 0, 0.48),
+      inset 0 1px 0 rgba(255, 255, 255, 0.075);
+    --card-surface-hover-shadow:
+      0 4px 12px rgba(0, 0, 0, 0.45),
+      0 12px 28px -12px rgba(56, 130, 246, 0.2),
+      inset 0 1px 0 rgba(191, 219, 254, 0.16);
+    --sheet-shadow: none;
+    --glass-topbar-scrolled-bg: linear-gradient(
+      180deg,
+      rgba(11, 16, 25, 0.8) 0%,
+      rgba(11, 16, 25, 0.66) 100%
+    );
+    --glass-topbar-scrolled-shadow: 0 10px 26px -14px rgba(0, 0, 0, 0.65);
+    --glass-popover-bg: linear-gradient(
+      180deg,
+      rgba(24, 33, 50, 0.8) 0%,
+      rgba(15, 21, 33, 0.74) 100%
+    );
+    --glass-popover-border: rgba(226, 232, 240, 0.14);
+    --glass-popover-shadow:
+      0 20px 48px -12px rgba(0, 0, 0, 0.72),
+      0 0 0 1px rgba(138, 180, 248, 0.07),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    --glass-dialog-bg: linear-gradient(
+      180deg,
+      rgba(23, 32, 48, 0.88) 0%,
+      rgba(15, 21, 33, 0.86) 100%
+    );
+    --glass-dialog-border: rgba(226, 232, 240, 0.15);
+    --glass-dialog-shadow:
+      0 28px 64px -16px rgba(0, 0, 0, 0.78),
+      0 0 0 1px rgba(138, 180, 248, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 0.13);
+    --glass-card-bg: linear-gradient(
+      180deg,
+      rgba(24, 34, 52, 0.68) 0%,
+      rgba(14, 20, 33, 0.6) 100%
+    );
+    --glass-card-border: rgba(226, 232, 240, 0.14);
+    --glass-card-shadow:
+      0 32px 72px -18px rgba(0, 0, 0, 0.74),
+      0 0 0 1px rgba(138, 180, 248, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    --glass-backdrop-bg: rgba(3, 6, 12, 0.56);
+    --lock-backdrop-bg: rgba(7, 10, 18, 0.7);
 
     /* Okabe-Ito / GitHub Dark-Colorblind Semantic Status Tokens (WCAG AAA >= 8.9:1, zero dark green) */
     --status-ok-bg: rgba(56, 189, 248, 0.16);
@@ -446,6 +565,292 @@
 
 .qr-surface {
   background-color: #ffffff;
+}
+
+/* ============================================================================
+   Crystalline Canvas Atmosphere, Edge-Protected Micro-Dot Field & Liquid Glass
+   ============================================================================ */
+@layer components {
+  /* Outer ambient shell behind sidebar & inset sheet (clean xBlueNode tone) */
+  .mazbri-frame-surface {
+    background-color: var(--app-frame);
+  }
+
+  /* Inset workspace sheet: pure luminous atmospheric gradient (zero dot noise over tables) */
+  .mazbri-canvas-surface {
+    position: relative;
+    isolation: isolate;
+    background-color: var(--canvas-bg);
+    background-image:
+      radial-gradient(
+        ellipse 84% 48% at 50% -14%,
+        var(--canvas-glow-primary) 0%,
+        transparent 72%
+      ),
+      radial-gradient(
+        ellipse 46% 36% at 88% -4%,
+        var(--canvas-glow-secondary) 0%,
+        transparent 66%
+      ),
+      radial-gradient(
+        ellipse 52% 44% at 10% 108%,
+        var(--canvas-glow-tertiary) 0%,
+        transparent 68%
+      ),
+      var(--canvas-wash);
+  }
+
+  .mazbri-title-enter {
+    animation: mazbri-title-enter 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mazbri-title-enter {
+      animation: none;
+    }
+  }
+
+  @media (min-width: 768px) {
+    .mazbri-inset-sheet {
+      box-shadow: var(--sheet-shadow);
+    }
+  }
+
+  /* Unified crystalline stage for Login / Exception pages:
+     pure airy halo centered behind floating glass card, zero harsh split walls,
+     whisper-quiet 32px micro-dots that dissolve cleanly to 0 well before all edges. */
+  .mazbri-auth-stage {
+    position: relative;
+    isolation: isolate;
+    background-color: #f6f9fe;
+    background-image:
+      radial-gradient(
+        ellipse 58% 46% at 50% 44%,
+        rgba(59, 130, 246, 0.115),
+        transparent 72%
+      ),
+      radial-gradient(
+        ellipse 38% 34% at 64% 32%,
+        rgba(14, 165, 233, 0.085),
+        transparent 68%
+      ),
+      radial-gradient(
+        ellipse 40% 34% at 34% 60%,
+        rgba(99, 102, 241, 0.065),
+        transparent 70%
+      ),
+      linear-gradient(180deg, #fafcff 0%, #f3f7fd 100%);
+  }
+
+  .mazbri-auth-stage::before {
+    content: "";
+    position: absolute;
+    inset: 32px;
+    z-index: 0;
+    pointer-events: none;
+    background-image: radial-gradient(
+      circle at 1px 1px,
+      rgba(30, 58, 138, 0.1) 1px,
+      transparent 0
+    );
+    background-size: 32px 32px;
+    -webkit-mask-image: radial-gradient(
+      ellipse 56% 52% at 50% 48%,
+      rgba(0, 0, 0, 0.95) 0%,
+      rgba(0, 0, 0, 0.45) 55%,
+      transparent 100%
+    );
+    mask-image: radial-gradient(
+      ellipse 56% 52% at 50% 48%,
+      rgba(0, 0, 0, 0.95) 0%,
+      rgba(0, 0, 0, 0.45) 55%,
+      transparent 100%
+    );
+  }
+
+  .dark .mazbri-auth-stage {
+    background-color: #070b14;
+    background-image:
+      radial-gradient(
+        ellipse 56% 46% at 50% 44%,
+        rgba(51, 103, 214, 0.22),
+        transparent 72%
+      ),
+      radial-gradient(
+        ellipse 38% 34% at 64% 30%,
+        rgba(56, 189, 248, 0.11),
+        transparent 68%
+      ),
+      radial-gradient(
+        ellipse 40% 34% at 34% 62%,
+        rgba(99, 102, 241, 0.085),
+        transparent 70%
+      ),
+      linear-gradient(180deg, #060912 0%, #0a101d 100%);
+  }
+
+  .dark .mazbri-auth-stage::before {
+    background-image: radial-gradient(
+      circle at 1px 1px,
+      rgba(165, 200, 255, 0.14) 1px,
+      transparent 0
+    );
+  }
+
+  /* Subtle radially-faded micro-dot veil for LockScreen (zero edge clipping) */
+  .mazbri-lock-dots {
+    background-image: radial-gradient(
+      circle at 1px 1px,
+      rgba(30, 58, 138, 0.095) 1px,
+      transparent 0
+    );
+    background-size: 32px 32px;
+    -webkit-mask-image: radial-gradient(
+      ellipse 54% 50% at 50% 50%,
+      rgba(0, 0, 0, 0.9) 0%,
+      rgba(0, 0, 0, 0.4) 55%,
+      transparent 100%
+    );
+    mask-image: radial-gradient(
+      ellipse 54% 50% at 50% 50%,
+      rgba(0, 0, 0, 0.9) 0%,
+      rgba(0, 0, 0, 0.4) 55%,
+      transparent 100%
+    );
+  }
+
+  .dark .mazbri-lock-dots {
+    background-image: radial-gradient(
+      circle at 1px 1px,
+      rgba(165, 200, 255, 0.13) 1px,
+      transparent 0
+    );
+  }
+
+  /* Tier 2: Crystalline optical business card (crisp legibility, airy elevation, zero scroll-blur jank) */
+  .mazbri-card {
+    background-color: var(--card);
+    background-image: var(--card-surface-bg);
+    box-shadow: var(--card-surface-shadow);
+  }
+
+  .mazbri-card-interactive {
+    transition:
+      transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 160ms ease,
+      box-shadow 180ms ease;
+  }
+
+  .mazbri-card-interactive:hover {
+    transform: translateY(-1px);
+    border-color: var(--border-hover);
+    box-shadow: var(--card-surface-hover-shadow);
+  }
+
+  .mazbri-card-interactive:active {
+    transform: translateY(0);
+  }
+
+  /* Tier 1a: Seamless borderless topbar — pure open air at rest, frosted glass on scroll */
+  .mazbri-glass-topbar {
+    background: transparent;
+    border-bottom: none;
+    box-shadow: none;
+    transition:
+      background-color 180ms ease,
+      box-shadow 200ms ease,
+      backdrop-filter 200ms ease;
+  }
+
+  .mazbri-glass-topbar[data-scrolled="true"] {
+    background: var(--glass-topbar-scrolled-bg);
+    box-shadow: var(--glass-topbar-scrolled-shadow);
+    -webkit-backdrop-filter: blur(20px) saturate(185%);
+    backdrop-filter: blur(20px) saturate(185%);
+  }
+
+  /* Tier 1b: Liquid frosted glass floating popovers, command palette, selects, tooltips, toasts */
+  .mazbri-glass-popover {
+    background-color: transparent;
+    background-image: var(--glass-popover-bg);
+    border-color: var(--glass-popover-border);
+    box-shadow: var(--glass-popover-shadow);
+    -webkit-backdrop-filter: blur(20px) saturate(185%);
+    backdrop-filter: blur(20px) saturate(185%);
+  }
+
+  /* Tier 1c: Modal / Drawer frosted high-readability panel */
+  .mazbri-glass-dialog {
+    background-color: transparent;
+    background-image: var(--glass-dialog-bg);
+    border-color: var(--glass-dialog-border);
+    box-shadow: var(--glass-dialog-shadow);
+    -webkit-backdrop-filter: blur(22px) saturate(175%);
+    backdrop-filter: blur(22px) saturate(175%);
+  }
+
+  /* Tier 1d: Hero liquid-glass card (Login, LockScreen, Exception) */
+  .mazbri-glass-card {
+    background-color: transparent;
+    background-image: var(--glass-card-bg);
+    border-color: var(--glass-card-border);
+    box-shadow: var(--glass-card-shadow);
+    -webkit-backdrop-filter: blur(28px) saturate(190%);
+    backdrop-filter: blur(28px) saturate(190%);
+  }
+
+  /* Frosted overlay scrims */
+  .mazbri-glass-backdrop {
+    background-color: var(--glass-backdrop-bg);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+  }
+
+  .mazbri-lock-backdrop {
+    background-color: var(--lock-backdrop-bg);
+    -webkit-backdrop-filter: blur(20px) saturate(175%);
+    backdrop-filter: blur(20px) saturate(175%);
+  }
+
+  /* Accessibility fallback when OS/browser requests reduced transparency */
+  @media (prefers-reduced-transparency: reduce) {
+    .mazbri-glass-topbar[data-scrolled="true"] {
+      background: var(--canvas-bg);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .mazbri-glass-popover,
+    .mazbri-glass-dialog,
+    .mazbri-glass-card {
+      background-color: var(--card);
+      background-image: none;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .mazbri-glass-backdrop {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .mazbri-lock-backdrop {
+      background-color: var(--canvas-bg);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+  }
+}
+
+@keyframes mazbri-title-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 @keyframes mazbri-shake {

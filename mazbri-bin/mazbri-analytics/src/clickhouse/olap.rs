@@ -1073,12 +1073,12 @@ fn latency_heatmap_sql(p: &TrendParams, binds: &mut Vec<String>) -> String {
     let win = window_clause(w, "timestamp", binds);
     let filters = filter_clause(&p.filters, binds);
     let bucket = p.bucket.unwrap_or_else(|| w.default_bucket());
-    let edges_ms = HISTOGRAM_EDGES_MS
+    let ms_labels = HISTOGRAM_EDGES_MS
         .iter()
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let edges_us = HISTOGRAM_EDGES_MS
+    let us_thresholds = HISTOGRAM_EDGES_MS
         .iter()
         .map(|ms| ms.saturating_mul(1_000).to_string())
         .collect::<Vec<_>>()
@@ -1086,8 +1086,8 @@ fn latency_heatmap_sql(p: &TrendParams, binds: &mut Vec<String>) -> String {
     format!(
         "SELECT ts, le_ms, count() AS count FROM ( \
            SELECT {bucket} AS ts, \
-           arrayElement([{edges_ms}, 18446744073709551615], \
-             arrayFirstIndex(e -> duration_us <= e, [{edges_us}, 18446744073709551615])) AS le_ms \
+           arrayElement([{ms_labels}, 18446744073709551615], \
+             arrayFirstIndex(e -> duration_us <= e, [{us_thresholds}, 18446744073709551615])) AS le_ms \
            FROM request_logs FINAL \
            WHERE event_target = 'gateway' AND {win}{filters} \
          ) GROUP BY ts, le_ms ORDER BY ts, le_ms",
@@ -1233,19 +1233,19 @@ fn call_histogram_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
     };
     let win = window_clause(w, "timestamp", binds);
     let filters = filter_clause(&p.filters, binds);
-    let edges_ms = HISTOGRAM_EDGES_MS
+    let ms_labels = HISTOGRAM_EDGES_MS
         .iter()
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let edges_us = HISTOGRAM_EDGES_MS
+    let us_thresholds = HISTOGRAM_EDGES_MS
         .iter()
         .map(|ms| ms.saturating_mul(1_000).to_string())
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "SELECT arrayElement([{edges_ms}, 18446744073709551615], \
-         arrayFirstIndex(e -> duration_us <= e, [{edges_us}, 18446744073709551615])) AS le_ms, \
+        "SELECT arrayElement([{ms_labels}, 18446744073709551615], \
+         arrayFirstIndex(e -> duration_us <= e, [{us_thresholds}, 18446744073709551615])) AS le_ms, \
          count() AS count FROM request_logs FINAL \
          WHERE event_target = 'gateway' AND {win}{filters} \
          GROUP BY le_ms ORDER BY le_ms"

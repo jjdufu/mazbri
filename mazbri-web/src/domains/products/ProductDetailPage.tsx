@@ -21,6 +21,7 @@ import {
   revokeProduct,
 } from "@/api/tenant";
 import {
+  DEFAULT_PAGE_SIZE,
   Badge,
   Button,
   ConfirmDialog,
@@ -104,7 +105,7 @@ export function ProductDetailPage() {
   const [tenantLoading, setTenantLoading] = useState(false);
   const [tenants, setTenants] = useState<ProductTenantAccess[]>([]);
   const [tenantPage, setTenantPage] = useState(1);
-  const [tenantPageSize, setTenantPageSize] = useState(10);
+  const [tenantPageSize, setTenantPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [tenantTotal, setTenantTotal] = useState(0);
   const [tenantKeywordInput, setTenantKeywordInput] = useState("");
   const [tenantAppliedKeyword, setTenantAppliedKeyword] = useState("");
@@ -622,7 +623,6 @@ export function ProductDetailPage() {
                 page={tenantPage}
                 pageSize={tenantPageSize}
                 total={tenantTotal}
-                pageSizeOptions={[10, 20, 50]}
                 onPageChange={setTenantPage}
                 onPageSizeChange={(next) => {
                   setTenantPageSize(next);

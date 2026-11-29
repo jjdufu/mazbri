@@ -9,6 +9,7 @@ import {
 } from "@/api/config-center";
 import { fetchCanonicalServiceNames } from "@/api/service-names";
 import {
+  DEFAULT_PAGE_SIZE,
   AuthorizationTooltipButton,
   Button,
   ConfirmDialog,
@@ -53,7 +54,7 @@ export function ConfigCenterPage() {
   const [rows, setRows] = useState<ConfigSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [loading, setLoading] = useState(false);
 
   const [qInput, setQInput] = useState("");
@@ -203,7 +204,7 @@ export function ConfigCenterPage() {
           fetchConfigHistory({
             service_name: row.service_name,
             page: 1,
-            page_size: 10,
+            page_size: DEFAULT_PAGE_SIZE,
           }),
         ]);
         setHistoryInitialData({
@@ -361,6 +362,7 @@ export function ConfigCenterPage() {
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0">
       <DataTablePage<ConfigSummary>
+        toolbarInHeader
         testId="config-center-page"
         columns={columns}
         data={rows}
@@ -374,7 +376,6 @@ export function ConfigCenterPage() {
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize);

@@ -29,6 +29,7 @@ import {
   type ExportDropdownItem,
 } from "@/components/common/ExportDropdown";
 import {
+  DEFAULT_PAGE_SIZE,
   Badge,
   Button,
   ConfirmDialog,
@@ -147,7 +148,7 @@ function calendarCellClass(status: string): string {
 }
 
 export function UsageReconciliationPanel({
-  active: _active = true,
+  active = true,
 }: UsageReconciliationPanelProps) {
   const { t } = useT();
   const navigate = useNavigate();
@@ -157,7 +158,7 @@ export function UsageReconciliationPanel({
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<ReconciliationDiscrepancy[]>([]);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -874,6 +875,7 @@ export function UsageReconciliationPanel({
 
       {/* Discrepancy Table */}
       <DataTablePage<ReconciliationDiscrepancy>
+        toolbarInHeader={active}
         columns={columns}
         data={items}
         getRowId={(row) => row.id}
@@ -889,7 +891,6 @@ export function UsageReconciliationPanel({
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(next) => {
           setPageSize(next);

@@ -11,6 +11,7 @@ import {
   type ChartThemeTokens,
 } from "@/components/charts";
 import {
+  DEFAULT_PAGE_SIZE,
   ActionChip,
   Badge,
   Button,
@@ -85,7 +86,7 @@ export function TrafficTracesPanel({
   const [traces, setTraces] = useState<TraceSummary[]>([]);
   const [resolvedFromLogs, setResolvedFromLogs] = useState<number | null>(null);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
   const [catalogServices, setCatalogServices] = useState<string[]>([]);
 
@@ -518,7 +519,6 @@ export function TrafficTracesPanel({
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[20, 50, 100]}
         onPageChange={(nextPage) => {
           setPage(nextPage);
           void runSearch({

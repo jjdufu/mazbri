@@ -384,7 +384,7 @@ export function GlobalCommandPalette({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 pt-[13vh] px-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center mazbri-glass-backdrop pt-[13vh] px-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onOpenChange(false);
@@ -417,7 +417,7 @@ export function GlobalCommandPalette({
             if (picked) executeEntry(picked);
           }
         }}
-        className="w-full max-w-xl overflow-hidden rounded-lg border border-border bg-card text-card-foreground shadow-2xl"
+        className="w-full max-w-xl overflow-hidden rounded-lg border mazbri-glass-popover text-card-foreground"
       >
         <div className="flex items-center gap-2.5 border-b border-border px-3.5 py-2.5">
           <Search className="h-4 w-4 text-xblue shrink-0" />

@@ -9,6 +9,7 @@ import {
   revokeProduct,
 } from "@/api/tenant";
 import {
+  DEFAULT_PAGE_SIZE,
   Button,
   ConfirmDialog,
   DataTablePage,
@@ -52,7 +53,7 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
   const [rows, setRows] = useState<TenantProduct[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [loading, setLoading] = useState(false);
   const [productActions, setProductActions] = useState<{
     grant: boolean;
@@ -340,7 +341,6 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize);

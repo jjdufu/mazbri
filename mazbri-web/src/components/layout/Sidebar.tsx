@@ -42,7 +42,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
       data-testid="app-sidebar"
       data-collapsed={collapsed ? "true" : "false"}
       className={cn(
-        "h-full bg-app-frame flex flex-col justify-between shrink-0 transition-all overflow-y-auto overflow-x-hidden select-none",
+        "h-full bg-transparent flex flex-col justify-between shrink-0 transition-all overflow-y-auto overflow-x-hidden select-none",
         collapsed ? "w-[60px] px-2 py-2.5" : "w-52 px-2.5 py-2.5",
       )}
     >
@@ -63,7 +63,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
               collapsed && "mx-auto justify-center",
             )}
           >
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground text-xs font-bold tracking-tight shadow-2xs shrink-0">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground text-xs font-bold tracking-tight shadow-[0_2px_8px_color-mix(in_srgb,var(--primary)_40%,transparent),inset_0_1px_0_rgba(255,255,255,0.28)] shrink-0">
               M
             </span>
             {!collapsed && (
@@ -132,16 +132,16 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
                           aria-label={collapsed ? label : undefined}
                           aria-current={isActive ? "page" : undefined}
                           className={cn(
-                            "group relative flex items-center rounded-md text-[13px] transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer",
+                            "group relative flex items-center rounded-lg text-[13px] transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer",
                             collapsed
                               ? "h-9 w-9 mx-auto justify-center p-0"
                               : "w-full gap-2.5 px-2.5 py-1.5",
                             isActive
                               ? cn(
-                                  "bg-background text-xblue font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.07),0_0_0_1px_var(--border-subtle)] dark:bg-card before:absolute before:w-[2.5px] before:rounded-full before:bg-primary",
+                                  "bg-white/95 text-xblue font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.06)] dark:bg-white/[0.075] dark:shadow-none before:absolute before:w-[2.5px] before:rounded-full before:bg-primary",
                                   collapsed
                                     ? "before:-left-1.5 before:top-2 before:bottom-2"
-                                    : "before:left-1 before:top-1.5 before:bottom-1.5",
+                                    : "before:left-1 before:top-2 before:bottom-2",
                                 )
                               : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg active:bg-active-bg active:scale-[0.98]",
                           )}

@@ -6,6 +6,7 @@ import {
   revokeCertificate,
 } from "@/api/certificate";
 import {
+  DEFAULT_PAGE_SIZE,
   AuthorizationTooltipButton,
   Badge,
   Button,
@@ -72,7 +73,7 @@ export function CertificatesPage() {
   const [rows, setRows] = useState<Certificate[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [loading, setLoading] = useState(false);
 
   const [qInput, setQInput] = useState("");
@@ -364,6 +365,7 @@ export function CertificatesPage() {
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0">
       <DataTablePage<Certificate>
+        toolbarInHeader
         testId="certificates-page"
         columns={columns}
         data={rows}
@@ -380,7 +382,6 @@ export function CertificatesPage() {
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize);

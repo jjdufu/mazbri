@@ -16,6 +16,7 @@ import {
   type ChartThemeTokens,
 } from "@/components/charts";
 import {
+  DEFAULT_PAGE_SIZE,
   ActionChip,
   Badge,
   Button,
@@ -282,7 +283,7 @@ export function CallMonitorPanel({
   const [q, setQ] = useState("");
   const [filters, setFilters] = useState<ListFilter[]>(initialSeedFilters);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(0);
   const [lastQueryMode, setLastQueryMode] = useState("latest");
@@ -1127,7 +1128,6 @@ export function CallMonitorPanel({
             page={page}
             pageSize={pageSize}
             total={total}
-            pageSizeOptions={[20, 50, 100]}
             onPageChange={(nextPage) => {
               const clamped = clampPageToSafeRange(
                 nextPage,

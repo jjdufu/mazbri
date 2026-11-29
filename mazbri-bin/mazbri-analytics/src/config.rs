@@ -125,6 +125,13 @@ pub struct GreptimeDBConfig {
     pub compression: bool,
     #[serde(default = "default_greptimedb_query_timeout")]
     pub query_timeout_secs: u64,
+    /// Docker Compose 项目隔离标签（cAdvisor `com.docker.compose.project`）。
+    /// 默认 `"mazbri"`；显式配置为空字符串 `""` 时关闭项目过滤。
+    #[serde(default = "default_container_compose_project")]
+    pub container_compose_project: String,
+    /// Kubernetes 命名空间隔离标签（cAdvisor `io.kubernetes.pod.namespace`）。
+    #[serde(default)]
+    pub container_k8s_namespace: Option<String>,
 }
 impl Default for GreptimeDBConfig {
     fn default() -> Self {
@@ -138,6 +145,8 @@ impl Default for GreptimeDBConfig {
             timeout_secs: default_greptimedb_timeout(),
             compression: default_greptimedb_compression(),
             query_timeout_secs: default_greptimedb_query_timeout(),
+            container_compose_project: default_container_compose_project(),
+            container_k8s_namespace: None,
         }
     }
 }
@@ -155,6 +164,14 @@ fn default_greptimedb_compression() -> bool {
 }
 fn default_greptimedb_query_timeout() -> u64 {
     30
+}
+fn default_container_compose_project() -> String {
+    "mazbri".to_string()
+}
+fn is_valid_scope_label(value: &str) -> bool {
+    value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 impl GreptimeDBConfig {
     /// # Errors
@@ -182,6 +199,23 @@ impl GreptimeDBConfig {
         }
         if self.query_timeout_secs == 0 {
             return Err("greptimedb.query_timeout_secs must be greater than 0".to_string());
+        }
+        let project = self.container_compose_project.trim();
+        if !project.is_empty() && !is_valid_scope_label(project) {
+            return Err(format!(
+                "greptimedb.container_compose_project 包含非法字符: {project}"
+            ));
+        }
+        if let Some(ns) = self
+            .container_k8s_namespace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !is_valid_scope_label(ns)
+        {
+            return Err(format!(
+                "greptimedb.container_k8s_namespace 包含非法字符: {ns}"
+            ));
         }
         if self.user.as_deref() == Some("default") && self.password.as_deref() == Some("") {
             tracing::warn!(

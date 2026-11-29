@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Info, Loader2, RotateCcw } from "lucide-react";
 import { fetchConfigHistory, rollbackConfig } from "@/api/config-center";
 import {
+  DEFAULT_PAGE_SIZE,
   AuthorizationTooltipButton,
   Button,
   CodeEditor,
@@ -52,7 +53,7 @@ export function ConfigHistoryDrawer({
   const [historyData, setHistoryData] = useState<ConfigHistory[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [loadingPage, setLoadingPage] = useState(false);
 
   const [selectedVersion, setSelectedVersion] = useState<ConfigHistory | null>(
@@ -73,7 +74,7 @@ export function ConfigHistoryDrawer({
     setHistoryData(initialData.history);
     setTotal(initialData.total);
     setPage(1);
-    setPageSize(10);
+    setPageSize(DEFAULT_PAGE_SIZE);
     setSelectedVersion(initialData.history[0] ?? null);
     setCompareTarget("current");
   }, [open, initialData]);
@@ -299,7 +300,6 @@ export function ConfigHistoryDrawer({
                       setPage(next);
                       void loadPage(next, pageSize);
                     }}
-                    pageSizeOptions={[10, 20]}
                     onPageSizeChange={(nextSize) => {
                       setPageSize(nextSize);
                       setPage(1);

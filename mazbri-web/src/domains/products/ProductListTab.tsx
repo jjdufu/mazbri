@@ -11,6 +11,7 @@ import {
 import { CsvImportModal } from "@/components/common/CsvImportModal";
 import { ExportDropdown } from "@/components/common/ExportDropdown";
 import {
+  DEFAULT_PAGE_SIZE,
   Badge,
   Button,
   ConfirmDialog,
@@ -62,7 +63,9 @@ function parseBoolean(value?: string): boolean | undefined {
   return undefined;
 }
 
-export function ProductListTab() {
+export function ProductListTab({
+  active = true,
+}: { active?: boolean } = {}) {
   const { t } = useT();
   const navigate = useNavigate();
   const role = useAuthStore((s) => s.info.role);
@@ -71,7 +74,7 @@ export function ProductListTab() {
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState<Product[]>([]);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
   const [qInput, setQInput] = useState("");
   const [appliedQ, setAppliedQ] = useState("");
@@ -431,6 +434,7 @@ export function ProductListTab() {
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0">
       <DataTablePage
+        toolbarInHeader={active}
         columns={columns}
         data={rows}
         getRowId={(row) => row.product_id}
@@ -446,7 +450,6 @@ export function ProductListTab() {
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(next) => {
           setPageSize(next);

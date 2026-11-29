@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { Outlet, useLocation } from "react-router";
-import { PageHeader } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import { useLockScreenStore } from "@/stores/lockscreen";
@@ -14,7 +13,7 @@ import { PersonalSecurityDrawer } from "./PersonalSecurityDrawer";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import { WatermarkOverlay } from "./WatermarkOverlay";
-import { resolveMenuPageHeader } from "./menuConfig";
+import { resolveActiveMenuItem, resolveMenuPageHeader } from "./menuConfig";
 
 const SIDEBAR_COLLAPSED_KEY = "mazbri-sidebar-collapsed";
 
@@ -34,6 +33,8 @@ export function AppShell() {
   const isLocked = useLockScreenStore((s) => s.isLocked);
   const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
   const [cmdkOpen, setCmdkOpen] = useState(false);
+  const [mainScrolled, setMainScrolled] = useState(false);
+  const [headerTabsEl, setHeaderTabsEl] = useState<HTMLDivElement | null>(null);
   const [headerActionsEl, setHeaderActionsEl] = useState<HTMLDivElement | null>(
     null,
   );
@@ -42,13 +43,19 @@ export function AppShell() {
     () => resolveMenuPageHeader(location.pathname),
     [location.pathname],
   );
+  const activeMenuItem = useMemo(
+    () => pageHeader ?? resolveActiveMenuItem(location.pathname),
+    [pageHeader, location.pathname],
+  );
+  const topbarTitle = activeMenuItem ? t(activeMenuItem.titleKey) : undefined;
 
   const headerSlotValue = useMemo(
     () => ({
       hasHost: Boolean(pageHeader),
+      tabsSlotEl: pageHeader ? headerTabsEl : null,
       slotEl: pageHeader ? headerActionsEl : null,
     }),
-    [pageHeader, headerActionsEl],
+    [pageHeader, headerTabsEl, headerActionsEl],
   );
 
   useEffect(() => {
@@ -100,28 +107,46 @@ export function AppShell() {
       .catch(() => undefined);
   }, [isLogin]);
 
+  useEffect(() => {
+    setMainScrolled(false);
+  }, [location.pathname]);
+
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-app-frame text-foreground">
+    <div className="flex h-screen w-full overflow-hidden mazbri-frame-surface text-foreground">
       <Sidebar
         collapsed={collapsed}
         onToggleCollapse={() => setCollapsed((prev) => !prev)}
       />
 
-      {/* Right-Hand Floating Rounded Inset Workspace Sheet (Scheme A) */}
-      <div className="flex-1 min-w-0 flex flex-col bg-canvas-bg md:my-2 md:mr-2 md:rounded-lg md:shadow-[0_1px_3px_rgba(15,23,42,0.05),0_0_0_1px_var(--border)] dark:md:shadow-[0_0_0_1px_var(--border)] overflow-hidden">
-        <Topbar onOpenCommandPalette={() => setCmdkOpen(true)} />
-        <main className="flex flex-col flex-1 overflow-auto px-5 pb-5 pt-2 md:px-6 md:pb-6 md:pt-2.5 min-w-0">
+      {/* Right-Hand Floating Rounded Inset Workspace Sheet (xBlueNode borderless parity + Mazbri glass) */}
+      <div className="flex-1 min-w-0 flex flex-col mazbri-canvas-surface mazbri-inset-sheet md:my-2 md:mr-2 md:rounded-xl overflow-hidden">
+        <Topbar
+          pageTitle={topbarTitle}
+          isPrimaryHeading={Boolean(pageHeader)}
+          scrolled={mainScrolled}
+          onOpenCommandPalette={() => setCmdkOpen(true)}
+        />
+        <main
+          onScroll={(e) => {
+            const next = e.currentTarget.scrollTop > 8;
+            if (next !== mainScrolled) setMainScrolled(next);
+          }}
+          className="relative z-10 flex flex-col flex-1 overflow-auto scroll-pt-14 px-5 pb-5 pt-[56px] md:px-6 md:pb-6 md:pt-[58px] min-w-0"
+        >
           {pageHeader && (
-            <PageHeader
-              title={t(pageHeader.titleKey)}
-              actions={
-                <div
-                  ref={setHeaderActionsEl}
-                  className="flex flex-wrap items-center justify-end gap-2 empty:hidden"
-                />
-              }
-              className="mb-2.5 shrink-0"
-            />
+            <div
+              data-testid="page-sub-header"
+              className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-1 mb-3 shrink-0 [&:not(:has(>*>*))]:hidden"
+            >
+              <div
+                ref={setHeaderTabsEl}
+                className="flex flex-wrap items-center gap-1 min-w-0 empty:hidden"
+              />
+              <div
+                ref={setHeaderActionsEl}
+                className="flex flex-wrap items-center justify-end gap-2 ml-auto min-w-0 empty:hidden"
+              />
+            </div>
           )}
           <PageHeaderSlotContext.Provider value={headerSlotValue}>
             <div className="flex flex-col flex-1 min-h-0 min-w-0">

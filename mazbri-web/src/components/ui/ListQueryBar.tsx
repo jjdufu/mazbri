@@ -622,7 +622,7 @@ export function StructuredFilterBar({
               left: suggestCoords.left,
               width: suggestCoords.width,
             }}
-            className="z-[60] max-h-[min(320px,50vh)] overflow-y-auto rounded-lg border border-border bg-card py-1 text-card-foreground shadow-lg"
+            className="z-[60] max-h-[min(320px,50vh)] overflow-y-auto rounded-lg border mazbri-glass-popover py-1 text-card-foreground"
           >
             {suggestItems.map((item, idx) => {
               const isActive = idx === suggestIndex;
@@ -685,13 +685,15 @@ export function StructuredFilterBar({
       <div
         className={cn(
           "relative flex flex-col min-w-0 transition-[width] duration-150",
-          hasCommittedChips ? "w-[320px] max-w-full" : "w-[260px] max-w-full",
+          hasCommittedChips
+            ? "w-[280px] max-w-full"
+            : "w-[220px] sm:w-[240px] max-w-full",
         )}
       >
         <div
           ref={shellRef}
           onMouseDown={handleFieldMouseDown}
-          className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md border border-input bg-card px-2.5 text-xs text-foreground transition-colors hover:border-border-hover focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/25"
+          className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md border border-control-border bg-control-bg/85 px-2.5 text-xs text-foreground transition-colors hover:bg-control-hover hover:border-border-hover focus-within:bg-card focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/25"
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground pointer-events-none" />
 

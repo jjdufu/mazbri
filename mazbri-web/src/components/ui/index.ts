@@ -7,6 +7,8 @@ export {
   Button,
   Card,
   ConfirmDialog,
+  DEFAULT_PAGE_SIZE,
+  DEFAULT_PAGE_SIZE_OPTIONS,
   Drawer,
   EmptyState,
   IconButton,

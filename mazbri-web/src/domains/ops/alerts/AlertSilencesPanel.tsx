@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus, RefreshCw, Search, X } from "lucide-react";
 import {
+  DEFAULT_PAGE_SIZE,
   Button,
   ConfirmDialog,
   DataTablePage,
@@ -53,7 +54,7 @@ export function AlertSilencesPanel() {
   const [subMode, setSubMode] = useState<SilenceSubMode>("silences");
   const [keyword, setKeyword] = useState("");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   const [loadingSilences, setLoadingSilences] = useState(false);
   const [loadingInhibits, setLoadingInhibits] = useState(false);
@@ -494,6 +495,7 @@ export function AlertSilencesPanel() {
     <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
       {subMode === "silences" ? (
         <DataTablePage
+          toolbarInHeader
           columns={silenceColumns}
           data={pagedSilences}
           getRowId={(r) => r.id}
@@ -502,7 +504,6 @@ export function AlertSilencesPanel() {
           page={page}
           pageSize={pageSize}
           total={filteredSilences.length}
-          pageSizeOptions={[10, 20, 50]}
           onPageChange={setPage}
           onPageSizeChange={(next) => {
             setPageSize(next);
@@ -513,6 +514,7 @@ export function AlertSilencesPanel() {
         />
       ) : (
         <DataTablePage
+          toolbarInHeader
           columns={inhibitColumns}
           data={pagedInhibits}
           getRowId={(r) => r.id}
@@ -521,7 +523,6 @@ export function AlertSilencesPanel() {
           page={page}
           pageSize={pageSize}
           total={filteredInhibits.length}
-          pageSizeOptions={[10, 20, 50]}
           onPageChange={setPage}
           onPageSizeChange={(next) => {
             setPageSize(next);

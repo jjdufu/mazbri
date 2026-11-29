@@ -11,6 +11,7 @@ import { fetchSuppliers, type Supplier } from "@/api/supplier";
 import { CsvImportModal } from "@/components/common/CsvImportModal";
 import { ExportDropdown } from "@/components/common/ExportDropdown";
 import {
+  DEFAULT_PAGE_SIZE,
   AuthorizationTooltipButton,
   Badge,
   Button,
@@ -90,7 +91,7 @@ export function ChannelListTab({
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState<Channel[]>([]);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
   const [qInput, setQInput] = useState("");
   const [appliedQ, setAppliedQ] = useState("");
@@ -573,6 +574,7 @@ export function ChannelListTab({
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0">
       <DataTablePage
+        toolbarInHeader={active}
         columns={columns}
         data={rows}
         getRowId={(row) => row.id}
@@ -588,7 +590,6 @@ export function ChannelListTab({
         page={page}
         pageSize={pageSize}
         total={total}
-        pageSizeOptions={[10, 20, 50]}
         onPageChange={setPage}
         onPageSizeChange={(next) => {
           setPageSize(next);
