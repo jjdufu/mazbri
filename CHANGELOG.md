@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/jjdufu/mazbri/compare/v0.7.1...v0.7.2) (2026-11-30)
+
+
+### Features
+
+* **webui,mgmt:** 重构列表排版与无边框详情体系并扁平化租户详情页 ([79d4c46](https://github.com/jjdufu/mazbri/commit/79d4c46542f31be3e2c0898f8f61e29598c918b0))
+
 ## [0.7.1](https://github.com/jjdufu/mazbri/compare/v0.7.0...v0.7.1) (2026-11-29)
 
 
