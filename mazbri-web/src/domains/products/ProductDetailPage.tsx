@@ -27,8 +27,8 @@ import {
   ConfirmDialog,
   CopyableText,
   DataTablePage,
-  EntityDetailCard,
   EntityDetailLayout,
+  TableRowActions,
   FormField,
   FormModal,
   Input,
@@ -363,41 +363,39 @@ export function ProductDetailPage() {
   const tenantColumns = useMemo<DataTableColumn<ProductTenantAccess>[]>(
     () => [
       {
-        id: "tenant_name",
-        header: t("product.detail.tenantColumns.name"),
-        minWidth: 180,
-        cell: (row) => (
-          <button
-            type="button"
-            onClick={() => navigate(`/operations/tenants/${row.tenant_code}`)}
-            className="text-left font-medium text-foreground hover:text-primary transition-colors cursor-pointer truncate max-w-[260px] block"
-          >
-            {row.tenant_name || row.tenant_code || EMPTY_PLACEHOLDER}
-          </button>
-        ),
+        id: "tenant_code",
+        header: t("product.detail.tenantColumns.tenantCode"),
+        width: 128,
+        cell: (row) => <CopyableText value={row.tenant_code} mono />,
       },
       {
         id: "tenant_id",
         header: t("product.detail.tenantColumns.tenantId"),
-        minWidth: 150,
+        minWidth: 160,
+        mono: true,
+        textValue: (row) => row.tenant_id || "",
         cell: (row) => (
-          <CopyableText
-            value={row.tenant_id}
-            truncate
-            maxWidthClass="max-w-[160px]"
-          />
+          <CopyableText value={row.tenant_id} mono truncate className="w-full" />
         ),
       },
       {
-        id: "tenant_code",
-        header: t("product.detail.tenantColumns.tenantCode"),
-        width: 140,
-        cell: (row) => <CopyableText value={row.tenant_code} />,
+        id: "tenant_name",
+        header: t("product.detail.tenantColumns.name"),
+        minWidth: 160,
+        textValue: (row) => row.tenant_name || row.tenant_code || "",
+        cell: (row) => (
+          <span
+            className="block w-full truncate font-medium text-foreground"
+            title={row.tenant_name || row.tenant_code}
+          >
+            {row.tenant_name || row.tenant_code || EMPTY_PLACEHOLDER}
+          </span>
+        ),
       },
       {
         id: "tenant_enabled",
         header: t("common.fields.status"),
-        width: 100,
+        width: 96,
         cell: (row) => (
           <StatusBadge
             status={row.tenant_enabled ? "ENABLED" : "DISABLED"}
@@ -419,40 +417,33 @@ export function ProductDetailPage() {
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: canWrite ? 196 : 96,
+        width: canWrite ? 96 : 68,
         align: "right",
         cell: (row) => (
-          <div className="inline-flex items-center justify-end gap-1">
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => navigate(`/operations/tenants/${row.tenant_code}`)}
-            >
-              {t("common.actions.details")}
-            </Button>
-            {canWrite && (
-              <>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  onClick={() => void handleOpenTenantAuthConfig(row)}
-                >
-                  {t("authorization.list.actions.modify")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  className="text-danger-fg hover:text-danger-fg hover:bg-danger-fg/10"
-                  onClick={() => setRevokeTarget(row)}
-                >
-                  {t("authorization.list.actions.revoke")}
-                </Button>
-              </>
-            )}
-          </div>
+          <TableRowActions
+            primary={{
+              key: "details",
+              label: t("common.actions.details"),
+              onClick: () => navigate(`/operations/tenants/${row.tenant_code}`),
+            }}
+            secondary={
+              canWrite
+                ? [
+                    {
+                      key: "modify",
+                      label: t("authorization.list.actions.modify"),
+                      onClick: () => void handleOpenTenantAuthConfig(row),
+                    },
+                    {
+                      key: "revoke",
+                      label: t("authorization.list.actions.revoke"),
+                      danger: true,
+                      onClick: () => setRevokeTarget(row),
+                    },
+                  ]
+                : []
+            }
+          />
         ),
       },
     ],
@@ -587,103 +578,104 @@ export function ProductDetailPage() {
         )}
 
         {product?.id && loadedTabs.has("routes") && (
-          <div className={activeTab === "routes" ? "min-w-0" : "hidden"}>
-            <EntityDetailCard
-              title={t("routes.embeddedTitle")}
-              bodyClassName="p-0"
-              testId="product-routes-card"
-            >
-              <ProductRoutesSection
-                embedded
-                initialProductId={product.id}
-                lockProduct
-                borderless
-              />
-            </EntityDetailCard>
+          <div
+            data-testid="product-routes-card"
+            className={
+              activeTab === "routes"
+                ? "flex flex-col flex-1 min-h-0 min-w-0"
+                : "hidden"
+            }
+          >
+            <ProductRoutesSection
+              embedded
+              initialProductId={product.id}
+              lockProduct
+              borderless
+            />
           </div>
         )}
 
         {loadedTabs.has("tenants") && (
-          <div className={activeTab === "tenants" ? "min-w-0" : "hidden"}>
-            <EntityDetailCard
-              title={t("product.detail.authorizedTenantsTitle")}
-              bodyClassName="p-0"
-              testId="product-tenants-card"
-            >
-              <DataTablePage
-                columns={tenantColumns}
-                data={tenants}
-                getRowId={(row) => row.id}
-                loading={tenantLoading}
-                emptyText={
-                  tenantAppliedKeyword
-                    ? t("product.detail.noMatchingTenants")
-                    : t("product.detail.noAuthorizedTenants")
-                }
-                page={tenantPage}
-                pageSize={tenantPageSize}
-                total={tenantTotal}
-                onPageChange={setTenantPage}
-                onPageSizeChange={(next) => {
-                  setTenantPageSize(next);
-                  setTenantPage(1);
-                }}
-                className="[&>div]:border-0 [&>div]:rounded-none [&>div]:shadow-none"
-                filters={
-                  <div className="flex items-center gap-1.5">
-                    <Input
-                      value={tenantKeywordInput}
-                      onChange={(e) => setTenantKeywordInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          setTenantPage(1);
-                          setTenantAppliedKeyword(tenantKeywordInput.trim());
-                        }
-                      }}
-                      placeholder={t("product.detail.searchTenantsPlaceholder")}
-                      className="w-60"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="md"
-                      onClick={() => {
+          <div
+            data-testid="product-tenants-card"
+            className={
+              activeTab === "tenants"
+                ? "flex flex-col flex-1 min-h-0 min-w-0"
+                : "hidden"
+            }
+          >
+            <DataTablePage
+              columns={tenantColumns}
+              data={tenants}
+              getRowId={(row) => row.id}
+              loading={tenantLoading}
+              emptyText={
+                tenantAppliedKeyword
+                  ? t("product.detail.noMatchingTenants")
+                  : t("product.detail.noAuthorizedTenants")
+              }
+              page={tenantPage}
+              pageSize={tenantPageSize}
+              total={tenantTotal}
+              onPageChange={setTenantPage}
+              onPageSizeChange={(next) => {
+                setTenantPageSize(next);
+                setTenantPage(1);
+              }}
+              filters={
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={tenantKeywordInput}
+                    onChange={(e) => setTenantKeywordInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
                         setTenantPage(1);
                         setTenantAppliedKeyword(tenantKeywordInput.trim());
-                      }}
-                    >
-                      <Search className="h-3.5 w-3.5" />
-                      {t("common.fields.search")}
-                    </Button>
-                  </div>
-                }
-                actions={
-                  <>
+                      }
+                    }}
+                    placeholder={t("product.detail.searchTenantsPlaceholder")}
+                    className="w-60"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="md"
+                    onClick={() => {
+                      setTenantPage(1);
+                      setTenantAppliedKeyword(tenantKeywordInput.trim());
+                    }}
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    {t("common.fields.search")}
+                  </Button>
+                </div>
+              }
+              actions={
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="md"
+                    onClick={() => void loadAuthorizedTenants()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t("common.actions.refresh")}
+                  </Button>
+                  {canWrite && (
                     <Button
                       type="button"
-                      variant="outline"
+                      variant="primary"
                       size="md"
-                      onClick={() => void loadAuthorizedTenants()}
+                      onClick={() => setGrantOpen(true)}
+                      data-testid="product-grant-tenant-btn"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      {t("common.actions.refresh")}
+                      <Plus className="h-3.5 w-3.5" />
+                      {t("product.detail.addAuthorization")}
                     </Button>
-                    {canWrite && (
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="md"
-                        onClick={() => setGrantOpen(true)}
-                        data-testid="product-grant-tenant-btn"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        {t("product.detail.addAuthorization")}
-                      </Button>
-                    )}
-                  </>
-                }
-              />
-            </EntityDetailCard>
+                  )}
+                </>
+              }
+            />
           </div>
         )}
       </EntityDetailLayout>

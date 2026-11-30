@@ -297,10 +297,10 @@
       "latestUpdatedAt": "Latest updated at: {updatedAt}",
       "yourSubmission": "Your submission: {value}",
       "latestValue": "Latest value: {value}",
-      "rateLimitScope": "Plan rate limits",
-      "rateLimitEnabled": "Enable plan rate limits",
+      "rateLimitScope": "Rate limits",
+      "rateLimitEnabled": "Enable rate limits",
       "rateLimitDailyLimit": "Daily Call Limit (times)",
-      "rateLimitMaxConcurrent": "Plan rate (req/s)",
+      "rateLimitMaxConcurrent": "Global QPS (req/s)",
       "rateLimitMaxBandwidthMbps": "Bandwidth cap (Mbps, 0=unlimited)",
       "rateLimitBurstSize": "Burst",
       "rateLimitClientIpQps": "Per-client IP rate",
@@ -1638,7 +1638,7 @@
       "totalErrors": "Total Errors",
       "algorithm": "Algorithm",
       "maxDaily": "Daily Limit (times)",
-      "maxConcurrent": "Plan rate (req/s)",
+      "maxConcurrent": "Global QPS (req/s)",
       "maxBandwidthMbps": "Bandwidth cap (Mbps)",
       "apiLimits": "Per-API overrides",
       "burstSize": "Burst",
@@ -2972,6 +2972,9 @@
         "products": "Granted Products",
         "overview360": "Overview",
         "credentialsAndSecurity": "Credentials & Security",
+        "securityAccess": "Security",
+        "rateLimit": "Rate Limit",
+        "cache": "Cache",
         "rateLimitAndCache": "Rate Limit & Cache"
       },
       "basicInfo": {
@@ -3005,8 +3008,8 @@
         "allowInsecure": "Allow insecure (legacy) algorithms",
         "advancedAlgorithms": "Advanced: pick algorithms manually",
         "signatureCheck": "Signature Verification",
-        "nonceTtlSeconds": "Nonce TTL (seconds)",
-        "clockSkewSeconds": "Clock Skew (s)",
+        "nonceTtlSeconds": "Nonce TTL",
+        "clockSkewSeconds": "Clock Skew",
         "digest": "Key Digest"
       },
       "placeholders": {
@@ -3337,8 +3340,8 @@
       "seconds": "s",
       "fields": {
         "enabled": "Enable cache",
-        "ttl": "Default TTL (s)",
-        "maxSize": "Cache size limit (MB)",
+        "ttl": "Default TTL",
+        "maxSize": "Cache Limit",
         "isolated": "Tenant isolation",
         "apiPath": "API Path",
         "overrideTtl": "Custom TTL",
@@ -3354,8 +3357,20 @@
       "errorCode": "Error code",
       "count": "Count",
       "loadFailed": "Failed to load tenant 360",
-      "tenantSpend": "Window spend",
-      "noErrors24h": "No errors in the last 24h"
+      "tenantSpend": "30d Spend",
+      "noErrors24h": "No errors in the last 24h",
+      "availableBalance": "Available Balance",
+      "grantedProducts": "Granted Products",
+      "policySummary": "Active Configuration",
+      "manage": "Configure",
+      "notConfigured": "Not configured",
+      "unlimited": "Unrestricted",
+      "enabledWithQps": "Enabled · {qps} QPS",
+      "enabledWithTtl": "Enabled · {ttl}s TTL",
+      "ipWhitelistCount": "{count} rules",
+      "apiKeyActiveCount": "{count} active",
+      "rateLimitQuotaNav": "Base Rate Limit",
+      "rateLimitOpsNav": "Commands"
     }
   },
   "rateLimit": {
@@ -3366,11 +3381,12 @@
     "seconds": "seconds",
     "basicControl": "Basic Control",
     "coreThresholds": "Core Thresholds",
-    "planQps": "Plan QPS",
-    "planBurst": "Plan Burst",
+    "planQps": "Global QPS",
+    "planBurst": "Global Burst",
     "clientIpQps": "Per-IP QPS",
     "clientIpBurst": "Per-IP burst",
-    "bandwidthMbps": "Bandwidth (Mbps, 0=unlimited)",
+    "bandwidthMbps": "Bandwidth",
+    "bandwidthUnit": "Mbps (0 = unlimited)",
     "apiOverridesSection": "API overrides",
     "apiOverridesHint": "",
     "apiOverridesEmptyHint": "",
@@ -3378,22 +3394,27 @@
     "fineGrainedOverrides": "Per-API overrides",
     "addOverride": "Add override",
     "pathPlaceholder": "/posts or product:8000000001",
-    "overrideExceedsPlan": "Override for \"{path}\" ({limit} QPS) exceeds plan rate ({planQps}). Lower it before saving.",
+    "overrideExceedsPlan": "Override for \"{path}\" ({limit} QPS) exceeds global QPS ({planQps}). Lower it before saving.",
     "overrideInvalidLimit": "Override for \"{path}\" has an invalid limit",
     "clientIpHint": "",
     "bandwidthHint": "",
     "enforcementNotice": "",
-    "opsTitle": "Ops controls",
+    "opsTitle": "Commands",
     "opsHint": "",
-    "denyForMinutes": "Temporary deny (minutes)",
-    "quotaMultiplier": "Temporary quota multiplier",
-    "expiresInMinutes": "Expires in (minutes)",
+    "issueCommand": "Issue command",
+    "commandType": "Command type",
+    "denyForMinutes": "Deny duration",
+    "quotaMultiplier": "Quota multiplier",
+    "expiresInMinutes": "Duration",
+    "minutesUnit": "min",
+    "multiplierUnit": "×",
     "reason": "Reason (optional)",
-    "issueDeny": "Issue deny",
-    "issueQuota": "Issue multiplier",
-    "issueRefresh": "Force policy refresh",
+    "issueDeny": "Temporary deny",
+    "issueQuota": "Quota multiplier",
+    "issueRefresh": "Refresh policy",
     "activeCommands": "Commands",
     "cancelCommand": "Cancel",
+    "confirmIssue": "Issue",
     "confirmDeny": "Issue a temporary deny for this tenant?",
     "confirmQuota": "Issue a temporary quota multiplier for this tenant?",
     "confirmRefresh": "Force all gateways to refresh this tenant's policy snapshot now?",
@@ -3401,42 +3422,34 @@
     "noCommands": "No control commands",
     "upstreamFooter": "Channel capacity is under Upstream → Channels.",
     "upstreamFooterLink": "Open upstream supply",
-    "templates": {
-      "label": "Plan templates",
-      "hint": "",
-      "applied": "Applied “{name}”",
-      "trial": "Trial (10 QPS)",
-      "standard": "Standard (100 QPS)",
-      "premium": "Premium (1000 QPS)"
-    },
     "clusterNote": "Rate limit quotas apply independently per gateway instance; aggregate cluster capacity scales approximately linearly with replica count",
     "reasons": {
       "title": "429 reason → config entry",
       "hint": "",
       "goConfig": "Open config",
       "tenant_qps": {
-        "label": "Plan rate",
-        "talk": "Hit plan total rate → Access strategy · plan QPS/burst"
+        "label": "Global rate",
+        "talk": "Hit tenant global rate → Rate limit · Global QPS / Burst"
       },
       "api_qps": {
         "label": "API override",
-        "talk": "Hit per-API override → Access strategy · per-API overrides"
+        "talk": "Hit per-API override → Rate limit · API overrides"
       },
       "client_ip_qps": {
         "label": "Per-IP",
-        "talk": "Client IP too fast → Access strategy · abuse · per-IP"
+        "talk": "Client IP too fast → Rate limit · Per-IP QPS / Burst"
       },
       "bandwidth": {
         "label": "Bandwidth",
-        "talk": "Bandwidth exceeded → Access strategy · abuse · bandwidth"
+        "talk": "Bandwidth exceeded → Rate limit · Bandwidth"
       },
       "deny_until": {
         "label": "Temporary deny",
-        "talk": "Ops temporary control → Access strategy · emergency"
+        "talk": "Temporary deny active → Rate limit · Commands"
       },
       "deny_all": {
         "label": "Deny all",
-        "talk": "Policy deny_all → Access strategy · emergency / refresh"
+        "talk": "Policy deny_all → Rate limit · Commands / Refresh"
       },
       "snapshot_stale": {
         "label": "Stale snapshot",
@@ -3472,7 +3485,7 @@
     "typeQuota": "Quota correction",
     "typeRefresh": "Refresh policy",
     "overrideInvalidBurst": "API override \"{path}\" burst is invalid",
-    "overrideExceedsBurst": "API override \"{path}\" burst {burst} exceeds plan burst {planBurst}"
+    "overrideExceedsBurst": "API override \"{path}\" burst {burst} exceeds global burst {planBurst}"
   },
   "authorization": {
     "list": {
@@ -3491,7 +3504,9 @@
         "create": "New Authorization",
         "modify": "Modify",
         "revoke": "Revoke",
-        "batchRevoke": "Revoke Authorization"
+        "batchRevoke": "Revoke Authorization",
+        "viewTenant": "Tenant",
+        "viewProduct": "Product"
       }
     },
     "config": {

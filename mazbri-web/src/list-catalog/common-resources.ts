@@ -31,13 +31,6 @@ export const productsCatalog: ResourceFilterCatalog = {
       label_key: "product.columns.enabled",
     },
     {
-      // 主渠道编码：优先级最高的路由规则下首个绑定渠道
-      field: "channel_code",
-      value_type: "string",
-      ops: ["eq", "in"],
-      label_key: "listFilters.fields.channelCode",
-    },
-    {
       field: "created_at",
       value_type: "datetime",
       ops: DATETIME_OPS,
@@ -115,13 +108,6 @@ export const channelsCatalog: ResourceFilterCatalog = {
       label_key: "listFilters.fields.supplierName",
     },
     {
-      field: "path_prefix",
-      value_type: "string",
-      ops: ["eq", "contains"],
-      in_q: true,
-      label_key: "channels.fields.pathPrefix",
-    },
-    {
       field: "status",
       value_type: "enum",
       ops: ENUM_OPS,
@@ -190,13 +176,6 @@ export const billsCatalog: ResourceFilterCatalog = {
   max_filters: 16,
   fields: [
     {
-      field: "id",
-      value_type: "string",
-      ops: ["eq", "contains"],
-      in_q: true,
-      label_key: "listFilters.fields.billId",
-    },
-    {
       field: "tenant_code",
       value_type: "string",
       ops: STRING_OPS,
@@ -251,12 +230,6 @@ export const billsCatalog: ResourceFilterCatalog = {
       ops: DATETIME_OPS,
       label_key: "billing.columns.periodEnd",
     },
-    {
-      field: "created_at",
-      value_type: "datetime",
-      ops: DATETIME_OPS,
-      label_key: "common.fields.createdAt",
-    },
   ],
 };
 
@@ -264,13 +237,6 @@ export const reconciliationCatalog: ResourceFilterCatalog = {
   resource: "usage_reconciliation",
   max_filters: 16,
   fields: [
-    {
-      field: "id",
-      value_type: "string",
-      ops: ["eq", "contains"],
-      in_q: true,
-      label_key: "listFilters.fields.id",
-    },
     {
       field: "reconciliation_date",
       value_type: "datetime",
@@ -285,20 +251,6 @@ export const reconciliationCatalog: ResourceFilterCatalog = {
       in_q: true,
       label_key: "billing.reconciliation.columns.status",
       enum_values: ["ok", "flagged", "error", "acknowledged", "resolved"],
-    },
-    {
-      field: "scope_type",
-      value_type: "string",
-      ops: STRING_OPS,
-      in_q: true,
-      label_key: "listFilters.fields.scope",
-    },
-    {
-      field: "scope_id",
-      value_type: "string",
-      ops: STRING_OPS,
-      in_q: true,
-      label_key: "listFilters.fields.scope",
     },
     {
       field: "billable_call_count",
@@ -323,12 +275,6 @@ export const reconciliationCatalog: ResourceFilterCatalog = {
       value_type: "decimal",
       ops: NUMBER_OPS,
       label_key: "billing.reconciliation.columns.ratio",
-    },
-    {
-      field: "created_at",
-      value_type: "datetime",
-      ops: DATETIME_OPS,
-      label_key: "common.fields.createdAt",
     },
   ],
 };
@@ -387,12 +333,6 @@ export const usersCatalog: ResourceFilterCatalog = {
       value_type: "datetime",
       ops: DATETIME_OPS,
       label_key: "userManagement.list.columns.lastLogin",
-    },
-    {
-      field: "created_at",
-      value_type: "datetime",
-      ops: DATETIME_OPS,
-      label_key: "userManagement.list.columns.createdAt",
     },
   ],
 };
@@ -525,32 +465,6 @@ export const auditLogsCatalog: ResourceFilterCatalog = {
       enum_values: ["success", "failure", "denied", "error"],
     },
     {
-      field: "service",
-      value_type: "enum",
-      ops: ENUM_OPS,
-      label_key: "auditLogs.columns.service",
-      enum_values: ["mgmt", "cert", "ratelimit"],
-      enum_label_keys: [
-        "auditLogs.services.mgmt",
-        "auditLogs.services.cert",
-        "auditLogs.services.ratelimit",
-      ],
-    },
-    {
-      field: "failure_reason",
-      value_type: "string",
-      ops: ["eq", "contains"],
-      in_q: true,
-      label_key: "auditLogs.columns.failureReason",
-    },
-    {
-      field: "request_id",
-      value_type: "string",
-      ops: ["eq"],
-      in_q: true,
-      label_key: "auditLogs.columns.requestId",
-    },
-    {
       field: "ip_address",
       value_type: "string",
       ops: ["eq", "contains"],
@@ -625,13 +539,6 @@ export const alertRulesCatalog: ResourceFilterCatalog = {
         "ops.alerts.severity.warning",
         "ops.alerts.severity.info",
       ],
-    },
-    {
-      field: "kind",
-      value_type: "enum",
-      ops: ["eq"],
-      label_key: "ops.alerts.rules.form.kind",
-      enum_values: ["promql", "olap"],
     },
     {
       field: "enabled",

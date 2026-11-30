@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import {
   Activity,
+  Database,
   Gauge,
   Package,
   Pencil,
@@ -36,39 +37,30 @@ import { AccountTab } from "./tabs/AccountTab";
 import { CredentialsAndSecurityTab } from "./tabs/CredentialsAndSecurityTab";
 import { Overview360Tab } from "./tabs/Overview360Tab";
 import { ProductsTab } from "./tabs/ProductsTab";
-import { RateLimitAndCacheTab } from "./tabs/RateLimitAndCacheTab";
+import { CachePolicySection } from "./tabs/security/CachePolicySection";
+import { RateLimitSection } from "./tabs/security/RateLimitSection";
 
-type TenantDetailTabKey =
+export type TenantDetailTabKey =
   | "overview"
-  | "credentials"
-  | "policies"
   | "products"
-  | "account";
+  | "account"
+  | "security"
+  | "rate-limit"
+  | "cache";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function normalizeTabParam(
+function parseTabParam(
   raw: string | null,
   canViewAccount: boolean,
 ): TenantDetailTabKey {
   switch (raw) {
     case "overview":
-    case "overview360":
-      return "overview";
-    case "credentials":
-    case "basic":
-    case "api-keys":
-    case "security":
-    case "whitelist":
-    case "transport-encryption":
-      return "credentials";
-    case "policies":
-    case "access-strategy":
-    case "ratelimit":
-    case "cache":
-      return "policies";
     case "products":
-      return "products";
+    case "security":
+    case "rate-limit":
+    case "cache":
+      return raw;
     case "account":
       return canViewAccount ? "account" : "overview";
     default:
@@ -87,7 +79,7 @@ export function TenantDetailPage() {
   const tenantCode = normalizeTenantCode(params.code) ?? "";
   const rawTab = searchParams.get("tab");
   const activeTab = useMemo(
-    () => normalizeTabParam(rawTab, canWrite),
+    () => parseTabParam(rawTab, canWrite),
     [rawTab, canWrite],
   );
 
@@ -267,18 +259,6 @@ export function TenantDetailPage() {
         testId: "tenant-tab-overview",
       },
       {
-        key: "credentials",
-        label: t("tenant.detail.tabs.credentialsAndSecurity"),
-        icon: <ShieldCheck className="h-3.5 w-3.5" />,
-        testId: "tenant-tab-credentials",
-      },
-      {
-        key: "policies",
-        label: t("tenant.detail.tabs.rateLimitAndCache"),
-        icon: <Gauge className="h-3.5 w-3.5" />,
-        testId: "tenant-tab-policies",
-      },
-      {
         key: "products",
         label: t("tenant.detail.tabs.products"),
         icon: <Package className="h-3.5 w-3.5" />,
@@ -293,6 +273,26 @@ export function TenantDetailPage() {
         testId: "tenant-tab-account",
       });
     }
+    list.push(
+      {
+        key: "security",
+        label: t("tenant.detail.tabs.securityAccess"),
+        icon: <ShieldCheck className="h-3.5 w-3.5" />,
+        testId: "tenant-tab-security",
+      },
+      {
+        key: "rate-limit",
+        label: t("tenant.detail.tabs.rateLimit"),
+        icon: <Gauge className="h-3.5 w-3.5" />,
+        testId: "tenant-tab-rate-limit",
+      },
+      {
+        key: "cache",
+        label: t("tenant.detail.tabs.cache"),
+        icon: <Database className="h-3.5 w-3.5" />,
+        testId: "tenant-tab-cache",
+      },
+    );
     return list;
   }, [canWrite, t]);
 
@@ -399,27 +399,45 @@ export function TenantDetailPage() {
           </div>
         )}
 
-        {tenantCode && visitedTabs.has("credentials") && (
-          <div className={activeTab === "credentials" ? "block" : "hidden"}>
-            <CredentialsAndSecurityTab tenantCode={tenantCode} />
-          </div>
-        )}
-
-        {tenantCode && visitedTabs.has("policies") && (
-          <div className={activeTab === "policies" ? "block" : "hidden"}>
-            <RateLimitAndCacheTab tenantCode={tenantCode} />
-          </div>
-        )}
-
         {tenantCode && visitedTabs.has("products") && (
-          <div className={activeTab === "products" ? "block" : "hidden"}>
+          <div
+            className={
+              activeTab === "products"
+                ? "flex flex-col flex-1 min-h-0 min-w-0"
+                : "hidden"
+            }
+          >
             <ProductsTab tenantCode={tenantCode} />
           </div>
         )}
 
         {canWrite && tenantCode && visitedTabs.has("account") && (
-          <div className={activeTab === "account" ? "block" : "hidden"}>
+          <div
+            className={
+              activeTab === "account"
+                ? "flex flex-col flex-1 min-h-0 min-w-0"
+                : "hidden"
+            }
+          >
             <AccountTab tenantCode={tenantCode} />
+          </div>
+        )}
+
+        {tenantCode && visitedTabs.has("security") && (
+          <div className={activeTab === "security" ? "block" : "hidden"}>
+            <CredentialsAndSecurityTab tenantCode={tenantCode} />
+          </div>
+        )}
+
+        {tenantCode && visitedTabs.has("rate-limit") && (
+          <div className={activeTab === "rate-limit" ? "block" : "hidden"}>
+            <RateLimitSection tenantCode={tenantCode} />
+          </div>
+        )}
+
+        {tenantCode && visitedTabs.has("cache") && (
+          <div className={activeTab === "cache" ? "block" : "hidden"}>
+            <CachePolicySection tenantCode={tenantCode} />
           </div>
         )}
       </EntityDetailLayout>

@@ -731,20 +731,42 @@ mod tests {
     }
 
     #[test]
-    fn products_channel_code_filter_uses_primary_channel_subquery() {
-        let catalog = crate::list_query::products_catalog();
-        let filters = vec![ListFilter {
-            field: "channel_code".into(),
-            op: FilterOp::Eq,
-            value: Some(FilterValue::String("CH-1".into())),
-        }];
-        let validated = validate_filters(&catalog, &filters).unwrap();
-        let mut builder: QueryBuilder<Postgres> =
-            QueryBuilder::new("SELECT 1 FROM products WHERE 1=1");
-        apply_pg_filters(&mut builder, &validated).unwrap();
-        let sql = builder.sql();
-        let sql = sql.as_str();
-        assert!(sql.contains("r.product_id = products.id"), "{sql}");
-        assert!(sql.contains("LIMIT 1) = $1"), "{sql}");
+    fn catalogs_reject_non_visible_list_columns() {
+        let cases: &[(&str, ResourceFilterCatalog, &[&str])] = &[
+            (
+                "tenants",
+                tenants_catalog(),
+                &["contact_email", "contact_person", "contact_phone"],
+            ),
+            ("products", crate::list_query::products_catalog(), &["channel_code"]),
+            ("channels", crate::list_query::channels_catalog(), &["path_prefix"]),
+            ("admins", crate::list_query::admins_catalog(), &["created_at"]),
+            ("bills", crate::list_query::bills_catalog(), &["id", "created_at"]),
+            (
+                "reconciliation",
+                crate::list_query::reconciliation_catalog(),
+                &["id", "scope_type", "scope_id", "created_at"],
+            ),
+            (
+                "audit_logs",
+                crate::list_query::audit_logs_catalog(),
+                &["service", "failure_reason", "request_id"],
+            ),
+        ];
+        for (name, catalog, forbidden) in cases {
+            for field in *forbidden {
+                assert!(
+                    catalog.field(field).is_none(),
+                    "{name} catalog must not expose non-visible column {field}"
+                );
+                let filters = vec![ListFilter {
+                    field: (*field).into(),
+                    op: FilterOp::Eq,
+                    value: Some(FilterValue::String("x".into())),
+                }];
+                let err = validate_filters(catalog, &filters).unwrap_err();
+                assert_eq!(err.code, "invalid_filter_field");
+            }
+        }
     }
 }

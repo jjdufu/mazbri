@@ -34,6 +34,8 @@
     --nav-hover-bg: rgba(30, 64, 175, 0.095);
     --active-bg: rgba(30, 64, 175, 0.15);
     --row-hover: rgba(37, 99, 235, 0.048);
+    --table-thead-bg: #eff4fb;
+    --table-thead-card-bg: #f6f8fc;
     --primary: #2563eb;
     --primary-hover: #1d4ed8;
     --primary-foreground: #ffffff;
@@ -150,6 +152,8 @@
     --nav-hover-bg: rgba(148, 184, 248, 0.13);
     --active-bg: rgba(148, 184, 248, 0.28);
     --row-hover: rgba(138, 180, 248, 0.1);
+    --table-thead-bg: #151c2a;
+    --table-thead-card-bg: #1a2232;
     --primary: #3367d6;
     --primary-hover: #4378ea;
     --primary-foreground: #ffffff;

@@ -17,6 +17,7 @@ import {
   DataTablePage,
   ListQueryBar,
   StatusBadge,
+  TableRowActions,
   type DataTableColumn,
 } from "@/components/ui";
 import { authorizationsCatalog } from "@/list-catalog/common-resources";
@@ -376,15 +377,14 @@ export function AuthorizationListTab({
         id: "tenant_name",
         header: t("authorization.list.tenantName"),
         minWidth: 160,
+        textValue: (row) => row.tenant_name || "",
         cell: (row) => (
-          <button
-            type="button"
-            onClick={() => navigate(`/operations/tenants/${row.tenant_code}`)}
-            className="text-left font-medium text-foreground hover:text-primary transition-colors cursor-pointer truncate max-w-[240px] block"
+          <span
+            className="block w-full truncate font-medium text-foreground"
             title={row.tenant_name}
           >
             {row.tenant_name || EMPTY_PLACEHOLDER}
-          </button>
+          </span>
         ),
       },
       {
@@ -397,15 +397,14 @@ export function AuthorizationListTab({
         id: "product_name",
         header: t("authorization.list.productName"),
         minWidth: 160,
+        textValue: (row) => row.product_name || "",
         cell: (row) => (
-          <button
-            type="button"
-            onClick={() => navigate(`/operations/products/${row.product_code}`)}
-            className="text-left font-medium text-foreground hover:text-primary transition-colors cursor-pointer truncate max-w-[240px] block"
+          <span
+            className="block w-full truncate font-medium text-foreground"
             title={row.product_name}
           >
             {row.product_name || EMPTY_PLACEHOLDER}
-          </button>
+          </span>
         ),
       },
       {
@@ -443,35 +442,50 @@ export function AuthorizationListTab({
         cell: (row) => formatDateTime(row.created_at),
       },
     ];
-    if (canWrite) {
-      cols.push({
-        id: "operations",
-        header: t("common.fields.operations"),
-        width: 136,
-        align: "right",
-        cell: (row) => (
-          <div className="inline-flex items-center justify-end gap-1">
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => handleConfigure(row)}
-            >
-              {t("authorization.list.actions.modify")}
-            </Button>
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              className="text-muted-foreground hover:text-danger-fg hover:bg-danger-fg/10"
-              onClick={() => setRevokeTarget(row)}
-            >
-              {t("authorization.list.actions.revoke")}
-            </Button>
-          </div>
-        ),
-      });
-    }
+    cols.push({
+      id: "operations",
+      header: t("common.fields.operations"),
+      width: 96,
+      align: "right",
+      cell: (row) => (
+        <TableRowActions
+          primary={
+            canWrite
+              ? {
+                  key: "modify",
+                  label: t("authorization.list.actions.modify"),
+                  onClick: () => handleConfigure(row),
+                }
+              : {
+                  key: "viewTenant",
+                  label: t("authorization.list.actions.viewTenant"),
+                  onClick: () =>
+                    navigate(`/operations/tenants/${row.tenant_code}`),
+                }
+          }
+          secondary={[
+            canWrite && {
+              key: "viewTenant",
+              label: t("authorization.list.actions.viewTenant"),
+              onClick: () =>
+                navigate(`/operations/tenants/${row.tenant_code}`),
+            },
+            {
+              key: "viewProduct",
+              label: t("authorization.list.actions.viewProduct"),
+              onClick: () =>
+                navigate(`/operations/products/${row.product_code}`),
+            },
+            canWrite && {
+              key: "revoke",
+              label: t("authorization.list.actions.revoke"),
+              danger: true,
+              onClick: () => setRevokeTarget(row),
+            },
+          ]}
+        />
+      ),
+    });
     return cols;
   }, [t, canWrite, navigate]);
 

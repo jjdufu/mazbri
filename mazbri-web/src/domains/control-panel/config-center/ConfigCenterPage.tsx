@@ -15,6 +15,7 @@ import {
   ConfirmDialog,
   DataTablePage,
   ListQueryBar,
+  TableRowActions,
   type DataTableColumn,
 } from "@/components/ui";
 import { configCenterCatalog } from "@/list-catalog/common-resources";
@@ -283,7 +284,7 @@ export function ConfigCenterPage() {
       {
         id: "operation",
         header: t("configCenter.columns.operation"),
-        width: 240,
+        width: 96,
         align: "right",
         cell: (row) => {
           const isProtected = isCoreProtectedConfigName(
@@ -295,53 +296,39 @@ export function ConfigCenterPage() {
             pendingActionKey === `history:${row.service_name}`;
 
           return (
-            <div className="inline-flex items-center justify-end gap-1">
-              <AuthorizationTooltipButton
-                type="button"
-                variant="link"
-                size="xs"
-                loading={editLoading}
-                disabled={
+            <TableRowActions
+              primary={{
+                key: "edit",
+                label: t("configCenter.actions.edit"),
+                loading: editLoading,
+                disabled:
                   authorizationDisabled ||
-                  (pendingActionKey !== null && !editLoading)
-                }
-                disabledReason={
-                  authorizationDisabled
-                    ? authorizationDisabledReason
-                    : undefined
-                }
-                onClick={() => void handleEdit(row)}
-              >
-                {t("configCenter.actions.edit")}
-              </AuthorizationTooltipButton>
-
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                loading={historyLoading}
-                disabled={pendingActionKey !== null && !historyLoading}
-                onClick={() => void handleHistory(row)}
-              >
-                {t("configCenter.actions.history")}
-              </Button>
-
-              <AuthorizationTooltipButton
-                type="button"
-                variant="link"
-                size="xs"
-                disabled={authorizationDisabled || isProtected}
-                disabledReason={
-                  isProtected
+                  (pendingActionKey !== null && !editLoading),
+                disabledReason: authorizationDisabled
+                  ? authorizationDisabledReason
+                  : undefined,
+                onClick: () => void handleEdit(row),
+              }}
+              secondary={[
+                {
+                  key: "history",
+                  label: t("configCenter.actions.history"),
+                  loading: historyLoading,
+                  disabled: pendingActionKey !== null && !historyLoading,
+                  onClick: () => void handleHistory(row),
+                },
+                {
+                  key: "delete",
+                  label: t("common.actions.delete"),
+                  danger: true,
+                  disabled: authorizationDisabled || isProtected,
+                  disabledReason: isProtected
                     ? t("configCenter.messages.coreProtectedDeleteTip")
-                    : authorizationDisabledReason
-                }
-                className="text-danger-fg hover:text-danger-fg hover:bg-danger-fg/10"
-                onClick={() => setDeleteTarget(row)}
-              >
-                {t("common.actions.delete")}
-              </AuthorizationTooltipButton>
-            </div>
+                    : authorizationDisabledReason,
+                  onClick: () => setDeleteTarget(row),
+                },
+              ]}
+            />
           );
         },
       },

@@ -22,6 +22,8 @@ import {
   Button,
   Card,
   CopyableText,
+  DetailKeyValueGrid,
+  DetailSection,
   Drawer,
   EmptyState,
   Pagination,
@@ -312,6 +314,7 @@ export function CallMonitorPanel({
   const autoOpenedSeedRef = useRef(false);
   const logSeqRef = useRef(0);
   const histSeqRef = useRef(0);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (lastBrushRef.current && sameRange(timeRange, lastBrushRef.current)) {
@@ -811,6 +814,7 @@ export function CallMonitorPanel({
   return (
     <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
       <ChartCard
+        className="shrink-0"
         title={t("ops.calls.histogram.title")}
         loading={histogramLoading}
         empty={histogramEmpty}
@@ -850,7 +854,7 @@ export function CallMonitorPanel({
       </ChartCard>
 
       {/* Unified Single-Row Data Table Card Header */}
-      <Card className="flex flex-col flex-1 min-h-0 overflow-hidden">
+      <Card className="flex flex-col flex-1 min-h-[360px] overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle px-4 py-3 shrink-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
             <StructuredFilterBar
@@ -924,227 +928,244 @@ export function CallMonitorPanel({
           </div>
         </div>
 
-        <div className="relative flex-1 min-h-0 overflow-auto">
+        <div className="relative flex flex-col flex-1 min-h-0">
           {loading && tableData.length > 0 && (
-            <div className="absolute inset-0 z-10 flex items-center justify-center bg-card/65 backdrop-blur-[1px]">
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-card/65 backdrop-blur-[1px]">
               <Loader2 className="h-5 w-5 animate-spin text-primary" />
             </div>
           )}
 
-          {loading && tableData.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 py-14 text-xs text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin text-primary" />
-              <span>{t("layout.loading")}</span>
-            </div>
-          ) : tableData.length === 0 ? (
-            <div className="p-4">
-              <EmptyState title={emptyDescription} />
-            </div>
-          ) : (
-            <table className="w-full border-collapse text-xs text-foreground">
-              <thead>
-                <tr className="border-b border-border bg-muted/45 text-muted-foreground">
-                  <th className="h-9 w-9 px-2 text-center" />
-                  <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
-                    {t("operations.monitoring.columns.responseTime")}
-                  </th>
-                  <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
-                    {t("operations.monitoring.columns.statusCode")}
-                  </th>
-                  <th className="h-9 px-3 text-right font-medium whitespace-nowrap">
-                    {mode === "customer"
-                      ? t("operations.monitoring.columns.customerLatency")
-                      : t("operations.monitoring.columns.upstreamLatency")}
-                  </th>
-                  {mode === "customer" && (
-                    <>
-                      <th className="h-9 px-3 text-right font-medium whitespace-nowrap">
-                        {t("operations.monitoring.columns.upstreamLatency")}
-                      </th>
-                      <th className="h-9 px-3 pr-5 text-right font-medium whitespace-nowrap">
-                        {t("operations.monitoring.columns.internalLatency")}
-                      </th>
-                    </>
-                  )}
-                  <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
-                    {mode === "customer"
-                      ? t("operations.monitoring.columns.tenantName")
-                      : t("operations.monitoring.columns.supplier")}
-                  </th>
-                  <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
-                    {mode === "upstream"
-                      ? t("operations.monitoring.columns.channelNameUpstream")
-                      : t("operations.monitoring.columns.channelName")}
-                  </th>
-                  <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
-                    {t("operations.monitoring.columns.serialNo")}
-                  </th>
-                  {mode === "customer" && (
-                    <>
-                      <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
-                        {t("operations.monitoring.columns.requestIp")}
-                      </th>
-                      <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
-                        {t("operations.monitoring.columns.responseResult")}
-                      </th>
-                    </>
-                  )}
-                  <th className="h-9 w-20 px-3 text-right font-medium whitespace-nowrap">
-                    {t("common.fields.operations")}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-subtle">
-                {tableData.map((row, idx) => {
-                  const rowKey = `${row.serial_no || idx}-${idx}`;
-                  const expanded = expandedKeys.has(rowKey);
-                  const rowTs = row.timestamp ?? row.response_time;
-                  const tip = channelTooltip(row);
-                  const colCount = mode === "customer" ? 12 : 8;
-                  return (
-                    <React.Fragment key={rowKey}>
-                      <tr className="transition-colors hover:bg-hover-bg/75">
-                        <td className="px-2 py-2.5 text-center align-middle">
-                          <button
-                            type="button"
-                            onClick={() => toggleExpand(rowKey)}
-                            aria-label={t("ops.calls.stages.breakdown")}
-                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
-                          >
-                            {expanded ? (
-                              <ChevronDown className="h-3.5 w-3.5" />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        </td>
-                        <td className="px-3 py-2.5 align-middle font-mono-tech tabular-nums whitespace-nowrap">
-                          {formatTimestampWithMillis(row.response_time)}
-                        </td>
-                        <td className="px-3 py-2.5 align-middle whitespace-nowrap">
-                          <Badge variant={statusBadgeVariant(row.status_code)}>
-                            {row.status_code || "—"}
-                          </Badge>
-                        </td>
-                        <td className="px-3 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap">
-                          {mode === "customer"
-                            ? formatUsAsMs(row.duration_us)
-                            : formatUsAsMs(row.upstream_service_time_us)}
-                        </td>
-                        {mode === "customer" && (
-                          <>
-                            <td className="px-3 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
-                              {formatUsAsMs(row.upstream_service_time_us)}
-                            </td>
-                            <td className="px-3 py-2.5 pr-5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
-                              {formatUsAsMs(row.internal_us)}
-                            </td>
-                          </>
-                        )}
-                        <td className="max-w-[160px] truncate px-3 py-2.5 align-middle">
-                          {mode === "customer"
-                            ? row.tenant_name || row.tenant_id || "—"
-                            : row.supplier || row.supplier_name || "—"}
-                        </td>
-                        <td className="max-w-[180px] px-3 py-2.5 align-middle">
-                          <Tooltip content={tip} disabled={!tip}>
-                            <span
-                              className={cn(
-                                "inline-block max-w-[160px] truncate",
-                                isUnrouted(row) && "text-muted-foreground",
-                              )}
+          <div
+            ref={tableScrollRef}
+            data-table-scroll-container="true"
+            className="flex-1 min-h-0 overflow-auto"
+          >
+            {loading && tableData.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 py-14 text-xs text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                <span>{t("layout.loading")}</span>
+              </div>
+            ) : tableData.length === 0 ? (
+              <div className="p-4">
+                <EmptyState title={emptyDescription} />
+              </div>
+            ) : (
+              <table className="w-full border-separate border-spacing-0 text-xs text-foreground">
+                <thead className="sticky top-0 z-10">
+                  <tr className="text-muted-foreground">
+                    <th className="h-9 w-9 px-2 text-center border-b border-border bg-[var(--table-thead-card-bg)]" />
+                    <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                      {t("operations.monitoring.columns.responseTime")}
+                    </th>
+                    <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                      {t("operations.monitoring.columns.statusCode")}
+                    </th>
+                    <th className="h-9 px-3 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                      {mode === "customer"
+                        ? t("operations.monitoring.columns.customerLatency")
+                        : t("operations.monitoring.columns.upstreamLatency")}
+                    </th>
+                    {mode === "customer" && (
+                      <>
+                        <th className="h-9 px-3 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                          {t("operations.monitoring.columns.upstreamLatency")}
+                        </th>
+                        <th className="h-9 px-3 pr-5 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                          {t("operations.monitoring.columns.internalLatency")}
+                        </th>
+                      </>
+                    )}
+                    <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                      {mode === "customer"
+                        ? t("operations.monitoring.columns.tenantName")
+                        : t("operations.monitoring.columns.supplier")}
+                    </th>
+                    <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                      {mode === "upstream"
+                        ? t("operations.monitoring.columns.channelNameUpstream")
+                        : t("operations.monitoring.columns.channelName")}
+                    </th>
+                    <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                      {t("operations.monitoring.columns.serialNo")}
+                    </th>
+                    {mode === "customer" && (
+                      <>
+                        <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                          {t("operations.monitoring.columns.requestIp")}
+                        </th>
+                        <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                          {t("operations.monitoring.columns.responseResult")}
+                        </th>
+                      </>
+                    )}
+                    <th className="h-9 w-20 px-3 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                      {t("common.fields.operations")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="[&>tr:not(:last-child)>td]:border-b [&>tr:not(:last-child)>td]:border-border-subtle">
+                  {tableData.map((row, idx) => {
+                    const rowKey = `${row.serial_no || idx}-${idx}`;
+                    const expanded = expandedKeys.has(rowKey);
+                    const rowTs = row.timestamp ?? row.response_time;
+                    const tip = channelTooltip(row);
+                    const colCount = mode === "customer" ? 12 : 8;
+                    return (
+                      <React.Fragment key={rowKey}>
+                        <tr className="transition-colors hover:bg-hover-bg/75">
+                          <td className="px-2 py-2.5 text-center align-middle">
+                            <button
+                              type="button"
+                              onClick={() => toggleExpand(rowKey)}
+                              aria-label={t("ops.calls.stages.breakdown")}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
                             >
-                              {channelText(row)}
-                            </span>
-                          </Tooltip>
-                        </td>
-                        <td className="max-w-[190px] px-3 py-2.5 align-middle">
-                          <CopyableText
-                            value={row.serial_no}
-                            mono
-                            truncate
-                            maxWidthClass="max-w-[140px]"
-                          />
-                        </td>
-                        {mode === "customer" && (
-                          <>
-                            <td className="px-3 py-2.5 align-middle whitespace-nowrap">
-                              <CopyableText
-                                value={row.request_ip || row.client_ip || ""}
-                                displayText={
-                                  row.request_ip || row.client_ip || "—"
-                                }
-                                mono
-                              />
-                            </td>
-                            <td className="max-w-[160px] truncate px-3 py-2.5 align-middle">
-                              {getCallResponseResult(row)}
-                            </td>
-                          </>
-                        )}
-                        <td className="px-3 py-2.5 text-right align-middle whitespace-nowrap">
-                          <Button
-                            type="button"
-                            variant="link"
-                            size="xs"
-                            onClick={() => setCurrentDetail(row)}
-                          >
-                            {t("common.actions.details")}
-                          </Button>
-                        </td>
-                      </tr>
-                      {expanded && (
-                        <tr>
-                          <td colSpan={colCount} className="px-4 py-2">
-                            <StageBreakdown
-                              requestId={row.serial_no}
-                              traceId={row.trace_id}
-                              timestamp={rowTs}
-                              totalDurationUs={
-                                mode === "customer" ? row.duration_us : undefined
-                              }
-                              onOpenTrace={(tid) => {
-                                if (!canDrillToTrace(rowTs, isAdmin)) return;
-                                openTrace(
-                                  tid,
-                                  unixSecondsOf(rowTs),
-                                  row.serial_no || undefined,
-                                );
-                              }}
+                              {expanded ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </td>
+                          <td className="px-3 py-2.5 align-middle font-mono-tech tabular-nums whitespace-nowrap">
+                            {formatTimestampWithMillis(row.response_time)}
+                          </td>
+                          <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                            <Badge variant={statusBadgeVariant(row.status_code)}>
+                              {row.status_code || "—"}
+                            </Badge>
+                          </td>
+                          <td className="px-3 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap">
+                            {mode === "customer"
+                              ? formatUsAsMs(row.duration_us)
+                              : formatUsAsMs(row.upstream_service_time_us)}
+                          </td>
+                          {mode === "customer" && (
+                            <>
+                              <td className="px-3 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
+                                {formatUsAsMs(row.upstream_service_time_us)}
+                              </td>
+                              <td className="px-3 py-2.5 pr-5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
+                                {formatUsAsMs(row.internal_us)}
+                              </td>
+                            </>
+                          )}
+                          <td className="max-w-[160px] truncate px-3 py-2.5 align-middle">
+                            {mode === "customer"
+                              ? row.tenant_name || row.tenant_id || "—"
+                              : row.supplier || row.supplier_name || "—"}
+                          </td>
+                          <td className="max-w-[180px] px-3 py-2.5 align-middle">
+                            <Tooltip content={tip} disabled={!tip}>
+                              <span
+                                className={cn(
+                                  "inline-block max-w-[160px] truncate",
+                                  isUnrouted(row) && "text-muted-foreground",
+                                )}
+                              >
+                                {channelText(row)}
+                              </span>
+                            </Tooltip>
+                          </td>
+                          <td className="max-w-[190px] px-3 py-2.5 align-middle">
+                            <CopyableText
+                              value={row.serial_no}
+                              mono
+                              truncate
+                              maxWidthClass="max-w-[140px]"
                             />
                           </td>
+                          {mode === "customer" && (
+                            <>
+                              <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                                <CopyableText
+                                  value={row.request_ip || row.client_ip || ""}
+                                  displayText={
+                                    row.request_ip || row.client_ip || "—"
+                                  }
+                                  mono
+                                />
+                              </td>
+                              <td className="max-w-[160px] truncate px-3 py-2.5 align-middle">
+                                {getCallResponseResult(row)}
+                              </td>
+                            </>
+                          )}
+                          <td className="px-3 py-2.5 text-right align-middle whitespace-nowrap">
+                            <Button
+                              type="button"
+                              variant="link"
+                              size="xs"
+                              onClick={() => setCurrentDetail(row)}
+                            >
+                              {t("common.actions.details")}
+                            </Button>
+                          </td>
                         </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
+                        {expanded && (
+                          <tr>
+                            <td colSpan={colCount} className="px-4 py-2">
+                              <StageBreakdown
+                                requestId={row.serial_no}
+                                traceId={row.trace_id}
+                                timestamp={rowTs}
+                                totalDurationUs={
+                                  mode === "customer"
+                                    ? row.duration_us
+                                    : undefined
+                                }
+                                onOpenTrace={(tid) => {
+                                  if (!canDrillToTrace(rowTs, isAdmin)) return;
+                                  openTrace(
+                                    tid,
+                                    unixSecondsOf(rowTs),
+                                    row.serial_no || undefined,
+                                  );
+                                }}
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
 
-        <div className="mt-auto border-t border-border px-4 py-2.5 shrink-0">
-          <Pagination
-            page={page}
-            pageSize={pageSize}
-            total={total}
-            onPageChange={(nextPage) => {
-              const clamped = clampPageToSafeRange(
-                nextPage,
-                total,
-                pageSize,
-                totalPages || undefined,
-              );
-              setPage(clamped);
-              void loadAll(clamped, pageSize, q, filters);
-            }}
-            onPageSizeChange={(nextSize) => {
-              setPageSize(nextSize);
-              setPage(1);
-              setTotalPages(0);
-              void loadAll(1, nextSize, q, filters);
-            }}
-          />
+            <div className="sticky left-0 border-t border-border px-4 py-2.5">
+              <Pagination
+                page={page}
+                pageSize={pageSize}
+                total={total}
+                onPageChange={(nextPage) => {
+                  const clamped = clampPageToSafeRange(
+                    nextPage,
+                    total,
+                    pageSize,
+                    totalPages || undefined,
+                  );
+                  setPage(clamped);
+                  if (
+                    tableScrollRef.current &&
+                    tableScrollRef.current.scrollTop > 0
+                  ) {
+                    tableScrollRef.current.scrollTo({
+                      top: 0,
+                      behavior: "smooth",
+                    });
+                  }
+                  void loadAll(clamped, pageSize, q, filters);
+                }}
+                onPageSizeChange={(nextSize) => {
+                  setPageSize(nextSize);
+                  setPage(1);
+                  setTotalPages(0);
+                  void loadAll(1, nextSize, q, filters);
+                }}
+              />
+            </div>
+          </div>
         </div>
       </Card>
 
@@ -1180,241 +1201,258 @@ export function CallMonitorPanel({
         }
       >
         {currentDetail && (
-          <div className="space-y-4">
-            <Card className="overflow-hidden">
-              <div className="border-b border-border px-3.5 py-2.5 text-xs font-semibold text-foreground">
-                {t("operations.monitoring.detail.summaryTitle")}
-              </div>
-              <dl className="divide-y divide-border-subtle text-xs">
-                <DetailRow
-                  label={t("operations.monitoring.detail.labels.serialNo")}
-                >
-                  <CopyableText value={currentDetail.serial_no} mono />
-                </DetailRow>
-                <DetailRow label={t("ops.traces.columns.traceId")}>
-                  {currentDetail.trace_id ? (
-                    isAdmin &&
-                    isTraceExpired(
-                      currentDetail.timestamp ?? currentDetail.response_time,
-                    ) ? (
-                      <Tooltip content={t("ops.traces.expiredTooltip")}>
-                        <span className="text-muted-foreground opacity-70">
-                          <CopyableText value={currentDetail.trace_id} mono />
-                        </span>
-                      </Tooltip>
-                    ) : canDrillToTrace(
+          <div className="space-y-5">
+            <DetailSection
+              title={t("operations.monitoring.detail.summaryTitle")}
+            >
+              <DetailKeyValueGrid
+                variant="rows"
+                items={[
+                  {
+                    key: "serialNo",
+                    label: t("operations.monitoring.detail.labels.serialNo"),
+                    value: <CopyableText value={currentDetail.serial_no} mono />,
+                  },
+                  {
+                    key: "traceId",
+                    label: t("ops.traces.columns.traceId"),
+                    value: currentDetail.trace_id ? (
+                      isAdmin &&
+                      isTraceExpired(
                         currentDetail.timestamp ?? currentDetail.response_time,
-                        isAdmin,
                       ) ? (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="link"
-                          size="xs"
-                          onClick={() => {
-                            const ts =
-                              currentDetail.timestamp ??
-                              currentDetail.response_time;
-                            openTrace(
-                              currentDetail.trace_id,
-                              unixSecondsOf(ts),
-                              currentDetail.serial_no || undefined,
-                            );
-                          }}
-                        >
-                          {currentDetail.trace_id}
-                        </Button>
-                        <CopyableText
-                          value={currentDetail.trace_id}
-                          displayText=""
-                        />
-                      </div>
-                    ) : (
-                      <CopyableText value={currentDetail.trace_id} mono />
-                    )
-                  ) : (
-                    EMPTY_PLACEHOLDER
-                  )}
-                </DetailRow>
-                <DetailRow label={t("operations.monitoring.detail.labels.party")}>
-                  {mode === "upstream"
-                    ? currentDetail.supplier ||
-                      currentDetail.supplier_name ||
-                      EMPTY_PLACEHOLDER
-                    : currentDetail.tenant_name ||
-                      currentDetail.tenant_id ||
-                      EMPTY_PLACEHOLDER}
-                </DetailRow>
-                <DetailRow
-                  label={t("operations.monitoring.detail.labels.channelName")}
-                >
-                  <span
-                    className={
-                      isUnrouted(currentDetail) ? "text-muted-foreground" : ""
-                    }
-                  >
-                    {channelText(currentDetail)}
-                  </span>
-                </DetailRow>
-                <DetailRow
-                  label={t("operations.monitoring.detail.labels.responseTime")}
-                >
-                  <span className="font-mono-tech tabular-nums">
-                    {formatTimestampWithMillis(currentDetail.response_time)}
-                  </span>
-                </DetailRow>
-                <DetailRow
-                  label={t("operations.monitoring.detail.labels.totalLatency")}
-                >
-                  <LatencyComposition
-                    durationUs={currentDetail.duration_us}
-                    upstreamUs={currentDetail.upstream_service_time_us}
-                    internalUs={currentDetail.internal_us}
-                    upstreamLabel={t(
-                      "operations.monitoring.detail.labels.upstreamLatency",
-                    )}
-                    internalLabel={t(
-                      "operations.monitoring.detail.labels.internalLatency",
-                    )}
-                  />
-                </DetailRow>
-                <DetailRow
-                  label={t(
-                    "operations.monitoring.detail.labels.postResponseLatency",
-                  )}
-                >
-                  <span className="font-mono-tech tabular-nums">
-                    {formatUsAsMs(currentDetail.post_response_us)}
-                  </span>
-                </DetailRow>
-                <DetailRow
-                  label={t("operations.monitoring.detail.labels.statusCode")}
-                >
-                  <Badge variant={statusBadgeVariant(currentDetail.status_code)}>
-                    {currentDetail.status_code}
-                  </Badge>
-                </DetailRow>
-                {mode === "customer" && (
-                  <>
-                    <DetailRow
-                      label={t("operations.monitoring.detail.labels.requestIp")}
-                    >
-                      <CopyableText
-                        value={
-                          currentDetail.request_ip ||
-                          currentDetail.client_ip ||
-                          ""
-                        }
-                        displayText={
-                          currentDetail.request_ip ||
-                          currentDetail.client_ip ||
-                          EMPTY_PLACEHOLDER
-                        }
-                        mono
-                      />
-                    </DetailRow>
-                    <DetailRow
-                      label={t(
-                        "operations.monitoring.detail.labels.responseResult",
-                      )}
-                    >
-                      {getCallResponseResult(currentDetail)}
-                    </DetailRow>
-                  </>
-                )}
-                <DetailRow
-                  label={t("operations.monitoring.detail.labels.errorSource")}
-                >
-                  {currentDetail.error_source || EMPTY_PLACEHOLDER}
-                </DetailRow>
-                <DetailRow
-                  label={t("operations.monitoring.detail.labels.retryCount")}
-                >
-                  <span className="font-mono-tech tabular-nums">
-                    {currentDetail.retry_count ?? 0}
-                  </span>
-                </DetailRow>
-                {mode === "customer" ? (
-                  <DetailRow
-                    label={t("operations.monitoring.detail.labels.apiKeyId")}
-                  >
-                    {currentDetail.api_key_id ? (
-                      <CopyableText value={currentDetail.api_key_id} mono />
-                    ) : (
-                      EMPTY_PLACEHOLDER
-                    )}
-                  </DetailRow>
-                ) : (
-                  <DetailRow
-                    label={t(
-                      "operations.monitoring.detail.labels.upstreamRequestId",
-                    )}
-                  >
-                    {currentDetail.upstream_request_id ? (
-                      <CopyableText
-                        value={currentDetail.upstream_request_id}
-                        mono
-                      />
-                    ) : (
-                      EMPTY_PLACEHOLDER
-                    )}
-                  </DetailRow>
-                )}
-              </dl>
-            </Card>
-
-            <Card className="overflow-hidden">
-              <div className="border-b border-border px-3.5 py-2.5 text-xs font-semibold text-foreground">
-                {t("ops.calls.stages.breakdown")}
-              </div>
-              <StageBreakdown
-                requestId={currentDetail.serial_no}
-                traceId={currentDetail.trace_id}
-                timestamp={
-                  currentDetail.timestamp ?? currentDetail.response_time
-                }
-                totalDurationUs={
-                  mode === "customer" ? currentDetail.duration_us : undefined
-                }
-                onOpenTrace={(tid) => {
-                  const ts =
-                    currentDetail.timestamp ?? currentDetail.response_time;
-                  if (!canDrillToTrace(ts, isAdmin)) return;
-                  openTrace(
-                    tid,
-                    unixSecondsOf(ts),
-                    currentDetail.serial_no || undefined,
-                  );
-                }}
-              />
-            </Card>
-
-            <Card className="overflow-hidden">
-              <div className="border-b border-border px-3.5 py-2.5 text-xs font-semibold text-foreground">
-                {t("operations.monitoring.detail.rawTitle")}
-              </div>
-              <dl className="divide-y divide-border-subtle text-xs">
-                {detailEntries.length === 0 ? (
-                  <div className="px-3.5 py-3 text-muted-foreground">
-                    {t("operations.monitoring.detail.empty")}
-                  </div>
-                ) : (
-                  detailEntries.map((item) => (
-                    <DetailRow key={item.key} label={item.key}>
-                      {item.copyable ? (
-                        <CopyableText value={item.full} mono />
-                      ) : (
-                        <Tooltip content={item.full} disabled={!item.truncated}>
-                          <span className="break-words whitespace-pre-wrap font-mono-tech">
-                            {item.display}
+                        <Tooltip content={t("ops.traces.expiredTooltip")}>
+                          <span className="text-muted-foreground opacity-70">
+                            <CopyableText value={currentDetail.trace_id} mono />
                           </span>
                         </Tooltip>
-                      )}
-                    </DetailRow>
-                  ))
-                )}
-              </dl>
-            </Card>
+                      ) : canDrillToTrace(
+                          currentDetail.timestamp ??
+                            currentDetail.response_time,
+                          isAdmin,
+                        ) ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            variant="link"
+                            size="xs"
+                            onClick={() => {
+                              const ts =
+                                currentDetail.timestamp ??
+                                currentDetail.response_time;
+                              openTrace(
+                                currentDetail.trace_id,
+                                unixSecondsOf(ts),
+                                currentDetail.serial_no || undefined,
+                              );
+                            }}
+                          >
+                            {currentDetail.trace_id}
+                          </Button>
+                          <CopyableText
+                            value={currentDetail.trace_id}
+                            displayText=""
+                          />
+                        </div>
+                      ) : (
+                        <CopyableText value={currentDetail.trace_id} mono />
+                      )
+                    ) : (
+                      EMPTY_PLACEHOLDER
+                    ),
+                  },
+                  {
+                    key: "party",
+                    label: t("operations.monitoring.detail.labels.party"),
+                    value:
+                      mode === "upstream"
+                        ? currentDetail.supplier ||
+                          currentDetail.supplier_name ||
+                          EMPTY_PLACEHOLDER
+                        : currentDetail.tenant_name ||
+                          currentDetail.tenant_id ||
+                          EMPTY_PLACEHOLDER,
+                  },
+                  {
+                    key: "channelName",
+                    label: t("operations.monitoring.detail.labels.channelName"),
+                    valueClassName: isUnrouted(currentDetail)
+                      ? "text-muted-foreground"
+                      : undefined,
+                    value: channelText(currentDetail),
+                  },
+                  {
+                    key: "responseTime",
+                    label: t("operations.monitoring.detail.labels.responseTime"),
+                    mono: true,
+                    valueClassName: "tabular-nums",
+                    value: formatTimestampWithMillis(
+                      currentDetail.response_time,
+                    ),
+                  },
+                  {
+                    key: "totalLatency",
+                    label: t("operations.monitoring.detail.labels.totalLatency"),
+                    value: (
+                      <LatencyComposition
+                        durationUs={currentDetail.duration_us}
+                        upstreamUs={currentDetail.upstream_service_time_us}
+                        internalUs={currentDetail.internal_us}
+                        upstreamLabel={t(
+                          "operations.monitoring.detail.labels.upstreamLatency",
+                        )}
+                        internalLabel={t(
+                          "operations.monitoring.detail.labels.internalLatency",
+                        )}
+                      />
+                    ),
+                  },
+                  {
+                    key: "postResponseLatency",
+                    label: t(
+                      "operations.monitoring.detail.labels.postResponseLatency",
+                    ),
+                    mono: true,
+                    valueClassName: "tabular-nums",
+                    value: formatUsAsMs(currentDetail.post_response_us),
+                  },
+                  {
+                    key: "statusCode",
+                    label: t("operations.monitoring.detail.labels.statusCode"),
+                    value: (
+                      <Badge
+                        variant={statusBadgeVariant(currentDetail.status_code)}
+                      >
+                        {currentDetail.status_code}
+                      </Badge>
+                    ),
+                  },
+                  mode === "customer"
+                    ? {
+                        key: "requestIp",
+                        label: t(
+                          "operations.monitoring.detail.labels.requestIp",
+                        ),
+                        value: (
+                          <CopyableText
+                            value={
+                              currentDetail.request_ip ||
+                              currentDetail.client_ip ||
+                              ""
+                            }
+                            displayText={
+                              currentDetail.request_ip ||
+                              currentDetail.client_ip ||
+                              EMPTY_PLACEHOLDER
+                            }
+                            mono
+                          />
+                        ),
+                      }
+                    : null,
+                  mode === "customer"
+                    ? {
+                        key: "responseResult",
+                        label: t(
+                          "operations.monitoring.detail.labels.responseResult",
+                        ),
+                        value: getCallResponseResult(currentDetail),
+                      }
+                    : null,
+                  {
+                    key: "errorSource",
+                    label: t("operations.monitoring.detail.labels.errorSource"),
+                    value: currentDetail.error_source || EMPTY_PLACEHOLDER,
+                  },
+                  {
+                    key: "retryCount",
+                    label: t("operations.monitoring.detail.labels.retryCount"),
+                    mono: true,
+                    valueClassName: "tabular-nums",
+                    value: currentDetail.retry_count ?? 0,
+                  },
+                  mode === "customer"
+                    ? {
+                        key: "apiKeyId",
+                        label: t(
+                          "operations.monitoring.detail.labels.apiKeyId",
+                        ),
+                        value: currentDetail.api_key_id ? (
+                          <CopyableText value={currentDetail.api_key_id} mono />
+                        ) : (
+                          EMPTY_PLACEHOLDER
+                        ),
+                      }
+                    : {
+                        key: "upstreamRequestId",
+                        label: t(
+                          "operations.monitoring.detail.labels.upstreamRequestId",
+                        ),
+                        value: currentDetail.upstream_request_id ? (
+                          <CopyableText
+                            value={currentDetail.upstream_request_id}
+                            mono
+                          />
+                        ) : (
+                          EMPTY_PLACEHOLDER
+                        ),
+                      },
+                ]}
+              />
+            </DetailSection>
+
+            <DetailSection title={t("ops.calls.stages.breakdown")} divider>
+              <div className="rounded-lg bg-muted/25 overflow-hidden">
+                <StageBreakdown
+                  requestId={currentDetail.serial_no}
+                  traceId={currentDetail.trace_id}
+                  timestamp={
+                    currentDetail.timestamp ?? currentDetail.response_time
+                  }
+                  totalDurationUs={
+                    mode === "customer" ? currentDetail.duration_us : undefined
+                  }
+                  onOpenTrace={(tid) => {
+                    const ts =
+                      currentDetail.timestamp ?? currentDetail.response_time;
+                    if (!canDrillToTrace(ts, isAdmin)) return;
+                    openTrace(
+                      tid,
+                      unixSecondsOf(ts),
+                      currentDetail.serial_no || undefined,
+                    );
+                  }}
+                />
+              </div>
+            </DetailSection>
+
+            <DetailSection
+              title={t("operations.monitoring.detail.rawTitle")}
+              divider
+            >
+              {detailEntries.length === 0 ? (
+                <div className="py-2 text-xs text-muted-foreground">
+                  {t("operations.monitoring.detail.empty")}
+                </div>
+              ) : (
+                <DetailKeyValueGrid
+                  variant="rows"
+                  items={detailEntries.map((item) => ({
+                    key: item.key,
+                    label: item.key,
+                    value: item.copyable ? (
+                      <CopyableText value={item.full} mono />
+                    ) : (
+                      <Tooltip content={item.full} disabled={!item.truncated}>
+                        <span className="break-words whitespace-pre-wrap font-mono-tech">
+                          {item.display}
+                        </span>
+                      </Tooltip>
+                    ),
+                  }))}
+                />
+              )}
+            </DetailSection>
           </div>
         )}
       </Drawer>
@@ -1477,23 +1515,6 @@ function LatencyComposition({
           {total > 0 && <span>({formatStageShare(internalPct)})</span>}
         </span>
       </div>
-    </div>
-  );
-}
-
-function DetailRow({
-  label,
-  children,
-}: {
-  label: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="grid grid-cols-12 gap-2 px-3.5 py-2">
-      <dt className="col-span-4 text-muted-foreground">{label}</dt>
-      <dd className="col-span-8 min-w-0 text-foreground break-words">
-        {children}
-      </dd>
     </div>
   );
 }

@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   DataTablePage,
+  TableRowActions,
   cn,
   type DataTableColumn,
 } from "@/components/ui";
@@ -254,23 +255,13 @@ export function HealthPanel({
         id: "name",
         header: t("ops.services.columns.service"),
         minWidth: 200,
+        textValue: (row) => `${row.name || row.service} (${row.service})`,
         cell: (row) => {
           const text = `${row.name || row.service} (${row.service})`;
-          if (!isAdmin || (row.group ?? "app") !== "app") {
-            return <span className="font-medium text-foreground">{text}</span>;
-          }
           return (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                openDetail(row);
-              }}
-              className="inline-flex items-center gap-1 text-left font-medium text-primary hover:underline cursor-pointer"
-            >
-              <span>{text}</span>
-              <ExternalLink className="h-3 w-3 shrink-0" />
-            </button>
+            <span className="block w-full truncate font-medium text-foreground" title={text}>
+              {text}
+            </span>
           );
         },
       },
@@ -324,8 +315,32 @@ export function HealthPanel({
         id: "reasons",
         header: t("ops.services.columns.reasons"),
         minWidth: 160,
+        textValue: (row) => reasonsText(row),
         cell: (row) => (
           <span className="text-muted-foreground">{reasonsText(row)}</span>
+        ),
+      },
+      {
+        id: "operations",
+        header: t("common.fields.operations"),
+        width: 68,
+        align: "right",
+        cell: (row) => (
+          <TableRowActions
+            primary={{
+              key: "details",
+              label: t("common.actions.details"),
+              onClick: () => {
+                if (isAdmin && (row.group ?? "app") === "app") {
+                  openDetail(row);
+                } else {
+                  setSelectedService((prev) =>
+                    prev === row.service ? null : row.service,
+                  );
+                }
+              },
+            }}
+          />
         ),
       },
     ],
@@ -565,15 +580,11 @@ export function HealthPanel({
             </h3>
           </div>
           <DataTablePage
+            embedded
             columns={overviewColumns}
             data={filteredRows}
             getRowId={(r) => r.service}
             loading={loading}
-            onRowClick={(row) =>
-              setSelectedService((prev) =>
-                prev === row.service ? null : row.service,
-              )
-            }
             className="[&>div]:border-0 [&>div]:rounded-none"
           />
         </Card>

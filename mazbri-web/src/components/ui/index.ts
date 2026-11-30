@@ -55,6 +55,29 @@ export {
 } from "./DataTablePage";
 
 export {
+  TableRowActions,
+  type TableRowActionItem,
+  type TableRowActionsProps,
+} from "./TableRowActions";
+
+export {
+  DetailActionList,
+  DetailFormSection,
+  DetailKeyValueGrid,
+  DetailSection,
+  FormFieldRow,
+  MetricStrip,
+  type DetailActionRowItem,
+  type DetailFieldItem,
+  type DetailFormSectionProps,
+  type DetailKeyValueGridProps,
+  type DetailSectionProps,
+  type FormFieldRowProps,
+  type MetricStripItem,
+  type MetricStripProps,
+} from "./DetailPrimitives";
+
+export {
   EntityDetailCard,
   EntityDetailLayout,
   type EntityDetailCardProps,

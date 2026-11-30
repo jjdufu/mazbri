@@ -11,6 +11,8 @@ import {
   Badge,
   Button,
   CopyableText,
+  DetailKeyValueGrid,
+  DetailSection,
   Drawer,
   EmptyState,
   FormField,
@@ -572,74 +574,63 @@ export function UpstreamAccessWizardDrawer({
                 </div>
               )}
 
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-foreground">
-                  {t("upstreamOnboarding.confirm.summaryTitle")}
-                </div>
-                <dl className="border border-border rounded-lg overflow-hidden divide-y divide-border">
-                  <div className="grid grid-cols-[140px_1fr]">
-                    <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                      {t("upstreamOnboarding.fields.supplierCode")}
-                    </dt>
-                    <dd className="px-3 py-2">
-                      {form.name.trim()} ({dryRunResult.plan.supplier_code})
-                    </dd>
-                  </div>
-                  <div className="grid grid-cols-[140px_1fr]">
-                    <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                      {t("upstreamOnboarding.confirm.upstreamType")}
-                    </dt>
-                    <dd className="px-3 py-2 font-mono-tech">
-                      {dryRunResult.plan.upstream_type === "microservice"
-                        ? t("supplier.upstreamOptions.microservice")
-                        : t("supplier.upstreamOptions.transparent")}{" "}
-                      · {dryRunResult.plan.upstream_url}
-                    </dd>
-                  </div>
-                  <div className="grid grid-cols-[140px_1fr]">
-                    <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                      {t("upstreamOnboarding.fields.channelCode")}
-                    </dt>
-                    <dd className="px-3 py-2">
-                      {(form.channel_name || form.name).trim()} (
-                      {dryRunResult.plan.channel_code}) ·{" "}
-                      {form.path_prefix.trim() || "/"}
-                    </dd>
-                  </div>
-                  <div className="grid grid-cols-[140px_1fr]">
-                    <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                      {t("upstreamOnboarding.confirm.targetProduct")}
-                    </dt>
-                    <dd className="px-3 py-2">{selectedProductSummary}</dd>
-                  </div>
-                  <div className="grid grid-cols-[140px_1fr]">
-                    <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                      {t("upstreamOnboarding.fields.priority")} /{" "}
-                      {t("upstreamOnboarding.fields.weight")}
-                    </dt>
-                    <dd className="px-3 py-2 font-mono-tech tabular-nums">
-                      {form.priority} / {form.weight}
-                    </dd>
-                  </div>
-                  <div className="grid grid-cols-[140px_1fr]">
-                    <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                      {t("upstreamOnboarding.confirm.plannedActions")}
-                    </dt>
-                    <dd className="px-3 py-2 flex flex-wrap gap-1.5">
-                      {dryRunResult.plan.actions.map((action) => (
-                        <Badge
-                          key={action}
-                          variant={
-                            action.startsWith("skip") ? "neutral" : "xblue"
-                          }
-                        >
-                          {formatPlanAction(action)}
-                        </Badge>
-                      ))}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
+              <DetailSection title={t("upstreamOnboarding.confirm.summaryTitle")}>
+                <DetailKeyValueGrid
+                  variant="rows"
+                  items={[
+                    {
+                      key: "supplierCode",
+                      label: t("upstreamOnboarding.fields.supplierCode"),
+                      value: `${form.name.trim()} (${dryRunResult.plan.supplier_code})`,
+                    },
+                    {
+                      key: "upstreamType",
+                      label: t("upstreamOnboarding.confirm.upstreamType"),
+                      mono: true,
+                      value: `${
+                        dryRunResult.plan.upstream_type === "microservice"
+                          ? t("supplier.upstreamOptions.microservice")
+                          : t("supplier.upstreamOptions.transparent")
+                      } · ${dryRunResult.plan.upstream_url}`,
+                    },
+                    {
+                      key: "channelCode",
+                      label: t("upstreamOnboarding.fields.channelCode"),
+                      value: `${(form.channel_name || form.name).trim()} (${dryRunResult.plan.channel_code}) · ${form.path_prefix.trim() || "/"}`,
+                    },
+                    {
+                      key: "targetProduct",
+                      label: t("upstreamOnboarding.confirm.targetProduct"),
+                      value: selectedProductSummary,
+                    },
+                    {
+                      key: "priorityWeight",
+                      label: `${t("upstreamOnboarding.fields.priority")} / ${t("upstreamOnboarding.fields.weight")}`,
+                      mono: true,
+                      valueClassName: "tabular-nums",
+                      value: `${form.priority} / ${form.weight}`,
+                    },
+                    {
+                      key: "plannedActions",
+                      label: t("upstreamOnboarding.confirm.plannedActions"),
+                      value: (
+                        <div className="flex flex-wrap gap-1.5">
+                          {dryRunResult.plan.actions.map((action) => (
+                            <Badge
+                              key={action}
+                              variant={
+                                action.startsWith("skip") ? "neutral" : "xblue"
+                              }
+                            >
+                              {formatPlanAction(action)}
+                            </Badge>
+                          ))}
+                        </div>
+                      ),
+                    },
+                  ]}
+                />
+              </DetailSection>
             </>
           ) : (
             <EmptyState
@@ -676,64 +667,54 @@ export function UpstreamAccessWizardDrawer({
           </div>
 
           {result && (
-            <dl className="border border-border rounded-lg overflow-hidden divide-y divide-border">
-              <div className="grid grid-cols-[140px_1fr]">
-                <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                  {t("upstreamOnboarding.done.supplierId")}
-                </dt>
-                <dd className="px-3 py-2">
-                  {result.supplier_id ? (
+            <DetailKeyValueGrid
+              variant="rows"
+              items={[
+                {
+                  key: "supplierId",
+                  label: t("upstreamOnboarding.done.supplierId"),
+                  value: result.supplier_id ? (
                     <CopyableText value={result.supplier_id} />
                   ) : (
                     EMPTY_PLACEHOLDER
-                  )}
-                </dd>
-              </div>
-              <div className="grid grid-cols-[140px_1fr]">
-                <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                  {t("upstreamOnboarding.done.channelId")}
-                </dt>
-                <dd className="px-3 py-2">
-                  {result.channel_id ? (
+                  ),
+                },
+                {
+                  key: "channelId",
+                  label: t("upstreamOnboarding.done.channelId"),
+                  value: result.channel_id ? (
                     <CopyableText value={result.channel_id} />
                   ) : (
                     EMPTY_PLACEHOLDER
-                  )}
-                </dd>
-              </div>
-              <div className="grid grid-cols-[140px_1fr]">
-                <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                  {t("upstreamOnboarding.done.routeRuleId")}
-                </dt>
-                <dd className="px-3 py-2">
-                  {result.route_rule_id ? (
+                  ),
+                },
+                {
+                  key: "routeRuleId",
+                  label: t("upstreamOnboarding.done.routeRuleId"),
+                  value: result.route_rule_id ? (
                     <CopyableText value={result.route_rule_id} />
                   ) : (
                     EMPTY_PLACEHOLDER
-                  )}
-                </dd>
-              </div>
-              <div className="grid grid-cols-[140px_1fr]">
-                <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                  {t("upstreamOnboarding.done.bindingId")}
-                </dt>
-                <dd className="px-3 py-2">
-                  {result.binding_id ? (
+                  ),
+                },
+                {
+                  key: "bindingId",
+                  label: t("upstreamOnboarding.done.bindingId"),
+                  value: result.binding_id ? (
                     <CopyableText value={result.binding_id} />
                   ) : (
                     EMPTY_PLACEHOLDER
-                  )}
-                </dd>
-              </div>
-              <div className="grid grid-cols-[140px_1fr]">
-                <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                  {t("upstreamOnboarding.done.routeVersion")}
-                </dt>
-                <dd className="px-3 py-2 font-mono-tech tabular-nums">
-                  {result.route_version ?? EMPTY_PLACEHOLDER}
-                </dd>
-              </div>
-            </dl>
+                  ),
+                },
+                {
+                  key: "routeVersion",
+                  label: t("upstreamOnboarding.done.routeVersion"),
+                  mono: true,
+                  valueClassName: "tabular-nums",
+                  value: result.route_version ?? EMPTY_PLACEHOLDER,
+                },
+              ]}
+            />
           )}
 
           <p className="text-xs text-muted-foreground">

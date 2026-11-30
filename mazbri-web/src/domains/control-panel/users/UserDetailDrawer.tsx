@@ -11,6 +11,9 @@ import {
   Button,
   ConfirmDialog,
   CopyableText,
+  DetailActionList,
+  DetailKeyValueGrid,
+  DetailSection,
   Drawer,
   StatusBadge,
   Switch,
@@ -209,251 +212,219 @@ export function UserDetailDrawer({
           </div>
         ) : user ? (
           <div className="space-y-5">
-            <section className="space-y-2.5">
-              <h3 className="text-xs font-semibold text-foreground">
-                {t("userManagement.detail.basicInfo")}
-              </h3>
-              <dl className="grid grid-cols-1 sm:grid-cols-2 border border-border rounded-lg overflow-hidden divide-y sm:divide-y-0 text-xs">
-                <div className="sm:col-span-2 flex flex-col gap-1 p-3 border-b border-border bg-transparent">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.id")}
-                  </dt>
-                  <dd className="text-foreground">
-                    <CopyableText value={user.id} />
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.username")}
-                  </dt>
-                  <dd className="text-foreground">
-                    <CopyableText value={user.username} />
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.displayName")}
-                  </dt>
-                  <dd className="text-foreground font-medium">
-                    {user.display_name || EMPTY_PLACEHOLDER}
-                  </dd>
-                </div>
-
-                <div className="sm:col-span-2 flex flex-col gap-1 p-3 border-b border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.email")}
-                  </dt>
-                  <dd className="text-foreground break-all">
-                    {user.email || EMPTY_PLACEHOLDER}
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.role")}
-                  </dt>
-                  <dd>
-                    <Badge variant={roleBadgeVariant(user.role)}>
-                      {getRoleLabel(user.role)}
-                    </Badge>
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.status")}
-                  </dt>
-                  <dd>
-                    <StatusBadge
-                      status={user.is_active ? "ACTIVE" : "DISABLED"}
-                      label={
-                        user.is_active
-                          ? t("userManagement.status.active")
-                          : t("userManagement.status.inactive")
-                      }
-                    />
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.mfaStatus")}
-                  </dt>
-                  <dd>
-                    <Badge variant={user.mfa_enabled ? "success" : "neutral"}>
-                      {user.mfa_enabled
-                        ? t("userManagement.status.mfaBound")
-                        : t("userManagement.status.mfaUnbound")}
-                    </Badge>
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.mfaRequired")}
-                  </dt>
-                  <dd>
-                    <Badge variant={user.mfa_required ? "warning" : "neutral"}>
-                      {user.mfa_required
-                        ? t("userManagement.status.policyOn")
-                        : t("userManagement.status.policyOff")}
-                    </Badge>
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.forcePasswordReset")}
-                  </dt>
-                  <dd>
-                    <Badge
-                      variant={
-                        user.force_password_reset ? "warning" : "neutral"
-                      }
-                    >
-                      {user.force_password_reset
-                        ? t("userManagement.status.policyOn")
-                        : t("userManagement.status.policyOff")}
-                    </Badge>
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.passwordChangedAt")}
-                  </dt>
-                  <dd className="font-mono-tech tabular-nums text-foreground">
-                    {user.password_changed_at
+            <DetailSection title={t("userManagement.detail.basicInfo")}>
+              <DetailKeyValueGrid
+                items={[
+                  {
+                    key: "id",
+                    label: t("userManagement.detail.labels.id"),
+                    span: 2,
+                    value: <CopyableText value={user.id} />,
+                  },
+                  {
+                    key: "username",
+                    label: t("userManagement.detail.labels.username"),
+                    value: <CopyableText value={user.username} />,
+                  },
+                  {
+                    key: "displayName",
+                    label: t("userManagement.detail.labels.displayName"),
+                    valueClassName: "font-medium",
+                    value: user.display_name || EMPTY_PLACEHOLDER,
+                  },
+                  {
+                    key: "email",
+                    label: t("userManagement.detail.labels.email"),
+                    span: 2,
+                    valueClassName: "break-all",
+                    value: user.email || EMPTY_PLACEHOLDER,
+                  },
+                  {
+                    key: "role",
+                    label: t("userManagement.detail.labels.role"),
+                    value: (
+                      <Badge variant={roleBadgeVariant(user.role)}>
+                        {getRoleLabel(user.role)}
+                      </Badge>
+                    ),
+                  },
+                  {
+                    key: "status",
+                    label: t("userManagement.detail.labels.status"),
+                    value: (
+                      <StatusBadge
+                        status={user.is_active ? "ACTIVE" : "DISABLED"}
+                        label={
+                          user.is_active
+                            ? t("userManagement.status.active")
+                            : t("userManagement.status.inactive")
+                        }
+                      />
+                    ),
+                  },
+                  {
+                    key: "mfaStatus",
+                    label: t("userManagement.detail.labels.mfaStatus"),
+                    value: (
+                      <Badge variant={user.mfa_enabled ? "success" : "neutral"}>
+                        {user.mfa_enabled
+                          ? t("userManagement.status.mfaBound")
+                          : t("userManagement.status.mfaUnbound")}
+                      </Badge>
+                    ),
+                  },
+                  {
+                    key: "mfaRequired",
+                    label: t("userManagement.detail.labels.mfaRequired"),
+                    value: (
+                      <Badge
+                        variant={user.mfa_required ? "warning" : "neutral"}
+                      >
+                        {user.mfa_required
+                          ? t("userManagement.status.policyOn")
+                          : t("userManagement.status.policyOff")}
+                      </Badge>
+                    ),
+                  },
+                  {
+                    key: "forcePasswordReset",
+                    label: t("userManagement.detail.labels.forcePasswordReset"),
+                    value: (
+                      <Badge
+                        variant={
+                          user.force_password_reset ? "warning" : "neutral"
+                        }
+                      >
+                        {user.force_password_reset
+                          ? t("userManagement.status.policyOn")
+                          : t("userManagement.status.policyOff")}
+                      </Badge>
+                    ),
+                  },
+                  {
+                    key: "passwordChangedAt",
+                    label: t("userManagement.detail.labels.passwordChangedAt"),
+                    mono: true,
+                    valueClassName: "tabular-nums",
+                    value: user.password_changed_at
                       ? formatDateTime(user.password_changed_at)
-                      : EMPTY_PLACEHOLDER}
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("userManagement.detail.labels.lastLogin")}
-                  </dt>
-                  <dd className="font-mono-tech tabular-nums text-foreground">
-                    {user.last_login_at
+                      : EMPTY_PLACEHOLDER,
+                  },
+                  {
+                    key: "lastLogin",
+                    label: t("userManagement.detail.labels.lastLogin"),
+                    mono: true,
+                    valueClassName: "tabular-nums",
+                    value: user.last_login_at
                       ? formatDateTime(user.last_login_at)
-                      : EMPTY_PLACEHOLDER}
-                  </dd>
-                </div>
+                      : EMPTY_PLACEHOLDER,
+                  },
+                  {
+                    key: "createdAt",
+                    label: t("common.fields.createdAt"),
+                    mono: true,
+                    valueClassName: "tabular-nums",
+                    value: formatDateTime(user.created_at),
+                  },
+                  {
+                    key: "updatedAt",
+                    label: t("common.fields.updatedAt"),
+                    span: 2,
+                    mono: true,
+                    valueClassName: "tabular-nums",
+                    value: formatDateTime(user.updated_at),
+                  },
+                ]}
+              />
+            </DetailSection>
 
-                <div className="flex flex-col gap-1 p-3 border-b border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("common.fields.createdAt")}
-                  </dt>
-                  <dd className="font-mono-tech tabular-nums text-foreground">
-                    {formatDateTime(user.created_at)}
-                  </dd>
-                </div>
-
-                <div className="sm:col-span-2 flex flex-col gap-1 p-3">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("common.fields.updatedAt")}
-                  </dt>
-                  <dd className="font-mono-tech tabular-nums text-foreground">
-                    {formatDateTime(user.updated_at)}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-
-            <section className="space-y-2.5">
-              <h3 className="text-xs font-semibold text-foreground">
-                {t("userManagement.detail.securitySection")}
-              </h3>
-              <div className="rounded-lg border border-border bg-card divide-y divide-border">
-                <div className="flex items-center justify-between gap-4 px-3.5 py-3">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-xs font-medium text-foreground">
-                      {t("userManagement.detail.controls.statusTitle")}
-                    </div>
-                    {(isSuperAdminTarget || isSelf) && (
-                      <div className="text-[11px] text-muted-foreground leading-relaxed">
-                        {t("userManagement.detail.controls.statusProtectedHint")}
-                      </div>
-                    )}
-                  </div>
-                  <Switch
-                    checked={user.is_active}
-                    disabled={isSuperAdminTarget || isSelf || statusLoading}
-                    onCheckedChange={(checked) =>
-                      void handleStatusChange(checked)
-                    }
-                    aria-label={t("userManagement.detail.controls.statusTitle")}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-4 px-3.5 py-3">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-xs font-medium text-foreground">
-                      {t("userManagement.detail.controls.passwordTitle")}
-                    </div>
-                    {isSuperAdminTarget && (
-                      <div className="text-[11px] text-muted-foreground leading-relaxed">
-                        {t("userManagement.detail.controls.passwordProtectedHint")}
-                      </div>
-                    )}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={isSuperAdminTarget}
-                    onClick={() => setResetPwOpen(true)}
-                  >
-                    <KeyRound className="h-3.5 w-3.5" />
-                    {t("userManagement.detail.resetPassword")}
-                  </Button>
-                </div>
-
-                <div className="flex items-center justify-between gap-4 px-3.5 py-3">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-xs font-medium text-foreground">
-                      {t("userManagement.detail.controls.mfaTitle")}
-                    </div>
-                    {mfaControlHint && (
-                      <div className="text-[11px] text-muted-foreground leading-relaxed">
-                        {mfaControlHint}
-                      </div>
-                    )}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    loading={mfaLoading}
-                    disabled={isSuperAdminTarget || !user.mfa_enabled}
-                    onClick={() => setConfirmMfaOpen(true)}
-                  >
-                    <ShieldOff className="h-3.5 w-3.5" />
-                    {t("userManagement.detail.resetMfa")}
-                  </Button>
-                </div>
-
-                {!isSuperAdminTarget && !isSelf && (
-                  <div className="flex items-center justify-between gap-4 px-3.5 py-3">
-                    <div className="text-xs font-medium text-danger-fg">
-                      {t("userManagement.detail.controls.dangerTitle")}
-                    </div>
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      loading={deleteLoading}
-                      onClick={() => setConfirmDeleteOpen(true)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      {t("userManagement.detail.deleteUser")}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </section>
+            <DetailSection
+              title={t("userManagement.detail.securitySection")}
+              divider
+            >
+              <DetailActionList
+                items={[
+                  {
+                    key: "status",
+                    title: t("userManagement.detail.controls.statusTitle"),
+                    description:
+                      isSuperAdminTarget || isSelf
+                        ? t("userManagement.detail.controls.statusProtectedHint")
+                        : undefined,
+                    control: (
+                      <Switch
+                        checked={user.is_active}
+                        disabled={isSuperAdminTarget || isSelf || statusLoading}
+                        onCheckedChange={(checked) =>
+                          void handleStatusChange(checked)
+                        }
+                        aria-label={t(
+                          "userManagement.detail.controls.statusTitle",
+                        )}
+                      />
+                    ),
+                  },
+                  {
+                    key: "password",
+                    title: t("userManagement.detail.controls.passwordTitle"),
+                    description: isSuperAdminTarget
+                      ? t(
+                          "userManagement.detail.controls.passwordProtectedHint",
+                        )
+                      : undefined,
+                    control: (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isSuperAdminTarget}
+                        onClick={() => setResetPwOpen(true)}
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        {t("userManagement.detail.resetPassword")}
+                      </Button>
+                    ),
+                  },
+                  {
+                    key: "mfa",
+                    title: t("userManagement.detail.controls.mfaTitle"),
+                    description: mfaControlHint || undefined,
+                    control: (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        loading={mfaLoading}
+                        disabled={isSuperAdminTarget || !user.mfa_enabled}
+                        onClick={() => setConfirmMfaOpen(true)}
+                      >
+                        <ShieldOff className="h-3.5 w-3.5" />
+                        {t("userManagement.detail.resetMfa")}
+                      </Button>
+                    ),
+                  },
+                  !isSuperAdminTarget && !isSelf
+                    ? {
+                        key: "danger",
+                        title: t("userManagement.detail.controls.dangerTitle"),
+                        danger: true,
+                        control: (
+                          <Button
+                            type="button"
+                            variant="danger"
+                            size="sm"
+                            loading={deleteLoading}
+                            onClick={() => setConfirmDeleteOpen(true)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {t("userManagement.detail.deleteUser")}
+                          </Button>
+                        ),
+                      }
+                    : null,
+                ]}
+              />
+            </DetailSection>
           </div>
         ) : null}
       </Drawer>

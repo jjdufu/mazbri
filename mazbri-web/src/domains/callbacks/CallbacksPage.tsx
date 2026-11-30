@@ -24,8 +24,10 @@ import {
   ConfirmDialog,
   CopyableText,
   DataTablePage,
+  DetailKeyValueGrid,
   ListQueryBar,
   Modal,
+  TableRowActions,
   StatusBadge,
   Tabs,
   type DataTableColumn,
@@ -599,31 +601,30 @@ export function CallbacksPage() {
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: canWrite ? 140 : 84,
+        width: canWrite ? 96 : 68,
         align: "right",
         cell: (row) => (
-          <div className="inline-flex items-center justify-end gap-1">
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => setDetailDelivery(row)}
-            >
-              {t("common.actions.details")}
-            </Button>
-            {canWrite && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                disabled={row.status === "success" || retryingId === row.id}
-                onClick={() => void handleRetryDelivery(row)}
-              >
-                <RotateCw className="h-3 w-3" />
-                {t("callbacks.actions.retry")}
-              </Button>
-            )}
-          </div>
+          <TableRowActions
+            primary={{
+              key: "details",
+              label: t("common.actions.details"),
+              onClick: () => setDetailDelivery(row),
+            }}
+            secondary={
+              canWrite
+                ? [
+                    {
+                      key: "retry",
+                      label: t("callbacks.actions.retry"),
+                      icon: <RotateCw className="h-3.5 w-3.5" />,
+                      disabled:
+                        row.status === "success" || retryingId === row.id,
+                      onClick: () => void handleRetryDelivery(row),
+                    },
+                  ]
+                : []
+            }
+          />
         ),
       },
     ],
@@ -891,75 +892,65 @@ export function CallbacksPage() {
         }
       >
         {detailDelivery && (
-          <dl className="border border-border rounded-lg overflow-hidden divide-y divide-border">
-            <div className="grid grid-cols-[128px_1fr]">
-              <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                {t("callbacks.columns.eventId")}
-              </dt>
-              <dd className="px-3 py-2 min-w-0">
-                <CopyableText value={detailDelivery.event_id} />
-              </dd>
-            </div>
-            <div className="grid grid-cols-[128px_1fr]">
-              <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                {t("callbacks.columns.callbackUrl")}
-              </dt>
-              <dd className="px-3 py-2 min-w-0">
-                <CopyableText value={detailDelivery.callback_url} />
-              </dd>
-            </div>
-            <div className="grid grid-cols-[128px_1fr]">
-              <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                {t("common.fields.status")}
-              </dt>
-              <dd className="px-3 py-2">
-                <StatusBadge
-                  status={deliveryStatusKey(detailDelivery.status)}
-                  label={deliveryStatusLabel(detailDelivery.status)}
-                />
-              </dd>
-            </div>
-            <div className="grid grid-cols-[128px_1fr]">
-              <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                {t("callbacks.columns.retryCount")}
-              </dt>
-              <dd className="px-3 py-2 font-mono-tech tabular-nums">
-                {detailDelivery.retry_count}
-              </dd>
-            </div>
-            <div className="grid grid-cols-[128px_1fr]">
-              <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                {t("callbacks.columns.responseCode")}
-              </dt>
-              <dd className="px-3 py-2 font-mono-tech tabular-nums">
-                {detailDelivery.last_response_code ?? EMPTY_PLACEHOLDER}
-              </dd>
-            </div>
-            <div className="grid grid-cols-[128px_1fr]">
-              <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                {t("callbacks.columns.failureReason")}
-              </dt>
-              <dd className="px-3 py-2 break-all text-danger-fg">
-                {detailDelivery.last_error || EMPTY_PLACEHOLDER}
-              </dd>
-            </div>
-            <div className="grid grid-cols-[128px_1fr]">
-              <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                {t("common.fields.createdAt")}
-              </dt>
-              <dd className="px-3 py-2 font-mono-tech">
-                {formatDateTime(detailDelivery.created_at)}
-              </dd>
-            </div>
-            <div className="grid grid-cols-[128px_1fr]">
-              <dt className="bg-card px-3 py-2 text-muted-foreground border-r border-border">
-                {t("common.fields.updatedAt")}
-              </dt>
-              <dd className="px-3 py-2 font-mono-tech">
-                {formatDateTime(detailDelivery.updated_at)}
-              </dd>
-            </div>
-          </dl>
+          <DetailKeyValueGrid
+            variant="rows"
+            items={[
+              {
+                key: "eventId",
+                label: t("callbacks.columns.eventId"),
+                value: <CopyableText value={detailDelivery.event_id} />,
+              },
+              {
+                key: "callbackUrl",
+                label: t("callbacks.columns.callbackUrl"),
+                value: <CopyableText value={detailDelivery.callback_url} />,
+              },
+              {
+                key: "status",
+                label: t("common.fields.status"),
+                value: (
+                  <StatusBadge
+                    status={deliveryStatusKey(detailDelivery.status)}
+                    label={deliveryStatusLabel(detailDelivery.status)}
+                  />
+                ),
+              },
+              {
+                key: "retryCount",
+                label: t("callbacks.columns.retryCount"),
+                mono: true,
+                valueClassName: "tabular-nums",
+                value: detailDelivery.retry_count,
+              },
+              {
+                key: "responseCode",
+                label: t("callbacks.columns.responseCode"),
+                mono: true,
+                valueClassName: "tabular-nums",
+                value: detailDelivery.last_response_code ?? EMPTY_PLACEHOLDER,
+              },
+              {
+                key: "failureReason",
+                label: t("callbacks.columns.failureReason"),
+                valueClassName: "break-all text-danger-fg",
+                value: detailDelivery.last_error || EMPTY_PLACEHOLDER,
+              },
+              {
+                key: "createdAt",
+                label: t("common.fields.createdAt"),
+                mono: true,
+                valueClassName: "tabular-nums",
+                value: formatDateTime(detailDelivery.created_at),
+              },
+              {
+                key: "updatedAt",
+                label: t("common.fields.updatedAt"),
+                mono: true,
+                valueClassName: "tabular-nums",
+                value: formatDateTime(detailDelivery.updated_at),
+              },
+            ]}
+          />
         )}
       </Modal>
     </div>

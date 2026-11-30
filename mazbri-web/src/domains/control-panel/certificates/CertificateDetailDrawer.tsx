@@ -25,6 +25,8 @@ import {
   Button,
   ConfirmDialog,
   CopyableText,
+  DetailKeyValueGrid,
+  DetailSection,
   Drawer,
   FormField,
   FormModal,
@@ -484,56 +486,42 @@ export function CertificateDetailDrawer({
         ) : cert ? (
           <div className="space-y-5">
             {/* 1. Certificate Metadata */}
-            <section className="space-y-2.5">
-              <h3 className="text-xs font-semibold text-foreground">
-                {t("certificate.detail.sections.info")}
-              </h3>
-              <dl className="grid grid-cols-1 sm:grid-cols-2 border border-border rounded-lg overflow-hidden text-xs">
-                <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("certificate.detail.fields.id")}
-                  </dt>
-                  <dd className="text-foreground">
-                    <CopyableText value={cert.id} truncate />
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("certificate.detail.fields.status")}
-                  </dt>
-                  <dd>
-                    <StatusBadge
-                      status={mapCertStatusCode(cert.status)}
-                      label={getStatusLabel(cert.status)}
-                    />
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("certificate.detail.fields.subject")}
-                  </dt>
-                  <dd className="text-foreground font-medium">
-                    <CopyableText value={cert.subject} />
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("certificate.detail.fields.renewalCount")}
-                  </dt>
-                  <dd className="font-mono-tech tabular-nums text-foreground">
-                    {cert.renewal_count}
-                  </dd>
-                </div>
-
-                <div className="sm:col-span-2 flex flex-col gap-1.5 p-3 border-b border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("certificate.detail.fields.dnsNames")}
-                  </dt>
-                  <dd>
-                    {cert.dns_names?.length ? (
+            <DetailSection title={t("certificate.detail.sections.info")}>
+              <DetailKeyValueGrid
+                items={[
+                  {
+                    key: "id",
+                    label: t("certificate.detail.fields.id"),
+                    value: <CopyableText value={cert.id} truncate />,
+                  },
+                  {
+                    key: "status",
+                    label: t("certificate.detail.fields.status"),
+                    value: (
+                      <StatusBadge
+                        status={mapCertStatusCode(cert.status)}
+                        label={getStatusLabel(cert.status)}
+                      />
+                    ),
+                  },
+                  {
+                    key: "subject",
+                    label: t("certificate.detail.fields.subject"),
+                    valueClassName: "font-medium",
+                    value: <CopyableText value={cert.subject} />,
+                  },
+                  {
+                    key: "renewalCount",
+                    label: t("certificate.detail.fields.renewalCount"),
+                    mono: true,
+                    valueClassName: "tabular-nums",
+                    value: cert.renewal_count,
+                  },
+                  {
+                    key: "dnsNames",
+                    label: t("certificate.detail.fields.dnsNames"),
+                    span: 2,
+                    value: cert.dns_names?.length ? (
                       <div className="flex flex-wrap gap-1.5">
                         {cert.dns_names.map((name) => (
                           <Badge key={name} variant="outline">
@@ -545,16 +533,14 @@ export function CertificateDetailDrawer({
                       <span className="text-muted-foreground">
                         {EMPTY_PLACEHOLDER}
                       </span>
-                    )}
-                  </dd>
-                </div>
-
-                <div className="sm:col-span-2 flex flex-col gap-1 p-3 border-b border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("certificate.detail.fields.fingerprint")}
-                  </dt>
-                  <dd className="text-foreground break-all">
-                    {cert.fingerprint ? (
+                    ),
+                  },
+                  {
+                    key: "fingerprint",
+                    label: t("certificate.detail.fields.fingerprint"),
+                    span: 2,
+                    valueClassName: "break-all",
+                    value: cert.fingerprint ? (
                       <CopyableText
                         value={cert.fingerprint}
                         copyTooltip={t(
@@ -565,56 +551,48 @@ export function CertificateDetailDrawer({
                       <span className="text-muted-foreground">
                         {EMPTY_PLACEHOLDER}
                       </span>
-                    )}
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3 border-b sm:border-b-0 sm:border-r border-border">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("certificate.detail.fields.issuedAt")}
-                  </dt>
-                  <dd className="font-mono-tech tabular-nums text-foreground">
-                    {formatDateTime(cert.issued_at)}
-                  </dd>
-                </div>
-
-                <div className="flex flex-col gap-1 p-3">
-                  <dt className="text-[11px] text-muted-foreground">
-                    {t("certificate.detail.fields.expiresAt")}
-                  </dt>
-                  <dd
-                    className={cn(
-                      "font-mono-tech tabular-nums",
+                    ),
+                  },
+                  {
+                    key: "issuedAt",
+                    label: t("certificate.detail.fields.issuedAt"),
+                    mono: true,
+                    valueClassName: "tabular-nums",
+                    value: formatDateTime(cert.issued_at),
+                  },
+                  {
+                    key: "expiresAt",
+                    label: t("certificate.detail.fields.expiresAt"),
+                    mono: true,
+                    valueClassName: cn(
+                      "tabular-nums",
                       cert.status === "expired"
                         ? "text-danger-fg font-semibold"
                         : cert.status === "expiring_soon"
                           ? "text-warning-fg font-semibold"
                           : "text-foreground",
-                    )}
-                  >
-                    {formatDateTime(cert.expires_at)}
-                  </dd>
-                </div>
-
-                {cert.revoked && cert.revoked_at && (
-                  <div className="sm:col-span-2 flex flex-col gap-1 p-3 border-t border-border">
-                    <dt className="text-[11px] text-muted-foreground">
-                      {t("certificate.detail.fields.revokedAt")}
-                    </dt>
-                    <dd className="font-mono-tech tabular-nums text-danger-fg">
-                      {formatDateTime(cert.revoked_at)}
-                    </dd>
-                  </div>
-                )}
-              </dl>
-            </section>
+                    ),
+                    value: formatDateTime(cert.expires_at),
+                  },
+                  cert.revoked && cert.revoked_at
+                    ? {
+                        key: "revokedAt",
+                        label: t("certificate.detail.fields.revokedAt"),
+                        span: 2,
+                        mono: true,
+                        valueClassName: "tabular-nums text-danger-fg",
+                        value: formatDateTime(cert.revoked_at),
+                      }
+                    : null,
+                ]}
+              />
+            </DetailSection>
 
             {/* 2. Auto-renewal Policy */}
-            <section className="rounded-lg border border-border bg-card overflow-hidden">
-              <div className="flex items-center justify-between gap-4 border-b border-border px-3.5 py-3">
-                <div className="text-xs font-semibold text-foreground">
-                  {t("certificate.detail.autoRenewal.title")}
-                </div>
+            <DetailSection
+              title={t("certificate.detail.autoRenewal.title")}
+              divider
+              extra={
                 <div className="flex items-center gap-2 shrink-0">
                   <Badge variant={autoRenew.enabled ? "success" : "neutral"}>
                     {autoRenew.enabled
@@ -630,80 +608,81 @@ export function CertificateDetailDrawer({
                     aria-label={t("certificate.detail.autoRenewal.title")}
                   />
                 </div>
-              </div>
+              }
+            >
+              <div className="rounded-lg bg-muted/35 divide-y divide-border-subtle/65 overflow-hidden">
+                {autoRenew.enabled && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-3.5">
+                    <FormField
+                      label={t("certificate.detail.autoRenewal.thresholdDays")}
+                    >
+                      <NumberInput
+                        value={autoRenew.threshold_days}
+                        min={1}
+                        max={365}
+                        step={1}
+                        disabled={authorizationDisabled || isRevoked}
+                        onChange={(next) =>
+                          setAutoRenew((prev) => ({
+                            ...prev,
+                            threshold_days: next,
+                          }))
+                        }
+                        aria-label={t(
+                          "certificate.detail.autoRenewal.thresholdDays",
+                        )}
+                      />
+                    </FormField>
 
-              {autoRenew.enabled && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-3.5 border-b border-border">
-                  <FormField
-                    label={t("certificate.detail.autoRenewal.thresholdDays")}
+                    <FormField
+                      label={t("certificate.detail.autoRenewal.validityDays")}
+                    >
+                      <Select
+                        value={String(autoRenew.validity_days)}
+                        disabled={authorizationDisabled || isRevoked}
+                        onChange={(e) =>
+                          setAutoRenew((prev) => ({
+                            ...prev,
+                            validity_days: Number(e.target.value),
+                          }))
+                        }
+                        options={validitySelectOptions}
+                        className="w-full"
+                      />
+                    </FormField>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <div className="text-xs text-muted-foreground">
+                    <span>
+                      {t("certificate.detail.autoRenewal.nextRenewalAt")}:{" "}
+                    </span>
+                    <span className="font-mono-tech tabular-nums text-foreground">
+                      {autoRenew.enabled && nextRenewalAt
+                        ? formatDateTime(nextRenewalAt)
+                        : EMPTY_PLACEHOLDER}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    loading={savingAutoRenew}
+                    disabled={authorizationDisabled || isRevoked}
+                    onClick={() => void handleSaveAutoRenewal()}
                   >
-                    <NumberInput
-                      value={autoRenew.threshold_days}
-                      min={1}
-                      max={365}
-                      step={1}
-                      disabled={authorizationDisabled || isRevoked}
-                      onChange={(next) =>
-                        setAutoRenew((prev) => ({
-                          ...prev,
-                          threshold_days: next,
-                        }))
-                      }
-                      aria-label={t(
-                        "certificate.detail.autoRenewal.thresholdDays",
-                      )}
-                    />
-                  </FormField>
-
-                  <FormField
-                    label={t("certificate.detail.autoRenewal.validityDays")}
-                  >
-                    <Select
-                      value={String(autoRenew.validity_days)}
-                      disabled={authorizationDisabled || isRevoked}
-                      onChange={(e) =>
-                        setAutoRenew((prev) => ({
-                          ...prev,
-                          validity_days: Number(e.target.value),
-                        }))
-                      }
-                      options={validitySelectOptions}
-                      className="w-full"
-                    />
-                  </FormField>
+                    {t("certificate.detail.autoRenewal.saveAction")}
+                  </Button>
                 </div>
-              )}
-
-              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-card">
-                <div className="text-xs text-muted-foreground">
-                  <span>
-                    {t("certificate.detail.autoRenewal.nextRenewalAt")}:{" "}
-                  </span>
-                  <span className="font-mono-tech tabular-nums text-foreground">
-                    {autoRenew.enabled && nextRenewalAt
-                      ? formatDateTime(nextRenewalAt)
-                      : EMPTY_PLACEHOLDER}
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  loading={savingAutoRenew}
-                  disabled={authorizationDisabled || isRevoked}
-                  onClick={() => void handleSaveAutoRenewal()}
-                >
-                  {t("certificate.detail.autoRenewal.saveAction")}
-                </Button>
               </div>
-            </section>
+            </DetailSection>
 
             {/* 3. Certificate PEM Files */}
-            <section className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-foreground">
-                  {t("certificate.detail.sections.files")}
-                </h3>
+            <DetailSection
+              title={t("certificate.detail.sections.files")}
+              divider
+              extra={
                 <Tabs<PemTab>
                   variant="inline"
                   value={activePemTab}
@@ -714,7 +693,8 @@ export function CertificateDetailDrawer({
                     { key: "key", label: t("certificate.detail.tabs.keyPem") },
                   ]}
                 />
-              </div>
+              }
+            >
 
               {activePemTab === "cert" && (
                 <div className="space-y-2">
@@ -835,7 +815,7 @@ export function CertificateDetailDrawer({
                     </pre>
                   </div>
                 ))}
-            </section>
+            </DetailSection>
           </div>
         ) : null}
       </Drawer>

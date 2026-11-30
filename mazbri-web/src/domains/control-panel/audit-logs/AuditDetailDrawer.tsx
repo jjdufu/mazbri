@@ -9,6 +9,8 @@ import {
 import {
   Button,
   CopyableText,
+  DetailKeyValueGrid,
+  DetailSection,
   Drawer,
   StatusBadge,
   cn,
@@ -323,230 +325,176 @@ export function AuditDetailDrawer({
             </div>
           )}
 
-          <dl className="grid grid-cols-1 sm:grid-cols-2 border border-border rounded-lg overflow-hidden text-xs">
-            <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.timestamp")}
-              </dt>
-              <dd className="font-mono-tech tabular-nums text-foreground">
-                {formatDateTime(log.timestamp)}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.status")}
-              </dt>
-              <dd>
-                <StatusBadge
-                  status={mapAuditStatusBadgeCode(log.status)}
-                  label={t(statusLabelKey(log.status))}
-                />
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.actorName")}
-              </dt>
-              <dd className="text-foreground">
-                {formatAuditActorName(log, t)}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.actorRole")}
-              </dt>
-              <dd className="text-foreground">
-                {log.actor_role || EMPTY_PLACEHOLDER}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.action")}
-              </dt>
-              <dd className="text-foreground font-medium">
-                {formatAuditAction(log.action, t)}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.service")}
-              </dt>
-              <dd className="text-foreground">
-                {formatAuditService(log.service, t)}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.resourceType")}
-              </dt>
-              <dd className="text-foreground">
-                {formatAuditResourceType(log.resource_type, t)}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.resourceId")}
-              </dt>
-              <dd className="text-foreground">
-                {log.resource_id ? (
+          <DetailKeyValueGrid
+            items={[
+              {
+                key: "timestamp",
+                label: t("auditLogs.detail.fields.timestamp"),
+                mono: true,
+                valueClassName: "tabular-nums",
+                value: formatDateTime(log.timestamp),
+              },
+              {
+                key: "status",
+                label: t("auditLogs.detail.fields.status"),
+                value: (
+                  <StatusBadge
+                    status={mapAuditStatusBadgeCode(log.status)}
+                    label={t(statusLabelKey(log.status))}
+                  />
+                ),
+              },
+              {
+                key: "actorName",
+                label: t("auditLogs.detail.fields.actorName"),
+                value: formatAuditActorName(log, t),
+              },
+              {
+                key: "actorRole",
+                label: t("auditLogs.detail.fields.actorRole"),
+                value: log.actor_role || EMPTY_PLACEHOLDER,
+              },
+              {
+                key: "action",
+                label: t("auditLogs.detail.fields.action"),
+                valueClassName: "font-medium",
+                value: formatAuditAction(log.action, t),
+              },
+              {
+                key: "service",
+                label: t("auditLogs.detail.fields.service"),
+                value: formatAuditService(log.service, t),
+              },
+              {
+                key: "resourceType",
+                label: t("auditLogs.detail.fields.resourceType"),
+                value: formatAuditResourceType(log.resource_type, t),
+              },
+              {
+                key: "resourceId",
+                label: t("auditLogs.detail.fields.resourceId"),
+                value: log.resource_id ? (
                   <CopyableText value={log.resource_id} truncate />
                 ) : (
                   <span className="text-muted-foreground">
                     {EMPTY_PLACEHOLDER}
                   </span>
-                )}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.ipAddress")}
-              </dt>
-              <dd className="text-foreground">
-                {log.ip_address?.trim() ? (
+                ),
+              },
+              {
+                key: "ipAddress",
+                label: t("auditLogs.detail.fields.ipAddress"),
+                value: log.ip_address?.trim() ? (
                   <CopyableText value={log.ip_address} />
                 ) : (
                   <span className="text-muted-foreground">
                     {t("auditLogs.detail.notRecorded")}
                   </span>
-                )}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.requestId")}
-              </dt>
-              <dd className="text-foreground">
-                {log.request_id ? (
+                ),
+              },
+              {
+                key: "requestId",
+                label: t("auditLogs.detail.fields.requestId"),
+                value: log.request_id ? (
                   <CopyableText value={log.request_id} truncate />
                 ) : (
                   <span className="text-muted-foreground">
                     {EMPTY_PLACEHOLDER}
                   </span>
-                )}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.method")}
-              </dt>
-              <dd className="font-mono-tech text-foreground">
-                {log.method || EMPTY_PLACEHOLDER}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.statusCode")}
-              </dt>
-              <dd className="font-mono-tech tabular-nums text-foreground">
-                {log.status_code ?? EMPTY_PLACEHOLDER}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b sm:border-r border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.durationMs")}
-              </dt>
-              <dd className="font-mono-tech tabular-nums text-foreground">
-                {log.duration_ms == null
-                  ? EMPTY_PLACEHOLDER
-                  : `${log.duration_ms} ms`}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 p-3 border-b border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.failureReason")}
-              </dt>
-              <dd className="text-foreground">
-                {formatAuditFailureReason(log.failure_reason, t)}
-              </dd>
-            </div>
-
-            <div className="sm:col-span-2 flex flex-col gap-1 p-3 border-b border-border">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.path")}
-              </dt>
-              <dd className="font-mono-tech text-foreground break-all">
-                {log.path || EMPTY_PLACEHOLDER}
-              </dd>
-            </div>
-
-            <div className="sm:col-span-2 flex flex-col gap-1 p-3">
-              <dt className="text-[11px] text-muted-foreground">
-                {t("auditLogs.detail.fields.userAgent")}
-              </dt>
-              <dd className="text-foreground break-all">
-                {log.user_agent || EMPTY_PLACEHOLDER}
-              </dd>
-            </div>
-
-            {log.request_summary && (
-              <div className="sm:col-span-2 flex flex-col gap-1 p-3 border-t border-border">
-                <dt className="text-[11px] text-muted-foreground">
-                  {t("auditLogs.detail.fields.requestSummary")}
-                </dt>
-                <dd className="text-foreground break-words">
-                  {formatAuditDetailValue(log.request_summary, t)}
-                </dd>
-              </div>
-            )}
-
-            {log.error_message && (
-              <div className="sm:col-span-2 flex flex-col gap-1.5 p-3 border-t border-border">
-                <dt className="text-[11px] text-muted-foreground">
-                  {t("auditLogs.detail.fields.errorMessage")}
-                </dt>
-                <dd className="flex items-start gap-2 rounded-md border border-danger-fg/35 bg-danger-fg/10 px-3 py-2 text-xs text-danger-fg">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span className="break-all">{log.error_message}</span>
-                </dd>
-              </div>
-            )}
-          </dl>
+                ),
+              },
+              {
+                key: "method",
+                label: t("auditLogs.detail.fields.method"),
+                mono: true,
+                value: log.method || EMPTY_PLACEHOLDER,
+              },
+              {
+                key: "statusCode",
+                label: t("auditLogs.detail.fields.statusCode"),
+                mono: true,
+                valueClassName: "tabular-nums",
+                value: log.status_code ?? EMPTY_PLACEHOLDER,
+              },
+              {
+                key: "durationMs",
+                label: t("auditLogs.detail.fields.durationMs"),
+                mono: true,
+                valueClassName: "tabular-nums",
+                value:
+                  log.duration_ms == null
+                    ? EMPTY_PLACEHOLDER
+                    : `${log.duration_ms} ms`,
+              },
+              {
+                key: "failureReason",
+                label: t("auditLogs.detail.fields.failureReason"),
+                value: formatAuditFailureReason(log.failure_reason, t),
+              },
+              {
+                key: "path",
+                label: t("auditLogs.detail.fields.path"),
+                span: 2,
+                mono: true,
+                valueClassName: "break-all",
+                value: log.path || EMPTY_PLACEHOLDER,
+              },
+              {
+                key: "userAgent",
+                label: t("auditLogs.detail.fields.userAgent"),
+                span: 2,
+                valueClassName: "break-all",
+                value: log.user_agent || EMPTY_PLACEHOLDER,
+              },
+              log.request_summary
+                ? {
+                    key: "requestSummary",
+                    label: t("auditLogs.detail.fields.requestSummary"),
+                    span: 2,
+                    value: formatAuditDetailValue(log.request_summary, t),
+                  }
+                : null,
+              log.error_message
+                ? {
+                    key: "errorMessage",
+                    label: t("auditLogs.detail.fields.errorMessage"),
+                    span: 2,
+                    value: (
+                      <div className="flex items-start gap-2 rounded-md border border-danger-fg/35 bg-danger-fg/10 px-3 py-2 text-xs text-danger-fg">
+                        <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                        <span className="break-all">{log.error_message}</span>
+                      </div>
+                    ),
+                  }
+                : null,
+            ]}
+          />
 
           {detailRows.length > 0 && (
-            <section className="space-y-2">
-              <h4 className="text-xs font-semibold text-foreground">
-                {t("auditLogs.detail.moreTitle")}
-              </h4>
-              <dl className="border border-border rounded-lg overflow-hidden divide-y divide-border text-xs">
-                {detailRows.map((item) => (
-                  <div
-                    key={item.key}
-                    className="grid grid-cols-1 sm:grid-cols-[168px_1fr] gap-1 sm:gap-3 px-3 py-2"
-                  >
-                    <dt className="text-muted-foreground font-medium">
-                      {item.label}
-                    </dt>
-                    <dd className="text-foreground break-words">
-                      {item.value}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
+            <DetailSection
+              title={t("auditLogs.detail.moreTitle")}
+              divider
+            >
+              <DetailKeyValueGrid
+                variant="rows"
+                items={detailRows.map((item) => ({
+                  key: item.key,
+                  label: item.label,
+                  value: item.value,
+                }))}
+              />
+            </DetailSection>
           )}
 
           {changeRows.length > 0 && (
-            <section className="space-y-2">
-              <h4 className="text-xs font-semibold text-foreground">
-                {t("auditLogs.detail.changesTitle")}
-              </h4>
-              <div className="overflow-x-auto rounded-lg border border-border">
+            <DetailSection
+              title={t("auditLogs.detail.changesTitle")}
+              divider
+            >
+              <div className="overflow-x-auto rounded-lg bg-muted/25">
                 <table className="w-full border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-border bg-transparent text-muted-foreground">
+                    <tr className="border-b border-border-subtle text-muted-foreground">
                       <th className="px-3 py-2 text-left font-medium">
                         {t("auditLogs.detail.changesField")}
                       </th>
@@ -558,7 +506,7 @@ export function AuditDetailDrawer({
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border">
+                  <tbody className="divide-y divide-border-subtle/60">
                     {changeRows.map((row) => (
                       <tr key={row.key}>
                         <td className="px-3 py-2 font-medium text-foreground">
@@ -589,15 +537,15 @@ export function AuditDetailDrawer({
                   </tbody>
                 </table>
               </div>
-            </section>
+            </DetailSection>
           )}
 
           {rawJsonText && (
-            <section className="rounded-lg border border-border overflow-hidden">
+            <section className="rounded-lg bg-muted/30 overflow-hidden">
               <button
                 type="button"
                 onClick={() => setRawExpanded((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 bg-card px-3 py-2 text-xs font-medium text-foreground hover:bg-hover-bg transition-colors cursor-pointer"
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-foreground hover:bg-hover-bg/60 transition-colors cursor-pointer"
               >
                 <span className="inline-flex items-center gap-1.5">
                   {rawExpanded ? (
@@ -609,7 +557,7 @@ export function AuditDetailDrawer({
                 </span>
               </button>
               {rawExpanded && (
-                <pre className="max-h-72 overflow-auto border-t border-border bg-muted/30 p-3 font-mono-tech text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-all">
+                <pre className="max-h-72 overflow-auto border-t border-border-subtle/70 p-3 font-mono-tech text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-all">
                   {rawJsonText}
                 </pre>
               )}

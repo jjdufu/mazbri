@@ -19,6 +19,7 @@ import {
   DataTablePage,
   Input,
   StatusBadge,
+  TableRowActions,
   type DataTableColumn,
 } from "@/components/ui";
 import { useT } from "@/locales";
@@ -221,14 +222,14 @@ export function ConnectorDraftsTab({
         id: "name",
         header: t("common.fields.name"),
         minWidth: 160,
+        textValue: (row) => row.name || "",
         cell: (row) => (
-          <button
-            type="button"
-            onClick={() => handleOpenDraft(row)}
-            className="text-left font-medium text-foreground hover:text-primary transition-colors cursor-pointer truncate max-w-[260px] block"
+          <span
+            className="block w-full truncate font-medium text-foreground"
+            title={row.name}
           >
             {row.name || EMPTY_PLACEHOLDER}
-          </button>
+          </span>
         ),
       },
       {
@@ -271,32 +272,30 @@ export function ConnectorDraftsTab({
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: canWrite ? 168 : 108,
+        width: canWrite ? 116 : 84,
         align: "right",
         cell: (row) => (
-          <div className="inline-flex items-center justify-end gap-1">
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => handleOpenDraft(row)}
-            >
-              {canWrite
+          <TableRowActions
+            primary={{
+              key: "open",
+              label: canWrite
                 ? t("upstreamConnector.continueEdit")
-                : t("upstreamConnector.viewDraft")}
-            </Button>
-            {canWrite && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="text-muted-foreground hover:text-danger-fg hover:bg-danger-fg/10"
-                onClick={() => setDeleteTarget(row)}
-              >
-                {t("common.actions.delete")}
-              </Button>
-            )}
-          </div>
+                : t("upstreamConnector.viewDraft"),
+              onClick: () => handleOpenDraft(row),
+            }}
+            secondary={
+              canWrite
+                ? [
+                    {
+                      key: "delete",
+                      label: t("common.actions.delete"),
+                      danger: true,
+                      onClick: () => setDeleteTarget(row),
+                    },
+                  ]
+                : []
+            }
+          />
         ),
       },
     ],

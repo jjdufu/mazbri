@@ -280,20 +280,22 @@ export function AuditLogsPage() {
       {
         id: "timestamp",
         header: t("auditLogs.columns.timestamp"),
-        minWidth: 164,
+        width: 164,
         mono: true,
         cell: (row) => formatDateTime(row.timestamp),
       },
       {
         id: "actor_name",
         header: t("auditLogs.columns.actorName"),
-        minWidth: 96,
+        minWidth: 110,
+        textValue: (row) => formatAuditActorName(row, t),
         cell: (row) => formatAuditActorName(row, t),
       },
       {
         id: "action",
         header: t("auditLogs.columns.action"),
         minWidth: 132,
+        textValue: (row) => formatAuditAction(row.action, t),
         cell: (row) => (
           <Badge variant="xblue">{formatAuditAction(row.action, t)}</Badge>
         ),
@@ -301,7 +303,8 @@ export function AuditLogsPage() {
       {
         id: "resource_type",
         header: t("auditLogs.columns.resourceType"),
-        minWidth: 96,
+        minWidth: 110,
+        textValue: (row) => formatAuditResourceType(row.resource_type, t),
         cell: (row) => formatAuditResourceType(row.resource_type, t),
       },
       {
@@ -316,74 +319,10 @@ export function AuditLogsPage() {
         ),
       },
       {
-        id: "service",
-        header: t("auditLogs.columns.service"),
-        minWidth: 132,
-        cell: (row) => {
-          if (row.chainServices.length >= 2 && row.request_id) {
-            const flow = row.chainServices
-              .map((svc) => formatAuditService(svc, t))
-              .join(" ➔ ");
-            const tip = row.chainExpanded
-              ? t("auditLogs.chain.collapseTooltip", { flow })
-              : t("auditLogs.chain.expandTooltip", {
-                  flow,
-                  count: row.mirrorChildren.length + 1,
-                });
-            return (
-              <Tooltip content={tip}>
-                <button
-                  type="button"
-                  aria-expanded={row.chainExpanded}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleChainExpand(row.request_id);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-md border border-primary/35 bg-primary-soft px-2 py-0.5 text-[11px] font-mono-tech text-primary hover:bg-primary-soft-hover transition-colors cursor-pointer"
-                >
-                  <span>{formatChainFlowCode(row.chainServices)}</span>
-                  {row.chainExpanded ? (
-                    <ChevronUp className="h-3 w-3" />
-                  ) : (
-                    <ChevronDown className="h-3 w-3" />
-                  )}
-                </button>
-              </Tooltip>
-            );
-          }
-          if (row.isMirrorChild) {
-            return (
-              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-[11px] text-muted-foreground">
-                  {t("auditLogs.chain.mirrorPrefix")}
-                </span>
-                <Badge variant="neutral">
-                  {formatAuditService(row.service, t)}
-                </Badge>
-              </span>
-            );
-          }
-          return (
-            <Badge variant="neutral">
-              {formatAuditService(row.service, t)}
-            </Badge>
-          );
-        },
-      },
-      {
-        id: "failure_reason",
-        header: t("auditLogs.columns.failureReason"),
-        minWidth: 108,
-        cell: (row) => (
-          <span className="text-muted-foreground">
-            {formatAuditFailureReason(row.failure_reason, t)}
-          </span>
-        ),
-      },
-      {
         id: "ip_address",
         header: t("auditLogs.columns.ipAddress"),
-        minWidth: 132,
+        width: 156,
+        mono: true,
         cell: (row) =>
           row.ip_address?.trim() ? (
             <CopyableText
@@ -399,7 +338,7 @@ export function AuditLogsPage() {
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: 84,
+        width: 68,
         align: "right",
         cell: (row) => (
           <div
@@ -418,7 +357,7 @@ export function AuditLogsPage() {
         ),
       },
     ],
-    [t, toggleChainExpand, handleOpenDetail],
+    [t, handleOpenDetail],
   );
 
   const hasExtraFilters = Boolean(
@@ -453,7 +392,6 @@ export function AuditLogsPage() {
           setPageSize(nextSize);
           setPage(1);
         }}
-        onRowClick={(row) => void handleOpenDetail(row)}
         filters={
           <>
             <ListQueryBar

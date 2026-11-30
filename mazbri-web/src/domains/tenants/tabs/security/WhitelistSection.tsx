@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Shield, Trash2, Upload } from "lucide-react";
+import { Plus, Trash2, Upload } from "lucide-react";
 import {
   addToWhitelist,
   fetchTenantWhitelist,
@@ -16,7 +16,7 @@ import {
   ConfirmDialog,
   CopyableText,
   DataTablePage,
-  EntityDetailCard,
+  DetailFormSection,
   FormField,
   FormModal,
   Input,
@@ -43,6 +43,7 @@ import {
 
 export interface WhitelistSectionProps {
   tenantCode: string;
+  divider?: boolean;
 }
 
 const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
@@ -65,7 +66,10 @@ function entryKey(row: WhitelistEntry): string {
   return `${row.ip_address.split("/")[0]}/${row.cidr}`;
 }
 
-export function WhitelistSection({ tenantCode }: WhitelistSectionProps) {
+export function WhitelistSection({
+  tenantCode,
+  divider = false,
+}: WhitelistSectionProps) {
   const { t } = useT();
   const role = useAuthStore((s) => s.info.role);
   const canWrite = isBizRole(role);
@@ -501,48 +505,47 @@ export function WhitelistSection({ tenantCode }: WhitelistSectionProps) {
   const isCompactEmpty = !loading && entries.length === 0;
 
   return (
-    <EntityDetailCard
+    <DetailFormSection
       title={t("tenant.detail.tabs.whitelist")}
-      icon={<Shield className="h-4 w-4" />}
-      bodyClassName={isCompactEmpty ? "px-4 py-3.5" : "p-0"}
+      divider={divider}
       testId="tenant-whitelist-card"
-      actions={
-        isCompactEmpty && canWrite ? (
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setImportOpen(true)}
-            >
-              <Upload className="h-3.5 w-3.5" />
-              {t("tenant.whitelist.import")}
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setIpText("");
-                setDescText("");
-                setAddErrors({});
-                setAddOpen(true);
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t("tenant.whitelist.add")}
-            </Button>
-          </>
-        ) : undefined
-      }
     >
+      <div>
       {isCompactEmpty ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span>{t("tenant.whitelist.emptyHint1")}</span>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs text-muted-foreground">
+            {t("tenant.whitelist.emptyHint1")}
+          </span>
+          {canWrite && (
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setImportOpen(true)}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {t("tenant.whitelist.import")}
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setIpText("");
+                  setDescText("");
+                  setAddErrors({});
+                  setAddOpen(true);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("tenant.whitelist.add")}
+              </Button>
+            </div>
+          )}
         </div>
       ) : (
         <DataTablePage<WhitelistEntry>
-          className="[&>div]:border-0 [&>div]:rounded-none [&>div]:shadow-none"
           columns={columns}
           data={entries}
           getRowId={entryKey}
@@ -705,6 +708,7 @@ export function WhitelistSection({ tenantCode }: WhitelistSectionProps) {
             : ""
         }
       />
-    </EntityDetailCard>
+      </div>
+    </DetailFormSection>
   );
 }

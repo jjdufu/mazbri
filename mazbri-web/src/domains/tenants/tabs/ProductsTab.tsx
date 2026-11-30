@@ -19,6 +19,7 @@ import {
   Select,
   StatusBadge,
   Switch,
+  TableRowActions,
   type DataTableColumn,
   type SelectOptionItem,
 } from "@/components/ui";
@@ -297,30 +298,28 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
             {
               id: "operations",
               header: t("common.fields.operations"),
-              width: 140,
+              width: productActions.revoke ? 96 : 68,
               align: "right" as const,
               cell: (row: TenantProduct) => (
-                <div className="inline-flex items-center justify-end gap-1">
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    onClick={() => setConfigTarget(row)}
-                  >
-                    {t("common.actions.modify")}
-                  </Button>
-                  {productActions.revoke && (
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      className="text-danger-fg hover:text-danger-fg"
-                      onClick={() => setRevokeTarget(row)}
-                    >
-                      {t("common.actions.delete")}
-                    </Button>
-                  )}
-                </div>
+                <TableRowActions
+                  primary={{
+                    key: "modify",
+                    label: t("common.actions.modify"),
+                    onClick: () => setConfigTarget(row),
+                  }}
+                  secondary={
+                    productActions.revoke
+                      ? [
+                          {
+                            key: "delete",
+                            label: t("common.actions.delete"),
+                            danger: true,
+                            onClick: () => setRevokeTarget(row),
+                          },
+                        ]
+                      : []
+                  }
+                />
               ),
             },
           ]
@@ -330,7 +329,7 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
   );
 
   return (
-    <div className="space-y-4 min-w-0">
+    <div className="flex flex-col flex-1 min-h-0 min-w-0">
       <DataTablePage<TenantProduct>
         testId="tenant-products-tab"
         columns={columns}
@@ -396,7 +395,7 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
               <>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="md"
                   onClick={() =>
                     navigate(

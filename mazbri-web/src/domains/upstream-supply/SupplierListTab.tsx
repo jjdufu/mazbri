@@ -19,6 +19,7 @@ import {
   DataTablePage,
   ListQueryBar,
   StatusBadge,
+  TableRowActions,
   type DataTableColumn,
 } from "@/components/ui";
 import { suppliersCatalog } from "@/list-catalog/common-resources";
@@ -300,30 +301,31 @@ export function SupplierListTab({
       {
         id: "supplier_code",
         header: t("supplier.fields.code"),
-        minWidth: 160,
-        cell: (row) => <CopyableText value={row.supplier_code} />,
+        minWidth: 150,
+        mono: true,
+        textValue: (row) => row.supplier_code,
+        cell: (row) => (
+          <CopyableText value={row.supplier_code} truncate className="w-full" />
+        ),
       },
       {
         id: "name",
         header: t("supplier.fields.name"),
         minWidth: 160,
+        textValue: (row) => row.name || "",
         cell: (row) => (
-          <button
-            type="button"
-            onClick={() =>
-              navigate(`/operations/upstream-supply/suppliers/${row.id}`)
-            }
-            className="text-left font-medium text-foreground hover:text-primary transition-colors cursor-pointer truncate max-w-[260px] block"
+          <span
+            className="block w-full truncate font-medium text-foreground"
             title={row.name}
           >
             {row.name || EMPTY_PLACEHOLDER}
-          </button>
+          </span>
         ),
       },
       {
         id: "upstream_type",
         header: t("supplier.fields.upstreamType"),
-        width: 120,
+        width: 112,
         cell: (row) => {
           const isTransparent = resolveUpstreamType(row) === "transparent";
           return (
@@ -339,19 +341,21 @@ export function SupplierListTab({
         id: "upstream_url",
         header: t("supplier.fields.accessAddress"),
         minWidth: 180,
+        mono: true,
+        textValue: (row) => formatUrlDisplay(row.upstream_url),
         cell: (row) => (
           <CopyableText
             value={row.upstream_url}
             displayText={formatUrlDisplay(row.upstream_url)}
             truncate
-            maxWidthClass="max-w-[260px]"
+            className="w-full"
           />
         ),
       },
       {
         id: "status",
         header: t("supplier.fields.status"),
-        width: 108,
+        width: 96,
         cell: (row) => (
           <StatusBadge
             status={supplierStatusKey(row.status)}
@@ -362,32 +366,29 @@ export function SupplierListTab({
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: canWrite ? 136 : 88,
+        width: canWrite ? 96 : 68,
         align: "right",
         cell: (row) => (
-          <div className="inline-flex items-center justify-end gap-1">
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() =>
-                navigate(`/operations/upstream-supply/suppliers/${row.id}`)
-              }
-            >
-              {t("common.actions.details")}
-            </Button>
-            {canWrite && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="text-muted-foreground hover:text-danger-fg hover:bg-danger-fg/10"
-                onClick={() => setDeleteTarget(row)}
-              >
-                {t("common.actions.delete")}
-              </Button>
-            )}
-          </div>
+          <TableRowActions
+            primary={{
+              key: "details",
+              label: t("common.actions.details"),
+              onClick: () =>
+                navigate(`/operations/upstream-supply/suppliers/${row.id}`),
+            }}
+            secondary={
+              canWrite
+                ? [
+                    {
+                      key: "delete",
+                      label: t("common.actions.delete"),
+                      danger: true,
+                      onClick: () => setDeleteTarget(row),
+                    },
+                  ]
+                : []
+            }
+          />
         ),
       },
     ],

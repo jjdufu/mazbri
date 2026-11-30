@@ -28,27 +28,6 @@ export const tenantsCatalog: ResourceFilterCatalog = {
       label_key: "tenant.fields.code",
     },
     {
-      field: "contact_email",
-      value_type: "string",
-      ops: ["eq", "contains"],
-      in_q: true,
-      label_key: "tenant.fields.contactEmail",
-    },
-    {
-      field: "contact_person",
-      value_type: "string",
-      ops: ["eq", "contains"],
-      in_q: true,
-      label_key: "tenant.fields.contactPerson",
-    },
-    {
-      field: "contact_phone",
-      value_type: "string",
-      ops: ["eq", "contains"],
-      in_q: true,
-      label_key: "tenant.fields.contactPhone",
-    },
-    {
       field: "enabled",
       value_type: "bool",
       ops: ["eq"],

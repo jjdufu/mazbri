@@ -295,30 +295,6 @@ const TENANTS_FIELDS: &[FilterFieldDef] = &[
         sql_expr: "tenant_code",
     },
     FilterFieldDef {
-        field: "contact_email",
-        value_type: FilterValueType::String,
-        ops: &[FilterOp::Eq, FilterOp::Contains],
-        in_q: true,
-        requires_time_window: false,
-        sql_expr: "contact_email",
-    },
-    FilterFieldDef {
-        field: "contact_person",
-        value_type: FilterValueType::String,
-        ops: &[FilterOp::Eq, FilterOp::Contains],
-        in_q: true,
-        requires_time_window: false,
-        sql_expr: "contact_person",
-    },
-    FilterFieldDef {
-        field: "contact_phone",
-        value_type: FilterValueType::String,
-        ops: &[FilterOp::Eq, FilterOp::Contains],
-        in_q: true,
-        requires_time_window: false,
-        sql_expr: "contact_phone",
-    },
-    FilterFieldDef {
         field: "enabled",
         value_type: FilterValueType::Bool,
         ops: &[FilterOp::Eq],
@@ -478,14 +454,6 @@ const CHANNELS_FIELDS: &[FilterFieldDef] = &[
         sql_expr: "s.name",
     },
     FilterFieldDef {
-        field: "path_prefix",
-        value_type: FilterValueType::String,
-        ops: &[FilterOp::Eq, FilterOp::Contains],
-        in_q: true,
-        requires_time_window: false,
-        sql_expr: "c.path_prefix",
-    },
-    FilterFieldDef {
         field: "status",
         value_type: FilterValueType::Enum,
         ops: ENUM_OPS,
@@ -513,13 +481,6 @@ pub fn products_catalog() -> ResourceFilterCatalog {
     }
 }
 
-/// 产品主渠道编码（相关子查询，外层表为 `products`）。
-const PRODUCT_PRIMARY_CHANNEL_CODE_SQL: &str = "(SELECT c.channel_code FROM route_rules r \
-     JOIN route_channel_bindings b ON b.route_rule_id = r.id \
-     JOIN channels c ON c.id = b.channel_id \
-     WHERE r.product_id = products.id \
-     ORDER BY r.priority, r.created_at, b.channel_order LIMIT 1)";
-
 const PRODUCTS_FIELDS: &[FilterFieldDef] = &[
     FilterFieldDef {
         field: "product_id",
@@ -544,15 +505,6 @@ const PRODUCTS_FIELDS: &[FilterFieldDef] = &[
         in_q: false,
         requires_time_window: false,
         sql_expr: "enabled",
-    },
-    // 主渠道编码：优先级最高的路由规则下 channel_order 最小的绑定渠道。
-    FilterFieldDef {
-        field: "channel_code",
-        value_type: FilterValueType::String,
-        ops: &[FilterOp::Eq, FilterOp::In],
-        in_q: false,
-        requires_time_window: false,
-        sql_expr: PRODUCT_PRIMARY_CHANNEL_CODE_SQL,
     },
     FilterFieldDef {
         field: "created_at",
@@ -693,14 +645,6 @@ const ADMINS_FIELDS: &[FilterFieldDef] = &[
         requires_time_window: false,
         sql_expr: "last_login_at",
     },
-    FilterFieldDef {
-        field: "created_at",
-        value_type: FilterValueType::Datetime,
-        ops: DATETIME_OPS,
-        in_q: false,
-        requires_time_window: false,
-        sql_expr: "created_at",
-    },
 ];
 
 // --- Bills ---
@@ -714,14 +658,6 @@ pub fn bills_catalog() -> ResourceFilterCatalog {
 }
 
 const BILLS_FIELDS: &[FilterFieldDef] = &[
-    FilterFieldDef {
-        field: "id",
-        value_type: FilterValueType::String,
-        ops: &[FilterOp::Eq, FilterOp::Contains],
-        in_q: true,
-        requires_time_window: false,
-        sql_expr: "b.id::text",
-    },
     FilterFieldDef {
         field: "tenant_code",
         value_type: FilterValueType::String,
@@ -778,14 +714,6 @@ const BILLS_FIELDS: &[FilterFieldDef] = &[
         requires_time_window: false,
         sql_expr: "b.billing_period_end",
     },
-    FilterFieldDef {
-        field: "created_at",
-        value_type: FilterValueType::Datetime,
-        ops: DATETIME_OPS,
-        in_q: false,
-        requires_time_window: false,
-        sql_expr: "b.created_at",
-    },
 ];
 
 // --- Usage reconciliation discrepancies ---
@@ -799,14 +727,6 @@ pub fn reconciliation_catalog() -> ResourceFilterCatalog {
 }
 
 const RECONCILIATION_FIELDS: &[FilterFieldDef] = &[
-    FilterFieldDef {
-        field: "id",
-        value_type: FilterValueType::String,
-        ops: &[FilterOp::Eq, FilterOp::Contains],
-        in_q: true,
-        requires_time_window: false,
-        sql_expr: "id::text",
-    },
     FilterFieldDef {
         field: "reconciliation_date",
         value_type: FilterValueType::Datetime,
@@ -823,22 +743,6 @@ const RECONCILIATION_FIELDS: &[FilterFieldDef] = &[
         in_q: true,
         requires_time_window: false,
         sql_expr: "status",
-    },
-    FilterFieldDef {
-        field: "scope_type",
-        value_type: FilterValueType::String,
-        ops: STRING_OPS,
-        in_q: true,
-        requires_time_window: false,
-        sql_expr: "scope_type",
-    },
-    FilterFieldDef {
-        field: "scope_id",
-        value_type: FilterValueType::String,
-        ops: STRING_OPS,
-        in_q: true,
-        requires_time_window: false,
-        sql_expr: "scope_id",
     },
     FilterFieldDef {
         field: "billable_call_count",
@@ -871,14 +775,6 @@ const RECONCILIATION_FIELDS: &[FilterFieldDef] = &[
         in_q: false,
         requires_time_window: false,
         sql_expr: "discrepancy_ratio",
-    },
-    FilterFieldDef {
-        field: "created_at",
-        value_type: FilterValueType::Datetime,
-        ops: DATETIME_OPS,
-        in_q: false,
-        requires_time_window: false,
-        sql_expr: "created_at",
     },
 ];
 
@@ -1160,30 +1056,6 @@ const AUDIT_LOGS_FIELDS: &[FilterFieldDef] = &[
         in_q: false,
         requires_time_window: false,
         sql_expr: "status",
-    },
-    FilterFieldDef {
-        field: "failure_reason",
-        value_type: FilterValueType::String,
-        ops: &[FilterOp::Eq, FilterOp::Contains],
-        in_q: true,
-        requires_time_window: false,
-        sql_expr: "failure_reason",
-    },
-    FilterFieldDef {
-        field: "request_id",
-        value_type: FilterValueType::String,
-        ops: &[FilterOp::Eq],
-        in_q: true,
-        requires_time_window: false,
-        sql_expr: "request_id",
-    },
-    FilterFieldDef {
-        field: "service",
-        value_type: FilterValueType::Enum,
-        ops: ENUM_OPS,
-        in_q: false,
-        requires_time_window: false,
-        sql_expr: "service",
     },
     FilterFieldDef {
         field: "ip_address",

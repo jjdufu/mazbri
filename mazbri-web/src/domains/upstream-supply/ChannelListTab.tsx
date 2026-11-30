@@ -20,6 +20,7 @@ import {
   DataTablePage,
   ListQueryBar,
   StatusBadge,
+  TableRowActions,
   type DataTableColumn,
 } from "@/components/ui";
 import { channelsCatalog } from "@/list-catalog/common-resources";
@@ -454,32 +455,42 @@ export function ChannelListTab({
       {
         id: "channel_code",
         header: t("channels.fields.channelCode"),
-        minWidth: 130,
-        cell: (row) => <CopyableText value={row.channel_code} />,
+        minWidth: 140,
+        mono: true,
+        textValue: (row) => row.channel_code,
+        cell: (row) => (
+          <CopyableText value={row.channel_code} truncate className="w-full" />
+        ),
       },
       {
         id: "name",
         header: t("channels.fields.name"),
-        minWidth: 140,
-        accessorKey: "name",
+        minWidth: 150,
+        textValue: (row) => row.name,
+        cell: (row) => (
+          <span className="block w-full truncate font-medium" title={row.name}>
+            {row.name}
+          </span>
+        ),
       },
       {
         id: "supplier",
         header: t("channels.fields.supplier"),
         minWidth: 160,
-        cell: (row) => `${row.supplier_name} (${row.supplier_code})`,
-      },
-      {
-        id: "path_prefix",
-        header: t("channels.fields.pathPrefix"),
-        minWidth: 120,
-        mono: true,
-        accessorKey: "path_prefix",
+        textValue: (row) => `${row.supplier_name} (${row.supplier_code})`,
+        cell: (row) => {
+          const text = `${row.supplier_name} (${row.supplier_code})`;
+          return (
+            <span className="block w-full truncate" title={text}>
+              {text}
+            </span>
+          );
+        },
       },
       {
         id: "cost_price",
         header: t("channels.fields.costPrice"),
-        width: 112,
+        width: 108,
         align: "right",
         mono: true,
         cell: (row) => formatCostPrice(row.cost_price),
@@ -487,7 +498,7 @@ export function ChannelListTab({
       {
         id: "qps_limit",
         header: t("channels.fields.qpsLimit"),
-        width: 112,
+        width: 100,
         align: "right",
         cell: (row) =>
           row.qps_limit === 0 ? (
@@ -499,7 +510,7 @@ export function ChannelListTab({
       {
         id: "status",
         header: t("common.fields.status"),
-        width: 100,
+        width: 96,
         cell: (row) => (
           <StatusBadge
             status={
@@ -516,43 +527,36 @@ export function ChannelListTab({
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: canWrite ? 176 : 88,
+        width: canWrite ? 96 : 68,
         align: "right",
         cell: (row) => (
-          <div className="inline-flex items-center justify-end gap-1">
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => {
+          <TableRowActions
+            primary={{
+              key: "details",
+              label: t("common.actions.details"),
+              onClick: () => {
                 setActiveChannelId(row.id);
                 setDetailOpen(true);
-              }}
-            >
-              {t("common.actions.details")}
-            </Button>
-            {canWrite && (
-              <>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  onClick={() => handleOpenEdit(row)}
-                >
-                  {t("channels.actions.edit")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  className="text-muted-foreground hover:text-danger-fg hover:bg-danger-fg/10"
-                  onClick={() => setDeleteTarget(row)}
-                >
-                  {t("common.actions.delete")}
-                </Button>
-              </>
-            )}
-          </div>
+              },
+            }}
+            secondary={
+              canWrite
+                ? [
+                    {
+                      key: "edit",
+                      label: t("channels.actions.edit"),
+                      onClick: () => handleOpenEdit(row),
+                    },
+                    {
+                      key: "delete",
+                      label: t("common.actions.delete"),
+                      danger: true,
+                      onClick: () => setDeleteTarget(row),
+                    },
+                  ]
+                : []
+            }
+          />
         ),
       },
     ],

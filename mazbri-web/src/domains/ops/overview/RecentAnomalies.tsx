@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Card,
   DataTablePage,
+  DetailKeyValueGrid,
   Drawer,
   StatusBadge,
+  TableRowActions,
   type DataTableColumn,
 } from "@/components/ui";
 import { listAnomalies, type AnomalyEvent } from "@/api/opsReliability";
@@ -62,23 +64,39 @@ export function RecentAnomalies({
   }, [win?.start, win?.end, reloadTick, t]);
 
   const columns = useMemo<DataTableColumn<AnomalyEvent>[]>(
-    () =>
-      ANOMALY_COLUMN_DEFS.filter((d) => !d.drawerOnly).map((d) => ({
+    () => [
+      ...ANOMALY_COLUMN_DEFS.filter((d) => !d.drawerOnly).map((d) => ({
         id: d.prop,
         header: t(d.labelKey),
         width: d.width,
         align:
           d.prop === "value" || d.prop === "baseline" || d.prop === "score"
-            ? "right"
-            : "left",
+            ? ("right" as const)
+            : ("left" as const),
         mono: d.prop === "detected_at" || d.prop === "entity_id",
-        cell: (row) => {
+        cell: (row: AnomalyEvent) => {
           if (d.prop === "severity" || d.prop === "status") {
             return <StatusBadge status={String(row[d.prop] || "")} />;
           }
           return anomalyFieldDisplay(row, d.prop);
         },
       })),
+      {
+        id: "operations",
+        header: t("common.fields.operations"),
+        width: 68,
+        align: "right",
+        cell: (row) => (
+          <TableRowActions
+            primary={{
+              key: "details",
+              label: t("common.actions.details"),
+              onClick: () => setSelected(row),
+            }}
+          />
+        ),
+      },
+    ],
     [t],
   );
 
@@ -98,12 +116,12 @@ export function RecentAnomalies({
         </div>
       ) : (
         <DataTablePage
+          embedded
           columns={columns}
           data={rows}
           getRowId={(r, i) => r.id || String(i)}
           loading={loading}
           emptyText={t("ops.overview.anomalyEmpty")}
-          onRowClick={(row) => setSelected(row)}
           className="[&>div]:border-0 [&>div]:rounded-none"
         />
       )}
@@ -115,27 +133,21 @@ export function RecentAnomalies({
         size="sm"
       >
         {selected && (
-          <dl className="divide-y divide-border-subtle rounded-lg border border-border overflow-hidden">
-            {drawerFields.map((field) => (
-              <div
-                key={field.prop}
-                className="grid grid-cols-12 gap-2 px-3 py-2 text-xs"
-              >
-                <dt className="col-span-4 text-muted-foreground">
-                  {field.label}
-                </dt>
-                <dd className="col-span-8 min-w-0 text-foreground break-words">
-                  {field.prop === "detail" ? (
-                    <pre className="m-0 whitespace-pre-wrap break-words font-mono-tech text-[11px]">
-                      {anomalyFieldDisplay(selected, field.prop)}
-                    </pre>
-                  ) : (
-                    anomalyFieldDisplay(selected, field.prop)
-                  )}
-                </dd>
-              </div>
-            ))}
-          </dl>
+          <DetailKeyValueGrid
+            variant="rows"
+            items={drawerFields.map((field) => ({
+              key: field.prop,
+              label: field.label,
+              value:
+                field.prop === "detail" ? (
+                  <pre className="m-0 whitespace-pre-wrap break-words font-mono-tech text-[11px]">
+                    {anomalyFieldDisplay(selected, field.prop)}
+                  </pre>
+                ) : (
+                  anomalyFieldDisplay(selected, field.prop)
+                ),
+            }))}
+          />
         )}
       </Drawer>
     </Card>

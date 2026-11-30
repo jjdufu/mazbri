@@ -452,6 +452,7 @@ export function BillingPipelinePanel({
 
           </div>
           <DataTablePage
+            embedded
             columns={funnelColumns}
             data={funnel?.stages ?? []}
             getRowId={(r) => r.key}
@@ -516,6 +517,7 @@ export function BillingPipelinePanel({
             </h3>
           </div>
           <DataTablePage
+            embedded
             columns={failureColumns}
             data={failures}
             getRowId={(r) => String(r.id)}
@@ -544,6 +546,7 @@ export function BillingPipelinePanel({
             </h3>
           </div>
           <DataTablePage
+            embedded
             columns={deadColumns}
             data={deadLetters}
             getRowId={(r) => r.id}

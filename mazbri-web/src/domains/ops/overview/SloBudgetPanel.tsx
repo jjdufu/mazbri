@@ -129,6 +129,7 @@ export function SloBudgetPanel({
         </div>
       ) : (
         <DataTablePage
+          embedded
           columns={columns}
           data={detailRows}
           getRowId={(r) => r.name}

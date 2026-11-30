@@ -9,7 +9,10 @@ import {
   CopyableText,
   DataTablePage,
   DateRangePicker,
+  DetailKeyValueGrid,
+  DetailSection,
   Drawer,
+  TableRowActions,
   EmptyState,
   FormField,
   FormModal,
@@ -429,46 +432,34 @@ export function AlertEventsPanel() {
       {
         id: "actions",
         header: t("ops.alerts.columns.actions"),
-        width: 140,
+        width: 96,
         align: "right",
         className: "whitespace-nowrap",
         cell: (row) => {
           const drillTarget = drillRouteOf(row);
           return (
-            <div
-              className="flex items-center justify-end gap-1"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {drillTarget && (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  onClick={() => void navigate(toLocationHref(drillTarget))}
-                >
-                  {t("ops.alerts.drillDown")}
-                </Button>
-              )}
-              {isAdmin && (
-                <Tooltip content={t("ops.alerts.silences.create")}>
-                  <IconButton
-                    size="sm"
-                    onClick={() => openQuickSilence(row)}
-                    aria-label={t("ops.alerts.silences.create")}
-                  >
-                    <BellOff className="h-3.5 w-3.5" />
-                  </IconButton>
-                </Tooltip>
-              )}
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={() => openDetailDrawer(row)}
-              >
-                {t("common.actions.details")}
-              </Button>
-            </div>
+            <TableRowActions
+              primary={{
+                key: "details",
+                label: t("common.actions.details"),
+                onClick: () => openDetailDrawer(row),
+              }}
+              secondary={[
+                drillTarget
+                  ? {
+                      key: "drill",
+                      label: t("ops.alerts.drillDown"),
+                      onClick: () => void navigate(toLocationHref(drillTarget)),
+                    }
+                  : null,
+                isAdmin && {
+                  key: "silence",
+                  label: t("ops.alerts.silences.create"),
+                  icon: <BellOff className="h-3.5 w-3.5" />,
+                  onClick: () => openQuickSilence(row),
+                },
+              ]}
+            />
           );
         },
       },
@@ -497,7 +488,6 @@ export function AlertEventsPanel() {
         getRowId={(r) => r.id}
         loading={loading}
         emptyText={t("ops.alerts.empty")}
-        onRowClick={openDetailDrawer}
         page={page}
         pageSize={pageSize}
         total={total}
@@ -606,78 +596,80 @@ export function AlertEventsPanel() {
         }
       >
         {selected && (
-          <div className="space-y-4">
-            <dl className="divide-y divide-border-subtle rounded-lg border border-border overflow-hidden text-xs">
-              <div className="grid grid-cols-12 gap-2 px-3 py-2">
-                <dt className="col-span-4 text-muted-foreground">
-                  {t("ops.alerts.columns.severity")}
-                </dt>
-                <dd className="col-span-8">
-                  <StatusBadge
-                    status={severityStatusKey(selected.severity)}
-                    label={severityText(selected.severity)}
-                  />
-                </dd>
-              </div>
-              <div className="grid grid-cols-12 gap-2 px-3 py-2">
-                <dt className="col-span-4 text-muted-foreground">
-                  {t("ops.alerts.columns.status")}
-                </dt>
-                <dd className="col-span-8 flex flex-wrap gap-1">
-                  <StatusBadge
-                    status={eventStatusKey(selected.status)}
-                    label={statusText(selected.status)}
-                  />
-                  {selected.silenced && (
-                    <Badge variant="neutral">{t("ops.alerts.silenced")}</Badge>
-                  )}
-                  {selected.inhibited && (
-                    <Badge variant="warning">{t("ops.alerts.inhibited")}</Badge>
-                  )}
-                </dd>
-              </div>
-              <div className="grid grid-cols-12 gap-2 px-3 py-2">
-                <dt className="col-span-4 text-muted-foreground">
-                  {t("ops.alerts.columns.value")}
-                </dt>
-                <dd className="col-span-8 font-mono-tech tabular-nums">
-                  {formatAlertValue(selected.value)} {selected.op}{" "}
-                  {formatAlertValue(selected.threshold)}
-                </dd>
-              </div>
-              <div className="grid grid-cols-12 gap-2 px-3 py-2">
-                <dt className="col-span-4 text-muted-foreground">
-                  {t("ops.alerts.columns.startedAt")}
-                </dt>
-                <dd className="col-span-8 font-mono-tech tabular-nums">
-                  {formatAlertTime(selected.started_at)}
-                </dd>
-              </div>
-              <div className="grid grid-cols-12 gap-2 px-3 py-2">
-                <dt className="col-span-4 text-muted-foreground">
-                  {t("ops.alerts.columns.resolvedAt")}
-                </dt>
-                <dd className="col-span-8 font-mono-tech tabular-nums">
-                  {selected.resolved_at
+          <div className="space-y-5">
+            <DetailKeyValueGrid
+              items={[
+                {
+                  key: "severity",
+                  label: t("ops.alerts.columns.severity"),
+                  value: (
+                    <StatusBadge
+                      status={severityStatusKey(selected.severity)}
+                      label={severityText(selected.severity)}
+                    />
+                  ),
+                },
+                {
+                  key: "status",
+                  label: t("ops.alerts.columns.status"),
+                  value: (
+                    <div className="flex flex-wrap gap-1">
+                      <StatusBadge
+                        status={eventStatusKey(selected.status)}
+                        label={statusText(selected.status)}
+                      />
+                      {selected.silenced && (
+                        <Badge variant="neutral">
+                          {t("ops.alerts.silenced")}
+                        </Badge>
+                      )}
+                      {selected.inhibited && (
+                        <Badge variant="warning">
+                          {t("ops.alerts.inhibited")}
+                        </Badge>
+                      )}
+                    </div>
+                  ),
+                },
+                {
+                  key: "value",
+                  label: t("ops.alerts.columns.value"),
+                  mono: true,
+                  valueClassName: "tabular-nums",
+                  value: `${formatAlertValue(selected.value)} ${selected.op} ${formatAlertValue(selected.threshold)}`,
+                },
+                {
+                  key: "startedAt",
+                  label: t("ops.alerts.columns.startedAt"),
+                  mono: true,
+                  valueClassName: "tabular-nums",
+                  value: formatAlertTime(selected.started_at),
+                },
+                {
+                  key: "resolvedAt",
+                  label: t("ops.alerts.columns.resolvedAt"),
+                  mono: true,
+                  valueClassName: "tabular-nums",
+                  value: selected.resolved_at
                     ? formatAlertTime(selected.resolved_at)
-                    : "—"}
-                </dd>
-              </div>
-              <div className="grid grid-cols-12 gap-2 px-3 py-2">
-                <dt className="col-span-4 text-muted-foreground">
-                  {t("ops.alerts.columns.labels")}
-                </dt>
-                <dd className="col-span-8 font-mono-tech break-all">
-                  {formatAlertLabels(selected.labels)}
-                </dd>
-              </div>
-            </dl>
+                    : "—",
+                },
+                {
+                  key: "labels",
+                  label: t("ops.alerts.columns.labels"),
+                  span: 2,
+                  mono: true,
+                  valueClassName: "break-all",
+                  value: formatAlertLabels(selected.labels),
+                },
+              ]}
+            />
 
             {isBiz && (
-              <div className="space-y-2">
-                <h4 className="text-xs font-semibold text-foreground">
-                  {t("ops.alerts.relatedChanges")}
-                </h4>
+              <DetailSection
+                title={t("ops.alerts.relatedChanges")}
+                divider
+              >
                 {changesLoading ? (
                   <div className="text-xs text-muted-foreground">
                     {t("layout.loading")}
@@ -704,7 +696,7 @@ export function AlertEventsPanel() {
                     ))}
                   </ol>
                 )}
-              </div>
+              </DetailSection>
             )}
           </div>
         )}

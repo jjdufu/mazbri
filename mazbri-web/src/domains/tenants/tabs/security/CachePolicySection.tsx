@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
-import { Database, Plus, Save, Trash2 } from "lucide-react";
+import { Plus, Save, Trash2 } from "lucide-react";
 import { fetchTenantCacheConfig, updateTenantCacheConfig } from "@/api/tenant";
 import {
   ActionChip,
   Button,
-  EntityDetailCard,
+  DetailFormSection,
+  FormFieldRow,
   IconButton,
   Input,
   NumberInput,
   Switch,
+  cn,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -125,280 +127,268 @@ export function CachePolicySection({ tenantCode }: CachePolicySectionProps) {
   };
 
   return (
-    <EntityDetailCard
-      title={t("tenant.cachePolicy.title")}
-      icon={<Database className="h-4 w-4" />}
-      testId="tenant-cache-policy-card"
-      actions={
-        canWrite ? (
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            loading={saving}
-            disabled={loading}
-            onClick={() => void handleSave()}
-          >
-            <Save className="h-3.5 w-3.5" />
-            {t("common.actions.save")}
-          </Button>
-        ) : undefined
-      }
+    <div
+      className="space-y-6 pb-6 min-w-0"
+      data-testid="tenant-cache-policy-card"
     >
-      <div className="space-y-4">
-        {/* Toggle tiles */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <div className="flex items-center justify-between gap-3 rounded-md border border-border-subtle px-3 py-2.5">
-            <span className="text-xs font-medium text-foreground">
-              {t("tenant.cachePolicy.fields.enabled")}
-            </span>
+      {/* 1. Core Cache Policy */}
+      <DetailFormSection title={t("tenant.cachePolicy.title")}>
+        <div className="space-y-3.5">
+          <FormFieldRow label={t("tenant.cachePolicy.fields.enabled")}>
             <Switch
               checked={enabled}
               disabled={!canWrite}
               onCheckedChange={setEnabled}
               aria-label={t("tenant.cachePolicy.fields.enabled")}
             />
-          </div>
-          <div className="flex items-center justify-between gap-3 rounded-md border border-border-subtle px-3 py-2.5">
-            <span className="text-xs font-medium text-foreground">
-              {t("tenant.cachePolicy.fields.isolated")}
-            </span>
+          </FormFieldRow>
+
+          <FormFieldRow label={t("tenant.cachePolicy.fields.isolated")}>
             <Switch
               checked={tenantIsolated}
               disabled={!enabled || !canWrite}
               onCheckedChange={setTenantIsolated}
               aria-label={t("tenant.cachePolicy.fields.isolated")}
             />
-          </div>
-        </div>
+          </FormFieldRow>
 
-        {/* Default TTL */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3">
-          <span className="text-xs font-medium text-foreground">
-            {t("tenant.cachePolicy.fields.ttl")}
-          </span>
-          <div className="flex items-center gap-2">
-            <NumberInput
-              value={defaultTtl}
-              onChange={setDefaultTtl}
-              min={0}
-              disabled={!canWrite}
-              className="w-36"
-              aria-label={t("tenant.cachePolicy.fields.ttl")}
-            />
-            <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-              {t("tenant.cachePolicy.seconds")}
-            </span>
-          </div>
-        </div>
+          <div
+            className={cn(
+              "space-y-3.5 transition-opacity",
+              (!enabled || !canWrite) && "opacity-60",
+            )}
+          >
+            <FormFieldRow
+              label={t("tenant.cachePolicy.fields.ttl")}
+              unit={t("tenant.cachePolicy.seconds")}
+            >
+              <NumberInput
+                value={defaultTtl}
+                onChange={setDefaultTtl}
+                min={0}
+                disabled={!enabled || !canWrite}
+                className="w-32"
+                aria-label={t("tenant.cachePolicy.fields.ttl")}
+              />
+            </FormFieldRow>
 
-        {/* Max Cache Size */}
-        <div className="flex flex-wrap items-start justify-between gap-2 border-t border-border-subtle pt-3">
-          <span className="pt-1 text-xs font-medium text-foreground">
-            {t("tenant.cachePolicy.fields.maxSize")}
-          </span>
-          <div className="flex flex-col items-end gap-2">
-            <div className="flex items-center gap-2">
+            <FormFieldRow label={t("tenant.cachePolicy.fields.maxSize")}>
               <NumberInput
                 value={cacheSizeMb}
                 onChange={setCacheSizeMb}
                 min={1}
                 max={2047}
                 step={64}
-                disabled={!canWrite}
-                className="w-36"
+                disabled={!enabled || !canWrite}
+                className="w-32"
                 aria-label={t("tenant.cachePolicy.fields.maxSize")}
               />
               <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
                 MB
               </span>
-            </div>
-            {canWrite && (
-              <div className="flex flex-nowrap items-center gap-1.5">
-                {CACHE_SIZE_PRESETS_MB.map((presetMb) => (
-                  <ActionChip
-                    key={presetMb}
-                    size="xs"
-                    active={cacheSizeMb === presetMb}
-                    onClick={() => setCacheSizeMb(presetMb)}
-                  >
-                    {presetMb} MB
-                  </ActionChip>
-                ))}
-              </div>
-            )}
+              {canWrite && (
+                <div className="flex flex-wrap items-center gap-1.5 pl-1">
+                  {CACHE_SIZE_PRESETS_MB.map((presetMb) => (
+                    <ActionChip
+                      key={presetMb}
+                      size="xs"
+                      active={cacheSizeMb === presetMb}
+                      onClick={() => setCacheSizeMb(presetMb)}
+                    >
+                      {presetMb} MB
+                    </ActionChip>
+                  ))}
+                </div>
+              )}
+            </FormFieldRow>
           </div>
         </div>
+      </DetailFormSection>
 
-        {/* Warmup Keys */}
-        <div className="space-y-2 border-t border-border-subtle pt-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-foreground">
-              {t("tenant.cachePolicy.warmupList")}
-            </span>
-            {canWrite && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={() => setWarmupKeys((prev) => [...prev, ""])}
-              >
-                <Plus className="h-3 w-3" />
-                {t("tenant.cachePolicy.newWarmupKeyPlaceholder")}
-              </Button>
-            )}
-          </div>
-
-          {warmupKeys.length === 0 ? (
-            <div className="py-4 text-center text-xs text-muted-foreground">
-              {t("common.feedback.noData")}
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              {warmupKeys.map((val, idx) => (
-                <div key={idx} className="flex items-center gap-2">
-                  <Input
-                    value={val}
-                    disabled={!canWrite}
-                    onChange={(e) =>
-                      setWarmupKeys((prev) =>
-                        prev.map((k, i) => (i === idx ? e.target.value : k)),
-                      )
-                    }
-                    placeholder={t("tenant.cachePolicy.fields.warmupKeys")}
-                    className="font-mono-tech"
-                  />
-                  {canWrite && (
-                    <IconButton
-                      size="sm"
-                      aria-label={t("common.actions.delete")}
-                      onClick={() =>
-                        setWarmupKeys((prev) =>
-                          prev.filter((_, i) => i !== idx),
-                        )
-                      }
-                      className="text-danger-fg hover:text-danger-fg"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </IconButton>
-                  )}
-                </div>
-              ))}
-            </div>
+      {/* 2. API TTL Overrides */}
+      <DetailFormSection
+        title={t("tenant.cachePolicy.apiOverrides")}
+        divider
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">
+            {overrides.length === 0 ? t("common.feedback.noData") : ""}
+          </span>
+          {canWrite && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={!enabled}
+              onClick={() =>
+                setOverrides((prev) => [...prev, { path: "", ttl: 300 }])
+              }
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t("tenant.cachePolicy.addRule")}
+            </Button>
           )}
         </div>
 
-        {/* API TTL Overrides */}
-        <div className="space-y-2 border-t border-border-subtle pt-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-foreground">
-              {t("tenant.cachePolicy.apiOverrides")}
-            </span>
-            {canWrite && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={() =>
-                  setOverrides((prev) => [...prev, { path: "", ttl: 300 }])
-                }
-              >
-                <Plus className="h-3 w-3" />
-                {t("tenant.cachePolicy.addRule")}
-              </Button>
-            )}
-          </div>
-
-          {overrides.length === 0 ? (
-            <div className="py-4 text-center text-xs text-muted-foreground">
-              {t("common.feedback.noData")}
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-md border border-border">
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-border bg-muted/45 text-muted-foreground">
-                    <th className="h-8 px-2.5 text-left font-medium">
-                      {t("tenant.cachePolicy.fields.apiPath")}
+        {overrides.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-border-subtle text-muted-foreground">
+                  <th className="h-8 pr-3 text-left font-medium">
+                    {t("tenant.cachePolicy.fields.apiPath")}
+                  </th>
+                  <th className="h-8 w-44 px-3 text-left font-medium">
+                    {t("tenant.cachePolicy.fields.overrideTtl")}
+                  </th>
+                  {canWrite && (
+                    <th className="h-8 w-12 pl-2 text-center font-medium">
+                      {t("common.fields.operations")}
                     </th>
-                    <th className="h-8 w-40 px-2.5 text-left font-medium">
-                      {t("tenant.cachePolicy.fields.overrideTtl")}
-                    </th>
-                    {canWrite && (
-                      <th className="h-8 w-12 px-2 text-center font-medium">
-                        {t("common.fields.operations")}
-                      </th>
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-subtle">
-                  {overrides.map((item, idx) => (
-                    <tr key={idx}>
-                      <td className="px-2 py-1.5">
-                        <Input
-                          value={item.path}
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-subtle/60">
+                {overrides.map((item, idx) => (
+                  <tr key={idx}>
+                    <td className="py-2 pr-3">
+                      <Input
+                        value={item.path}
+                        disabled={!canWrite}
+                        onChange={(e) =>
+                          setOverrides((prev) =>
+                            prev.map((row, i) =>
+                              i === idx
+                                ? { ...row, path: e.target.value }
+                                : row,
+                            ),
+                          )
+                        }
+                        placeholder={t("tenant.cachePolicy.apiPathPlaceholder")}
+                        className="font-mono-tech"
+                      />
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-1.5">
+                        <NumberInput
+                          value={item.ttl}
+                          min={0}
                           disabled={!canWrite}
-                          onChange={(e) =>
+                          onChange={(next) =>
                             setOverrides((prev) =>
                               prev.map((row, i) =>
-                                i === idx
-                                  ? { ...row, path: e.target.value }
-                                  : row,
+                                i === idx ? { ...row, ttl: next } : row,
                               ),
                             )
                           }
-                          placeholder={t(
-                            "tenant.cachePolicy.apiPathPlaceholder",
+                          className="w-28"
+                          aria-label={t(
+                            "tenant.cachePolicy.fields.overrideTtl",
                           )}
-                          className="font-mono-tech"
                         />
+                        <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+                          {t("tenant.cachePolicy.seconds")}
+                        </span>
+                      </div>
+                    </td>
+                    {canWrite && (
+                      <td className="py-2 pl-2 text-center">
+                        <IconButton
+                          size="sm"
+                          aria-label={t("common.actions.delete")}
+                          onClick={() =>
+                            setOverrides((prev) =>
+                              prev.filter((_, i) => i !== idx),
+                            )
+                          }
+                          className="text-danger-fg hover:text-danger-fg"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </IconButton>
                       </td>
-                      <td className="px-2 py-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <NumberInput
-                            value={item.ttl}
-                            min={0}
-                            disabled={!canWrite}
-                            onChange={(next) =>
-                              setOverrides((prev) =>
-                                prev.map((row, i) =>
-                                  i === idx ? { ...row, ttl: next } : row,
-                                ),
-                              )
-                            }
-                            aria-label={t(
-                              "tenant.cachePolicy.fields.overrideTtl",
-                            )}
-                          />
-                          <span className="shrink-0 whitespace-nowrap text-muted-foreground">
-                            {t("tenant.cachePolicy.seconds")}
-                          </span>
-                        </div>
-                      </td>
-                      {canWrite && (
-                        <td className="px-2 py-1.5 text-center">
-                          <IconButton
-                            size="sm"
-                            aria-label={t("common.actions.delete")}
-                            onClick={() =>
-                              setOverrides((prev) =>
-                                prev.filter((_, i) => i !== idx),
-                              )
-                            }
-                            className="text-danger-fg hover:text-danger-fg"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </IconButton>
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </DetailFormSection>
+
+      {/* 3. Warmup Keys */}
+      <DetailFormSection
+        title={t("tenant.cachePolicy.warmupList")}
+        divider
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">
+            {warmupKeys.length === 0 ? t("common.feedback.noData") : ""}
+          </span>
+          {canWrite && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={!enabled}
+              onClick={() => setWarmupKeys((prev) => [...prev, ""])}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t("tenant.cachePolicy.newWarmupKeyPlaceholder")}
+            </Button>
           )}
         </div>
-      </div>
-    </EntityDetailCard>
+
+        {warmupKeys.length > 0 && (
+          <div className="space-y-2 max-w-xl">
+            {warmupKeys.map((val, idx) => (
+              <div key={idx} className="flex items-center gap-2">
+                <Input
+                  value={val}
+                  disabled={!canWrite}
+                  onChange={(e) =>
+                    setWarmupKeys((prev) =>
+                      prev.map((k, i) => (i === idx ? e.target.value : k)),
+                    )
+                  }
+                  placeholder={t("tenant.cachePolicy.fields.warmupKeys")}
+                  className="font-mono-tech"
+                />
+                {canWrite && (
+                  <IconButton
+                    size="sm"
+                    aria-label={t("common.actions.delete")}
+                    onClick={() =>
+                      setWarmupKeys((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="text-danger-fg hover:text-danger-fg"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </IconButton>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </DetailFormSection>
+
+      {canWrite && (
+        <div className="grid grid-cols-1 gap-x-8 md:grid-cols-[200px_minmax(0,1fr)] pt-5 border-t border-border-subtle/75">
+          <div />
+          <div>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={saving}
+              disabled={loading}
+              onClick={() => void handleSave()}
+            >
+              <Save className="h-3.5 w-3.5" />
+              {t("common.actions.save")}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

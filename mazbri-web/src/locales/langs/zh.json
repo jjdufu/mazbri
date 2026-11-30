@@ -297,10 +297,10 @@
       "latestUpdatedAt": "最新更新时间：{updatedAt}",
       "yourSubmission": "你的提交：{value}",
       "latestValue": "最新值：{value}",
-      "rateLimitScope": "客户套餐 · 限流",
-      "rateLimitEnabled": "启用套餐限流",
+      "rateLimitScope": "限流配置",
+      "rateLimitEnabled": "启用限流",
       "rateLimitDailyLimit": "日调用上限（次）",
-      "rateLimitMaxConcurrent": "套餐速率 QPS（次/秒）",
+      "rateLimitMaxConcurrent": "全局 QPS（次/秒）",
       "rateLimitMaxBandwidthMbps": "带宽上限（Mbps，0=不限）",
       "rateLimitBurstSize": "突发容量",
       "rateLimitClientIpQps": "单客户端 IP 速率",
@@ -1638,7 +1638,7 @@
       "totalErrors": "错误数量",
       "algorithm": "算法",
       "maxDaily": "每日上限（次）",
-      "maxConcurrent": "套餐速率 QPS（次/秒）",
+      "maxConcurrent": "全局 QPS（次/秒）",
       "maxBandwidthMbps": "带宽上限（Mbps）",
       "apiLimits": "接口速率覆盖",
       "burstSize": "突发容量",
@@ -2972,6 +2972,9 @@
         "products": "已开通产品",
         "overview360": "概览",
         "credentialsAndSecurity": "凭据与安全",
+        "securityAccess": "安全接入",
+        "rateLimit": "限流",
+        "cache": "缓存",
         "rateLimitAndCache": "限流与缓存"
       },
       "basicInfo": {
@@ -3005,8 +3008,8 @@
         "allowInsecure": "允许兼容旧版算法",
         "advancedAlgorithms": "高级：单独指定算法",
         "signatureCheck": "签名校验",
-        "nonceTtlSeconds": "Nonce 有效期（秒）",
-        "clockSkewSeconds": "时间戳容忍窗口（秒）",
+        "nonceTtlSeconds": "Nonce 有效期",
+        "clockSkewSeconds": "时间戳容忍",
         "digest": "密钥摘要"
       },
       "placeholders": {
@@ -3315,8 +3318,8 @@
       "seconds": "秒",
       "fields": {
         "enabled": "启用缓存",
-        "ttl": "默认 TTL（秒）",
-        "maxSize": "缓存上限（MB）",
+        "ttl": "默认 TTL",
+        "maxSize": "缓存上限",
         "isolated": "租户隔离",
         "apiPath": "接口请求路径",
         "overrideTtl": "定制过期时间（秒）",
@@ -3354,8 +3357,20 @@
       "errorCode": "错误码",
       "count": "次数",
       "loadFailed": "租户 360 加载失败",
-      "tenantSpend": "时段内消费",
-      "noErrors24h": "近 24 小时无错误记录"
+      "tenantSpend": "近 30 天消费",
+      "noErrors24h": "近 24 小时无错误记录",
+      "availableBalance": "可用余额",
+      "grantedProducts": "已开通产品",
+      "policySummary": "生效配置",
+      "manage": "配置",
+      "notConfigured": "未配置",
+      "unlimited": "未限制",
+      "enabledWithQps": "已启用 · {qps} QPS",
+      "enabledWithTtl": "已启用 · {ttl}s TTL",
+      "ipWhitelistCount": "{count} 条规则",
+      "apiKeyActiveCount": "{count} 个有效",
+      "rateLimitQuotaNav": "基础限流",
+      "rateLimitOpsNav": "控制指令"
     }
   },
   "rateLimit": {
@@ -3366,11 +3381,12 @@
     "seconds": "秒",
     "basicControl": "基础控制",
     "coreThresholds": "核心阈值",
-    "planQps": "套餐 QPS",
-    "planBurst": "套餐突发",
+    "planQps": "全局 QPS",
+    "planBurst": "全局突发",
     "clientIpQps": "单 IP QPS",
     "clientIpBurst": "单 IP 突发",
-    "bandwidthMbps": "带宽（Mbps，0=不限）",
+    "bandwidthMbps": "带宽上限",
+    "bandwidthUnit": "Mbps（0 不限）",
     "apiOverridesSection": "接口覆盖",
     "apiOverridesHint": "",
     "apiOverridesEmptyHint": "",
@@ -3378,69 +3394,66 @@
     "fineGrainedOverrides": "接口速率覆盖",
     "addOverride": "添加",
     "pathPlaceholder": "/posts 或 product:8000000001",
-    "overrideExceedsPlan": "接口覆盖「{path}」的 QPS（{limit}）超过套餐速率（{planQps}），请调低后再保存",
+    "overrideExceedsPlan": "接口覆盖「{path}」的 QPS（{limit}）超过全局 QPS（{planQps}），请调低后再保存",
     "overrideInvalidLimit": "接口覆盖「{path}」的上限无效",
     "clientIpHint": "",
     "bandwidthHint": "",
     "enforcementNotice": "",
-    "opsTitle": "应急运维",
+    "opsTitle": "控制指令",
     "opsHint": "",
-    "denyForMinutes": "临时封禁（分钟）",
-    "quotaMultiplier": "临时配额系数",
-    "expiresInMinutes": "有效期（分钟）",
+    "issueCommand": "下发指令",
+    "commandType": "指令类型",
+    "denyForMinutes": "封禁时长",
+    "quotaMultiplier": "配额倍率",
+    "expiresInMinutes": "有效期",
+    "minutesUnit": "分钟",
+    "multiplierUnit": "倍",
     "reason": "原因（可选）",
-    "issueDeny": "下发封禁",
-    "issueQuota": "下发系数",
+    "issueDeny": "临时封禁",
+    "issueQuota": "临时调额",
     "issueRefresh": "刷新策略",
-    "activeCommands": "当前指令",
+    "activeCommands": "控制指令",
     "cancelCommand": "撤销",
+    "confirmIssue": "确认下发",
     "confirmDeny": "确认对该租户下发临时封禁？",
-    "confirmQuota": "确认对该租户下发临时配额系数？",
+    "confirmQuota": "确认对该租户下发临时配额倍率？",
     "confirmRefresh": "确认强制各网关立即刷新该租户策略快照？",
     "confirmCancel": "确认撤销该控制指令？",
     "noCommands": "暂无控制指令",
     "upstreamFooter": "通道容量在「上游供给 → 通道」配置。",
     "upstreamFooterLink": "前往上游供给",
-    "templates": {
-      "label": "套餐模板",
-      "hint": "",
-      "applied": "已套用「{name}」",
-      "trial": "试用（10 QPS）",
-      "standard": "标准（100 QPS）",
-      "premium": "高阶（1000 QPS）"
-    },
     "clusterNote": "限流配额按单个网关实例独立生效，集群总容量随网关副本数近似线性扩展",
     "reasons": {
       "title": "限流原因与配置入口",
       "hint": "",
       "goConfig": "去配置",
       "tenant_qps": {
-        "label": "套餐总速率",
-        "talk": "达客户套餐总速率 → 访问策略 · 套餐 QPS/突发"
+        "label": "全局总速率",
+        "talk": "达租户全局总速率 → 限流 · 全局 QPS / 突发"
       },
       "api_qps": {
         "label": "接口覆盖",
-        "talk": "达接口覆盖上限 → 访问策略 · 接口速率覆盖"
+        "talk": "达接口覆盖上限 → 限流 · 接口覆盖"
       },
       "client_ip_qps": {
         "label": "单 IP",
-        "talk": "单 IP 过快 → 访问策略 · 滥用防护 · 单 IP"
+        "talk": "单 IP 过快 → 限流 · 单 IP QPS / 突发"
       },
       "bandwidth": {
         "label": "带宽",
-        "talk": "带宽超限 → 访问策略 · 滥用防护 · 带宽"
+        "talk": "带宽超限 → 限流 · 带宽上限"
       },
       "deny_until": {
         "label": "临时拒绝",
-        "talk": "运维临时管制 → 访问策略 · 应急运维"
+        "talk": "临时封禁生效中 → 限流 · 控制指令"
       },
       "deny_all": {
         "label": "全拒",
-        "talk": "策略 deny_all → 访问策略 · 应急运维 / 刷新策略"
+        "talk": "策略 deny_all → 限流 · 控制指令 / 刷新策略"
       },
       "snapshot_stale": {
         "label": "快照过期",
-        "talk": "策略快照过期 → 应急运维强制刷新；检查 ratelimit 服务"
+        "talk": "策略快照过期 → 控制指令强制刷新；检查 ratelimit 服务"
       },
       "channel_qps": {
         "label": "通道容量",
@@ -3469,10 +3482,10 @@
     "statusActive": "生效中",
     "statusExpired": "已过期",
     "typeDeny": "临时封禁",
-    "typeQuota": "配额系数",
+    "typeQuota": "配额倍率",
     "typeRefresh": "刷新策略",
     "overrideInvalidBurst": "接口覆盖「{path}」的突发无效",
-    "overrideExceedsBurst": "接口覆盖「{path}」突发 {burst} 超过套餐突发 {planBurst}"
+    "overrideExceedsBurst": "接口覆盖「{path}」突发 {burst} 超过全局突发 {planBurst}"
   },
   "authorization": {
     "list": {
@@ -3491,7 +3504,9 @@
         "create": "新建",
         "modify": "修改",
         "revoke": "撤销",
-        "batchRevoke": "撤销授权"
+        "batchRevoke": "撤销授权",
+        "viewTenant": "租户详情",
+        "viewProduct": "产品详情"
       }
     },
     "config": {

@@ -208,23 +208,39 @@ export function CryptoSuiteSelect({
   );
 
   return (
-    <div className={`space-y-3 ${disabled ? "opacity-75" : ""}`}>
-      <SegmentedControl<CryptoSelectionMode>
-        value={selectionMode}
-        onChange={handleModeChange}
-        items={[
-          {
-            key: "suite",
-            label: t("tenant.transportEncryption.modes.suite"),
-            disabled,
-          },
-          {
-            key: "custom",
-            label: t("tenant.transportEncryption.modes.custom"),
-            disabled,
-          },
-        ]}
-      />
+    <div className={`space-y-3.5 ${disabled ? "opacity-65" : ""}`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl<CryptoSelectionMode>
+          value={selectionMode}
+          onChange={handleModeChange}
+          items={[
+            {
+              key: "suite",
+              label: t("tenant.transportEncryption.modes.suite"),
+              disabled,
+            },
+            {
+              key: "custom",
+              label: t("tenant.transportEncryption.modes.custom"),
+              disabled,
+            },
+          ]}
+        />
+
+        {selectionMode === "custom" && (
+          <div className="inline-flex items-center gap-2">
+            <Switch
+              checked={value.allowInsecure}
+              disabled={disabled || !canToggleInsecure}
+              onCheckedChange={handleAllowInsecureChange}
+              aria-label={t("tenant.transportEncryption.fields.allowInsecure")}
+            />
+            <span className="text-xs text-muted-foreground">
+              {t("tenant.transportEncryption.fields.allowInsecure")}
+            </span>
+          </div>
+        )}
+      </div>
 
       {selectionMode === "suite" ? (
         <FormField
@@ -242,7 +258,7 @@ export function CryptoSuiteSelect({
         </FormField>
       ) : (
         <div className="space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <FormField label={t("tenant.transportEncryption.fields.dataAlg")}>
               <Select
                 value={value.dataAlg ?? ""}
@@ -289,25 +305,6 @@ export function CryptoSuiteSelect({
           )}
         </div>
       )}
-
-      <div className="space-y-1">
-        <div className="flex items-center gap-2.5">
-          <Switch
-            checked={value.allowInsecure}
-            disabled={disabled || !canToggleInsecure}
-            onCheckedChange={handleAllowInsecureChange}
-            aria-label={t("tenant.transportEncryption.fields.allowInsecure")}
-          />
-          <span className="text-xs font-medium text-foreground">
-            {t("tenant.transportEncryption.fields.allowInsecure")}
-          </span>
-        </div>
-        <p className="text-[11px] text-warning-fg leading-snug">
-          {canToggleInsecure
-            ? t("tenant.transportEncryption.hints.allowInsecure")
-            : t("tenant.transportEncryption.hints.allowInsecureAdminOnly")}
-        </p>
-      </div>
     </div>
   );
 }

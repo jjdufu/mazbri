@@ -9,6 +9,7 @@ import {
   DataTablePage,
   ListQueryBar,
   StatusBadge,
+  TableRowActions,
   type DataTableColumn,
 } from "@/components/ui";
 import { usersCatalog } from "@/list-catalog/common-resources";
@@ -202,10 +203,11 @@ export function UsersPage() {
       {
         id: "username",
         header: t("userManagement.list.columns.username"),
-        minWidth: 84,
+        minWidth: 110,
+        textValue: (row) => row.username,
         cell: (row) => (
           <span
-            className="block max-w-[96px] truncate font-medium text-foreground"
+            className="block w-full truncate font-medium text-foreground"
             title={row.username}
           >
             {row.username}
@@ -215,10 +217,11 @@ export function UsersPage() {
       {
         id: "display_name",
         header: t("userManagement.list.columns.displayName"),
-        minWidth: 84,
+        minWidth: 110,
+        textValue: (row) => row.display_name || "",
         cell: (row) => (
           <span
-            className="block max-w-[96px] truncate text-foreground"
+            className="block w-full truncate text-foreground"
             title={row.display_name || undefined}
           >
             {row.display_name || EMPTY_PLACEHOLDER}
@@ -228,10 +231,11 @@ export function UsersPage() {
       {
         id: "email",
         header: t("userManagement.list.columns.email"),
-        minWidth: 140,
+        minWidth: 160,
+        textValue: (row) => row.email || "",
         cell: (row) => (
           <span
-            className="block max-w-[152px] truncate text-muted-foreground"
+            className="block w-full truncate text-muted-foreground"
             title={row.email || undefined}
           >
             {row.email || EMPTY_PLACEHOLDER}
@@ -241,9 +245,7 @@ export function UsersPage() {
       {
         id: "role",
         header: t("userManagement.list.columns.role"),
-        width: 92,
-        className: "px-2",
-        headerClassName: "px-2",
+        width: 100,
         cell: (row) => (
           <Badge variant={roleBadgeVariant(row.role)}>
             {getRoleLabel(row.role)}
@@ -253,10 +255,8 @@ export function UsersPage() {
       {
         id: "status",
         header: t("userManagement.list.columns.status"),
-        width: 68,
+        width: 84,
         align: "center",
-        className: "px-2",
-        headerClassName: "px-2",
         cell: (row) => (
           <StatusBadge
             status={row.is_active !== false ? "ACTIVE" : "DISABLED"}
@@ -271,10 +271,8 @@ export function UsersPage() {
       {
         id: "mfa_enabled",
         header: t("userManagement.list.columns.mfa"),
-        width: 74,
+        width: 88,
         align: "center",
-        className: "px-2",
-        headerClassName: "px-2",
         cell: (row) => (
           <Badge variant={row.mfa_enabled ? "success" : "neutral"}>
             {row.mfa_enabled
@@ -284,27 +282,10 @@ export function UsersPage() {
         ),
       },
       {
-        id: "mfa_required",
-        header: t("userManagement.list.columns.mfaRequired"),
-        width: 78,
-        align: "center",
-        className: "px-2",
-        headerClassName: "px-2",
-        cell: (row) => (
-          <Badge variant={row.mfa_required ? "warning" : "neutral"}>
-            {row.mfa_required
-              ? t("userManagement.status.policyOn")
-              : t("userManagement.status.policyOff")}
-          </Badge>
-        ),
-      },
-      {
         id: "last_login_at",
         header: t("userManagement.list.columns.lastLogin"),
-        minWidth: 132,
+        width: 164,
         mono: true,
-        className: "px-2",
-        headerClassName: "px-2",
         cell: (row) => (
           <span className="whitespace-nowrap text-[11px] tabular-nums">
             {row.last_login_at
@@ -314,53 +295,33 @@ export function UsersPage() {
         ),
       },
       {
-        id: "created_at",
-        header: t("userManagement.list.columns.createdAt"),
-        minWidth: 132,
-        mono: true,
-        className: "px-2",
-        headerClassName: "px-2",
-        cell: (row) => (
-          <span className="whitespace-nowrap text-[11px] tabular-nums">
-            {formatDateTime(row.created_at)}
-          </span>
-        ),
-      },
-      {
         id: "operations",
         header: t("common.fields.operations"),
-        width: 108,
+        width: 96,
         align: "right",
-        className: "px-2 pr-4",
-        headerClassName: "px-2 pr-4",
         cell: (row) => (
-          <div
-            className="inline-flex items-center justify-end gap-1"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => {
+          <TableRowActions
+            primary={{
+              key: "details",
+              label: t("common.actions.details"),
+              onClick: () => {
                 setSelectedAdmin(row);
                 setDetailOpen(true);
-              }}
-            >
-              {t("common.actions.details")}
-            </Button>
-            {row.role !== "R_ADMIN" && row.id !== currentUserId && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="text-muted-foreground hover:text-danger-fg hover:bg-danger-fg/10"
-                onClick={() => setDeleteTarget(row)}
-              >
-                {t("common.actions.delete")}
-              </Button>
-            )}
-          </div>
+              },
+            }}
+            secondary={
+              row.role !== "R_ADMIN" && row.id !== currentUserId
+                ? [
+                    {
+                      key: "delete",
+                      label: t("common.actions.delete"),
+                      danger: true,
+                      onClick: () => setDeleteTarget(row),
+                    },
+                  ]
+                : []
+            }
+          />
         ),
       },
     ],
@@ -393,10 +354,6 @@ export function UsersPage() {
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize);
           setPage(1);
-        }}
-        onRowClick={(row) => {
-          setSelectedAdmin(row);
-          setDetailOpen(true);
         }}
         filters={
           <ListQueryBar

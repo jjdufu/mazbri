@@ -7,6 +7,7 @@ import {
   Card,
   CopyableText,
   DataTablePage,
+  DetailKeyValueGrid,
   Drawer,
   EmptyState,
   EntityDetailLayout,
@@ -1090,6 +1091,7 @@ export function TraceDetailPage() {
 
         {bottomTab === "logs" ? (
           <DataTablePage
+            embedded
             columns={logColumns}
             data={calls}
             getRowId={(r, i) => `${r.request_id}-${i}`}
@@ -1102,6 +1104,7 @@ export function TraceDetailPage() {
           </div>
         ) : (
           <DataTablePage
+            embedded
             columns={billingColumns}
             data={billing}
             getRowId={(r, i) => `${r.request_id}-${r.event_id}-${i}`}
@@ -1151,44 +1154,59 @@ export function TraceDetailPage() {
       >
         {selected && detail && (
           <div className="space-y-4">
-            <dl className="divide-y divide-border-subtle rounded-lg border border-border overflow-hidden text-xs">
-              <SpanDescRow label={t("ops.traces.columns.duration")}>
-                <span className="font-mono-tech tabular-nums">
-                  {formatTraceMs(selected.duration_ns)}
-                </span>
-              </SpanDescRow>
-              {selected.child_count > 0 && (
-                <SpanDescRow label={t("ops.traces.detail.selfDuration")}>
-                  <span className="font-mono-tech tabular-nums">
-                    {formatTraceMs(selected.self_duration_ns)}
-                  </span>
-                </SpanDescRow>
-              )}
-              {selected.transit_req_ns !== null && (
-                <SpanDescRow label={t("ops.traces.detail.transitReq")}>
-                  <span className="font-mono-tech tabular-nums">
-                    {formatTraceMs(selected.transit_req_ns)}
-                  </span>
-                </SpanDescRow>
-              )}
-              {selected.transit_resp_ns !== null && (
-                <SpanDescRow label={t("ops.traces.detail.transitResp")}>
-                  <span className="font-mono-tech tabular-nums">
-                    {formatTraceMs(selected.transit_resp_ns)}
-                  </span>
-                </SpanDescRow>
-              )}
-              <SpanDescRow label={t("ops.traces.detail.offset")}>
-                <span className="font-mono-tech tabular-nums">
-                  {formatTraceMs(selected.start_ns - detail.start_ns)}
-                </span>
-              </SpanDescRow>
-              {selected.status_message && (
-                <SpanDescRow label={t("ops.traces.detail.status")}>
-                  {selected.status_message}
-                </SpanDescRow>
-              )}
-            </dl>
+            <DetailKeyValueGrid
+              variant="rows"
+              items={[
+                {
+                  key: "duration",
+                  label: t("ops.traces.columns.duration"),
+                  mono: true,
+                  valueClassName: "tabular-nums",
+                  value: formatTraceMs(selected.duration_ns),
+                },
+                selected.child_count > 0
+                  ? {
+                      key: "selfDuration",
+                      label: t("ops.traces.detail.selfDuration"),
+                      mono: true,
+                      valueClassName: "tabular-nums",
+                      value: formatTraceMs(selected.self_duration_ns),
+                    }
+                  : null,
+                selected.transit_req_ns !== null
+                  ? {
+                      key: "transitReq",
+                      label: t("ops.traces.detail.transitReq"),
+                      mono: true,
+                      valueClassName: "tabular-nums",
+                      value: formatTraceMs(selected.transit_req_ns),
+                    }
+                  : null,
+                selected.transit_resp_ns !== null
+                  ? {
+                      key: "transitResp",
+                      label: t("ops.traces.detail.transitResp"),
+                      mono: true,
+                      valueClassName: "tabular-nums",
+                      value: formatTraceMs(selected.transit_resp_ns),
+                    }
+                  : null,
+                {
+                  key: "offset",
+                  label: t("ops.traces.detail.offset"),
+                  mono: true,
+                  valueClassName: "tabular-nums",
+                  value: formatTraceMs(selected.start_ns - detail.start_ns),
+                },
+                selected.status_message
+                  ? {
+                      key: "status",
+                      label: t("ops.traces.detail.status"),
+                      value: selected.status_message,
+                    }
+                  : null,
+              ]}
+            />
 
             <Tabs
               value={panelTab}
@@ -1238,26 +1256,34 @@ export function TraceDetailPage() {
 
                     {showTechAttrs && (
                       <div className="space-y-3 pl-1">
-                        <dl className="divide-y divide-border-subtle rounded-lg border border-border overflow-hidden text-xs">
-                          <SpanDescRow label={t("ops.traces.detail.spanId")}>
-                            <CopyableText value={selected.span_id} mono />
-                          </SpanDescRow>
-                          <SpanDescRow label={t("ops.traces.detail.parentSpan")}>
-                            {selected.parent_span_id ? (
-                              <CopyableText
-                                value={selected.parent_span_id}
-                                mono
-                              />
-                            ) : (
-                              "—"
-                            )}
-                          </SpanDescRow>
-                          <SpanDescRow label="Kind">
-                            <span className="font-mono-tech">
-                              {selected.span_kind}
-                            </span>
-                          </SpanDescRow>
-                        </dl>
+                        <DetailKeyValueGrid
+                          variant="rows"
+                          items={[
+                            {
+                              key: "spanId",
+                              label: t("ops.traces.detail.spanId"),
+                              value: <CopyableText value={selected.span_id} mono />,
+                            },
+                            {
+                              key: "parentSpan",
+                              label: t("ops.traces.detail.parentSpan"),
+                              value: selected.parent_span_id ? (
+                                <CopyableText
+                                  value={selected.parent_span_id}
+                                  mono
+                                />
+                              ) : (
+                                "—"
+                              ),
+                            },
+                            {
+                              key: "kind",
+                              label: "Kind",
+                              mono: true,
+                              value: selected.span_kind,
+                            },
+                          ]}
+                        />
                         {Object.keys(splitAttrs.technical).length > 0 && (
                           <KeyValueList value={splitAttrs.technical} />
                         )}
@@ -1362,22 +1388,5 @@ export function TraceDetailPage() {
         )}
       </Drawer>
     </EntityDetailLayout>
-  );
-}
-
-function SpanDescRow({
-  label,
-  children,
-}: {
-  label: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="grid grid-cols-12 gap-2 px-3 py-1.5">
-      <dt className="col-span-4 text-muted-foreground">{label}</dt>
-      <dd className="col-span-8 min-w-0 text-foreground break-words">
-        {children}
-      </dd>
-    </div>
   );
 }

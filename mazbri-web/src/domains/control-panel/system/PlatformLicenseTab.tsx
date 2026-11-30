@@ -15,6 +15,7 @@ import {
 } from "@/api/authorizations";
 import {
   Button,
+  DetailKeyValueGrid,
   EmptyState,
   SettingRow,
   SettingsSectionCard,
@@ -359,33 +360,23 @@ export function PlatformLicenseTab() {
             <span>{t("layout.loading")}</span>
           </div>
         ) : summaryRows.length > 0 ? (
-          <dl className="border border-border rounded-lg overflow-hidden divide-y divide-border text-xs">
-            {summaryRows.map((row) => (
-              <div
-                key={row.label}
-                className="grid grid-cols-[128px_1fr] items-center gap-3 px-3.5 py-2.5"
-              >
-                <dt className="text-muted-foreground font-medium">
-                  {row.label}
-                </dt>
-                <dd
-                  className={cn(
-                    "text-foreground break-all",
-                    row.mono && "font-mono-tech tabular-nums",
-                  )}
-                >
-                  {row.isStatus ? (
-                    <StatusBadge
-                      status={row.statusCode ?? ""}
-                      label={row.value}
-                    />
-                  ) : (
-                    row.value
-                  )}
-                </dd>
-              </div>
-            ))}
-          </dl>
+          <DetailKeyValueGrid
+            variant="rows"
+            items={summaryRows.map((row) => ({
+              key: row.label,
+              label: row.label,
+              mono: Boolean(row.mono),
+              valueClassName: row.mono ? "tabular-nums break-all" : "break-all",
+              value: row.isStatus ? (
+                <StatusBadge
+                  status={row.statusCode ?? ""}
+                  label={row.value}
+                />
+              ) : (
+                row.value
+              ),
+            }))}
+          />
         ) : (
           <EmptyState
             title={t(

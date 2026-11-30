@@ -1865,7 +1865,7 @@ export function ToastHost() {
     <div
       data-slot="toast-host"
       aria-live="polite"
-      className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] flex flex-col items-center gap-2 pointer-events-none w-full max-w-md px-4"
+      className="fixed bottom-4 right-4 z-[100] flex flex-col items-end gap-2 pointer-events-none max-w-[min(24rem,calc(100vw-2rem))]"
     >
       {items.map((item) => (
         <div

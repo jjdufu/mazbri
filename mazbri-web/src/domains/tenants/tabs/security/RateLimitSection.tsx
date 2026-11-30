@@ -2,13 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import {
   AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  Gauge,
+  HelpCircle,
   Info,
   Plus,
   RefreshCw,
   Save,
+  Send,
   Trash2,
 } from "lucide-react";
 import {
@@ -19,15 +18,19 @@ import {
   updateTenantRateLimitConfig,
 } from "@/api/tenant";
 import {
-  ActionChip,
   Badge,
   Button,
   ConfirmDialog,
-  EntityDetailCard,
+  DetailFormSection,
+  Drawer,
+  FormField,
+  FormFieldRow,
+  FormModal,
   IconButton,
   Input,
   Modal,
   NumberInput,
+  SegmentedControl,
   Switch,
   Tooltip,
   cn,
@@ -43,10 +46,8 @@ import { HttpError } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isBizRole } from "@/utils/ops/roles";
 import {
-  PLAN_RATE_TEMPLATES,
   RATE_LIMIT_REASON_GUIDE,
   reasonNavLocation,
-  type PlanRateTemplate,
 } from "@/utils/rate-limit-reason";
 import { logger } from "@/utils/sys/logger";
 import {
@@ -60,11 +61,7 @@ export interface RateLimitSectionProps {
   tenantCode: string;
 }
 
-type PendingOpsAction =
-  | { type: "deny" }
-  | { type: "quota" }
-  | { type: "refresh" }
-  | { type: "cancel"; row: RateLimitControlCommand };
+type IssueCommandKind = "deny" | "quota" | "refresh";
 
 export function RateLimitSection({ tenantCode }: RateLimitSectionProps) {
   const { t } = useT();
@@ -92,17 +89,20 @@ export function RateLimitSection({ tenantCode }: RateLimitSectionProps) {
   >([]);
 
   const [commands, setCommands] = useState<RateLimitControlCommand[]>([]);
+
+  // Issue command modal state
+  const [issueOpen, setIssueOpen] = useState(false);
+  const [commandKind, setCommandKind] = useState<IssueCommandKind>("deny");
   const [denyMinutes, setDenyMinutes] = useState(5);
   const [quotaMultiplier, setQuotaMultiplier] = useState(0.5);
   const [quotaExpiresMinutes, setQuotaExpiresMinutes] = useState(60);
   const [commandReason, setCommandReason] = useState("");
 
-  const [apiOverridesExpanded, setApiOverridesExpanded] = useState(false);
-  const [opsExpanded, setOpsExpanded] = useState(false);
-  const [reasonGuideExpanded, setReasonGuideExpanded] = useState(false);
+  const [cancelTarget, setCancelTarget] =
+    useState<RateLimitControlCommand | null>(null);
 
+  const [guideDrawerOpen, setGuideDrawerOpen] = useState(false);
   const [conflictText, setConflictText] = useState<string | null>(null);
-  const [pendingOps, setPendingOps] = useState<PendingOpsAction | null>(null);
 
   const applyConfig = useCallback((config: TenantRateLimitConfig) => {
     const tenantQps = config.max_concurrent;
@@ -199,22 +199,6 @@ export function RateLimitSection({ tenantCode }: RateLimitSectionProps) {
     );
   };
 
-  const handleApplyTemplate = (tpl: PlanRateTemplate) => {
-    setEnabled(tpl.enabled);
-    setMaxConcurrent(tpl.max_concurrent);
-    setBurstSize(tpl.burst_size);
-    setMaxBandwidthMbps(tpl.max_bandwidth_mbps);
-    setClientIpQps(tpl.client_ip_qps ?? tpl.max_concurrent);
-    setClientIpBurst(tpl.client_ip_burst ?? tpl.burst_size);
-    setClientIpManuallyEdited(false);
-    if (tpl.clearApiLimits) {
-      setApiLimits([]);
-    }
-    showSuccessToast(
-      t("rateLimit.templates.applied", { name: t(tpl.nameKey) }),
-    );
-  };
-
   const validateApiOverrides = (): boolean => {
     for (const item of apiLimits) {
       const path = item.path.trim();
@@ -254,7 +238,6 @@ export function RateLimitSection({ tenantCode }: RateLimitSectionProps) {
   const handleSave = async () => {
     if (saving || !canWrite) return;
     if (!validateApiOverrides()) {
-      setApiOverridesExpanded(true);
       return;
     }
 
@@ -299,198 +282,171 @@ export function RateLimitSection({ tenantCode }: RateLimitSectionProps) {
     }
   };
 
-  const handleConfirmOps = async () => {
-    if (!pendingOps || opsBusy) return;
+  const handleOpenIssueModal = () => {
+    setCommandKind("deny");
+    setDenyMinutes(5);
+    setQuotaMultiplier(0.5);
+    setQuotaExpiresMinutes(60);
+    setCommandReason("");
+    setIssueOpen(true);
+  };
+
+  const handleSubmitCommand = async () => {
+    if (opsBusy) return;
     setOpsBusy(true);
     try {
-      if (pendingOps.type === "deny") {
+      if (commandKind === "deny") {
         await createTenantRateLimitCommand(tenantCode, {
           command_type: "deny_until",
           deny_for_secs: Math.round(denyMinutes * 60),
           reason: commandReason.trim() || undefined,
         });
-      } else if (pendingOps.type === "quota") {
+      } else if (commandKind === "quota") {
         await createTenantRateLimitCommand(tenantCode, {
           command_type: "quota_correction",
           quota_multiplier: quotaMultiplier,
           expires_in_secs: Math.round(quotaExpiresMinutes * 60),
           reason: commandReason.trim() || undefined,
         });
-      } else if (pendingOps.type === "refresh") {
+      } else {
         await createTenantRateLimitCommand(tenantCode, {
           command_type: "refresh_policy",
           reason: commandReason.trim() || undefined,
         });
-      } else if (pendingOps.type === "cancel") {
-        await cancelTenantRateLimitCommand(tenantCode, pendingOps.row.id);
       }
-      setPendingOps(null);
+      showSuccessToast(t("common.feedback.saveSuccess"));
+      setIssueOpen(false);
       await loadCommands();
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to execute rate limit command:", error);
+        logger.error("Failed to issue rate limit command:", error);
       }
     } finally {
       setOpsBusy(false);
     }
   };
 
-  const pendingOpsDescription = useMemo(() => {
-    if (!pendingOps) return "";
-    if (pendingOps.type === "deny") return t("rateLimit.confirmDeny");
-    if (pendingOps.type === "quota") return t("rateLimit.confirmQuota");
-    if (pendingOps.type === "refresh") return t("rateLimit.confirmRefresh");
-    return t("rateLimit.confirmCancel");
-  }, [pendingOps, t]);
+  const handleConfirmCancel = async () => {
+    if (!cancelTarget || opsBusy) return;
+    setOpsBusy(true);
+    try {
+      await cancelTenantRateLimitCommand(tenantCode, cancelTarget.id);
+      setCancelTarget(null);
+      await loadCommands();
+    } catch (error) {
+      if (!isMfaStepUpCancelled(error)) {
+        logger.error("Failed to cancel rate limit command:", error);
+      }
+    } finally {
+      setOpsBusy(false);
+    }
+  };
 
   return (
-    <EntityDetailCard
-      title={
-        <span className="inline-flex items-center gap-1.5">
-          <span>{t("rateLimit.title")}</span>
-          <Tooltip content={t("rateLimit.clusterNote")}>
-            <span className="inline-flex text-muted-foreground hover:text-foreground cursor-help">
-              <Info className="h-3.5 w-3.5" />
-            </span>
-          </Tooltip>
-        </span>
-      }
-      icon={<Gauge className="h-4 w-4" />}
-      testId="tenant-rate-limit-card"
-      actions={
-        canWrite ? (
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            loading={saving}
-            disabled={loading}
-            onClick={() => void handleSave()}
-          >
-            <Save className="h-3.5 w-3.5" />
-            {t("common.actions.save")}
-          </Button>
-        ) : undefined
-      }
+    <div
+      className="space-y-6 pb-6 min-w-0"
+      data-testid="tenant-rate-limit-card"
     >
-      <div className="space-y-4">
-        {/* Enable Plan */}
-        <div className="flex items-center justify-between gap-4 rounded-md border border-border-subtle px-3 py-2.5">
-          <span className="text-xs font-medium text-foreground">
-            {t("rateLimit.enablePlan")}
-          </span>
-          <Switch
-            checked={enabled}
-            disabled={!canWrite}
-            onCheckedChange={setEnabled}
-            aria-label={t("rateLimit.enablePlan")}
-          />
-        </div>
-
-        {/* Plan Templates — Single non-wrapping row */}
-        {canWrite && (
-          <div className="flex items-center justify-between gap-3 border-t border-border-subtle pt-3">
-            <span className="shrink-0 whitespace-nowrap text-xs font-medium text-foreground">
-              {t("rateLimit.templates.label")}
-            </span>
-            <div
-              className="flex flex-nowrap items-center gap-1.5 overflow-x-auto"
-              data-testid="rate-limit-templates-row"
-            >
-              {PLAN_RATE_TEMPLATES.map((tpl) => (
-                <ActionChip
-                  key={tpl.id}
-                  size="sm"
-                  className="whitespace-nowrap shrink-0"
-                  onClick={() => handleApplyTemplate(tpl)}
-                >
-                  {t(tpl.nameKey)}
-                </ActionChip>
-              ))}
-            </div>
+      {/* 1. Base Rate Limit Policy */}
+      <DetailFormSection
+        title={t("tenant.overview360.rateLimitQuotaNav")}
+        titleExtra={
+          <div className="inline-flex items-center gap-1">
+            <Tooltip content={t("rateLimit.clusterNote")}>
+              <span className="inline-flex text-muted-foreground hover:text-foreground cursor-help">
+                <Info className="h-3.5 w-3.5" />
+              </span>
+            </Tooltip>
+            <Tooltip content={t("rateLimit.reasons.title")}>
+              <IconButton
+                size="sm"
+                onClick={() => setGuideDrawerOpen(true)}
+                aria-label={t("rateLimit.reasons.title")}
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+              </IconButton>
+            </Tooltip>
           </div>
-        )}
+        }
+      >
+        <div className="space-y-3.5">
+          <FormFieldRow label={t("rateLimit.enablePlan")}>
+            <Switch
+              checked={enabled}
+              disabled={!canWrite}
+              onCheckedChange={setEnabled}
+              aria-label={t("rateLimit.enablePlan")}
+            />
+          </FormFieldRow>
 
-        {/* Threshold Settings */}
-        <div
-          className={cn(
-            "space-y-3 border-t border-border-subtle pt-3 transition-opacity",
-            (!enabled || !canWrite) && "opacity-60",
-          )}
-        >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-foreground">
-                {t("rateLimit.planQps")}
-              </span>
-              <NumberInput
-                value={maxConcurrent}
-                min={1}
-                step={10}
-                disabled={!enabled || !canWrite}
-                onChange={handleTenantQpsChange}
-                className="w-32"
-                aria-label={t("rateLimit.planQps")}
-              />
+          <div
+            className={cn(
+              "space-y-3.5 transition-opacity",
+              (!enabled || !canWrite) && "opacity-60",
+            )}
+          >
+            <div className="grid grid-cols-1 gap-x-8 gap-y-3.5 lg:grid-cols-2 max-w-3xl">
+              <FormFieldRow label={t("rateLimit.planQps")}>
+                <NumberInput
+                  value={maxConcurrent}
+                  min={1}
+                  step={10}
+                  disabled={!enabled || !canWrite}
+                  onChange={handleTenantQpsChange}
+                  className="w-32"
+                  aria-label={t("rateLimit.planQps")}
+                />
+              </FormFieldRow>
+
+              <FormFieldRow label={t("rateLimit.planBurst")}>
+                <NumberInput
+                  value={burstSize}
+                  min={1}
+                  step={10}
+                  disabled={!enabled || !canWrite}
+                  onChange={handleTenantBurstChange}
+                  className="w-32"
+                  aria-label={t("rateLimit.planBurst")}
+                />
+              </FormFieldRow>
+
+              <FormFieldRow label={t("rateLimit.clientIpQps")}>
+                <NumberInput
+                  value={clientIpQps}
+                  min={1}
+                  max={maxConcurrent > 0 ? maxConcurrent : undefined}
+                  step={10}
+                  disabled={!enabled || !canWrite}
+                  onChange={(next) => {
+                    setClientIpManuallyEdited(true);
+                    setClientIpQps(Math.min(next, maxConcurrent));
+                  }}
+                  className="w-32"
+                  aria-label={t("rateLimit.clientIpQps")}
+                />
+              </FormFieldRow>
+
+              <FormFieldRow label={t("rateLimit.clientIpBurst")}>
+                <NumberInput
+                  value={clientIpBurst}
+                  min={1}
+                  max={burstSize > 0 ? burstSize : undefined}
+                  step={10}
+                  disabled={!enabled || !canWrite}
+                  onChange={(next) => {
+                    setClientIpManuallyEdited(true);
+                    setClientIpBurst(Math.min(next, burstSize));
+                  }}
+                  className="w-32"
+                  aria-label={t("rateLimit.clientIpBurst")}
+                />
+              </FormFieldRow>
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-foreground">
-                {t("rateLimit.planBurst")}
-              </span>
-              <NumberInput
-                value={burstSize}
-                min={1}
-                step={10}
-                disabled={!enabled || !canWrite}
-                onChange={handleTenantBurstChange}
-                className="w-32"
-                aria-label={t("rateLimit.planBurst")}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-foreground">
-                {t("rateLimit.clientIpQps")}
-              </span>
-              <NumberInput
-                value={clientIpQps}
-                min={1}
-                max={maxConcurrent > 0 ? maxConcurrent : undefined}
-                step={10}
-                disabled={!enabled || !canWrite}
-                onChange={(next) => {
-                  setClientIpManuallyEdited(true);
-                  setClientIpQps(Math.min(next, maxConcurrent));
-                }}
-                className="w-32"
-                aria-label={t("rateLimit.clientIpQps")}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-foreground">
-                {t("rateLimit.clientIpBurst")}
-              </span>
-              <NumberInput
-                value={clientIpBurst}
-                min={1}
-                max={burstSize > 0 ? burstSize : undefined}
-                step={10}
-                disabled={!enabled || !canWrite}
-                onChange={(next) => {
-                  setClientIpManuallyEdited(true);
-                  setClientIpBurst(Math.min(next, burstSize));
-                }}
-                className="w-32"
-                aria-label={t("rateLimit.clientIpBurst")}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2 sm:col-span-2">
-              <span className="text-xs text-foreground">
-                {t("rateLimit.bandwidthMbps")}
-              </span>
+            <FormFieldRow
+              label={t("rateLimit.bandwidthMbps")}
+              unit={t("rateLimit.bandwidthUnit")}
+            >
               <NumberInput
                 value={maxBandwidthMbps}
                 min={0}
@@ -500,413 +456,411 @@ export function RateLimitSection({ tenantCode }: RateLimitSectionProps) {
                 className="w-32"
                 aria-label={t("rateLimit.bandwidthMbps")}
               />
-            </div>
-          </div>
-
-          {/* Collapsible API Overrides */}
-          <div className="overflow-hidden rounded-md border border-border">
-            <button
-              type="button"
-              disabled={!enabled || !canWrite}
-              onClick={() => setApiOverridesExpanded((v) => !v)}
-              className="flex w-full items-center gap-1.5 bg-muted/30 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-hover-bg disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer"
-            >
-              {apiOverridesExpanded ? (
-                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-              )}
-              <span>{t("rateLimit.apiOverridesSection")}</span>
-              {apiLimits.length > 0 && (
-                <Badge variant="neutral">{apiLimits.length}</Badge>
-              )}
-            </button>
-
-            {apiOverridesExpanded && (
-              <div className="space-y-2 border-t border-border p-3">
-                {canWrite && (
-                  <div className="flex justify-end">
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      disabled={!enabled}
-                      onClick={() =>
-                        setApiLimits((prev) => [
-                          ...prev,
-                          {
-                            path: "",
-                            qps: Math.min(1000, maxConcurrent),
-                            burst: Math.min(1000, burstSize),
-                          },
-                        ])
-                      }
-                    >
-                      <Plus className="h-3 w-3" />
-                      {t("rateLimit.addOverride")}
-                    </Button>
-                  </div>
-                )}
-
-                {apiLimits.length === 0 ? (
-                  <div className="py-3 text-center text-xs text-muted-foreground">
-                    {t("rateLimit.apiOverridesEmpty")}
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto rounded-md border border-border">
-                    <table className="w-full border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-border bg-muted/45 text-muted-foreground">
-                          <th className="h-8 px-2 text-left font-medium">
-                            {t("rateLimit.columns.path")}
-                          </th>
-                          <th className="h-8 w-28 px-2 text-left font-medium">
-                            {t("rateLimit.columns.qps")}
-                          </th>
-                          <th className="h-8 w-28 px-2 text-left font-medium">
-                            {t("rateLimit.columns.burst")}
-                          </th>
-                          {canWrite && (
-                            <th className="h-8 w-10 px-2 text-center font-medium">
-                              {t("rateLimit.columns.operations")}
-                            </th>
-                          )}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border-subtle">
-                        {apiLimits.map((row, idx) => (
-                          <tr key={idx}>
-                            <td className="px-2 py-1.5">
-                              <Input
-                                value={row.path}
-                                disabled={!enabled || !canWrite}
-                                onChange={(e) =>
-                                  setApiLimits((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx
-                                        ? { ...item, path: e.target.value }
-                                        : item,
-                                    ),
-                                  )
-                                }
-                                placeholder={t("rateLimit.pathPlaceholder")}
-                                className="font-mono-tech"
-                              />
-                            </td>
-                            <td className="px-2 py-1.5">
-                              <NumberInput
-                                value={row.qps}
-                                min={1}
-                                max={
-                                  maxConcurrent > 0 ? maxConcurrent : undefined
-                                }
-                                disabled={!enabled || !canWrite}
-                                onChange={(next) =>
-                                  setApiLimits((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx ? { ...item, qps: next } : item,
-                                    ),
-                                  )
-                                }
-                                aria-label={t("rateLimit.columns.qps")}
-                              />
-                            </td>
-                            <td className="px-2 py-1.5">
-                              <NumberInput
-                                value={row.burst}
-                                min={1}
-                                max={burstSize > 0 ? burstSize : undefined}
-                                disabled={!enabled || !canWrite}
-                                onChange={(next) =>
-                                  setApiLimits((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx
-                                        ? { ...item, burst: next }
-                                        : item,
-                                    ),
-                                  )
-                                }
-                                aria-label={t("rateLimit.columns.burst")}
-                              />
-                            </td>
-                            {canWrite && (
-                              <td className="px-2 py-1.5 text-center">
-                                <IconButton
-                                  size="sm"
-                                  disabled={!enabled}
-                                  aria-label={t("common.actions.delete")}
-                                  onClick={() =>
-                                    setApiLimits((prev) =>
-                                      prev.filter((_, i) => i !== idx),
-                                    )
-                                  }
-                                  className="text-danger-fg hover:text-danger-fg"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </IconButton>
-                              </td>
-                            )}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            )}
+            </FormFieldRow>
           </div>
         </div>
+      </DetailFormSection>
 
-        {/* Emergency Ops Panel */}
-        {canWrite && (
-          <div className="overflow-hidden rounded-md border border-border">
-            <button
+      {/* 2. Per-API Path Overrides */}
+      <DetailFormSection
+        title={t("rateLimit.apiOverridesSection")}
+        titleExtra={
+          apiLimits.length > 0 ? (
+            <Badge variant="neutral">{apiLimits.length}</Badge>
+          ) : undefined
+        }
+        divider
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">
+            {apiLimits.length === 0 ? t("rateLimit.apiOverridesEmpty") : ""}
+          </span>
+          {canWrite && (
+            <Button
               type="button"
-              onClick={() => setOpsExpanded((v) => !v)}
-              className="flex w-full items-center gap-1.5 bg-muted/30 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-hover-bg cursor-pointer"
+              variant="outline"
+              size="xs"
+              disabled={!enabled}
+              onClick={() =>
+                setApiLimits((prev) => [
+                  ...prev,
+                  {
+                    path: "",
+                    qps: Math.min(1000, maxConcurrent),
+                    burst: Math.min(1000, burstSize),
+                  },
+                ])
+              }
             >
-              {opsExpanded ? (
-                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-              )}
-              <span>{t("rateLimit.opsTitle")}</span>
-              {activeCommandCount > 0 && (
-                <Badge variant="warning">{activeCommandCount}</Badge>
-              )}
-            </button>
-
-            {opsExpanded && (
-              <div className="space-y-3 border-t border-border p-3">
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    loading={commandsLoading}
-                    onClick={() => void loadCommands()}
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    {t("common.actions.refresh")}
-                  </Button>
-                </div>
-
-                <div className="space-y-2 rounded-md border border-border-subtle p-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <NumberInput
-                      value={denyMinutes}
-                      min={1}
-                      max={1440}
-                      step={5}
-                      onChange={setDenyMinutes}
-                      className="w-28"
-                      aria-label={t("rateLimit.denyForMinutes")}
-                    />
-                    <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-                      {t("rateLimit.denyForMinutes")}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      loading={opsBusy}
-                      onClick={() => setPendingOps({ type: "deny" })}
-                    >
-                      {t("rateLimit.issueDeny")}
-                    </Button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <NumberInput
-                      value={quotaMultiplier}
-                      min={0.1}
-                      max={10}
-                      step={0.1}
-                      onChange={setQuotaMultiplier}
-                      className="w-28"
-                      aria-label={t("rateLimit.quotaMultiplier")}
-                    />
-                    <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-                      {t("rateLimit.quotaMultiplier")}
-                    </span>
-                    <NumberInput
-                      value={quotaExpiresMinutes}
-                      min={1}
-                      max={10080}
-                      step={10}
-                      onChange={setQuotaExpiresMinutes}
-                      className="w-28"
-                      aria-label={t("rateLimit.expiresInMinutes")}
-                    />
-                    <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-                      {t("rateLimit.expiresInMinutes")}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="warning"
-                      size="sm"
-                      loading={opsBusy}
-                      onClick={() => setPendingOps({ type: "quota" })}
-                    >
-                      {t("rateLimit.issueQuota")}
-                    </Button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      value={commandReason}
-                      onChange={(e) => setCommandReason(e.target.value)}
-                      placeholder={t("rateLimit.reason")}
-                      className="min-w-[160px] flex-1"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      loading={opsBusy}
-                      onClick={() => setPendingOps({ type: "refresh" })}
-                    >
-                      {t("rateLimit.issueRefresh")}
-                    </Button>
-                  </div>
-                </div>
-
-                {commands.length === 0 ? (
-                  <div className="py-3 text-center text-xs text-muted-foreground">
-                    {t("rateLimit.noCommands")}
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto rounded-md border border-border">
-                    <table className="w-full border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-border bg-muted/45 text-muted-foreground">
-                          <th className="h-8 px-2.5 text-left font-medium">
-                            {t("rateLimit.columns.type")}
-                          </th>
-                          <th className="h-8 px-2.5 text-left font-medium">
-                            {t("rateLimit.columns.status")}
-                          </th>
-                          <th className="h-8 px-2.5 text-left font-medium">
-                            {t("rateLimit.columns.expires")}
-                          </th>
-                          <th className="h-8 px-2.5 text-left font-medium">
-                            {t("rateLimit.columns.created")}
-                          </th>
-                          <th className="h-8 px-2.5 text-right font-medium">
-                            {t("rateLimit.columns.operations")}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border-subtle">
-                        {commands.map((row) => (
-                          <tr key={row.id}>
-                            <td className="px-2.5 py-2">
-                              {commandTypeLabel(row.command_type)}
-                            </td>
-                            <td className="px-2.5 py-2">
-                              <Badge
-                                variant={
-                                  row.status === "active"
-                                    ? "success"
-                                    : "neutral"
-                                }
-                              >
-                                {row.status === "active"
-                                  ? t("rateLimit.statusActive")
-                                  : t("rateLimit.statusExpired")}
-                              </Badge>
-                            </td>
-                            <td className="px-2.5 py-2 font-mono-tech">
-                              {formatTime(row.expires_at)}
-                            </td>
-                            <td className="px-2.5 py-2 font-mono-tech">
-                              {formatTime(row.created_at)}
-                            </td>
-                            <td className="px-2.5 py-2 text-right">
-                              {row.status === "active" && (
-                                <Button
-                                  type="button"
-                                  variant="link"
-                                  size="xs"
-                                  className="text-danger-fg hover:text-danger-fg"
-                                  loading={opsBusy}
-                                  onClick={() =>
-                                    setPendingOps({ type: "cancel", row })
-                                  }
-                                >
-                                  {t("rateLimit.cancelCommand")}
-                                </Button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Reason Guide */}
-        <div className="overflow-hidden rounded-md border border-border">
-          <button
-            type="button"
-            onClick={() => setReasonGuideExpanded((v) => !v)}
-            className="flex w-full items-center gap-1.5 bg-muted/30 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-hover-bg cursor-pointer"
-          >
-            {reasonGuideExpanded ? (
-              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-            )}
-            <span>{t("rateLimit.reasons.title")}</span>
-          </button>
-
-          {reasonGuideExpanded && (
-            <div className="divide-y divide-border-subtle border-t border-border px-3 py-1">
-              {RATE_LIMIT_REASON_GUIDE.map((item) => {
-                const loc = reasonNavLocation(item.target, tenantCode);
-                const to = loc.query?.tab
-                  ? `${loc.path}?tab=${encodeURIComponent(loc.query.tab)}`
-                  : loc.path;
-                return (
-                  <div
-                    key={item.reason}
-                    className="flex flex-wrap items-center gap-2 py-2 text-xs"
-                  >
-                    <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono-tech text-[11px] text-primary">
-                      {item.reason}
-                    </code>
-                    <span className="min-w-0 flex-1 text-muted-foreground">
-                      {t(item.talkKey)}
-                    </span>
-                    <Link
-                      to={to}
-                      className="shrink-0 font-medium text-primary hover:underline"
-                    >
-                      {t("rateLimit.reasons.goConfig")}
-                    </Link>
-                  </div>
-                );
-              })}
-            </div>
+              <Plus className="h-3.5 w-3.5" />
+              {t("rateLimit.addOverride")}
+            </Button>
           )}
         </div>
 
+        {apiLimits.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-border-subtle text-muted-foreground">
+                  <th className="h-8 pr-3 text-left font-medium">
+                    {t("rateLimit.columns.path")}
+                  </th>
+                  <th className="h-8 w-36 px-3 text-left font-medium">
+                    {t("rateLimit.columns.qps")}
+                  </th>
+                  <th className="h-8 w-36 px-3 text-left font-medium">
+                    {t("rateLimit.columns.burst")}
+                  </th>
+                  {canWrite && (
+                    <th className="h-8 w-12 pl-2 text-center font-medium">
+                      {t("rateLimit.columns.operations")}
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-subtle/60">
+                {apiLimits.map((row, idx) => (
+                  <tr key={idx}>
+                    <td className="py-2 pr-3">
+                      <Input
+                        value={row.path}
+                        disabled={!enabled || !canWrite}
+                        onChange={(e) =>
+                          setApiLimits((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? { ...item, path: e.target.value }
+                                : item,
+                            ),
+                          )
+                        }
+                        placeholder={t("rateLimit.pathPlaceholder")}
+                        className="font-mono-tech"
+                      />
+                    </td>
+                    <td className="px-3 py-2">
+                      <NumberInput
+                        value={row.qps}
+                        min={1}
+                        max={maxConcurrent > 0 ? maxConcurrent : undefined}
+                        disabled={!enabled || !canWrite}
+                        onChange={(next) =>
+                          setApiLimits((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, qps: next } : item,
+                            ),
+                          )
+                        }
+                        className="w-28"
+                        aria-label={t("rateLimit.columns.qps")}
+                      />
+                    </td>
+                    <td className="px-3 py-2">
+                      <NumberInput
+                        value={row.burst}
+                        min={1}
+                        max={burstSize > 0 ? burstSize : undefined}
+                        disabled={!enabled || !canWrite}
+                        onChange={(next) =>
+                          setApiLimits((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, burst: next } : item,
+                            ),
+                          )
+                        }
+                        className="w-28"
+                        aria-label={t("rateLimit.columns.burst")}
+                      />
+                    </td>
+                    {canWrite && (
+                      <td className="py-2 pl-2 text-center">
+                        <IconButton
+                          size="sm"
+                          disabled={!enabled}
+                          aria-label={t("common.actions.delete")}
+                          onClick={() =>
+                            setApiLimits((prev) =>
+                              prev.filter((_, i) => i !== idx),
+                            )
+                          }
+                          className="text-danger-fg hover:text-danger-fg"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </IconButton>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </DetailFormSection>
 
-      </div>
+      {/* Unified Save for Persistent Rate Limit Config (Base + API Overrides) */}
+      {canWrite && (
+        <div className="grid grid-cols-1 gap-x-8 md:grid-cols-[200px_minmax(0,1fr)]">
+          <div />
+          <div>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={saving}
+              disabled={loading}
+              onClick={() => void handleSave()}
+              data-testid="tenant-rate-limit-save-btn"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {t("common.actions.save")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* 3. Runtime Control Commands (Immediate actions via Modal) */}
+      {canWrite && (
+        <DetailFormSection
+          title={t("rateLimit.activeCommands")}
+          titleExtra={
+            activeCommandCount > 0 ? (
+              <Badge variant="warning">{activeCommandCount}</Badge>
+            ) : undefined
+          }
+          divider
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">
+              {commands.length === 0 ? t("rateLimit.noCommands") : ""}
+            </span>
+            <div className="inline-flex items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                loading={commandsLoading}
+                onClick={() => void loadCommands()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {t("common.actions.refresh")}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={handleOpenIssueModal}
+                data-testid="tenant-rate-limit-issue-command-btn"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {t("rateLimit.issueCommand")}
+              </Button>
+            </div>
+          </div>
+
+          {commands.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-border-subtle text-muted-foreground">
+                    <th className="h-8 pr-3 text-left font-medium">
+                      {t("rateLimit.columns.type")}
+                    </th>
+                    <th className="h-8 px-3 text-left font-medium">
+                      {t("rateLimit.columns.status")}
+                    </th>
+                    <th className="h-8 px-3 text-left font-medium">
+                      {t("rateLimit.columns.expires")}
+                    </th>
+                    <th className="h-8 px-3 text-left font-medium">
+                      {t("rateLimit.columns.created")}
+                    </th>
+                    <th className="h-8 pl-3 text-right font-medium">
+                      {t("rateLimit.columns.operations")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-subtle/60">
+                  {commands.map((row) => (
+                    <tr key={row.id}>
+                      <td className="py-2 pr-3">
+                        {commandTypeLabel(row.command_type)}
+                      </td>
+                      <td className="px-3 py-2">
+                        <Badge
+                          variant={
+                            row.status === "active" ? "success" : "neutral"
+                          }
+                        >
+                          {row.status === "active"
+                            ? t("rateLimit.statusActive")
+                            : t("rateLimit.statusExpired")}
+                        </Badge>
+                      </td>
+                      <td className="px-3 py-2 font-mono-tech tabular-nums">
+                        {formatTime(row.expires_at)}
+                      </td>
+                      <td className="px-3 py-2 font-mono-tech tabular-nums">
+                        {formatTime(row.created_at)}
+                      </td>
+                      <td className="py-2 pl-3 text-right">
+                        {row.status === "active" && (
+                          <Button
+                            type="button"
+                            variant="link"
+                            size="xs"
+                            className="text-danger-fg hover:text-danger-fg"
+                            loading={opsBusy}
+                            onClick={() => setCancelTarget(row)}
+                          >
+                            {t("rateLimit.cancelCommand")}
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </DetailFormSection>
+      )}
+
+      {/* Issue Control Command Modal */}
+      <FormModal
+        open={issueOpen}
+        onClose={() => setIssueOpen(false)}
+        onSubmit={handleSubmitCommand}
+        title={t("rateLimit.issueCommand")}
+        size="sm"
+        submitLabel={t("rateLimit.confirmIssue")}
+        submitting={opsBusy}
+        danger={commandKind === "deny"}
+        testId="tenant-rate-limit-command-modal"
+      >
+        <FormField label={t("rateLimit.commandType")}>
+          <SegmentedControl<IssueCommandKind>
+            value={commandKind}
+            onChange={setCommandKind}
+            items={[
+              { key: "deny", label: t("rateLimit.issueDeny") },
+              { key: "quota", label: t("rateLimit.issueQuota") },
+              { key: "refresh", label: t("rateLimit.issueRefresh") },
+            ]}
+          />
+        </FormField>
+
+        {commandKind === "deny" && (
+          <FormField label={t("rateLimit.denyForMinutes")} required>
+            <div className="flex items-center gap-2">
+              <NumberInput
+                value={denyMinutes}
+                min={1}
+                max={1440}
+                step={5}
+                onChange={setDenyMinutes}
+                className="w-36"
+                aria-label={t("rateLimit.denyForMinutes")}
+              />
+              <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
+                {t("rateLimit.minutesUnit")}
+              </span>
+            </div>
+          </FormField>
+        )}
+
+        {commandKind === "quota" && (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <FormField label={t("rateLimit.quotaMultiplier")} required>
+              <div className="flex items-center gap-2">
+                <NumberInput
+                  value={quotaMultiplier}
+                  min={0.1}
+                  max={10}
+                  step={0.1}
+                  onChange={setQuotaMultiplier}
+                  className="w-28"
+                  aria-label={t("rateLimit.quotaMultiplier")}
+                />
+                <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
+                  {t("rateLimit.multiplierUnit")}
+                </span>
+              </div>
+            </FormField>
+
+            <FormField label={t("rateLimit.expiresInMinutes")} required>
+              <div className="flex items-center gap-2">
+                <NumberInput
+                  value={quotaExpiresMinutes}
+                  min={1}
+                  max={10080}
+                  step={10}
+                  onChange={setQuotaExpiresMinutes}
+                  className="w-28"
+                  aria-label={t("rateLimit.expiresInMinutes")}
+                />
+                <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
+                  {t("rateLimit.minutesUnit")}
+                </span>
+              </div>
+            </FormField>
+          </div>
+        )}
+
+        <FormField label={t("rateLimit.reason")}>
+          <Input
+            value={commandReason}
+            onChange={(e) => setCommandReason(e.target.value)}
+            placeholder={t("rateLimit.reason")}
+          />
+        </FormField>
+      </FormModal>
+
+      <Drawer
+        open={guideDrawerOpen}
+        onClose={() => setGuideDrawerOpen(false)}
+        title={t("rateLimit.reasons.title")}
+        size="md"
+      >
+        <div className="divide-y divide-border-subtle/70">
+          {RATE_LIMIT_REASON_GUIDE.map((item) => {
+            const loc = reasonNavLocation(item.target, tenantCode);
+            const to = loc.query?.tab
+              ? `${loc.path}?tab=${encodeURIComponent(loc.query.tab)}`
+              : loc.path;
+            return (
+              <div
+                key={item.reason}
+                className="flex flex-wrap items-center gap-2.5 py-2.5 text-xs"
+              >
+                <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono-tech text-[11px] text-primary">
+                  {item.reason}
+                </code>
+                <span className="min-w-0 flex-1 text-muted-foreground">
+                  {t(item.talkKey)}
+                </span>
+                <Link
+                  to={to}
+                  onClick={() => setGuideDrawerOpen(false)}
+                  className="shrink-0 font-medium text-primary hover:underline"
+                >
+                  {t("rateLimit.reasons.goConfig")}
+                </Link>
+              </div>
+            );
+          })}
+        </div>
+      </Drawer>
 
       <ConfirmDialog
-        open={Boolean(pendingOps)}
-        onClose={() => setPendingOps(null)}
-        onConfirm={() => void handleConfirmOps()}
+        open={Boolean(cancelTarget)}
+        onClose={() => setCancelTarget(null)}
+        onConfirm={() => void handleConfirmCancel()}
         loading={opsBusy}
-        danger={pendingOps?.type === "deny" || pendingOps?.type === "cancel"}
-        title={t("rateLimit.title")}
+        danger
+        title={t("rateLimit.cancelCommand")}
         confirmLabel={t("common.confirm")}
-        description={pendingOpsDescription}
+        description={t("rateLimit.confirmCancel")}
       />
 
       <Modal
@@ -933,6 +887,6 @@ export function RateLimitSection({ tenantCode }: RateLimitSectionProps) {
           {conflictText}
         </pre>
       </Modal>
-    </EntityDetailCard>
+    </div>
   );
 }

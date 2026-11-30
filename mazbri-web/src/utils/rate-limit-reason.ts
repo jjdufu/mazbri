@@ -111,7 +111,7 @@ export function reasonNavLocation(
       if (tenantCode) {
         return {
           path: `/operations/tenants/${tenantCode}`,
-          query: { tab: "access-strategy" },
+          query: { tab: "rate-limit" },
         };
       }
       return { path: "/operations/tenants" };
@@ -121,55 +121,3 @@ export function reasonNavLocation(
       return { path: "/operations/tenants" };
   }
 }
-
-
-export interface PlanRateTemplate {
-  id: "trial" | "standard" | "premium";
-
-  nameKey: string;
-  max_concurrent: number;
-  burst_size: number;
-
-  client_ip_qps: number | null;
-  client_ip_burst: number | null;
-  max_bandwidth_mbps: number;
-
-  clearApiLimits: boolean;
-  enabled: boolean;
-}
-
-export const PLAN_RATE_TEMPLATES: PlanRateTemplate[] = [
-  {
-    id: "trial",
-    nameKey: "rateLimit.templates.trial",
-    max_concurrent: 10,
-    burst_size: 10,
-    client_ip_qps: null,
-    client_ip_burst: null,
-    max_bandwidth_mbps: 0,
-    clearApiLimits: true,
-    enabled: true,
-  },
-  {
-    id: "standard",
-    nameKey: "rateLimit.templates.standard",
-    max_concurrent: 100,
-    burst_size: 50,
-    client_ip_qps: null,
-    client_ip_burst: null,
-    max_bandwidth_mbps: 0,
-    clearApiLimits: true,
-    enabled: true,
-  },
-  {
-    id: "premium",
-    nameKey: "rateLimit.templates.premium",
-    max_concurrent: 1000,
-    burst_size: 200,
-    client_ip_qps: null,
-    client_ip_burst: null,
-    max_bandwidth_mbps: 0,
-    clearApiLimits: true,
-    enabled: true,
-  },
-];

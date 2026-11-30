@@ -4,7 +4,6 @@ import {
   CirclePlus,
   RefreshCw,
   RotateCcw,
-  Wallet,
 } from "lucide-react";
 import {
   fetchTenantAccount,
@@ -19,10 +18,10 @@ import {
   Badge,
   Button,
   DataTablePage,
-  EntityDetailCard,
   FormField,
   FormModal,
   Input,
+  MetricStrip,
   Select,
   StatusBadge,
   Textarea,
@@ -489,12 +488,49 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
     [getPaymentMethodLabel, getTransactionTypeLabel, t],
   );
 
+  const currency = account?.currency || "CNY";
+
   return (
-    <div className="space-y-4 min-w-0">
-      <EntityDetailCard
-        title={t("tenant.account.overviewTitle")}
-        icon={<Wallet className="h-4 w-4" />}
+    <div className="flex flex-col flex-1 min-h-0 gap-5 min-w-0">
+      <MetricStrip
         testId="tenant-account-overview-card"
+        className={cn(accountLoading && "opacity-60 transition-opacity")}
+        items={[
+          {
+            key: "balance",
+            label: t("tenant.account.balanceLabel"),
+            value: `${currency} ${formatMoney(account?.balance ?? "0")}`,
+          },
+          {
+            key: "credit",
+            label: t("tenant.account.creditAndAvailable"),
+            value: `${currency} ${formatMoney(account?.available_balance ?? "0")}`,
+            hint: `${currency} ${formatMoney(account?.credit_limit ?? "0")}`,
+          },
+          {
+            key: "status",
+            label: t("tenant.account.statusLabel"),
+            mono: false,
+            value: (
+              <StatusBadge
+                status={account?.status === "active" ? "ACTIVE" : "FROZEN"}
+                label={
+                  account?.status === "active"
+                    ? t("tenant.account.status.active")
+                    : t("tenant.account.status.frozen")
+                }
+              />
+            ),
+          },
+          {
+            key: "spend",
+            label: t("tenant.account.windowSpend"),
+            value: spend
+              ? `${currency} ${formatMoney(spend.tenant_spend)}`
+              : EMPTY_PLACEHOLDER,
+            hint: spend?.window?.label,
+          },
+        ]}
         actions={
           canWrite && (accountActions.recharge || accountActions.refund) ? (
             <>
@@ -525,71 +561,11 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
             </>
           ) : undefined
         }
-      >
-        <div
-          className={cn(
-            "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4",
-            accountLoading && "opacity-60 transition-opacity",
-          )}
-        >
-          <div className="rounded-md border border-border-subtle p-3.5 space-y-1">
-            <div className="text-xs text-muted-foreground">
-              {t("tenant.account.balanceLabel")}
-            </div>
-            <div className="flex items-baseline gap-1.5 font-mono-tech tabular-nums">
-              <span className="text-xs font-medium text-muted-foreground">
-                {account?.currency || "CNY"}
-              </span>
-              <span className="text-xl font-semibold text-foreground">
-                {formatMoney(account?.balance ?? "0")}
-              </span>
-            </div>
-          </div>
-
-          <div className="rounded-md border border-border-subtle p-3.5 space-y-1">
-            <div className="text-xs text-muted-foreground">
-              {t("tenant.account.creditAndAvailable")}
-            </div>
-            <div className="text-base font-semibold font-mono-tech tabular-nums text-foreground">
-              {formatMoney(account?.credit_limit ?? "0")} /{" "}
-              {formatMoney(account?.available_balance ?? "0")}
-            </div>
-          </div>
-
-          <div className="rounded-md border border-border-subtle p-3.5 space-y-1.5">
-            <div className="text-xs text-muted-foreground">
-              {t("tenant.account.statusLabel")}
-            </div>
-            <div>
-              <StatusBadge
-                status={account?.status === "active" ? "ACTIVE" : "FROZEN"}
-                label={
-                  account?.status === "active"
-                    ? t("tenant.account.status.active")
-                    : t("tenant.account.status.frozen")
-                }
-              />
-            </div>
-          </div>
-
-          <div className="rounded-md border border-border-subtle p-3.5 space-y-1">
-            <div className="text-xs text-muted-foreground">
-              {t("tenant.account.windowSpend")}
-            </div>
-            <div className="text-base font-semibold font-mono-tech tabular-nums text-foreground">
-              {spend ? formatMoney(spend.tenant_spend) : EMPTY_PLACEHOLDER}
-            </div>
-            {spend?.window?.label && (
-              <div className="text-[11px] text-muted-foreground">
-                {spend.window.label}
-              </div>
-            )}
-          </div>
-        </div>
-      </EntityDetailCard>
+      />
 
       <DataTablePage<Transaction>
         testId="tenant-transactions-table"
+        className="min-h-[320px]"
         columns={txColumns}
         data={transactions}
         getRowId={(row) => row.id}

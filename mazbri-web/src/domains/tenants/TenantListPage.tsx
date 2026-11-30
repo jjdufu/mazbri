@@ -19,6 +19,7 @@ import {
   CopyableText,
   DataTablePage,
   StatusBadge,
+  TableRowActions,
   type DataTableColumn,
 } from "@/components/ui";
 import { StructuredFilterBar } from "@/domains/ops/shared/StructuredFilterBar";
@@ -400,96 +401,43 @@ export function TenantListPage() {
       {
         id: "tenant_code",
         header: t("tenant.fields.code"),
-        width: 112,
-        className: "px-2",
-        headerClassName: "px-2",
+        width: 124,
         cell: (row) => <CopyableText value={row.tenant_code} mono />,
       },
       {
         id: "tenant_id",
         header: t("tenant.fields.accountId"),
-        minWidth: 116,
-        className: "px-2",
-        headerClassName: "px-2",
+        minWidth: 160,
+        mono: true,
+        textValue: (row) => row.tenant_id || "",
         cell: (row) => (
           <CopyableText
             value={row.tenant_id}
             mono
             truncate
-            maxWidthClass="max-w-[116px]"
+            className="w-full"
           />
         ),
       },
       {
         id: "name",
         header: t("common.fields.name"),
-        minWidth: 116,
-        className: "px-2",
-        headerClassName: "px-2",
+        minWidth: 160,
+        textValue: (row) => row.name || "",
         cell: (row) => (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              navigate(`/operations/tenants/${row.tenant_code}`);
-            }}
-            className="block max-w-[132px] truncate text-left font-medium text-primary hover:underline cursor-pointer"
+          <span
+            className="block w-full truncate font-medium text-foreground"
             title={row.name}
           >
             {row.name || EMPTY_PLACEHOLDER}
-          </button>
-        ),
-      },
-      {
-        id: "contact_person",
-        header: t("tenant.fields.contactPerson"),
-        minWidth: 88,
-        className: "px-2",
-        headerClassName: "px-2",
-        cell: (row) => (
-          <span
-            className="block max-w-[100px] truncate text-foreground"
-            title={row.contact_person || undefined}
-          >
-            {row.contact_person || EMPTY_PLACEHOLDER}
-          </span>
-        ),
-      },
-      {
-        id: "contact_phone",
-        header: t("tenant.fields.contactPhone"),
-        width: 108,
-        mono: true,
-        className: "px-2",
-        headerClassName: "px-2",
-        cell: (row) => (
-          <span className="whitespace-nowrap text-[11px] tabular-nums">
-            {row.contact_phone || EMPTY_PLACEHOLDER}
-          </span>
-        ),
-      },
-      {
-        id: "contact_email",
-        header: t("tenant.fields.contactEmail"),
-        minWidth: 120,
-        className: "px-2",
-        headerClassName: "px-2",
-        cell: (row) => (
-          <span
-            className="block max-w-[136px] truncate text-muted-foreground"
-            title={row.contact_email || undefined}
-          >
-            {row.contact_email || EMPTY_PLACEHOLDER}
           </span>
         ),
       },
       {
         id: "status",
         header: t("common.fields.status"),
-        width: 72,
+        width: 88,
         align: "center",
-        className: "px-2",
-        headerClassName: "px-2",
         cell: (row) => (
           <StatusBadge
             status={row.enabled ? "ENABLED" : "DISABLED"}
@@ -500,10 +448,8 @@ export function TenantListPage() {
       {
         id: "created_at",
         header: t("common.fields.createdAt"),
-        minWidth: 132,
+        width: 164,
         mono: true,
-        className: "px-2",
-        headerClassName: "px-2",
         cell: (row) => (
           <span className="whitespace-nowrap text-[11px] tabular-nums">
             {formatDateTime(row.created_at)}
@@ -513,54 +459,37 @@ export function TenantListPage() {
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: canWrite ? 132 : 72,
+        width: canWrite ? 96 : 68,
         align: "right",
-        className: "px-2 pr-3",
-        headerClassName: "px-2 pr-3",
         cell: (row) => (
-          <div
-            className="inline-flex items-center justify-end gap-1"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => navigate(`/operations/tenants/${row.tenant_code}`)}
-            >
-              {t("common.actions.details")}
-            </Button>
-            {canWrite && (
-              <>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  className={
-                    row.enabled
-                      ? "text-muted-foreground hover:bg-warning-bg hover:text-warning-fg"
-                      : "text-muted-foreground hover:bg-success-fg/10 hover:text-success-fg"
-                  }
-                  onClick={() =>
-                    setToggleTarget({ row, enable: !row.enabled })
-                  }
-                >
-                  {row.enabled
-                    ? t("tenant.actions.disable")
-                    : t("tenant.actions.enable")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  className="text-muted-foreground hover:bg-danger-fg/10 hover:text-danger-fg"
-                  onClick={() => setDeleteTarget(row)}
-                >
-                  {t("common.actions.delete")}
-                </Button>
-              </>
-            )}
-          </div>
+          <TableRowActions
+            primary={{
+              key: "details",
+              label: t("common.actions.details"),
+              onClick: () => navigate(`/operations/tenants/${row.tenant_code}`),
+            }}
+            secondary={
+              canWrite
+                ? [
+                    {
+                      key: "toggle",
+                      label: row.enabled
+                        ? t("tenant.actions.disable")
+                        : t("tenant.actions.enable"),
+                      tone: row.enabled ? "warning" : "success",
+                      onClick: () =>
+                        setToggleTarget({ row, enable: !row.enabled }),
+                    },
+                    {
+                      key: "delete",
+                      label: t("common.actions.delete"),
+                      danger: true,
+                      onClick: () => setDeleteTarget(row),
+                    },
+                  ]
+                : []
+            }
+          />
         ),
       },
     ],

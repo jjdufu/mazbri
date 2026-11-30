@@ -26,9 +26,12 @@ import {
   ConfirmDialog,
   CopyableText,
   DataTablePage,
+  DetailKeyValueGrid,
+  DetailSection,
   Drawer,
   EmptyState,
   EntityDetailCard,
+  TableRowActions,
   FormField,
   FormModal,
   Input,
@@ -620,28 +623,32 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
   const columns = useMemo<DataTableColumn<Bill>[]>(
     () => [
       {
-        id: "tenant_name",
-        header: t("billing.columns.tenantName"),
-        minWidth: 140,
-        cell: (row) => (
-          <span className="font-medium text-foreground">
-            {getBillDisplayName(row)}
-          </span>
-        ),
-      },
-      {
         id: "tenant_code",
         header: t("billing.columns.tenantCode"),
-        width: 140,
+        width: 136,
         cell: (row) => {
           const code = row.tenant_code || row.party_code;
           return code ? <CopyableText value={code} mono /> : EMPTY_PLACEHOLDER;
         },
       },
       {
+        id: "tenant_name",
+        header: t("billing.columns.tenantName"),
+        minWidth: 160,
+        textValue: (row) => getBillDisplayName(row),
+        cell: (row) => (
+          <span
+            className="block w-full truncate font-medium text-foreground"
+            title={getBillDisplayName(row)}
+          >
+            {getBillDisplayName(row)}
+          </span>
+        ),
+      },
+      {
         id: "bill_kind",
         header: t("billing.columns.billKind"),
-        width: 100,
+        width: 96,
         cell: (row) => (
           <Badge
             variant={row.bill_kind === "upstream" ? "warning" : "success"}
@@ -651,18 +658,15 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         ),
       },
       {
-        id: "period_start",
+        id: "period",
         header: t("billing.columns.periodStart"),
-        width: 112,
+        width: 196,
         mono: true,
-        cell: (row) => formatDate(row.period_start),
-      },
-      {
-        id: "period_end",
-        header: t("billing.columns.periodEnd"),
-        width: 112,
-        mono: true,
-        cell: (row) => formatDate(row.period_end),
+        cell: (row) => (
+          <span className="whitespace-nowrap text-[11px] tabular-nums">
+            {formatDate(row.period_start)} ~ {formatDate(row.period_end)}
+          </span>
+        ),
       },
       {
         id: "total",
@@ -677,7 +681,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
       {
         id: "status",
         header: t("billing.columns.status"),
-        width: 104,
+        width: 100,
         cell: (row) => (
           <StatusBadge
             status={statusBadgeKey(row.status)}
@@ -688,55 +692,41 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: 224,
+        width: canWrite ? 96 : 68,
         align: "right",
         cell: (row) => (
-          <div
-            className="inline-flex items-center justify-end gap-1"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => void handleViewDetail(row)}
-            >
-              {t("common.actions.details")}
-            </Button>
-            {canWrite && canMarkPaid(row.status) && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="text-success-fg hover:text-success-fg"
-                onClick={() => setStatusConfirm({ row, status: "paid" })}
-              >
-                {t("billing.actions.markPaid")}
-              </Button>
-            )}
-            {canWrite && canMarkOverdue(row.status) && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="text-muted-foreground hover:text-warning-fg hover:bg-warning-bg"
-                onClick={() => setStatusConfirm({ row, status: "overdue" })}
-              >
-                {t("billing.actions.markOverdue")}
-              </Button>
-            )}
-            {canWrite && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="text-muted-foreground hover:text-danger-fg hover:bg-danger-fg/10"
-                onClick={() => setDeleteTarget(row)}
-              >
-                {t("common.actions.delete")}
-              </Button>
-            )}
-          </div>
+          <TableRowActions
+            primary={{
+              key: "details",
+              label: t("common.actions.details"),
+              onClick: () => void handleViewDetail(row),
+            }}
+            secondary={
+              canWrite
+                ? [
+                    canMarkPaid(row.status) && {
+                      key: "mark_paid",
+                      label: t("billing.actions.markPaid"),
+                      tone: "success" as const,
+                      onClick: () => setStatusConfirm({ row, status: "paid" }),
+                    },
+                    canMarkOverdue(row.status) && {
+                      key: "mark_overdue",
+                      label: t("billing.actions.markOverdue"),
+                      tone: "warning" as const,
+                      onClick: () =>
+                        setStatusConfirm({ row, status: "overdue" }),
+                    },
+                    {
+                      key: "delete",
+                      label: t("common.actions.delete"),
+                      danger: true,
+                      onClick: () => setDeleteTarget(row),
+                    },
+                  ]
+                : []
+            }
+          />
         ),
       },
     ],
@@ -848,8 +838,16 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
             {t("layout.loading")}
           </div>
         ) : currentBill ? (
-          <div className="space-y-4">
-            <div className="flex justify-end">
+          <div className="space-y-5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-foreground truncate">
+                  {getBillDisplayName(currentBill)}
+                </div>
+                <div className="font-mono-tech text-base font-semibold tabular-nums text-foreground mt-0.5">
+                  {formatMoney(currentBill.total)}
+                </div>
+              </div>
               <Button
                 type="button"
                 variant="primary"
@@ -861,91 +859,73 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
               </Button>
             </div>
 
-            <EntityDetailCard
-              title={getBillDisplayName(currentBill)}
-              actions={
-                <span className="font-mono-tech text-sm font-semibold tabular-nums text-foreground">
-                  {formatMoney(currentBill.total)}
-                </span>
-              }
-            >
-              <div className="grid grid-cols-1 gap-px overflow-hidden rounded-md border border-border bg-border sm:grid-cols-2">
-                {[
+            <DetailSection divider>
+              <DetailKeyValueGrid
+                items={[
                   {
+                    key: "billId",
                     label: t("billing.labels.billId"),
-                    value: (
-                      <span className="font-mono-tech">{currentBill.id}</span>
-                    ),
+                    mono: true,
+                    value: currentBill.id,
                   },
                   {
+                    key: "billKind",
                     label: t("billing.labels.billKind"),
                     value: getBillKindLabel(currentBill.bill_kind),
                   },
                   {
+                    key: "period",
                     label: t("billing.labels.period"),
-                    value: (
-                      <span className="font-mono-tech">
-                        {formatDate(currentBill.period_start)} ~{" "}
-                        {formatDate(currentBill.period_end)}
-                      </span>
-                    ),
+                    mono: true,
+                    value: `${formatDate(currentBill.period_start)} ~ ${formatDate(currentBill.period_end)}`,
                   },
                   {
+                    key: "dueDate",
                     label: t("billing.labels.dueDate"),
+                    mono: true,
                     value: formatDate(currentBill.due_date),
                   },
                   {
+                    key: "totalCalls",
                     label: t("billing.labels.totalCalls"),
-                    value: (
-                      <span className="font-mono-tech tabular-nums">
-                        {(currentBill.total_calls ?? 0).toLocaleString()}
-                      </span>
-                    ),
+                    mono: true,
+                    valueClassName: "tabular-nums",
+                    value: (currentBill.total_calls ?? 0).toLocaleString(),
                   },
                   {
+                    key: "dataVolume",
                     label: t("billing.labels.dataVolume"),
-                    value: (
-                      <span className="font-mono-tech">
-                        {formatBytes(currentBill.total_data_bytes ?? 0)}
-                      </span>
-                    ),
+                    mono: true,
+                    value: formatBytes(currentBill.total_data_bytes ?? 0),
                   },
                   {
+                    key: "createdAt",
                     label: t("common.fields.createdAt"),
+                    mono: true,
                     value: formatDate(currentBill.created_at),
                   },
                   {
+                    key: "updatedAt",
                     label: t("common.fields.updatedAt"),
+                    mono: true,
                     value: formatDate(currentBill.updated_at),
                   },
-                ].map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-center justify-between gap-2 bg-card px-3 py-2 text-xs"
-                  >
-                    <span className="text-muted-foreground">{item.label}</span>
-                    <span className="font-medium text-foreground">
-                      {item.value}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </EntityDetailCard>
+                ]}
+              />
+            </DetailSection>
 
             {/* Line Items */}
-            <EntityDetailCard
+            <DetailSection
               title={`${t("billing.detail.itemsTitle")} (${billItems.length})`}
-              bodyClassName="p-0"
+              divider
             >
               {billItems.length === 0 ? (
-                <div className="p-4">
-                  <EmptyState title={t("billing.detail.emptyItems")} />
-                </div>
+                <EmptyState title={t("billing.detail.emptyItems")} />
               ) : (
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto rounded-lg bg-muted/25">
                   <table className="w-full border-collapse text-xs text-foreground">
                     <thead>
-                      <tr className="border-b border-border bg-muted/45 text-muted-foreground">
+                      <tr className="border-b border-border-subtle text-muted-foreground">
                         <th className="h-8 px-3 text-left font-medium">
                           {t("billing.itemColumns.description")}
                         </th>
@@ -963,7 +943,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
                         </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-border-subtle">
+                    <tbody className="divide-y divide-border-subtle/60">
                       {billItems.map((item) => (
                         <tr key={item.item_id}>
                           <td className="px-3 py-2">{item.description}</td>
@@ -985,18 +965,18 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
                   </table>
                 </div>
               )}
-            </EntityDetailCard>
+            </DetailSection>
 
             {/* Bill Adjustments */}
-            <EntityDetailCard
+            <DetailSection
               title={t("billing.adjustments.title")}
-              bodyClassName="p-0"
-              actions={
+              divider
+              extra={
                 canWrite ? (
                   <Button
                     type="button"
                     variant="primary"
-                    size="sm"
+                    size="xs"
                     onClick={() => {
                       setAdjType("credit");
                       setAdjAmountStr("");
@@ -1016,14 +996,12 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
                   {t("layout.loading")}
                 </div>
               ) : adjustments.length === 0 ? (
-                <div className="p-4">
-                  <EmptyState title={t("billing.adjustments.empty")} />
-                </div>
+                <EmptyState title={t("billing.adjustments.empty")} />
               ) : (
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto rounded-lg bg-muted/25">
                   <table className="w-full border-collapse text-xs text-foreground">
                     <thead>
-                      <tr className="border-b border-border bg-muted/45 text-muted-foreground">
+                      <tr className="border-b border-border-subtle text-muted-foreground">
                         <th className="h-8 px-3 text-left font-medium">
                           {t("billing.adjustments.type")}
                         </th>
@@ -1044,7 +1022,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
                         </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-border-subtle">
+                    <tbody className="divide-y divide-border-subtle/60">
                       {adjustments.map((adj) => (
                         <tr key={adj.id}>
                           <td className="px-3 py-2">{adj.adjustment_type}</td>
@@ -1089,7 +1067,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
                   </table>
                 </div>
               )}
-            </EntityDetailCard>
+            </DetailSection>
           </div>
         ) : null}
       </Drawer>

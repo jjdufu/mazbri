@@ -35,8 +35,11 @@ import {
   ConfirmDialog,
   DataTablePage,
   DateRangePicker,
+  DetailKeyValueGrid,
+  DetailSection,
   Drawer,
   EntityDetailCard,
+  TableRowActions,
   FormField,
   FormModal,
   Input,
@@ -710,7 +713,7 @@ export function UsageReconciliationPanel({
       {
         id: "status",
         header: t("billing.reconciliation.columns.status"),
-        width: 96,
+        width: 100,
         cell: (row) => (
           <Badge variant={statusBadgeVariant(row.status)}>
             {statusLabel(row.status)}
@@ -718,16 +721,9 @@ export function UsageReconciliationPanel({
         ),
       },
       {
-        id: "created_at",
-        header: t("common.fields.createdAt"),
-        width: 120,
-        mono: true,
-        cell: (row) => formatDate(row.created_at),
-      },
-      {
         id: "operations",
         header: t("common.fields.operations"),
-        width: 310,
+        width: 96,
         align: "right",
         cell: (row) => {
           const canAck =
@@ -736,78 +732,55 @@ export function UsageReconciliationPanel({
             row.status === "error";
           const canRes = canAck || row.status === "acknowledged";
           return (
-            <div
-              className="inline-flex flex-wrap items-center justify-end gap-1"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={() => {
+            <TableRowActions
+              primary={{
+                key: "details",
+                label: t("common.actions.details"),
+                onClick: () => {
                   setDetailRow(row);
                   setMethodologyOpen(false);
                   setRawJsonOpen(false);
-                }}
-              >
-                {t("common.actions.details")}
-              </Button>
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={() => openCallMonitor(row, "customer")}
-              >
-                {t("billing.reconciliation.viewCustomerCalls")}
-              </Button>
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={() => openCallMonitor(row, "upstream")}
-              >
-                {t("billing.reconciliation.viewUpstreamCalls")}
-              </Button>
-              {canWrite && canAck && (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  className="text-warning-fg hover:text-warning-fg"
-                  onClick={() => {
-                    setResolveNote(row.resolution_note ?? "");
-                    setResolveState({ row, target: "acknowledged" });
-                  }}
-                >
-                  {t("billing.reconciliation.acknowledge")}
-                </Button>
-              )}
-              {canWrite && canRes && (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  className="text-success-fg hover:text-success-fg"
-                  onClick={() => {
-                    setResolveNote(row.resolution_note ?? "");
-                    setResolveState({ row, target: "resolved" });
-                  }}
-                >
-                  {t("billing.reconciliation.resolve")}
-                </Button>
-              )}
-              {canWrite && (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  className="text-danger-fg hover:text-danger-fg"
-                  onClick={() => setDeleteTarget(row)}
-                >
-                  {t("common.actions.delete")}
-                </Button>
-              )}
-            </div>
+                },
+              }}
+              secondary={[
+                {
+                  key: "customer_calls",
+                  label: t("billing.reconciliation.viewCustomerCalls"),
+                  onClick: () => openCallMonitor(row, "customer"),
+                },
+                {
+                  key: "upstream_calls",
+                  label: t("billing.reconciliation.viewUpstreamCalls"),
+                  onClick: () => openCallMonitor(row, "upstream"),
+                },
+                canWrite &&
+                  canAck && {
+                    key: "acknowledge",
+                    label: t("billing.reconciliation.acknowledge"),
+                    tone: "warning" as const,
+                    onClick: () => {
+                      setResolveNote(row.resolution_note ?? "");
+                      setResolveState({ row, target: "acknowledged" });
+                    },
+                  },
+                canWrite &&
+                  canRes && {
+                    key: "resolve",
+                    label: t("billing.reconciliation.resolve"),
+                    tone: "success" as const,
+                    onClick: () => {
+                      setResolveNote(row.resolution_note ?? "");
+                      setResolveState({ row, target: "resolved" });
+                    },
+                  },
+                canWrite && {
+                  key: "delete",
+                  label: t("common.actions.delete"),
+                  danger: true,
+                  onClick: () => setDeleteTarget(row),
+                },
+              ]}
+            />
           );
         },
       },
@@ -829,6 +802,7 @@ export function UsageReconciliationPanel({
       {/* Calendar Heatmap Card (only rendered when records exist to avoid sparse empty banner) */}
       {calendar.length > 0 && (
         <EntityDetailCard
+          className="shrink-0"
           title={t("ops.reconcile.calendar")}
           icon={<CalendarCheck className="h-4 w-4" />}
           actions={
@@ -876,6 +850,7 @@ export function UsageReconciliationPanel({
       {/* Discrepancy Table */}
       <DataTablePage<ReconciliationDiscrepancy>
         toolbarInHeader={active}
+        className="min-h-[360px]"
         columns={columns}
         data={items}
         getRowId={(row) => row.id}
@@ -1232,60 +1207,54 @@ export function UsageReconciliationPanel({
         testId="reconcile-detail-drawer"
       >
         {detailRow && detailView && (
-          <div className="space-y-4">
-            <div className="divide-y divide-border-subtle rounded-md border border-border">
-              <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                <span className="text-muted-foreground">
-                  {t("billing.reconciliation.columns.date")}
-                </span>
-                <span className="font-mono-tech font-medium">
-                  {detailRow.reconciliation_date}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                <span className="text-muted-foreground">
-                  {t("billing.reconciliation.columns.scope")}
-                </span>
-                <span className="font-mono-tech font-medium">
-                  {detailRow.scope_type}
-                  {detailRow.scope_id ? ` / ${detailRow.scope_id}` : ""}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                <span className="text-muted-foreground">
-                  {t("billing.reconciliation.columns.status")}
-                </span>
-                <Badge variant={statusBadgeVariant(detailRow.status)}>
-                  {statusLabel(detailRow.status)}
-                </Badge>
-              </div>
-              <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                <span className="text-muted-foreground">
-                  {t("billing.reconciliation.note")}
-                </span>
-                <span className="text-foreground">
-                  {detailRow.resolution_note || EMPTY_PLACEHOLDER}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                <span className="text-muted-foreground">
-                  {t("common.fields.createdAt")}
-                </span>
-                <span className="font-mono-tech">
-                  {formatDate(detailRow.created_at)}
-                </span>
-              </div>
-              {detailRow.resolved_at && (
-                <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                  <span className="text-muted-foreground">
-                    {t("billing.reconciliation.resolvedAt")}
-                  </span>
-                  <span className="font-mono-tech">
-                    {formatDate(detailRow.resolved_at)}
-                  </span>
-                </div>
-              )}
-            </div>
+          <div className="space-y-5">
+            <DetailKeyValueGrid
+              items={[
+                {
+                  key: "date",
+                  label: t("billing.reconciliation.columns.date"),
+                  mono: true,
+                  valueClassName: "font-medium",
+                  value: detailRow.reconciliation_date,
+                },
+                {
+                  key: "status",
+                  label: t("billing.reconciliation.columns.status"),
+                  value: (
+                    <Badge variant={statusBadgeVariant(detailRow.status)}>
+                      {statusLabel(detailRow.status)}
+                    </Badge>
+                  ),
+                },
+                {
+                  key: "scope",
+                  label: t("billing.reconciliation.columns.scope"),
+                  mono: true,
+                  valueClassName: "font-medium",
+                  value: `${detailRow.scope_type}${detailRow.scope_id ? ` / ${detailRow.scope_id}` : ""}`,
+                },
+                {
+                  key: "createdAt",
+                  label: t("common.fields.createdAt"),
+                  mono: true,
+                  value: formatDate(detailRow.created_at),
+                },
+                detailRow.resolved_at
+                  ? {
+                      key: "resolvedAt",
+                      label: t("billing.reconciliation.resolvedAt"),
+                      mono: true,
+                      value: formatDate(detailRow.resolved_at),
+                    }
+                  : null,
+                {
+                  key: "note",
+                  label: t("billing.reconciliation.note"),
+                  span: 2,
+                  value: detailRow.resolution_note || EMPTY_PLACEHOLDER,
+                },
+              ]}
+            />
 
             {detailView.errorText && (
               <div className="flex items-start gap-2 rounded-md border border-danger-fg/35 bg-danger-fg/10 px-3 py-2.5 text-xs text-danger-fg">
@@ -1300,162 +1269,165 @@ export function UsageReconciliationPanel({
             )}
 
             {/* Summary Box */}
-            <EntityDetailCard
+            <DetailSection
               title={t("billing.reconciliation.detail.summaryTitle")}
+              divider
             >
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-0.5">
-                  <div className="text-[11px] text-muted-foreground">
-                    {t("billing.reconciliation.columns.ratio")}
-                  </div>
-                  <div className="text-xs font-semibold font-mono-tech">
-                    {formatRatio(detailRow.discrepancy_ratio)}
-                    {detailView.threshold != null && (
-                      <span className="ml-1.5 font-normal text-muted-foreground">
-                        (
-                        {t("billing.reconciliation.detail.threshold", {
-                          value: formatRatio(detailView.threshold),
-                        })}
-                        )
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="space-y-0.5">
-                  <div className="text-[11px] text-muted-foreground">
-                    {t("billing.reconciliation.detail.vsThreshold")}
-                  </div>
-                  <div>
-                    <Badge
-                      variant={detailView.overThreshold ? "danger" : "success"}
-                    >
-                      {detailView.overThreshold
-                        ? t("billing.reconciliation.detail.overThreshold")
-                        : t("billing.reconciliation.detail.withinThreshold")}
-                    </Badge>
-                  </div>
-                </div>
-                <div className="space-y-0.5 sm:col-span-2">
-                  <div className="text-[11px] text-muted-foreground">
-                    {t("billing.reconciliation.detail.primaryCompare")}
-                  </div>
-                  <div className="text-xs text-foreground">
-                    {t("billing.reconciliation.detail.primaryCompareLine", {
+              <DetailKeyValueGrid
+                items={[
+                  {
+                    key: "ratio",
+                    label: t("billing.reconciliation.columns.ratio"),
+                    mono: true,
+                    valueClassName: "font-semibold",
+                    value: (
+                      <>
+                        {formatRatio(detailRow.discrepancy_ratio)}
+                        {detailView.threshold != null && (
+                          <span className="ml-1.5 font-normal text-muted-foreground">
+                            (
+                            {t("billing.reconciliation.detail.threshold", {
+                              value: formatRatio(detailView.threshold),
+                            })}
+                            )
+                          </span>
+                        )}
+                      </>
+                    ),
+                  },
+                  {
+                    key: "vsThreshold",
+                    label: t("billing.reconciliation.detail.vsThreshold"),
+                    value: (
+                      <Badge
+                        variant={detailView.overThreshold ? "danger" : "success"}
+                      >
+                        {detailView.overThreshold
+                          ? t("billing.reconciliation.detail.overThreshold")
+                          : t("billing.reconciliation.detail.withinThreshold")}
+                      </Badge>
+                    ),
+                  },
+                  {
+                    key: "primaryCompare",
+                    label: t("billing.reconciliation.detail.primaryCompare"),
+                    span: 2,
+                    value: t("billing.reconciliation.detail.primaryCompareLine", {
                       billing: formatCount(detailView.oltpCalls),
                       peer: formatCount(detailView.comparisonCalls),
                       peerLabel: detailView.comparisonLabel,
-                    })}
-                  </div>
-                </div>
-                <div className="space-y-0.5 sm:col-span-2">
-                  <div className="text-[11px] text-muted-foreground">
-                    {t("billing.reconciliation.detail.callDiff")}
-                  </div>
-                  <div
-                    className={cn(
-                      "text-xs font-medium",
+                    }),
+                  },
+                  {
+                    key: "callDiff",
+                    label: t("billing.reconciliation.detail.callDiff"),
+                    span: 2,
+                    valueClassName: cn(
+                      "font-medium",
                       detailView.callDiffAbs > 0
                         ? "text-warning-fg"
                         : "text-foreground",
-                    )}
-                  >
-                    {detailView.callDiffText}
-                  </div>
-                </div>
-              </div>
-            </EntityDetailCard>
+                    ),
+                    value: detailView.callDiffText,
+                  },
+                ]}
+              />
+            </DetailSection>
 
             {/* Call Breakdown */}
-            <EntityDetailCard
+            <DetailSection
               title={t("billing.reconciliation.detail.callsTitle")}
-              bodyClassName="p-0"
+              divider
             >
-              <table className="w-full border-collapse text-xs text-foreground">
-                <thead>
-                  <tr className="border-b border-border bg-muted/45 text-muted-foreground">
-                    <th className="h-8 px-3 text-left font-medium">
-                      {t("billing.reconciliation.detail.sourceCol")}
-                    </th>
-                    <th className="h-8 px-3 text-right font-medium">
-                      {t("billing.reconciliation.detail.countCol")}
-                    </th>
-                    <th className="h-8 px-3 text-left font-medium">
-                      {t("billing.reconciliation.detail.roleCol")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-subtle">
-                  {detailView.callRows.map((row) => (
-                    <tr key={row.label}>
-                      <td className="px-3 py-2">{row.label}</td>
-                      <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
-                        {row.countText}
-                      </td>
-                      <td className="px-3 py-2">
-                        {row.primary ? (
-                          <Badge variant="xblue">{row.role}</Badge>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            {row.role}
-                          </span>
-                        )}
-                      </td>
+              <div className="overflow-x-auto rounded-lg bg-muted/25">
+                <table className="w-full border-collapse text-xs text-foreground">
+                  <thead>
+                    <tr className="border-b border-border-subtle text-muted-foreground">
+                      <th className="h-8 px-3 text-left font-medium">
+                        {t("billing.reconciliation.detail.sourceCol")}
+                      </th>
+                      <th className="h-8 px-3 text-right font-medium">
+                        {t("billing.reconciliation.detail.countCol")}
+                      </th>
+                      <th className="h-8 px-3 text-left font-medium">
+                        {t("billing.reconciliation.detail.roleCol")}
+                      </th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </EntityDetailCard>
+                  </thead>
+                  <tbody className="divide-y divide-border-subtle/60">
+                    {detailView.callRows.map((row) => (
+                      <tr key={row.label}>
+                        <td className="px-3 py-2">{row.label}</td>
+                        <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
+                          {row.countText}
+                        </td>
+                        <td className="px-3 py-2">
+                          {row.primary ? (
+                            <Badge variant="xblue">{row.role}</Badge>
+                          ) : (
+                            <span className="text-muted-foreground">
+                              {row.role}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </DetailSection>
 
             {/* Amount Recon */}
             {detailView.amount && (
-              <EntityDetailCard
+              <DetailSection
                 title={t("billing.reconciliation.detail.amountTitle")}
+                divider
               >
-                <div className="divide-y divide-border-subtle rounded-md border border-border">
-                  <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                    <span className="text-muted-foreground">
-                      {t("billing.reconciliation.detail.usageAmount")}
-                    </span>
-                    <span className="font-mono-tech tabular-nums">
-                      {formatMoney(detailView.amount.usageBillable)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                    <span className="text-muted-foreground">
-                      {t("billing.reconciliation.detail.billItemsTotal")}
-                    </span>
-                    <span className="font-mono-tech tabular-nums">
-                      {formatMoney(detailView.amount.billItemsTotal)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                    <span className="text-muted-foreground">
-                      {t("billing.reconciliation.detail.amountDiff")}
-                    </span>
-                    <span
-                      className={cn(
-                        "font-mono-tech font-medium tabular-nums",
+                <DetailKeyValueGrid
+                  variant="rows"
+                  items={[
+                    {
+                      key: "usageAmount",
+                      label: t("billing.reconciliation.detail.usageAmount"),
+                      mono: true,
+                      valueClassName: "tabular-nums text-right",
+                      value: formatMoney(detailView.amount.usageBillable),
+                    },
+                    {
+                      key: "billItemsTotal",
+                      label: t("billing.reconciliation.detail.billItemsTotal"),
+                      mono: true,
+                      valueClassName: "tabular-nums text-right",
+                      value: formatMoney(detailView.amount.billItemsTotal),
+                    },
+                    {
+                      key: "amountDiff",
+                      label: t("billing.reconciliation.detail.amountDiff"),
+                      mono: true,
+                      valueClassName: cn(
+                        "font-medium tabular-nums text-right",
                         detailView.amount.diffIsZero
                           ? "text-success-fg"
                           : "text-warning-fg",
-                      )}
-                    >
-                      {formatMoney(detailView.amount.diff)}
-                      {detailView.amount.diffIsZero &&
-                        ` · ${t("billing.reconciliation.detail.amountMatch")}`}
-                    </span>
-                  </div>
-                </div>
-              </EntityDetailCard>
+                      ),
+                      value: `${formatMoney(detailView.amount.diff)}${
+                        detailView.amount.diffIsZero
+                          ? ` · ${t("billing.reconciliation.detail.amountMatch")}`
+                          : ""
+                      }`,
+                    },
+                  ]}
+                />
+              </DetailSection>
             )}
 
             {/* Collapsible Methodology & Raw JSON */}
-            <div className="space-y-2">
-              <div className="overflow-hidden rounded-md border border-border">
+            <div className="space-y-2 pt-1">
+              <div className="overflow-hidden rounded-lg bg-muted/30">
                 <button
                   type="button"
                   onClick={() => setMethodologyOpen((v) => !v)}
-                  className="flex w-full items-center gap-1.5 bg-muted/30 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-hover-bg cursor-pointer"
+                  className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-hover-bg/60 cursor-pointer"
                 >
                   {methodologyOpen ? (
                     <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1467,7 +1439,7 @@ export function UsageReconciliationPanel({
                   </span>
                 </button>
                 {methodologyOpen && (
-                  <ul className="list-disc space-y-1 border-t border-border py-2.5 pl-7 pr-3 text-xs leading-relaxed text-muted-foreground">
+                  <ul className="list-disc space-y-1 border-t border-border-subtle/70 py-2.5 pl-7 pr-3 text-xs leading-relaxed text-muted-foreground">
                     {detailView.methodologyLines.map((line, idx) => (
                       <li key={idx}>{line}</li>
                     ))}
@@ -1476,11 +1448,11 @@ export function UsageReconciliationPanel({
               </div>
 
               {detailRow.details && (
-                <div className="overflow-hidden rounded-md border border-border">
+                <div className="overflow-hidden rounded-lg bg-muted/30">
                   <button
                     type="button"
                     onClick={() => setRawJsonOpen((v) => !v)}
-                    className="flex w-full items-center gap-1.5 bg-muted/30 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-hover-bg cursor-pointer"
+                    className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-hover-bg/60 cursor-pointer"
                   >
                     {rawJsonOpen ? (
                       <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1492,7 +1464,7 @@ export function UsageReconciliationPanel({
                     </span>
                   </button>
                   {rawJsonOpen && (
-                    <pre className="max-h-72 overflow-auto border-t border-border bg-muted/25 p-3 font-mono-tech text-[11px] leading-relaxed text-foreground">
+                    <pre className="max-h-72 overflow-auto border-t border-border-subtle/70 p-3 font-mono-tech text-[11px] leading-relaxed text-foreground">
                       {JSON.stringify(detailRow.details, null, 2)}
                     </pre>
                   )}

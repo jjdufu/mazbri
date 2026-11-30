@@ -328,6 +328,7 @@ export function ProductTopN({ window: win, reloadTick }: ProductTopNProps) {
 
       {viewMode === "active" ? (
         <DataTablePage
+          embedded
           columns={activeColumns}
           data={rows}
           getRowId={(r, i) => `${r.product_id}-${i}`}
@@ -337,6 +338,7 @@ export function ProductTopN({ window: win, reloadTick }: ProductTopNProps) {
         />
       ) : (
         <DataTablePage
+          embedded
           columns={zeroColumns}
           data={zeroRows}
           getRowId={(r) => r.product_id}

@@ -15,6 +15,7 @@ import {
   DataTablePage,
   ListQueryBar,
   StatusBadge,
+  TableRowActions,
   Tooltip,
   cn,
   type DataTableColumn,
@@ -318,7 +319,7 @@ export function CertificatesPage() {
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: 140,
+        width: 96,
         align: "right",
         cell: (row) => {
           const revokeDisabled = row.revoked || authorizationDisabled;
@@ -326,33 +327,26 @@ export function CertificatesPage() {
             ? t("certificate.list.disabledReasons.revoked")
             : authorizationDisabledReason;
           return (
-            <div
-              className="inline-flex items-center justify-end gap-1"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={() => {
+            <TableRowActions
+              primary={{
+                key: "details",
+                label: t("common.actions.details"),
+                onClick: () => {
                   setSelectedCert(row);
                   setDetailOpen(true);
-                }}
-              >
-                {t("common.actions.details")}
-              </Button>
-              <AuthorizationTooltipButton
-                type="button"
-                variant="link"
-                size="xs"
-                disabled={revokeDisabled}
-                disabledReason={revokeReason}
-                className="text-muted-foreground hover:text-danger-fg hover:bg-danger-fg/10"
-                onClick={() => setRevokeTarget(row)}
-              >
-                {t("certificate.list.actions.revoke")}
-              </AuthorizationTooltipButton>
-            </div>
+                },
+              }}
+              secondary={[
+                {
+                  key: "revoke",
+                  label: t("certificate.list.actions.revoke"),
+                  danger: true,
+                  disabled: revokeDisabled,
+                  disabledReason: revokeReason,
+                  onClick: () => setRevokeTarget(row),
+                },
+              ]}
+            />
           );
         },
       },
@@ -386,10 +380,6 @@ export function CertificatesPage() {
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize);
           setPage(1);
-        }}
-        onRowClick={(row) => {
-          setSelectedCert(row);
-          setDetailOpen(true);
         }}
         filters={
           <ListQueryBar

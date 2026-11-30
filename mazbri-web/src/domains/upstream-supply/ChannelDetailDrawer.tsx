@@ -10,6 +10,8 @@ import {
   Badge,
   Button,
   CopyableText,
+  DetailKeyValueGrid,
+  DetailSection,
   Drawer,
   EmptyState,
   StatusBadge,
@@ -137,164 +139,147 @@ export function ChannelDetailDrawer({
       ) : channel ? (
         <div className="space-y-5">
           {/* Basic Info */}
-          <section className="space-y-2">
-            <h3 className="text-xs font-semibold text-foreground">
-              {t("channels.detail.basicInfoTitle")}
-            </h3>
-            <dl className="grid grid-cols-1 sm:grid-cols-2 border border-border rounded-lg overflow-hidden">
-              <div className="grid grid-cols-[110px_1fr] border-b border-border">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("channels.fields.channelCode")}
-                </dt>
-                <dd className="px-2.5 py-2 min-w-0">
-                  <CopyableText value={channel.channel_code} />
-                </dd>
-              </div>
-              <div className="grid grid-cols-[110px_1fr] border-b border-border sm:border-l">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("common.fields.status")}
-                </dt>
-                <dd className="px-2.5 py-2">
-                  <StatusBadge
-                    status={statusKey(channel.status)}
-                    label={channelStatusLabel(channel.status)}
-                  />
-                </dd>
-              </div>
-              <div className="grid grid-cols-[110px_1fr] border-b border-border">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("channels.fields.name")}
-                </dt>
-                <dd className="px-2.5 py-2">{channel.name || EMPTY_PLACEHOLDER}</dd>
-              </div>
-              <div className="grid grid-cols-[110px_1fr] border-b border-border sm:border-l">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("channels.fields.pathPrefix")}
-                </dt>
-                <dd className="px-2.5 py-2 font-mono-tech">
-                  {channel.path_prefix || EMPTY_PLACEHOLDER}
-                </dd>
-              </div>
-              <div className="grid grid-cols-[110px_1fr] border-b border-border">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("channels.fields.costPrice")}
-                </dt>
-                <dd className="px-2.5 py-2 font-mono-tech tabular-nums">
-                  {formatCostPrice(channel.cost_price)}
-                </dd>
-              </div>
-              <div className="grid grid-cols-[110px_1fr] border-b border-border sm:border-l">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("channels.fields.id")}
-                </dt>
-                <dd className="px-2.5 py-2 min-w-0">
-                  <CopyableText value={channel.id} truncate />
-                </dd>
-              </div>
-              <div className="grid grid-cols-[110px_1fr]">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("common.fields.createdAt")}
-                </dt>
-                <dd className="px-2.5 py-2 font-mono-tech">
-                  {formatDateTime(channel.created_at)}
-                </dd>
-              </div>
-              <div className="grid grid-cols-[110px_1fr] border-t sm:border-t-0 border-border sm:border-l">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("common.fields.updatedAt")}
-                </dt>
-                <dd className="px-2.5 py-2 font-mono-tech">
-                  {formatDateTime(channel.updated_at)}
-                </dd>
-              </div>
-            </dl>
-          </section>
+          <DetailSection title={t("channels.detail.basicInfoTitle")}>
+            <DetailKeyValueGrid
+              items={[
+                {
+                  key: "channelCode",
+                  label: t("channels.fields.channelCode"),
+                  value: <CopyableText value={channel.channel_code} />,
+                },
+                {
+                  key: "status",
+                  label: t("common.fields.status"),
+                  value: (
+                    <StatusBadge
+                      status={statusKey(channel.status)}
+                      label={channelStatusLabel(channel.status)}
+                    />
+                  ),
+                },
+                {
+                  key: "name",
+                  label: t("channels.fields.name"),
+                  value: channel.name || EMPTY_PLACEHOLDER,
+                },
+                {
+                  key: "pathPrefix",
+                  label: t("channels.fields.pathPrefix"),
+                  mono: true,
+                  value: channel.path_prefix || EMPTY_PLACEHOLDER,
+                },
+                {
+                  key: "costPrice",
+                  label: t("channels.fields.costPrice"),
+                  mono: true,
+                  valueClassName: "tabular-nums",
+                  value: formatCostPrice(channel.cost_price),
+                },
+                {
+                  key: "id",
+                  label: t("channels.fields.id"),
+                  value: <CopyableText value={channel.id} truncate />,
+                },
+                {
+                  key: "createdAt",
+                  label: t("common.fields.createdAt"),
+                  mono: true,
+                  valueClassName: "tabular-nums",
+                  value: formatDateTime(channel.created_at),
+                },
+                {
+                  key: "updatedAt",
+                  label: t("common.fields.updatedAt"),
+                  mono: true,
+                  valueClassName: "tabular-nums",
+                  value: formatDateTime(channel.updated_at),
+                },
+              ]}
+            />
+          </DetailSection>
 
           {/* Supplier Section */}
-          <section className="space-y-2">
-            <h3 className="text-xs font-semibold text-foreground">
-              {t("channels.detail.supplierSectionTitle")}
-            </h3>
-            <dl className="grid grid-cols-1 sm:grid-cols-2 border border-border rounded-lg overflow-hidden">
-              <div className="grid grid-cols-[110px_1fr]">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("channels.fields.supplier")}
-                </dt>
-                <dd className="px-2.5 py-2 flex items-center gap-2 flex-wrap">
-                  <span>{channel.supplier_name || EMPTY_PLACEHOLDER}</span>
-                  {channel.supplier_id && (
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      onClick={() => {
-                        onClose();
-                        navigate(
-                          `/operations/upstream-supply/suppliers/${channel.supplier_id}`,
-                        );
-                      }}
-                    >
-                      {t("channels.detail.viewSupplier")}
-                    </Button>
-                  )}
-                </dd>
-              </div>
-              <div className="grid grid-cols-[110px_1fr] border-t sm:border-t-0 border-border sm:border-l">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("supplier.fields.code")}
-                </dt>
-                <dd className="px-2.5 py-2 min-w-0">
-                  <CopyableText value={channel.supplier_code} />
-                </dd>
-              </div>
-            </dl>
-          </section>
+          <DetailSection
+            title={t("channels.detail.supplierSectionTitle")}
+            divider
+          >
+            <DetailKeyValueGrid
+              items={[
+                {
+                  key: "supplier",
+                  label: t("channels.fields.supplier"),
+                  value: (
+                    <span className="inline-flex items-center gap-2 flex-wrap">
+                      <span>{channel.supplier_name || EMPTY_PLACEHOLDER}</span>
+                      {channel.supplier_id && (
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="xs"
+                          onClick={() => {
+                            onClose();
+                            navigate(
+                              `/operations/upstream-supply/suppliers/${channel.supplier_id}`,
+                            );
+                          }}
+                        >
+                          {t("channels.detail.viewSupplier")}
+                        </Button>
+                      )}
+                    </span>
+                  ),
+                },
+                {
+                  key: "supplierCode",
+                  label: t("supplier.fields.code"),
+                  value: <CopyableText value={channel.supplier_code} />,
+                },
+              ]}
+            />
+          </DetailSection>
 
           {/* Rate Limit & Egress */}
-          <section className="space-y-2">
-            <h3 className="text-xs font-semibold text-foreground">
-              {t("channels.detail.healthSectionTitle")}
-            </h3>
-            <dl className="grid grid-cols-1 sm:grid-cols-2 border border-border rounded-lg overflow-hidden">
-              <div className="grid grid-cols-[110px_1fr]">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("channels.fields.qpsLimit")}
-                </dt>
-                <dd className="px-2.5 py-2">
-                  {channel.qps_limit === 0 ? (
-                    <Badge variant="outline">
-                      {t("channels.fields.qpsUnlimited")}
-                    </Badge>
-                  ) : (
-                    <span className="font-mono-tech tabular-nums">
-                      {channel.qps_limit} {t("channels.fields.qpsUnit")}
-                    </span>
-                  )}
-                </dd>
-              </div>
-              <div className="grid grid-cols-[110px_1fr] border-t sm:border-t-0 border-border sm:border-l">
-                <dt className="bg-card px-2.5 py-2 text-muted-foreground border-r border-border">
-                  {t("channels.detail.egressMode")}
-                </dt>
-                <dd className="px-2.5 py-2">
-                  {hasCustomConfig
+          <DetailSection
+            title={t("channels.detail.healthSectionTitle")}
+            divider
+          >
+            <DetailKeyValueGrid
+              items={[
+                {
+                  key: "qpsLimit",
+                  label: t("channels.fields.qpsLimit"),
+                  value:
+                    channel.qps_limit === 0 ? (
+                      <Badge variant="outline">
+                        {t("channels.fields.qpsUnlimited")}
+                      </Badge>
+                    ) : (
+                      <span className="font-mono-tech tabular-nums">
+                        {channel.qps_limit} {t("channels.fields.qpsUnit")}
+                      </span>
+                    ),
+                },
+                {
+                  key: "egressMode",
+                  label: t("channels.detail.egressMode"),
+                  value: hasCustomConfig
                     ? t("channels.detail.egressConfigured")
-                    : t("channels.detail.egressDefault")}
-                </dd>
-              </div>
-            </dl>
-          </section>
+                    : t("channels.detail.egressDefault"),
+                },
+              ]}
+            />
+          </DetailSection>
 
           {/* Bound Routes */}
-          <section className="space-y-2">
-            <h3 className="text-xs font-semibold text-foreground">
-              {t("channels.detail.routesSectionTitle")}
-            </h3>
+          <DetailSection
+            title={t("channels.detail.routesSectionTitle")}
+            divider
+          >
             {boundRoutes.length > 0 ? (
-              <div className="overflow-x-auto rounded-lg border border-border">
+              <div className="overflow-x-auto rounded-lg bg-muted/25">
                 <table className="w-full border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-border bg-card text-muted-foreground">
+                    <tr className="border-b border-border-subtle text-muted-foreground">
                       <th className="h-8 px-2.5 text-left font-medium">
                         {t("channels.detail.routeProduct")}
                       </th>
@@ -312,7 +297,7 @@ export function ChannelDetailDrawer({
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border-subtle">
+                  <tbody className="divide-y divide-border-subtle/60">
                     {boundRoutes.map((r) => (
                       <tr key={r.binding_id} className="hover:bg-hover-bg/60">
                         <td className="px-2.5 py-2">{formatRouteProduct(r)}</td>
@@ -342,7 +327,7 @@ export function ChannelDetailDrawer({
             ) : (
               <EmptyState title={t("channels.detail.routesEmpty")} />
             )}
-          </section>
+          </DetailSection>
         </div>
       ) : null}
     </Drawer>

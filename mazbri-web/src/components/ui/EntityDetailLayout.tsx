@@ -67,10 +67,13 @@ export function EntityDetailLayout<K extends string = string>({
   );
 
   return (
-    <div data-testid={testId} className={cn("space-y-4 min-w-0", className)}>
-      <Card
+    <div
+      data-testid={testId}
+      className={cn("flex flex-col flex-1 min-h-0 gap-5 min-w-0", className)}
+    >
+      <header
         className={cn(
-          "px-4 pt-3.5 space-y-3",
+          "shrink-0 space-y-2.5 border-b border-border-subtle/85",
           hasTabs ? "pb-0" : "pb-3.5",
         )}
       >
@@ -112,49 +115,40 @@ export function EntityDetailLayout<K extends string = string>({
           )}
         </div>
 
-        {(hasMeta || hasTabs) && (
-          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5 border-t border-border-subtle pt-1.5">
-            {hasMeta && meta ? (
-              <div
-                className={cn(
-                  "flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs min-w-0",
-                  hasTabs ? "py-1.5" : "pt-1",
-                )}
-              >
-                {isMetaItemList(meta)
-                  ? meta.map((item, idx) => (
-                      <div
-                        key={idx}
-                        className="inline-flex items-center gap-1.5 min-w-0"
-                      >
-                        <span className="text-muted-foreground">
-                          {item.label}
-                        </span>
-                        <span className="font-medium text-foreground">
-                          {item.value}
-                        </span>
-                      </div>
-                    ))
-                  : meta}
-              </div>
-            ) : (
-              <span />
-            )}
-
-            {hasTabs && tabs && activeTab !== undefined && onTabChange && (
-              <Tabs
-                items={tabs}
-                value={activeTab}
-                onChange={onTabChange}
-                variant="inline"
-                className="ml-auto border-b-0"
-              />
-            )}
+        {hasMeta && meta && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs min-w-0 pt-0.5">
+            {isMetaItemList(meta)
+              ? meta.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="inline-flex items-center gap-1.5 min-w-0"
+                  >
+                    <span className="text-muted-foreground">{item.label}</span>
+                    <span className="font-medium text-foreground">
+                      {item.value}
+                    </span>
+                  </div>
+                ))
+              : meta}
           </div>
         )}
-      </Card>
 
-      <div className="space-y-4 min-w-0">{children}</div>
+        {hasTabs && tabs && activeTab !== undefined && onTabChange && (
+          <div className="pt-1 -mb-px">
+            <Tabs
+              items={tabs}
+              value={activeTab}
+              onChange={onTabChange}
+              variant="inline"
+              className="border-b-0"
+            />
+          </div>
+        )}
+      </header>
+
+      <div className="flex flex-col flex-1 min-h-0 overflow-y-auto gap-5 min-w-0">
+        {children}
+      </div>
     </div>
   );
 }
@@ -180,7 +174,7 @@ export function EntityDetailCard({
 }: EntityDetailCardProps) {
   return (
     <Card data-testid={testId} className={cn("overflow-hidden", className)}>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3 shrink-0">
         <div className="flex items-center gap-2 min-w-0 text-sm font-semibold text-foreground">
           {icon && (
             <span className="shrink-0 text-muted-foreground">{icon}</span>

@@ -9,6 +9,7 @@ import {
   DataTablePage,
   FormDrawer,
   FormField,
+  TableRowActions,
   Input,
   ListQueryBar,
   NumberInput,
@@ -420,40 +421,33 @@ export function AlertRulesPanel() {
       cols.push({
         id: "actions",
         header: t("ops.alerts.columns.actions"),
-        width: 170,
+        width: 96,
         align: "right",
         cell: (row) => {
           const drillTarget = drillRouteOf(row);
           return (
-            <div className="flex items-center justify-end gap-1">
-              {drillTarget && (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  onClick={() => void navigate(toLocationHref(drillTarget))}
-                >
-                  {t("ops.alerts.drillDown")}
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={() => openEdit(row)}
-              >
-                {t("ops.alerts.rules.edit")}
-              </Button>
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="text-danger-fg hover:text-danger-fg"
-                onClick={() => setDeleteTarget(row)}
-              >
-                {t("ops.alerts.rules.delete")}
-              </Button>
-            </div>
+            <TableRowActions
+              primary={{
+                key: "edit",
+                label: t("ops.alerts.rules.edit"),
+                onClick: () => openEdit(row),
+              }}
+              secondary={[
+                drillTarget
+                  ? {
+                      key: "drill",
+                      label: t("ops.alerts.drillDown"),
+                      onClick: () => void navigate(toLocationHref(drillTarget)),
+                    }
+                  : null,
+                {
+                  key: "delete",
+                  label: t("ops.alerts.rules.delete"),
+                  danger: true,
+                  onClick: () => setDeleteTarget(row),
+                },
+              ]}
+            />
           );
         },
       });

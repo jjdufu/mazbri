@@ -47,13 +47,11 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
       )}
     >
       <div className="space-y-3">
-        {/* Sidebar Brand & Minimal Collapse Toggle */}
+        {/* Sidebar Brand */}
         <div
           className={cn(
-            "flex items-center select-none",
-            collapsed
-              ? "flex-col justify-center gap-1.5 pt-0.5"
-              : "h-9 justify-between pl-1.5 pr-0.5",
+            "flex h-9 items-center select-none",
+            collapsed ? "justify-center" : "pl-1.5 pr-0.5",
           )}
         >
           <Link
@@ -72,24 +70,6 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
               </span>
             )}
           </Link>
-
-          {onToggleCollapse && (
-            <Tooltip content={collapseLabel} side="right">
-              <IconButton
-                size="sm"
-                onClick={onToggleCollapse}
-                aria-label={collapseLabel}
-                data-testid="sidebar-collapse-btn"
-                className="text-muted-foreground/85 hover:text-foreground"
-              >
-                {collapsed ? (
-                  <ChevronsRight className="h-4 w-4 shrink-0" />
-                ) : (
-                  <ChevronsLeft className="h-4 w-4 shrink-0" />
-                )}
-              </IconButton>
-            </Tooltip>
-          )}
         </div>
 
         <nav aria-label={t("menus.mazbri.title")} className="space-y-0.5">
@@ -170,23 +150,35 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
 
       <div className="mt-3 pt-2">
         <div
-          title="Mazbri v0.6.8"
           className={cn(
-            "text-[11px] text-muted-foreground/65 select-none",
-            collapsed
-              ? "flex items-center justify-center font-mono-tech"
-              : "px-2.5 flex items-center justify-between",
+            "h-8 select-none flex items-center",
+            collapsed ? "justify-center" : "pl-2.5 pr-0.5 justify-between",
           )}
         >
-          {collapsed ? (
-            <span className="text-[10px] font-mono-tech tracking-tight">
-              v0.6
+          {!collapsed && (
+            <span
+              title="Mazbri v0.6.8"
+              className="text-[11px] font-mono-tech text-muted-foreground/65"
+            >
+              v0.6.8
             </span>
-          ) : (
-            <>
-              <span>Mazbri</span>
-              <span className="font-mono-tech">v0.6.8</span>
-            </>
+          )}
+          {onToggleCollapse && (
+            <Tooltip content={collapseLabel} side="right">
+              <IconButton
+                size="sm"
+                onClick={onToggleCollapse}
+                aria-label={collapseLabel}
+                data-testid="sidebar-collapse-btn"
+                className="text-muted-foreground/85 hover:text-foreground"
+              >
+                {collapsed ? (
+                  <ChevronsRight className="h-4 w-4 shrink-0" />
+                ) : (
+                  <ChevronsLeft className="h-4 w-4 shrink-0" />
+                )}
+              </IconButton>
+            </Tooltip>
           )}
         </div>
       </div>

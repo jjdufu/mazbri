@@ -489,6 +489,7 @@ export function TrafficTracesPanel({
   return (
     <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
       <ChartCard
+        className="shrink-0"
         title={t("ops.traces.scatter.title")}
         loading={loading}
         empty={searched && !loading && traces.length === 0}
@@ -511,6 +512,7 @@ export function TrafficTracesPanel({
       </ChartCard>
 
       <DataTablePage
+        className="min-h-[360px]"
         columns={columns}
         data={traces}
         getRowId={(r) => r.trace_id}
