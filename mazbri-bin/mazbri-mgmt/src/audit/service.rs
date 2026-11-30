@@ -1213,15 +1213,19 @@ mod service_filter_tests {
     }
 
     #[test]
-    fn service_filter_from_catalog() {
+    fn service_filter_rejected_by_visible_column_catalog() {
         let query = AuditLogQuery {
             filters: Some(r#"[{"field":"service","op":"eq","value":"ratelimit"}]"#.into()),
             ..AuditLogQuery::default()
         };
         let head = "SELECT id FROM audit_logs_view WHERE 1=1";
         let mut builder = sqlx::QueryBuilder::<sqlx::Postgres>::new(head);
-        push_audit_where(&mut builder, &query).expect("where");
-        assert!(builder.sql().as_str().contains("service"));
+        let err = push_audit_where(&mut builder, &query)
+            .expect_err("service is not a visible list column and must not be exposed in filters");
+        assert!(
+            err.to_string().contains("Unknown filter field: service"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
