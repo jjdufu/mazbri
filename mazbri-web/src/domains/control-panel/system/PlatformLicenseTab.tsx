@@ -20,11 +20,9 @@ import {
   ConfirmDialog,
   DetailKeyValueGrid,
   EmptyState,
-  SettingRow,
   SettingsSectionCard,
   SettingsSectionLayout,
   StatusBadge,
-  Textarea,
   cn,
 } from "@/components/ui";
 import { useT } from "@/locales";
@@ -63,7 +61,6 @@ export function PlatformLicenseTab({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [packageFile, setPackageFile] = useState<File | null>(null);
-  const [licenseText, setLicenseText] = useState("");
   const [dragging, setDragging] = useState(false);
 
   const [summary, setSummary] = useState<LicenseStatus | null>(null);
@@ -107,11 +104,7 @@ export function PlatformLicenseTab({
 
   const executeImport = async () => {
     if (importing) return;
-    let file = packageFile;
-    const rawText = licenseText.trim();
-    if (!file && rawText) {
-      file = new File([rawText], "license.jws", { type: "application/jose" });
-    }
+    const file = packageFile;
     if (!file) {
       showWarningToast(
         t("certificate.authorizationManagement.license.selectFile"),
@@ -123,7 +116,6 @@ export function PlatformLicenseTab({
     try {
       await importLicense(file);
       setPackageFile(null);
-      setLicenseText("");
       setConfirmReplaceOpen(false);
       await loadStatus(false);
       showSuccessToast(
@@ -140,7 +132,7 @@ export function PlatformLicenseTab({
 
   const handleImport = () => {
     if (importing) return;
-    if (!packageFile && !licenseText.trim()) {
+    if (!packageFile) {
       showWarningToast(
         t("certificate.authorizationManagement.license.selectFile"),
       );
@@ -265,8 +257,7 @@ export function PlatformLicenseTab({
     return rows;
   }, [summary, t, formatSecondsToExpiry]);
 
-  const importDisabled =
-    (!packageFile && !licenseText.trim()) || importing;
+  const importDisabled = !packageFile || importing;
 
   const headerStatusLabel = summary
     ? summary.status === "active"
@@ -327,6 +318,7 @@ export function PlatformLicenseTab({
       <SettingsSectionCard
         title={t("certificate.authorizationManagement.sections.import")}
         icon={<FileKey2 className="h-4 w-4" />}
+        bodyClassName="flex flex-col justify-between gap-3 space-y-0"
       >
         <input
           ref={fileInputRef}
@@ -352,7 +344,7 @@ export function PlatformLicenseTab({
           }}
           onClick={() => fileInputRef.current?.click()}
           className={cn(
-            "flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors cursor-pointer",
+            "flex flex-1 min-h-[112px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-5 text-center transition-colors cursor-pointer",
             dragging
               ? "border-primary bg-primary-soft/50"
               : "border-border bg-muted/20 hover:border-primary/60 hover:bg-hover-bg/60",
@@ -391,21 +383,7 @@ export function PlatformLicenseTab({
           )}
         </div>
 
-        <SettingRow
-          label={t("certificate.authorizationManagement.license.pasteLabel")}
-          htmlFor="license-jws-textarea"
-        >
-          <Textarea
-            id="license-jws-textarea"
-            rows={4}
-            value={licenseText}
-            onChange={(e) => setLicenseText(e.target.value)}
-            placeholder="eyJhbGciOiJFZERTQSJ9..."
-            className="font-mono-tech"
-          />
-        </SettingRow>
-
-        <div className="flex flex-wrap items-center gap-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Button
             type="button"
             variant="primary"

@@ -908,8 +908,8 @@
       "tenantGatewayUrlHint": "租户 API 网关根地址。",
       "sessionTimeout": "管理端会话超时（分钟）",
       "maxUploadSize": "最大上传限制（MB）",
-      "enableAuditLog": "启用全局审计日志",
-      "watermarkVisible": "开启全局防泄密水印",
+      "enableAuditLog": "审计日志",
+      "watermarkVisible": "全局水印",
       "saveBasicSettings": "保存基础设置"
     },
     "validation": {
@@ -947,10 +947,10 @@
     "fields": {
       "minLength": "最小长度（位）",
       "maxLength": "最大长度（位）",
-      "requireUppercase": "要求大写字母",
-      "requireLowercase": "要求小写字母",
-      "requireDigit": "要求数字",
-      "requireSpecialChar": "要求特殊字符",
+      "requireUppercase": "大写字母",
+      "requireLowercase": "小写字母",
+      "requireDigit": "数字",
+      "requireSpecialChar": "特殊字符",
       "passwordValidity": "密码有效期（天）",
       "expirationWarning": "过期警告（天）",
       "historyCheck": "历史密码检查（次）",
@@ -2040,8 +2040,8 @@
         "subtitle": "导入许可证、导出申请。"
       },
       "sections": {
-        "import": "许可证导入与申请导出",
-        "detail": "当前许可证详情",
+        "import": "许可导入导出",
+        "detail": "许可证详情",
         "emptyDetail": "未导入许可证"
       },
       "status": {

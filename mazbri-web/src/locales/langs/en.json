@@ -908,8 +908,8 @@
       "tenantGatewayUrlHint": "Tenant API gateway base URL (not the admin console).",
       "sessionTimeout": "Admin Session Timeout (min)",
       "maxUploadSize": "Max Upload Size (MB)",
-      "enableAuditLog": "Enable Global Audit Log",
-      "watermarkVisible": "Enable Global Anti-Leak Watermark",
+      "enableAuditLog": "Audit Log",
+      "watermarkVisible": "Watermark",
       "saveBasicSettings": "Save Basic Settings"
     },
     "validation": {
@@ -947,10 +947,10 @@
     "fields": {
       "minLength": "Minimum Length (chars)",
       "maxLength": "Maximum Length (chars)",
-      "requireUppercase": "Require Uppercase",
-      "requireLowercase": "Require Lowercase",
-      "requireDigit": "Require Digit",
-      "requireSpecialChar": "Require Special Character",
+      "requireUppercase": "Uppercase",
+      "requireLowercase": "Lowercase",
+      "requireDigit": "Digits",
+      "requireSpecialChar": "Special",
       "passwordValidity": "Password Validity (days)",
       "expirationWarning": "Expiration Warning (days)",
       "historyCheck": "Password History Check (times)",
@@ -2040,8 +2040,8 @@
         "subtitle": "Import a license or export a request."
       },
       "sections": {
-        "import": "License Import & Request Export",
-        "detail": "Current License Details",
+        "import": "License Import & Export",
+        "detail": "License Details",
         "emptyDetail": "No license imported"
       },
       "status": {
