@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.7.3](https://github.com/jjdufu/mazbri/compare/v0.7.2...v0.7.3) (2026-12-02)
+
+
+### Features
+
+* **webui,analytics:** 优化租户详情、主题对比度、调用耗时折线、确认拦截与系统设置整合 ([d3896c2](https://github.com/jjdufu/mazbri/commit/d3896c24b964eeb30e57d2fa4da92985239b81f3))
+* **webui,mgmt:** 迁移MFA名称至个人安全抽屉、重排安全策略并全站统一末尾刷新按钮与InfoHint ([de23bbd](https://github.com/jjdufu/mazbri/commit/de23bbde8d0cc89a3624b00f6c2d671a46fd69ba))
+* **webui:** 优化平台设置单行排版与默认展开、列表不足20行隐藏分页及全站离线微动效 ([264c9ff](https://github.com/jjdufu/mazbri/commit/264c9ff74b583a81a6a635613a1edda6cc4b7166))
+* **webui:** 全站提示收敛至 info 图标悬停点击并统一免代码工作台主题体系 ([4ebe46b](https://github.com/jjdufu/mazbri/commit/4ebe46b0f26ae7e395195b9ec6d52ced7c1cb4a2))
+* **webui:** 统一租户新建弹窗、安全接入与限流缓存页视觉排版 ([bb64d4e](https://github.com/jjdufu/mazbri/commit/bb64d4e41ab516b9f502a6f21014b13e0f0c774a))
+* **webui:** 重构租户详情五页签双栏弱细线排版并全站统一底部悬浮保存栏 ([df1b586](https://github.com/jjdufu/mazbri/commit/df1b586685e37e63a13e14b36168b85c50e9652a))
+
+
+### Bug Fixes
+
+* **web,mgmt:** 统一全站弹窗抽屉开关列轴线对齐并移除调用链路无用响应列 ([b7fb141](https://github.com/jjdufu/mazbri/commit/b7fb1417eea0af4e80224c06f9eaf209c729643a))
+* **webui:** 收敛产品授权配置弹窗尺寸、统一列表流式分页并限制下拉菜单滚动高度 ([8fd13c5](https://github.com/jjdufu/mazbri/commit/8fd13c5d6f5a2f381fff29bd197dd790cd808aa2))
+* **workbench:** 修正预填占位行为、区分发布与发送主色并全面去边框化 ([d8f5b28](https://github.com/jjdufu/mazbri/commit/d8f5b289853ac48339feab990da8815fee60bb5d))
+
 ## [0.7.2](https://github.com/jjdufu/mazbri/compare/v0.7.1...v0.7.2) (2026-11-30)
 
 
