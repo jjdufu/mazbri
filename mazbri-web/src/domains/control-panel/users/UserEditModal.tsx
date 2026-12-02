@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { updateAdmin } from "@/api/admin";
-import { FormField, FormModal, InlineSwitch, Input, Select } from "@/components/ui";
+import { FormField, FormModal, Input, Select, SwitchGrid } from "@/components/ui";
 import { useT } from "@/locales";
 import type {
   AdminRole,
@@ -199,25 +199,31 @@ export function UserEditModal({
             />
           </FormField>
 
-          <div className="flex flex-wrap items-center justify-between gap-6 pt-0.5 min-h-[32px]">
-            <InlineSwitch
-              label={t("userManagement.detail.labels.forcePasswordReset")}
-              checked={form.force_password_reset}
-              onCheckedChange={(checked) =>
-                setForm((prev) => ({
-                  ...prev,
-                  force_password_reset: checked,
-                }))
-              }
-            />
-            <InlineSwitch
-              label={t("userManagement.detail.labels.mfaRequired")}
-              checked={form.mfa_required}
-              onCheckedChange={(checked) =>
-                setForm((prev) => ({ ...prev, mfa_required: checked }))
-              }
-            />
-          </div>
+          <SwitchGrid
+            columns={2}
+            className="pt-0.5"
+            items={[
+              {
+                key: "forceReset",
+                id: "edit-user-force-reset",
+                label: t("userManagement.detail.labels.forcePasswordReset"),
+                checked: form.force_password_reset,
+                onCheckedChange: (checked) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    force_password_reset: checked,
+                  })),
+              },
+              {
+                key: "mfaRequired",
+                id: "edit-user-mfa-required",
+                label: t("userManagement.detail.labels.mfaRequired"),
+                checked: form.mfa_required,
+                onCheckedChange: (checked) =>
+                  setForm((prev) => ({ ...prev, mfa_required: checked })),
+              },
+            ]}
+          />
         </>
       )}
     </FormModal>

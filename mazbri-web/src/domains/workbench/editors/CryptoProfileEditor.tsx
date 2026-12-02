@@ -10,6 +10,8 @@ import {
   Button,
   IconButton,
   InfoHint,
+  SettingRow,
+  SwitchGrid,
   Input,
   Select,
   Switch,
@@ -295,17 +297,18 @@ export function CryptoProfileEditor({
 
   return (
     <div className={cn("flex w-full flex-col gap-3", disabled && "opacity-75")}>
-      <div className="flex items-center gap-2">
+      <SettingRow
+        label={t("upstreamConnector.cryptoEnable")}
+        dimmed={disabled}
+        layout="inline"
+      >
         <Switch
           checked={enabled}
           disabled={disabled}
           aria-label={t("upstreamConnector.cryptoEnable")}
           onCheckedChange={handleToggleEnabled}
         />
-        <span className="text-xs font-medium text-foreground">
-          {t("upstreamConnector.cryptoEnable")}
-        </span>
-      </div>
+      </SettingRow>
 
       {enabled && local && (
         <div className="space-y-3 rounded-lg border border-border bg-card p-3">
@@ -651,35 +654,32 @@ export function CryptoProfileEditor({
             <div className="text-xs font-semibold text-foreground">
               {t("upstreamConnector.cryptoDirection")}
             </div>
-            <div className="flex flex-wrap items-center gap-4">
-              {needsSign && (
-                <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
-                  <Switch
-                    checked={Boolean(local.verify_response)}
-                    disabled={disabled || !local.sign?.alg}
-                    aria-label={t("upstreamConnector.cryptoVerifyResponse")}
-                    onCheckedChange={(val) => patch({ verify_response: val })}
-                  />
-                  <span>{t("upstreamConnector.cryptoVerifyResponse")}</span>
-                </label>
-              )}
-              <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
-                <Switch
-                  checked={Boolean(local.decrypt_response)}
-                  disabled={
-                    disabled || (!needsCrypt && !local.response_crypt?.alg)
-                  }
-                  aria-label={t("upstreamConnector.cryptoDecryptResponse")}
-                  onCheckedChange={(val) =>
+            <SwitchGrid
+              columns={needsSign ? 2 : 1}
+              items={[
+                needsSign
+                  ? {
+                      key: "verifyResponse",
+                      label: t("upstreamConnector.cryptoVerifyResponse"),
+                      checked: Boolean(local.verify_response),
+                      disabled: disabled || !local.sign?.alg,
+                      onCheckedChange: (val) => patch({ verify_response: val }),
+                    }
+                  : null,
+                {
+                  key: "decryptResponse",
+                  label: t("upstreamConnector.cryptoDecryptResponse"),
+                  checked: Boolean(local.decrypt_response),
+                  disabled:
+                    disabled || (!needsCrypt && !local.response_crypt?.alg),
+                  onCheckedChange: (val) =>
                     patch({
                       decrypt_response: val,
                       ...(val ? {} : { response_crypt: null }),
-                    })
-                  }
-                />
-                <span>{t("upstreamConnector.cryptoDecryptResponse")}</span>
-              </label>
-            </div>
+                    }),
+                },
+              ]}
+            />
           </div>
 
           <div className="rounded-lg border border-border-subtle overflow-hidden">
@@ -760,25 +760,24 @@ export function CryptoProfileEditor({
             )}
           </div>
 
-          <div className="inline-flex items-center gap-2">
-            <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
-              <Switch
-                checked={local.allow_insecure}
-                disabled={disabled || !canToggleInsecure}
-                aria-label={t("upstreamConnector.cryptoAllowInsecure")}
-                onCheckedChange={handleAllowInsecureChange}
-              />
-              <span>{t("upstreamConnector.cryptoAllowInsecure")}</span>
-            </label>
-            <InfoHint
-              tone="warning"
-              content={
-                canToggleInsecure
-                  ? t("upstreamConnector.cryptoAllowInsecureHint")
-                  : t("upstreamConnector.cryptoAllowInsecureAdminOnly")
-              }
+          <SettingRow
+            label={t("upstreamConnector.cryptoAllowInsecure")}
+            hint={
+              canToggleInsecure
+                ? t("upstreamConnector.cryptoAllowInsecureHint")
+                : t("upstreamConnector.cryptoAllowInsecureAdminOnly")
+            }
+            hintTone="warning"
+            dimmed={disabled || !canToggleInsecure}
+            layout="inline"
+          >
+            <Switch
+              checked={local.allow_insecure}
+              disabled={disabled || !canToggleInsecure}
+              aria-label={t("upstreamConnector.cryptoAllowInsecure")}
+              onCheckedChange={handleAllowInsecureChange}
             />
-          </div>
+          </SettingRow>
 
           {issues.length > 0 && (
             <div className="rounded-lg border border-warning-border bg-warning-bg p-3 space-y-1">

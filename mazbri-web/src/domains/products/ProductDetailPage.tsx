@@ -30,7 +30,6 @@ import {
   TableRowActions,
   FormField,
   FormModal,
-  InlineSwitch,
   Input,
   NumberInput,
   StatusBadge,
@@ -39,7 +38,7 @@ import {
   type EntityDetailMetaItem,
   type TabOption,
   RefreshButton,
-  SettingRow,
+  SwitchGrid,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -733,28 +732,33 @@ export function ProductDetailPage() {
           />
         </FormField>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 min-h-[32px]">
-          <InlineSwitch
-            label={t("product.fields.enabled")}
-            checked={editForm.enabled}
-            onCheckedChange={(checked) =>
-              setEditForm((prev) => ({ ...prev, enabled: checked }))
-            }
-          />
-          <InlineSwitch
-            label={t("product.fields.cbProEnabled")}
-            checked={editForm.cb_pro_enabled}
-            onCheckedChange={(checked) =>
-              setEditForm((prev) => ({
-                ...prev,
-                cb_pro_enabled: checked,
-              }))
-            }
-          />
-        </div>
+        <SwitchGrid
+          columns={2}
+          items={[
+            {
+              key: "enabled",
+              id: "edit-product-enabled-switch",
+              label: t("product.fields.enabled"),
+              checked: editForm.enabled,
+              onCheckedChange: (checked) =>
+                setEditForm((prev) => ({ ...prev, enabled: checked })),
+            },
+            {
+              key: "cbPro",
+              id: "edit-product-cbpro-switch",
+              label: t("product.fields.cbProEnabled"),
+              checked: editForm.cb_pro_enabled,
+              onCheckedChange: (checked) =>
+                setEditForm((prev) => ({
+                  ...prev,
+                  cb_pro_enabled: checked,
+                })),
+            },
+          ]}
+        />
 
         {editForm.cb_pro_enabled ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
             <FormField
               label={t("product.fields.timeoutSecs")}
               required
@@ -826,23 +830,28 @@ export function ProductDetailPage() {
             </FormField>
           </div>
         ) : (
-          <SettingRow
-            label={t("product.fields.timeoutSecs")}
-            required
-            error={editErrors.timeout_secs}
-            layout="inline"
-          >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 items-center">
+            <div className="min-w-0 space-y-0.5">
+              <span className="text-xs font-medium text-foreground/90 leading-snug inline-flex items-center gap-1">
+                <span>{t("product.fields.timeoutSecs")}</span>
+                <span aria-hidden="true" className="text-danger-fg">*</span>
+              </span>
+              {editErrors.timeout_secs && (
+                <p className="text-[11px] text-danger-fg leading-snug">
+                  {editErrors.timeout_secs}
+                </p>
+              )}
+            </div>
             <NumberInput
               value={editForm.timeout_secs}
               min={1}
               max={300}
-              className="w-40"
               onChange={(val) =>
                 setEditForm((prev) => ({ ...prev, timeout_secs: val }))
               }
               aria-label={t("product.fields.timeoutSecs")}
             />
-          </SettingRow>
+          </div>
         )}
       </FormModal>
 

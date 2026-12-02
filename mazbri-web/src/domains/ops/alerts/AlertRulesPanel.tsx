@@ -10,7 +10,7 @@ import {
   FormDrawer,
   FormField,
   TableRowActions,
-  InlineSwitch,
+  SwitchGrid,
   Input,
   ListQueryBar,
   NumberInput,
@@ -541,7 +541,7 @@ export function AlertRulesPanel() {
           />
         </FormField>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
           <FormField label={t("ops.alerts.rules.form.kind")} required>
             <SegmentedControl
               value={form.kind}
@@ -674,20 +674,27 @@ export function AlertRulesPanel() {
           />
         </FormField>
 
-        <div className="flex flex-wrap items-center justify-between gap-6 pt-0.5 min-h-[32px]">
-          <InlineSwitch
-            label={t("ops.alerts.rules.form.notifyEnabled")}
-            checked={form.notifyEnabled}
-            onCheckedChange={(notifyEnabled) =>
-              setForm((f) => ({ ...f, notifyEnabled }))
-            }
-          />
-          <InlineSwitch
-            label={t("ops.alerts.rules.form.evaluateEnabled")}
-            checked={form.enabled}
-            onCheckedChange={(enabled) => setForm((f) => ({ ...f, enabled }))}
-          />
-        </div>
+        <SwitchGrid
+          columns={2}
+          className="pt-0.5"
+          items={[
+            {
+              key: "notifyEnabled",
+              id: "alert-rule-notify-switch",
+              label: t("ops.alerts.rules.form.notifyEnabled"),
+              checked: form.notifyEnabled,
+              onCheckedChange: (notifyEnabled) =>
+                setForm((f) => ({ ...f, notifyEnabled })),
+            },
+            {
+              key: "evaluateEnabled",
+              id: "alert-rule-eval-switch",
+              label: t("ops.alerts.rules.form.evaluateEnabled"),
+              checked: form.enabled,
+              onCheckedChange: (enabled) => setForm((f) => ({ ...f, enabled })),
+            },
+          ]}
+        />
       </FormDrawer>
 
       <ConfirmDialog

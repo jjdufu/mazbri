@@ -136,20 +136,6 @@ function formatTimestampWithMillis(value: string | number | null): string {
   return `${lookup.year}-${lookup.month}-${lookup.day} ${lookup.hour || "00"}:${lookup.minute || "00"}:${lookup.second || "00"}.${milliDigits}`;
 }
 
-function getCallResponseResult(row: CallMonitorItem | null | undefined): string {
-  if (!row) return EMPTY_PLACEHOLDER;
-  const detail = (row.detail || {}) as Record<string, unknown>;
-  const fromDetail = (key: string) =>
-    typeof detail[key] === "string" ? (detail[key] as string) : "";
-  const val =
-    row.response_result ||
-    row.response_flags ||
-    fromDetail("response_result") ||
-    fromDetail("response_flags") ||
-    "";
-  return val.trim() || EMPTY_PLACEHOLDER;
-}
-
 function statusBadgeVariant(
   code: number,
 ): "success" | "danger" | "warning" | "neutral" {
@@ -1037,51 +1023,46 @@ export function CallMonitorPanel({
                 <thead className="sticky top-0 z-10">
                   <tr className="text-muted-foreground">
                     <th className="h-9 w-9 px-2 text-center border-b border-border bg-[var(--table-thead-card-bg)]" />
-                    <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                       {t("operations.monitoring.columns.responseTime")}
                     </th>
-                    <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                       {t("operations.monitoring.columns.statusCode")}
                     </th>
-                    <th className="h-9 px-3 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                    <th className="h-9 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                       {mode === "customer"
                         ? t("operations.monitoring.columns.customerLatency")
                         : t("operations.monitoring.columns.upstreamLatency")}
                     </th>
                     {mode === "customer" && (
                       <>
-                        <th className="h-9 px-3 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                        <th className="h-9 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                           {t("operations.monitoring.columns.upstreamLatency")}
                         </th>
-                        <th className="h-9 px-3 pr-5 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                        <th className="h-9 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                           {t("operations.monitoring.columns.internalLatency")}
                         </th>
                       </>
                     )}
-                    <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                       {mode === "customer"
                         ? t("operations.monitoring.columns.tenantName")
                         : t("operations.monitoring.columns.supplier")}
                     </th>
-                    <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                       {mode === "upstream"
                         ? t("operations.monitoring.columns.channelNameUpstream")
                         : t("operations.monitoring.columns.channelName")}
                     </th>
-                    <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                       {t("operations.monitoring.columns.serialNo")}
                     </th>
                     {mode === "customer" && (
-                      <>
-                        <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                          {t("operations.monitoring.columns.requestIp")}
-                        </th>
-                        <th className="h-9 px-3 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                          {t("operations.monitoring.columns.responseResult")}
-                        </th>
-                      </>
+                      <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                        {t("operations.monitoring.columns.requestIp")}
+                      </th>
                     )}
-                    <th className="h-9 w-20 px-3 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
+                    <th className="h-9 w-14 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                       {t("common.fields.operations")}
                     </th>
                   </tr>
@@ -1092,7 +1073,7 @@ export function CallMonitorPanel({
                     const expanded = expandedKeys.has(rowKey);
                     const rowTs = row.timestamp ?? row.response_time;
                     const tip = channelTooltip(row);
-                    const colCount = mode === "customer" ? 12 : 8;
+                    const colCount = mode === "customer" ? 11 : 8;
                     return (
                       <React.Fragment key={rowKey}>
                         <tr className="transition-colors hover:bg-hover-bg/75">
@@ -1110,39 +1091,39 @@ export function CallMonitorPanel({
                               )}
                             </button>
                           </td>
-                          <td className="px-3 py-2.5 align-middle font-mono-tech tabular-nums whitespace-nowrap">
+                          <td className="px-2 py-2.5 align-middle font-mono-tech tabular-nums whitespace-nowrap">
                             {formatTimestampWithMillis(row.response_time)}
                           </td>
-                          <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                          <td className="px-2 py-2.5 align-middle whitespace-nowrap">
                             <Badge variant={statusBadgeVariant(row.status_code)}>
                               {row.status_code || "—"}
                             </Badge>
                           </td>
-                          <td className="px-3 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap">
+                          <td className="px-2 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap">
                             {mode === "customer"
                               ? formatUsAsMs(row.duration_us)
                               : formatUsAsMs(row.upstream_service_time_us)}
                           </td>
                           {mode === "customer" && (
                             <>
-                              <td className="px-3 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
+                              <td className="px-2 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
                                 {formatUsAsMs(row.upstream_service_time_us)}
                               </td>
-                              <td className="px-3 py-2.5 pr-5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
+                              <td className="px-2 py-2.5 text-right align-middle font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
                                 {formatUsAsMs(row.internal_us)}
                               </td>
                             </>
                           )}
-                          <td className="max-w-[160px] truncate px-3 py-2.5 align-middle">
+                          <td className="max-w-[140px] truncate px-2 py-2.5 align-middle">
                             {mode === "customer"
                               ? row.tenant_name || row.tenant_id || "—"
                               : row.supplier || row.supplier_name || "—"}
                           </td>
-                          <td className="max-w-[180px] px-3 py-2.5 align-middle">
+                          <td className="max-w-[180px] px-2 py-2.5 align-middle">
                             <Tooltip content={tip} disabled={!tip}>
                               <span
                                 className={cn(
-                                  "inline-block max-w-[160px] truncate",
+                                  "inline-block max-w-[140px] truncate",
                                   isUnrouted(row) && "text-muted-foreground",
                                 )}
                               >
@@ -1150,31 +1131,26 @@ export function CallMonitorPanel({
                               </span>
                             </Tooltip>
                           </td>
-                          <td className="max-w-[190px] px-3 py-2.5 align-middle">
+                          <td className="max-w-[190px] px-2 py-2.5 align-middle">
                             <CopyableText
                               value={row.serial_no}
                               mono
                               truncate
-                              maxWidthClass="max-w-[140px]"
+                              maxWidthClass="max-w-[120px]"
                             />
                           </td>
                           {mode === "customer" && (
-                            <>
-                              <td className="px-3 py-2.5 align-middle whitespace-nowrap">
-                                <CopyableText
-                                  value={row.request_ip || row.client_ip || ""}
-                                  displayText={
-                                    row.request_ip || row.client_ip || "—"
-                                  }
-                                  mono
-                                />
-                              </td>
-                              <td className="max-w-[160px] truncate px-3 py-2.5 align-middle">
-                                {getCallResponseResult(row)}
-                              </td>
-                            </>
+                            <td className="px-2 py-2.5 align-middle whitespace-nowrap">
+                              <CopyableText
+                                value={row.request_ip || row.client_ip || ""}
+                                displayText={
+                                  row.request_ip || row.client_ip || "—"
+                                }
+                                mono
+                              />
+                            </td>
                           )}
-                          <td className="px-3 py-2.5 text-right align-middle whitespace-nowrap">
+                          <td className="px-2 py-2.5 text-right align-middle whitespace-nowrap">
                             <Button
                               type="button"
                               variant="link"
@@ -1436,15 +1412,6 @@ export function CallMonitorPanel({
                             mono
                           />
                         ),
-                      }
-                    : null,
-                  mode === "customer"
-                    ? {
-                        key: "responseResult",
-                        label: t(
-                          "operations.monitoring.detail.labels.responseResult",
-                        ),
-                        value: getCallResponseResult(currentDetail),
                       }
                     : null,
                   {

@@ -18,7 +18,7 @@ import {
   Drawer,
   FormDrawer,
   FormField,
-  InlineSwitch,
+  SwitchGrid,
   Input,
   Select,
   Textarea,
@@ -549,26 +549,30 @@ function WorkbenchPublishDrawerBody() {
       </FormField>
 
       <div className="space-y-3 pt-0.5">
-        <div className="flex flex-wrap items-center justify-between gap-6 min-h-[32px]">
-          <InlineSwitch
-            label={t("upstreamConnector.requireGate")}
-            checked={form.require_gate}
-            onCheckedChange={(checked) =>
-              state.updatePublishForm({ require_gate: checked })
-            }
-          />
-
-          {showForce && (
-            <InlineSwitch
-              label={t("upstreamConnector.forcePublish")}
-              tone="warning"
-              checked={form.force_publish}
-              onCheckedChange={(checked) =>
-                state.updatePublishForm({ force_publish: checked })
-              }
-            />
-          )}
-        </div>
+        <SwitchGrid
+          columns={showForce ? 2 : 1}
+          items={[
+            {
+              key: "requireGate",
+              id: "workbench-publish-require-gate",
+              label: t("upstreamConnector.requireGate"),
+              checked: form.require_gate,
+              onCheckedChange: (checked) =>
+                state.updatePublishForm({ require_gate: checked }),
+            },
+            showForce
+              ? {
+                  key: "forcePublish",
+                  id: "workbench-publish-force",
+                  label: t("upstreamConnector.forcePublish"),
+                  tone: "warning",
+                  checked: form.force_publish,
+                  onCheckedChange: (checked) =>
+                    state.updatePublishForm({ force_publish: checked }),
+                }
+              : null,
+          ]}
+        />
 
         {showForce && (
           <>

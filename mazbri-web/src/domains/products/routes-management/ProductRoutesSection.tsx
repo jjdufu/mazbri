@@ -38,6 +38,7 @@ import {
   NumberInput,
   SegmentedControl,
   Select,
+  SettingRow,
   StatusBadge,
   Switch,
   Textarea,
@@ -1796,27 +1797,26 @@ export function ProductRoutesSection({
           </FormField>
         </div>
 
-        <FormField
+        <SettingRow
           label={t("routes.fields.failoverEnabled")}
           hint={
             bindingForm.failover_enabled
               ? t("routes.failover.activeText")
               : t("routes.failover.inactiveText")
           }
+          layout="inline"
         >
-          <div className="flex items-center h-8">
-            <Switch
-              checked={bindingForm.failover_enabled}
-              onCheckedChange={(checked) =>
-                setBindingForm((prev) => ({
-                  ...prev,
-                  failover_enabled: checked,
-                }))
-              }
-              aria-label={t("routes.fields.failoverEnabled")}
-            />
-          </div>
-        </FormField>
+          <Switch
+            checked={bindingForm.failover_enabled}
+            onCheckedChange={(checked) =>
+              setBindingForm((prev) => ({
+                ...prev,
+                failover_enabled: checked,
+              }))
+            }
+            aria-label={t("routes.fields.failoverEnabled")}
+          />
+        </SettingRow>
 
         {bindingForm.failover_enabled && (
           <FormField label={t("routes.fields.failureTypes")}>

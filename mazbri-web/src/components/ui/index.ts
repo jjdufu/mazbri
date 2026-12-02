@@ -88,11 +88,14 @@ export {
   SettingsSectionCard,
   SettingsSectionLayout,
   StickySaveDock,
+  SwitchGrid,
   type InlineSwitchProps,
   type SettingRowProps,
   type SettingsSectionCardProps,
   type SettingsSectionLayoutProps,
   type StickySaveDockProps,
+  type SwitchGridItem,
+  type SwitchGridProps,
 } from "./SettingsSectionLayout";
 
 export {

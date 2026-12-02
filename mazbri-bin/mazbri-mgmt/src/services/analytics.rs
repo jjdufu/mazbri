@@ -407,7 +407,6 @@ pub struct CallMonitorItem {
     pub internal_us: u64,
     pub post_response_us: u64,
     pub status_code: u16,
-    pub response_result: String,
     /// 业务成功（与 analytics `is_success_row` 对齐）。
     pub success: bool,
     /// 失败时的规范化错误码；成功为 `null`（禁止空串 / `(empty)`）。
@@ -978,12 +977,6 @@ fn map_call_monitor_item(
         internal_us,
         post_response_us,
         status_code,
-        // Access logs store Envoy-style flags as `response_flags` (ok → "-", UF/UT/…).
-        // Historical/schema name `response_result` is rarely populated; prefer flags.
-        response_result: first_non_empty(&[
-            string_field(&row, "response_result"),
-            string_field(&row, "response_flags"),
-        ]),
         success,
         error_code,
         error_stage: string_field(&row, "error_stage"),

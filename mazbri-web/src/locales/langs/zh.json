@@ -436,8 +436,7 @@
         "customerLatency": "总耗时",
         "upstreamLatency": "上游耗时",
         "internalLatency": "平台耗时",
-        "statusCode": "返回码",
-        "responseResult": "响应"
+        "statusCode": "返回码"
       },
       "allServices": "全部服务",
       "metrics": {
@@ -490,7 +489,6 @@
           "postResponseLatency": "异步后处理",
           "statusCode": "返回码",
           "requestIp": "请求 IP",
-          "responseResult": "响应结果",
           "errorSource": "失败归因",
           "retryCount": "重试次数",
           "apiKeyId": "API Key ID",

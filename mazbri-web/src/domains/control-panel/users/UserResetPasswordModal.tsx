@@ -6,7 +6,7 @@ import {
   FormField,
   FormModal,
   IconButton,
-  InlineSwitch,
+  SwitchGrid,
   PasswordInput,
   Tooltip,
 } from "@/components/ui";
@@ -183,13 +183,19 @@ export function UserResetPasswordModal({
         </div>
       </FormField>
 
-      <div className="pt-0.5">
-        <InlineSwitch
-          label={t("userManagement.resetPasswordDialog.forceReset")}
-          checked={forceReset}
-          onCheckedChange={setForceReset}
-        />
-      </div>
+      <SwitchGrid
+        columns={1}
+        className="pt-0.5"
+        items={[
+          {
+            key: "forceReset",
+            id: "reset-user-force-reset",
+            label: t("userManagement.resetPasswordDialog.forceReset"),
+            checked: forceReset,
+            onCheckedChange: setForceReset,
+          },
+        ]}
+      />
     </FormModal>
   );
 }

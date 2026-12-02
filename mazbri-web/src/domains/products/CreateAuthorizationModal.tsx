@@ -10,6 +10,7 @@ import {
   FormModal,
   Input,
   Select,
+  SettingRow,
   Switch,
   type SelectOptionItem,
 } from "@/components/ui";
@@ -240,23 +241,23 @@ export function CreateAuthorizationModal({
         />
       </FormField>
 
-      <FormField
+      <SettingRow
         label={t("authorization.grantDialog.cbProFallback")}
         hint={
           !selectedProduct?.cb_pro_enabled
             ? t("authorization.config.cbProDisabledHint")
             : undefined
         }
+        dimmed={!selectedProduct?.cb_pro_enabled}
+        layout="inline"
       >
-        <div className="flex items-center h-8">
-          <Switch
-            checked={cbProFallback}
-            onCheckedChange={setCbProFallback}
-            disabled={!selectedProduct?.cb_pro_enabled}
-            aria-label={t("authorization.grantDialog.cbProFallback")}
-          />
-        </div>
-      </FormField>
+        <Switch
+          checked={cbProFallback}
+          onCheckedChange={setCbProFallback}
+          disabled={!selectedProduct?.cb_pro_enabled}
+          aria-label={t("authorization.grantDialog.cbProFallback")}
+        />
+      </SettingRow>
     </FormModal>
   );
 }

@@ -4,10 +4,9 @@ import {
   Badge,
   FormField,
   FormModal,
-  InlineSwitch,
   Input,
   NumberInput,
-  SettingRow,
+  SwitchGrid,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import {
@@ -158,12 +157,18 @@ export function CreateProductModal({
         />
       </FormField>
 
-      <SettingRow
-        label={t("product.fields.timeoutSecs")}
-        required
-        error={errors.timeout_secs}
-        layout="inline"
-      >
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 items-center">
+        <div className="min-w-0 space-y-0.5">
+          <span className="text-xs font-medium text-foreground/90 leading-snug inline-flex items-center gap-1">
+            <span>{t("product.fields.timeoutSecs")}</span>
+            <span aria-hidden="true" className="text-danger-fg">*</span>
+          </span>
+          {errors.timeout_secs && (
+            <p className="text-[11px] text-danger-fg leading-snug">
+              {errors.timeout_secs}
+            </p>
+          )}
+        </div>
         <NumberInput
           value={timeoutSecs}
           onChange={(val) => {
@@ -174,26 +179,32 @@ export function CreateProductModal({
           }}
           min={1}
           max={300}
-          className="w-40"
           aria-label={t("product.fields.timeoutSecs")}
           data-testid="create-product-timeout-input"
         />
-      </SettingRow>
-
-      <div className="flex flex-wrap items-center justify-between gap-4 min-h-[32px]">
-        <InlineSwitch
-          label={t("product.fields.enabled")}
-          checked={enabled}
-          onCheckedChange={setEnabled}
-          testId="create-product-enabled-switch"
-        />
-        <InlineSwitch
-          label={t("product.fields.cbProEnabled")}
-          checked={cbProEnabled}
-          onCheckedChange={setCbProEnabled}
-          testId="create-product-cbpro-switch"
-        />
       </div>
+
+      <SwitchGrid
+        columns={2}
+        items={[
+          {
+            key: "enabled",
+            id: "create-product-enabled-switch",
+            label: t("product.fields.enabled"),
+            checked: enabled,
+            onCheckedChange: setEnabled,
+            testId: "create-product-enabled-switch",
+          },
+          {
+            key: "cbPro",
+            id: "create-product-cbpro-switch",
+            label: t("product.fields.cbProEnabled"),
+            checked: cbProEnabled,
+            onCheckedChange: setCbProEnabled,
+            testId: "create-product-cbpro-switch",
+          },
+        ]}
+      />
     </FormModal>
   );
 }

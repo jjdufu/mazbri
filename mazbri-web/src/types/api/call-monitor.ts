@@ -56,7 +56,6 @@ export interface CallMonitorItem {
   /** 业务成功（后端 SSOT） */
   success: boolean;
 
-  response_result: string;
 
   response_flags?: string;
   /** 失败规范化码；成功为 null */

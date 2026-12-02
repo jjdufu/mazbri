@@ -12,6 +12,8 @@ import {
   Button,
   IconButton,
   InfoHint,
+  InlineSwitch,
+  SettingRow,
   Input,
   NumberInput,
   PasswordInput,
@@ -522,7 +524,12 @@ function AuthInvalidationSection({
           </div>
 
           {fields.wsClose && (
-            <div className="flex items-center gap-2">
+            <SettingRow
+              label={t("upstreamConnector.invalidationWsClose")}
+              hint={t("upstreamConnector.invalidationWsCloseDesc")}
+              dimmed={disabled}
+              layout="inline"
+            >
               <Switch
                 checked={form.ws_close_before_reply}
                 disabled={disabled}
@@ -531,11 +538,7 @@ function AuthInvalidationSection({
                   onChange({ ...form, ws_close_before_reply })
                 }
               />
-              <span className="text-xs font-medium text-foreground">
-                {t("upstreamConnector.invalidationWsClose")}
-              </span>
-              <InfoHint content={t("upstreamConnector.invalidationWsCloseDesc")} />
-            </div>
+            </SettingRow>
           )}
 
           {issueText && (
@@ -762,15 +765,12 @@ export function WorkbenchAuthPane({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-            <Switch
-              checked={sessionHttpActive}
-              disabled={disabled}
-              aria-label={t("upstreamConnector.authEnabled")}
-              onCheckedChange={handleEnabledChange}
-            />
-            <span>{t("upstreamConnector.authEnabled")}</span>
-          </label>
+          <InlineSwitch
+            label={t("upstreamConnector.authEnabled")}
+            checked={sessionHttpActive}
+            disabled={disabled}
+            onCheckedChange={handleEnabledChange}
+          />
           <IconButton
             size="sm"
             disabled={disabled}

@@ -8,7 +8,7 @@ import {
   DateRangePicker,
   FormField,
   FormModal,
-  InlineSwitch,
+  SwitchGrid,
   Input,
   SegmentedControl,
   StatusBadge,
@@ -627,13 +627,19 @@ export function AlertSilencesPanel() {
           />
         </FormField>
 
-        <div className="pt-0.5">
-          <InlineSwitch
-            label={t("ops.alerts.rules.columns.enabled")}
-            checked={inhibitEnabled}
-            onCheckedChange={setInhibitEnabled}
-          />
-        </div>
+        <SwitchGrid
+          columns={1}
+          className="pt-0.5"
+          items={[
+            {
+              key: "inhibitEnabled",
+              id: "alert-inhibit-enabled-switch",
+              label: t("ops.alerts.rules.columns.enabled"),
+              checked: inhibitEnabled,
+              onCheckedChange: setInhibitEnabled,
+            },
+          ]}
+        />
       </FormModal>
 
       <ConfirmDialog

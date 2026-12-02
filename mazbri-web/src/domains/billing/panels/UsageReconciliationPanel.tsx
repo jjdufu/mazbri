@@ -51,6 +51,7 @@ import {
   RefreshButton,
   InfoHint,
   InlineSwitch,
+  SwitchGrid,
 } from "@/components/ui";
 import { toLocationHref } from "@/domains/ops/shared/opsHelpers";
 import { StructuredFilterBar } from "@/domains/ops/shared/StructuredFilterBar";
@@ -980,7 +981,7 @@ export function UsageReconciliationPanel({
         submitting={policySaving}
         testId="reconcile-policy-modal"
       >
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-x-6 gap-y-3.5 sm:grid-cols-2">
           <FormField
             label={t("billing.reconciliation.intervalHours")}
             required
@@ -1028,49 +1029,69 @@ export function UsageReconciliationPanel({
           </FormField>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2.5 py-0.5">
-          <InlineSwitch
-            label={t("billing.reconciliation.scheduledEnabled")}
-            checked={policyEnabled}
-            onCheckedChange={setPolicyEnabled}
-            testId="policy-scheduled-switch"
-          />
-          <InlineSwitch
-            label={t("billing.reconciliation.usePreviousDay")}
-            checked={policyUsePreviousDay}
-            onCheckedChange={setPolicyUsePreviousDay}
-          />
-          <InlineSwitch
-            label={t("billing.reconciliation.includeAmount")}
-            checked={policyIncludeAmount}
-            onCheckedChange={setPolicyIncludeAmount}
-          />
-          <InlineSwitch
-            label={t("billing.reconciliation.warnBeforeBill")}
-            checked={policyWarnBeforeBill}
-            onCheckedChange={setPolicyWarnBeforeBill}
-          />
-          <InlineSwitch
-            label={t("billing.reconciliation.alertOnFlagged")}
-            checked={policyAlertOnFlagged}
-            onCheckedChange={(checked) => {
-              setPolicyAlertOnFlagged(checked);
-              if (!checked && policyErrors.webhookUrl) {
-                setPolicyErrors((prev) => ({
-                  ...prev,
-                  webhookUrl: undefined,
-                }));
-              }
-            }}
-          />
-        </div>
+        <SwitchGrid
+          columns={2}
+          items={[
+            {
+              key: "scheduled",
+              id: "policy-scheduled-switch",
+              label: t("billing.reconciliation.scheduledEnabled"),
+              checked: policyEnabled,
+              onCheckedChange: setPolicyEnabled,
+              testId: "policy-scheduled-switch",
+            },
+            {
+              key: "prevDay",
+              id: "policy-prev-day-switch",
+              label: t("billing.reconciliation.usePreviousDay"),
+              checked: policyUsePreviousDay,
+              onCheckedChange: setPolicyUsePreviousDay,
+            },
+            {
+              key: "amount",
+              id: "policy-amount-switch",
+              label: t("billing.reconciliation.includeAmount"),
+              checked: policyIncludeAmount,
+              onCheckedChange: setPolicyIncludeAmount,
+            },
+            {
+              key: "warnBeforeBill",
+              id: "policy-warn-switch",
+              label: t("billing.reconciliation.warnBeforeBill"),
+              checked: policyWarnBeforeBill,
+              onCheckedChange: setPolicyWarnBeforeBill,
+            },
+          ]}
+        />
 
-        <FormField
-          label={t("billing.reconciliation.alertWebhook")}
-          htmlFor="policy-webhook-input"
-          required={policyAlertOnFlagged}
-          error={policyErrors.webhookUrl}
-        >
+        <div className="flex flex-col gap-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-3">
+            <label
+              htmlFor="policy-webhook-input"
+              className="text-xs font-medium text-foreground leading-snug inline-flex items-center gap-1"
+            >
+              <span>{t("billing.reconciliation.alertWebhook")}</span>
+              {policyAlertOnFlagged && (
+                <span aria-hidden="true" className="text-danger-fg">
+                  *
+                </span>
+              )}
+            </label>
+            <InlineSwitch
+              id="policy-alert-flagged-switch"
+              label={t("billing.reconciliation.alertOnFlagged")}
+              checked={policyAlertOnFlagged}
+              onCheckedChange={(checked) => {
+                setPolicyAlertOnFlagged(checked);
+                if (!checked && policyErrors.webhookUrl) {
+                  setPolicyErrors((prev) => ({
+                    ...prev,
+                    webhookUrl: undefined,
+                  }));
+                }
+              }}
+            />
+          </div>
           <Input
             id="policy-webhook-input"
             value={policyWebhookUrl}
@@ -1087,7 +1108,12 @@ export function UsageReconciliationPanel({
             placeholder="https://hooks.example.com/..."
             className="font-mono-tech"
           />
-        </FormField>
+          {policyErrors.webhookUrl && (
+            <p className="text-[11px] text-danger-fg leading-snug">
+              {policyErrors.webhookUrl}
+            </p>
+          )}
+        </div>
       </FormModal>
 
       {/* Run Audit Modal */}

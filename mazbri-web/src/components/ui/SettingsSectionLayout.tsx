@@ -386,3 +386,75 @@ export function InlineSwitch({
     </div>
   );
 }
+
+export interface SwitchGridItem {
+  readonly key: string;
+  readonly id?: string;
+  readonly label: React.ReactNode;
+  readonly hint?: React.ReactNode;
+  readonly hintTone?: "muted" | "warning";
+  readonly checked: boolean;
+  readonly onCheckedChange: (checked: boolean) => void;
+  readonly disabled?: boolean;
+  readonly tone?: "default" | "warning" | "danger";
+  readonly testId?: string;
+}
+
+export interface SwitchGridProps {
+  items: readonly (SwitchGridItem | null | undefined | false)[];
+  columns?: 1 | 2;
+  className?: string;
+}
+
+/**
+ * Strict column-aligned borderless switch grid for Modals, Drawers, and Cards.
+ * Aligns every label to its column's left edge and every Switch to its column's right edge,
+ * matching adjacent 2-column form inputs pixel-for-pixel.
+ */
+export function SwitchGrid({
+  items,
+  columns = 2,
+  className,
+}: SwitchGridProps) {
+  const valid = items.filter((item): item is SwitchGridItem => Boolean(item));
+  if (valid.length === 0) return null;
+
+  return (
+    <div
+      className={cn(
+        "grid gap-y-2.5",
+        columns === 2 ? "grid-cols-1 sm:grid-cols-2 gap-x-6" : "grid-cols-1",
+        className,
+      )}
+    >
+      {valid.map((item) => (
+        <SettingRow
+          key={item.key}
+          htmlFor={item.id}
+          label={
+            item.tone === "warning" ? (
+              <span className="text-warning-fg">{item.label}</span>
+            ) : item.tone === "danger" ? (
+              <span className="text-danger-fg">{item.label}</span>
+            ) : (
+              item.label
+            )
+          }
+          hint={item.hint}
+          hintTone={item.hintTone}
+          dimmed={item.disabled}
+          layout="inline"
+        >
+          <Switch
+            id={item.id}
+            checked={item.checked}
+            disabled={item.disabled}
+            onCheckedChange={item.onCheckedChange}
+            aria-label={typeof item.label === "string" ? item.label : item.key}
+            data-testid={item.testId}
+          />
+        </SettingRow>
+      ))}
+    </div>
+  );
+}

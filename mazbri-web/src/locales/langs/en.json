@@ -436,8 +436,7 @@
         "customerLatency": "Total",
         "upstreamLatency": "Upstream",
         "internalLatency": "Platform",
-        "statusCode": "Status Code",
-        "responseResult": "Response"
+        "statusCode": "Status Code"
       },
       "allServices": "All services",
       "metrics": {
@@ -490,7 +489,6 @@
           "postResponseLatency": "Async Post",
           "statusCode": "Status Code",
           "requestIp": "Request IP",
-          "responseResult": "Response Result",
           "errorSource": "Error Source",
           "retryCount": "Retries",
           "apiKeyId": "API Key ID",

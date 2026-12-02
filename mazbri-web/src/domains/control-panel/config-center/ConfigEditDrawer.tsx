@@ -12,7 +12,7 @@ import {
   CodeEditor,
   FormDrawer,
   FormField,
-  InlineSwitch,
+  SwitchGrid,
   Input,
   Select,
   Tabs,
@@ -430,15 +430,20 @@ export function ConfigEditDrawer({
             </div>
           </FormField>
 
-          <div className="pt-0.5">
-            <InlineSwitch
-              label={t("configCenter.editDialog.cors.allowCredentials")}
-              checked={allowCredentials}
-              onCheckedChange={(checked) =>
-                syncCorsToContent(allowedOrigins, checked)
-              }
-            />
-          </div>
+          <SwitchGrid
+            columns={1}
+            className="pt-0.5"
+            items={[
+              {
+                key: "allowCredentials",
+                id: "cors-allow-credentials-switch",
+                label: t("configCenter.editDialog.cors.allowCredentials"),
+                checked: allowCredentials,
+                onCheckedChange: (checked) =>
+                  syncCorsToContent(allowedOrigins, checked),
+              },
+            ]}
+          />
         </div>
       )}
     </FormDrawer>

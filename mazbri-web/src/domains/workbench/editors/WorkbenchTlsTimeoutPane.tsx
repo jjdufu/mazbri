@@ -3,6 +3,7 @@ import { AlertTriangle } from "lucide-react";
 import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 import {
   Badge,
+  InlineSwitch,
   Input,
   Switch,
   Textarea,
@@ -65,15 +66,13 @@ function TlsCard({
     <section className="flex flex-col overflow-hidden rounded-lg bg-muted/25">
       <header className="flex min-h-9 items-center justify-between gap-2 px-3 py-1.5">
         <span className="text-xs font-semibold text-foreground">{title}</span>
-        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
-          <Switch
-            checked={form.enabled}
-            disabled={!canWrite}
-            aria-label={`${title} ${t("upstreamConnector.tlsEnable")}`}
-            onCheckedChange={(enabled) => onChange({ ...form, enabled })}
-          />
-          <span>{t("upstreamConnector.tlsEnable")}</span>
-        </label>
+        <InlineSwitch
+          label={t("upstreamConnector.tlsEnable")}
+          ariaLabel={`${title} ${t("upstreamConnector.tlsEnable")}`}
+          checked={form.enabled}
+          disabled={!canWrite}
+          onCheckedChange={(enabled) => onChange({ ...form, enabled })}
+        />
       </header>
 
       {form.enabled && (
