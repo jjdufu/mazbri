@@ -3002,7 +3002,7 @@
       },
       "sections": {
         "strategy": "传输加密",
-        "secretKey": "租户传输密钥"
+        "secretKey": "传输密钥"
       },
       "fields": {
         "encryptionMode": "加密模式",
@@ -3057,8 +3057,8 @@
       "actions": {
         "goRootPackage": "前往授权管理",
         "createKey": "生成密钥",
-        "rotateKey": "轮换密钥",
-        "delete": "删除密钥"
+        "rotateKey": "轮换",
+        "delete": "删除"
       },
       "messages": {
         "rotateKeyConfirm": "轮换后新密钥将立即生效，旧密钥同步失效。确定立即轮换租户传输密钥吗？",
@@ -3314,7 +3314,7 @@
     },
     "cachePolicy": {
       "title": "代理响应缓存",
-      "apiOverrides": "接口差异配置",
+      "apiOverrides": "接口缓存配置",
       "warmupList": "数据预热",
       "addRule": "添加",
       "apiPathPlaceholder": "chat.completions",
@@ -3384,6 +3384,7 @@
     "window": "统计窗口",
     "seconds": "秒",
     "basicControl": "基础控制",
+    "policySwitches": "策略开关",
     "coreThresholds": "核心阈值",
     "planQps": "全局 QPS",
     "planBurst": "全局突发",

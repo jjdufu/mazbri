@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { createTenant } from "@/api/tenant";
-import { FormField, FormModal, IconButton, Input } from "@/components/ui";
+import { FormField, FormModal, Input } from "@/components/ui";
 import { useT } from "@/locales";
 import type { CreateTenantRequest } from "@/types/api/tenant";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
@@ -172,7 +172,7 @@ export function TenantCreateModal({
           error={errors.tenant_code}
           hint={t("tenant.createDialog.tips.code")}
         >
-          <div className="flex items-center gap-1.5">
+          <div className="relative flex items-center w-full">
             <Input
               id="create-tenant-code"
               maxLength={8}
@@ -187,10 +187,10 @@ export function TenantCreateModal({
                 }
               }}
               placeholder={t("tenant.createDialog.placeholders.code")}
-              className="font-mono-tech"
+              className="font-mono-tech pr-9"
             />
-            <IconButton
-              size="md"
+            <button
+              type="button"
               onClick={() =>
                 setForm((prev) => ({
                   ...prev,
@@ -199,10 +199,11 @@ export function TenantCreateModal({
               }
               aria-label={t("common.actions.refresh")}
               title={t("common.actions.refresh")}
-              className="border border-border bg-card"
+              data-testid="tenant-create-code-random-btn"
+              className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer transition-colors"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-            </IconButton>
+            </button>
           </div>
         </FormField>
 
@@ -229,28 +230,26 @@ export function TenantCreateModal({
             className="font-mono-tech"
           />
         </FormField>
-      </div>
 
-      <FormField
-        label={t("common.fields.name")}
-        htmlFor="create-tenant-name"
-        required
-        error={errors.name}
-      >
-        <Input
-          id="create-tenant-name"
-          value={form.name}
-          onChange={(e) => {
-            setForm((prev) => ({ ...prev, name: e.target.value }));
-            if (errors.name) {
-              setErrors((prev) => ({ ...prev, name: undefined }));
-            }
-          }}
-          placeholder={t("tenant.createDialog.placeholders.name")}
-        />
-      </FormField>
+        <FormField
+          label={t("common.fields.name")}
+          htmlFor="create-tenant-name"
+          required
+          error={errors.name}
+        >
+          <Input
+            id="create-tenant-name"
+            value={form.name}
+            onChange={(e) => {
+              setForm((prev) => ({ ...prev, name: e.target.value }));
+              if (errors.name) {
+                setErrors((prev) => ({ ...prev, name: undefined }));
+              }
+            }}
+            placeholder={t("tenant.createDialog.placeholders.name")}
+          />
+        </FormField>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <FormField
           label={t("tenant.fields.contactPerson")}
           htmlFor="create-tenant-contact-person"
@@ -289,27 +288,27 @@ export function TenantCreateModal({
             className="font-mono-tech"
           />
         </FormField>
-      </div>
 
-      <FormField
-        label={t("tenant.fields.contactEmail")}
-        htmlFor="create-tenant-contact-email"
-        required
-        error={errors.contact_email}
-      >
-        <Input
-          id="create-tenant-contact-email"
-          type="email"
-          value={form.contact_email ?? ""}
-          onChange={(e) => {
-            setForm((prev) => ({ ...prev, contact_email: e.target.value }));
-            if (errors.contact_email) {
-              setErrors((prev) => ({ ...prev, contact_email: undefined }));
-            }
-          }}
-          placeholder={t("tenant.createDialog.placeholders.contactEmail")}
-        />
-      </FormField>
+        <FormField
+          label={t("tenant.fields.contactEmail")}
+          htmlFor="create-tenant-contact-email"
+          required
+          error={errors.contact_email}
+        >
+          <Input
+            id="create-tenant-contact-email"
+            type="email"
+            value={form.contact_email ?? ""}
+            onChange={(e) => {
+              setForm((prev) => ({ ...prev, contact_email: e.target.value }));
+              if (errors.contact_email) {
+                setErrors((prev) => ({ ...prev, contact_email: undefined }));
+              }
+            }}
+            placeholder={t("tenant.createDialog.placeholders.contactEmail")}
+          />
+        </FormField>
+      </div>
     </FormModal>
   );
 }

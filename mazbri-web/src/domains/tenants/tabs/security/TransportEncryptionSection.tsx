@@ -3,7 +3,6 @@ import { useNavigate } from "react-router";
 import {
   AlertTriangle,
   Copy,
-  KeyRound,
   Lock,
   LockOpen,
   LogIn,
@@ -23,7 +22,10 @@ import {
   CryptoSuiteSelect,
   type CryptoSuiteSelectValue,
 } from "@/components/crypto/CryptoSuiteSelect";
-import { DEFAULT_CRYPTO_SUITE_ID } from "@/components/crypto/cryptoSuiteState";
+import {
+  DEFAULT_CRYPTO_SUITE_ID,
+  detectLegacyAlgorithms,
+} from "@/components/crypto/cryptoSuiteState";
 import {
   Button,
   ConfirmDialog,
@@ -35,6 +37,7 @@ import {
   StatusBadge,
   Switch,
   Textarea,
+  Tooltip,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import type {
@@ -206,6 +209,22 @@ export function TransportEncryptionSection({
   const missingKeyForEncryption =
     encryptionMode !== "none" && cryptoKey === null;
 
+  const legacyAlgorithms = useMemo(
+    () =>
+      encryptionMode === "none" ? [] : detectLegacyAlgorithms(suiteForm),
+    [encryptionMode, suiteForm],
+  );
+
+  const legacyRiskMessage = useMemo(
+    () =>
+      legacyAlgorithms.length > 0
+        ? t("tenant.transportEncryption.hints.legacyRisk", {
+            algorithms: legacyAlgorithms.map((item) => item.label).join(", "),
+          })
+        : "",
+    [legacyAlgorithms, t],
+  );
+
   const handleSaveProfile = async () => {
     if (
       !tenantCryptoEnabled ||
@@ -215,7 +234,20 @@ export function TransportEncryptionSection({
     ) {
       return;
     }
-    if (suiteForm.allowInsecure && !cryptoActions.allow_insecure) return;
+    const hasLegacy = legacyAlgorithms.length > 0;
+    const effectiveAllowInsecure =
+      encryptionMode === "none"
+        ? false
+        : cryptoActions.allow_insecure
+          ? hasLegacy
+          : suiteForm.allowInsecure;
+    if (
+      effectiveAllowInsecure &&
+      !cryptoActions.allow_insecure &&
+      !suiteForm.allowInsecure
+    ) {
+      return;
+    }
     setSaving(true);
     try {
       await updateTenantCryptoProfile(tenantCode, {
@@ -223,8 +255,7 @@ export function TransportEncryptionSection({
         suite: encryptionMode === "none" ? null : suiteForm.suite,
         dataAlg: encryptionMode === "none" ? null : suiteForm.dataAlg,
         macAlg: encryptionMode === "none" ? null : suiteForm.macAlg,
-        allowInsecure:
-          encryptionMode === "none" ? false : suiteForm.allowInsecure,
+        allowInsecure: effectiveAllowInsecure,
         requireSignature: encryptionMode === "none" ? false : requireSignature,
         nonceTtlSeconds,
         clockSkewSeconds,
@@ -367,12 +398,12 @@ export function TransportEncryptionSection({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {!cryptoKey && cryptoActions.create_key && (
               <Button
                 type="button"
-                variant="primary"
-                size="sm"
+                variant="outline"
+                size="xs"
                 loading={creating}
                 disabled={!tenantCryptoEnabled}
                 onClick={() => void handleCreateKey()}
@@ -386,7 +417,7 @@ export function TransportEncryptionSection({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="xs"
                 loading={rotating}
                 disabled={!tenantCryptoEnabled}
                 onClick={() => setRotateConfirmOpen(true)}
@@ -400,7 +431,7 @@ export function TransportEncryptionSection({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="xs"
                 disabled={!tenantCryptoEnabled}
                 onClick={() => setDeleteConfirmOpen(true)}
                 className="text-danger-fg hover:text-danger-fg"
@@ -414,9 +445,9 @@ export function TransportEncryptionSection({
         </div>
       </DetailFormSection>
 
-      {/* 2. Encryption Strategy & Replay Protection */}
+      {/* 2. Encryption Mode & Replay Protection */}
       <DetailFormSection
-        title={t("tenant.transportEncryption.sections.strategy")}
+        title={t("tenant.transportEncryption.fields.encryptionMode")}
         divider
         testId="tenant-transport-crypto-card"
       >
@@ -430,9 +461,7 @@ export function TransportEncryptionSection({
             </div>
           )}
 
-          <FormFieldRow
-            label={t("tenant.transportEncryption.fields.encryptionMode")}
-          >
+          <div>
             <SegmentedControl<TenantEncryptionMode>
               value={encryptionMode}
               onChange={handleSelectMode}
@@ -447,12 +476,28 @@ export function TransportEncryptionSection({
                 disabled: !tenantCryptoEnabled || !canWrite,
               }))}
             />
-          </FormFieldRow>
+          </div>
 
           {encryptionMode !== "none" && (
             <>
               <FormFieldRow
-                label={t("tenant.transportEncryption.fields.suite")}
+                label={
+                  <span className="inline-flex items-center gap-1">
+                    <span>{t("tenant.transportEncryption.fields.suite")}</span>
+                    {legacyRiskMessage && (
+                      <Tooltip clickToToggle content={legacyRiskMessage}>
+                        <button
+                          type="button"
+                          aria-label={legacyRiskMessage}
+                          data-testid="crypto-legacy-warning-btn"
+                          className="inline-flex items-center justify-center text-warning-fg hover:opacity-85 cursor-pointer"
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                        </button>
+                      </Tooltip>
+                    )}
+                  </span>
+                }
                 align="start"
               >
                 <div className="w-full max-w-2xl">
@@ -521,7 +566,7 @@ export function TransportEncryptionSection({
           )}
 
           {cryptoActions.update_profile && (
-            <div className="pt-1 sm:pl-36">
+            <div className="pt-1">
               <Button
                 type="button"
                 variant="primary"

@@ -3002,7 +3002,7 @@
       },
       "sections": {
         "strategy": "Transport Encryption",
-        "secretKey": "Tenant Secret Key"
+        "secretKey": "Transport Key"
       },
       "fields": {
         "encryptionMode": "Encryption Mode",
@@ -3057,8 +3057,8 @@
       "actions": {
         "goRootPackage": "Go to License",
         "createKey": "Generate Key",
-        "rotateKey": "Rotate Key",
-        "delete": "Delete Key"
+        "rotateKey": "Rotate",
+        "delete": "Delete"
       },
       "messages": {
         "rotateKeyConfirm": "Rotating immediately activates the new key and invalidates the previous key. Continue?",
@@ -3336,9 +3336,9 @@
     },
     "cachePolicy": {
       "title": "Proxy Response Cache",
-      "apiOverrides": "API-level Differentiated Config",
+      "apiOverrides": "Per-API Cache Overrides",
       "warmupList": "Data Preload (Warmup)",
-      "addRule": "Add Rule",
+      "addRule": "Add",
       "apiPathPlaceholder": "chat.completions",
       "newWarmupKeyPlaceholder": "Add",
       "seconds": "s",
@@ -3384,6 +3384,7 @@
     "window": "Statistics Window",
     "seconds": "seconds",
     "basicControl": "Basic Control",
+    "policySwitches": "Policy Switches",
     "coreThresholds": "Core Thresholds",
     "planQps": "Global QPS",
     "planBurst": "Global Burst",
@@ -3395,8 +3396,8 @@
     "apiOverridesHint": "",
     "apiOverridesEmptyHint": "",
     "apiOverridesEmpty": "No overrides",
-    "fineGrainedOverrides": "Per-API overrides",
-    "addOverride": "Add override",
+    "fineGrainedOverrides": "Per-API Rate Overrides",
+    "addOverride": "Add",
     "pathPlaceholder": "/posts or product:8000000001",
     "overrideExceedsPlan": "Override for \"{path}\" ({limit} QPS) exceeds global QPS ({planQps}). Lower it before saving.",
     "overrideInvalidLimit": "Override for \"{path}\" has an invalid limit",

@@ -4,8 +4,9 @@ import {
   Copy,
   Download,
   Plus,
+  RefreshCw,
+  Trash2,
 } from "lucide-react";
-import { updateApiKey as updateApiKeyApi } from "@/api/api-key";
 import {
   createApiKey,
   deleteApiKey,
@@ -18,20 +19,14 @@ import {
   DetailFormSection,
   FormField,
   FormModal,
-  Input,
   Modal,
   NumberInput,
   StatusBadge,
-  TableRowActions,
   Textarea,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
-import type {
-  ApiKey,
-  CreateApiKeyRequest,
-  UpdateApiKeyRequest,
-} from "@/types/api/api-key";
+import type { ApiKey, CreateApiKeyRequest } from "@/types/api/api-key";
 import { formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isBizRole } from "@/utils/ops/roles";
@@ -67,10 +62,6 @@ export function CredentialsAndSecurityTab({
   const [createKeyOpen, setCreateKeyOpen] = useState(false);
   const [createDays, setCreateDays] = useState(365);
   const [creatingKey, setCreatingKey] = useState(false);
-
-  const [renewTarget, setRenewTarget] = useState<ApiKey | null>(null);
-  const [renewDays, setRenewDays] = useState(365);
-  const [renewingKey, setRenewingKey] = useState(false);
 
   const [rotateTarget, setRotateTarget] = useState<ApiKey | null>(null);
   const [rotatingPrefix, setRotatingPrefix] = useState<string | null>(null);
@@ -147,30 +138,6 @@ export function CredentialsAndSecurityTab({
       }
     } finally {
       setCreatingKey(false);
-    }
-  };
-
-  const handleRenewKey = async () => {
-    if (!renewTarget || renewingKey) return;
-    if (!Number.isFinite(renewDays) || renewDays < 1 || renewDays > 3650) {
-      showWarningToast(t("tenant.apiKey.validation.renewDaysRange"));
-      return;
-    }
-    setRenewingKey(true);
-    try {
-      const payload: UpdateApiKeyRequest = {
-        expires_days: renewDays,
-      };
-      await updateApiKeyApi(tenantCode, renewTarget.key_prefix, payload);
-      showSuccessToast(t("tenant.messages.apiKeyRenewed"));
-      setRenewTarget(null);
-      void loadApiKeys();
-    } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to renew API key:", error);
-      }
-    } finally {
-      setRenewingKey(false);
     }
   };
 
@@ -270,8 +237,8 @@ export function CredentialsAndSecurityTab({
               {apiKeyActions.create && (
                 <Button
                   type="button"
-                  variant="primary"
-                  size="sm"
+                  variant="outline"
+                  size="xs"
                   onClick={() => {
                     setCreateDays(365);
                     setCreateKeyOpen(true);
@@ -330,45 +297,34 @@ export function CredentialsAndSecurityTab({
                       </span>
                     </div>
 
-                    <TableRowActions
-                      primary={
-                        apiKeyActions.rotate !== false
-                          ? {
-                              key: "rotate",
-                              label: t("tenant.actions.rotateApiKey"),
-                              loading: rotatingPrefix === row.key_prefix,
-                              onClick: () => setRotateTarget(row),
-                            }
-                          : {
-                              key: "renew",
-                              label: t("common.actions.renew"),
-                              onClick: () => {
-                                setRenewTarget(row);
-                                setRenewDays(365);
-                              },
-                            }
-                      }
-                      secondary={[
-                        apiKeyActions.rotate !== false
-                          ? {
-                              key: "renew",
-                              label: t("common.actions.renew"),
-                              onClick: () => {
-                                setRenewTarget(row);
-                                setRenewDays(365);
-                              },
-                            }
-                          : null,
-                        apiKeyActions.delete
-                          ? {
-                              key: "revoke",
-                              label: t("tenant.actions.revokeApiKey"),
-                              danger: true,
-                              onClick: () => setRevokeTarget(row),
-                            }
-                          : null,
-                      ]}
-                    />
+                    <div className="flex items-center gap-2 shrink-0">
+                      {apiKeyActions.rotate !== false && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          loading={rotatingPrefix === row.key_prefix}
+                          onClick={() => setRotateTarget(row)}
+                          data-testid="tenant-rotate-apikey-btn"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          {t("tenant.actions.rotateApiKey")}
+                        </Button>
+                      )}
+                      {apiKeyActions.delete && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => setRevokeTarget(row)}
+                          className="text-danger-fg hover:text-danger-fg"
+                          data-testid="tenant-revoke-apikey-btn"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {t("tenant.actions.revokeApiKey")}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -405,52 +361,6 @@ export function CredentialsAndSecurityTab({
             />
             <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
               {t("common.units.days")} ({t("common.defaults.oneYear")})
-            </span>
-          </div>
-        </FormField>
-      </FormModal>
-
-      {/* Renew API Key Modal */}
-      <FormModal
-        open={Boolean(renewTarget)}
-        onClose={() => setRenewTarget(null)}
-        onSubmit={handleRenewKey}
-        title={t("tenant.actions.renewApiKey")}
-        size="sm"
-        submitLabel={t("common.confirm")}
-        submitting={renewingKey}
-        testId="tenant-renew-apikey-modal"
-      >
-        <FormField label={t("tenant.apiKey.key")}>
-          <Input
-            value={renewTarget?.display_key ?? ""}
-            disabled
-            className="font-mono-tech"
-          />
-        </FormField>
-        <FormField label={t("tenant.apiKey.currentExpiry")}>
-          <Input
-            value={
-              renewTarget?.expires_at
-                ? formatDateTime(renewTarget.expires_at)
-                : t("common.status.neverExpires")
-            }
-            disabled
-          />
-        </FormField>
-        <FormField label={t("tenant.apiKey.renewDays")} required>
-          <div className="flex items-center gap-2">
-            <NumberInput
-              value={renewDays}
-              onChange={setRenewDays}
-              min={1}
-              max={3650}
-              step={30}
-              className="w-44"
-              aria-label={t("tenant.apiKey.renewDays")}
-            />
-            <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-              {t("common.units.days")}
             </span>
           </div>
         </FormField>

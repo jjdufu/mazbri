@@ -1,10 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AlertTriangle } from "lucide-react";
 import {
   FormField,
   SegmentedControl,
   Select,
-  Switch,
   type SelectOptionItem,
 } from "@/components/ui";
 import { useT } from "@/locales";
@@ -31,7 +29,7 @@ export interface CryptoSuiteSelectProps {
   value: CryptoSuiteSelectValue;
   onChange: (next: CryptoSuiteSelectValue) => void;
   disabled?: boolean;
-  /** 仅超级管理员可打开 allow_insecure */
+  /** 仅超级管理员可选择旧版兼容算法（allow_insecure） */
   canToggleInsecure?: boolean;
 }
 
@@ -54,17 +52,14 @@ export function CryptoSuiteSelect({
     }
   }, [value.suite, value.dataAlg, value.macAlg]);
 
-  const legacyAlgorithms = useMemo(
-    () => detectLegacyAlgorithms(value),
-    [value],
-  );
+  const includeLegacy = canToggleInsecure || value.allowInsecure;
   const dataOptions = useMemo(
-    () => dataAlgorithmOptions(value.allowInsecure),
-    [value.allowInsecure],
+    () => dataAlgorithmOptions(includeLegacy),
+    [includeLegacy],
   );
   const macOptions = useMemo(
-    () => macAlgorithmOptions(value.allowInsecure),
-    [value.allowInsecure],
+    () => macAlgorithmOptions(includeLegacy),
+    [includeLegacy],
   );
   const selectedSuite = useMemo(() => findSuite(value.suite), [value.suite]);
 
@@ -91,7 +86,14 @@ export function CryptoSuiteSelect({
 
   const handleModeChange = (nextMode: CryptoSelectionMode) => {
     setSelectionMode(nextMode);
-    onChange(applySelectionModeChange(value, nextMode));
+    const next = applySelectionModeChange(value, nextMode);
+    if (canToggleInsecure) {
+      next.allowInsecure =
+        nextMode === "custom" &&
+        detectLegacyAlgorithms({ dataAlg: next.dataAlg, macAlg: next.macAlg })
+          .length > 0;
+    }
+    onChange(next);
   };
 
   const handleSuiteChange = (nextSuiteId: string) => {
@@ -100,38 +102,37 @@ export function CryptoSuiteSelect({
       patch({ suite: null });
       return;
     }
-    patch({ suite: suiteId, dataAlg: null, macAlg: null });
+    patch({
+      suite: suiteId,
+      dataAlg: null,
+      macAlg: null,
+      allowInsecure: canToggleInsecure ? false : value.allowInsecure,
+    });
   };
 
   const handleDataAlgChange = (nextDataAlg: string) => {
     const dataAlg = nextDataAlg || null;
     const meta = findAlgorithm(dataAlg);
+    const macAlg = meta?.requireMac ? value.macAlg : null;
     patch({
       suite: null,
       dataAlg,
-      macAlg: meta?.requireMac ? value.macAlg : null,
+      macAlg,
+      allowInsecure: canToggleInsecure
+        ? detectLegacyAlgorithms({ dataAlg, macAlg }).length > 0
+        : value.allowInsecure,
     });
   };
 
   const handleMacAlgChange = (nextMacAlg: string) => {
+    const macAlg = nextMacAlg || null;
     patch({
       suite: null,
-      macAlg: nextMacAlg || null,
+      macAlg,
+      allowInsecure: canToggleInsecure
+        ? detectLegacyAlgorithms({ dataAlg: value.dataAlg, macAlg }).length > 0
+        : value.allowInsecure,
     });
-  };
-
-  const handleAllowInsecureChange = (allow: boolean) => {
-    if (!allow) {
-      const data = findAlgorithm(value.dataAlg);
-      const mac = findAlgorithm(value.macAlg);
-      patch({
-        allowInsecure: false,
-        dataAlg: data?.legacy ? null : value.dataAlg,
-        macAlg: mac?.legacy ? null : value.macAlg,
-      });
-      return;
-    }
-    patch({ allowInsecure: true });
   };
 
   const suiteSelectOptions = useMemo<SelectOptionItem[]>(
@@ -193,20 +194,6 @@ export function CryptoSuiteSelect({
             },
           ]}
         />
-
-        {selectionMode === "custom" && (
-          <div className="inline-flex items-center gap-2">
-            <Switch
-              checked={value.allowInsecure}
-              disabled={disabled || !canToggleInsecure}
-              onCheckedChange={handleAllowInsecureChange}
-              aria-label={t("tenant.transportEncryption.fields.allowInsecure")}
-            />
-            <span className="text-xs text-muted-foreground">
-              {t("tenant.transportEncryption.fields.allowInsecure")}
-            </span>
-          </div>
-        )}
       </div>
 
       {selectionMode === "suite" ? (
@@ -224,52 +211,39 @@ export function CryptoSuiteSelect({
           />
         </FormField>
       ) : (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-start gap-4">
-            <FormField label={t("tenant.transportEncryption.fields.dataAlg")}>
-              <Select
-                value={value.dataAlg ?? ""}
-                onChange={(e) => handleDataAlgChange(e.target.value)}
-                disabled={disabled}
-                placeholder={t(
-                  "tenant.transportEncryption.placeholders.selectDataAlg",
-                )}
-                options={dataSelectOptions}
-                className="w-52 max-w-full"
-              />
-            </FormField>
-            <FormField
-              label={t("tenant.transportEncryption.fields.macAlg")}
-              required={macRequired}
-              hint={
-                macRequired
-                  ? t("tenant.transportEncryption.hints.macRequired")
-                  : undefined
-              }
-            >
-              <Select
-                value={value.macAlg ?? ""}
-                onChange={(e) => handleMacAlgChange(e.target.value)}
-                disabled={disabled}
-                placeholder={t(
-                  "tenant.transportEncryption.placeholders.selectMacAlg",
-                )}
-                options={macSelectOptions}
-                className="w-52 max-w-full"
-              />
-            </FormField>
-          </div>
-
-          {legacyAlgorithms.length > 0 && (
-            <div className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>
-                {t("tenant.transportEncryption.hints.legacyRisk", {
-                  algorithms: legacyAlgorithms.map((item) => item.label).join(", "),
-                })}
-              </span>
-            </div>
-          )}
+        <div className="flex flex-wrap items-start gap-4">
+          <FormField label={t("tenant.transportEncryption.fields.dataAlg")}>
+            <Select
+              value={value.dataAlg ?? ""}
+              onChange={(e) => handleDataAlgChange(e.target.value)}
+              disabled={disabled}
+              placeholder={t(
+                "tenant.transportEncryption.placeholders.selectDataAlg",
+              )}
+              options={dataSelectOptions}
+              className="w-52 max-w-full"
+            />
+          </FormField>
+          <FormField
+            label={t("tenant.transportEncryption.fields.macAlg")}
+            required={macRequired}
+            hint={
+              macRequired
+                ? t("tenant.transportEncryption.hints.macRequired")
+                : undefined
+            }
+          >
+            <Select
+              value={value.macAlg ?? ""}
+              onChange={(e) => handleMacAlgChange(e.target.value)}
+              disabled={disabled}
+              placeholder={t(
+                "tenant.transportEncryption.placeholders.selectMacAlg",
+              )}
+              options={macSelectOptions}
+              className="w-52 max-w-full"
+            />
+          </FormField>
         </div>
       )}
     </div>
