@@ -601,7 +601,7 @@ export function WhitelistSection({ tenantCode }: WhitelistSectionProps) {
         onClose={() => setAddOpen(false)}
         onSubmit={handleSubmitAdd}
         title={t("tenant.whitelist.addDialog.title")}
-        size="md"
+        size="sm"
         submitLabel={t("tenant.whitelist.addDialog.confirm")}
         submitting={adding}
       >

@@ -550,9 +550,7 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
       </div>
 
       <DataTablePage<Transaction>
-        framed
         testId="tenant-transactions-table"
-        className="min-h-[300px]"
         columns={txColumns}
         data={transactions}
         getRowId={(row) => row.id}

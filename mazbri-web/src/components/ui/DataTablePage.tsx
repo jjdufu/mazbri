@@ -578,25 +578,24 @@ export function DataTablePage<T extends RowData>({
             </table>
           )}
 
+          {showPagination && (
+            <div
+              className={cn(
+                "sticky left-0 border-t border-border-subtle/55",
+                isCardSurface ? "px-4 py-2.5" : "pt-3 pb-1",
+              )}
+            >
+              <Pagination
+                page={page}
+                pageSize={pageSize}
+                total={total}
+                onPageChange={handlePageChange}
+                pageSizeOptions={pageSizeOptions}
+                onPageSizeChange={onPageSizeChange}
+              />
+            </div>
+          )}
         </div>
-
-        {showPagination && (
-          <div
-            className={cn(
-              "shrink-0 border-t border-border-subtle/55",
-              isCardSurface ? "px-4 py-2.5 bg-card" : "pt-3 pb-1",
-            )}
-          >
-            <Pagination
-              page={page}
-              pageSize={pageSize}
-              total={total}
-              onPageChange={handlePageChange}
-              pageSizeOptions={pageSizeOptions}
-              onPageSizeChange={onPageSizeChange}
-            />
-          </div>
-        )}
       </div>
     </>
   );

@@ -1,6 +1,5 @@
 import { $t } from "@/locales";
 import type {
-  TenantProductConfig,
   TenantRateLimitConfig,
   UpdateTenantRateLimitConfigRequest,
 } from "@/types/api/tenant";
@@ -111,26 +110,3 @@ export function summarizeRateLimitConflict(
   );
 }
 
-export function summarizeTenantProductConflict(
-  attempted: TenantProductConfig,
-  latest: TenantProductConfig,
-  updatedAt?: string,
-): string {
-  return buildConflictSummary("common.conflict.productScope", updatedAt, [
-    {
-      labelKey: "common.conflict.productUnitPrice",
-      attempted: attempted.unit_price,
-      latest: latest.unit_price,
-    },
-    {
-      labelKey: "common.conflict.productCbProFallback",
-      attempted: attempted.cb_pro_fallback,
-      latest: latest.cb_pro_fallback,
-    },
-    {
-      labelKey: "common.conflict.productCbProPolicy",
-      attempted: attempted.cbpro,
-      latest: latest.cbpro,
-    },
-  ]);
-}

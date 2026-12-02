@@ -539,6 +539,8 @@ export function Select({
   "data-testid": testId,
 }: CustomSelectProps) {
   const { tx } = useUiTx();
+  const autoSelectId = React.useId();
+  const resolvedSelectId = id ?? autoSelectId;
   const parsedOptions = useMemo(
     () =>
       explicitOptions
@@ -562,11 +564,19 @@ export function Select({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [menuPos, setMenuPos] = useState<{
-    top: number;
+    top?: number;
+    bottom?: number;
     left: number;
     minWidth: number;
-    maxHeight: number;
-  }>({ top: 0, left: 0, minWidth: 160, maxHeight: 280 });
+    maxWidth: number;
+    listMaxHeight: number;
+  }>({
+    top: 0,
+    left: 0,
+    minWidth: 144,
+    maxWidth: 280,
+    listMaxHeight: 196,
+  });
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -590,30 +600,46 @@ export function Select({
     const rect = btn.getBoundingClientRect();
     const viewportH = window.innerHeight;
     const viewportW = window.innerWidth;
-    const spaceBelow = viewportH - rect.bottom - 12;
-    const spaceAbove = rect.top - 12;
-    const desiredHeight = Math.min(
-      300,
-      Math.max(120, parsedOptions.length * 30 + (enableSearch ? 44 : 10)),
-    );
-    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
-    const maxHeight = Math.max(
-      120,
-      Math.min(300, openUpward ? spaceAbove : spaceBelow),
-    );
+    const margin = 16;
+    const gap = 4;
+    const searchBarH = enableSearch ? 38 : 0;
+    const maxTotalCap = enableSearch ? 232 : 216;
+    const spaceBelow = Math.max(0, viewportH - rect.bottom - gap - margin);
+    const spaceAbove = Math.max(0, rect.top - gap - margin);
+    const naturalTotal =
+      searchBarH + Math.max(1, filteredOptions.length) * 32 + 8;
+    const neededBelow = Math.min(maxTotalCap, naturalTotal);
+    const openUpward = spaceBelow < neededBelow && spaceAbove > spaceBelow;
+    const availableH = openUpward ? spaceAbove : spaceBelow;
+    const cappedTotal = Math.max(108, Math.min(maxTotalCap, availableH));
+    const listMaxHeight = Math.max(70, cappedTotal - searchBarH);
+
     const minWidth = Math.max(120, Math.round(rect.width));
+    const maxWidth = Math.max(minWidth, Math.min(288, viewportW - margin * 2));
     const left = Math.max(
-      8,
-      Math.min(Math.round(rect.left), viewportW - minWidth - 8),
+      margin,
+      Math.min(Math.round(rect.left), viewportW - minWidth - margin),
     );
-    const top = openUpward
-      ? Math.max(
-          8,
-          Math.round(rect.top - Math.min(desiredHeight, maxHeight) - 4),
-        )
-      : Math.round(rect.bottom + 4);
-    setMenuPos({ top, left, minWidth, maxHeight });
-  }, [parsedOptions.length, enableSearch]);
+    if (openUpward) {
+      setMenuPos({
+        top: undefined,
+        bottom: Math.round(viewportH - rect.top + gap),
+        left,
+        minWidth,
+        maxWidth,
+        listMaxHeight,
+      });
+    } else {
+      setMenuPos({
+        top: Math.round(rect.bottom + gap),
+        bottom: undefined,
+        left,
+        minWidth,
+        maxWidth,
+        listMaxHeight,
+      });
+    }
+  }, [filteredOptions.length, enableSearch]);
 
   const commitValue = useCallback(
     (nextValue: string) => {
@@ -642,11 +668,15 @@ export function Select({
       (o) => o.value === currentValue,
     );
     setActiveIndex(selectedIdx >= 0 ? selectedIdx : 0);
-    if (enableSearch) {
-      requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if (enableSearch) {
         searchInputRef.current?.focus();
-      });
-    }
+      }
+      const selectedEl = menuRef.current?.querySelector<HTMLElement>(
+        '[aria-selected="true"]',
+      );
+      selectedEl?.scrollIntoView({ block: "nearest" });
+    });
     const onMouseDown = (ev: MouseEvent) => {
       const target = ev.target as Node | null;
       if (
@@ -713,7 +743,7 @@ export function Select({
     <>
       <button
         ref={triggerRef}
-        id={id}
+        id={resolvedSelectId}
         type="button"
         role="combobox"
         aria-expanded={open}
@@ -775,19 +805,23 @@ export function Select({
             data-testid={testId ? `${testId}-listbox` : undefined}
             style={{
               position: "fixed",
-              top: `${menuPos.top}px`,
+              ...(menuPos.top !== undefined
+                ? { top: `${menuPos.top}px` }
+                : { bottom: `${menuPos.bottom}px` }),
               left: `${menuPos.left}px`,
               minWidth: `${menuPos.minWidth}px`,
-              maxWidth: "min(420px, calc(100vw - 16px))",
+              maxWidth: `${menuPos.maxWidth}px`,
               zIndex: 80,
             }}
             className="rounded-lg border mazbri-glass-popover text-card-foreground overflow-hidden"
           >
             {enableSearch && (
-              <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5 bg-muted/40">
+              <div className="flex items-center gap-1.5 border-b border-border-subtle/60 px-2.5 py-1.5 bg-muted/35">
                 <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                 <input
                   ref={searchInputRef}
+                  id={`${resolvedSelectId}-search`}
+                  aria-label={tx("搜索", "Filter")}
                   type="text"
                   value={query}
                   onChange={(e) => {
@@ -801,8 +835,8 @@ export function Select({
               </div>
             )}
             <div
-              style={{ maxHeight: `${menuPos.maxHeight}px` }}
-              className="overflow-y-auto p-1 space-y-0.5"
+              style={{ maxHeight: `${menuPos.listMaxHeight}px` }}
+              className="overflow-y-auto overscroll-contain p-1 space-y-0.5"
             >
               {filteredOptions.length === 0 ? (
                 <div className="px-2.5 py-3 text-center text-xs text-muted-foreground">
