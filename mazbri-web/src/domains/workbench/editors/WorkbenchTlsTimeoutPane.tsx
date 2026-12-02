@@ -62,8 +62,8 @@ function TlsCard({
   const issues = useMemo(() => validateTlsFormClient(form), [form]);
 
   return (
-    <section className="flex flex-col overflow-hidden rounded-lg border border-border bg-card">
-      <header className="flex min-h-9 items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5">
+    <section className="flex flex-col overflow-hidden rounded-lg bg-muted/25">
+      <header className="flex min-h-9 items-center justify-between gap-2 px-3 py-1.5">
         <span className="text-xs font-semibold text-foreground">{title}</span>
         <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
           <Switch
@@ -214,7 +214,7 @@ export function WorkbenchTlsTimeoutPane({
         !canWrite && "pointer-events-none opacity-75",
       )}
     >
-      <div className="rounded-lg border border-border bg-card overflow-hidden">
+      <div className="overflow-hidden">
         <SheetRow label={t("upstreamConnector.timeoutEndpoint")}>
           <Input
             type="number"

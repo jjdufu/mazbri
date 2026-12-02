@@ -70,7 +70,7 @@ export function WorkbenchGatePanel({
         className,
       )}
     >
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-border px-3">
+      <div className="flex h-9 shrink-0 items-center justify-between px-3">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
           {t("upstreamConnector.sidebarGate")}

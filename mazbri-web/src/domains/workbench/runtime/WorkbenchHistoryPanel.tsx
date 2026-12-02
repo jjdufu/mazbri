@@ -60,7 +60,7 @@ export function WorkbenchHistoryPanel({
         className,
       )}
     >
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-border px-3">
+      <div className="flex h-9 shrink-0 items-center justify-between px-3">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <History className="h-3.5 w-3.5 text-muted-foreground" />
           {t("upstreamConnector.sidebarHistory")}
@@ -70,7 +70,7 @@ export function WorkbenchHistoryPanel({
         </span>
       </div>
 
-      <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border bg-muted/35 px-2.5">
+      <div className="mx-2 mb-1.5 flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-sidebar-hover/70 px-2.5">
         <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
         <input
           type="text"
@@ -78,7 +78,7 @@ export function WorkbenchHistoryPanel({
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t("upstreamConnector.filterHistoryPh")}
           aria-label={t("upstreamConnector.filterHistoryPh")}
-          className="flex-1 min-w-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+          className="flex-1 min-w-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/75 focus:placeholder:text-transparent focus:outline-none"
         />
         {query && (
           <button

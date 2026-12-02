@@ -98,7 +98,7 @@ export function WorkbenchShell({
 
   const mainWorkspace = (
     <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden md:py-1.5 md:pr-1.5">
-      <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden mazbri-canvas-surface mazbri-inset-sheet md:rounded-xl md:border md:border-border">
+      <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden mazbri-canvas-surface mazbri-inset-sheet md:rounded-xl">
         <WorkbenchTabStrip />
         <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
           {responseCollapsed ? (
@@ -122,7 +122,10 @@ export function WorkbenchShell({
                   id: "response",
                   defaultSize: 45,
                   minSize: 18,
-                  className: "bg-card",
+                  className:
+                    innerDirection === "vertical"
+                      ? "bg-card border-t border-border-subtle/60"
+                      : "bg-card border-l border-border-subtle/60",
                   children: responsePane,
                 },
               ]}
@@ -144,7 +147,7 @@ export function WorkbenchShell({
         {/* Left icon rail (Endpoints / Gate / History; Env lives exclusively in TopBar per A-12) */}
         <nav
           aria-label={t("upstreamConnector.workbenchTitle")}
-          className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-border-subtle bg-sidebar-bg py-2"
+          className="flex w-11 shrink-0 flex-col items-center gap-1 bg-sidebar-bg py-2"
         >
           {railItems.map((item) => {
             const active = !sidebarCollapsed && effectivePanel === item.id;

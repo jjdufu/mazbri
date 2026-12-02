@@ -291,7 +291,7 @@ export const WorkbenchEnvText = forwardRef<
           updateSuggest(e.currentTarget);
         }}
         className={cn(
-          "relative z-10 h-full w-full min-w-0 bg-transparent px-2.5 text-xs outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
+          "relative z-10 h-full w-full min-w-0 bg-transparent px-2.5 text-xs outline-none placeholder:text-muted-foreground/75 focus:placeholder:text-transparent disabled:cursor-not-allowed disabled:opacity-50",
           compact ? "leading-8" : "min-h-8 leading-8",
           secret || !value
             ? "text-foreground"

@@ -142,7 +142,7 @@ export function WorkbenchTopBar({
   };
 
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-sidebar-bg px-3">
+    <header className="flex h-11 shrink-0 items-center justify-between gap-2 bg-sidebar-bg px-3">
       {/* Left: Back + Draft name + Session Switcher + Status */}
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         <Button
@@ -158,8 +158,6 @@ export function WorkbenchTopBar({
           <span>{t("common.actions.back")}</span>
         </Button>
 
-        <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
-
         {draft && (
           <>
             <input
@@ -171,9 +169,9 @@ export function WorkbenchTopBar({
               placeholder={t("upstreamConnector.untitledName")}
               data-testid="wb-draft-name-input"
               className={cn(
-                "h-8 min-w-[110px] max-w-[220px] rounded-md border border-transparent bg-transparent px-2 text-xs font-semibold text-foreground placeholder:text-muted-foreground transition-colors focus:outline-none",
+                "h-8 min-w-[110px] max-w-[220px] rounded-md border border-transparent bg-transparent px-2 text-xs font-semibold text-foreground placeholder:text-muted-foreground/75 focus:placeholder:text-transparent transition-colors focus:outline-none",
                 canWrite &&
-                  "hover:border-border hover:bg-hover-bg focus:border-primary focus:bg-card focus:ring-2 focus:ring-primary/30",
+                  "hover:bg-sidebar-hover focus:border-xblue/50 focus:bg-card focus:ring-2 focus:ring-xblue/20",
               )}
             />
 
@@ -195,7 +193,7 @@ export function WorkbenchTopBar({
                   title={t("upstreamConnector.switchSession")}
                   aria-label={t("upstreamConnector.switchSession")}
                   data-testid="wb-session-switcher"
-                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-muted/60 px-2 text-xs font-medium text-muted-foreground hover:bg-hover-bg hover:text-foreground transition-colors cursor-pointer"
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-sidebar-hover/85 px-2 text-xs font-medium text-muted-foreground hover:bg-sidebar-active hover:text-foreground transition-colors cursor-pointer"
                 >
                   <span
                     className={cn(
@@ -345,7 +343,7 @@ export function WorkbenchTopBar({
                 title={t("upstreamConnector.namedEnvs")}
                 aria-label={t("upstreamConnector.namedEnvs")}
                 data-testid="wb-topbar-env-trigger"
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2.5 text-xs font-medium text-foreground hover:bg-hover-bg hover:border-border-hover transition-colors cursor-pointer"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-sidebar-hover/75 px-2.5 text-xs font-medium text-foreground hover:bg-sidebar-active transition-colors cursor-pointer"
               >
                 <span
                   className={cn(
@@ -357,7 +355,7 @@ export function WorkbenchTopBar({
                   {activeNamedEnv?.name ||
                     t("upstreamConnector.noEnvSelected")}
                 </span>
-                <span className="rounded-full border border-border bg-card px-1.5 py-0 text-[10.5px] font-mono-tech tabular-nums text-muted-foreground">
+                <span className="rounded-full bg-card/85 px-1.5 py-0 text-[10.5px] font-mono-tech tabular-nums text-muted-foreground">
                   {envVarCount}
                 </span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -536,7 +534,7 @@ export function WorkbenchTopBar({
                 trigger={
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="ghost"
                     size="md"
                     onClick={() => setIoMenuOpen((v) => !v)}
                     data-testid="wb-topbar-io"
@@ -620,12 +618,13 @@ export function WorkbenchTopBar({
 
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="md"
                 loading={saving}
                 title="Ctrl/⌘+S"
                 onClick={() => void saveDraftExplicit(navigate)}
                 data-testid="wb-topbar-save"
+                className="bg-sidebar-hover/65 hover:bg-sidebar-active text-foreground"
               >
                 {!saving &&
                   (dirty ? (
@@ -642,10 +641,10 @@ export function WorkbenchTopBar({
                 title={t("upstreamConnector.gateChecklist")}
                 data-testid="wb-topbar-gate"
                 className={cn(
-                  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium tabular-nums transition-colors cursor-pointer",
+                  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium tabular-nums transition-colors cursor-pointer",
                   isGateReady
-                    ? "border-success-fg/35 bg-success-fg/10 text-success-fg hover:bg-success-fg/15"
-                    : "border-border bg-muted/50 text-muted-foreground hover:bg-hover-bg hover:text-foreground",
+                    ? "bg-success-fg/12 text-success-fg hover:bg-success-fg/18"
+                    : "bg-sidebar-hover/75 text-muted-foreground hover:bg-sidebar-active hover:text-foreground",
                 )}
               >
                 <span
@@ -669,11 +668,12 @@ export function WorkbenchTopBar({
               >
                 <Button
                   type="button"
-                  variant="primary"
+                  variant="ghost"
                   size="md"
                   loading={publishing}
                   onClick={() => void openPublish(navigate)}
                   data-testid="wb-topbar-publish"
+                  className="bg-[var(--wb-publish-bg)] text-[var(--wb-publish-fg)] hover:bg-[var(--wb-publish-hover)] hover:text-[var(--wb-publish-fg)] active:bg-[var(--wb-publish-hover)]"
                 >
                   {!publishing && <UploadCloud className="h-3.5 w-3.5" />}
                   <span>{t("upstreamConnector.publish")}</span>

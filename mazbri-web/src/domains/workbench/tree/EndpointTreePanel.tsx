@@ -71,7 +71,7 @@ export function EndpointTreePanel() {
 
   return (
     <div className="flex h-full w-full flex-col min-h-0 min-w-0 bg-sidebar-bg text-foreground">
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-border-subtle px-3">
+      <div className="flex h-9 shrink-0 items-center justify-between px-3">
         <span className="text-xs font-semibold text-foreground truncate">
           {t("upstreamConnector.sidebarEndpoints")}
         </span>
@@ -88,7 +88,7 @@ export function EndpointTreePanel() {
         )}
       </div>
 
-      <div className="shrink-0 border-b border-border-subtle p-2">
+      <div className="shrink-0 px-2 pb-2">
         <div className="relative flex items-center">
           <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
           <Input
@@ -97,7 +97,7 @@ export function EndpointTreePanel() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("upstreamConnector.searchEndpoints")}
             aria-label={t("upstreamConnector.searchEndpoints")}
-            className="h-8 rounded-md pl-8 pr-7 text-xs"
+            className="h-8 rounded-md border-transparent bg-sidebar-hover/70 pl-8 pr-7 text-xs placeholder:text-muted-foreground/75 focus:placeholder:text-transparent focus:border-xblue/50 focus:bg-card"
           />
           {search && (
             <button
@@ -112,7 +112,7 @@ export function EndpointTreePanel() {
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className="flex-1 min-h-0 overflow-y-auto px-1">
         {groupedEndpoints.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-muted-foreground">
             {t("upstreamConnector.noEndpoints")}
@@ -122,11 +122,8 @@ export function EndpointTreePanel() {
             const folderKey = group.tag || "__default__";
             const open = isFolderOpen(group.tag);
             return (
-              <div
-                key={folderKey}
-                className="border-b border-border-subtle last:border-b-0"
-              >
-                <div className="flex h-7 items-center justify-between gap-1 bg-muted/45 px-2">
+              <div key={folderKey} className="mb-1.5 last:mb-0">
+                <div className="flex h-7 items-center justify-between gap-1 rounded-md px-2">
                   <button
                     type="button"
                     onClick={() => toggleFolder(group.tag)}
@@ -141,7 +138,7 @@ export function EndpointTreePanel() {
                     <span className="truncate">
                       {group.tag || t("upstreamConnector.untaggedGroup")}
                     </span>
-                    <span className="ml-auto rounded-full bg-card border border-border px-1.5 py-0 text-[10px] font-mono-tech tabular-nums text-muted-foreground">
+                    <span className="ml-auto rounded-full bg-sidebar-hover px-1.5 py-0 text-[10px] font-mono-tech tabular-nums text-muted-foreground">
                       {group.items.length}
                     </span>
                   </button>
@@ -159,7 +156,7 @@ export function EndpointTreePanel() {
                 </div>
 
                 {open && (
-                  <div className="py-1 space-y-0.5 px-1">
+                  <div className="py-0.5 space-y-0.5">
                     {group.items.map(({ ep, index }) => {
                       const epKey = ep.id || `ep-${index}`;
                       const isActive = index === activeIndex;
@@ -186,7 +183,7 @@ export function EndpointTreePanel() {
                         >
                           <span
                             className={cn(
-                              "inline-flex shrink-0 items-center justify-center rounded-md border px-1.5 py-0.5 text-[10px] font-mono-tech font-bold leading-none uppercase min-w-[38px]",
+                              "inline-flex shrink-0 items-center justify-center rounded-md px-1.5 py-0.5 text-[10px] font-mono-tech font-bold leading-none uppercase min-w-[38px]",
                               methodBadgeClasses(ep.method),
                             )}
                           >
@@ -202,7 +199,7 @@ export function EndpointTreePanel() {
                                   : "font-medium text-foreground",
                               )}
                             >
-                              {ep.name || ep.path || "endpoint"}
+                              {ep.name || ep.path || `endpoint-${index + 1}`}
                             </div>
                             <div className="truncate font-mono-tech text-[11px] text-muted-foreground leading-tight mt-0.5">
                               {ep.path || "/"}

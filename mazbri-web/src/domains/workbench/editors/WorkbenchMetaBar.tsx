@@ -63,7 +63,7 @@ export function WorkbenchMetaBar({
   return (
     <div
       className={cn(
-        "flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border-subtle bg-card px-3 py-1.5",
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 bg-card px-3 pt-2 pb-1",
         !canWrite && "pointer-events-none opacity-75",
       )}
     >
@@ -83,7 +83,7 @@ export function WorkbenchMetaBar({
             const val = e.target.value;
             onUpdateEndpoint((ep) => ({ ...ep, tag: val }));
           }}
-          className="h-6 min-w-[56px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-xs text-foreground placeholder:text-muted-foreground/70 outline-none hover:bg-muted/60 focus:border-primary focus:bg-card"
+          className="h-6 min-w-[56px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-xs text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none hover:bg-muted/65 focus:border-xblue/50 focus:bg-muted/40"
         />
         <datalist id="wb-ep-tag-datalist">
           {existingTags.map((tag) => (
@@ -91,8 +91,6 @@ export function WorkbenchMetaBar({
           ))}
         </datalist>
       </label>
-
-      <span className="h-3.5 w-px bg-border" aria-hidden="true" />
 
       <label className="inline-flex min-w-0 flex-[1_1_140px] items-center gap-1.5">
         <span className="shrink-0 whitespace-nowrap text-[11px] font-medium text-muted-foreground">
@@ -102,18 +100,16 @@ export function WorkbenchMetaBar({
           type="text"
           value={endpoint.name || ""}
           disabled={!canWrite}
-          placeholder={t("upstreamConnector.fields.epName")}
+          placeholder={`endpoint-${activeIndex + 1}`}
           aria-label={t("upstreamConnector.fields.epName")}
           spellCheck={false}
           onChange={(e) => {
             const val = e.target.value;
             onUpdateEndpoint((ep) => ({ ...ep, name: val }));
           }}
-          className="h-6 min-w-[60px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-xs text-foreground placeholder:text-muted-foreground/70 outline-none hover:bg-muted/60 focus:border-primary focus:bg-card"
+          className="h-6 min-w-[60px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-xs text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none hover:bg-muted/65 focus:border-xblue/50 focus:bg-muted/40"
         />
       </label>
-
-      <span className="h-3.5 w-px bg-border" aria-hidden="true" />
 
       <label className="inline-flex min-w-0 flex-[1_1_150px] items-center gap-1.5">
         <span className="shrink-0 whitespace-nowrap text-[11px] font-medium text-muted-foreground">
@@ -130,15 +126,13 @@ export function WorkbenchMetaBar({
             const val = e.target.value;
             onUpdateEndpoint((ep) => ({ ...ep, channel_code: val }));
           }}
-          className="h-6 min-w-[60px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 font-mono-tech text-[11.5px] text-foreground placeholder:text-muted-foreground/70 outline-none hover:bg-muted/60 focus:border-primary focus:bg-card"
+          className="h-6 min-w-[60px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 font-mono-tech text-[11.5px] text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none hover:bg-muted/65 focus:border-xblue/50 focus:bg-muted/40"
         />
       </label>
 
-      <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-
       <label className="inline-flex min-w-0 flex-[1_1_150px] items-center gap-1.5">
         <Tooltip content={t("upstreamConnector.pathPrefixTooltip")} side="top">
-          <span className="shrink-0 cursor-help whitespace-nowrap border-b border-dashed border-border text-[11px] font-medium text-muted-foreground">
+          <span className="shrink-0 cursor-help whitespace-nowrap text-[11px] font-medium text-muted-foreground underline decoration-dashed decoration-border underline-offset-2">
             {t("upstreamConnector.gatewayPrefixLabel")}
           </span>
         </Tooltip>
@@ -153,7 +147,7 @@ export function WorkbenchMetaBar({
             const val = e.target.value;
             onUpdateEndpoint((ep) => ({ ...ep, path_prefix: val }));
           }}
-          className="h-6 min-w-[60px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 font-mono-tech text-[11.5px] text-foreground placeholder:text-muted-foreground/70 outline-none hover:bg-muted/60 focus:border-primary focus:bg-card"
+          className="h-6 min-w-[60px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 font-mono-tech text-[11.5px] text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none hover:bg-muted/65 focus:border-xblue/50 focus:bg-muted/40"
         />
       </label>
 
@@ -173,7 +167,7 @@ export function WorkbenchMetaBar({
               onUpdateEndpoint((ep) => ({ ...ep, gate: ep.gate === false }))
             }
             className={cn(
-              "inline-flex h-7 items-center gap-1.5 rounded-md border border-control-border bg-control-bg px-2.5 text-[11.5px] font-medium transition-colors hover:bg-control-hover hover:border-border-hover cursor-pointer",
+              "inline-flex h-7 items-center gap-1.5 rounded-md bg-muted/55 px-2.5 text-[11.5px] font-medium transition-colors hover:bg-hover-bg cursor-pointer",
               gateOn ? "text-foreground" : "text-muted-foreground",
             )}
           >
@@ -202,12 +196,12 @@ export function WorkbenchMetaBar({
               title={`${displayName} (${adapterCode})`}
               onClick={() => setAdapterMenuOpen((v) => !v)}
               className={cn(
-                "inline-flex h-7 max-w-[260px] items-center gap-1.5 rounded-md border px-2.5 text-[11.5px] font-semibold transition-colors cursor-pointer",
+                "inline-flex h-7 max-w-[260px] items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-semibold transition-colors cursor-pointer",
                 isJobPoll
-                  ? "border-danger-fg/45 bg-danger-fg/10 text-danger-fg hover:bg-danger-fg/15"
+                  ? "bg-danger-fg/12 text-danger-fg hover:bg-danger-fg/18"
                   : isWsUnary
-                    ? "border-primary/45 bg-primary-soft text-primary hover:bg-primary-soft-hover"
-                    : "border-control-border bg-control-bg text-foreground hover:bg-control-hover hover:border-border-hover",
+                    ? "bg-primary-soft text-primary hover:bg-primary-soft-hover"
+                    : "bg-muted/55 text-foreground hover:bg-hover-bg",
               )}
             >
               <span className="truncate">{displayName}</span>

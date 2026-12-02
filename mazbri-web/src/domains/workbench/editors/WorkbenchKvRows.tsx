@@ -130,7 +130,7 @@ function HeaderKeyAutoComplete({
             setOpen(false);
           }
         }}
-        className="h-8 w-full min-w-0 bg-transparent px-2.5 text-xs text-foreground placeholder:text-muted-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50"
+        className="h-8 w-full min-w-0 bg-transparent px-2.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none disabled:cursor-not-allowed disabled:opacity-50"
       />
       {open &&
         !disabled &&
@@ -428,7 +428,7 @@ export function WorkbenchKvRows({
           className="font-mono-tech text-xs leading-relaxed"
         />
       ) : !folded && tableVisible ? (
-        <div className="w-full overflow-hidden rounded-lg border border-border bg-card">
+        <div className="w-full overflow-hidden">
           {rows.map((row, idx) => {
             const isTail = idx === rows.length - 1;
             const isOff = row.enabled === false;
@@ -444,15 +444,15 @@ export function WorkbenchKvRows({
                 onDrop={() => handleDrop(idx)}
                 onDragEnd={() => setDragIdx(null)}
                 className={cn(
-                  "group grid items-stretch border-b border-border-subtle last:border-b-0 transition-colors",
+                  "group grid items-stretch border-b border-border-subtle/55 last:border-b-0 rounded-md hover:bg-hover-bg/45 transition-colors",
                   isKeys
-                    ? "grid-cols-[28px_minmax(0,1fr)_32px_32px]"
-                    : "grid-cols-[28px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_32px_32px]",
+                    ? "grid-cols-[24px_minmax(0,1fr)_30px_30px] gap-1"
+                    : "grid-cols-[24px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_30px_30px] gap-1",
                   isInvalid && "bg-danger-fg/6 border-b-danger-fg/40",
                   dragIdx === idx && "bg-hover-bg opacity-70",
                 )}
               >
-                <div className="flex items-center justify-center border-r border-border-subtle">
+                <div className="flex items-center justify-center">
                   {!isTail && !disabled && (
                     <span
                       title={t("upstreamConnector.kvDrag")}
@@ -465,7 +465,7 @@ export function WorkbenchKvRows({
 
                 <div
                   className={cn(
-                    "min-w-0 border-r border-border-subtle",
+                    "min-w-0",
                     isOff && "opacity-50",
                   )}
                 >
@@ -487,7 +487,7 @@ export function WorkbenchKvRows({
                       spellCheck={false}
                       autoComplete="off"
                       onChange={(e) => patchRow(idx, { key: e.target.value })}
-                      className="h-8 w-full min-w-0 bg-transparent px-2.5 text-xs text-foreground placeholder:text-muted-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                      className="h-8 w-full min-w-0 bg-transparent px-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   )}
                 </div>
@@ -496,7 +496,7 @@ export function WorkbenchKvRows({
                   <>
                     <div
                       className={cn(
-                        "min-w-0 border-r border-border-subtle",
+                        "min-w-0",
                         isOff && "opacity-50",
                       )}
                     >
@@ -513,7 +513,7 @@ export function WorkbenchKvRows({
                     </div>
                     <div
                       className={cn(
-                        "min-w-0 border-r border-border-subtle",
+                        "min-w-0",
                         isOff && "opacity-50",
                       )}
                     >
@@ -528,13 +528,13 @@ export function WorkbenchKvRows({
                         onChange={(e) =>
                           patchRow(idx, { desc: e.target.value })
                         }
-                        className="h-8 w-full min-w-0 bg-transparent px-2.5 text-xs text-foreground placeholder:text-muted-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                        className="h-8 w-full min-w-0 bg-transparent px-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none disabled:cursor-not-allowed disabled:opacity-50"
                       />
                     </div>
                   </>
                 )}
 
-                <div className="flex items-center justify-center border-r border-border-subtle">
+                <div className="flex items-center justify-center">
                   <button
                     type="button"
                     disabled={disabled}

@@ -53,6 +53,9 @@
   --wb-status-5xx: #be123c;
   --wb-status-other: #475569;
   --wb-env-ok-bg: #047857;
+  --wb-publish-bg: #047857;
+  --wb-publish-hover: #065f46;
+  --wb-publish-fg: #ffffff;
 }
 
 html.dark .connector-workbench-page {
@@ -98,4 +101,7 @@ html.dark .connector-workbench-page {
   --wb-status-5xx: #f08a83;
   --wb-status-other: #949ca9;
   --wb-env-ok-bg: #15803d;
+  --wb-publish-bg: #15803d;
+  --wb-publish-hover: #166534;
+  --wb-publish-fg: #ffffff;
 }

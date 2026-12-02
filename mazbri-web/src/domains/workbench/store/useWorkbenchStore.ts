@@ -461,7 +461,7 @@ function buildLocalBlankDraft(): ConnectorDraft {
   return {
     id: "",
     draft_code: genSessionCode(),
-    name: $t("upstreamConnector.untitledName"),
+    name: "",
     description: null,
     upstream_type: CODE_FREE_UPSTREAM_TYPE,
     upstream_url: "",
@@ -932,7 +932,13 @@ export const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
 
     let nextDraft = state.draft;
     const nextEp: ConnectorEndpoint = { ...ep, path: parts.path };
-    if (parts.base) {
+    if (!raw.trim()) {
+      if ((ep.base_url || "").trim()) {
+        nextEp.base_url = "";
+      } else if (state.endpoints.length <= 1) {
+        nextDraft = { ...state.draft, upstream_url: "" };
+      }
+    } else if (parts.base) {
       if ((ep.base_url || "").trim()) {
         nextEp.base_url = parts.base;
       } else {
@@ -1451,7 +1457,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       const created = normalizeWorkbenchEndpoint(
         {
           id: `ep-${Date.now().toString(36)}`,
-          name: `endpoint-${flushedEndpoints.length + 1}`,
+          name: "",
           method: "POST",
           path: "",
           adapter: "http_json",
@@ -2257,7 +2263,8 @@ export const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               ? { upstream_url: parsed.upstream_url }
               : {}),
             ...(parsed.name &&
-            state.draft.name === $t("upstreamConnector.untitledName")
+            (!state.draft.name.trim() ||
+              state.draft.name === $t("upstreamConnector.untitledName"))
               ? { name: parsed.name }
               : {}),
           };

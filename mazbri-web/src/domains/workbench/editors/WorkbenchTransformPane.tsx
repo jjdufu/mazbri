@@ -115,7 +115,7 @@ export function WorkbenchTransformPane({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="rounded-lg border border-border bg-card overflow-hidden">
+      <div className="overflow-hidden">
         <SheetRow label={t("upstreamConnector.adapter")}>
           <Select
             value={adapter}

@@ -733,7 +733,7 @@ export function WorkbenchAuthPane({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle/55 pb-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="text-xs font-semibold text-muted-foreground">
             {t("upstreamConnector.authType")}
@@ -803,7 +803,7 @@ export function WorkbenchAuthPane({
               : t("upstreamConnector.authNoneEmpty")}
         </div>
       ) : (
-        <div className="rounded-lg border border-border bg-card overflow-hidden">
+        <div className="overflow-hidden">
 
 
           {(group === "basic" || group === "digest") && (

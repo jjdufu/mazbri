@@ -307,7 +307,7 @@ export function WorkbenchEditorPane({
 
       <div
         role="tablist"
-        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-card px-3"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-subtle/60 bg-card px-3"
       >
         {subTabs.map((tab) => {
           const active = reqTab === tab.id;

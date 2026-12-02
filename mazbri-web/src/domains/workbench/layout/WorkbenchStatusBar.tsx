@@ -34,7 +34,7 @@ export function WorkbenchStatusBar() {
   return (
     <footer
       data-testid="wb-statusbar"
-      className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border-subtle bg-sidebar-bg px-2 text-[11.5px] text-sidebar-muted"
+      className="flex h-7 shrink-0 items-center justify-between gap-2 bg-sidebar-bg px-2 text-[11.5px] text-sidebar-muted"
     >
       {/* Left: Layout toggles + optional captures chip (A-12: no duplicate Global Env trigger here) */}
       <div className="flex items-center gap-1">

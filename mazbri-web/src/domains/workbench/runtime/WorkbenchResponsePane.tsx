@@ -321,9 +321,9 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
 
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
-            className="mt-1"
+            className="mt-1 text-muted-foreground hover:text-foreground"
             onClick={() => setShowShortcuts(true)}
           >
             <Keyboard className="h-3.5 w-3.5" />
@@ -332,7 +332,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
         </div>
       ) : (
         <>
-          <div className="shrink-0 border-b border-border">
+          <div className="shrink-0 border-b border-border-subtle/60">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-xs">
               <div className="inline-flex items-center gap-1.5">
                 <span className="text-muted-foreground">

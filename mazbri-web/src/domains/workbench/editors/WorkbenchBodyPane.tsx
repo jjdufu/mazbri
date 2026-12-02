@@ -407,8 +407,8 @@ export function WorkbenchBodyPane({
       )}
 
       {adapterKind === "graphql" && (
-        <div className="rounded-lg border border-border bg-card overflow-hidden">
-          <div className="border-b border-border-subtle bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground">
+        <div className="overflow-hidden rounded-lg bg-muted/20">
+          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
             {t("upstreamConnector.adapterParamsSection")}
           </div>
           <div className="p-3 space-y-3">
@@ -462,8 +462,8 @@ export function WorkbenchBodyPane({
       )}
 
       {adapterKind === "job_poll" && (
-        <div className="rounded-lg border border-border bg-card overflow-hidden">
-          <div className="border-b border-border-subtle bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground">
+        <div className="overflow-hidden rounded-lg bg-muted/20">
+          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
             {t("upstreamConnector.adapterParamsSection")}
           </div>
           <div className="px-3 pt-2.5">
@@ -507,8 +507,8 @@ export function WorkbenchBodyPane({
       )}
 
       {adapterKind === "grpc" && (
-        <div className="rounded-lg border border-border bg-card overflow-hidden">
-          <div className="border-b border-border-subtle bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground">
+        <div className="overflow-hidden rounded-lg bg-muted/20">
+          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
             {t("upstreamConnector.adapterParamsSection")}
           </div>
           <FieldRow label={t("upstreamConnector.artifactId")}>
@@ -553,8 +553,8 @@ export function WorkbenchBodyPane({
       )}
 
       {adapterKind === "http_envelope" && (
-        <div className="rounded-lg border border-border bg-card overflow-hidden">
-          <div className="border-b border-border-subtle bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground">
+        <div className="overflow-hidden rounded-lg bg-muted/20">
+          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
             {t("upstreamConnector.adapterParamsSection")}
           </div>
           <FieldRow label={t("upstreamConnector.operation")}>
@@ -622,8 +622,8 @@ export function WorkbenchBodyPane({
       )}
 
       {adapterKind === "soap_xml" && (
-        <div className="rounded-lg border border-border bg-card overflow-hidden">
-          <div className="border-b border-border-subtle bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground">
+        <div className="overflow-hidden rounded-lg bg-muted/20">
+          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
             {t("upstreamConnector.adapterParamsSection")}
           </div>
           <FieldRow label={t("upstreamConnector.soapOperation")}>
@@ -692,8 +692,8 @@ export function WorkbenchBodyPane({
       )}
 
       {adapterKind === "ws_unary" && (
-        <div className="rounded-lg border border-border bg-card overflow-hidden">
-          <div className="border-b border-border-subtle bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground">
+        <div className="overflow-hidden rounded-lg bg-muted/20">
+          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
             {t("upstreamConnector.adapterParamsSection")}
           </div>
           <FieldRow label={t("upstreamConnector.operation")}>

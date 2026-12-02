@@ -93,4 +93,22 @@ describe("workbench-tokens WCAG 2.1 AA contrast", () => {
       );
     }
   });
+
+  it("satisfies >= 4.5:1 contrast for --wb-publish-fg on --wb-publish-bg in light and dark", () => {
+    assert.ok(lightMatch && darkMatch, "light and dark blocks found");
+    for (const [label, block] of [
+      ["light", lightMatch[1]],
+      ["dark", darkMatch[1]],
+    ] as const) {
+      const tokens = parseTokens(block);
+      const fg = tokens["--wb-publish-fg"];
+      const bg = tokens["--wb-publish-bg"];
+      assert.ok(fg && bg, `${label} publish tokens defined`);
+      const ratio = contrastRatio(fg, bg);
+      assert.ok(
+        ratio >= 4.5,
+        `${label} publish ${fg} on ${bg} ratio ${ratio.toFixed(2)} < 4.5`,
+      );
+    }
+  });
 });

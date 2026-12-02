@@ -1750,7 +1750,7 @@ export function normalizeWorkbenchEndpoint(
     method: ep.method || "GET",
     path: typeof ep.path === "string" ? ep.path : "/",
     body_encoding: resolvedBodyEncoding(ep),
-    name: ep.name || ep.path || `ep-${index + 1}`,
+    name: typeof ep.name === "string" ? ep.name : "",
     headers: ep.headers || {},
     query: ep.query || {},
     assertions: Array.isArray(ep.assertions) ? ep.assertions : [],
@@ -1764,7 +1764,7 @@ export function blankWorkbenchEndpoint(index = 0): ConnectorEndpoint {
   return normalizeWorkbenchEndpoint(
     {
       id: `ep-${Date.now().toString(36)}`,
-      name: `endpoint-${index + 1}`,
+      name: "",
       method: "GET",
       path: "",
       adapter: "http_json",

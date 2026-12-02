@@ -113,18 +113,18 @@ export function WorkbenchUrlBar({
   };
 
   return (
-    <div className="flex flex-col gap-1.5 border-b border-border-subtle bg-card px-3 py-2 shrink-0">
+    <div className="flex flex-col gap-1.5 bg-card px-3 py-2 shrink-0">
       <div className="flex items-center gap-2">
         <div
           className={cn(
-            "flex h-8 min-w-0 flex-1 items-center rounded-md border bg-control-bg transition-colors focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
+            "flex h-8 min-w-0 flex-1 items-center rounded-md border bg-muted/55 transition-colors focus-within:bg-card focus-within:border-xblue/60 focus-within:ring-2 focus-within:ring-xblue/20",
             urlMissing
               ? "border-danger-fg ring-2 ring-danger-fg/20"
-              : "border-control-border hover:bg-control-hover hover:border-border-hover",
+              : "border-transparent hover:bg-muted/80",
             !canWrite && "opacity-75",
           )}
         >
-          <div className="flex h-full w-24 shrink-0 items-center border-r border-border-subtle pl-2.5 pr-1">
+          <div className="flex h-full w-24 shrink-0 items-center border-r border-border-subtle/60 pl-2.5 pr-1">
             {isCustomMethod && (
               <input
                 ref={customInputRef}
@@ -203,7 +203,7 @@ export function WorkbenchUrlBar({
               env={env}
               maskPreview={!canWrite}
               disabled={!canWrite}
-              placeholder={t("upstreamConnector.fields.upstreamUrl")}
+              placeholder="https://api.example.com/v1/orders"
               ariaLabel={t("upstreamConnector.fields.upstreamUrl")}
               onChange={onUrlInput}
               onFocus={onUrlFocus}

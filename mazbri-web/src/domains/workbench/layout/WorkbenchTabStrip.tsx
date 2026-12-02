@@ -80,9 +80,9 @@ export function WorkbenchTabStrip() {
   return (
     <div
       role="tablist"
-      className="flex h-9 shrink-0 items-stretch border-b border-border bg-canvas-bg"
+      className="flex h-9 shrink-0 items-center gap-1 border-b border-border-subtle/60 bg-card px-2"
     >
-      <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
+      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
         {tabs.map((item, idx) => {
           const isActive = item.id === activeTabId;
           return (
@@ -98,18 +98,12 @@ export function WorkbenchTabStrip() {
               onKeyDown={(e) => handleTabKeyDown(e, idx)}
               data-testid={`wb-tab-${item.id}`}
               className={cn(
-                "group relative inline-flex max-w-[220px] shrink-0 items-center gap-1.5 border-r border-border px-2.5 text-xs select-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45",
+                "group relative inline-flex h-7 max-w-[220px] shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs select-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
                 isActive
-                  ? "bg-card font-semibold text-primary"
+                  ? "bg-primary-soft/75 font-semibold text-primary"
                   : "bg-transparent text-muted-foreground hover:bg-hover-bg hover:text-foreground",
               )}
             >
-              {isActive && (
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-x-0 top-0 h-0.5 bg-primary"
-                />
-              )}
               <span
                 className={cn(
                   "shrink-0 font-mono-tech text-[10.5px] font-bold uppercase",
@@ -120,11 +114,11 @@ export function WorkbenchTabStrip() {
               </span>
 
               <span className="min-w-0 truncate">
-                {item.ep.name || item.ep.path || "endpoint"}
+                {item.ep.name || item.ep.path || `endpoint-${item.index + 1}`}
               </span>
 
               {item.ep.adapter && item.ep.adapter !== "http_json" && (
-                <span className="shrink-0 rounded-md border border-border bg-muted px-1 py-0 text-[9.5px] font-mono-tech font-semibold text-muted-foreground">
+                <span className="shrink-0 rounded-md bg-muted px-1 py-0 text-[9.5px] font-mono-tech font-semibold text-muted-foreground">
                   {shortAdapterBadge(item.ep.adapter)}
                 </span>
               )}
@@ -171,7 +165,7 @@ export function WorkbenchTabStrip() {
           title={t("upstreamConnector.newEndpoint")}
           aria-label={t("upstreamConnector.newEndpoint")}
           data-testid="wb-tab-add"
-          className="inline-flex w-9 shrink-0 items-center justify-center border-l border-border text-muted-foreground hover:bg-hover-bg hover:text-foreground transition-colors cursor-pointer"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground transition-colors cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>

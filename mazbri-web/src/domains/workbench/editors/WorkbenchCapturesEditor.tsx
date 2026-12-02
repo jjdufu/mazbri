@@ -91,13 +91,13 @@ export function WorkbenchCapturesEditor({
         </div>
 
         {captures.length > 0 && (
-          <div className="w-full overflow-hidden rounded-lg border border-border bg-card">
+          <div className="w-full overflow-hidden">
             {captures.map((row, idx) => {
               const trimmedName = row.name.trim();
               return (
                 <div
                   key={row.uid || idx}
-                  className="grid grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)_minmax(140px,0.9fr)_32px] items-stretch border-b border-border-subtle last:border-b-0"
+                  className="grid grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)_minmax(140px,0.9fr)_32px] items-stretch gap-1 border-b border-border-subtle/55 last:border-b-0"
                 >
                   <input
                     type="text"
@@ -107,7 +107,7 @@ export function WorkbenchCapturesEditor({
                     aria-label={t("upstreamConnector.fields.envName")}
                     spellCheck={false}
                     onChange={(e) => patchRow(idx, { name: e.target.value })}
-                    className="h-8 min-w-0 border-r border-border-subtle bg-transparent px-2.5 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground outline-none disabled:opacity-50"
+                    className="h-8 min-w-0 bg-transparent px-2 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none disabled:opacity-50"
                   />
                   <input
                     type="text"
@@ -117,14 +117,14 @@ export function WorkbenchCapturesEditor({
                     aria-label="JSONPath"
                     spellCheck={false}
                     onChange={(e) => patchRow(idx, { path: e.target.value })}
-                    className="h-8 min-w-0 border-r border-border-subtle bg-transparent px-2.5 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground outline-none disabled:opacity-50"
+                    className="h-8 min-w-0 bg-transparent px-2 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none disabled:opacity-50"
                   />
                   <button
                     type="button"
                     disabled={!trimmedName}
                     title={t("common.actions.copy")}
                     onClick={() => copyPlaceholder(row.name)}
-                    className="inline-flex h-8 min-w-0 items-center justify-between gap-1.5 border-r border-border-subtle bg-muted/40 px-2.5 text-left text-muted-foreground transition-colors hover:bg-hover-bg hover:text-foreground disabled:pointer-events-none disabled:opacity-45 cursor-pointer"
+                    className="inline-flex h-8 min-w-0 items-center justify-between gap-1.5 rounded-md bg-muted/40 px-2.5 text-left text-muted-foreground transition-colors hover:bg-hover-bg hover:text-foreground disabled:pointer-events-none disabled:opacity-45 cursor-pointer"
                   >
                     <code className="truncate font-mono-tech text-[11px]">
                       {trimmedName
@@ -178,24 +178,24 @@ export function WorkbenchCapturesEditor({
             {t("upstreamConnector.capturedEmpty")}
           </div>
         ) : (
-          <div className="w-full overflow-hidden rounded-lg border border-border bg-card">
+          <div className="w-full overflow-hidden">
             {capturedEntries.map(([k, v]) => (
               <div
                 key={k}
-                className="grid grid-cols-[minmax(160px,0.9fr)_minmax(0,1.5fr)_32px] items-stretch border-b border-border-subtle last:border-b-0"
+                className="grid grid-cols-[minmax(160px,0.9fr)_minmax(0,1.5fr)_32px] items-stretch gap-1 border-b border-border-subtle/55 last:border-b-0"
               >
                 <button
                   type="button"
                   title={t("common.actions.copy")}
                   onClick={() => copyPlaceholder(k)}
-                  className="inline-flex h-8 min-w-0 items-center justify-between gap-1.5 border-r border-border-subtle bg-muted/40 px-2.5 text-left text-success-fg transition-colors hover:bg-hover-bg cursor-pointer"
+                  className="inline-flex h-8 min-w-0 items-center justify-between gap-1.5 rounded-md bg-muted/40 px-2.5 text-left text-success-fg transition-colors hover:bg-hover-bg cursor-pointer"
                 >
                   <code className="truncate font-mono-tech text-[11.5px]">
                     {`{{captures.${k}}}`}
                   </code>
                   <Copy className="h-3 w-3 shrink-0 opacity-75" />
                 </button>
-                <div className="flex h-8 min-w-0 items-center border-r border-border-subtle px-2.5 font-mono-tech text-xs text-foreground">
+                <div className="flex h-8 min-w-0 items-center px-2.5 font-mono-tech text-xs text-foreground">
                   <span className="truncate">{v}</span>
                 </div>
                 <div className="flex items-center justify-center">
