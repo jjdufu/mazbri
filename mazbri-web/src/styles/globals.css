@@ -1025,3 +1025,21 @@
     }
   }
 }
+
+/* True alpha-fade mask for inline hover copyable cells (no opaque background patch) */
+[data-copy-mask-host="active"]:hover > [data-copy-mask-target],
+[data-copy-mask-host="active"]:focus-within > [data-copy-mask-target],
+[data-copy-mask-host="active"][data-copied="true"] > [data-copy-mask-target] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - 26px),
+    rgba(0, 0, 0, 0.22) calc(100% - 14px),
+    transparent calc(100% - 2px)
+  );
+  mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - 26px),
+    rgba(0, 0, 0, 0.22) calc(100% - 14px),
+    transparent calc(100% - 2px)
+  );
+}

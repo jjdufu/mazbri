@@ -7,16 +7,12 @@ import { useUiTx } from "./tx";
 
 const PLACEHOLDER_VALUES = new Set(["", "—", "-", "--", "N/A"]);
 
-const MASK_GRADIENT_STYLE: React.CSSProperties = {
-  background:
-    "linear-gradient(to left, var(--card) 58%, color-mix(in srgb, var(--card) 88%, transparent) 80%, transparent)",
-};
-
 export interface FloatingCopyOverlayProps {
   readonly value: string;
   readonly copyTooltip?: string;
   readonly copiedTooltip?: string;
   readonly visibilityClass?: string;
+  readonly onCopiedChange?: (copied: boolean) => void;
 }
 
 export function FloatingCopyOverlay({
@@ -24,6 +20,7 @@ export function FloatingCopyOverlay({
   copyTooltip,
   copiedTooltip,
   visibilityClass,
+  onCopiedChange,
 }: FloatingCopyOverlayProps) {
   const { tx } = useUiTx();
   const [copied, setCopied] = useState(false);
@@ -43,11 +40,13 @@ export function FloatingCopyOverlay({
     const ok = await copyWithFeedback(value);
     if (!ok) return;
     setCopied(true);
+    onCopiedChange?.(true);
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
     }
     timerRef.current = window.setTimeout(() => {
       setCopied(false);
+      onCopiedChange?.(false);
       timerRef.current = null;
     }, 1500);
   };
@@ -58,9 +57,8 @@ export function FloatingCopyOverlay({
 
   return (
     <span
-      style={MASK_GRADIENT_STYLE}
       className={cn(
-        "absolute right-0 inset-y-0 z-10 inline-flex items-center pl-5 pr-0.5 transition-opacity duration-150",
+        "absolute right-0 inset-y-0 z-10 inline-flex items-center justify-end pr-0.5 transition-opacity duration-150",
         copied
           ? "opacity-100 pointer-events-auto"
           : (visibilityClass ??
@@ -72,12 +70,12 @@ export function FloatingCopyOverlay({
           type="button"
           onClick={(e) => void handleCopy(e)}
           aria-label={label}
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-card/90 text-muted-foreground shadow-2xs ring-1 ring-border-subtle/70 hover:bg-hover-bg hover:text-foreground active:bg-active-bg transition-colors cursor-pointer"
+          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-transparent text-muted-foreground hover:text-primary active:scale-90 transition-[color,transform] duration-150 cursor-pointer"
         >
           {copied ? (
-            <Check className="h-3 w-3 text-success-fg animate-mazbri-icon-pop" />
+            <Check className="h-3.5 w-3.5 text-success-fg animate-mazbri-icon-pop" />
           ) : (
-            <Copy className="h-3 w-3" />
+            <Copy className="h-3.5 w-3.5" />
           )}
         </button>
       </Tooltip>
@@ -110,6 +108,7 @@ export function CopyableText({
   className,
   textClassName,
 }: CopyableTextProps) {
+  const [copied, setCopied] = useState(false);
   const trimmed = (value ?? "").trim();
   const isCopyable = Boolean(trimmed) && !PLACEHOLDER_VALUES.has(trimmed);
   const content = displayText !== undefined ? displayText : value;
@@ -130,18 +129,20 @@ export function CopyableText({
     );
   }
 
-  // Fallback for explicit icon-only call sites (`displayText=""`)
   if (displayText === "") {
     return (
       <span
         data-copyable-text="true"
-        className={cn("group/copy relative inline-flex h-5 w-5 items-center justify-center", className)}
+        className={cn(
+          "group/copy relative inline-flex h-5 w-5 items-center justify-center",
+          className,
+        )}
       >
         <FloatingCopyOverlay
           value={trimmed}
           copyTooltip={copyTooltip}
           copiedTooltip={copiedTooltip}
-          visibilityClass="opacity-75 hover:opacity-100 pointer-events-auto !pl-0 !bg-none"
+          visibilityClass="opacity-75 hover:opacity-100 pointer-events-auto"
         />
       </span>
     );
@@ -150,6 +151,8 @@ export function CopyableText({
   return (
     <span
       data-copyable-text="true"
+      data-copy-mask-host="active"
+      data-copied={copied ? "true" : undefined}
       className={cn(
         "group/copy relative inline-flex items-center min-w-0 max-w-full overflow-hidden align-middle",
         maxWidthClass,
@@ -159,6 +162,7 @@ export function CopyableText({
       {onTextClick ? (
         <button
           type="button"
+          data-copy-mask-target=""
           onClick={onTextClick}
           title={truncate ? trimmed : undefined}
           className={cn(
@@ -172,6 +176,7 @@ export function CopyableText({
         </button>
       ) : (
         <span
+          data-copy-mask-target=""
           className={cn(
             "min-w-0 max-w-full",
             mono && "font-mono-tech",
@@ -187,6 +192,7 @@ export function CopyableText({
         value={trimmed}
         copyTooltip={copyTooltip}
         copiedTooltip={copiedTooltip}
+        onCopiedChange={setCopied}
       />
     </span>
   );
@@ -221,11 +227,6 @@ function findTruncatedElement(root: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/**
- * Wraps a list table cell: zero cost at rest; on mouseenter checks whether
- * any text inside the cell is truncated (`scrollWidth > clientWidth`) and, if so,
- * floats a gradient-masked copy button over the trailing characters.
- */
 export function TableCellAutoCopy({
   children,
   fullText,
@@ -234,6 +235,7 @@ export function TableCellAutoCopy({
 }: TableCellAutoCopyProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [overflowValue, setOverflowValue] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   const handleMouseEnter = useCallback(() => {
     const el = hostRef.current;
@@ -268,6 +270,8 @@ export function TableCellAutoCopy({
     <div
       ref={hostRef}
       onMouseEnter={handleMouseEnter}
+      data-copy-mask-host={overflowValue ? "active" : undefined}
+      data-copied={copied ? "true" : undefined}
       className={cn(
         "group/cellcopy relative min-w-0 max-w-full overflow-hidden",
         align === "right" && "ml-auto",
@@ -275,10 +279,13 @@ export function TableCellAutoCopy({
         className,
       )}
     >
-      {children}
+      <div data-copy-mask-target="" className="min-w-0 max-w-full">
+        {children}
+      </div>
       {overflowValue && (
         <FloatingCopyOverlay
           value={overflowValue}
+          onCopiedChange={setCopied}
           visibilityClass="opacity-0 pointer-events-none group-hover/cellcopy:opacity-100 group-hover/cellcopy:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
         />
       )}
