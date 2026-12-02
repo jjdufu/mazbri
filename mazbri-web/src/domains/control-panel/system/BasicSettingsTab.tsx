@@ -2,12 +2,12 @@ import React, { useCallback, useEffect, useImperativeHandle, useMemo, useState }
 import { Globe, Loader2, Settings, ShieldCheck } from "lucide-react";
 import { fetchSystemSettings, updateSystemSettings } from "@/api/settings";
 import {
+  InlineSwitch,
   Input,
   NumberInput,
   SettingRow,
   SettingsSectionCard,
   SettingsSectionLayout,
-  Switch,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useWatermarkStore } from "@/stores/watermark";
@@ -269,39 +269,22 @@ export function BasicSettingsTab({
           </SettingRow>
 
           <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-2 min-h-[32px]">
-            <div className="inline-flex items-center gap-2.5">
-              <label
-                htmlFor="setting-enable-audit-log"
-                className="text-xs font-medium text-foreground/90 cursor-pointer select-none"
-              >
-                {t("systemSettings.form.enableAuditLog")}
-              </label>
-              <Switch
-                id="setting-enable-audit-log"
-                checked={form.enable_audit_log}
-                onCheckedChange={(checked) =>
-                  setForm((prev) => ({ ...prev, enable_audit_log: checked }))
-                }
-                aria-label={t("systemSettings.form.enableAuditLog")}
-              />
-            </div>
-
-            <div className="inline-flex items-center gap-2.5">
-              <label
-                htmlFor="setting-watermark-visible"
-                className="text-xs font-medium text-foreground/90 cursor-pointer select-none"
-              >
-                {t("systemSettings.form.watermarkVisible")}
-              </label>
-              <Switch
-                id="setting-watermark-visible"
-                checked={form.watermark_visible}
-                onCheckedChange={(checked) =>
-                  setForm((prev) => ({ ...prev, watermark_visible: checked }))
-                }
-                aria-label={t("systemSettings.form.watermarkVisible")}
-              />
-            </div>
+            <InlineSwitch
+              id="setting-enable-audit-log"
+              label={t("systemSettings.form.enableAuditLog")}
+              checked={form.enable_audit_log}
+              onCheckedChange={(checked) =>
+                setForm((prev) => ({ ...prev, enable_audit_log: checked }))
+              }
+            />
+            <InlineSwitch
+              id="setting-watermark-visible"
+              label={t("systemSettings.form.watermarkVisible")}
+              checked={form.watermark_visible}
+              onCheckedChange={(checked) =>
+                setForm((prev) => ({ ...prev, watermark_visible: checked }))
+              }
+            />
           </div>
         </SettingsSectionCard>
       </SettingsSectionLayout>

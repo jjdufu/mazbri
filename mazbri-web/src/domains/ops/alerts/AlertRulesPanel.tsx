@@ -10,6 +10,7 @@ import {
   FormDrawer,
   FormField,
   TableRowActions,
+  InlineSwitch,
   Input,
   ListQueryBar,
   NumberInput,
@@ -40,7 +41,7 @@ import type {
 } from "@/types/api/alerts";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-dialog-service";
 import {
-  formatAlertLabelsText,
+  formatAlertLabels,
   formatRuleCondition,
   isValidAlertEmail,
   parseAlertLabelsText,
@@ -214,10 +215,10 @@ export function AlertRulesPanel() {
       op: rule.op,
       for_seconds: rule.for_seconds,
       severity: rule.severity,
-      labelsText: formatAlertLabelsText(rule.labels),
+      labelsText: formatAlertLabels(rule.labels, ""),
       notifyEnabled: rule.notify?.enabled ?? false,
-      emailsText: (rule.notify?.emails || []).join("\n"),
-      webhooksText: (rule.notify?.webhooks || []).join("\n"),
+      emailsText: (rule.notify?.emails || []).join(", "),
+      webhooksText: (rule.notify?.webhooks || []).join(", "),
       enabled: rule.enabled,
     });
     setErrors({});
@@ -591,30 +592,31 @@ export function AlertRulesPanel() {
           />
         </FormField>
 
-        {/* Non-wrapping horizontal grid for condition row */}
-        <FormField label={t("ops.alerts.rules.columns.condition")} required>
-          <div className="grid grid-cols-[80px_minmax(0,1fr)_auto_124px_auto] items-center gap-2">
-            <Select
-              value={form.op}
-              options={ALERT_OPS.map((op) => ({
-                value: op,
-                label: op,
-                text: op,
-              }))}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, op: e.target.value as AlertOp }))
-              }
-              className="w-full font-mono-tech"
-            />
-            <NumberInput
-              value={form.threshold}
-              step={1}
-              onChange={(threshold) => setForm((f) => ({ ...f, threshold }))}
-              aria-label={t("ops.alerts.rules.columns.condition")}
-            />
-            <span className="text-xs text-muted-foreground whitespace-nowrap">
-              {t("ops.alerts.rules.form.for")}
-            </span>
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-[1fr_152px]">
+          <FormField label={t("ops.alerts.rules.columns.condition")} required>
+            <div className="grid grid-cols-[76px_minmax(0,1fr)] items-center gap-2">
+              <Select
+                value={form.op}
+                options={ALERT_OPS.map((op) => ({
+                  value: op,
+                  label: op,
+                  text: op,
+                }))}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, op: e.target.value as AlertOp }))
+                }
+                className="w-full font-mono-tech"
+              />
+              <NumberInput
+                value={form.threshold}
+                step={1}
+                onChange={(threshold) => setForm((f) => ({ ...f, threshold }))}
+                aria-label={t("ops.alerts.rules.columns.condition")}
+              />
+            </div>
+          </FormField>
+
+          <FormField label={t("ops.alerts.rules.form.forSeconds")}>
             <NumberInput
               value={form.for_seconds}
               min={0}
@@ -623,27 +625,23 @@ export function AlertRulesPanel() {
               onChange={(for_seconds) =>
                 setForm((f) => ({ ...f, for_seconds }))
               }
-              aria-label={t("ops.alerts.rules.form.for")}
+              aria-label={t("ops.alerts.rules.form.forSeconds")}
             />
-            <span className="text-xs text-muted-foreground whitespace-nowrap">
-              {t("ops.units.seconds")}
-            </span>
-          </div>
-        </FormField>
+          </FormField>
+        </div>
 
         <FormField
           label={t("ops.alerts.rules.form.labels")}
           hint={t("ops.alerts.rules.form.labelsInvalid")}
           error={errors.labelsText}
         >
-          <Textarea
-            rows={2}
+          <Input
             value={form.labelsText}
             onChange={(e) =>
               setForm((f) => ({ ...f, labelsText: e.target.value }))
             }
             className="font-mono-tech"
-            placeholder="category=upstream"
+            placeholder="category=upstream, env=prod"
           />
         </FormField>
 
@@ -652,14 +650,13 @@ export function AlertRulesPanel() {
           hint={t("ops.alerts.rules.form.emailsHint")}
           error={errors.emailsText}
         >
-          <Textarea
-            rows={2}
+          <Input
             value={form.emailsText}
             onChange={(e) =>
               setForm((f) => ({ ...f, emailsText: e.target.value }))
             }
             className="font-mono-tech"
-            placeholder="oncall@example.com"
+            placeholder="oncall@example.com, ops@example.com"
           />
         </FormField>
 
@@ -667,8 +664,7 @@ export function AlertRulesPanel() {
           label={t("ops.alerts.rules.form.webhooks")}
           hint={t("ops.alerts.rules.form.webhooksHint")}
         >
-          <Textarea
-            rows={2}
+          <Input
             value={form.webhooksText}
             onChange={(e) =>
               setForm((f) => ({ ...f, webhooksText: e.target.value }))
@@ -678,27 +674,19 @@ export function AlertRulesPanel() {
           />
         </FormField>
 
-        <div className="grid grid-cols-1 gap-3 rounded-lg border border-border p-3 sm:grid-cols-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-foreground">
-              {t("ops.alerts.rules.form.notifyEnabled")}
-            </span>
-            <Switch
-              checked={form.notifyEnabled}
-              onCheckedChange={(notifyEnabled) =>
-                setForm((f) => ({ ...f, notifyEnabled }))
-              }
-            />
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-foreground">
-              {t("ops.alerts.rules.form.evaluateEnabled")}
-            </span>
-            <Switch
-              checked={form.enabled}
-              onCheckedChange={(enabled) => setForm((f) => ({ ...f, enabled }))}
-            />
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-6 pt-0.5 min-h-[32px]">
+          <InlineSwitch
+            label={t("ops.alerts.rules.form.notifyEnabled")}
+            checked={form.notifyEnabled}
+            onCheckedChange={(notifyEnabled) =>
+              setForm((f) => ({ ...f, notifyEnabled }))
+            }
+          />
+          <InlineSwitch
+            label={t("ops.alerts.rules.form.evaluateEnabled")}
+            checked={form.enabled}
+            onCheckedChange={(enabled) => setForm((f) => ({ ...f, enabled }))}
+          />
         </div>
       </FormDrawer>
 

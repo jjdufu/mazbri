@@ -8,6 +8,7 @@ import {
   DateRangePicker,
   FormField,
   FormModal,
+  InlineSwitch,
   Input,
   SegmentedControl,
   StatusBadge,
@@ -626,11 +627,9 @@ export function AlertSilencesPanel() {
           />
         </FormField>
 
-        <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
-          <span className="text-xs font-medium text-foreground">
-            {t("ops.alerts.rules.columns.enabled")}
-          </span>
-          <Switch
+        <div className="pt-0.5">
+          <InlineSwitch
+            label={t("ops.alerts.rules.columns.enabled")}
             checked={inhibitEnabled}
             onCheckedChange={setInhibitEnabled}
           />

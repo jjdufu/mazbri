@@ -6,11 +6,10 @@ import {
   type UpdatePasswordPolicyRequest,
 } from "@/api/audit";
 import {
-  InfoHint,
+  InlineSwitch,
   NumberInput,
   SettingRow,
   SettingsSectionCard,
-  Switch,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
@@ -323,92 +322,57 @@ export function SecurityPolicyTab({
             </SettingRow>
 
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 min-h-[32px]">
-              <div className="inline-flex items-center gap-2">
-                <label
-                  htmlFor="policy-require-uppercase"
-                  className="text-xs font-medium text-foreground/90 cursor-pointer select-none whitespace-nowrap"
-                >
-                  {t("securityPolicy.fields.requireUppercase")}
-                </label>
-                <Switch
-                  id="policy-require-uppercase"
-                  checked={policyForm.require_uppercase}
-                  onCheckedChange={(checked) =>
-                    setPolicyForm((prev) => ({
-                      ...prev,
-                      require_uppercase: checked,
-                    }))
-                  }
-                  aria-label={t("securityPolicy.fields.requireUppercase")}
-                />
-              </div>
-
-              <div className="inline-flex items-center gap-2">
-                <label
-                  htmlFor="policy-require-lowercase"
-                  className="text-xs font-medium text-foreground/90 cursor-pointer select-none whitespace-nowrap"
-                >
-                  {t("securityPolicy.fields.requireLowercase")}
-                </label>
-                <Switch
-                  id="policy-require-lowercase"
-                  checked={policyForm.require_lowercase}
-                  onCheckedChange={(checked) =>
-                    setPolicyForm((prev) => ({
-                      ...prev,
-                      require_lowercase: checked,
-                    }))
-                  }
-                  aria-label={t("securityPolicy.fields.requireLowercase")}
-                />
-              </div>
-
-              <div className="inline-flex items-center gap-2">
-                <label
-                  htmlFor="policy-require-digit"
-                  className="text-xs font-medium text-foreground/90 cursor-pointer select-none whitespace-nowrap"
-                >
-                  {t("securityPolicy.fields.requireDigit")}
-                </label>
-                <Switch
-                  id="policy-require-digit"
-                  checked={policyForm.require_digit}
-                  onCheckedChange={(checked) =>
-                    setPolicyForm((prev) => ({
-                      ...prev,
-                      require_digit: checked,
-                    }))
-                  }
-                  aria-label={t("securityPolicy.fields.requireDigit")}
-                />
-              </div>
-
-              <div className="inline-flex items-center gap-2">
-                <span className="inline-flex items-center gap-1">
-                  <label
-                    htmlFor="policy-require-special"
-                    className="text-xs font-medium text-foreground/90 cursor-pointer select-none whitespace-nowrap"
-                  >
-                    {t("securityPolicy.fields.requireSpecialChar")}
-                  </label>
-                  <InfoHint
-                    content={t("securityPolicy.hints.defaultSpecialChars", {
-                      chars: DEFAULT_SPECIAL_CHARS,
-                    })}
-                  />
-                </span>
-                <Switch
-                  id="policy-require-special"
-                  checked={policyForm.require_special_char}
-                  onCheckedChange={(checked) =>
-                    setPolicyForm((prev) => ({
-                      ...prev,
-                      require_special_char: checked,
-                    }))
-                  }
-                  aria-label={t("securityPolicy.fields.requireSpecialChar")}
-                />
-              </div>
+              <InlineSwitch
+                id="policy-require-uppercase"
+                label={t("securityPolicy.fields.requireUppercase")}
+                checked={policyForm.require_uppercase}
+                onCheckedChange={(checked) =>
+                  setPolicyForm((prev) => ({
+                    ...prev,
+                    require_uppercase: checked,
+                  }))
+                }
+                className="gap-2"
+              />
+              <InlineSwitch
+                id="policy-require-lowercase"
+                label={t("securityPolicy.fields.requireLowercase")}
+                checked={policyForm.require_lowercase}
+                onCheckedChange={(checked) =>
+                  setPolicyForm((prev) => ({
+                    ...prev,
+                    require_lowercase: checked,
+                  }))
+                }
+                className="gap-2"
+              />
+              <InlineSwitch
+                id="policy-require-digit"
+                label={t("securityPolicy.fields.requireDigit")}
+                checked={policyForm.require_digit}
+                onCheckedChange={(checked) =>
+                  setPolicyForm((prev) => ({
+                    ...prev,
+                    require_digit: checked,
+                  }))
+                }
+                className="gap-2"
+              />
+              <InlineSwitch
+                id="policy-require-special"
+                label={t("securityPolicy.fields.requireSpecialChar")}
+                hint={t("securityPolicy.hints.defaultSpecialChars", {
+                  chars: DEFAULT_SPECIAL_CHARS,
+                })}
+                checked={policyForm.require_special_char}
+                onCheckedChange={(checked) =>
+                  setPolicyForm((prev) => ({
+                    ...prev,
+                    require_special_char: checked,
+                  }))
+                }
+                className="gap-2"
+              />
             </div>
           </div>
         </div>

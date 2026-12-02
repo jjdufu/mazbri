@@ -114,7 +114,19 @@ export function ChannelDetailDrawer({
     <Drawer
       open={open}
       onClose={onClose}
-      title={channel?.name || t("channels.detail.pageTitle")}
+      title={
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <span className="truncate">
+            {channel?.name || t("channels.detail.pageTitle")}
+          </span>
+          {channel && (
+            <StatusBadge
+              status={statusKey(channel.status)}
+              label={channelStatusLabel(channel.status)}
+            />
+          )}
+        </span>
+      }
       subtitle={channel?.channel_code || ""}
       size="md"
       testId="channel-detail-drawer"
@@ -138,9 +150,9 @@ export function ChannelDetailDrawer({
         </div>
       ) : channel ? (
         <div className="space-y-5">
-          {/* Basic Info */}
           <DetailSection title={t("channels.detail.basicInfoTitle")}>
             <DetailKeyValueGrid
+              variant="between"
               items={[
                 {
                   key: "channelCode",
@@ -148,69 +160,21 @@ export function ChannelDetailDrawer({
                   value: <CopyableText value={channel.channel_code} />,
                 },
                 {
-                  key: "status",
-                  label: t("common.fields.status"),
-                  value: (
-                    <StatusBadge
-                      status={statusKey(channel.status)}
-                      label={channelStatusLabel(channel.status)}
-                    />
-                  ),
-                },
-                {
-                  key: "name",
-                  label: t("channels.fields.name"),
-                  value: channel.name || EMPTY_PLACEHOLDER,
-                },
-                {
-                  key: "pathPrefix",
-                  label: t("channels.fields.pathPrefix"),
-                  mono: true,
-                  value: channel.path_prefix || EMPTY_PLACEHOLDER,
-                },
-                {
-                  key: "costPrice",
-                  label: t("channels.fields.costPrice"),
-                  mono: true,
-                  valueClassName: "tabular-nums",
-                  value: formatCostPrice(channel.cost_price),
-                },
-                {
                   key: "id",
                   label: t("channels.fields.id"),
                   value: <CopyableText value={channel.id} truncate />,
                 },
                 {
-                  key: "createdAt",
-                  label: t("common.fields.createdAt"),
-                  mono: true,
-                  valueClassName: "tabular-nums",
-                  value: formatDateTime(channel.created_at),
-                },
-                {
-                  key: "updatedAt",
-                  label: t("common.fields.updatedAt"),
-                  mono: true,
-                  valueClassName: "tabular-nums",
-                  value: formatDateTime(channel.updated_at),
-                },
-              ]}
-            />
-          </DetailSection>
-
-          {/* Supplier Section */}
-          <DetailSection
-            title={t("channels.detail.supplierSectionTitle")}
-            divider
-          >
-            <DetailKeyValueGrid
-              items={[
-                {
                   key: "supplier",
                   label: t("channels.fields.supplier"),
                   value: (
-                    <span className="inline-flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center justify-end gap-2 flex-wrap">
                       <span>{channel.supplier_name || EMPTY_PLACEHOLDER}</span>
+                      {channel.supplier_code && (
+                        <span className="text-muted-foreground font-mono-tech">
+                          ({channel.supplier_code})
+                        </span>
+                      )}
                       {channel.supplier_id && (
                         <Button
                           type="button"
@@ -230,47 +194,54 @@ export function ChannelDetailDrawer({
                   ),
                 },
                 {
-                  key: "supplierCode",
-                  label: t("supplier.fields.code"),
-                  value: <CopyableText value={channel.supplier_code} />,
+                  key: "pathPrefix",
+                  label: t("channels.fields.pathPrefix"),
+                  mono: true,
+                  value: channel.path_prefix || EMPTY_PLACEHOLDER,
                 },
-              ]}
-            />
-          </DetailSection>
-
-          {/* Rate Limit & Egress */}
-          <DetailSection
-            title={t("channels.detail.healthSectionTitle")}
-            divider
-          >
-            <DetailKeyValueGrid
-              items={[
+                {
+                  key: "costPrice",
+                  label: t("channels.fields.costPrice"),
+                  mono: true,
+                  value: formatCostPrice(channel.cost_price),
+                },
                 {
                   key: "qpsLimit",
                   label: t("channels.fields.qpsLimit"),
                   value:
-                    channel.qps_limit === 0 ? (
-                      <Badge variant="outline">
-                        {t("channels.fields.qpsUnlimited")}
-                      </Badge>
-                    ) : (
+                    channel.qps_limit > 0 ? (
                       <span className="font-mono-tech tabular-nums">
                         {channel.qps_limit} {t("channels.fields.qpsUnit")}
                       </span>
+                    ) : (
+                      <Badge variant="outline">
+                        {t("channels.detail.unlimited")}
+                      </Badge>
                     ),
                 },
                 {
-                  key: "egressMode",
-                  label: t("channels.detail.egressMode"),
+                  key: "outboundMode",
+                  label: t("channels.detail.outboundMode"),
                   value: hasCustomConfig
-                    ? t("channels.detail.egressConfigured")
-                    : t("channels.detail.egressDefault"),
+                    ? t("channels.detail.customConfig")
+                    : t("channels.detail.transparentPassThrough"),
+                },
+                {
+                  key: "createdAt",
+                  label: t("common.fields.createdAt"),
+                  mono: true,
+                  value: formatDateTime(channel.created_at),
+                },
+                {
+                  key: "updatedAt",
+                  label: t("common.fields.updatedAt"),
+                  mono: true,
+                  value: formatDateTime(channel.updated_at),
                 },
               ]}
             />
           </DetailSection>
 
-          {/* Bound Routes */}
           <DetailSection
             title={t("channels.detail.routesSectionTitle")}
             divider
@@ -280,19 +251,19 @@ export function ChannelDetailDrawer({
                 <table className="w-full border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-border-subtle text-muted-foreground">
-                      <th className="h-8 px-2.5 text-left font-medium">
+                      <th className="h-8 px-2.5 text-left font-medium whitespace-nowrap">
                         {t("channels.detail.routeProduct")}
                       </th>
-                      <th className="h-8 px-2.5 text-left font-medium">
+                      <th className="h-8 px-2.5 text-left font-medium whitespace-nowrap">
                         {t("channels.detail.routeTenant")}
                       </th>
-                      <th className="h-8 px-2.5 text-right font-medium w-16">
+                      <th className="h-8 px-2.5 text-right font-medium whitespace-nowrap">
                         {t("channels.detail.routePriority")}
                       </th>
-                      <th className="h-8 px-2.5 text-right font-medium w-16">
+                      <th className="h-8 px-2.5 text-right font-medium whitespace-nowrap">
                         {t("channels.detail.routeOrder")}
                       </th>
-                      <th className="h-8 px-2.5 text-right font-medium w-28">
+                      <th className="h-8 px-2.5 text-right font-medium whitespace-nowrap">
                         {t("channels.detail.routeTimeout")}
                       </th>
                     </tr>
@@ -316,7 +287,7 @@ export function ChannelDetailDrawer({
                         <td className="px-2.5 py-2 text-right font-mono-tech tabular-nums">
                           #{r.channel_order}
                         </td>
-                        <td className="px-2.5 py-2 text-right font-mono-tech tabular-nums">
+                        <td className="px-2.5 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
                           {formatSwitchCondition(r.switch_condition)}
                         </td>
                       </tr>

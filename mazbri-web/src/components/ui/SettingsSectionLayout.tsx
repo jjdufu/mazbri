@@ -1,7 +1,7 @@
-import React from "react";
+import React, { useId } from "react";
 import { Save } from "lucide-react";
 import { cn } from "./cn";
-import { Button, Card, InfoHint, PageHeader } from "./primitives";
+import { Button, Card, InfoHint, PageHeader, Switch } from "./primitives";
 import { useUiTx } from "./tx";
 
 export interface StickySaveDockProps {
@@ -310,6 +310,79 @@ export function SettingRow({
       {error && (
         <p className="text-[11px] text-danger-fg leading-snug">{error}</p>
       )}
+    </div>
+  );
+}
+
+export interface InlineSwitchProps {
+  id?: string;
+  label: React.ReactNode;
+  hint?: React.ReactNode;
+  hintTone?: "muted" | "warning";
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  disabled?: boolean;
+  tone?: "default" | "warning" | "danger";
+  ariaLabel?: string;
+  testId?: string;
+  className?: string;
+}
+
+/**
+ * Compact borderless label + optional InfoHint + Switch pair.
+ * Keeps the switch tightly coupled to its own label when multiple toggles share a row.
+ */
+export function InlineSwitch({
+  id,
+  label,
+  hint,
+  hintTone = "muted",
+  checked,
+  onCheckedChange,
+  disabled = false,
+  tone = "default",
+  ariaLabel,
+  testId,
+  className,
+}: InlineSwitchProps) {
+  const autoId = useId();
+  const switchId = id ?? autoId;
+  const computedAriaLabel =
+    ariaLabel ?? (typeof label === "string" ? label : undefined);
+
+  return (
+    <div
+      className={cn(
+        "inline-flex items-center gap-2.5 min-h-[28px]",
+        disabled && "opacity-50",
+        className,
+      )}
+    >
+      <span className="inline-flex items-center gap-1 min-w-0">
+        <label
+          htmlFor={switchId}
+          className={cn(
+            "text-xs font-medium select-none whitespace-nowrap",
+            disabled ? "cursor-not-allowed" : "cursor-pointer",
+            tone === "warning"
+              ? "text-warning-fg"
+              : tone === "danger"
+                ? "text-danger-fg"
+                : "text-foreground/90",
+          )}
+        >
+          {label}
+        </label>
+        {hint && <InfoHint content={hint} tone={hintTone} />}
+      </span>
+      <Switch
+        id={switchId}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onCheckedChange}
+        aria-label={computedAriaLabel}
+        data-testid={testId}
+      />
     </div>
   );
 }

@@ -30,15 +30,16 @@ import {
   TableRowActions,
   FormField,
   FormModal,
+  InlineSwitch,
   Input,
   NumberInput,
   StatusBadge,
-  Switch,
   Textarea,
   type DataTableColumn,
   type EntityDetailMetaItem,
   type TabOption,
   RefreshButton,
+  SettingRow,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -527,47 +528,56 @@ export function ProductDetailPage() {
         meta={productMeta}
         onBack={() => navigate("/operations/product-authorization?tab=products")}
         actions={
-          canWrite ? (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                disabled={!product}
-                onClick={handleOpenEdit}
-                data-testid="product-detail-edit-btn"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                {t("common.actions.edit")}
-              </Button>
-              {product && (
+          <>
+            {canWrite && (
+              <>
                 <Button
                   type="button"
-                  variant={product.enabled ? "warning" : "primary"}
+                  variant="outline"
                   size="md"
-                  loading={statusLoading}
-                  onClick={() => setToggleStatusOpen(true)}
-                  data-testid="product-detail-toggle-btn"
+                  disabled={!product}
+                  onClick={handleOpenEdit}
+                  data-testid="product-detail-edit-btn"
                 >
-                  <Power className="h-3.5 w-3.5" />
-                  {product.enabled
-                    ? t("common.actions.disable")
-                    : t("common.actions.enable")}
+                  <Pencil className="h-3.5 w-3.5" />
+                  {t("common.actions.edit")}
                 </Button>
-              )}
-              <Button
-                type="button"
-                variant="danger"
-                size="md"
-                disabled={!product}
-                onClick={() => setDeleteOpen(true)}
-                data-testid="product-detail-delete-btn"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {t("common.actions.delete")}
-              </Button>
-            </>
-          ) : undefined
+                {product && (
+                  <Button
+                    type="button"
+                    variant={product.enabled ? "warning" : "primary"}
+                    size="md"
+                    loading={statusLoading}
+                    onClick={() => setToggleStatusOpen(true)}
+                    data-testid="product-detail-toggle-btn"
+                  >
+                    <Power className="h-3.5 w-3.5" />
+                    {product.enabled
+                      ? t("common.actions.disable")
+                      : t("common.actions.enable")}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="md"
+                  disabled={!product}
+                  onClick={() => setDeleteOpen(true)}
+                  data-testid="product-detail-delete-btn"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {t("common.actions.delete")}
+                </Button>
+              </>
+            )}
+            <RefreshButton
+              onRefresh={() => {
+                void loadProduct();
+                if (activeTab === "tenants") void loadAuthorizedTenants();
+              }}
+              loading={loading || tenantLoading}
+            />
+          </>
         }
         tabs={tabItems}
         activeTab={activeTab}
@@ -684,64 +694,72 @@ export function ProductDetailPage() {
         onClose={() => setEditOpen(false)}
         onSubmit={handleSaveEdit}
         title={t("product.detail.editTitle")}
-        size="md"
+        size="sm"
         submitLabel={t("common.actions.save")}
         cancelLabel={t("common.cancel")}
         submitting={saving}
         testId="product-edit-modal"
       >
+        <FormField
+          label={t("product.fields.name")}
+          htmlFor="edit-product-name"
+          required
+          error={editErrors.name}
+        >
+          <Input
+            id="edit-product-name"
+            value={editForm.name}
+            onChange={(e) =>
+              setEditForm((prev) => ({ ...prev, name: e.target.value }))
+            }
+          />
+        </FormField>
 
+        <FormField
+          label={t("product.fields.description")}
+          htmlFor="edit-product-desc"
+        >
+          <Textarea
+            id="edit-product-desc"
+            rows={2}
+            value={editForm.description}
+            onChange={(e) =>
+              setEditForm((prev) => ({
+                ...prev,
+                description: e.target.value,
+              }))
+            }
+            placeholder={t("product.createDialog.placeholders.description")}
+          />
+        </FormField>
 
-        <div className="space-y-3">
-          <div className="border-b border-border pb-1.5 text-xs font-semibold text-foreground">
-            {t("product.detail.basicInfoTitle")}
-          </div>
-
-          <FormField
-            label={t("product.fields.name")}
-            htmlFor="edit-product-name"
-            required
-            error={editErrors.name}
-          >
-            <Input
-              id="edit-product-name"
-              value={editForm.name}
-              onChange={(e) =>
-                setEditForm((prev) => ({ ...prev, name: e.target.value }))
-              }
-            />
-          </FormField>
-
-          <FormField
-            label={t("product.fields.description")}
-            htmlFor="edit-product-desc"
-          >
-            <Textarea
-              id="edit-product-desc"
-              rows={2}
-              value={editForm.description}
-              onChange={(e) =>
-                setEditForm((prev) => ({
-                  ...prev,
-                  description: e.target.value,
-                }))
-              }
-              placeholder={t("product.createDialog.placeholders.description")}
-            />
-          </FormField>
+        <div className="flex flex-wrap items-center justify-between gap-4 min-h-[32px]">
+          <InlineSwitch
+            label={t("product.fields.enabled")}
+            checked={editForm.enabled}
+            onCheckedChange={(checked) =>
+              setEditForm((prev) => ({ ...prev, enabled: checked }))
+            }
+          />
+          <InlineSwitch
+            label={t("product.fields.cbProEnabled")}
+            checked={editForm.cb_pro_enabled}
+            onCheckedChange={(checked) =>
+              setEditForm((prev) => ({
+                ...prev,
+                cb_pro_enabled: checked,
+              }))
+            }
+          />
         </div>
 
-        <div className="space-y-3 pt-1">
-          <div className="border-b border-border pb-1.5 text-xs font-semibold text-foreground">
-            {t("product.createDialog.sections.advanced")}
-          </div>
-
-          <FormField
-            label={t("product.fields.timeout")}
-            required
-            error={editErrors.timeout_secs}
-          >
-            <div className="flex items-center gap-2">
+        {editForm.cb_pro_enabled ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <FormField
+              label={t("product.fields.timeoutSecs")}
+              required
+              error={editErrors.timeout_secs}
+            >
               <NumberInput
                 value={editForm.timeout_secs}
                 min={1}
@@ -749,112 +767,83 @@ export function ProductDetailPage() {
                 onChange={(val) =>
                   setEditForm((prev) => ({ ...prev, timeout_secs: val }))
                 }
+                aria-label={t("product.fields.timeoutSecs")}
               />
-              <span className="text-xs text-muted-foreground shrink-0">
-                {t("ops.units.s")}
-              </span>
-            </div>
-          </FormField>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label={t("product.fields.enabled")}>
-              <div className="flex items-center h-8">
-                <Switch
-                  checked={editForm.enabled}
-                  onCheckedChange={(checked) =>
-                    setEditForm((prev) => ({ ...prev, enabled: checked }))
-                  }
-                  aria-label={t("product.fields.enabled")}
-                />
-              </div>
             </FormField>
 
-            <FormField label={t("product.fields.cbProEnabled")}>
-              <div className="flex items-center h-8">
-                <Switch
-                  checked={editForm.cb_pro_enabled}
-                  onCheckedChange={(checked) =>
-                    setEditForm((prev) => ({
-                      ...prev,
-                      cb_pro_enabled: checked,
-                    }))
-                  }
-                  aria-label={t("product.fields.cbProEnabled")}
-                />
-              </div>
+            <FormField
+              label={t("product.fields.cbCooldownLabel")}
+              required
+              error={editErrors.cb_cooldown_secs}
+            >
+              <NumberInput
+                value={editForm.cb_cooldown_secs}
+                min={1}
+                onChange={(val) =>
+                  setEditForm((prev) => ({
+                    ...prev,
+                    cb_cooldown_secs: val,
+                  }))
+                }
+                aria-label={t("product.fields.cbCooldownLabel")}
+              />
+            </FormField>
+
+            <FormField
+              label={t("product.fields.cbFailureThresholdLabel")}
+              required
+              error={editErrors.cb_failure_threshold}
+            >
+              <NumberInput
+                value={editForm.cb_failure_threshold}
+                min={1}
+                onChange={(val) =>
+                  setEditForm((prev) => ({
+                    ...prev,
+                    cb_failure_threshold: val,
+                  }))
+                }
+                aria-label={t("product.fields.cbFailureThresholdLabel")}
+              />
+            </FormField>
+
+            <FormField
+              label={t("product.fields.cbSuccessThresholdLabel")}
+              required
+              error={editErrors.cb_success_threshold}
+            >
+              <NumberInput
+                value={editForm.cb_success_threshold}
+                min={1}
+                onChange={(val) =>
+                  setEditForm((prev) => ({
+                    ...prev,
+                    cb_success_threshold: val,
+                  }))
+                }
+                aria-label={t("product.fields.cbSuccessThresholdLabel")}
+              />
             </FormField>
           </div>
-
-          {editForm.cb_pro_enabled && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-              <FormField
-                label={t("product.fields.cbFailureThresholdLabel")}
-                required
-                error={editErrors.cb_failure_threshold}
-              >
-                <div className="flex items-center gap-1.5">
-                  <NumberInput
-                    value={editForm.cb_failure_threshold}
-                    min={1}
-                    onChange={(val) =>
-                      setEditForm((prev) => ({
-                        ...prev,
-                        cb_failure_threshold: val,
-                      }))
-                    }
-                  />
-                  <span className="text-[11px] text-muted-foreground shrink-0">
-                    {t("ops.units.times")}
-                  </span>
-                </div>
-              </FormField>
-
-              <FormField
-                label={t("product.fields.cbSuccessThresholdLabel")}
-                required
-                error={editErrors.cb_success_threshold}
-              >
-                <div className="flex items-center gap-1.5">
-                  <NumberInput
-                    value={editForm.cb_success_threshold}
-                    min={1}
-                    onChange={(val) =>
-                      setEditForm((prev) => ({
-                        ...prev,
-                        cb_success_threshold: val,
-                      }))
-                    }
-                  />
-                  <span className="text-[11px] text-muted-foreground shrink-0">
-                    {t("ops.units.times")}
-                  </span>
-                </div>
-              </FormField>
-
-              <FormField
-                label={t("product.fields.cbCooldownLabel")}
-                required
-                error={editErrors.cb_cooldown_secs}
-              >
-                <div className="flex items-center gap-1.5">
-                  <NumberInput
-                    value={editForm.cb_cooldown_secs}
-                    min={1}
-                    onChange={(val) =>
-                      setEditForm((prev) => ({
-                        ...prev,
-                        cb_cooldown_secs: val,
-                      }))
-                    }
-                  />
-                  <span className="text-[11px] text-muted-foreground shrink-0">
-                    {t("ops.units.s")}
-                  </span>
-                </div>
-              </FormField>
-            </div>
-          )}
-        </div>
+        ) : (
+          <SettingRow
+            label={t("product.fields.timeoutSecs")}
+            required
+            error={editErrors.timeout_secs}
+            layout="inline"
+          >
+            <NumberInput
+              value={editForm.timeout_secs}
+              min={1}
+              max={300}
+              className="w-40"
+              onChange={(val) =>
+                setEditForm((prev) => ({ ...prev, timeout_secs: val }))
+              }
+              aria-label={t("product.fields.timeoutSecs")}
+            />
+          </SettingRow>
+        )}
       </FormModal>
 
       <CreateAuthorizationModal

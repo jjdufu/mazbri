@@ -1010,7 +1010,8 @@
       "qpsLimitHint": "Enter 0 for unlimited channel QPS",
       "qpsUnit": "QPS",
       "qpsUnlimited": "Unlimited",
-      "costPriceHint": "Up to 12 integer and 6 decimal places (e.g. 0.000050)"
+      "costPriceHint": "Up to 12 integer and 6 decimal places (e.g. 0.000050)",
+      "qpsLimitWithUnit": "Capacity (QPS)"
     },
     "placeholders": {
       "supplier": "Please select a supplier",
@@ -2471,7 +2472,7 @@
         "email": "Email",
         "password": "Password",
         "role": "Role",
-        "firstLogin": "First Login",
+        "firstLogin": "First-Login Reset",
         "mfaRequired": "Require MFA"
       },
       "placeholders": {
@@ -2562,7 +2563,7 @@
         "role": "Role",
         "status": "Account Status",
         "mfaStatus": "MFA Binding",
-        "forcePasswordReset": "Force Reset on Next Login",
+        "forcePasswordReset": "Force Reset",
         "passwordChangedAt": "Password Changed At",
         "lastLogin": "Last Login At",
         "mfaRequired": "Require MFA"
@@ -2760,18 +2761,18 @@
       "summaryScheduledOn": "Schedule on",
       "summaryScheduledOff": "Schedule off",
       "summaryThreshold": "Threshold {value}",
-      "scheduledEnabled": "Enable scheduled audit",
-      "intervalHours": "Schedule Interval",
+      "scheduledEnabled": "Scheduled Audit",
+      "intervalHours": "Interval (hours)",
       "intervalHoursInvalid": "Interval must be at least 0.5 hours",
-      "usePreviousDay": "Audit previous day",
-      "lossRatioThreshold": "Loss ratio threshold",
+      "usePreviousDay": "Previous Day",
+      "lossRatioThreshold": "Diff Threshold (%)",
       "thresholdInvalid": "Threshold must be between 0% and 100%",
-      "alertOnFlagged": "Webhook on flagged",
+      "alertOnFlagged": "Anomaly Alert",
       "alertWebhook": "Webhook URL",
       "alertWebhookPlaceholder": "https://hooks.example.com/...",
       "alertWebhookRequired": "Enter a valid HTTP(S) URL when webhook alert is enabled",
-      "includeAmount": "Include amount recon",
-      "warnBeforeBill": "Warn open diffs before bill",
+      "includeAmount": "Include Amount",
+      "warnBeforeBill": "Pre-Bill Guard",
       "lastRunAt": "Last scheduled run",
       "neverRun": "Never",
       "viewCustomerCalls": "Customer calls",
@@ -3226,7 +3227,7 @@
     "apiKey": {
       "key": "Key",
       "expiry": "Expiry",
-      "expiryDays": "Expiry Days",
+      "expiryDays": "Expiry (days)",
       "currentExpiry": "Current Expiry",
       "renewDays": "Renew Days",
       "createTitle": "Add API Key",
@@ -3637,15 +3638,15 @@
       "name": "Product Name",
       "description": "Product Description",
       "timeout": "Runtime Timeout",
-      "timeoutSecs": "Runtime Timeout (s)",
+      "timeoutSecs": "Timeout (s)",
       "upstreamUrl": "Default Upstream URL",
       "cbProEnabled": "CBPRO",
       "cbFailureThreshold": "CB Failure Threshold (times)",
-      "cbFailureThresholdLabel": "Failure Threshold",
+      "cbFailureThresholdLabel": "Failure Threshold (times)",
       "cbSuccessThreshold": "CB Recovery Threshold (times)",
-      "cbSuccessThresholdLabel": "Recovery Threshold",
+      "cbSuccessThresholdLabel": "Recovery Threshold (times)",
       "cbCooldownSecs": "CB Cooldown Duration (s)",
-      "cbCooldownLabel": "Cooldown Duration",
+      "cbCooldownLabel": "Cooldown (s)",
       "enabled": "Enabled Status"
     },
     "createDialog": {
@@ -5120,7 +5121,8 @@
           "notifyEnabledHint": "Requires at least one email or webhook when enabled; records events only when disabled.",
           "notifyRequired": "Email or webhook required when notify is on",
           "evaluateEnabled": "Evaluation enabled",
-          "evaluateEnabledHint": "Pauses periodic evaluation of this rule when disabled."
+          "evaluateEnabledHint": "Pauses periodic evaluation of this rule when disabled.",
+          "forSeconds": "Duration (s)"
         },
         "notifySummary": "Email {emails} · Webhook {webhooks}",
         "notifyOff": "Off (UI only)",

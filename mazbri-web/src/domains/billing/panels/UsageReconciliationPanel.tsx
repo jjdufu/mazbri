@@ -44,13 +44,13 @@ import {
   Input,
   NumberInput,
   Select,
-  Switch,
   Textarea,
   cn,
   type DataTableColumn,
   type SelectOptionItem,
   RefreshButton,
   InfoHint,
+  InlineSwitch,
 } from "@/components/ui";
 import { toLocationHref } from "@/domains/ops/shared/opsHelpers";
 import { StructuredFilterBar } from "@/domains/ops/shared/StructuredFilterBar";
@@ -975,164 +975,119 @@ export function UsageReconciliationPanel({
             <InfoHint content={settingsSummaryLine} />
           </>
         }
-        size="md"
+        size="sm"
         submitLabel={t("common.save")}
         submitting={policySaving}
         testId="reconcile-policy-modal"
       >
-        <div className="space-y-3">
-          {/* Switch row 1 */}
-          <div className="flex items-center justify-between gap-4 rounded-md border border-border-subtle px-3.5 py-2.5">
-            <span className="text-xs font-medium text-foreground whitespace-nowrap">
-              {t("billing.reconciliation.scheduledEnabled")}
-            </span>
-            <Switch
-              checked={policyEnabled}
-              onCheckedChange={setPolicyEnabled}
-              aria-label={t("billing.reconciliation.scheduledEnabled")}
-              data-testid="policy-scheduled-switch"
-            />
-          </div>
-
-          {/* Numeric inputs in label-top FormFields with shrink-0 whitespace-nowrap units */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <FormField
-              label={t("billing.reconciliation.intervalHours")}
-              required
-              error={policyErrors.intervalHours}
-            >
-              <div className="flex items-center gap-2">
-                <NumberInput
-                  value={policyIntervalHours}
-                  min={0.5}
-                  max={720}
-                  step={1}
-                  onChange={(next) => {
-                    setPolicyIntervalHours(next);
-                    if (policyErrors.intervalHours) {
-                      setPolicyErrors((prev) => ({
-                        ...prev,
-                        intervalHours: undefined,
-                      }));
-                    }
-                  }}
-                  className="w-40"
-                  aria-label={t("billing.reconciliation.intervalHours")}
-                />
-                <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-                  {t("ops.units.hours")}
-                </span>
-              </div>
-            </FormField>
-
-            <FormField
-              label={t("billing.reconciliation.lossRatioThreshold")}
-              required
-              error={policyErrors.thresholdPercent}
-            >
-              <div className="flex items-center gap-2">
-                <NumberInput
-                  value={policyThresholdPercent}
-                  min={0}
-                  max={100}
-                  step={0.5}
-                  onChange={(next) => {
-                    setPolicyThresholdPercent(next);
-                    if (policyErrors.thresholdPercent) {
-                      setPolicyErrors((prev) => ({
-                        ...prev,
-                        thresholdPercent: undefined,
-                      }));
-                    }
-                  }}
-                  className="w-40"
-                  aria-label={t("billing.reconciliation.lossRatioThreshold")}
-                />
-                <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-                  %
-                </span>
-              </div>
-            </FormField>
-          </div>
-
-          {/* Boolean policy toggles — clean full-row flex items-center justify-between */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-4 rounded-md border border-border-subtle px-3.5 py-2.5">
-              <span className="text-xs font-medium text-foreground whitespace-nowrap">
-                {t("billing.reconciliation.usePreviousDay")}
-              </span>
-              <Switch
-                checked={policyUsePreviousDay}
-                onCheckedChange={setPolicyUsePreviousDay}
-                aria-label={t("billing.reconciliation.usePreviousDay")}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-4 rounded-md border border-border-subtle px-3.5 py-2.5">
-              <span className="text-xs font-medium text-foreground whitespace-nowrap">
-                {t("billing.reconciliation.includeAmount")}
-              </span>
-              <Switch
-                checked={policyIncludeAmount}
-                onCheckedChange={setPolicyIncludeAmount}
-                aria-label={t("billing.reconciliation.includeAmount")}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-4 rounded-md border border-border-subtle px-3.5 py-2.5">
-              <span className="text-xs font-medium text-foreground whitespace-nowrap">
-                {t("billing.reconciliation.warnBeforeBill")}
-              </span>
-              <Switch
-                checked={policyWarnBeforeBill}
-                onCheckedChange={setPolicyWarnBeforeBill}
-                aria-label={t("billing.reconciliation.warnBeforeBill")}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-4 rounded-md border border-border-subtle px-3.5 py-2.5">
-              <span className="text-xs font-medium text-foreground whitespace-nowrap">
-                {t("billing.reconciliation.alertOnFlagged")}
-              </span>
-              <Switch
-                checked={policyAlertOnFlagged}
-                onCheckedChange={(checked) => {
-                  setPolicyAlertOnFlagged(checked);
-                  if (!checked && policyErrors.webhookUrl) {
-                    setPolicyErrors((prev) => ({
-                      ...prev,
-                      webhookUrl: undefined,
-                    }));
-                  }
-                }}
-                aria-label={t("billing.reconciliation.alertOnFlagged")}
-              />
-            </div>
-          </div>
-
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
           <FormField
-            label={t("billing.reconciliation.alertWebhook")}
-            htmlFor="policy-webhook-input"
-            required={policyAlertOnFlagged}
-            error={policyErrors.webhookUrl}
+            label={t("billing.reconciliation.intervalHours")}
+            required
+            error={policyErrors.intervalHours}
           >
-            <Input
-              id="policy-webhook-input"
-              value={policyWebhookUrl}
-              disabled={!policyAlertOnFlagged}
-              onChange={(e) => {
-                setPolicyWebhookUrl(e.target.value);
-                if (policyErrors.webhookUrl) {
+            <NumberInput
+              value={policyIntervalHours}
+              min={0.5}
+              max={720}
+              step={1}
+              onChange={(next) => {
+                setPolicyIntervalHours(next);
+                if (policyErrors.intervalHours) {
                   setPolicyErrors((prev) => ({
                     ...prev,
-                    webhookUrl: undefined,
+                    intervalHours: undefined,
                   }));
                 }
               }}
-              placeholder={t("billing.reconciliation.alertWebhookPlaceholder")}
+              aria-label={t("billing.reconciliation.intervalHours")}
+            />
+          </FormField>
+
+          <FormField
+            label={t("billing.reconciliation.lossRatioThreshold")}
+            required
+            error={policyErrors.thresholdPercent}
+          >
+            <NumberInput
+              value={policyThresholdPercent}
+              min={0}
+              max={100}
+              step={0.5}
+              onChange={(next) => {
+                setPolicyThresholdPercent(next);
+                if (policyErrors.thresholdPercent) {
+                  setPolicyErrors((prev) => ({
+                    ...prev,
+                    thresholdPercent: undefined,
+                  }));
+                }
+              }}
+              aria-label={t("billing.reconciliation.lossRatioThreshold")}
             />
           </FormField>
         </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2.5 py-0.5">
+          <InlineSwitch
+            label={t("billing.reconciliation.scheduledEnabled")}
+            checked={policyEnabled}
+            onCheckedChange={setPolicyEnabled}
+            testId="policy-scheduled-switch"
+          />
+          <InlineSwitch
+            label={t("billing.reconciliation.usePreviousDay")}
+            checked={policyUsePreviousDay}
+            onCheckedChange={setPolicyUsePreviousDay}
+          />
+          <InlineSwitch
+            label={t("billing.reconciliation.includeAmount")}
+            checked={policyIncludeAmount}
+            onCheckedChange={setPolicyIncludeAmount}
+          />
+          <InlineSwitch
+            label={t("billing.reconciliation.warnBeforeBill")}
+            checked={policyWarnBeforeBill}
+            onCheckedChange={setPolicyWarnBeforeBill}
+          />
+          <InlineSwitch
+            label={t("billing.reconciliation.alertOnFlagged")}
+            checked={policyAlertOnFlagged}
+            onCheckedChange={(checked) => {
+              setPolicyAlertOnFlagged(checked);
+              if (!checked && policyErrors.webhookUrl) {
+                setPolicyErrors((prev) => ({
+                  ...prev,
+                  webhookUrl: undefined,
+                }));
+              }
+            }}
+          />
+        </div>
+
+        <FormField
+          label={t("billing.reconciliation.alertWebhook")}
+          htmlFor="policy-webhook-input"
+          required={policyAlertOnFlagged}
+          error={policyErrors.webhookUrl}
+        >
+          <Input
+            id="policy-webhook-input"
+            value={policyWebhookUrl}
+            disabled={!policyAlertOnFlagged}
+            onChange={(e) => {
+              setPolicyWebhookUrl(e.target.value);
+              if (policyErrors.webhookUrl) {
+                setPolicyErrors((prev) => ({
+                  ...prev,
+                  webhookUrl: undefined,
+                }));
+              }
+            }}
+            placeholder="https://hooks.example.com/..."
+            className="font-mono-tech"
+          />
+        </FormField>
       </FormModal>
 
       {/* Run Audit Modal */}

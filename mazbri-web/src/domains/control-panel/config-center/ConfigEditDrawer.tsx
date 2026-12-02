@@ -12,9 +12,9 @@ import {
   CodeEditor,
   FormDrawer,
   FormField,
+  InlineSwitch,
   Input,
   Select,
-  Switch,
   Tabs,
 } from "@/components/ui";
 import { useT } from "@/locales";
@@ -430,16 +430,13 @@ export function ConfigEditDrawer({
             </div>
           </FormField>
 
-          <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card px-3.5 py-2.5">
-            <span className="text-xs font-medium text-foreground">
-              {t("configCenter.editDialog.cors.allowCredentials")}
-            </span>
-            <Switch
+          <div className="pt-0.5">
+            <InlineSwitch
+              label={t("configCenter.editDialog.cors.allowCredentials")}
               checked={allowCredentials}
               onCheckedChange={(checked) =>
                 syncCorsToContent(allowedOrigins, checked)
               }
-              aria-label={t("configCenter.editDialog.cors.allowCredentials")}
             />
           </div>
         </div>

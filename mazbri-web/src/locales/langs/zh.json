@@ -1010,7 +1010,8 @@
       "qpsLimitHint": "填 0 表示不限制通道 QPS",
       "qpsUnit": "QPS",
       "qpsUnlimited": "不限",
-      "costPriceHint": "最多支持 12 位整数与 6 位小数（如 0.000050）"
+      "costPriceHint": "最多支持 12 位整数与 6 位小数（如 0.000050）",
+      "qpsLimitWithUnit": "容量上限（QPS）"
     },
     "placeholders": {
       "supplier": "请选择供应商",
@@ -1044,7 +1045,7 @@
       "routeTenant": "作用租户",
       "routeGlobal": "全局默认",
       "routePriority": "优先级",
-      "routeOrder": "通道顺位",
+      "routeOrder": "顺位",
       "routeTimeout": "超时 / 重试"
     },
     "status": {
@@ -2471,7 +2472,7 @@
         "email": "邮箱",
         "password": "密码",
         "role": "角色",
-        "firstLogin": "首次登录",
+        "firstLogin": "首次改密",
         "mfaRequired": "强制 MFA"
       },
       "placeholders": {
@@ -2562,10 +2563,10 @@
         "role": "角色",
         "status": "账号状态",
         "mfaStatus": "MFA 绑定状态",
-        "forcePasswordReset": "下次登录强制改密",
+        "forcePasswordReset": "强制改密",
         "passwordChangedAt": "最近改密时间",
         "lastLogin": "最后登录时间",
-        "mfaRequired": "强制绑定 MFA"
+        "mfaRequired": "强制 MFA"
       },
       "validation": {
         "displayNameRequired": "请输入显示名称",
@@ -2760,18 +2761,18 @@
       "summaryScheduledOn": "定时已开",
       "summaryScheduledOff": "定时关闭",
       "summaryThreshold": "阈值 {value}",
-      "scheduledEnabled": "启用定时对账",
-      "intervalHours": "定时间隔",
+      "scheduledEnabled": "定时对账",
+      "intervalHours": "定时间隔（小时）",
       "intervalHoursInvalid": "定时间隔至少为 0.5 小时",
-      "usePreviousDay": "对账昨天",
-      "lossRatioThreshold": "差异阈值",
+      "usePreviousDay": "对账前一日",
+      "lossRatioThreshold": "差异阈值（%）",
       "thresholdInvalid": "差异阈值需在 0% 到 100% 之间",
-      "alertOnFlagged": "异常时 Webhook 告警",
+      "alertOnFlagged": "异常告警",
       "alertWebhook": "Webhook URL",
       "alertWebhookPlaceholder": "https://hooks.example.com/...",
       "alertWebhookRequired": "开启 Webhook 告警时请输入有效的 HTTP(S) 地址",
-      "includeAmount": "写入金额维对账",
-      "warnBeforeBill": "出账前警告未关闭差异",
+      "includeAmount": "金额对账",
+      "warnBeforeBill": "出账前拦截",
       "lastRunAt": "上次定时跑批",
       "neverRun": "尚未跑过",
       "viewCustomerCalls": "客户调用",
@@ -3226,7 +3227,7 @@
     "apiKey": {
       "key": "密钥",
       "expiry": "过期时间",
-      "expiryDays": "过期天数",
+      "expiryDays": "过期天数（天）",
       "currentExpiry": "当前过期",
       "renewDays": "续期天数",
       "createTitle": "新增 API 密钥",
@@ -3641,11 +3642,11 @@
       "upstreamUrl": "默认上游地址",
       "cbProEnabled": "高级熔断",
       "cbFailureThreshold": "失败熔断阈值（次）",
-      "cbFailureThresholdLabel": "失败熔断阈值",
+      "cbFailureThresholdLabel": "失败阈值（次）",
       "cbSuccessThreshold": "成功恢复阈值（次）",
-      "cbSuccessThresholdLabel": "成功恢复阈值",
+      "cbSuccessThresholdLabel": "恢复阈值（次）",
       "cbCooldownSecs": "熔断冷却时间（秒）",
-      "cbCooldownLabel": "熔断冷却时间",
+      "cbCooldownLabel": "冷却时间（秒）",
       "enabled": "启用状态"
     },
     "createDialog": {
@@ -5120,7 +5121,8 @@
           "notifyEnabledHint": "开启后需至少配置邮箱或 Webhook；关闭时仅记录告警事件，不外发通知。",
           "notifyRequired": "打开通知时必须填写邮箱或 webhook",
           "evaluateEnabled": "评估启用",
-          "evaluateEnabledHint": "关闭后暂停该规则的周期性评估。"
+          "evaluateEnabledHint": "关闭后暂停该规则的周期性评估。",
+          "forSeconds": "持续时长（秒）"
         },
         "notifySummary": "邮件 {emails} · Webhook {webhooks}",
         "notifyOff": "关闭（仅页面）",

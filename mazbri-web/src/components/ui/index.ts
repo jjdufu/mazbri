@@ -83,10 +83,12 @@ export {
 } from "./EntityDetailLayout";
 
 export {
+  InlineSwitch,
   SettingRow,
   SettingsSectionCard,
   SettingsSectionLayout,
   StickySaveDock,
+  type InlineSwitchProps,
   type SettingRowProps,
   type SettingsSectionCardProps,
   type SettingsSectionLayoutProps,

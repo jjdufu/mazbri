@@ -1684,8 +1684,8 @@ export function ProductRoutesSection({
               />
             </FormField>
 
-            <FormField label={t("routes.fields.timeoutMs")}>
-              <div className="flex items-center gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <FormField label={t("routes.fields.timeoutMs")}>
                 <NumberInput
                   value={routeForm.timeout_ms}
                   min={100}
@@ -1693,23 +1693,22 @@ export function ProductRoutesSection({
                   onChange={(val) =>
                     setRouteForm((prev) => ({ ...prev, timeout_ms: val }))
                   }
+                  aria-label={t("routes.fields.timeoutMs")}
                 />
-                <span className="text-xs text-muted-foreground shrink-0">
-                  {t("routes.units.ms")}
-                </span>
-              </div>
-            </FormField>
+              </FormField>
 
-            <FormField label={t("routes.fields.maxRetries")}>
-              <NumberInput
-                value={routeForm.max_retries}
-                min={0}
-                step={1}
-                onChange={(val) =>
-                  setRouteForm((prev) => ({ ...prev, max_retries: val }))
-                }
-              />
-            </FormField>
+              <FormField label={t("routes.fields.maxRetries")}>
+                <NumberInput
+                  value={routeForm.max_retries}
+                  min={0}
+                  step={1}
+                  onChange={(val) =>
+                    setRouteForm((prev) => ({ ...prev, max_retries: val }))
+                  }
+                  aria-label={t("routes.fields.maxRetries")}
+                />
+              </FormField>
+            </div>
           </div>
         )}
       </FormModal>

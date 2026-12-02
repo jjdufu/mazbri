@@ -287,20 +287,16 @@ export function ChannelFormModal({
         </FormField>
 
         <FormField
-          label={t("channels.fields.qpsLimit")}
+          label={t("channels.fields.qpsLimitWithUnit")}
           hint={t("channels.fields.qpsLimitHint")}
         >
-          <div className="flex items-center gap-2">
-            <NumberInput
-              value={qpsLimit}
-              min={0}
-              step={1}
-              onChange={(val) => setQpsLimit(Math.max(0, Math.round(val)))}
-            />
-            <span className="text-xs text-muted-foreground shrink-0">
-              {t("channels.fields.qpsUnit")}
-            </span>
-          </div>
+          <NumberInput
+            value={qpsLimit}
+            min={0}
+            step={1}
+            onChange={(val) => setQpsLimit(Math.max(0, Math.round(val)))}
+            aria-label={t("channels.fields.qpsLimitWithUnit")}
+          />
         </FormField>
       </div>
 

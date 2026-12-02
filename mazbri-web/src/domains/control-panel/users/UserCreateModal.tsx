@@ -6,10 +6,10 @@ import {
   FormField,
   FormModal,
   IconButton,
+  InlineSwitch,
   Input,
   PasswordInput,
   Select,
-  Switch,
   Tooltip,
   InfoHint,
 } from "@/components/ui";
@@ -350,31 +350,21 @@ export function UserCreateModal({
         </div>
       </FormField>
 
-      <div className="rounded-lg border border-border divide-y divide-border bg-card">
-        <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
-          <div className="text-xs font-medium text-foreground">
-            {t("userManagement.createDialog.fields.firstLogin")}
-          </div>
-          <Switch
-            checked={form.force_password_reset}
-            onCheckedChange={(checked) =>
-              setForm((prev) => ({ ...prev, force_password_reset: checked }))
-            }
-            aria-label={t("userManagement.createDialog.fields.firstLogin")}
-          />
-        </div>
-        <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
-          <div className="text-xs font-medium text-foreground">
-            {t("userManagement.createDialog.fields.mfaRequired")}
-          </div>
-          <Switch
-            checked={form.mfa_required}
-            onCheckedChange={(checked) =>
-              setForm((prev) => ({ ...prev, mfa_required: checked }))
-            }
-            aria-label={t("userManagement.createDialog.fields.mfaRequired")}
-          />
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-6 pt-0.5 min-h-[32px]">
+        <InlineSwitch
+          label={t("userManagement.createDialog.fields.firstLogin")}
+          checked={form.force_password_reset}
+          onCheckedChange={(checked) =>
+            setForm((prev) => ({ ...prev, force_password_reset: checked }))
+          }
+        />
+        <InlineSwitch
+          label={t("userManagement.createDialog.fields.mfaRequired")}
+          checked={form.mfa_required}
+          onCheckedChange={(checked) =>
+            setForm((prev) => ({ ...prev, mfa_required: checked }))
+          }
+        />
       </div>
 
     </FormModal>

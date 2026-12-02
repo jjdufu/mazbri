@@ -176,7 +176,7 @@ export function EntityDetailCard({
   testId,
 }: EntityDetailCardProps) {
   return (
-    <Card data-testid={testId} className={cn("overflow-hidden", className)}>
+    <Card data-testid={testId} className={cn("overflow-hidden shrink-0", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 pb-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0 text-sm font-semibold text-foreground">
           {icon && <span className="shrink-0 text-xblue">{icon}</span>}

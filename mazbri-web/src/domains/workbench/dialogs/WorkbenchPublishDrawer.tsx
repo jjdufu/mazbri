@@ -18,9 +18,9 @@ import {
   Drawer,
   FormDrawer,
   FormField,
+  InlineSwitch,
   Input,
   Select,
-  Switch,
   Textarea,
   type SelectOptionItem,
 } from "@/components/ui";
@@ -548,35 +548,30 @@ function WorkbenchPublishDrawerBody() {
         />
       </FormField>
 
-      <div className="space-y-3 rounded-lg border border-border bg-card p-3">
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-xs font-medium text-foreground">
-            {t("upstreamConnector.requireGate")}
-          </span>
-          <Switch
+      <div className="space-y-3 pt-0.5">
+        <div className="flex flex-wrap items-center justify-between gap-6 min-h-[32px]">
+          <InlineSwitch
+            label={t("upstreamConnector.requireGate")}
             checked={form.require_gate}
-            aria-label={t("upstreamConnector.requireGate")}
             onCheckedChange={(checked) =>
               state.updatePublishForm({ require_gate: checked })
             }
           />
+
+          {showForce && (
+            <InlineSwitch
+              label={t("upstreamConnector.forcePublish")}
+              tone="warning"
+              checked={form.force_publish}
+              onCheckedChange={(checked) =>
+                state.updatePublishForm({ force_publish: checked })
+              }
+            />
+          )}
         </div>
 
         {showForce && (
           <>
-            <div className="flex items-center justify-between gap-3 border-t border-border-subtle pt-3">
-              <span className="text-xs font-medium text-warning-fg">
-                {t("upstreamConnector.forcePublish")}
-              </span>
-              <Switch
-                checked={form.force_publish}
-                aria-label={t("upstreamConnector.forcePublish")}
-                onCheckedChange={(checked) =>
-                  state.updatePublishForm({ force_publish: checked })
-                }
-              />
-            </div>
-
             {form.force_publish && (
               <FormField label={t("upstreamConnector.forceReason")}>
                 <Textarea

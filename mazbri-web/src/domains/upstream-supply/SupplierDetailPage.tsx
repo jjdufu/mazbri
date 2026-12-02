@@ -5,6 +5,8 @@ import {
   Pencil,
   Plug,
   Plus,
+  Server,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import {
@@ -18,16 +20,21 @@ import {
   Button,
   ConfirmDialog,
   CopyableText,
+  DetailKeyValueGrid,
+  DetailSection,
   EntityDetailCard,
   EntityDetailLayout,
+  FormField,
   IconButton,
-  InfoHint,
+  InlineSwitch,
   Input,
   PasswordInput,
+  RefreshButton,
   Select,
+  SettingRow,
   StickySaveDock,
-  Switch,
   Textarea,
+  cn,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -362,6 +369,11 @@ export function SupplierDetailPage() {
     }));
   };
 
+  const addressLabel =
+    upstreamType === "transparent"
+      ? t("supplier.fields.targetAddress")
+      : t("supplier.fields.accessAddress");
+
   return (
     <>
       <EntityDetailLayout
@@ -376,190 +388,261 @@ export function SupplierDetailPage() {
         }
         onBack={() => navigate("/operations/upstream-supply?tab=suppliers")}
         actions={
-          canWrite ? (
-            editing ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                disabled={submitting}
-                onClick={cancelEdit}
-              >
-                {t("common.cancel")}
-              </Button>
-            ) : (
-              <>
-                {upstreamType === "transparent" && (
+          editing && canWrite ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              disabled={submitting}
+              onClick={cancelEdit}
+            >
+              {t("common.cancel")}
+            </Button>
+          ) : (
+            <>
+              {canWrite && upstreamType === "transparent" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="md"
+                  onClick={() =>
+                    navigate(
+                      `/operations/upstream-supply/workbench?supplier_id=${encodeURIComponent(supplierId)}`,
+                    )
+                  }
+                  data-testid="supplier-detail-workbench-btn"
+                >
+                  <Plug className="h-3.5 w-3.5" />
+                  {t("upstreamConnector.workbench")}
+                </Button>
+              )}
+              {canWrite && (
+                <>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="primary"
                     size="md"
-                    onClick={() =>
-                      navigate(
-                        `/operations/upstream-supply/workbench?supplier_id=${encodeURIComponent(supplierId)}`,
-                      )
-                    }
-                    data-testid="supplier-detail-workbench-btn"
+                    disabled={!supplier}
+                    onClick={enterEdit}
+                    data-testid="supplier-detail-edit-btn"
                   >
-                    <Plug className="h-3.5 w-3.5" />
-                    {t("upstreamConnector.workbench")}
+                    <Pencil className="h-3.5 w-3.5" />
+                    {t("common.actions.edit")}
                   </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="md"
-                  disabled={!supplier}
-                  onClick={enterEdit}
-                  data-testid="supplier-detail-edit-btn"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                  {t("common.actions.edit")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="danger"
-                  size="md"
-                  disabled={!supplier}
-                  onClick={() => setDeleteOpen(true)}
-                  data-testid="supplier-detail-delete-btn"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  {t("common.actions.delete")}
-                </Button>
-              </>
-            )
-          ) : undefined
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="md"
+                    disabled={!supplier}
+                    onClick={() => setDeleteOpen(true)}
+                    data-testid="supplier-detail-delete-btn"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t("common.actions.delete")}
+                  </Button>
+                </>
+              )}
+              <RefreshButton
+                onRefresh={() => void loadData()}
+                loading={loading}
+              />
+            </>
+          )
         }
         testId="supplier-detail-page"
       >
         {/* Basic Info Card */}
         <EntityDetailCard
           title={t("supplier.detail.basicInfoTitle")}
+          icon={<Server className="h-4 w-4" />}
           testId="supplier-basic-info-card"
         >
           {loading && !supplier ? (
             <div className="flex items-center justify-center py-10">
               <Loader2 className="h-5 w-5 animate-spin text-primary" />
             </div>
-          ) : (
-            <div className="space-y-4">
-              <dl className="grid grid-cols-1 md:grid-cols-2 border border-border rounded-lg overflow-hidden">
-                <div className="grid grid-cols-[152px_1fr] border-b border-border">
-                  <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                    {t("supplier.fields.id")}
-                  </dt>
-                  <dd className="px-3 py-2.5 text-xs text-foreground min-w-0">
+          ) : editing ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-3">
+              <div className="space-y-3">
+                <SettingRow
+                  label={t("supplier.fields.code")}
+                  htmlFor="supplier-edit-code"
+                  required
+                  error={errors.supplier_code}
+                  layout="inline"
+                >
+                  <Input
+                    id="supplier-edit-code"
+                    value={form.supplier_code}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        supplier_code: e.target.value,
+                      }))
+                    }
+                    placeholder={t("supplier.form.codePlaceholder")}
+                    className="w-60 sm:w-72 font-mono-tech"
+                  />
+                </SettingRow>
+
+                <SettingRow
+                  label={t("supplier.fields.name")}
+                  htmlFor="supplier-edit-name"
+                  required
+                  error={errors.name}
+                  layout="inline"
+                >
+                  <Input
+                    id="supplier-edit-name"
+                    value={form.name}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, name: e.target.value }))
+                    }
+                    placeholder={t("supplier.form.namePlaceholder")}
+                    className="w-60 sm:w-72"
+                  />
+                </SettingRow>
+
+                <SettingRow
+                  label={addressLabel}
+                  htmlFor="supplier-edit-url"
+                  required
+                  error={errors.upstream_url}
+                  layout="inline"
+                >
+                  <Input
+                    id="supplier-edit-url"
+                    value={form.upstream_url}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        upstream_url: e.target.value,
+                      }))
+                    }
+                    onBlur={handleUrlBlur}
+                    placeholder={
+                      upstreamType === "transparent"
+                        ? t("supplier.form.targetAddressPlaceholder")
+                        : t("supplier.form.accessAddressPlaceholder")
+                    }
+                    className="w-60 sm:w-72 font-mono-tech"
+                  />
+                </SettingRow>
+              </div>
+
+              <div className="space-y-3">
+                <SettingRow label={t("supplier.fields.id")} layout="inline">
+                  <span className="text-xs">
                     {supplier?.id ? (
                       <CopyableText value={supplier.id} truncate />
                     ) : (
                       EMPTY_PLACEHOLDER
                     )}
-                  </dd>
-                </div>
+                  </span>
+                </SettingRow>
 
-                <div className="grid grid-cols-[152px_1fr] border-b border-border md:border-l">
-                  <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border inline-flex items-center gap-1">
-                    <span>{t("supplier.fields.upstreamType")}</span>
-                    {editing && (
-                      <InfoHint content={t("supplier.form.typeLockedHint")} />
-                    )}
-                  </dt>
-                  <dd className="px-3 py-2.5 text-xs">
-                    <Badge
-                      variant={
-                        upstreamType === "transparent" ? "xblue" : "outline"
+                <SettingRow
+                  label={t("supplier.fields.upstreamType")}
+                  hint={t("supplier.form.typeLockedHint")}
+                  layout="inline"
+                >
+                  <Badge
+                    variant={
+                      upstreamType === "transparent" ? "xblue" : "outline"
+                    }
+                  >
+                    {upstreamTypeLabel}
+                  </Badge>
+                </SettingRow>
+
+                <SettingRow
+                  label={t("supplier.fields.status")}
+                  layout="inline"
+                >
+                  <Select
+                    value={form.status}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, status: e.target.value }))
+                    }
+                    className="w-60 sm:w-72"
+                    options={[
+                      {
+                        value: "active",
+                        label: t("common.status.active"),
+                        text: t("common.status.active"),
+                      },
+                      {
+                        value: "inactive",
+                        label: t("common.status.disabled"),
+                        text: t("common.status.disabled"),
+                      },
+                      {
+                        value: "suspended",
+                        label: t("common.status.suspended"),
+                        text: t("common.status.suspended"),
+                      },
+                    ]}
+                  />
+                </SettingRow>
+
+                {upstreamType !== "transparent" && (
+                  <SettingRow
+                    label={t("supplier.fields.contractId")}
+                    htmlFor="supplier-edit-contract"
+                    required
+                    error={errors.contract_id}
+                    layout="inline"
+                  >
+                    <Input
+                      id="supplier-edit-contract"
+                      value={form.config.contract_id ?? ""}
+                      onChange={(e) =>
+                        setForm((p) => ({
+                          ...p,
+                          config: {
+                            ...p.config,
+                            contract_id: e.target.value,
+                          },
+                        }))
                       }
-                    >
-                      {upstreamTypeLabel}
-                    </Badge>
-                  </dd>
-                </div>
-
-                {editing && (
-                  <>
-                    <div className="grid grid-cols-[152px_1fr] border-b border-border">
-                      <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                        {t("supplier.fields.code")}
-                      </dt>
-                      <dd className="px-3 py-2 text-xs text-foreground min-w-0">
-                        <div className="space-y-1">
-                          <Input
-                            value={form.supplier_code}
-                            onChange={(e) =>
-                              setForm((p) => ({
-                                ...p,
-                                supplier_code: e.target.value,
-                              }))
-                            }
-                            placeholder={t("supplier.form.codePlaceholder")}
-                            className="font-mono-tech"
-                          />
-                          {errors.supplier_code && (
-                            <p className="text-[11px] text-danger-fg">
-                              {errors.supplier_code}
-                            </p>
-                          )}
-                        </div>
-                      </dd>
-                    </div>
-
-                    <div className="grid grid-cols-[152px_1fr] border-b border-border md:border-l">
-                      <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                        {t("supplier.fields.name")}
-                      </dt>
-                      <dd className="px-3 py-2 text-xs text-foreground min-w-0">
-                        <div className="space-y-1">
-                          <Input
-                            value={form.name}
-                            onChange={(e) =>
-                              setForm((p) => ({ ...p, name: e.target.value }))
-                            }
-                            placeholder={t("supplier.form.namePlaceholder")}
-                          />
-                          {errors.name && (
-                            <p className="text-[11px] text-danger-fg">
-                              {errors.name}
-                            </p>
-                          )}
-                        </div>
-                      </dd>
-                    </div>
-                  </>
+                      placeholder={t("supplier.placeholders.contractId")}
+                      className="w-60 sm:w-72 font-mono-tech"
+                    />
+                  </SettingRow>
                 )}
-
-                <div className="grid grid-cols-[152px_1fr] border-b border-border md:col-span-2">
-                  <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                    {upstreamType === "transparent"
-                      ? t("supplier.fields.targetAddress")
-                      : t("supplier.fields.accessAddress")}
-                  </dt>
-                  <dd className="px-3 py-2 text-xs text-foreground min-w-0">
-                    {editing ? (
-                      <div className="space-y-1">
-                        <Input
-                          value={form.upstream_url}
-                          onChange={(e) =>
-                            setForm((p) => ({
-                              ...p,
-                              upstream_url: e.target.value,
-                            }))
-                          }
-                          onBlur={handleUrlBlur}
-                          placeholder={
-                            upstreamType === "transparent"
-                              ? t("supplier.form.targetAddressPlaceholder")
-                              : t("supplier.form.accessAddressPlaceholder")
-                          }
-                          className="font-mono-tech"
-                        />
-                        {errors.upstream_url && (
-                          <p className="text-[11px] text-danger-fg">
-                            {errors.upstream_url}
-                          </p>
-                        )}
-                      </div>
-                    ) : supplier?.upstream_url ? (
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-2">
+              <DetailKeyValueGrid
+                variant="between"
+                items={[
+                  {
+                    key: "id",
+                    label: t("supplier.fields.id"),
+                    value: supplier?.id ? (
+                      <CopyableText value={supplier.id} truncate />
+                    ) : (
+                      EMPTY_PLACEHOLDER
+                    ),
+                  },
+                  {
+                    key: "upstreamType",
+                    label: t("supplier.fields.upstreamType"),
+                    value: (
+                      <Badge
+                        variant={
+                          upstreamType === "transparent" ? "xblue" : "outline"
+                        }
+                      >
+                        {upstreamTypeLabel}
+                      </Badge>
+                    ),
+                  },
+                  {
+                    key: "address",
+                    label: addressLabel,
+                    value: supplier?.upstream_url ? (
                       <CopyableText
                         value={supplier.upstream_url}
                         displayText={
@@ -570,107 +653,36 @@ export function SupplierDetailPage() {
                       />
                     ) : (
                       EMPTY_PLACEHOLDER
-                    )}
-                  </dd>
-                </div>
+                    ),
+                  },
+                ]}
+              />
 
-                {upstreamType !== "transparent" && (
-                  <div className="grid grid-cols-[152px_1fr] border-b border-border">
-                    <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                      {t("supplier.fields.contractId")}
-                    </dt>
-                    <dd className="px-3 py-2 text-xs text-foreground min-w-0">
-                      {editing ? (
-                        <div className="space-y-1">
-                          <Input
-                            value={form.config.contract_id ?? ""}
-                            onChange={(e) =>
-                              setForm((p) => ({
-                                ...p,
-                                config: {
-                                  ...p.config,
-                                  contract_id: e.target.value,
-                                },
-                              }))
-                            }
-                            placeholder={t("supplier.placeholders.contractId")}
-                            className="font-mono-tech"
-                          />
-                          {errors.contract_id && (
-                            <p className="text-[11px] text-danger-fg">
-                              {errors.contract_id}
-                            </p>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="font-mono-tech">
-                          {contractId || EMPTY_PLACEHOLDER}
-                        </span>
-                      )}
-                    </dd>
-                  </div>
-                )}
-
-                {editing && (
-                  <div
-                    className={`grid grid-cols-[152px_1fr] border-b border-border ${
-                      upstreamType !== "transparent" ? "md:border-l" : "md:col-span-2"
-                    }`}
-                  >
-                    <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                      {t("supplier.fields.status")}
-                    </dt>
-                    <dd className="px-3 py-2 text-xs">
-                      <Select
-                        value={form.status}
-                        onChange={(e) =>
-                          setForm((p) => ({ ...p, status: e.target.value }))
-                        }
-                        className="w-40"
-                        options={[
-                          {
-                            value: "active",
-                            label: t("common.status.active"),
-                            text: t("common.status.active"),
-                          },
-                          {
-                            value: "inactive",
-                            label: t("common.status.disabled"),
-                            text: t("common.status.disabled"),
-                          },
-                          {
-                            value: "suspended",
-                            label: t("common.status.suspended"),
-                            text: t("common.status.suspended"),
-                          },
-                        ]}
-                      />
-                    </dd>
-                  </div>
-                )}
-
-                {!editing && upstreamType !== "transparent" && (
-                  <div className="hidden md:block border-b border-border md:border-l bg-card" />
-                )}
-
-                <div className="grid grid-cols-[152px_1fr]">
-                  <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                    {t("common.fields.createdAt")}
-                  </dt>
-                  <dd className="px-3 py-2.5 text-xs font-mono-tech">
-                    {formatDateTime(supplier?.created_at)}
-                  </dd>
-                </div>
-
-                <div className="grid grid-cols-[152px_1fr] border-t md:border-t-0 border-border md:border-l">
-                  <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                    {t("common.fields.updatedAt")}
-                  </dt>
-                  <dd className="px-3 py-2.5 text-xs font-mono-tech">
-                    {formatDateTime(supplier?.updated_at)}
-                  </dd>
-                </div>
-              </dl>
+              <DetailKeyValueGrid
+                variant="between"
+                items={[
+                  upstreamType !== "transparent"
+                    ? {
+                        key: "contractId",
+                        label: t("supplier.fields.contractId"),
+                        mono: true,
+                        value: contractId || EMPTY_PLACEHOLDER,
+                      }
+                    : null,
+                  {
+                    key: "createdAt",
+                    label: t("common.fields.createdAt"),
+                    mono: true,
+                    value: formatDateTime(supplier?.created_at),
+                  },
+                  {
+                    key: "updatedAt",
+                    label: t("common.fields.updatedAt"),
+                    mono: true,
+                    value: formatDateTime(supplier?.updated_at),
+                  },
+                ]}
+              />
             </div>
           )}
         </EntityDetailCard>
@@ -679,470 +691,299 @@ export function SupplierDetailPage() {
         {upstreamType === "transparent" && (
           <EntityDetailCard
             title={t("supplier.detail.advancedInfoTitle")}
+            icon={<ShieldCheck className="h-4 w-4" />}
+            actions={
+              editing ? (
+                <InlineSwitch
+                  label={t("supplier.detail.authSectionTitle")}
+                  checked={form.config.auth_flow.enabled}
+                  onCheckedChange={(checked) =>
+                    updateAuthFlow({ enabled: checked })
+                  }
+                />
+              ) : hasActiveHttpAuth ? (
+                <Badge variant="success">
+                  {t("supplier.detail.authSectionTitle")} ·{" "}
+                  {t("supplier.detail.enabled")}
+                </Badge>
+              ) : isVaultOnly ? (
+                <Badge variant="outline">
+                  {t("upstreamConnector.authVaultOnlyTag", {
+                    n: credentialEntries.length,
+                  })}
+                </Badge>
+              ) : (
+                <Badge variant="neutral">
+                  {t("supplier.detail.authSectionTitle")} ·{" "}
+                  {t("supplier.detail.disabled")}
+                </Badge>
+              )
+            }
             testId="supplier-integration-card"
           >
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-3 rounded-md border border-border border-l-3 border-l-primary bg-card px-3 py-2">
-                <span className="text-xs font-semibold text-foreground">
-                  {t("supplier.detail.authSectionTitle")}
-                </span>
-                <div>
-                  {editing ? (
-                    <Switch
-                      checked={form.config.auth_flow.enabled}
-                      onCheckedChange={(checked) =>
-                        updateAuthFlow({ enabled: checked })
-                      }
-                      aria-label={t("supplier.detail.authSectionTitle")}
-                    />
-                  ) : hasActiveHttpAuth ? (
-                    <Badge variant="success">
-                      {t("supplier.detail.enabled")}
-                    </Badge>
-                  ) : isVaultOnly ? (
-                    <Badge variant="outline">
-                      {t("upstreamConnector.authVaultOnlyTag", {
-                        n: credentialEntries.length,
-                      })}
-                    </Badge>
-                  ) : (
-                    <Badge variant="neutral">
-                      {t("supplier.detail.disabled")}
-                    </Badge>
+            {editing ? (
+              <div className="space-y-4">
+                <div
+                  className={cn(
+                    "grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3.5 transition-opacity",
+                    !form.config.auth_flow.enabled && "opacity-50",
                   )}
-                </div>
-              </div>
-
-              {(editing || hasActiveHttpAuth || isVaultOnly) && (
-                <div className="space-y-4">
-                  <dl className="grid grid-cols-1 md:grid-cols-2 border border-border rounded-lg overflow-hidden">
-                    {(editing || hasActiveHttpAuth) && (
-                      <>
-                        <div className="grid grid-cols-[152px_1fr] border-b border-border md:col-span-2">
-                          <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                            {t("supplier.config.tokenUrl")}
-                          </dt>
-                          <dd className="px-3 py-2 text-xs min-w-0">
-                            {editing ? (
-                              <Input
-                                value={form.config.auth_flow.token_url}
-                                disabled={!form.config.auth_flow.enabled}
-                                placeholder="https://api.upstream.com/get/token"
-                                onChange={(e) =>
-                                  updateAuthFlow({ token_url: e.target.value })
-                                }
-                                className="font-mono-tech"
-                              />
-                            ) : authFlow?.token_url ? (
-                              <CopyableText value={authFlow.token_url} />
-                            ) : (
-                              EMPTY_PLACEHOLDER
-                            )}
-                          </dd>
-                        </div>
-
-                        <div className="grid grid-cols-[152px_1fr] border-b border-border md:col-span-2">
-                          <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                            {t("supplier.config.method")}
-                          </dt>
-                          <dd className="px-3 py-2 text-xs">
-                            {editing ? (
-                              <Select
-                                value={form.config.auth_flow.method}
-                                disabled={!form.config.auth_flow.enabled}
-                                onChange={(e) =>
-                                  updateAuthFlow({ method: e.target.value })
-                                }
-                                className="w-32"
-                                options={[
-                                  { value: "POST", label: "POST", text: "POST" },
-                                  { value: "GET", label: "GET", text: "GET" },
-                                ]}
-                              />
-                            ) : (
-                              <span className="font-mono-tech">
-                                {authFlow?.method || EMPTY_PLACEHOLDER}
-                              </span>
-                            )}
-                          </dd>
-                        </div>
-                      </>
-                    )}
-
-                    {/* Credentials KV */}
-                    <div className="grid grid-cols-[152px_1fr] border-b border-border md:col-span-2">
-                      <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                        {isVaultOnly && !editing
-                          ? t("upstreamConnector.authVaultSection")
-                          : t("supplier.config.credentials")}
-                      </dt>
-                      <dd className="px-3 py-2 text-xs min-w-0">
-                        {editing ? (
-                          <div className="space-y-2">
-                            <div className="overflow-x-auto rounded-md border border-border">
-                              <table className="w-full border-collapse text-xs">
-                                <thead>
-                                  <tr className="border-b border-border bg-card text-muted-foreground">
-                                    <th className="h-8 px-2.5 text-left font-medium w-2/5">
-                                      {t("supplier.config.credKey")}
-                                    </th>
-                                    <th className="h-8 px-2.5 text-left font-medium">
-                                      {t("supplier.config.credValue")}
-                                    </th>
-                                    <th className="h-8 px-2 text-center font-medium w-14">
-                                      {t("common.fields.operations")}
-                                    </th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-border-subtle">
-                                  {form.config.auth_flow.credentials.length ===
-                                  0 ? (
-                                    <tr>
-                                      <td
-                                        colSpan={3}
-                                        className="py-3 text-center text-muted-foreground"
-                                      >
-                                        {EMPTY_PLACEHOLDER}
-                                      </td>
-                                    </tr>
-                                  ) : (
-                                    form.config.auth_flow.credentials.map(
-                                      (cred, idx) => (
-                                        <tr key={idx}>
-                                          <td className="p-1.5">
-                                            <Input
-                                              value={cred.key}
-                                              placeholder="key"
-                                              onChange={(e) => {
-                                                const nextCreds =
-                                                  form.config.auth_flow.credentials.map(
-                                                    (item, i) =>
-                                                      i === idx
-                                                        ? {
-                                                            ...item,
-                                                            key: e.target.value,
-                                                          }
-                                                        : item,
-                                                  );
-                                                updateAuthFlow({
-                                                  credentials: nextCreds,
-                                                });
-                                              }}
-                                            />
-                                          </td>
-                                          <td className="p-1.5">
-                                            <PasswordInput
-                                              value={cred.value}
-                                              placeholder="value"
-                                              onChange={(e) => {
-                                                const nextVal = e.target.value;
-                                                const nextCreds =
-                                                  form.config.auth_flow.credentials.map(
-                                                    (item, i) =>
-                                                      i === idx
-                                                        ? {
-                                                            ...item,
-                                                            value: nextVal,
-                                                          }
-                                                        : item,
-                                                  );
-                                                updateAuthFlow({
-                                                  credentials: nextCreds,
-                                                });
-                                                const k = cred.key.trim();
-                                                if (
-                                                  k &&
-                                                  nextVal.trim() &&
-                                                  !isMaskedSecretValue(
-                                                    nextVal,
-                                                  ) &&
-                                                  originClearedKeys.has(k)
-                                                ) {
-                                                  setOriginClearedKeys(
-                                                    (prev) => {
-                                                      const nextSet = new Set(
-                                                        prev,
-                                                      );
-                                                      nextSet.delete(k);
-                                                      return nextSet;
-                                                    },
-                                                  );
-                                                }
-                                              }}
-                                            />
-                                            {errors[`cred_${idx}`] && (
-                                              <p className="mt-1 text-[11px] text-danger-fg">
-                                                {errors[`cred_${idx}`]}
-                                              </p>
-                                            )}
-                                          </td>
-                                          <td className="p-1.5 text-center">
-                                            <IconButton
-                                              size="sm"
-                                              aria-label={t(
-                                                "common.actions.delete",
-                                              )}
-                                              onClick={() => {
-                                                const removed =
-                                                  form.config.auth_flow
-                                                    .credentials[idx];
-                                                if (
-                                                  removed?.key.trim() &&
-                                                  originClearedKeys.has(
-                                                    removed.key.trim(),
-                                                  )
-                                                ) {
-                                                  setOriginClearedKeys(
-                                                    (prev) => {
-                                                      const nextSet = new Set(
-                                                        prev,
-                                                      );
-                                                      nextSet.delete(
-                                                        removed.key.trim(),
-                                                      );
-                                                      return nextSet;
-                                                    },
-                                                  );
-                                                }
-                                                updateAuthFlow({
-                                                  credentials:
-                                                    form.config.auth_flow.credentials.filter(
-                                                      (_, i) => i !== idx,
-                                                    ),
-                                                });
-                                              }}
-                                              className="text-danger-fg hover:text-danger-fg hover:bg-danger-fg/10"
-                                            >
-                                              <Trash2 className="h-3.5 w-3.5" />
-                                            </IconButton>
-                                          </td>
-                                        </tr>
-                                      ),
-                                    )
-                                  )}
-                                </tbody>
-                              </table>
-                            </div>
-                            <Button
-                              type="button"
-                              variant="link"
-                              size="xs"
-                              onClick={() =>
-                                updateAuthFlow({
-                                  credentials: [
-                                    ...form.config.auth_flow.credentials,
-                                    { key: "", value: "" },
-                                  ],
-                                })
-                              }
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                              {t("supplier.config.addCredential")}
-                            </Button>
-                          </div>
-                        ) : credentialEntries.length > 0 ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {credentialEntries.map(([k, v]) => (
-                              <Badge
-                                key={k}
-                                variant="outline"
-                                className="font-mono-tech"
-                              >
-                                {k}={v}
-                              </Badge>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            {t("supplier.detail.noCredentials")}
-                          </span>
-                        )}
-                      </dd>
-                    </div>
-
-                    {(editing || hasActiveHttpAuth) && (
-                      <>
-                        <div className="grid grid-cols-[152px_1fr] border-b border-border md:col-span-2">
-                          <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                            {t("supplier.config.requestBodyTpl")}
-                          </dt>
-                          <dd className="px-3 py-2 text-xs min-w-0">
-                            {editing ? (
-                              <Textarea
-                                rows={3}
-                                value={form.config.auth_flow.request_body_tpl}
-                                disabled={!form.config.auth_flow.enabled}
-                                placeholder={t(
-                                  "supplier.config.requestBodyTplHint",
-                                )}
-                                onChange={(e) =>
-                                  updateAuthFlow({
-                                    request_body_tpl: e.target.value,
-                                  })
-                                }
-                                className="font-mono-tech"
-                              />
-                            ) : (
-                              <pre className="whitespace-pre-wrap break-all font-mono-tech text-xs leading-relaxed">
-                                {authFlow?.request_body_tpl || EMPTY_PLACEHOLDER}
-                              </pre>
-                            )}
-                          </dd>
-                        </div>
-
-                        <div className="grid grid-cols-[152px_1fr] border-b border-border">
-                          <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                            {t("supplier.config.tokenJsonpath")}
-                          </dt>
-                          <dd className="px-3 py-2 text-xs min-w-0">
-                            {editing ? (
-                              <div className="flex items-center gap-1.5">
-                                <Input
-                                  value={form.config.auth_flow.token_jsonpath}
-                                  disabled={!form.config.auth_flow.enabled}
-                                  placeholder="$.token"
-                                  onChange={(e) =>
-                                    updateAuthFlow({
-                                      token_jsonpath: e.target.value,
-                                    })
-                                  }
-                                  className="font-mono-tech"
-                                />
-                                <JsonPathHelper
-                                  disabled={!form.config.auth_flow.enabled}
-                                  onSelect={(path) =>
-                                    updateAuthFlow({ token_jsonpath: path })
-                                  }
-                                />
-                              </div>
-                            ) : (
-                              <span className="font-mono-tech">
-                                {authFlow?.token_jsonpath || EMPTY_PLACEHOLDER}
-                              </span>
-                            )}
-                          </dd>
-                        </div>
-
-                        <div className="grid grid-cols-[152px_1fr] border-b border-border md:border-l">
-                          <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                            {t("supplier.config.expiryJsonpath")}
-                          </dt>
-                          <dd className="px-3 py-2 text-xs min-w-0">
-                            {editing ? (
-                              <div className="flex items-center gap-1.5">
-                                <Input
-                                  value={form.config.auth_flow.expiry_jsonpath}
-                                  disabled={!form.config.auth_flow.enabled}
-                                  placeholder="$.expires_in"
-                                  onChange={(e) =>
-                                    updateAuthFlow({
-                                      expiry_jsonpath: e.target.value,
-                                    })
-                                  }
-                                  className="font-mono-tech"
-                                />
-                                <JsonPathHelper
-                                  disabled={!form.config.auth_flow.enabled}
-                                  onSelect={(path) =>
-                                    updateAuthFlow({ expiry_jsonpath: path })
-                                  }
-                                />
-                              </div>
-                            ) : (
-                              <span className="font-mono-tech">
-                                {authFlow?.expiry_jsonpath || EMPTY_PLACEHOLDER}
-                              </span>
-                            )}
-                          </dd>
-                        </div>
-
-                        <div className="grid grid-cols-[152px_1fr]">
-                          <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                            {t("supplier.config.injectKey")}
-                          </dt>
-                          <dd className="px-3 py-2 text-xs min-w-0">
-                            {editing ? (
-                              <div className="flex items-center gap-1.5">
-                                <Select
-                                  value={form.config.auth_flow.inject_to}
-                                  disabled={!form.config.auth_flow.enabled}
-                                  onChange={(e) =>
-                                    updateAuthFlow({ inject_to: e.target.value })
-                                  }
-                                  className="w-28 shrink-0"
-                                  options={[
-                                    {
-                                      value: "header",
-                                      label: "Header",
-                                      text: "Header",
-                                    },
-                                    {
-                                      value: "query",
-                                      label: "Query",
-                                      text: "Query",
-                                    },
-                                    {
-                                      value: "body",
-                                      label: "Body",
-                                      text: "Body",
-                                    },
-                                  ]}
-                                />
-                                <Input
-                                  value={form.config.auth_flow.inject_key}
-                                  disabled={!form.config.auth_flow.enabled}
-                                  placeholder="Authorization"
-                                  onChange={(e) =>
-                                    updateAuthFlow({
-                                      inject_key: e.target.value,
-                                    })
-                                  }
-                                  className="font-mono-tech"
-                                />
-                              </div>
-                            ) : (
-                              <span className="font-mono-tech">
-                                {authFlow?.inject_to || EMPTY_PLACEHOLDER} /{" "}
-                                {authFlow?.inject_key || EMPTY_PLACEHOLDER}
-                              </span>
-                            )}
-                          </dd>
-                        </div>
-
-                        <div className="grid grid-cols-[152px_1fr] border-t md:border-t-0 border-border md:border-l">
-                          <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                            {t("supplier.config.injectFormat")}
-                          </dt>
-                          <dd className="px-3 py-2 text-xs min-w-0">
-                            {editing ? (
-                              <Input
-                                value={form.config.auth_flow.inject_value_format}
-                                disabled={!form.config.auth_flow.enabled}
-                                placeholder="Bearer {}"
-                                onChange={(e) =>
-                                  updateAuthFlow({
-                                    inject_value_format: e.target.value,
-                                  })
-                                }
-                                className="font-mono-tech"
-                              />
-                            ) : (
-                              <span className="font-mono-tech">
-                                {authFlow?.inject_value_format ||
-                                  EMPTY_PLACEHOLDER}
-                              </span>
-                            )}
-                          </dd>
-                        </div>
-                      </>
-                    )}
-                  </dl>
-
-                  {editing && form.config.auth_flow.enabled && (
-                    <div className="max-w-2xl space-y-1.5">
-                      <div className="text-xs font-medium text-muted-foreground">
-                        {t("supplier.config.injectPreview")}
+                >
+                  <div className="space-y-3.5">
+                    <FormField label={t("supplier.config.tokenUrl")}>
+                      <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-2">
+                        <Select
+                          value={form.config.auth_flow.method}
+                          disabled={!form.config.auth_flow.enabled}
+                          onChange={(e) =>
+                            updateAuthFlow({ method: e.target.value })
+                          }
+                          aria-label={t("supplier.config.method")}
+                          className="w-full"
+                          options={[
+                            { value: "POST", label: "POST", text: "POST" },
+                            { value: "GET", label: "GET", text: "GET" },
+                          ]}
+                        />
+                        <Input
+                          value={form.config.auth_flow.token_url}
+                          disabled={!form.config.auth_flow.enabled}
+                          placeholder="https://api.upstream.com/get/token"
+                          onChange={(e) =>
+                            updateAuthFlow({ token_url: e.target.value })
+                          }
+                          className="font-mono-tech"
+                        />
                       </div>
+                    </FormField>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <FormField label={t("supplier.config.tokenJsonpath")}>
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            value={form.config.auth_flow.token_jsonpath}
+                            disabled={!form.config.auth_flow.enabled}
+                            placeholder="$.token"
+                            onChange={(e) =>
+                              updateAuthFlow({
+                                token_jsonpath: e.target.value,
+                              })
+                            }
+                            className="font-mono-tech"
+                          />
+                          <JsonPathHelper
+                            disabled={!form.config.auth_flow.enabled}
+                            onSelect={(path) =>
+                              updateAuthFlow({ token_jsonpath: path })
+                            }
+                          />
+                        </div>
+                      </FormField>
+
+                      <FormField label={t("supplier.config.expiryJsonpath")}>
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            value={form.config.auth_flow.expiry_jsonpath}
+                            disabled={!form.config.auth_flow.enabled}
+                            placeholder="$.expires_in"
+                            onChange={(e) =>
+                              updateAuthFlow({
+                                expiry_jsonpath: e.target.value,
+                              })
+                            }
+                            className="font-mono-tech"
+                          />
+                          <JsonPathHelper
+                            disabled={!form.config.auth_flow.enabled}
+                            onSelect={(path) =>
+                              updateAuthFlow({ expiry_jsonpath: path })
+                            }
+                          />
+                        </div>
+                      </FormField>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3.5">
+                    <FormField label={t("supplier.config.injectKey")}>
+                      <div className="grid grid-cols-[104px_minmax(0,1fr)] gap-2">
+                        <Select
+                          value={form.config.auth_flow.inject_to}
+                          disabled={!form.config.auth_flow.enabled}
+                          onChange={(e) =>
+                            updateAuthFlow({ inject_to: e.target.value })
+                          }
+                          className="w-full"
+                          options={[
+                            { value: "header", label: "Header", text: "Header" },
+                            { value: "query", label: "Query", text: "Query" },
+                            { value: "body", label: "Body", text: "Body" },
+                          ]}
+                        />
+                        <Input
+                          value={form.config.auth_flow.inject_key}
+                          disabled={!form.config.auth_flow.enabled}
+                          placeholder="Authorization"
+                          onChange={(e) =>
+                            updateAuthFlow({ inject_key: e.target.value })
+                          }
+                          className="font-mono-tech"
+                        />
+                      </div>
+                    </FormField>
+
+                    <FormField label={t("supplier.config.injectFormat")}>
+                      <Input
+                        value={form.config.auth_flow.inject_value_format}
+                        disabled={!form.config.auth_flow.enabled}
+                        placeholder="Bearer {}"
+                        onChange={(e) =>
+                          updateAuthFlow({
+                            inject_value_format: e.target.value,
+                          })
+                        }
+                        className="font-mono-tech"
+                      />
+                    </FormField>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-4 border-t border-border-subtle/55 pt-3.5">
+                  <FormField label={t("supplier.config.credentials")}>
+                    <div className="space-y-2">
+                      {form.config.auth_flow.credentials.length > 0 && (
+                        <div className="space-y-2">
+                          {form.config.auth_flow.credentials.map(
+                            (cred, idx) => (
+                              <div
+                                key={idx}
+                                className="grid grid-cols-[2fr_3fr_auto] items-start gap-2"
+                              >
+                                <Input
+                                  value={cred.key}
+                                  placeholder={t("supplier.config.credKey")}
+                                  className="font-mono-tech"
+                                  onChange={(e) => {
+                                    const nextCreds =
+                                      form.config.auth_flow.credentials.map(
+                                        (item, i) =>
+                                          i === idx
+                                            ? { ...item, key: e.target.value }
+                                            : item,
+                                      );
+                                    updateAuthFlow({ credentials: nextCreds });
+                                  }}
+                                />
+                                <div>
+                                  <PasswordInput
+                                    value={cred.value}
+                                    placeholder={t("supplier.config.credValue")}
+                                    onChange={(e) => {
+                                      const nextVal = e.target.value;
+                                      const nextCreds =
+                                        form.config.auth_flow.credentials.map(
+                                          (item, i) =>
+                                            i === idx
+                                              ? { ...item, value: nextVal }
+                                              : item,
+                                        );
+                                      updateAuthFlow({
+                                        credentials: nextCreds,
+                                      });
+                                      const k = cred.key.trim();
+                                      if (
+                                        k &&
+                                        nextVal.trim() &&
+                                        !isMaskedSecretValue(nextVal) &&
+                                        originClearedKeys.has(k)
+                                      ) {
+                                        setOriginClearedKeys((prev) => {
+                                          const nextSet = new Set(prev);
+                                          nextSet.delete(k);
+                                          return nextSet;
+                                        });
+                                      }
+                                    }}
+                                  />
+                                  {errors[`cred_${idx}`] && (
+                                    <p className="mt-1 text-[11px] text-danger-fg">
+                                      {errors[`cred_${idx}`]}
+                                    </p>
+                                  )}
+                                </div>
+                                <IconButton
+                                  size="sm"
+                                  aria-label={t("common.actions.delete")}
+                                  onClick={() => {
+                                    const removed =
+                                      form.config.auth_flow.credentials[idx];
+                                    if (
+                                      removed?.key.trim() &&
+                                      originClearedKeys.has(removed.key.trim())
+                                    ) {
+                                      setOriginClearedKeys((prev) => {
+                                        const nextSet = new Set(prev);
+                                        nextSet.delete(removed.key.trim());
+                                        return nextSet;
+                                      });
+                                    }
+                                    updateAuthFlow({
+                                      credentials:
+                                        form.config.auth_flow.credentials.filter(
+                                          (_, i) => i !== idx,
+                                        ),
+                                    });
+                                  }}
+                                  className="mt-0.5 text-danger-fg hover:text-danger-fg hover:bg-danger-fg/10"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </IconButton>
+                              </div>
+                            ),
+                          )}
+                        </div>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          updateAuthFlow({
+                            credentials: [
+                              ...form.config.auth_flow.credentials,
+                              { key: "", value: "" },
+                            ],
+                          })
+                        }
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        {t("supplier.config.addCredential")}
+                      </Button>
+                    </div>
+                  </FormField>
+
+                  <div
+                    className={cn(
+                      "space-y-3 transition-opacity",
+                      !form.config.auth_flow.enabled && "opacity-50",
+                    )}
+                  >
+                    <FormField label={t("supplier.config.requestBodyTpl")}>
+                      <Textarea
+                        rows={2}
+                        value={form.config.auth_flow.request_body_tpl}
+                        disabled={!form.config.auth_flow.enabled}
+                        placeholder={t("supplier.config.requestBodyTplHint")}
+                        onChange={(e) =>
+                          updateAuthFlow({
+                            request_body_tpl: e.target.value,
+                          })
+                        }
+                        className="font-mono-tech"
+                      />
+                    </FormField>
+
+                    {form.config.auth_flow.enabled && (
                       <InjectPreviewCard
                         compact
                         injectTo={form.config.auth_flow.inject_to}
@@ -1151,11 +992,114 @@ export function SupplierDetailPage() {
                           form.config.auth_flow.inject_value_format
                         }
                       />
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
-              )}
-            </div>
+              </div>
+            ) : hasActiveHttpAuth ? (
+              <div className="space-y-3.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-2">
+                  <DetailKeyValueGrid
+                    variant="between"
+                    items={[
+                      {
+                        key: "tokenUrl",
+                        label: t("supplier.config.tokenUrl"),
+                        value: authFlow?.token_url ? (
+                          <CopyableText value={authFlow.token_url} />
+                        ) : (
+                          EMPTY_PLACEHOLDER
+                        ),
+                      },
+                      {
+                        key: "method",
+                        label: t("supplier.config.method"),
+                        mono: true,
+                        value: authFlow?.method || EMPTY_PLACEHOLDER,
+                      },
+                      {
+                        key: "credentials",
+                        label: t("supplier.config.credentials"),
+                        value:
+                          credentialEntries.length > 0 ? (
+                            <span className="inline-flex flex-wrap justify-end gap-1.5">
+                              {credentialEntries.map(([k, v]) => (
+                                <Badge
+                                  key={k}
+                                  variant="outline"
+                                  className="font-mono-tech"
+                                >
+                                  {k}={v}
+                                </Badge>
+                              ))}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">
+                              {t("supplier.detail.noCredentials")}
+                            </span>
+                          ),
+                      },
+                    ]}
+                  />
+
+                  <DetailKeyValueGrid
+                    variant="between"
+                    items={[
+                      {
+                        key: "tokenJsonpath",
+                        label: t("supplier.config.tokenJsonpath"),
+                        mono: true,
+                        value: authFlow?.token_jsonpath || EMPTY_PLACEHOLDER,
+                      },
+                      {
+                        key: "expiryJsonpath",
+                        label: t("supplier.config.expiryJsonpath"),
+                        mono: true,
+                        value: authFlow?.expiry_jsonpath || EMPTY_PLACEHOLDER,
+                      },
+                      {
+                        key: "inject",
+                        label: t("supplier.config.injectKey"),
+                        mono: true,
+                        value: `${authFlow?.inject_to || EMPTY_PLACEHOLDER} / ${authFlow?.inject_key || EMPTY_PLACEHOLDER} (${authFlow?.inject_value_format || EMPTY_PLACEHOLDER})`,
+                      },
+                    ]}
+                  />
+                </div>
+
+                {authFlow?.request_body_tpl && (
+                  <DetailSection
+                    title={t("supplier.config.requestBodyTpl")}
+                    divider
+                  >
+                    <pre className="rounded-md bg-muted/35 px-3 py-2 whitespace-pre-wrap break-all font-mono-tech text-xs leading-relaxed">
+                      {authFlow.request_body_tpl}
+                    </pre>
+                  </DetailSection>
+                )}
+              </div>
+            ) : isVaultOnly ? (
+              <SettingRow
+                label={t("upstreamConnector.authVaultSection")}
+                layout="inline"
+              >
+                <div className="flex flex-wrap justify-end gap-1.5">
+                  {credentialEntries.map(([k, v]) => (
+                    <Badge
+                      key={k}
+                      variant="outline"
+                      className="font-mono-tech"
+                    >
+                      {k}={v}
+                    </Badge>
+                  ))}
+                </div>
+              </SettingRow>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {t("supplier.detail.noCredentials")}
+              </p>
+            )}
           </EntityDetailCard>
         )}
 

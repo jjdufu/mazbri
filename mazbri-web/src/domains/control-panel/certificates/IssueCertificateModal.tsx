@@ -201,7 +201,7 @@ export function IssueCertificateModal({
       onClose={onClose}
       onSubmit={handleSubmit}
       title={t("certificate.issueDialog.title")}
-      size="md"
+      size="sm"
       submitLabel={t("certificate.issueDialog.issue")}
       cancelLabel={t("common.cancel")}
       submitting={submitting}
@@ -230,39 +230,41 @@ export function IssueCertificateModal({
         </div>
       }
     >
-      <FormField
-        label={t("certificate.issueDialog.service")}
-        htmlFor="issue-cert-service"
-        required
-        error={subjectError}
-        hint={t("certificate.issueDialog.sanAutoTip")}
-      >
-        <Select
-          id="issue-cert-service"
-          value={subject}
-          onChange={(e) => {
-            setSubject(e.target.value);
-            setSubjectError(undefined);
-          }}
-          searchable
-          placeholder={t("certificate.issueDialog.service")}
-          options={serviceOptions}
-          className="w-full"
-        />
-      </FormField>
+      <div className="grid grid-cols-1 sm:grid-cols-[1fr_144px] gap-3">
+        <FormField
+          label={t("certificate.issueDialog.service")}
+          htmlFor="issue-cert-service"
+          required
+          error={subjectError}
+          hint={t("certificate.issueDialog.sanAutoTip")}
+        >
+          <Select
+            id="issue-cert-service"
+            value={subject}
+            onChange={(e) => {
+              setSubject(e.target.value);
+              setSubjectError(undefined);
+            }}
+            searchable
+            placeholder={t("certificate.issueDialog.service")}
+            options={serviceOptions}
+            className="w-full"
+          />
+        </FormField>
 
-      <FormField
-        label={t("certificate.issueDialog.validity")}
-        htmlFor="issue-cert-validity"
-      >
-        <Select
-          id="issue-cert-validity"
-          value={String(validityDays)}
-          onChange={(e) => setValidityDays(Number(e.target.value))}
-          options={validityOptions}
-          className="w-56"
-        />
-      </FormField>
+        <FormField
+          label={t("certificate.issueDialog.validity")}
+          htmlFor="issue-cert-validity"
+        >
+          <Select
+            id="issue-cert-validity"
+            value={String(validityDays)}
+            onChange={(e) => setValidityDays(Number(e.target.value))}
+            options={validityOptions}
+            className="w-full"
+          />
+        </FormField>
+      </div>
     </FormModal>
   );
 }

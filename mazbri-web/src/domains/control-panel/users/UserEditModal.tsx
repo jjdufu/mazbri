@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { updateAdmin } from "@/api/admin";
-import { FormField, FormModal, Input, Select, Switch } from "@/components/ui";
+import { FormField, FormModal, InlineSwitch, Input, Select } from "@/components/ui";
 import { useT } from "@/locales";
 import type {
   AdminRole,
@@ -125,7 +125,7 @@ export function UserEditModal({
           ? t("userManagement.detail.editTitle")
           : t("userManagement.detail.editUserTitle")
       }
-      size="md"
+      size="sm"
       submitLabel={t("common.actions.save")}
       cancelLabel={t("common.cancel")}
       submitting={saving}
@@ -199,38 +199,24 @@ export function UserEditModal({
             />
           </FormField>
 
-          <div className="rounded-lg border border-border divide-y divide-border bg-card">
-            <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
-              <span className="text-xs font-medium text-foreground">
-                {t("userManagement.detail.labels.forcePasswordReset")}
-              </span>
-              <Switch
-                checked={form.force_password_reset}
-                onCheckedChange={(checked) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    force_password_reset: checked,
-                  }))
-                }
-                aria-label={t(
-                  "userManagement.detail.labels.forcePasswordReset",
-                )}
-              />
-            </div>
-            <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
-              <div className="min-w-0 space-y-0.5">
-                <div className="text-xs font-medium text-foreground">
-                  {t("userManagement.detail.labels.mfaRequired")}
-                </div>
-              </div>
-              <Switch
-                checked={form.mfa_required}
-                onCheckedChange={(checked) =>
-                  setForm((prev) => ({ ...prev, mfa_required: checked }))
-                }
-                aria-label={t("userManagement.detail.labels.mfaRequired")}
-              />
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-6 pt-0.5 min-h-[32px]">
+            <InlineSwitch
+              label={t("userManagement.detail.labels.forcePasswordReset")}
+              checked={form.force_password_reset}
+              onCheckedChange={(checked) =>
+                setForm((prev) => ({
+                  ...prev,
+                  force_password_reset: checked,
+                }))
+              }
+            />
+            <InlineSwitch
+              label={t("userManagement.detail.labels.mfaRequired")}
+              checked={form.mfa_required}
+              onCheckedChange={(checked) =>
+                setForm((prev) => ({ ...prev, mfa_required: checked }))
+              }
+            />
           </div>
         </>
       )}

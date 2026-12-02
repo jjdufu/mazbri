@@ -6,8 +6,8 @@ import {
   FormField,
   FormModal,
   IconButton,
+  InlineSwitch,
   PasswordInput,
-  Switch,
   Tooltip,
 } from "@/components/ui";
 import { useT } from "@/locales";
@@ -123,7 +123,7 @@ export function UserResetPasswordModal({
       onSubmit={handleSubmit}
       title={t("userManagement.resetPasswordDialog.title")}
       subtitle={admin?.username}
-      size="md"
+      size="sm"
       submitLabel={t("common.confirm")}
       cancelLabel={t("common.cancel")}
       submitting={submitting}
@@ -183,14 +183,11 @@ export function UserResetPasswordModal({
         </div>
       </FormField>
 
-      <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card px-3.5 py-2.5">
-        <span className="text-xs font-medium text-foreground">
-          {t("userManagement.resetPasswordDialog.forceReset")}
-        </span>
-        <Switch
+      <div className="pt-0.5">
+        <InlineSwitch
+          label={t("userManagement.resetPasswordDialog.forceReset")}
           checked={forceReset}
           onCheckedChange={setForceReset}
-          aria-label={t("userManagement.resetPasswordDialog.forceReset")}
         />
       </div>
     </FormModal>

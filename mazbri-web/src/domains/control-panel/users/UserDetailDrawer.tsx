@@ -11,10 +11,11 @@ import {
   Button,
   ConfirmDialog,
   CopyableText,
-  DetailActionList,
   DetailKeyValueGrid,
   DetailSection,
   Drawer,
+  InfoHint,
+  SettingRow,
   StatusBadge,
   Switch,
 } from "@/components/ui";
@@ -224,12 +225,12 @@ export function UserDetailDrawer({
           <div className="space-y-5">
             <DetailSection title={t("userManagement.detail.basicInfo")}>
               <DetailKeyValueGrid
+                variant="between"
                 items={[
                   {
                     key: "id",
                     label: t("userManagement.detail.labels.id"),
-                    span: 2,
-                    value: <CopyableText value={user.id} />,
+                    value: <CopyableText value={user.id} truncate />,
                   },
                   {
                     key: "username",
@@ -245,7 +246,6 @@ export function UserDetailDrawer({
                   {
                     key: "email",
                     label: t("userManagement.detail.labels.email"),
-                    span: 2,
                     valueClassName: "break-all",
                     value: user.email || EMPTY_PLACEHOLDER,
                   },
@@ -256,20 +256,6 @@ export function UserDetailDrawer({
                       <Badge variant={roleBadgeVariant(user.role)}>
                         {getRoleLabel(user.role)}
                       </Badge>
-                    ),
-                  },
-                  {
-                    key: "status",
-                    label: t("userManagement.detail.labels.status"),
-                    value: (
-                      <StatusBadge
-                        status={user.is_active ? "ACTIVE" : "DISABLED"}
-                        label={
-                          user.is_active
-                            ? t("userManagement.status.active")
-                            : t("userManagement.status.inactive")
-                        }
-                      />
                     ),
                   },
                   {
@@ -315,7 +301,6 @@ export function UserDetailDrawer({
                     key: "passwordChangedAt",
                     label: t("userManagement.detail.labels.passwordChangedAt"),
                     mono: true,
-                    valueClassName: "tabular-nums",
                     value: user.password_changed_at
                       ? formatDateTime(user.password_changed_at)
                       : EMPTY_PLACEHOLDER,
@@ -324,7 +309,6 @@ export function UserDetailDrawer({
                     key: "lastLogin",
                     label: t("userManagement.detail.labels.lastLogin"),
                     mono: true,
-                    valueClassName: "tabular-nums",
                     value: user.last_login_at
                       ? formatDateTime(user.last_login_at)
                       : EMPTY_PLACEHOLDER,
@@ -333,15 +317,12 @@ export function UserDetailDrawer({
                     key: "createdAt",
                     label: t("common.fields.createdAt"),
                     mono: true,
-                    valueClassName: "tabular-nums",
                     value: formatDateTime(user.created_at),
                   },
                   {
                     key: "updatedAt",
                     label: t("common.fields.updatedAt"),
-                    span: 2,
                     mono: true,
-                    valueClassName: "tabular-nums",
                     value: formatDateTime(user.updated_at),
                   },
                 ]}
@@ -352,98 +333,87 @@ export function UserDetailDrawer({
               title={t("userManagement.detail.securitySection")}
               divider
             >
-              <DetailActionList
-                items={[
-                  {
-                    key: "status",
-                    title: t("userManagement.detail.controls.statusTitle"),
-                    description:
-                      isSuperAdminTarget || isSelf
-                        ? t("userManagement.detail.controls.statusProtectedHint")
-                        : undefined,
-                    control: (
-                      <Switch
-                        checked={user.is_active}
-                        disabled={isSuperAdminTarget || isSelf || statusLoading}
-                        onCheckedChange={(checked) => setPendingStatus(checked)}
-                        aria-label={t(
-                          "userManagement.detail.controls.statusTitle",
-                        )}
-                      />
-                    ),
-                  },
-                  {
-                    key: "password",
-                    title: t("userManagement.detail.controls.passwordTitle"),
-                    description:
-                      isSuperAdminTarget && !(isCurrentSuperAdmin && isSelf)
-                        ? t(
-                            "userManagement.detail.controls.passwordProtectedHint",
-                          )
-                        : undefined,
-                    control:
-                      isSuperAdminTarget && isCurrentSuperAdmin && isSelf ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setChangeSelfPwOpen(true)}
-                        >
-                          <KeyRound className="h-3.5 w-3.5" />
-                          {t("accountSecurity.password.title")}
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={isSuperAdminTarget}
-                          onClick={() => setResetPwOpen(true)}
-                        >
-                          <KeyRound className="h-3.5 w-3.5" />
-                          {t("userManagement.detail.resetPassword")}
-                        </Button>
-                      ),
-                  },
-                  {
-                    key: "mfa",
-                    title: t("userManagement.detail.controls.mfaTitle"),
-                    description: mfaControlHint || undefined,
-                    control: (
+              <div className="space-y-3">
+                <SettingRow
+                  label={t("userManagement.detail.controls.statusTitle")}
+                  hint={
+                    isSuperAdminTarget || isSelf
+                      ? t("userManagement.detail.controls.statusProtectedHint")
+                      : undefined
+                  }
+                  layout="inline"
+                >
+                  <Switch
+                    checked={user.is_active}
+                    disabled={isSuperAdminTarget || isSelf || statusLoading}
+                    onCheckedChange={(checked) => setPendingStatus(checked)}
+                    aria-label={t("userManagement.detail.controls.statusTitle")}
+                  />
+                </SettingRow>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {isSuperAdminTarget && isCurrentSuperAdmin && isSelf ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setChangeSelfPwOpen(true)}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {t("accountSecurity.password.title")}
+                    </Button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1">
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        loading={mfaLoading}
-                        disabled={isSuperAdminTarget || !user.mfa_enabled}
-                        onClick={() => setConfirmMfaOpen(true)}
+                        disabled={isSuperAdminTarget}
+                        onClick={() => setResetPwOpen(true)}
                       >
-                        <ShieldOff className="h-3.5 w-3.5" />
-                        {t("userManagement.detail.resetMfa")}
+                        <KeyRound className="h-3.5 w-3.5" />
+                        {t("userManagement.detail.resetPassword")}
                       </Button>
-                    ),
-                  },
-                  !isSuperAdminTarget && !isSelf
-                    ? {
-                        key: "danger",
-                        title: t("userManagement.detail.controls.dangerTitle"),
-                        danger: true,
-                        control: (
-                          <Button
-                            type="button"
-                            variant="danger"
-                            size="sm"
-                            loading={deleteLoading}
-                            onClick={() => setConfirmDeleteOpen(true)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            {t("userManagement.detail.deleteUser")}
-                          </Button>
-                        ),
-                      }
-                    : null,
-                ]}
-              />
+                      {isSuperAdminTarget && (
+                        <InfoHint
+                          content={t(
+                            "userManagement.detail.controls.passwordProtectedHint",
+                          )}
+                        />
+                      )}
+                    </span>
+                  )}
+
+                  <span className="inline-flex items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      loading={mfaLoading}
+                      disabled={isSuperAdminTarget || !user.mfa_enabled}
+                      onClick={() => setConfirmMfaOpen(true)}
+                    >
+                      <ShieldOff className="h-3.5 w-3.5" />
+                      {t("userManagement.detail.resetMfa")}
+                    </Button>
+                    {mfaControlHint && <InfoHint content={mfaControlHint} />}
+                  </span>
+
+                  {!isSuperAdminTarget && !isSelf && (
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="sm"
+                      loading={deleteLoading}
+                      onClick={() => setConfirmDeleteOpen(true)}
+                      className="ml-auto"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {t("userManagement.detail.deleteUser")}
+                    </Button>
+                  )}
+                </div>
+              </div>
             </DetailSection>
           </div>
         ) : null}

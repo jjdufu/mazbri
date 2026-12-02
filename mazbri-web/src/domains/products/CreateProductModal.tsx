@@ -4,9 +4,10 @@ import {
   Badge,
   FormField,
   FormModal,
+  InlineSwitch,
   Input,
   NumberInput,
-  Switch,
+  SettingRow,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import {
@@ -111,7 +112,7 @@ export function CreateProductModal({
       onClose={onClose}
       onSubmit={handleSubmit}
       title={t("product.createDialog.title")}
-      size="md"
+      size="sm"
       submitLabel={t("common.confirm")}
       cancelLabel={t("common.cancel")}
       submitting={submitting}
@@ -157,53 +158,41 @@ export function CreateProductModal({
         />
       </FormField>
 
-      <FormField
-        label={t("product.fields.timeout")}
+      <SettingRow
+        label={t("product.fields.timeoutSecs")}
         required
         error={errors.timeout_secs}
+        layout="inline"
       >
-        <div className="flex items-center gap-2">
-          <NumberInput
-            value={timeoutSecs}
-            onChange={(val) => {
-              setTimeoutSecs(val);
-              if (errors.timeout_secs) {
-                setErrors((prev) => ({ ...prev, timeout_secs: undefined }));
-              }
-            }}
-            min={1}
-            max={300}
-            aria-label={t("product.fields.timeout")}
-            data-testid="create-product-timeout-input"
-          />
-          <span className="text-xs text-muted-foreground shrink-0">
-            {t("ops.units.s")}
-          </span>
-        </div>
-      </FormField>
+        <NumberInput
+          value={timeoutSecs}
+          onChange={(val) => {
+            setTimeoutSecs(val);
+            if (errors.timeout_secs) {
+              setErrors((prev) => ({ ...prev, timeout_secs: undefined }));
+            }
+          }}
+          min={1}
+          max={300}
+          className="w-40"
+          aria-label={t("product.fields.timeoutSecs")}
+          data-testid="create-product-timeout-input"
+        />
+      </SettingRow>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-        <FormField label={t("product.fields.enabled")}>
-          <div className="flex items-center h-8">
-            <Switch
-              checked={enabled}
-              onCheckedChange={setEnabled}
-              aria-label={t("product.fields.enabled")}
-              data-testid="create-product-enabled-switch"
-            />
-          </div>
-        </FormField>
-
-        <FormField label={t("product.fields.cbProEnabled")}>
-          <div className="flex items-center h-8">
-            <Switch
-              checked={cbProEnabled}
-              onCheckedChange={setCbProEnabled}
-              aria-label={t("product.fields.cbProEnabled")}
-              data-testid="create-product-cbpro-switch"
-            />
-          </div>
-        </FormField>
+      <div className="flex flex-wrap items-center justify-between gap-4 min-h-[32px]">
+        <InlineSwitch
+          label={t("product.fields.enabled")}
+          checked={enabled}
+          onCheckedChange={setEnabled}
+          testId="create-product-enabled-switch"
+        />
+        <InlineSwitch
+          label={t("product.fields.cbProEnabled")}
+          checked={cbProEnabled}
+          onCheckedChange={setCbProEnabled}
+          testId="create-product-cbpro-switch"
+        />
       </div>
     </FormModal>
   );

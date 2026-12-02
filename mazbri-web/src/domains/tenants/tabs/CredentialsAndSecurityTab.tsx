@@ -18,10 +18,10 @@ import {
   Button,
   ConfirmDialog,
   DetailKeyValueGrid,
-  FormField,
   FormModal,
   Modal,
   NumberInput,
+  SettingRow,
   SettingsSectionCard,
   StatusBadge,
   Textarea,
@@ -431,26 +431,22 @@ export function CredentialsAndSecurityTab({
         submitting={creatingKey}
         testId="tenant-create-apikey-modal"
       >
-        <FormField
+        <SettingRow
           label={t("tenant.apiKey.expiryDays")}
           hint={t("common.defaults.oneYear")}
           required
+          layout="inline"
         >
-          <div className="flex items-center gap-2">
-            <NumberInput
-              value={createDays}
-              onChange={setCreateDays}
-              min={1}
-              max={3650}
-              step={30}
-              className="w-36"
-              aria-label={t("tenant.apiKey.expiryDays")}
-            />
-            <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-              {t("common.units.days")}
-            </span>
-          </div>
-        </FormField>
+          <NumberInput
+            value={createDays}
+            onChange={setCreateDays}
+            min={1}
+            max={3650}
+            step={30}
+            className="w-40"
+            aria-label={t("tenant.apiKey.expiryDays")}
+          />
+        </SettingRow>
       </FormModal>
 
       {/* Rotate Confirm */}
