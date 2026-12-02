@@ -70,7 +70,7 @@ test("traffic customer/upstream ALL; traces ADMIN-only", () => {
   assert.equal(admin.activeTab, "traces");
 });
 
-test("infra middleware/hosts ADMIN-only; pipeline billing/control BIZ and storage ADMIN-only", () => {
+test("infra middleware/hosts ADMIN-only; pipeline billing BIZ and storage ADMIN-only", () => {
   const infraTabs = [...getMergedRouteTabs("infra")];
   assert.deepEqual(
     infraTabs.map((tab) => tab.id),
@@ -82,11 +82,10 @@ test("infra middleware/hosts ADMIN-only; pipeline billing/control BIZ and storag
   const pipelineTabs = [...getMergedRouteTabs("pipeline")];
   assert.deepEqual(
     pipelineTabs.map((tab) => tab.id),
-    ["billing", "control", "storage"],
+    ["billing", "storage"],
   );
   assert.deepEqual(pipelineTabs[0]?.roles, ROLES_BIZ);
-  assert.deepEqual(pipelineTabs[1]?.roles, ROLES_BIZ);
-  assert.deepEqual(pipelineTabs[2]?.roles, ROLES_ADMIN);
+  assert.deepEqual(pipelineTabs[1]?.roles, ROLES_ADMIN);
 
   const finance = resolveOpsTab({
     role: "R_FINANCE",
@@ -96,7 +95,7 @@ test("infra middleware/hosts ADMIN-only; pipeline billing/control BIZ and storag
   });
   assert.deepEqual(
     finance.visibleTabs.map((tab) => tab.id),
-    ["billing", "control"],
+    ["billing"],
   );
   assert.equal(finance.activeTab, "billing");
   assert.equal(finance.fellBack, true);

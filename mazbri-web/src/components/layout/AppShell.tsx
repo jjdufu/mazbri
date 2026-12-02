@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { Outlet, useLocation } from "react-router";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -150,7 +150,9 @@ export function AppShell() {
           )}
           <PageHeaderSlotContext.Provider value={headerSlotValue}>
             <div className="flex flex-col flex-1 min-h-0 min-w-0">
-              <Outlet />
+              <Suspense fallback={<div className="flex flex-1 items-center justify-center py-12 text-xs text-muted-foreground">{t("layout.loading")}</div>}>
+                <Outlet />
+              </Suspense>
             </div>
           </PageHeaderSlotContext.Provider>
         </main>

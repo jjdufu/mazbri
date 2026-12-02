@@ -876,7 +876,6 @@
       "opsNodes": "App Nodes",
       "opsPipeline": "Data Pipelines",
       "pipelineBilling": "Billing",
-      "pipelineControl": "Control Plane",
       "pipelineStorage": "Messaging & Storage"
     }
   },

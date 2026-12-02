@@ -22,7 +22,7 @@ import {
   type MetricPointClick,
 } from "@/components/charts";
 import { PageHeaderActions } from "@/components/layout";
-import { Button, Card, cn } from "@/components/ui";
+import { Button, Card, LazyMountSection, cn } from "@/components/ui";
 import { fetchAlertSummary } from "@/api/alerts";
 import { fetchPlatformInventory } from "@/api/analytics";
 import { fetchMetricTimeseries, fetchMetricsOverview } from "@/api/monitoring";
@@ -185,12 +185,16 @@ export function OverviewPage() {
   const [qpsSeries, setQpsSeries] = useState<MetricSeries | null>(null);
   const [p99Series, setP99Series] = useState<MetricSeries | null>(null);
   const [alertSummary, setAlertSummary] = useState<AlertSummary | null>(null);
-  const [chartWindow, setChartWindow] = useState<{
-    start: number;
-    end: number;
-  } | null>(null);
+
+  const resolvedRange = useMemo(() => resolveRange(timeRange), [timeRange]);
+  const chartWindow = useMemo(
+    () => ({ start: resolvedRange.start, end: resolvedRange.end }),
+    [resolvedRange.start, resolvedRange.end],
+  );
 
   const seqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const staticLoadedRef = useRef(false);
   const drillRole = useMemo(
     () => ({ isAdmin, isBiz, isViewer }),
     [isAdmin, isBiz, isViewer],
@@ -206,43 +210,58 @@ export function OverviewPage() {
     [locale],
   );
 
-  const reload = useCallback(async () => {
-    const mine = ++seqRef.current;
-    const resolved = resolveRange(timeRange);
-    const win = { start: resolved.start, end: resolved.end };
-    const step = resolveStep(win.end - win.start);
-    setLoading(true);
-    setReloadTick((v) => v + 1);
+  const reload = useCallback(
+    async (forceStatic = false) => {
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const mine = ++seqRef.current;
+      const win = { start: chartWindow.start, end: chartWindow.end };
+      const step = resolveStep(Math.max(60, win.end - win.start));
+      const shouldLoadStatic = forceStatic || !staticLoadedRef.current;
+      setLoading(true);
 
-    try {
-      const [ov, inv, qps, p99, alerts] = await Promise.all([
-        fetchMetricsOverview(win),
-        fetchPlatformInventory().catch(() => null),
-        fetchMetricTimeseries({ metric: "qps", ...win, step }).catch(() => null),
-        fetchMetricTimeseries({ metric: "p99_latency_ms", ...win, step }).catch(
-          () => null,
-        ),
-        fetchAlertSummary().catch(() => null),
-      ]);
-      if (mine !== seqRef.current) return;
-      setChartWindow(win);
-      setOverview(ov ?? null);
-      setInventory(inv);
-      setQpsSeries(qps);
-      setP99Series(p99);
-      setAlertSummary(alerts);
-    } catch (error) {
-      if (mine !== seqRef.current) return;
-      showErrorToast(
-        error instanceof Error ? error.message : t("ops.overview.loadFailed"),
-      );
-    } finally {
-      if (mine === seqRef.current) setLoading(false);
-    }
-  }, [timeRange, t]);
+      try {
+        const [ovData, inv, qps, p99, alerts] = await Promise.all([
+          fetchMetricsOverview(win, ctrl.signal),
+          shouldLoadStatic
+            ? fetchPlatformInventory().catch(() => null)
+            : Promise.resolve(undefined),
+          fetchMetricTimeseries({ metric: "qps", ...win, step }, ctrl.signal).catch(
+            () => null,
+          ),
+          fetchMetricTimeseries(
+            { metric: "p99_latency_ms", ...win, step },
+            ctrl.signal,
+          ).catch(() => null),
+          shouldLoadStatic
+            ? fetchAlertSummary().catch(() => null)
+            : Promise.resolve(undefined),
+        ]);
+        if (mine !== seqRef.current || ctrl.signal.aborted) return;
+        setOverview(ovData ?? null);
+        if (inv !== undefined) setInventory(inv);
+        if (alerts !== undefined) setAlertSummary(alerts);
+        if (shouldLoadStatic) staticLoadedRef.current = true;
+        setQpsSeries(qps);
+        setP99Series(p99);
+      } catch (error) {
+        if (mine !== seqRef.current || ctrl.signal.aborted) return;
+        showErrorToast(
+          error instanceof Error ? error.message : t("ops.overview.loadFailed"),
+        );
+      } finally {
+        if (mine === seqRef.current && !ctrl.signal.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [chartWindow.start, chartWindow.end, t],
+  );
 
   useEffect(() => {
-    void reload();
+    void reload(false);
+    return () => abortRef.current?.abort();
   }, [reload]);
 
   const traffic = overview?.traffic ?? null;
@@ -398,7 +417,10 @@ export function OverviewPage() {
           className="xl:flex-nowrap"
           value={timeRange}
           onChange={setTimeRange}
-          onRefresh={() => void reload()}
+          onRefresh={() => {
+            setReloadTick((v) => v + 1);
+            void reload(true);
+          }}
           loading={loading}
           extra={
             isBiz ? (
@@ -719,34 +741,38 @@ export function OverviewPage() {
 
       {/* Security & Governance summary (Admin only) */}
       {isAdmin && chartWindow && (
-        <section className="space-y-2.5">
-          <h2 className="text-sm font-semibold text-foreground">
-            {t("ops.overview.sections.securityGov")}
-          </h2>
-          <SecurityGovSummary
-            start={chartWindow.start}
-            end={chartWindow.end}
-            reloadTick={reloadTick}
-          />
-        </section>
+        <LazyMountSection minHeight={120}>
+          <section className="space-y-2.5">
+            <h2 className="text-sm font-semibold text-foreground">
+              {t("ops.overview.sections.securityGov")}
+            </h2>
+            <SecurityGovSummary
+              start={chartWindow.start}
+              end={chartWindow.end}
+              reloadTick={reloadTick}
+            />
+          </section>
+        </LazyMountSection>
       )}
 
       {/* Insights: ProductTopN + RecentAnomalies + SloBudgetPanel */}
-      <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-foreground">
-          {t("ops.overview.sections.insight")}
-        </h2>
-        <ProductTopN window={chartWindow} reloadTick={reloadTick} />
-        {isBiz && (
-          <RecentAnomalies window={chartWindow} reloadTick={reloadTick} />
-        )}
-        <SloBudgetPanel
-          connected={overview?.error_budget_connected}
-          remaining={overview?.error_budget_remaining}
-          sloName={overview?.error_budget_slo}
-          reloadTick={reloadTick}
-        />
-      </section>
+      <LazyMountSection minHeight={360}>
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold text-foreground">
+            {t("ops.overview.sections.insight")}
+          </h2>
+          <ProductTopN window={chartWindow} reloadTick={reloadTick} />
+          {isBiz && (
+            <RecentAnomalies window={chartWindow} reloadTick={reloadTick} />
+          )}
+          <SloBudgetPanel
+            connected={overview?.error_budget_connected}
+            remaining={overview?.error_budget_remaining}
+            sloName={overview?.error_budget_slo}
+            reloadTick={reloadTick}
+          />
+        </section>
+      </LazyMountSection>
     </div>
   );
 }

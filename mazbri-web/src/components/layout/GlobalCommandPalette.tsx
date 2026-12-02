@@ -135,15 +135,6 @@ const SUB_VIEW_SPECS: readonly SubViewSpec[] = [
     keywords: ["host", "container", "docker", "cpu", "memory", "主机", "容器"],
   },
   {
-    id: "sub-pipeline-control",
-    zh: "数据管道 · 控制面",
-    en: "Data Pipelines · Control Plane",
-    path: "/ops/pipeline?tab=control",
-    icon: Workflow,
-    roles: ROLES_BIZ,
-    keywords: ["pipeline", "control", "reload", "控制面", "热更新"],
-  },
-  {
     id: "sub-pipeline-storage",
     zh: "数据管道 · 消息与存储",
     en: "Data Pipelines · Messaging & Storage",

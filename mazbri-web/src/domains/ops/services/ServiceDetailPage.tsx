@@ -11,6 +11,7 @@ import {
   Card,
   EmptyState,
   EntityDetailLayout,
+  LazyMountSection,
   Select,
   StatCard,
   cn,
@@ -36,7 +37,7 @@ import {
 import { buildServiceDetailRoute } from "@/utils/ops/services-link";
 import { showErrorToast } from "@/utils/ui/message-guard";
 import { OpsTimeBar } from "../shared/OpsTimeBar";
-import { toLocationHref, useOpsTimeRangeUrl } from "../shared/opsHelpers";
+import { resolveStep, toLocationHref, useOpsTimeRangeUrl } from "../shared/opsHelpers";
 
 const USE_METRIC_KEYS = [
   "process_cpu_cores",
@@ -56,6 +57,8 @@ export function ServiceDetailPage() {
 
   const serviceKey = (params.service ?? "").trim();
   const [loading, setLoading] = useState(false);
+  const [secondaryLoading, setSecondaryLoading] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   const [allAppRows, setAllAppRows] = useState<ServiceHealthRow[]>([]);
   const [row, setRow] = useState<ServiceHealthRow | null>(null);
@@ -109,32 +112,49 @@ export function ServiceDetailPage() {
 
   const reload = useCallback(async () => {
     if (!serviceKey) return;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     const mine = ++seqRef.current;
+    const step = resolveStep(Math.max(60, timeRange.end - timeRange.start));
     setLoading(true);
+    setSecondaryLoading(true);
     try {
       const [healthRows, catalog, qps, errors, latency] = await Promise.all([
         fetchServicesHealth(),
         fetchMetricsCatalog(),
-        fetchMetricTimeseries({
-          metric: "service_qps",
-          start: timeRange.start,
-          end: timeRange.end,
-          service: serviceKey,
-        }).catch(() => null),
-        fetchMetricTimeseries({
-          metric: "error_rate",
-          start: timeRange.start,
-          end: timeRange.end,
-          service: serviceKey,
-        }).catch(() => null),
-        fetchMetricTimeseries({
-          metric: "p95_latency_ms",
-          start: timeRange.start,
-          end: timeRange.end,
-          service: serviceKey,
-        }).catch(() => null),
+        fetchMetricTimeseries(
+          {
+            metric: "service_qps",
+            start: timeRange.start,
+            end: timeRange.end,
+            step,
+            service: serviceKey,
+          },
+          ctrl.signal,
+        ).catch(() => null),
+        fetchMetricTimeseries(
+          {
+            metric: "error_rate",
+            start: timeRange.start,
+            end: timeRange.end,
+            step,
+            service: serviceKey,
+          },
+          ctrl.signal,
+        ).catch(() => null),
+        fetchMetricTimeseries(
+          {
+            metric: "p95_latency_ms",
+            start: timeRange.start,
+            end: timeRange.end,
+            step,
+            service: serviceKey,
+          },
+          ctrl.signal,
+        ).catch(() => null),
       ]);
-      if (mine !== seqRef.current) return;
+      if (mine !== seqRef.current || ctrl.signal.aborted) return;
 
       const metricsList = catalog.metrics ?? [];
       setAllAppRows(filterRowsByGroup(healthRows ?? [], "apps"));
@@ -145,6 +165,7 @@ export function ServiceDetailPage() {
       setQpsSeries(qps);
       setErrorSeries(errors);
       setLatencySeries(latency);
+      setLoading(false);
 
       const resolvedUse = USE_METRIC_KEYS.map((key) =>
         metricsList.find((m) => m.key === key),
@@ -154,46 +175,59 @@ export function ServiceDetailPage() {
         .filter((m) => m.key.startsWith(specificPrefix))
         .slice(0, 9);
 
-      const [useEntries, specEntries] = await Promise.all([
-        Promise.all(
-          resolvedUse.map(async (item) => {
-            const data = await fetchMetricTimeseries({
+      const allSecondary = [...resolvedUse, ...resolvedSpecific];
+      const results = new Map<string, MetricSeries | null>();
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < allSecondary.length && !ctrl.signal.aborted) {
+          const item = allSecondary[cursor++];
+          if (!item) break;
+          const data = await fetchMetricTimeseries(
+            {
               metric: item.key,
               start: timeRange.start,
               end: timeRange.end,
+              step,
               service: serviceKey,
-            }).catch(() => null);
-            return [item.key, data] as const;
-          }),
+            },
+            ctrl.signal,
+          ).catch(() => null);
+          results.set(item.key, data);
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(4, allSecondary.length) }, () =>
+          worker(),
         ),
-        Promise.all(
-          resolvedSpecific.map(async (item) => {
-            const data = await fetchMetricTimeseries({
-              metric: item.key,
-              start: timeRange.start,
-              end: timeRange.end,
-              service: serviceKey,
-            }).catch(() => null);
-            return [item.key, data] as const;
-          }),
-        ),
-      ]);
+      );
 
-      if (mine !== seqRef.current) return;
-      setUseSeries(Object.fromEntries(useEntries));
-      setSpecificSeries(Object.fromEntries(specEntries));
+      if (mine !== seqRef.current || ctrl.signal.aborted) return;
+      setUseSeries(
+        Object.fromEntries(
+          resolvedUse.map((m) => [m.key, results.get(m.key) ?? null]),
+        ),
+      );
+      setSpecificSeries(
+        Object.fromEntries(
+          resolvedSpecific.map((m) => [m.key, results.get(m.key) ?? null]),
+        ),
+      );
     } catch (error) {
-      if (mine !== seqRef.current) return;
+      if (mine !== seqRef.current || ctrl.signal.aborted) return;
       showErrorToast(
         error instanceof Error ? error.message : t("ops.services.loadFailed"),
       );
     } finally {
-      if (mine === seqRef.current) setLoading(false);
+      if (mine === seqRef.current && !ctrl.signal.aborted) {
+        setLoading(false);
+        setSecondaryLoading(false);
+      }
     }
   }, [serviceKey, timeRange.start, timeRange.end, specificPrefix, t]);
 
   useEffect(() => {
     void reload();
+    return () => abortRef.current?.abort();
   }, [reload]);
 
   const serviceOptions = useMemo<SelectOptionItem[]>(() => {
@@ -360,6 +394,7 @@ export function ServiceDetailPage() {
       </section>
 
       {/* Resource Saturation (USE) */}
+      <LazyMountSection minHeight={240}>
       <section className="space-y-2.5">
         <h2 className="text-sm font-semibold text-foreground">
           {t("ops.services.detail.useTitle")}
@@ -371,8 +406,8 @@ export function ServiceDetailPage() {
               <ChartCard
                 key={item.key}
                 title={item.label}
-                loading={loading}
-                empty={!loading && isMetricSeriesEmpty(data)}
+                loading={secondaryLoading}
+                empty={!secondaryLoading && isMetricSeriesEmpty(data)}
                 emptyText={t("ops.charts.empty")}
                 height={200}
               >
@@ -390,7 +425,10 @@ export function ServiceDetailPage() {
         </div>
       </section>
 
+      </LazyMountSection>
+
       {/* Service-Specific Metrics */}
+      <LazyMountSection minHeight={240}>
       <section className="space-y-2.5">
         <h2 className="text-sm font-semibold text-foreground">
           {t("ops.services.detail.specific")}
@@ -407,8 +445,8 @@ export function ServiceDetailPage() {
                 <ChartCard
                   key={item.key}
                   title={item.label}
-                  loading={loading}
-                  empty={!loading && isMetricSeriesEmpty(data)}
+                  loading={secondaryLoading}
+                  empty={!secondaryLoading && isMetricSeriesEmpty(data)}
                   emptyText={t("ops.charts.empty")}
                   height={200}
                 >
@@ -423,6 +461,7 @@ export function ServiceDetailPage() {
           </div>
         )}
       </section>
+      </LazyMountSection>
     </EntityDetailLayout>
   );
 }

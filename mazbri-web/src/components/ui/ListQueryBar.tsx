@@ -1,5 +1,6 @@
 import React, {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -44,6 +45,7 @@ import {
 import { showWarningToast } from "@/utils/ui/message-guard";
 import { cn } from "./cn";
 import { Popover } from "./primitives";
+import { DataTableLiveContext } from "./tableSort";
 
 const LIVE_COMMIT_MS = 380;
 
@@ -53,6 +55,7 @@ export interface StructuredFilterBarProps {
   filters: readonly ListFilter[];
   onFiltersChange: (next: ListFilter[]) => void;
   catalog: ResourceFilterCatalog;
+  data?: readonly Record<string, unknown>[];
   placeholder?: string;
   onSearch: () => void;
   className?: string;
@@ -87,12 +90,15 @@ export function StructuredFilterBar({
   filters,
   onFiltersChange,
   catalog,
+  data,
   placeholder,
   onSearch,
   className,
   liveCommit = true,
 }: StructuredFilterBarProps) {
   const { t } = useT();
+  const liveTable = useContext(DataTableLiveContext);
+  const effectiveRows = data ?? liveTable?.data;
 
   const [draftText, setDraftText] = useState("");
   const [suggestOpen, setSuggestOpen] = useState(false);
@@ -300,12 +306,29 @@ export function StructuredFilterBar({
     ? ""
     : placeholder?.trim() || defaultCatalogPlaceholder;
 
+  const prevResourceRef = useRef(catalog.resource);
+  useEffect(() => {
+    if (prevResourceRef.current === catalog.resource) return;
+    prevResourceRef.current = catalog.resource;
+    clearLiveCommitTimer();
+    setDraftText("");
+    setParseError(null);
+    setOverflowOpen(false);
+    setSuggestIndex(-1);
+    const allowed = new Set(catalog.fields.map((f) => f.field));
+    const pruned = filtersRef.current.filter((f) => allowed.has(f.field));
+    if (pruned.length !== filtersRef.current.length) {
+      onFiltersChange(pruned);
+    }
+  }, [catalog.resource, catalog.fields, clearLiveCommitTimer, onFiltersChange]);
+
   const suggestItems = useMemo<SuggestItem[]>(() => {
     if (!suggestOpen) return [];
     return buildSuggestItems({
       catalog,
       t: translateKey,
       draftText,
+      rows: effectiveRows,
       opLabel: resolveOpLabel,
       opDetail: resolveOpDetail,
       maps: aliasMaps,
@@ -314,6 +337,7 @@ export function StructuredFilterBar({
     aliasMaps,
     catalog,
     draftText,
+    effectiveRows,
     resolveOpDetail,
     resolveOpLabel,
     suggestOpen,

@@ -1,10 +1,30 @@
+import { lazy } from "react";
 import type { RouteObject } from "react-router";
-import { AuditLogsPage } from "./audit-logs/AuditLogsPage";
-import { CertificatesPage } from "./certificates/CertificatesPage";
-import { ConfigCenterPage } from "./config-center/ConfigCenterPage";
 import { AdminRouteGuard } from "./shared/AdminRouteGuard";
-import { SystemSettingsPage } from "./system/SystemSettingsPage";
-import { UsersPage } from "./users/UsersPage";
+
+const UsersPage = lazy(() =>
+  import("./users/UsersPage").then((m) => ({ default: m.UsersPage })),
+);
+const CertificatesPage = lazy(() =>
+  import("./certificates/CertificatesPage").then((m) => ({
+    default: m.CertificatesPage,
+  })),
+);
+const SystemSettingsPage = lazy(() =>
+  import("./system/SystemSettingsPage").then((m) => ({
+    default: m.SystemSettingsPage,
+  })),
+);
+const AuditLogsPage = lazy(() =>
+  import("./audit-logs/AuditLogsPage").then((m) => ({
+    default: m.AuditLogsPage,
+  })),
+);
+const ConfigCenterPage = lazy(() =>
+  import("./config-center/ConfigCenterPage").then((m) => ({
+    default: m.ConfigCenterPage,
+  })),
+);
 
 export const controlPanelRoutes: RouteObject[] = [
   {

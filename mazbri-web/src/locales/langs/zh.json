@@ -876,7 +876,6 @@
       "opsNodes": "应用节点",
       "opsPipeline": "数据管道",
       "pipelineBilling": "计费管道",
-      "pipelineControl": "控制面",
       "pipelineStorage": "消息与存储"
     }
   },

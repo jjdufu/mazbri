@@ -1,9 +1,12 @@
-import type { ReactNode } from "react";
+import { lazy, type ReactNode } from "react";
 import { Navigate, type RouteObject } from "react-router";
 import { useAuthStore } from "@/stores/auth";
 import type { AdminRole } from "@/types/api";
 import { ROLES_BIZ, canAccessRoles } from "@/utils/ops/roles";
-import { BillingHubPage } from "./BillingHubPage";
+
+const BillingHubPage = lazy(() =>
+  import("./BillingHubPage").then((m) => ({ default: m.BillingHubPage })),
+);
 
 function RequireBillingRole({
   allowedRoles,

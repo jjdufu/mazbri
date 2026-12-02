@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import type { EChartsCoreOption } from "echarts";
+import type { EChartsCoreOption } from "echarts/core";
 import {
   ChevronDown,
   ChevronRight,
@@ -28,8 +28,12 @@ import {
   EmptyState,
   Pagination,
   Popover,
+  SortableHeaderLabel,
   Tooltip,
   cn,
+  compareSortableValues,
+  nextSortState,
+  type TableSortState,
 } from "@/components/ui";
 import {
   fetchCallHistogram,
@@ -281,6 +285,7 @@ export function CallMonitorPanel({
 
   const [loading, setLoading] = useState(false);
   const [tableData, setTableData] = useState<CallMonitorItem[]>([]);
+  const [sortState, setSortState] = useState<TableSortState | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(
     () => new Set(),
   );
@@ -495,10 +500,15 @@ export function CallMonitorPanel({
   );
 
   useEffect(() => {
+    const allowedFields = new Set(listCatalog.fields.map((f) => f.field));
+    const validFilters = filters.filter((f) => allowedFields.has(f.field));
+    if (validFilters.length !== filters.length) {
+      setFilters(validFilters);
+    }
     setPage(1);
     setExpandedKeys(new Set());
-    void loadAll(1, pageSize, q, filters);
-  }, [mode, timeRange.start, timeRange.end, reloadTick]);
+    void loadAll(1, pageSize, q, validFilters);
+  }, [mode, listCatalog, timeRange.start, timeRange.end, reloadTick]);
 
   const triggerSearch = (nextQ = q, nextFilters = filters) => {
     setPage(1);
@@ -877,6 +887,88 @@ export function CallMonitorPanel({
       ? t("operations.monitoring.placeholders.upstream")
       : t("operations.monitoring.placeholders.customer");
 
+  const toggleColumnSort = useCallback((colId: string) => {
+    setSortState((prev) => nextSortState(prev, colId));
+  }, []);
+
+  const sortedRows = useMemo(() => {
+    const indexed = tableData.map((row, originalIndex) => ({
+      row,
+      originalIndex,
+      rowKey: row.serial_no
+        ? `${row.serial_no}-${row.response_time ?? originalIndex}`
+        : `idx-${originalIndex}`,
+    }));
+    if (!sortState) return indexed;
+
+    const getSortVal = (row: CallMonitorItem): unknown => {
+      switch (sortState.id) {
+        case "response_time":
+          return row.timestamp ?? row.response_time;
+        case "status_code":
+          return row.status_code;
+        case "latency":
+          return mode === "customer"
+            ? row.duration_us
+            : row.upstream_service_time_us;
+        case "upstream_latency":
+          return row.upstream_service_time_us;
+        case "internal_latency":
+          return row.internal_us;
+        case "party":
+          return mode === "customer"
+            ? row.tenant_name || row.tenant_id
+            : row.supplier || row.supplier_name;
+        case "channel":
+          return channelText(row);
+        case "serial_no":
+          return row.serial_no;
+        case "request_ip":
+          return row.request_ip || row.client_ip;
+        default:
+          return null;
+      }
+    };
+
+    return [...indexed].sort((a, b) => {
+      const cmp = compareSortableValues(
+        getSortVal(a.row),
+        getSortVal(b.row),
+        sortState.order,
+      );
+      return cmp !== 0 ? cmp : a.originalIndex - b.originalIndex;
+    });
+  }, [tableData, sortState, mode, t]);
+
+  const renderSortTh = (
+    colId: string,
+    label: React.ReactNode,
+    align: "left" | "right" = "left",
+  ) => {
+    const order = sortState?.id === colId ? sortState.order : null;
+    return (
+      <th
+        aria-sort={
+          order === "asc"
+            ? "ascending"
+            : order === "desc"
+              ? "descending"
+              : "none"
+        }
+        onClick={() => toggleColumnSort(colId)}
+        className={cn(
+          "group/th h-9 px-2 font-medium whitespace-nowrap select-none border-b border-border bg-[var(--table-thead-card-bg)] cursor-pointer transition-colors hover:text-foreground",
+          align === "right" ? "text-right" : "text-left",
+          order && "text-foreground",
+        )}
+      >
+        <SortableHeaderLabel sortOrder={order} align={align}>
+          {label}
+        </SortableHeaderLabel>
+      </th>
+    );
+  };
+
   const histogramEmpty =
     histogram !== null && !histogramLoading && histogram.total === 0;
 
@@ -932,6 +1024,7 @@ export function CallMonitorPanel({
               filters={filters}
               onFiltersChange={setFilters}
               catalog={listCatalog}
+              data={tableData as unknown as readonly Record<string, unknown>[]}
               placeholder={queryPlaceholder}
               onSearch={() => triggerSearch()}
             />
@@ -1023,53 +1116,63 @@ export function CallMonitorPanel({
                 <thead className="sticky top-0 z-10">
                   <tr className="text-muted-foreground">
                     <th className="h-9 w-9 px-2 text-center border-b border-border bg-[var(--table-thead-card-bg)]" />
-                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {t("operations.monitoring.columns.responseTime")}
-                    </th>
-                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {t("operations.monitoring.columns.statusCode")}
-                    </th>
-                    <th className="h-9 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {mode === "customer"
+                    {renderSortTh(
+                      "response_time",
+                      t("operations.monitoring.columns.responseTime"),
+                    )}
+                    {renderSortTh(
+                      "status_code",
+                      t("operations.monitoring.columns.statusCode"),
+                    )}
+                    {renderSortTh(
+                      "latency",
+                      mode === "customer"
                         ? t("operations.monitoring.columns.customerLatency")
-                        : t("operations.monitoring.columns.upstreamLatency")}
-                    </th>
+                        : t("operations.monitoring.columns.upstreamLatency"),
+                      "right",
+                    )}
                     {mode === "customer" && (
                       <>
-                        <th className="h-9 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                          {t("operations.monitoring.columns.upstreamLatency")}
-                        </th>
-                        <th className="h-9 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                          {t("operations.monitoring.columns.internalLatency")}
-                        </th>
+                        {renderSortTh(
+                          "upstream_latency",
+                          t("operations.monitoring.columns.upstreamLatency"),
+                          "right",
+                        )}
+                        {renderSortTh(
+                          "internal_latency",
+                          t("operations.monitoring.columns.internalLatency"),
+                          "right",
+                        )}
                       </>
                     )}
-                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {mode === "customer"
+                    {renderSortTh(
+                      "party",
+                      mode === "customer"
                         ? t("operations.monitoring.columns.tenantName")
-                        : t("operations.monitoring.columns.supplier")}
-                    </th>
-                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {mode === "upstream"
-                        ? t("operations.monitoring.columns.channelNameUpstream")
-                        : t("operations.monitoring.columns.channelName")}
-                    </th>
-                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {t("operations.monitoring.columns.serialNo")}
-                    </th>
-                    {mode === "customer" && (
-                      <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                        {t("operations.monitoring.columns.requestIp")}
-                      </th>
+                        : t("operations.monitoring.columns.supplier"),
                     )}
+                    {renderSortTh(
+                      "channel",
+                      mode === "upstream"
+                        ? t("operations.monitoring.columns.channelNameUpstream")
+                        : t("operations.monitoring.columns.channelName"),
+                    )}
+                    {renderSortTh(
+                      "serial_no",
+                      t("operations.monitoring.columns.serialNo"),
+                    )}
+                    {mode === "customer" &&
+                      renderSortTh(
+                        "request_ip",
+                        t("operations.monitoring.columns.requestIp"),
+                      )}
                     <th className="h-9 w-14 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                       {t("common.fields.operations")}
                     </th>
                   </tr>
                 </thead>
                 <tbody className="[&>tr:not(:last-child)>td]:border-b [&>tr:not(:last-child)>td]:border-border-subtle">
-                  {tableData.map((row, idx) => {
-                    const rowKey = `${row.serial_no || idx}-${idx}`;
+                  {sortedRows.map(({ row, rowKey }) => {
                     const expanded = expandedKeys.has(rowKey);
                     const rowTs = row.timestamp ?? row.response_time;
                     const tip = channelTooltip(row);

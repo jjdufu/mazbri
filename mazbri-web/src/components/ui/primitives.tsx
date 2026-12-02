@@ -1657,12 +1657,31 @@ export function Popover({
     const el = rootRef.current;
     if (!el || typeof window === "undefined") return;
     const rect = el.getBoundingClientRect();
-    const top = Math.round(rect.bottom + 6);
+    const contentEl = contentRef.current;
+    const contentHeight = contentEl?.offsetHeight ?? 0;
+    const contentWidth = contentEl?.offsetWidth ?? 0;
+
+    let top = Math.round(rect.bottom + 6);
+    if (contentHeight > 0 && top + contentHeight > window.innerHeight - 8) {
+      const flipped = Math.round(rect.top - contentHeight - 6);
+      top =
+        flipped >= 8
+          ? flipped
+          : Math.max(8, Math.round(window.innerHeight - contentHeight - 8));
+    }
+
     if (align === "right") {
-      const right = Math.max(8, Math.round(window.innerWidth - rect.right));
+      const maxRight =
+        contentWidth > 0 ? Math.max(8, window.innerWidth - contentWidth - 8) : Infinity;
+      const right = Math.min(
+        maxRight,
+        Math.max(8, Math.round(window.innerWidth - rect.right)),
+      );
       setCoords({ top, right });
     } else {
-      const left = Math.max(8, Math.round(rect.left));
+      const maxLeft =
+        contentWidth > 0 ? Math.max(8, window.innerWidth - contentWidth - 8) : Infinity;
+      const left = Math.min(maxLeft, Math.max(8, Math.round(rect.left)));
       setCoords({ top, left });
     }
   }, [align]);
@@ -1673,6 +1692,7 @@ export function Popover({
       return;
     }
     updateCoords();
+    const rafId = requestAnimationFrame(() => updateCoords());
     const onDown = (ev: MouseEvent) => {
       const target = ev.target as Node | null;
       if (
@@ -1695,6 +1715,7 @@ export function Popover({
     window.addEventListener("resize", onViewportChange);
     window.addEventListener("scroll", onViewportChange, true);
     return () => {
+      cancelAnimationFrame(rafId);
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", onViewportChange);

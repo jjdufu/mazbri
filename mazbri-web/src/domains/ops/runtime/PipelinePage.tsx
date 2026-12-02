@@ -14,14 +14,12 @@ import {
   useOpsTimeRangeUrl,
 } from "../shared/opsHelpers";
 import { BillingPipelinePanel } from "./BillingPipelinePanel";
-import { ControlPlanePipelinePanel } from "./ControlPlanePipelinePanel";
 import { InfraMetricsPanel } from "./InfraMetricsPanel";
 
 type PipelineTabId = MergedTabId<"pipeline">;
 
 const LABEL_MAP: Record<PipelineTabId, string> = {
   billing: "menus.mazbri.pipelineBilling",
-  control: "menus.mazbri.pipelineControl",
   storage: "menus.mazbri.pipelineStorage",
 };
 
@@ -76,13 +74,6 @@ export function PipelinePage() {
 
       {activeTab === "billing" && isBiz && (
         <BillingPipelinePanel
-          timeRange={timeRange}
-          reloadTick={reloadTick}
-        />
-      )}
-
-      {activeTab === "control" && isBiz && (
-        <ControlPlanePipelinePanel
           timeRange={timeRange}
           reloadTick={reloadTick}
         />

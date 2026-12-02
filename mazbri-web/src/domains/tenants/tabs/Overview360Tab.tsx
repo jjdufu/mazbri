@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { EChartsCoreOption } from "echarts";
+import type { EChartsCoreOption } from "echarts/core";
 import {
   Activity,
   AlertCircle,
@@ -635,7 +635,7 @@ export function Overview360Tab({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border-subtle/50">
-                    {errorTableRows.map((row) => (
+                    {topErrors.map((row) => (
                       <tr
                         key={row.error_code}
                         className="transition-colors hover:bg-hover-bg/60"

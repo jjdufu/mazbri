@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo } from "react";
-import type { ECharts, EChartsCoreOption } from "echarts";
+import type { EChartsCoreOption } from "echarts/core";
 import { useT } from "@/locales";
 import type { MetricSeries } from "@/types/api/monitoring";
 import { seriesLegendName } from "@/utils/ops/metric-series";
@@ -12,6 +12,7 @@ import {
   formatChartTooltipTime,
   inferChartUnitType,
   type ChartThemeTokens,
+  type EChartsInstance,
   type OpsChartUnitType,
 } from "./EChartBox";
 
@@ -267,7 +268,7 @@ export function MetricSeriesChart({
   );
 
   const handleZrClick = useCallback(
-    (offsetX: number, offsetY: number, chart: ECharts) => {
+    (offsetX: number, offsetY: number, chart: EChartsInstance) => {
       if (!onPointClick) return;
       if (!chart.containPixel({ gridIndex: 0 }, [offsetX, offsetY])) return;
       const converted = chart.convertFromPixel({ gridIndex: 0 }, [

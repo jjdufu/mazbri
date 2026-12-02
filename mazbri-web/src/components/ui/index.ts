@@ -54,6 +54,8 @@ export {
 
 export {
   DataTablePage,
+  SortableHeaderLabel,
+  type SortableHeaderLabelProps,
   type DataTableColumn,
   type DataTablePageProps,
 } from "./DataTablePage";
@@ -108,7 +110,9 @@ export {
 export { FormDrawer, type FormDrawerProps } from "./FormDrawer";
 
 export {
+  DatePicker,
   DateRangePicker,
+  type DatePickerProps,
   type DateRangePickerProps,
   type DateRangePreset,
   type DateRangeValue,
@@ -139,3 +143,17 @@ export {
   type StructuredFilterBarProps as ListQueryBarProps,
   type StructuredFilterBarProps,
 } from "./ListQueryBar";
+
+export {
+  DataTableLiveContext,
+  compareSortableValues,
+  nextSortState,
+  type DataTableLiveContextValue,
+  type TableSortOrder,
+  type TableSortState,
+} from "./tableSort";
+
+export {
+  LazyMountSection,
+  type LazyMountSectionProps,
+} from "./LazyMountSection";

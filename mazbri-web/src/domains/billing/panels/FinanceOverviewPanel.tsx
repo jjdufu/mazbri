@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import type { EChartsCoreOption } from "echarts";
+import type { EChartsCoreOption } from "echarts/core";
 import {
   AlertTriangle,
   CircleDollarSign,
@@ -24,12 +24,13 @@ import {
   type ChartThemeTokens,
 } from "@/components/charts";
 import {
-  EmptyState,
+  DataTablePage,
   EntityDetailCard,
   StatCard,
   StatusBadge,
   Tooltip,
   cn,
+  type DataTableColumn,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { getStatusLabel } from "@/utils/display-labels";
@@ -69,7 +70,7 @@ export function FinanceOverviewPanel({
       const [ov, rk, bal] = await Promise.all([
         fetchFinanceOverview(days, controller.signal),
         fetchFinanceRanks(days, 10, controller.signal),
-        fetchFinanceBalances(50, controller.signal),
+        fetchFinanceBalances(200, controller.signal),
       ]);
       if (controller.signal.aborted) return;
       setOverview(ov);
@@ -349,267 +350,310 @@ export function FinanceOverviewPanel({
         />
       </ChartCard>
 
-      {/* 3 Rankings Grid */}
+      {/* 3 Rankings Grid (Top 10 each) */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        {/* Tenant Rank */}
         <EntityDetailCard
           title={t("ops.finance.rankTenant")}
           bodyClassName="p-0"
         >
-          {(ranks?.by_tenant ?? []).length === 0 ? (
-            <div className="p-4">
-              <EmptyState title={t("common.feedback.noData")} />
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs text-foreground">
-                <thead>
-                  <tr className="border-b border-border-subtle text-muted-foreground">
-                    <th className="h-8 px-3 text-left font-medium">
-                      {t("ops.finance.tenantName")}
-                    </th>
-                    <th className="h-8 px-2.5 text-left font-medium">
-                      {t("ops.finance.tenantCode")}
-                    </th>
-                    <th className="h-8 px-3 text-right font-medium">
-                      {t("ops.finance.revenue")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-subtle">
-                  {(ranks?.by_tenant ?? []).map((row) => (
-                    <tr
-                      key={row.key}
-                      onClick={
-                        row.tenant_code
-                          ? () =>
-                              navigate(
-                                `/operations/tenants/${row.tenant_code}?tab=account`,
-                              )
-                          : undefined
-                      }
-                      className={cn(
-                        "transition-colors hover:bg-hover-bg/75",
-                        row.tenant_code && "cursor-pointer",
-                      )}
-                    >
-                      <td className="px-3 py-2 font-medium truncate max-w-[140px]">
-                        {rankName(row)}
-                      </td>
-                      <td className="px-2.5 py-2 font-mono-tech text-muted-foreground">
-                        {row.tenant_code?.trim() || EMPTY_PLACEHOLDER}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
-                        {formatMoney(row.revenue)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <DataTablePage<FinanceRankRow>
+            embedded
+            paginated={false}
+            loading={loading}
+            data={(ranks?.by_tenant ?? []).slice(0, 10)}
+            getRowId={(r) => r.key}
+            emptyText={t("common.feedback.noData")}
+            onRowClick={(row) => {
+              if (row.tenant_code) {
+                void navigate(
+                  `/operations/tenants/${row.tenant_code}?tab=account`,
+                );
+              }
+            }}
+            columns={[
+              {
+                id: "tenant_name",
+                header: t("ops.finance.tenantName"),
+                sortValue: (row) => rankName(row),
+                textValue: (row) => rankName(row),
+                cell: (row) => (
+                  <span className="font-medium truncate block max-w-[140px]">
+                    {rankName(row)}
+                  </span>
+                ),
+              },
+              {
+                id: "tenant_code",
+                header: t("ops.finance.tenantCode"),
+                sortValue: (row) => row.tenant_code?.trim() || "",
+                textValue: (row) =>
+                  row.tenant_code?.trim() || EMPTY_PLACEHOLDER,
+                cell: (row) => (
+                  <span className="font-mono-tech text-muted-foreground">
+                    {row.tenant_code?.trim() || EMPTY_PLACEHOLDER}
+                  </span>
+                ),
+              },
+              {
+                id: "revenue",
+                header: t("ops.finance.revenue"),
+                align: "right",
+                sortValue: (row) => Number(row.revenue) || 0,
+                textValue: (row) => formatMoney(row.revenue),
+                cell: (row) => (
+                  <span className="font-mono-tech tabular-nums">
+                    {formatMoney(row.revenue)}
+                  </span>
+                ),
+              },
+            ]}
+          />
         </EntityDetailCard>
 
-        {/* Product Rank */}
         <EntityDetailCard
           title={t("ops.finance.rankProduct")}
           bodyClassName="p-0"
         >
-          {(ranks?.by_product ?? []).length === 0 ? (
-            <div className="p-4">
-              <EmptyState title={t("common.feedback.noData")} />
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs text-foreground">
-                <thead>
-                  <tr className="border-b border-border-subtle text-muted-foreground">
-                    <th className="h-8 px-3 text-left font-medium">
-                      {t("ops.finance.productName")}
-                    </th>
-                    <th className="h-8 px-3 text-right font-medium">
-                      {t("ops.finance.revenue")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-subtle">
-                  {(ranks?.by_product ?? []).map((row) => (
-                    <tr
-                      key={row.key}
-                      className="transition-colors hover:bg-hover-bg/75"
-                    >
-                      <td className="px-3 py-2 font-medium truncate max-w-[200px]">
-                        {rankName(row)}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
-                        {formatMoney(row.revenue)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <DataTablePage<FinanceRankRow>
+            embedded
+            paginated={false}
+            loading={loading}
+            data={(ranks?.by_product ?? []).slice(0, 10)}
+            getRowId={(r) => r.key}
+            emptyText={t("common.feedback.noData")}
+            columns={[
+              {
+                id: "product_name",
+                header: t("ops.finance.productName"),
+                sortValue: (row) => rankName(row),
+                textValue: (row) => rankName(row),
+                cell: (row) => (
+                  <span className="font-medium truncate block max-w-[200px]">
+                    {rankName(row)}
+                  </span>
+                ),
+              },
+              {
+                id: "revenue",
+                header: t("ops.finance.revenue"),
+                align: "right",
+                sortValue: (row) => Number(row.revenue) || 0,
+                textValue: (row) => formatMoney(row.revenue),
+                cell: (row) => (
+                  <span className="font-mono-tech tabular-nums">
+                    {formatMoney(row.revenue)}
+                  </span>
+                ),
+              },
+            ]}
+          />
         </EntityDetailCard>
 
-        {/* Supplier Rank */}
         <EntityDetailCard
           title={t("ops.finance.rankSupplier")}
           bodyClassName="p-0"
         >
-          {(ranks?.by_supplier ?? []).length === 0 ? (
-            <div className="p-4">
-              <EmptyState title={t("common.feedback.noData")} />
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs text-foreground">
-                <thead>
-                  <tr className="border-b border-border-subtle text-muted-foreground">
-                    <th className="h-8 px-3 text-left font-medium">
-                      {t("ops.finance.supplierName")}
-                    </th>
-                    <th className="h-8 px-3 text-right font-medium">
-                      {t("ops.finance.cost")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-subtle">
-                  {(ranks?.by_supplier ?? []).map((row) => (
-                    <tr
-                      key={row.key}
-                      className="transition-colors hover:bg-hover-bg/75"
-                    >
-                      <td className="px-3 py-2 font-medium truncate max-w-[200px]">
-                        {rankName(row)}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
-                        {moneyOrDash(row.cost, row.cost_status)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <DataTablePage<FinanceRankRow>
+            embedded
+            paginated={false}
+            loading={loading}
+            data={(ranks?.by_supplier ?? []).slice(0, 10)}
+            getRowId={(r) => r.key}
+            emptyText={t("common.feedback.noData")}
+            columns={[
+              {
+                id: "supplier_name",
+                header: t("ops.finance.supplierName"),
+                sortValue: (row) => rankName(row),
+                textValue: (row) => rankName(row),
+                cell: (row) => (
+                  <span className="font-medium truncate block max-w-[200px]">
+                    {rankName(row)}
+                  </span>
+                ),
+              },
+              {
+                id: "cost",
+                header: t("ops.finance.cost"),
+                align: "right",
+                sortValue: (row) =>
+                  row.cost_status === "unavailable"
+                    ? null
+                    : Number(row.cost) || 0,
+                textValue: (row) => moneyOrDash(row.cost, row.cost_status),
+                cell: (row) => (
+                  <span className="font-mono-tech tabular-nums">
+                    {moneyOrDash(row.cost, row.cost_status)}
+                  </span>
+                ),
+              },
+            ]}
+          />
         </EntityDetailCard>
       </div>
 
-      {/* Balances & Days Remaining Table */}
+      {/* Balances & Days Remaining Table (auto-paginated via DataTablePage) */}
       <EntityDetailCard title={t("ops.finance.balances")} bodyClassName="p-0">
-        {balances.length === 0 ? (
-          <div className="p-4">
-            <EmptyState title={t("common.feedback.noData")} />
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs text-foreground">
-              <thead>
-                <tr className="border-b border-border-subtle text-muted-foreground">
-                  <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
-                    {t("ops.finance.tenantName")}
-                  </th>
-                  <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
-                    {t("ops.finance.tenantCode")}
-                  </th>
-                  <th className="h-9 px-3 text-right font-medium whitespace-nowrap">
-                    {t("ops.finance.cashBalance")}
-                  </th>
-                  <th className="h-9 px-3 text-right font-medium whitespace-nowrap">
-                    {t("ops.finance.creditLimit")}
-                  </th>
-                  <th className="h-9 px-3 text-right font-medium whitespace-nowrap">
-                    <span className="inline-flex items-center justify-end gap-1">
-                      <span>{t("ops.finance.available")}</span>
-                      <Tooltip content={t("ops.finance.availableTooltip")}>
-                        <span className="inline-flex text-muted-foreground hover:text-foreground cursor-help">
-                          <HelpCircle className="h-3.5 w-3.5" />
-                        </span>
-                      </Tooltip>
-                    </span>
-                  </th>
-                  <th className="h-9 px-3 text-right font-medium whitespace-nowrap">
-                    {t("ops.finance.recharge")}
-                  </th>
-                  <th className="h-9 px-3 text-right font-medium whitespace-nowrap">
-                    {t("ops.finance.avgSpend")}
-                  </th>
-                  <th className="h-9 px-3 text-right font-medium whitespace-nowrap">
-                    {t("ops.finance.daysLeft")}
-                  </th>
-                  <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
-                    {t("ops.finance.status")}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-subtle">
-                {balances.map((row) => {
-                  const displayName =
-                    row.tenant_name?.trim() ||
-                    row.tenant_code?.trim() ||
-                    t("ops.finance.unnamed");
+        <DataTablePage<BalanceRow>
+          embedded
+          loading={loading}
+          data={balances}
+          getRowId={(r) => r.tenant_id}
+          emptyText={t("common.feedback.noData")}
+          onRowClick={(row) => {
+            if (row.tenant_code) {
+              void navigate(
+                `/operations/tenants/${row.tenant_code}?tab=account`,
+              );
+            }
+          }}
+          columns={
+            [
+              {
+                id: "tenant_name",
+                header: t("ops.finance.tenantName"),
+                sortValue: (row) =>
+                  row.tenant_name?.trim() ||
+                  row.tenant_code?.trim() ||
+                  t("ops.finance.unnamed"),
+                textValue: (row) =>
+                  row.tenant_name?.trim() ||
+                  row.tenant_code?.trim() ||
+                  t("ops.finance.unnamed"),
+                cell: (row) => (
+                  <span className="font-medium text-primary">
+                    {row.tenant_name?.trim() ||
+                      row.tenant_code?.trim() ||
+                      t("ops.finance.unnamed")}
+                  </span>
+                ),
+              },
+              {
+                id: "tenant_code",
+                header: t("ops.finance.tenantCode"),
+                sortValue: (row) => row.tenant_code?.trim() || "",
+                textValue: (row) =>
+                  row.tenant_code?.trim() || EMPTY_PLACEHOLDER,
+                cell: (row) => (
+                  <span className="font-mono-tech text-muted-foreground">
+                    {row.tenant_code?.trim() || EMPTY_PLACEHOLDER}
+                  </span>
+                ),
+              },
+              {
+                id: "balance",
+                header: t("ops.finance.cashBalance"),
+                align: "right",
+                sortValue: (row) => Number(row.balance) || 0,
+                textValue: (row) => formatMoney(row.balance),
+                cell: (row) => (
+                  <span className="font-mono-tech tabular-nums">
+                    {formatMoney(row.balance)}
+                  </span>
+                ),
+              },
+              {
+                id: "credit_limit",
+                header: t("ops.finance.creditLimit"),
+                align: "right",
+                sortValue: (row) => Number(row.credit_limit) || 0,
+                textValue: (row) => formatMoney(row.credit_limit),
+                cell: (row) => (
+                  <span className="font-mono-tech tabular-nums">
+                    {formatMoney(row.credit_limit)}
+                  </span>
+                ),
+              },
+              {
+                id: "available_balance",
+                header: (
+                  <span className="inline-flex items-center justify-end gap-1">
+                    <span>{t("ops.finance.available")}</span>
+                    <Tooltip content={t("ops.finance.availableTooltip")}>
+                      <span
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex text-muted-foreground hover:text-foreground cursor-help"
+                      >
+                        <HelpCircle className="h-3.5 w-3.5" />
+                      </span>
+                    </Tooltip>
+                  </span>
+                ),
+                align: "right",
+                sortValue: (row) => Number(row.available_balance) || 0,
+                textValue: (row) => formatMoney(row.available_balance),
+                cell: (row) => (
+                  <span className="font-mono-tech tabular-nums font-medium">
+                    {formatMoney(row.available_balance)}
+                  </span>
+                ),
+              },
+              {
+                id: "recent_recharge",
+                header: t("ops.finance.recharge"),
+                align: "right",
+                sortValue: (row) => Number(row.recent_recharge) || 0,
+                textValue: (row) => formatMoney(row.recent_recharge),
+                cell: (row) => (
+                  <span className="font-mono-tech tabular-nums">
+                    {formatMoney(row.recent_recharge)}
+                  </span>
+                ),
+              },
+              {
+                id: "avg_daily_spend",
+                header: t("ops.finance.avgSpend"),
+                align: "right",
+                sortValue: (row) => Number(row.avg_daily_spend) || 0,
+                textValue: (row) => formatMoney(row.avg_daily_spend),
+                cell: (row) => (
+                  <span className="font-mono-tech tabular-nums">
+                    {formatMoney(row.avg_daily_spend)}
+                  </span>
+                ),
+              },
+              {
+                id: "days_remaining",
+                header: t("ops.finance.daysLeft"),
+                align: "right",
+                sortValue: (row) =>
+                  row.days_remaining != null &&
+                  Number.isFinite(row.days_remaining)
+                    ? row.days_remaining
+                    : null,
+                textValue: (row) => formatDaysCell(row.days_remaining),
+                cell: (row) => {
                   const lowDays =
                     row.days_remaining != null &&
                     Number.isFinite(row.days_remaining) &&
                     row.days_remaining <= 7;
                   return (
-                    <tr
-                      key={row.tenant_id}
-                      onClick={
-                        row.tenant_code
-                          ? () =>
-                              navigate(
-                                `/operations/tenants/${row.tenant_code}?tab=account`,
-                              )
-                          : undefined
-                      }
+                    <span
                       className={cn(
-                        "transition-colors hover:bg-hover-bg/75",
-                        row.tenant_code && "cursor-pointer",
+                        "font-mono-tech tabular-nums",
+                        lowDays && "font-semibold text-warning-fg",
                       )}
                     >
-                      <td className="px-3 py-2.5 font-medium text-primary">
-                        {displayName}
-                      </td>
-                      <td className="px-3 py-2.5 font-mono-tech text-muted-foreground">
-                        {row.tenant_code?.trim() || EMPTY_PLACEHOLDER}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono-tech tabular-nums">
-                        {formatMoney(row.balance)}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono-tech tabular-nums">
-                        {formatMoney(row.credit_limit)}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono-tech tabular-nums font-medium">
-                        {formatMoney(row.available_balance)}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono-tech tabular-nums">
-                        {formatMoney(row.recent_recharge)}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono-tech tabular-nums">
-                        {formatMoney(row.avg_daily_spend)}
-                      </td>
-                      <td
-                        className={cn(
-                          "px-3 py-2.5 text-right font-mono-tech tabular-nums",
-                          lowDays && "font-semibold text-warning-fg",
-                        )}
-                      >
-                        {formatDaysCell(row.days_remaining)}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <StatusBadge
-                          status={row.status}
-                          label={getStatusLabel(row.status)}
-                        />
-                      </td>
-                    </tr>
+                      {formatDaysCell(row.days_remaining)}
+                    </span>
                   );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+                },
+              },
+              {
+                id: "status",
+                header: t("ops.finance.status"),
+                sortValue: (row) => getStatusLabel(row.status),
+                textValue: (row) => getStatusLabel(row.status),
+                cell: (row) => (
+                  <StatusBadge
+                    status={row.status}
+                    label={getStatusLabel(row.status)}
+                  />
+                ),
+              },
+            ] satisfies DataTableColumn<BalanceRow>[]
+          }
+        />
       </EntityDetailCard>
     </div>
   );

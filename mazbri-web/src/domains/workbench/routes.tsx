@@ -1,9 +1,12 @@
-import type { ReactNode } from "react";
+import { Suspense, lazy, type ReactNode } from "react";
 import { Navigate, type RouteObject } from "react-router";
 import { useAuthStore } from "@/stores/auth";
 import type { AdminRole } from "@/types/api";
 import { ROLES_ALL, canAccessRoles } from "@/utils/ops/roles";
-import { WorkbenchPage } from "./WorkbenchPage";
+
+const WorkbenchPage = lazy(() =>
+  import("./WorkbenchPage").then((m) => ({ default: m.WorkbenchPage })),
+);
 
 function RequireWorkbenchRole({
   allowedRoles,
@@ -24,7 +27,9 @@ export const workbenchRoutes: RouteObject[] = [
     path: "/operations/upstream-supply/workbench",
     element: (
       <RequireWorkbenchRole allowedRoles={ROLES_ALL}>
-        <WorkbenchPage />
+        <Suspense fallback={<div className="min-h-screen bg-canvas-bg" />}>
+          <WorkbenchPage />
+        </Suspense>
       </RequireWorkbenchRole>
     ),
   },

@@ -30,6 +30,7 @@ import {
   ConfirmDialog,
   CopyableText,
   DataTablePage,
+  DateRangePicker,
   FormField,
   FormModal,
   Input,
@@ -133,15 +134,14 @@ const DEFAULT_BINDING_FORM = (order: number): BindingFormState => ({
   description: "",
 });
 
-function toDatetimeLocalValue(iso: string): string {
+function toPickerWallClock(iso: string): string {
   const normalized = iso.trim();
   if (!normalized) return "";
   const withSeconds = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(normalized)
     ? `${normalized}:00`
     : normalized;
   const ms = parseDisplayWallClockMs(withSeconds);
-  if (!Number.isFinite(ms)) return normalized.slice(0, 16);
-  return formatDateTime(ms).slice(0, 16).replace(" ", "T");
+  return Number.isFinite(ms) ? formatDateTime(ms) : "";
 }
 
 function toIsoFromDatetimeLocal(localVal: string): string {
@@ -165,6 +165,22 @@ export function ProductRoutesSection({
   const role = useAuthStore((s) => s.info.role);
   const canWrite = isBizRole(role);
   const lockProduct = lockProductProp && Boolean(initialProductId);
+  const scopedRoutesCatalog = useMemo(
+    () =>
+      lockProduct
+        ? {
+            ...routesCatalog,
+            resource: "product_routes",
+            fields: routesCatalog.fields.filter(
+              (f) =>
+                f.field !== "product_id" &&
+                f.field !== "product_code" &&
+                f.field !== "product_name",
+            ),
+          }
+        : routesCatalog,
+    [lockProduct],
+  );
 
   const [loading, setLoading] = useState(false);
   const [tableData, setTableData] = useState<RouteRule[]>([]);
@@ -1282,7 +1298,7 @@ export function ProductRoutesSection({
             onQChange={setQInput}
             filters={listFilters}
             onFiltersChange={handleFiltersChange}
-            catalog={routesCatalog}
+            catalog={scopedRoutesCatalog}
             onSearch={handleSearch}
           />
         }
@@ -1630,34 +1646,29 @@ export function ProductRoutesSection({
               ]}
             />
             {routeForm.effective_mode === "window" && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Input
-                  type="datetime-local"
-                  value={toDatetimeLocalValue(routeForm.effective_range[0] ?? "")}
-                  onChange={(e) => {
-                    const start = toIsoFromDatetimeLocal(e.target.value);
-                    const end = routeForm.effective_range[1] ?? "";
-                    setRouteForm((prev) => ({
-                      ...prev,
-                      effective_range: [start, end],
-                    }));
-                  }}
-                  aria-label={t("common.startTime")}
-                />
-                <Input
-                  type="datetime-local"
-                  value={toDatetimeLocalValue(routeForm.effective_range[1] ?? "")}
-                  onChange={(e) => {
-                    const start = routeForm.effective_range[0] ?? "";
-                    const end = toIsoFromDatetimeLocal(e.target.value);
-                    setRouteForm((prev) => ({
-                      ...prev,
-                      effective_range: [start, end],
-                    }));
-                  }}
-                  aria-label={t("common.endTime")}
-                />
-              </div>
+              <DateRangePicker
+                className="w-full"
+                value={{
+                  start: toPickerWallClock(routeForm.effective_range[0] ?? ""),
+                  end: toPickerWallClock(routeForm.effective_range[1] ?? ""),
+                }}
+                onChange={({ start, end }) => {
+                  const nextRange: [string, string] | [] =
+                    start && end
+                      ? [
+                          toIsoFromDatetimeLocal(start),
+                          toIsoFromDatetimeLocal(end),
+                        ]
+                      : [];
+                  setRouteForm((prev) => ({
+                    ...prev,
+                    effective_range: nextRange,
+                  }));
+                  if (routeErrors.effective_range) {
+                    setRouteErrors((prev) => ({ ...prev, effective_range: "" }));
+                  }
+                }}
+              />
             )}
           </div>
         </FormField>

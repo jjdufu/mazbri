@@ -33,6 +33,7 @@ import {
   Button,
   ConfirmDialog,
   DataTablePage,
+  DatePicker,
   DateRangePicker,
   DetailKeyValueGrid,
   DetailSection,
@@ -1132,12 +1133,12 @@ export function UsageReconciliationPanel({
           htmlFor="reconcile-run-date"
           required
         >
-          <Input
+          <DatePicker
             id="reconcile-run-date"
-            type="date"
+            clearable={false}
+            className="w-full"
             value={runDate}
-            onChange={(e) => setRunDate(e.target.value)}
-            className="font-mono-tech"
+            onChange={setRunDate}
           />
         </FormField>
       </FormModal>
