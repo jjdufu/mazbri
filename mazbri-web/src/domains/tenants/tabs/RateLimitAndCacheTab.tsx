@@ -6,7 +6,6 @@ import {
   Gauge,
   HelpCircle,
   Plus,
-  RefreshCw,
   Send,
   Terminal,
   Trash2,
@@ -42,6 +41,7 @@ import {
   Tooltip,
   cn,
   type DataTableColumn,
+  RefreshButton,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -1106,22 +1106,17 @@ export function RateLimitAndCacheTab({
                 type="button"
                 variant="outline"
                 size="sm"
-                loading={commandsLoading}
-                onClick={() => void loadCommands()}
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                {t("common.actions.refresh")}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
                 onClick={handleOpenIssueModal}
                 data-testid="tenant-rate-limit-issue-command-btn"
               >
                 <Send className="h-3.5 w-3.5" />
                 {t("rateLimit.issueCommand")}
               </Button>
+              <RefreshButton
+                size="sm"
+                onRefresh={() => void loadCommands()}
+                loading={commandsLoading}
+              />
             </>
           }
         >

@@ -286,7 +286,6 @@ export function PlatformLicenseTab({
 
   return (
     <section
-      className="border-t border-border pt-6"
       data-testid="platform-license-tab"
     >
       <Card className="overflow-hidden">

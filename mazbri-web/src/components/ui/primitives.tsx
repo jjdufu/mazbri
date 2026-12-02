@@ -14,6 +14,7 @@ import {
   Loader2,
   Minus,
   Plus,
+  RefreshCw,
   Search,
   X,
 } from "lucide-react";
@@ -86,26 +87,26 @@ export function Button({
     <button
       disabled={isDisabled}
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap shrink-0 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 disabled:pointer-events-none cursor-pointer",
+        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,box-shadow,opacity,filter] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.22,1,0.36,1)] enabled:hover:[&_svg:not(.animate-spin)]:scale-110 enabled:active:[&_svg:not(.animate-spin)]:scale-90 disabled:pointer-events-none cursor-pointer",
         size === "xs" && "h-6 px-2 text-xs",
         size === "sm" && "h-7 px-2.5 text-xs",
         size === "md" && "h-8 px-3 text-xs",
         variant === "primary" &&
-          "bg-primary text-primary-foreground border border-primary hover:bg-primary-hover active:scale-[0.98] disabled:bg-muted disabled:text-muted-foreground disabled:border-border",
+          "bg-primary text-primary-foreground border border-primary hover:bg-primary-hover enabled:active:brightness-95 enabled:active:shadow-[inset_0_1px_2px_rgba(0,0,0,0.18)] disabled:bg-muted disabled:text-muted-foreground disabled:border-border",
         variant === "outline" &&
           (active
-            ? "border border-xblue/50 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover active:scale-[0.98] disabled:opacity-45"
-            : "border border-control-border bg-control-bg text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-none hover:bg-control-hover hover:border-border-hover active:scale-[0.98] disabled:opacity-50"),
+            ? "border border-xblue/50 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:brightness-97 disabled:opacity-45"
+            : "border border-control-border bg-control-bg text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-none hover:bg-control-hover hover:border-border-hover enabled:active:bg-active-bg enabled:active:shadow-none disabled:opacity-50"),
         variant === "ghost" &&
           (active
-            ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover active:scale-[0.98] disabled:opacity-45"
-            : "text-foreground/75 hover:bg-hover-bg hover:text-foreground active:bg-active-bg active:scale-[0.98] disabled:opacity-45"),
+            ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:brightness-97 disabled:opacity-45"
+            : "text-foreground/75 hover:bg-hover-bg hover:text-foreground enabled:active:bg-active-bg disabled:opacity-45"),
         variant === "danger" &&
-          "border border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)] hover:brightness-105 active:scale-[0.98] disabled:opacity-45",
+          "border border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)] hover:brightness-105 enabled:active:brightness-95 disabled:opacity-45",
         variant === "warning" &&
-          "border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)] hover:brightness-105 active:scale-[0.98] disabled:opacity-45",
+          "border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)] hover:brightness-105 enabled:active:brightness-95 disabled:opacity-45",
         variant === "link" &&
-          "bg-transparent text-xblue hover:bg-xblue-soft hover:text-xblue-hover active:bg-xblue-soft-hover active:scale-[0.98] disabled:opacity-45",
+          "bg-transparent text-xblue hover:bg-xblue-soft hover:text-xblue-hover enabled:active:bg-xblue-soft-hover disabled:opacity-45",
         className,
       )}
       {...props}
@@ -132,15 +133,54 @@ export function IconButton({
     <button
       type="button"
       className={cn(
-        "inline-flex items-center justify-center rounded-md transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:transition-transform [&_svg]:duration-150 hover:[&_svg]:scale-108 active:scale-[0.94] disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
+        "inline-flex items-center justify-center rounded-md select-none transition-[background-color,border-color,color,box-shadow,opacity] duration-150 ease-out shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.22,1,0.36,1)] enabled:hover:[&_svg:not(.animate-spin)]:scale-112 enabled:active:[&_svg:not(.animate-spin)]:scale-88 disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
         size === "sm" ? "h-7 w-7" : "h-8 w-8",
         active
-          ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover"
-          : "text-foreground/78 hover:text-foreground hover:bg-hover-bg active:bg-active-bg",
+          ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:brightness-97"
+          : "text-foreground/78 hover:text-foreground hover:bg-hover-bg enabled:active:bg-active-bg",
         className,
       )}
       {...props}
     />
+  );
+}
+
+export interface RefreshButtonProps
+  extends Omit<IconButtonProps, "children" | "onClick"> {
+  onRefresh?: () => void;
+  loading?: boolean;
+  testId?: string;
+}
+
+export function RefreshButton({
+  onRefresh,
+  loading = false,
+  size = "md",
+  disabled,
+  className,
+  testId,
+  ...props
+}: RefreshButtonProps) {
+  const { tx } = useUiTx();
+  if (!onRefresh) return null;
+  const label = props["aria-label"] ?? tx("刷新", "Refresh");
+  return (
+    <Tooltip content={label}>
+      <IconButton
+        size={size}
+        onClick={onRefresh}
+        disabled={Boolean(disabled || loading)}
+        aria-label={label}
+        data-testid={testId}
+        className={cn(
+          "border border-control-border bg-control-bg shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-none hover:bg-control-hover hover:border-border-hover enabled:hover:[&_svg:not(.animate-spin)]:rotate-90 enabled:hover:[&_svg:not(.animate-spin)]:scale-105 enabled:active:[&_svg:not(.animate-spin)]:rotate-180 enabled:active:[&_svg:not(.animate-spin)]:scale-92",
+          className,
+        )}
+        {...props}
+      >
+        <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+      </IconButton>
+    </Tooltip>
   );
 }
 
@@ -160,11 +200,11 @@ export function ActionChip({
     <button
       type="button"
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-md border font-medium whitespace-nowrap shrink-0 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
+        "inline-flex items-center gap-1.5 rounded-md border font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,box-shadow,opacity] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.22,1,0.36,1)] enabled:hover:[&_svg:not(.animate-spin)]:scale-110 enabled:active:[&_svg:not(.animate-spin)]:scale-90 disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
         size === "xs" ? "h-6 px-2 text-[11px]" : "h-7 px-2.5 text-xs",
         active
-          ? "border-xblue/45 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.97]"
-          : "border-control-border bg-control-bg text-foreground/95 hover:bg-control-hover hover:border-border-hover hover:text-foreground hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.97]",
+          ? "border-xblue/45 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:brightness-97"
+          : "border-control-border bg-control-bg text-foreground/95 hover:bg-control-hover hover:border-border-hover hover:text-foreground enabled:active:bg-active-bg",
         className,
       )}
       {...props}
@@ -429,7 +469,7 @@ export function PasswordInput({
         onClick={() => setVisible((v) => !v)}
         aria-label={toggleLabel}
         title={toggleLabel}
-        className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer transition-colors"
+        className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg [&_svg]:transition-transform [&_svg]:duration-150 hover:[&_svg]:scale-110 active:[&_svg]:scale-90 cursor-pointer transition-colors"
       >
         {visible ? (
           <EyeOff className="h-3.5 w-3.5" />
@@ -951,7 +991,7 @@ export function NumberInput({
         tabIndex={-1}
         disabled={disabled || (min !== undefined && value <= min)}
         onClick={() => onChange(clamp(Number((value - step).toFixed(6))))}
-        className="inline-flex h-full w-6 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
+        className="inline-flex h-full w-6 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground enabled:active:bg-active-bg [&_svg]:transition-transform [&_svg]:duration-150 enabled:hover:[&_svg]:scale-115 enabled:active:[&_svg]:scale-85 disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
       >
         <Minus className="h-3 w-3" />
       </button>
@@ -979,7 +1019,7 @@ export function NumberInput({
         tabIndex={-1}
         disabled={disabled || (max !== undefined && value >= max)}
         onClick={() => onChange(clamp(Number((value + step).toFixed(6))))}
-        className="inline-flex h-full w-6 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
+        className="inline-flex h-full w-6 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground enabled:active:bg-active-bg [&_svg]:transition-transform [&_svg]:duration-150 enabled:hover:[&_svg]:scale-115 enabled:active:[&_svg]:scale-85 disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
       >
         <Plus className="h-3 w-3" />
       </button>
@@ -1224,7 +1264,7 @@ export function Tabs<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-t-md border-b-2 text-xs font-medium whitespace-nowrap shrink-0 transition-all duration-150 disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px [&_svg]:transition-colors",
+              "inline-flex items-center gap-1.5 rounded-t-md border-b-2 text-xs font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,opacity] duration-150 disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px [&_svg]:transition-[transform,color] [&_svg]:duration-200 enabled:hover:[&_svg]:scale-110 enabled:active:[&_svg]:scale-90",
               isInline ? "px-2.5 py-1.5" : "px-2.5 py-2",
               active
                 ? "border-xblue text-xblue font-semibold"
@@ -1288,11 +1328,11 @@ export function SegmentedControl<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex h-full items-center justify-center gap-1 rounded-md text-xs whitespace-nowrap transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] disabled:opacity-40 cursor-pointer [&_svg]:transition-colors",
+              "inline-flex h-full items-center justify-center gap-1 rounded-md text-xs whitespace-nowrap select-none transition-[background-color,color,box-shadow,opacity] duration-150 ease-out disabled:opacity-40 cursor-pointer [&_svg]:transition-[transform,color] [&_svg]:duration-200 enabled:hover:[&_svg]:scale-110 enabled:active:[&_svg]:scale-90",
               fullWidth ? "flex-1 min-w-0 px-1.5" : "shrink-0 px-2.5",
               active
                 ? "bg-card text-foreground font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)] dark:bg-control-hover [&_svg]:text-xblue"
-                : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg hover:[&_svg]:text-xblue active:scale-[0.97]",
+                : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg enabled:active:bg-active-bg hover:[&_svg]:text-xblue",
             )}
           >
             {item.icon}
@@ -1713,6 +1753,7 @@ export function Tooltip({
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
   const visible = hovered || pinned;
+  const [effectiveSide, setEffectiveSide] = useState(side);
   const [coords, setCoords] = useState<{ top: number; left: number }>({
     top: 0,
     left: 0,
@@ -1725,17 +1766,24 @@ export function Tooltip({
     if (!el || typeof window === "undefined") return;
     const rect = el.getBoundingClientRect();
     const gap = 8;
-    if (side === "top") {
+    const resolvedSide =
+      side === "top" && rect.top < 110
+        ? "bottom"
+        : side === "bottom" && window.innerHeight - rect.bottom < 110
+          ? "top"
+          : side;
+    setEffectiveSide(resolvedSide);
+    if (resolvedSide === "top") {
       setCoords({
         top: Math.round(rect.top - gap),
         left: Math.round(rect.left + rect.width / 2),
       });
-    } else if (side === "bottom") {
+    } else if (resolvedSide === "bottom") {
       setCoords({
         top: Math.round(rect.bottom + gap),
         left: Math.round(rect.left + rect.width / 2),
       });
-    } else if (side === "left") {
+    } else if (resolvedSide === "left") {
       setCoords({
         top: Math.round(rect.top + rect.height / 2),
         left: Math.round(rect.left - gap),
@@ -1767,25 +1815,37 @@ export function Tooltip({
   }, [visible, updateCoords]);
 
   useEffect(() => {
-    if (!visible || (side !== "top" && side !== "bottom")) return;
+    if (!visible || (effectiveSide !== "top" && effectiveSide !== "bottom")) {
+      return;
+    }
     const raf = requestAnimationFrame(() => {
       const tip = tooltipRef.current;
       const anchor = anchorRef.current;
       if (!tip || !anchor || typeof window === "undefined") return;
       const tipRect = tip.getBoundingClientRect();
-      const pad = 10;
+      const pad = 12;
+      const overlayBox = anchor.closest<HTMLElement>(
+        "[data-slot=\"drawer\"] > div, [data-slot=\"modal\"] > div",
+      );
+      const overlayRect = overlayBox?.getBoundingClientRect();
+      const minLeft = overlayRect
+        ? Math.max(pad, overlayRect.left + pad)
+        : pad;
+      const maxRight = overlayRect
+        ? Math.min(window.innerWidth - pad, overlayRect.right - pad)
+        : window.innerWidth - pad;
       let nextLeft = coords.left;
-      if (tipRect.left < pad) {
-        nextLeft += pad - tipRect.left;
-      } else if (tipRect.right > window.innerWidth - pad) {
-        nextLeft -= tipRect.right - (window.innerWidth - pad);
+      if (tipRect.left < minLeft) {
+        nextLeft += minLeft - tipRect.left;
+      } else if (tipRect.right > maxRight) {
+        nextLeft -= tipRect.right - maxRight;
       }
       if (Math.abs(nextLeft - coords.left) >= 1) {
         setCoords((prev) => ({ ...prev, left: Math.round(nextLeft) }));
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [visible, side, coords.left, content]);
+  }, [visible, effectiveSide, coords.left, content]);
 
   useEffect(() => {
     if (!pinned) return;
@@ -1817,11 +1877,11 @@ export function Tooltip({
   }
 
   const transformStyle =
-    side === "top"
+    effectiveSide === "top"
       ? "translate(-50%, -100%)"
-      : side === "bottom"
+      : effectiveSide === "bottom"
         ? "translate(-50%, 0)"
-        : side === "left"
+        : effectiveSide === "left"
           ? "translate(-100%, -50%)"
           : "translate(0, -50%)";
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { saveAs } from "file-saver";
-import { Plus, RefreshCw, Search, Trash2, Upload } from "lucide-react";
+import { Plus, Search, Trash2, Upload } from "lucide-react";
 import {
   deleteDraft,
   exportPostman,
@@ -21,6 +21,7 @@ import {
   StatusBadge,
   TableRowActions,
   type DataTableColumn,
+  RefreshButton,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -371,18 +372,6 @@ export function ConnectorDraftsTab({
         }
         actions={
           <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              onClick={() => void loadData()}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
             {canWrite && (
               <Button
                 type="button"
@@ -412,6 +401,10 @@ export function ConnectorDraftsTab({
                 {t("upstreamConnector.codeFreeAccess")}
               </Button>
             )}
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />

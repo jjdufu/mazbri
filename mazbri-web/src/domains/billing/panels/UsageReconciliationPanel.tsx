@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   Play,
-  RefreshCw,
   Settings,
   Trash2,
 } from "lucide-react";
@@ -50,6 +49,8 @@ import {
   cn,
   type DataTableColumn,
   type SelectOptionItem,
+  RefreshButton,
+  InfoHint,
 } from "@/components/ui";
 import { toLocationHref } from "@/domains/ops/shared/opsHelpers";
 import { StructuredFilterBar } from "@/domains/ops/shared/StructuredFilterBar";
@@ -204,7 +205,6 @@ export function UsageReconciliationPanel({
   const [detailRow, setDetailRow] = useState<ReconciliationDiscrepancy | null>(
     null,
   );
-  const [methodologyOpen, setMethodologyOpen] = useState(false);
   const [rawJsonOpen, setRawJsonOpen] = useState(false);
 
   // Resolve / Acknowledge Modal
@@ -738,8 +738,7 @@ export function UsageReconciliationPanel({
                 label: t("common.actions.details"),
                 onClick: () => {
                   setDetailRow(row);
-                  setMethodologyOpen(false);
-                  setRawJsonOpen(false);
+                                setRawJsonOpen(false);
                 },
               }}
               secondary={[
@@ -803,13 +802,15 @@ export function UsageReconciliationPanel({
       {calendar.length > 0 && (
         <EntityDetailCard
           className="shrink-0"
-          title={t("ops.reconcile.calendar")}
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              <span>{t("ops.reconcile.calendar")}</span>
+              <InfoHint content={settingsSummaryLine} />
+            </span>
+          }
           icon={<CalendarCheck className="h-4 w-4" />}
           actions={
             <div className="flex flex-wrap items-center gap-2.5">
-              <span className="text-xs text-muted-foreground">
-                {settingsSummaryLine}
-              </span>
               <Select
                 value={String(calendarDays)}
                 options={calendarDaysOptions}
@@ -901,12 +902,6 @@ export function UsageReconciliationPanel({
               clearable={Boolean(filterFrom || filterTo)}
               placeholder={t("billing.reconciliation.columns.date")}
             />
-            {calendar.length === 0 && (
-              <span className="hidden xl:inline-flex items-center gap-1.5 rounded-md bg-muted/65 px-2.5 py-1 text-[11px] text-muted-foreground">
-                <CalendarCheck className="h-3.5 w-3.5 text-xblue shrink-0" />
-                <span className="truncate">{settingsSummaryLine}</span>
-              </span>
-            )}
           </div>
         }
         batchActions={
@@ -927,18 +922,6 @@ export function UsageReconciliationPanel({
         }
         actions={
           <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              onClick={() => void reloadAll()}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
             <ExportDropdown
               items={exportItems}
               label={t("billing.actions.export")}
@@ -973,6 +956,10 @@ export function UsageReconciliationPanel({
                 </Button>
               </>
             )}
+            <RefreshButton
+              onRefresh={() => void reloadAll()}
+              loading={loading}
+            />
           </>
         }
       />
@@ -982,7 +969,12 @@ export function UsageReconciliationPanel({
         open={policyOpen}
         onClose={() => setPolicyOpen(false)}
         onSubmit={handleSavePolicy}
-        title={t("billing.reconciliation.policySettings")}
+        title={
+          <>
+            <span>{t("billing.reconciliation.policySettings")}</span>
+            <InfoHint content={settingsSummaryLine} />
+          </>
+        }
         size="md"
         submitLabel={t("common.save")}
         submitting={policySaving}
@@ -1202,7 +1194,14 @@ export function UsageReconciliationPanel({
       <Drawer
         open={Boolean(detailRow)}
         onClose={() => setDetailRow(null)}
-        title={t("billing.reconciliation.detailTitle")}
+        title={
+          <>
+            <span>{t("billing.reconciliation.detailTitle")}</span>
+            {detailView && detailView.methodologyLines.length > 0 && (
+              <InfoHint content={detailView.methodologyLines.join("\n")} />
+            )}
+          </>
+        }
         size="lg"
         testId="reconcile-detail-drawer"
       >
@@ -1423,30 +1422,6 @@ export function UsageReconciliationPanel({
 
             {/* Collapsible Methodology & Raw JSON */}
             <div className="space-y-2 pt-1">
-              <div className="overflow-hidden rounded-lg bg-muted/30">
-                <button
-                  type="button"
-                  onClick={() => setMethodologyOpen((v) => !v)}
-                  className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-hover-bg/60 cursor-pointer"
-                >
-                  {methodologyOpen ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                  )}
-                  <span>
-                    {t("billing.reconciliation.detail.methodologyTitle")}
-                  </span>
-                </button>
-                {methodologyOpen && (
-                  <ul className="list-disc space-y-1 border-t border-border-subtle/70 py-2.5 pl-7 pr-3 text-xs leading-relaxed text-muted-foreground">
-                    {detailView.methodologyLines.map((line, idx) => (
-                      <li key={idx}>{line}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
               {detailRow.details && (
                 <div className="overflow-hidden rounded-lg bg-muted/30">
                   <button

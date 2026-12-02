@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, RefreshCw, Search, X } from "lucide-react";
+import { Plus, Search, X } from "lucide-react";
 import {
   DEFAULT_PAGE_SIZE,
   Button,
@@ -15,6 +15,7 @@ import {
   Textarea,
   type DataTableColumn,
   type DateRangeValue,
+  RefreshButton,
 } from "@/components/ui";
 import {
   createAlertInhibit,
@@ -472,18 +473,6 @@ export function AlertSilencesPanel() {
 
   const actionsNode = (
     <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="md"
-        loading={subMode === "silences" ? loadingSilences : loadingInhibits}
-        onClick={() =>
-          void (subMode === "silences" ? reloadSilences() : reloadInhibits())
-        }
-      >
-        <RefreshCw className="h-3.5 w-3.5" />
-        <span>{t("common.refresh")}</span>
-      </Button>
       {isAdmin && (
         <Button
           type="button"
@@ -501,6 +490,12 @@ export function AlertSilencesPanel() {
           </span>
         </Button>
       )}
+      <RefreshButton
+        onRefresh={() =>
+          void (subMode === "silences" ? reloadSilences() : reloadInhibits())
+        }
+        loading={subMode === "silences" ? loadingSilences : loadingInhibits}
+      />
     </>
   );
 

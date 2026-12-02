@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CalendarPlus, Download, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { CalendarPlus, Download, Plus, Trash2 } from "lucide-react";
 import {
   createBillAdjustment,
   deleteBill,
@@ -40,6 +40,7 @@ import {
   Textarea,
   type DataTableColumn,
   type SelectOptionItem,
+  RefreshButton,
 } from "@/components/ui";
 import { StructuredFilterBar } from "@/domains/ops/shared/StructuredFilterBar";
 import { billsCatalog } from "@/list-catalog/common-resources";
@@ -790,18 +791,6 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         }
         actions={
           <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              onClick={() => void loadData()}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
             <ExportDropdown
               items={exportItems}
               label={t("billing.actions.export")}
@@ -821,6 +810,10 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
                 {t("billing.actions.generate")}
               </Button>
             )}
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />

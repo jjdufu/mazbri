@@ -24,10 +24,14 @@ pub async fn mfa_setup(
         pool: &state.admin_db,
         password_policy_cache: &state.password_policy_cache,
         mfa_cache: &state.mfa_cache,
+        mfa_settings_cache: &state.mfa_settings_cache,
         audit: &state.audit,
         user_id,
+        user_id_str: &claims.user_id,
+        user_role: &claims.role,
         username: &claims.sub,
         current_password: &req.current_password,
+        totp_issuer: req.totp_issuer.as_deref(),
         client_ip,
     })
     .await

@@ -281,8 +281,21 @@ impl MfaService {
     }
     #[must_use]
     pub fn generate_qr_code_url(&self, secret: &str, username: &str) -> String {
-        let issuer = urlencoding::encode(&self.config.issuer);
-        let account_name = format!("{}:{}", self.config.issuer, username);
+        self.generate_qr_code_url_with_issuer(secret, username, None)
+    }
+    #[must_use]
+    pub fn generate_qr_code_url_with_issuer(
+        &self,
+        secret: &str,
+        username: &str,
+        issuer_override: Option<&str>,
+    ) -> String {
+        let raw_issuer = issuer_override
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(&self.config.issuer);
+        let issuer = urlencoding::encode(raw_issuer);
+        let account_name = format!("{raw_issuer}:{username}");
         let account = urlencoding::encode(&account_name);
         format!(
             "otpauth://totp/{}?secret={}&issuer={}&digits={}&period={}",
@@ -690,6 +703,17 @@ mod tests {
         let restarted = next_attempt_base(5, Some(now - 1), now) + 1;
         assert_eq!(attempts_remaining(5, restarted), 4);
         assert!(restarted < 5);
+    }
+
+    #[test]
+    fn qr_code_url_supports_issuer_override() {
+        let svc = service(6, 30, 1);
+        let default_uri = svc.generate_qr_code_url("JBSWY3DPEHPK3PXP", "alice");
+        assert!(default_uri.contains("issuer=Mazbri"));
+        let custom_uri =
+            svc.generate_qr_code_url_with_issuer("JBSWY3DPEHPK3PXP", "alice", Some("Mazbri Ops"));
+        assert!(custom_uri.contains("otpauth://totp/Mazbri%20Ops%3Aalice?"));
+        assert!(custom_uri.contains("&issuer=Mazbri%20Ops&"));
     }
 
     #[test]

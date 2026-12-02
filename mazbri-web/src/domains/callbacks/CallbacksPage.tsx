@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import {
   Plus,
-  RefreshCw,
   RotateCw,
   Trash2,
   Upload,
@@ -32,6 +31,7 @@ import {
   Tabs,
   type DataTableColumn,
   type TabOption,
+  RefreshButton,
 } from "@/components/ui";
 import {
   callbackDeliveriesCatalog,
@@ -715,20 +715,6 @@ export function CallbacksPage() {
             }
             actions={
               <>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="md"
-                  onClick={() => void loadSubscriptions()}
-                  disabled={subLoading}
-                >
-                  <RefreshCw
-                    className={
-                      subLoading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
-                    }
-                  />
-                  {t("common.actions.refresh")}
-                </Button>
                 {canWrite && (
                   <Button
                     type="button"
@@ -757,6 +743,10 @@ export function CallbacksPage() {
                     {t("callbacks.actions.addSubscription")}
                   </Button>
                 )}
+                <RefreshButton
+                  onRefresh={() => void loadSubscriptions()}
+                  loading={subLoading}
+                />
               </>
             }
           />
@@ -797,20 +787,10 @@ export function CallbacksPage() {
               />
             }
             actions={
-              <Button
-                type="button"
-                variant="ghost"
-                size="md"
-                onClick={() => void loadDeliveries()}
-                disabled={delLoading}
-              >
-                <RefreshCw
-                  className={
-                    delLoading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
-                  }
-                />
-                {t("common.actions.refresh")}
-              </Button>
+              <RefreshButton
+                onRefresh={() => void loadDeliveries()}
+                loading={delLoading}
+              />
             }
           />
         </div>

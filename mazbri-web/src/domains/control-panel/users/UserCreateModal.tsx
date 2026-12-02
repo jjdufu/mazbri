@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Copy, RefreshCw, ShieldCheck } from "lucide-react";
+import { Copy, RefreshCw } from "lucide-react";
 import { createAdmin } from "@/api/admin";
 import { fetchPasswordPolicy } from "@/api/audit";
 import {
@@ -11,6 +11,7 @@ import {
   Select,
   Switch,
   Tooltip,
+  InfoHint,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import type { AdminRole } from "@/types/api/admin";
@@ -198,7 +199,12 @@ export function UserCreateModal({
       open={open}
       onClose={onClose}
       onSubmit={handleSubmit}
-      title={t("userManagement.createDialog.title")}
+      title={
+        <>
+          <span>{t("userManagement.createDialog.title")}</span>
+          <InfoHint content={t("common.mfaDialog.title")} />
+        </>
+      }
       size="md"
       submitLabel={t("common.confirm")}
       cancelLabel={t("common.cancel")}
@@ -324,7 +330,7 @@ export function UserCreateModal({
               onClick={() => void handleRegenerate()}
               className="border border-border bg-card"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw className="h-3.5 w-3.5 transition-transform duration-200 hover:rotate-90 active:rotate-180" />
             </IconButton>
           </Tooltip>
           <Tooltip
@@ -371,10 +377,6 @@ export function UserCreateModal({
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        <ShieldCheck className="h-3.5 w-3.5 text-primary shrink-0" />
-        <span>{t("common.mfaDialog.title")}</span>
-      </div>
     </FormModal>
   );
 }

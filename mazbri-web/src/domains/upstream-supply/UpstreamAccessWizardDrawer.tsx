@@ -656,12 +656,11 @@ export function UpstreamAccessWizardDrawer({
             <CheckCircle2 className="h-9 w-9 text-success-fg" />
             <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-foreground">
               <span>{t("upstreamOnboarding.done.title")}</span>
-              <InfoHint content={t("upstreamOnboarding.done.reloadHint")} />
-            </div>
-            <div className="text-xs text-muted-foreground">
-              {t("upstreamOnboarding.done.subtitle", {
-                version: result?.route_version ?? EMPTY_PLACEHOLDER,
-              })}
+              <InfoHint
+                content={`${t("upstreamOnboarding.done.subtitle", {
+                  version: result?.route_version ?? EMPTY_PLACEHOLDER,
+                })}\n${t("upstreamOnboarding.done.reloadHint")}`}
+              />
             </div>
           </div>
 

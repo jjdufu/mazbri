@@ -172,18 +172,12 @@ export function BasicSettingsTab({
   }
 
   return (
-    <section className="space-y-3" data-testid="basic-settings-tab">
-      <div className="flex items-center gap-2">
-        <Settings className="h-4 w-4 text-primary shrink-0" />
-        <h2 className="text-sm font-semibold text-foreground">
-          {t("systemSettings.tabs.basic")}
-        </h2>
-      </div>
-
+    <section data-testid="basic-settings-tab">
       <SettingsSectionLayout columns={2}>
         <SettingsSectionCard
           title={t("systemSettings.sections.basic")}
           icon={<Globe className="h-4 w-4" />}
+          info={t("systemSettings.sections.basicInfo")}
         >
           <SettingRow
             label={t("systemSettings.form.siteName")}
@@ -216,6 +210,7 @@ export function BasicSettingsTab({
           <SettingRow
             label={t("systemSettings.form.tenantGatewayUrl")}
             htmlFor="setting-gateway-url"
+            hint={t("systemSettings.form.tenantGatewayUrlHint")}
           >
             <Input
               id="setting-gateway-url"
@@ -234,6 +229,7 @@ export function BasicSettingsTab({
         <SettingsSectionCard
           title={t("systemSettings.sections.runtimeSecurity")}
           icon={<ShieldCheck className="h-4 w-4" />}
+          info={t("systemSettings.sections.runtimeSecurityInfo")}
         >
           <SettingRow
             label={t("systemSettings.form.sessionTimeout")}

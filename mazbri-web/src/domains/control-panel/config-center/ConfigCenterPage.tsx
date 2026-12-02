@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, Plus, RefreshCw, Upload } from "lucide-react";
+import { Download, Plus, Upload } from "lucide-react";
 import {
   deleteConfig,
   fetchConfig,
@@ -17,6 +17,7 @@ import {
   ListQueryBar,
   TableRowActions,
   type DataTableColumn,
+  RefreshButton,
 } from "@/components/ui";
 import { configCenterCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
@@ -406,19 +407,6 @@ export function ConfigCenterPage() {
               {t("configCenter.actions.export")}
             </AuthorizationTooltipButton>
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              disabled={loading}
-              onClick={() => void loadData()}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
-
             <AuthorizationTooltipButton
               type="button"
               variant="primary"
@@ -431,6 +419,11 @@ export function ConfigCenterPage() {
               <Plus className="h-3.5 w-3.5" />
               {t("configCenter.actions.create")}
             </AuthorizationTooltipButton>
+
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />

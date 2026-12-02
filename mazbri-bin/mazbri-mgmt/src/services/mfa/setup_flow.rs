@@ -15,10 +15,14 @@ pub struct SetupParams<'a> {
     pub pool: &'a PgPool,
     pub password_policy_cache: &'a crate::services::PasswordPolicyCache,
     pub mfa_cache: &'a Arc<MfaServiceCache>,
+    pub mfa_settings_cache: &'a crate::services::MfaSettingsCache,
     pub audit: &'a AuditService,
     pub user_id: uuid::Uuid,
+    pub user_id_str: &'a str,
+    pub user_role: &'a str,
     pub username: &'a str,
     pub current_password: &'a str,
+    pub totp_issuer: Option<&'a str>,
     pub client_ip: Option<String>,
 }
 
@@ -27,12 +31,21 @@ pub async fn setup(params: SetupParams<'_>) -> axum::response::Response {
         pool,
         password_policy_cache,
         mfa_cache,
+        mfa_settings_cache,
         audit,
         user_id,
+        user_id_str,
+        user_role,
         username,
         current_password,
+        totp_issuer,
         client_ip,
     } = params;
+    if let Some(raw_issuer) = totp_issuer
+        && let Some(err_resp) = crate::services::mfa_settings_service::validate_totp_issuer(raw_issuer)
+    {
+        return err_resp;
+    }
     let state = match repo::get_mfa_setup_state(pool, user_id).await {
         Ok(state) => state,
         Err(error) => {
@@ -62,10 +75,37 @@ pub async fn setup(params: SetupParams<'_>) -> axum::response::Response {
             Ok(service) => service,
             Err(response) => return *response,
         };
-    let artifacts = match prepare_setup_artifacts_async(&mfa_service, username).await {
+    let custom_issuer = totp_issuer.map(str::trim).filter(|v| !v.is_empty());
+    let artifacts = match prepare_setup_artifacts_async(&mfa_service, username, custom_issuer).await
+    {
         Ok(artifacts) => artifacts,
         Err(response) => return *response,
     };
+    if user_role == "R_ADMIN"
+        && let Some(issuer_val) = custom_issuer
+        && issuer_val != mfa_service.config().issuer
+    {
+        match crate::repositories::mfa_settings::update_mfa_settings(
+            pool,
+            crate::repositories::mfa_settings::UpdateMfaSettingsParams {
+                totp_issuer: Some(issuer_val.to_string()),
+                totp_digits: None,
+                totp_period: None,
+                backup_codes_count: None,
+                updated_by: user_id_str,
+            },
+        )
+        .await
+        {
+            Ok(_) => {
+                mfa_settings_cache.invalidate().await;
+                mfa_cache.invalidate().await;
+            }
+            Err(error) => {
+                error!("Failed to persist default MFA issuer during setup: {}", error);
+            }
+        }
+    }
     if let Err(response) = store_setup_artifacts(pool, user_id, &artifacts).await {
         return *response;
     }

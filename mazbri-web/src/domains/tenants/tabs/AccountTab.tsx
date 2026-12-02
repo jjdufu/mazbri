@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   CirclePlus,
-  RefreshCw,
   RotateCcw,
   ShieldCheck,
   TrendingUp,
@@ -31,6 +30,7 @@ import {
   cn,
   type DataTableColumn,
   type SelectOptionItem,
+  RefreshButton,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -608,25 +608,13 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
                 {t("tenant.account.refund")}
               </Button>
             )}
-            <Button
-              type="button"
-              variant="outline"
-              size="md"
-              onClick={() => {
+            <RefreshButton
+              onRefresh={() => {
                 void loadAccount();
                 void loadTransactions();
               }}
-              disabled={txLoading || accountLoading}
-            >
-              <RefreshCw
-                className={
-                  txLoading || accountLoading
-                    ? "h-3.5 w-3.5 animate-spin"
-                    : "h-3.5 w-3.5"
-                }
-              />
-              {t("common.actions.refresh")}
-            </Button>
+              loading={txLoading || accountLoading}
+            />
           </>
         }
       />

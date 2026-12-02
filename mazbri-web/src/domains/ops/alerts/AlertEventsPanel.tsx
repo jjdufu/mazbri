@@ -24,6 +24,7 @@ import {
   Tooltip,
   type DataTableColumn,
   type DateRangeValue,
+  RefreshButton,
 } from "@/components/ui";
 import { createAlertSilence, fetchAlertEvents } from "@/api/alerts";
 import { fetchOpsChanges, type ChangeEvent } from "@/api/opsChanges";
@@ -54,7 +55,6 @@ import {
   isTraceExpired,
 } from "@/utils/ops/trace-link";
 import { showErrorToast, showSuccessToast } from "@/utils/ui/message-guard";
-import { RefreshButton } from "../shared/OpsTimeBar";
 import { toLocationHref, useOpsRole } from "../shared/opsHelpers";
 
 function severityStatusKey(severity: string): string {

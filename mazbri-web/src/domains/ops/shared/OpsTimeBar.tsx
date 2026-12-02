@@ -1,10 +1,10 @@
 import React, { useMemo } from "react";
-import { RefreshCw } from "lucide-react";
 import {
   DateRangePicker,
-  IconButton,
+  RefreshButton,
   cn,
   type DateRangeValue,
+  type RefreshButtonProps,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { formatDateTime, parseDisplayWallClockMs } from "@/utils/format";
@@ -24,31 +24,7 @@ const SHORT_PRESET_LABELS: Record<QuickPreset, string> = {
   "24h": "24h",
 };
 
-export interface RefreshButtonProps {
-  onRefresh?: () => void;
-  loading?: boolean;
-}
-
-export function RefreshButton({
-  onRefresh,
-  loading = false,
-}: RefreshButtonProps) {
-  const { t } = useT();
-  if (!onRefresh) return null;
-
-  return (
-    <IconButton
-      size="md"
-      onClick={onRefresh}
-      disabled={loading}
-      aria-label={t("common.actions.refresh")}
-      title={t("common.actions.refresh")}
-      className="border border-control-border bg-control-bg"
-    >
-      <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-    </IconButton>
-  );
-}
+export { RefreshButton, type RefreshButtonProps };
 
 export interface OpsTimeBarProps {
   value: TimeRangeValue;

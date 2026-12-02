@@ -74,10 +74,18 @@ export function logout(
     showErrorMessage: false,
   });
 }
-export function getMfaSetup(currentPassword: string, signal?: AbortSignal) {
+export function getMfaSetup(
+  currentPassword: string,
+  totpIssuer?: string,
+  signal?: AbortSignal,
+) {
+  const trimmedIssuer = totpIssuer?.trim();
   return request.post<MfaSetupResponse>({
     url: `${AUTH_PATH}/mfa/setup`,
-    data: { current_password: currentPassword },
+    data: {
+      current_password: currentPassword,
+      ...(trimmedIssuer ? { totp_issuer: trimmedIssuer } : {}),
+    },
     signal,
   });
 }

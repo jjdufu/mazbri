@@ -985,7 +985,9 @@
       "specialChars": "配置全平台密码长度与字符组合要求；开启特殊字符后，新密码须至少包含所列字符之一。",
       "lockThreshold": "连续登录失败达到阈值后自动锁定账号，锁定期内禁止登录。",
       "expiration": "密码达到有效期后需强制改密（0 表示永不过期），历史密码检查可防止重复使用近期旧密码。",
-      "totpIssuer": "配置全平台验证器显示的发行者名称（Issuer），个人扫码绑定时统一采用该名称。"
+      "totpIssuer": "配置全平台验证器显示的发行者名称（Issuer），个人扫码绑定时统一采用该名称。",
+      "cardOverview": "统一配置全平台账号密码长度、字符组合、定期轮换及连续登录失败防爆破策略。",
+      "defaultSpecialChars": "开启后新密码须至少包含以下默认特殊字符之一：{chars}"
     }
   },
   "channels": {
@@ -4522,7 +4524,9 @@
       "specDigitsValue": "TOTP {digits} 位 · 30 秒",
       "changedAt": "变更时间",
       "backupCodesRemaining": "剩余备用码",
-      "forcedHint": "当前账号已启用强制两步验证，如需重置请联系超级管理员。"
+      "forcedHint": "当前账号已启用强制两步验证，如需重置请联系超级管理员。",
+      "issuerLabel": "MFA 名称",
+      "issuerHint": "在身份验证器（如 Google Authenticator）中展示的名称，可在生成二维码或密钥种子前修改。"
     },
     "setup": {
       "stepInstall": "在手机上安装 Google Authenticator、Microsoft Authenticator 等验证器应用。",

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Plus,
-  RefreshCw,
   Trash2,
   Upload,
   Zap,
@@ -44,6 +43,7 @@ import {
   Textarea,
   type DataTableColumn,
   type SelectOptionItem,
+  RefreshButton,
 } from "@/components/ui";
 import { routesCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
@@ -1302,18 +1302,6 @@ export function ProductRoutesSection({
         }
         actions={
           <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              onClick={() => void loadData()}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
             {canWrite && (
               <Button
                 type="button"
@@ -1347,6 +1335,10 @@ export function ProductRoutesSection({
                   : t("routes.actions.createRoute")}
               </Button>
             )}
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />
@@ -1805,8 +1797,15 @@ export function ProductRoutesSection({
           </FormField>
         </div>
 
-        <FormField label={t("routes.fields.failoverEnabled")}>
-          <div className="flex items-center gap-2.5 h-8">
+        <FormField
+          label={t("routes.fields.failoverEnabled")}
+          hint={
+            bindingForm.failover_enabled
+              ? t("routes.failover.activeText")
+              : t("routes.failover.inactiveText")
+          }
+        >
+          <div className="flex items-center h-8">
             <Switch
               checked={bindingForm.failover_enabled}
               onCheckedChange={(checked) =>
@@ -1817,11 +1816,6 @@ export function ProductRoutesSection({
               }
               aria-label={t("routes.fields.failoverEnabled")}
             />
-            <span className="text-xs text-muted-foreground">
-              {bindingForm.failover_enabled
-                ? t("routes.failover.activeText")
-                : t("routes.failover.inactiveText")}
-            </span>
           </div>
         </FormField>
 

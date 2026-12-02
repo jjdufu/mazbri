@@ -6,7 +6,6 @@ import {
   Package,
   Pencil,
   Power,
-  RefreshCw,
   ShieldCheck,
   Wallet,
 } from "lucide-react";
@@ -21,6 +20,7 @@ import {
   Input,
   type EntityDetailMetaItem,
   type TabOption,
+  RefreshButton,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -360,18 +360,6 @@ export function TenantDetailPage() {
                 {t("common.actions.edit")}
               </Button>
             )}
-            <Button
-              type="button"
-              variant="outline"
-              size="md"
-              onClick={() => void loadTenant()}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
             {canWrite && tenant && (
               <Button
                 type="button"
@@ -390,6 +378,10 @@ export function TenantDetailPage() {
                   : t("tenant.actions.enable")}
               </Button>
             )}
+            <RefreshButton
+              onRefresh={() => void loadTenant()}
+              loading={loading}
+            />
           </>
         }
       >

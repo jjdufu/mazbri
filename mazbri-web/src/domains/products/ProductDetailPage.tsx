@@ -5,7 +5,6 @@ import {
   Pencil,
   Plus,
   Power,
-  RefreshCw,
   Search,
   Trash2,
 } from "lucide-react";
@@ -39,6 +38,7 @@ import {
   type DataTableColumn,
   type EntityDetailMetaItem,
   type TabOption,
+  RefreshButton,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -655,15 +655,6 @@ export function ProductDetailPage() {
               }
               actions={
                 <>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="md"
-                    onClick={() => void loadAuthorizedTenants()}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    {t("common.actions.refresh")}
-                  </Button>
                   {canWrite && (
                     <Button
                       type="button"
@@ -676,6 +667,10 @@ export function ProductDetailPage() {
                       {t("product.detail.addAuthorization")}
                     </Button>
                   )}
+                  <RefreshButton
+                    onRefresh={() => void loadAuthorizedTenants()}
+                    loading={tenantLoading}
+                  />
                 </>
               }
             />

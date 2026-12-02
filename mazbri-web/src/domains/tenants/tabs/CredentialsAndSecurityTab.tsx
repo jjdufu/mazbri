@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
   Copy,
   Download,
   KeyRound,
@@ -27,6 +26,7 @@ import {
   StatusBadge,
   Textarea,
   type DetailFieldItem,
+  InfoHint,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -431,7 +431,11 @@ export function CredentialsAndSecurityTab({
         submitting={creatingKey}
         testId="tenant-create-apikey-modal"
       >
-        <FormField label={t("tenant.apiKey.expiryDays")} required>
+        <FormField
+          label={t("tenant.apiKey.expiryDays")}
+          hint={t("common.defaults.oneYear")}
+          required
+        >
           <div className="flex items-center gap-2">
             <NumberInput
               value={createDays}
@@ -443,7 +447,7 @@ export function CredentialsAndSecurityTab({
               aria-label={t("tenant.apiKey.expiryDays")}
             />
             <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-              {t("common.units.days")} ({t("common.defaults.oneYear")})
+              {t("common.units.days")}
             </span>
           </div>
         </FormField>
@@ -478,11 +482,19 @@ export function CredentialsAndSecurityTab({
         open={secretModal.open}
         onClose={() => setSecretModal((prev) => ({ ...prev, open: false }))}
         title={
-          secretModal.mode === "rotate"
-            ? t("tenant.apiKey.rotateTitle")
-            : t("tenant.apiKey.createTitle")
+          <>
+            <span>
+              {secretModal.mode === "rotate"
+                ? t("tenant.apiKey.rotateTitle")
+                : t("tenant.apiKey.createTitle")}
+            </span>
+            <InfoHint
+              tone="warning"
+              content={t("tenant.apiKey.secretWarning")}
+            />
+          </>
         }
-        size="md"
+        size="sm"
         closeOnBackdrop={false}
         testId="tenant-apikey-secret-modal"
         footer={
@@ -523,10 +535,6 @@ export function CredentialsAndSecurityTab({
           </>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{t("tenant.apiKey.secretWarning")}</span>
-        </div>
         <div className="space-y-1.5">
           <div className="text-xs font-medium text-foreground">
             {t("tenant.apiKey.secretLabel")}

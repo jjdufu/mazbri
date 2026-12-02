@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { Plug, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { Plug, Plus, Trash2, Upload } from "lucide-react";
 import {
   createSupplier,
   deleteSupplier,
@@ -21,6 +21,7 @@ import {
   StatusBadge,
   TableRowActions,
   type DataTableColumn,
+  RefreshButton,
 } from "@/components/ui";
 import { suppliersCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
@@ -450,18 +451,6 @@ export function SupplierListTab({
         }
         actions={
           <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              onClick={() => void loadData()}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
             {canWrite && (
               <Button
                 type="button"
@@ -502,6 +491,10 @@ export function SupplierListTab({
                 {t("upstreamConnector.codeFreeAccess")}
               </Button>
             )}
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />

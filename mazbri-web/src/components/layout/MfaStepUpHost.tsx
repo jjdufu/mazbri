@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { Button, ConfirmDialog, FormField, Input, Modal } from "@/components/ui";
+import { Button, ConfirmDialog, FormField, Input, Modal, Badge, InfoHint } from "@/components/ui";
 import { useT } from "@/locales";
 import { usePersonalSecurityStore } from "@/stores/personal-security";
 import {
@@ -130,7 +130,15 @@ export function MfaStepUpHost() {
         size="sm"
         closeOnBackdrop={false}
         testId="mfa-step-up-modal"
-        title={t("common.mfaDialog.title")}
+        title={
+          <>
+            <span>{t("common.mfaDialog.title")}</span>
+            {categoryLabel && (
+              <Badge variant="warning">{categoryLabel}</Badge>
+            )}
+            <InfoHint content={t("common.mfaDialog.stepUpMessage")} />
+          </>
+        }
         footer={
           <>
             <Button
@@ -155,14 +163,6 @@ export function MfaStepUpHost() {
         }
       >
         <form onSubmit={handleSubmit} className="space-y-3">
-          <p className="text-xs leading-relaxed text-foreground">
-            {t("common.mfaDialog.stepUpMessage")}
-          </p>
-          {categoryLabel && (
-            <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
-              {t("common.mfaDialog.categoryLine", { category: categoryLabel })}
-            </p>
-          )}
           <FormField
             label={t("common.mfaDialog.placeholder")}
             error={errorText}

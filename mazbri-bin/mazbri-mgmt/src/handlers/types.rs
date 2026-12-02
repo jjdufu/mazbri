@@ -297,6 +297,8 @@ pub struct SetAdminStatusRequest {
 #[serde(deny_unknown_fields)]
 pub struct MfaSetupRequest {
     pub current_password: String,
+    #[serde(default)]
+    pub totp_issuer: Option<String>,
 }
 #[derive(Debug, Serialize)]
 pub struct MfaSetupResponse {

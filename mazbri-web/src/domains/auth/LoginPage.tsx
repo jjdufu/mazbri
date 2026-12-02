@@ -18,6 +18,7 @@ import {
   Input,
   PasswordInput,
   Tooltip,
+  InfoHint,
 } from "@/components/ui";
 import { resolveDefaultHomePath } from "@/components/layout/menuConfig";
 import {
@@ -598,13 +599,11 @@ export function LoginPage() {
                 onSubmit={(e) => void handleChangePasswordSubmit(e)}
                 className="space-y-4"
               >
-                <div className="space-y-1">
+                <div className="flex items-center gap-2">
                   <h2 className="text-lg font-semibold text-foreground">
                     {t("login.changePassword.title")}
                   </h2>
-                  <p className="text-xs text-muted-foreground">
-                    {t("login.changePassword.subTitle")}
-                  </p>
+                  <InfoHint content={t("login.changePassword.subTitle")} />
                 </div>
 
                 <FormField

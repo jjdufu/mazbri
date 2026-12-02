@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Download, Plus, Trash2 } from "lucide-react";
 import { deleteAdmin, fetchAdminList } from "@/api/admin";
 import {
   DEFAULT_PAGE_SIZE,
@@ -11,6 +11,7 @@ import {
   StatusBadge,
   TableRowActions,
   type DataTableColumn,
+  RefreshButton,
 } from "@/components/ui";
 import { usersCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
@@ -407,19 +408,6 @@ export function UsersPage() {
             </Button>
             <Button
               type="button"
-              variant="ghost"
-              size="md"
-              disabled={loading}
-              onClick={() => void loadData()}
-              aria-label={t("common.actions.refresh")}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
-            <Button
-              type="button"
               variant="primary"
               size="md"
               onClick={() => setCreateOpen(true)}
@@ -428,6 +416,10 @@ export function UsersPage() {
               <Plus className="h-3.5 w-3.5" />
               {t("userManagement.list.addUser")}
             </Button>
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />

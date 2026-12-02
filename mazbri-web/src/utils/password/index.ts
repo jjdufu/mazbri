@@ -5,7 +5,8 @@ import { ErrorCodes } from "@/constants/error-codes";
 const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const LOWER = "abcdefghijklmnopqrstuvwxyz";
 const NUMBERS = "0123456789";
-const DEFAULT_SPECIAL = "!@#$%^&*";
+export const DEFAULT_SPECIAL_CHARS = "!@#$%^&*()_+-=";
+const DEFAULT_SPECIAL = DEFAULT_SPECIAL_CHARS;
 function secureRandomIndex(max: number): number {
   const array = new Uint32Array(1);
   crypto.getRandomValues(array);
@@ -46,7 +47,7 @@ function secureFallbackPassword(): string {
 }
 export function generatePasswordFromPolicy(policy: PasswordPolicy): string {
   let password = "";
-  const special = policy.special_chars || DEFAULT_SPECIAL;
+  const special = DEFAULT_SPECIAL_CHARS;
   if (policy.require_uppercase) {
     password += secureRandomChar(UPPER);
   }
@@ -116,7 +117,7 @@ export function formatPasswordPolicySummaryLines(
   if (policy.require_special_char) {
     charParts.push(
       t("accountSecurity.password.summary.special", {
-        chars: policy.special_chars || DEFAULT_SPECIAL,
+        chars: DEFAULT_SPECIAL_CHARS,
       }),
     );
   }
@@ -193,7 +194,7 @@ export function validatePasswordAgainstPolicy(
     return t("userManagement.passwordValidation.requireDigit");
   }
   if (policy.require_special_char) {
-    const allowed = policy.special_chars || DEFAULT_SPECIAL;
+    const allowed = DEFAULT_SPECIAL_CHARS;
     const hasSpecial = Array.from(value).some((ch) => allowed.includes(ch));
     if (!hasSpecial) {
       return t("userManagement.passwordValidation.requireSpecial", {

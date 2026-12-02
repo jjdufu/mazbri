@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { Plus, RefreshCw } from "lucide-react";
+import { Plus } from "lucide-react";
 import {
   DEFAULT_PAGE_SIZE,
   ActionChip,
@@ -19,6 +19,7 @@ import {
   Switch,
   Textarea,
   type DataTableColumn,
+  RefreshButton,
 } from "@/components/ui";
 import { alertRulesCatalog } from "@/list-catalog/common-resources";
 import type { ListFilter } from "@/types/list-query";
@@ -495,16 +496,6 @@ export function AlertRulesPanel() {
         }
         actions={
           <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              loading={loading}
-              onClick={() => void reload()}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>{t("ops.alerts.rules.refresh")}</span>
-            </Button>
             {isAdmin && (
               <Button
                 type="button"
@@ -516,6 +507,10 @@ export function AlertRulesPanel() {
                 <span>{t("ops.alerts.rules.create")}</span>
               </Button>
             )}
+            <RefreshButton
+              onRefresh={() => void reload()}
+              loading={loading}
+            />
           </>
         }
       />

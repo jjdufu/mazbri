@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { Plus, Trash2, Upload } from "lucide-react";
 import {
   createChannel,
   deleteChannel,
@@ -22,6 +22,7 @@ import {
   StatusBadge,
   TableRowActions,
   type DataTableColumn,
+  RefreshButton,
 } from "@/components/ui";
 import { channelsCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
@@ -628,18 +629,6 @@ export function ChannelListTab({
         }
         actions={
           <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              onClick={() => void loadData()}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
             {canWrite && (
               <AuthorizationTooltipButton
                 type="button"
@@ -672,6 +661,10 @@ export function ChannelListTab({
                 {t("channels.actions.add")}
               </AuthorizationTooltipButton>
             )}
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />

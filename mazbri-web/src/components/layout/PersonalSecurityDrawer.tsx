@@ -12,8 +12,10 @@ import {
   Input,
   Modal,
   PasswordInput,
+  SettingRow,
   cn,
 } from "@/components/ui";
+import { fetchMfaSettings } from "@/api/audit";
 import {
   changePassword,
   disableMfa,
@@ -79,6 +81,7 @@ export function PersonalSecurityDrawer() {
   const [passwordLoading, setPasswordLoading] = useState(false);
 
   const [status, setStatus] = useState<MfaStatus | null>(null);
+  const [mfaIssuer, setMfaIssuer] = useState("Mazbri");
   const [setupData, setSetupData] = useState<MfaSetupResponse | null>(null);
   const [setupCode, setSetupCode] = useState("");
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
@@ -116,9 +119,9 @@ export function PersonalSecurityDrawer() {
     Boolean(passwordForm.new_password) ||
     Boolean(passwordForm.confirm_password);
 
-  const policySummaryLines = useMemo(() => {
-    if (!passwordPolicy) return [];
-    return formatPasswordPolicySummaryLines(passwordPolicy, t);
+  const policySummaryText = useMemo(() => {
+    if (!passwordPolicy) return "";
+    return formatPasswordPolicySummaryLines(passwordPolicy, t).join("\n");
   }, [passwordPolicy, t]);
 
   const applyMfaSessionExpiry = useCallback(
@@ -140,6 +143,18 @@ export function PersonalSecurityDrawer() {
       logger.error("Failed to load MFA status:", error);
     } finally {
       setStatusLoading(false);
+    }
+  }, []);
+
+  const loadMfaIssuer = useCallback(async () => {
+    try {
+      const res = await fetchMfaSettings();
+      const issuer = res?.data?.totp_issuer?.trim();
+      if (issuer) {
+        setMfaIssuer(issuer);
+      }
+    } catch (error) {
+      logger.warn("Failed to load MFA issuer:", error);
     }
   }, []);
 
@@ -190,6 +205,7 @@ export function PersonalSecurityDrawer() {
     }
 
     void loadStatus();
+    void loadMfaIssuer();
     void loadPasswordPolicy();
     void useMfaStepUpStore
       .getState()
@@ -204,10 +220,22 @@ export function PersonalSecurityDrawer() {
       target?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 80);
     return () => clearTimeout(timer);
-  }, [focusSection, loadPasswordPolicy, loadStatus, open, resetPasswordForm]);
+  }, [
+    focusSection,
+    loadMfaIssuer,
+    loadPasswordPolicy,
+    loadStatus,
+    open,
+    resetPasswordForm,
+  ]);
 
   const handleBindPasswordSubmit = async (event?: FormEvent) => {
     event?.preventDefault();
+    const trimmedIssuer = mfaIssuer.trim();
+    if (!trimmedIssuer) {
+      showWarningToast(t("securityPolicy.messages.issuerRequired"));
+      return;
+    }
     if (!bindPassword.trim()) {
       setBindPasswordError(t("accountSecurity.setup.passwordRequired"));
       return;
@@ -215,7 +243,8 @@ export function PersonalSecurityDrawer() {
     setActionLoading(true);
     setBindPasswordError(undefined);
     try {
-      const data = await getMfaSetup(bindPassword);
+      const data = await getMfaSetup(bindPassword, trimmedIssuer);
+      setMfaIssuer(trimmedIssuer);
       setSetupData(data);
       setSetupCode("");
       setBackupCodes(data.backup_codes ?? []);
@@ -322,6 +351,15 @@ export function PersonalSecurityDrawer() {
     }
   };
 
+  const mfaCardHint =
+    mfaEnabled && (mfaRequired || !isAdmin)
+      ? `${t("accountSecurity.mfa.hint")}\n${
+          mfaRequired
+            ? t("accountSecurity.mfa.forcedHint")
+            : t("accountSecurity.mfa.userHint")
+        }`
+      : t("accountSecurity.mfa.hint");
+
   return (
     <>
       <Drawer
@@ -340,29 +378,18 @@ export function PersonalSecurityDrawer() {
         <div className="space-y-4">
           <div ref={mfaSectionRef}>
             <Card className="p-4 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="h-4 w-4 text-xblue shrink-0" />
-                    <h3 className="text-sm font-semibold text-foreground">
-                      {t("accountSecurity.mfa.title")}
-                    </h3>
-                    <Badge variant={mfaEnabled ? "success" : "neutral"}>
-                      {mfaEnabled
-                        ? t("accountSecurity.mfa.statusEnabled")
-                        : t("accountSecurity.mfa.statusDisabled")}
-                    </Badge>
-                    {mfaEnabled && (mfaRequired || !isAdmin) && (
-                      <InfoHint
-                        content={
-                          mfaRequired
-                            ? t("accountSecurity.mfa.forcedHint")
-                            : t("accountSecurity.mfa.userHint")
-                        }
-                      />
-                    )}
-                  </div>
-
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck className="h-4 w-4 text-xblue shrink-0" />
+                  <h3 className="text-sm font-semibold text-foreground">
+                    {t("accountSecurity.mfa.title")}
+                  </h3>
+                  <Badge variant={mfaEnabled ? "success" : "neutral"}>
+                    {mfaEnabled
+                      ? t("accountSecurity.mfa.statusEnabled")
+                      : t("accountSecurity.mfa.statusDisabled")}
+                  </Badge>
+                  <InfoHint content={mfaCardHint} />
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -411,6 +438,12 @@ export function PersonalSecurityDrawer() {
                       size="sm"
                       loading={actionLoading || statusLoading}
                       onClick={() => {
+                        if (!mfaIssuer.trim()) {
+                          showWarningToast(
+                            t("securityPolicy.messages.issuerRequired"),
+                          );
+                          return;
+                        }
                         setBindPassword("");
                         setBindPasswordError(undefined);
                         setBindModalOpen(true);
@@ -425,6 +458,15 @@ export function PersonalSecurityDrawer() {
 
               {mfaEnabled ? (
                 <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-4 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                      <span>{t("accountSecurity.mfa.issuerLabel")}</span>
+                      <InfoHint content={t("accountSecurity.mfa.issuerHint")} />
+                    </span>
+                    <span className="font-medium text-foreground">
+                      {mfaIssuer}
+                    </span>
+                  </div>
                   <div className="flex items-center justify-between gap-4 text-xs">
                     <span className="text-muted-foreground">
                       {t("accountSecurity.mfa.changedAt")}
@@ -450,7 +492,22 @@ export function PersonalSecurityDrawer() {
                   </div>
                 </div>
               ) : !setupData ? (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
+                  <SettingRow
+                    label={t("accountSecurity.mfa.issuerLabel")}
+                    htmlFor="personal-mfa-issuer"
+                    hint={t("accountSecurity.mfa.issuerHint")}
+                    layout="inline"
+                  >
+                    <Input
+                      id="personal-mfa-issuer"
+                      value={mfaIssuer}
+                      onChange={(e) => setMfaIssuer(e.target.value)}
+                      placeholder={t("securityPolicy.placeholders.issuerName")}
+                      className="w-44"
+                      data-testid="personal-mfa-issuer-input"
+                    />
+                  </SettingRow>
                   <div className="flex items-center justify-between gap-4 text-xs">
                     <span className="text-muted-foreground">
                       {t("accountSecurity.mfa.specLabel")}
@@ -482,6 +539,14 @@ export function PersonalSecurityDrawer() {
                     />
                   </div>
                   <div className="flex-1 min-w-0 w-full space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-muted-foreground">
+                        {t("accountSecurity.mfa.issuerLabel")}
+                      </span>
+                      <span className="font-medium text-foreground truncate">
+                        {mfaIssuer}
+                      </span>
+                    </div>
                     <FormField label={t("accountSecurity.setup.secretLabel")}>
                       <div className="flex items-center gap-2">
                         <Input
@@ -538,7 +603,7 @@ export function PersonalSecurityDrawer() {
               )}
 
               {backupCodes.length > 0 && (
-                <div className="border-t border-border pt-3 space-y-2.5">
+                <div className="border-t border-border-subtle pt-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
                       <span>{t("accountSecurity.backupCodes.title")}</span>
@@ -556,11 +621,11 @@ export function PersonalSecurityDrawer() {
                       {t("accountSecurity.actions.copyAll")}
                     </Button>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-md border border-border bg-muted/40 p-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-md border border-border-subtle bg-muted/40 p-2.5">
                     {backupCodes.map((code) => (
                       <code
                         key={code}
-                        className="rounded border border-border bg-card px-2 py-1 text-center font-mono-tech text-xs text-foreground"
+                        className="rounded border border-border-subtle bg-card px-2 py-1 text-center font-mono-tech text-xs text-foreground"
                       >
                         {code}
                       </code>
@@ -573,20 +638,16 @@ export function PersonalSecurityDrawer() {
 
           <div ref={passwordSectionRef}>
             <Card className="p-4 space-y-4">
-              <div className="border-b border-border pb-3 space-y-1.5">
+              <div className="border-b border-border-subtle pb-3">
                 <div className="flex items-center gap-2">
                   <KeyRound className="h-4 w-4 text-xblue shrink-0" />
                   <h3 className="text-sm font-semibold text-foreground">
                     {t("accountSecurity.password.title")}
                   </h3>
+                  {policySummaryText && (
+                    <InfoHint content={policySummaryText} />
+                  )}
                 </div>
-                {policySummaryLines.length > 0 && (
-                  <ul className="space-y-0.5 text-xs text-muted-foreground">
-                    {policySummaryLines.map((line) => (
-                      <li key={line}>{line}</li>
-                    ))}
-                  </ul>
-                )}
               </div>
 
               <form
@@ -697,7 +758,12 @@ export function PersonalSecurityDrawer() {
         size="sm"
         closeOnBackdrop={false}
         testId="mfa-bind-password-modal"
-        title={t("accountSecurity.setup.passwordTitle")}
+        title={
+          <>
+            <span>{t("accountSecurity.setup.passwordTitle")}</span>
+            <InfoHint content={t("accountSecurity.setup.passwordMessage")} />
+          </>
+        }
         footer={
           <>
             <Button
@@ -724,9 +790,6 @@ export function PersonalSecurityDrawer() {
           onSubmit={(e) => void handleBindPasswordSubmit(e)}
           className="space-y-3"
         >
-          <p className="text-xs text-muted-foreground leading-relaxed">
-            {t("accountSecurity.setup.passwordMessage")}
-          </p>
           <FormField
             label={t("accountSecurity.setup.passwordPlaceholder")}
             error={bindPasswordError}

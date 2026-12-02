@@ -123,7 +123,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
                                     ? "before:-left-1.5 before:top-2 before:bottom-2"
                                     : "before:left-1 before:top-2 before:bottom-2",
                                 )
-                              : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg active:bg-active-bg active:scale-[0.98]",
+                              : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg active:bg-active-bg",
                           )}
                         >
                           <Icon
@@ -131,7 +131,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
                               "h-4 w-4 shrink-0 transition-all duration-150",
                               isActive
                                 ? "text-xblue"
-                                : "text-muted-foreground group-hover:text-xblue group-hover:scale-108",
+                                : "text-muted-foreground group-hover:text-xblue group-hover:scale-110 group-active:scale-90",
                             )}
                           />
                           {!collapsed && (

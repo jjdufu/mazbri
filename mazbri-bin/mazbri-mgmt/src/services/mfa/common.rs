@@ -69,6 +69,7 @@ pub(super) fn hash_backup_codes(
 pub(super) fn prepare_setup_artifacts(
     mfa_service: &MfaService,
     username: &str,
+    issuer_override: Option<&str>,
 ) -> Result<SetupArtifacts, Box<axum::response::Response>> {
     let secret = mfa_service.generate_secret();
     let backup_codes = mfa_service.generate_backup_codes();
@@ -84,7 +85,8 @@ pub(super) fn prepare_setup_artifacts(
     };
     let hashed_codes =
         hash_backup_codes(mfa_service, &backup_codes, mazbri_i18n::mfa::failed_setup())?;
-    let qr_code_url = mfa_service.generate_qr_code_url(&secret, username);
+    let qr_code_url =
+        mfa_service.generate_qr_code_url_with_issuer(&secret, username, issuer_override);
     Ok(SetupArtifacts {
         secret,
         backup_codes,
@@ -124,11 +126,13 @@ pub(super) async fn hash_backup_codes_async(
 pub(super) async fn prepare_setup_artifacts_async(
     mfa_service: &Arc<MfaService>,
     username: &str,
+    issuer_override: Option<&str>,
 ) -> Result<SetupArtifacts, Box<axum::response::Response>> {
     let svc = Arc::clone(mfa_service);
     let uname = username.to_string();
+    let issuer = issuer_override.map(ToOwned::to_owned);
     mazbri_core::panic_policy::spawn_blocking_recoverable(move || {
-        prepare_setup_artifacts(&svc, &uname)
+        prepare_setup_artifacts(&svc, &uname, issuer.as_deref())
     })
     .await
     .map_err(|error| {

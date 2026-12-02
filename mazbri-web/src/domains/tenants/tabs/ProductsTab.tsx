@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { ExternalLink, Plus, RefreshCw, Search, X } from "lucide-react";
+import { ExternalLink, Plus, Search, X } from "lucide-react";
 import { fetchProductList } from "@/api/product";
 import {
   createDefaultCBProPolicyConfig,
@@ -24,6 +24,7 @@ import {
   TableRowActions,
   type DataTableColumn,
   type SelectOptionItem,
+  RefreshButton,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -392,18 +393,6 @@ export function ProductsTab({ tenantCode, onTotalChange }: ProductsTabProps) {
         }
         actions={
           <>
-            <Button
-              type="button"
-              variant="outline"
-              size="md"
-              onClick={() => void loadData()}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
             {canWrite && (
               <>
                 <Button
@@ -433,6 +422,10 @@ export function ProductsTab({ tenantCode, onTotalChange }: ProductsTabProps) {
                 )}
               </>
             )}
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />

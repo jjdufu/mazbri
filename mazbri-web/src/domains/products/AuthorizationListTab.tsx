@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { Plus, Trash2, Upload } from "lucide-react";
 import { fetchAuthorizations } from "@/api/product";
 import {
   createDefaultCBProPolicyConfig,
@@ -19,6 +19,7 @@ import {
   StatusBadge,
   TableRowActions,
   type DataTableColumn,
+  RefreshButton,
 } from "@/components/ui";
 import { authorizationsCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
@@ -544,18 +545,6 @@ export function AuthorizationListTab({
         }
         actions={
           <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              onClick={() => void loadData()}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
             {canWrite && (
               <Button
                 type="button"
@@ -586,6 +575,10 @@ export function AuthorizationListTab({
                 {t("authorization.list.actions.create")}
               </Button>
             )}
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />

@@ -65,7 +65,7 @@ pub async fn required_setup(params: RequiredSetupParams<'_>) -> axum::response::
             Ok(service) => service,
             Err(response) => return *response,
         };
-    let artifacts = match prepare_setup_artifacts_async(&mfa_service, &claims.sub).await {
+    let artifacts = match prepare_setup_artifacts_async(&mfa_service, &claims.sub, None).await {
         Ok(artifacts) => artifacts,
         Err(response) => return *response,
     };

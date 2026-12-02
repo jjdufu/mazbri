@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
-  RefreshCw,
   RotateCcw,
 } from "lucide-react";
 import {
@@ -24,6 +23,7 @@ import {
   Tooltip,
   type DataTableColumn,
   type DateRangeValue,
+  RefreshButton,
 } from "@/components/ui";
 import { auditLogsCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
@@ -481,18 +481,10 @@ export function AuditLogsPage() {
               </button>
             </Popover>
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              disabled={loading}
-              onClick={() => void loadData()}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />

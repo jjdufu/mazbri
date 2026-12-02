@@ -87,7 +87,7 @@ impl PasswordPolicy {
                 letter_case: f.letter_case,
                 require_digit: f.require_digit,
                 require_special: f.require_special_char,
-                special_chars: f.special_chars,
+                special_chars: default_special_chars(),
                 max_age_days: i64::from(f.max_age_days),
                 warning_days: i64::from(f.warning_days),
                 prevent_reuse_count: f.prevent_reuse_count,
@@ -360,7 +360,10 @@ fn policy_row_response(row: &repo::PasswordPolicyRow) -> axum::response::Respons
 }
 pub async fn get_policy(db: &PgPool) -> axum::response::Response {
     match repo::get_password_policy(db).await {
-        Ok(row) => policy_row_response(&row),
+        Ok(mut row) => {
+            row.special_chars = default_special_chars();
+            policy_row_response(&row)
+        }
         Err(e) => {
             error!("Failed to get password policy: {}", e);
             ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, "获取密码策略失败")
@@ -394,7 +397,7 @@ pub async fn update_policy(
             require_lowercase: input.require_lowercase,
             require_digit: input.require_digit,
             require_special_char: input.require_special_char,
-            special_chars: input.special_chars.clone(),
+            special_chars: Some(default_special_chars()),
             max_age_days: input.max_age_days,
             warning_days: input.warning_days,
             prevent_reuse_count: input.prevent_reuse_count,

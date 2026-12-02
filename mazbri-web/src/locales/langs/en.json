@@ -985,7 +985,9 @@
       "specialChars": "Configure password length and character requirements; when special characters are required, new passwords must contain at least one listed character.",
       "lockThreshold": "Accounts are automatically locked after reaching the failed login threshold.",
       "expiration": "Passwords expire after the configured validity period (0 disables expiration); history check prevents reusing recent passwords.",
-      "totpIssuer": "Configure the global authenticator issuer name displayed during personal TOTP enrollment."
+      "totpIssuer": "Configure the global authenticator issuer name displayed during personal TOTP enrollment.",
+      "cardOverview": "Configure platform-wide password length, character rules, rotation cycle, and failed-login lockout protection.",
+      "defaultSpecialChars": "When enabled, new passwords must contain at least one default special character: {chars}"
     }
   },
   "channels": {
@@ -4522,7 +4524,9 @@
       "specDigitsValue": "TOTP {digits} digits · 30s",
       "changedAt": "Changed at",
       "backupCodesRemaining": "Backup codes left",
-      "forcedHint": "Mandatory two-factor authentication is enabled for this account; contact a superadmin to reset."
+      "forcedHint": "Mandatory two-factor authentication is enabled for this account; contact a superadmin to reset.",
+      "issuerLabel": "MFA Name",
+      "issuerHint": "Display name shown in your authenticator app; editable before generating the QR code or secret seed."
     },
     "setup": {
       "stepInstall": "Install an authenticator app such as Google Authenticator or Microsoft Authenticator.",

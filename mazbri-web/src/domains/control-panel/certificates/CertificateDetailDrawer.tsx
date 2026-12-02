@@ -39,6 +39,7 @@ import {
   Switch,
   Tabs,
   cn,
+  InfoHint,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import type {
@@ -766,12 +767,14 @@ export function CertificateDetailDrawer({
                     <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-primary-soft text-primary">
                       <KeyRound className="h-5 w-5" />
                     </div>
-                    <div className="text-xs font-semibold text-foreground">
-                      {t("certificate.detail.privateKeyGuard.title")}
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <span>{t("certificate.detail.privateKeyGuard.title")}</span>
+                      <InfoHint
+                        content={t(
+                          "certificate.detail.privateKeyGuard.description",
+                        )}
+                      />
                     </div>
-                    <p className="max-w-md text-[11px] text-muted-foreground leading-relaxed">
-                      {t("certificate.detail.privateKeyGuard.description")}
-                    </p>
                     <AuthorizationTooltipButton
                       type="button"
                       variant="primary"
@@ -791,8 +794,16 @@ export function CertificateDetailDrawer({
                 ) : (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-warning-fg font-medium">
-                        {t("certificate.detail.privateKeyGuard.unlockedHint")}
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <span>
+                          {t("certificate.detail.privateKeyGuard.title")}
+                        </span>
+                        <InfoHint
+                          tone="warning"
+                          content={t(
+                            "certificate.detail.privateKeyGuard.unlockedHint",
+                          )}
+                        />
                       </span>
                       <div className="flex items-center gap-1.5">
                         <Button

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
-  AlertTriangle,
   Copy,
   Lock,
   LockOpen,
@@ -41,6 +40,7 @@ import {
   Switch,
   Textarea,
   type DetailFieldItem,
+  InfoHint,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import type {
@@ -674,8 +674,16 @@ export function TransportEncryptionSection({
       <Modal
         open={Boolean(revealedKey)}
         onClose={() => setRevealedKey(null)}
-        title={t("tenant.transportEncryption.secretDialog.title")}
-        size="md"
+        title={
+          <>
+            <span>{t("tenant.transportEncryption.secretDialog.title")}</span>
+            <InfoHint
+              tone="warning"
+              content={t("tenant.transportEncryption.secretDialog.warning")}
+            />
+          </>
+        }
+        size="sm"
         closeOnBackdrop={false}
         footer={
           <>
@@ -700,10 +708,6 @@ export function TransportEncryptionSection({
           </>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{t("tenant.transportEncryption.secretDialog.warning")}</span>
-        </div>
         {revealedKey && (
           <Textarea
             rows={4}

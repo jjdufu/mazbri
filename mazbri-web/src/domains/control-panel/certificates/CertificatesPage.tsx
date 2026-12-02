@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Ban, Plus, RefreshCw } from "lucide-react";
+import { Ban, Plus } from "lucide-react";
 import {
   fetchCertificateList,
   fetchIssuedCertificateSubjects,
@@ -19,6 +19,7 @@ import {
   Tooltip,
   cn,
   type DataTableColumn,
+  RefreshButton,
 } from "@/components/ui";
 import { certificatesCatalog } from "@/list-catalog/certificates";
 import { useT } from "@/locales";
@@ -407,18 +408,6 @@ export function CertificatesPage() {
         )}
         actions={
           <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              disabled={loading}
-              onClick={() => void loadData()}
-            >
-              <RefreshCw
-                className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-              />
-              {t("common.actions.refresh")}
-            </Button>
             <AuthorizationTooltipButton
               type="button"
               variant="primary"
@@ -431,6 +420,10 @@ export function CertificatesPage() {
               <Plus className="h-3.5 w-3.5" />
               {t("certificate.list.actions.issue")}
             </AuthorizationTooltipButton>
+            <RefreshButton
+              onRefresh={() => void loadData()}
+              loading={loading}
+            />
           </>
         }
       />
