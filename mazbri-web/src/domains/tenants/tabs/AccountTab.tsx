@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  CheckCircle2,
   CirclePlus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
+  TrendingUp,
+  Wallet,
 } from "lucide-react";
 import {
   fetchTenantAccount,
@@ -21,9 +25,8 @@ import {
   FormField,
   FormModal,
   Input,
-  MetricStrip,
   Select,
-  StatusBadge,
+  StatCard,
   Textarea,
   cn,
   type DataTableColumn,
@@ -230,7 +233,6 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
     if (!raw) return 0;
     const trimmed = raw.trim();
     if (trimmed.startsWith("-")) return 0;
-    // Truncate beyond 2 decimal places safely via string parsing if micro-yuan precision exists
     const match = /^(\d+)(?:\.(\d+))?$/.exec(trimmed);
     if (!match) return 0;
     const intPart = match[1];
@@ -424,8 +426,8 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
       },
       {
         id: "amount",
-        header: t("tenant.account.columns.amount"),
-        width: 132,
+        header: t("tenant.account.amountHeader"),
+        width: 136,
         align: "right",
         mono: true,
         cell: (row) => {
@@ -447,8 +449,8 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
       },
       {
         id: "balance_change",
-        header: t("tenant.account.columns.balanceChange"),
-        minWidth: 184,
+        header: t("tenant.account.balanceChangeHeader"),
+        minWidth: 196,
         align: "right",
         mono: true,
         cell: (row) => (
@@ -489,83 +491,68 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
   );
 
   const currency = account?.currency || "CNY";
+  const currencyPrefix = currency === "CNY" ? "" : `${currency} `;
+  const formatAccountMoney = (raw?: string | null) => {
+    const formatted = formatMoney(raw ?? "0");
+    return formatted === EMPTY_PLACEHOLDER
+      ? EMPTY_PLACEHOLDER
+      : `${currencyPrefix}${formatted}`;
+  };
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 gap-5 min-w-0">
-      <MetricStrip
-        testId="tenant-account-overview-card"
-        className={cn(accountLoading && "opacity-60 transition-opacity")}
-        items={[
-          {
-            key: "balance",
-            label: t("tenant.account.balanceLabel"),
-            value: `${currency} ${formatMoney(account?.balance ?? "0")}`,
-          },
-          {
-            key: "credit",
-            label: t("tenant.account.creditAndAvailable"),
-            value: `${currency} ${formatMoney(account?.available_balance ?? "0")}`,
-            hint: `${currency} ${formatMoney(account?.credit_limit ?? "0")}`,
-          },
-          {
-            key: "status",
-            label: t("tenant.account.statusLabel"),
-            mono: false,
-            value: (
-              <StatusBadge
-                status={account?.status === "active" ? "ACTIVE" : "FROZEN"}
-                label={
-                  account?.status === "active"
-                    ? t("tenant.account.status.active")
-                    : t("tenant.account.status.frozen")
-                }
-              />
-            ),
-          },
-          {
-            key: "spend",
-            label: t("tenant.account.windowSpend"),
-            value: spend
-              ? `${currency} ${formatMoney(spend.tenant_spend)}`
-              : EMPTY_PLACEHOLDER,
-            hint: spend?.window?.label,
-          },
-        ]}
-        actions={
-          canWrite && (accountActions.recharge || accountActions.refund) ? (
-            <>
-              {accountActions.recharge && (
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  onClick={handleOpenRecharge}
-                  data-testid="tenant-account-recharge-btn"
-                >
-                  <CirclePlus className="h-3.5 w-3.5" />
-                  {t("tenant.account.recharge")}
-                </Button>
-              )}
-              {accountActions.refund && (
-                <Button
-                  type="button"
-                  variant="warning"
-                  size="sm"
-                  onClick={handleOpenRefund}
-                  data-testid="tenant-account-refund-btn"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  {t("tenant.account.refund")}
-                </Button>
-              )}
-            </>
-          ) : undefined
-        }
-      />
+    <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0 pb-2">
+      <div
+        data-testid="tenant-account-overview-card"
+        className={cn(
+          "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 shrink-0",
+          accountLoading && "opacity-60 transition-opacity",
+        )}
+      >
+        <StatCard
+          label={t("tenant.account.cashBalanceUnit")}
+          icon={<Wallet className="h-3.5 w-3.5" />}
+          iconTone="primary"
+          value={formatAccountMoney(account?.balance ?? "0")}
+          hint={
+            account?.status
+              ? account.status === "active"
+                ? t("tenant.account.status.active")
+                : t("tenant.account.status.frozen")
+              : undefined
+          }
+        />
+        <StatCard
+          label={t("tenant.account.availableCreditUnit")}
+          info={t("tenant.account.availableCreditHint")}
+          icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+          iconTone="success"
+          value={formatAccountMoney(account?.available_balance ?? "0")}
+          hint={currency}
+        />
+        <StatCard
+          label={t("tenant.account.creditLimitUnit")}
+          icon={<ShieldCheck className="h-3.5 w-3.5" />}
+          iconTone="primary"
+          value={formatAccountMoney(account?.credit_limit ?? "0")}
+          hint={t("tenant.account.creditLimitHint")}
+        />
+        <StatCard
+          label={t("tenant.account.spend30dUnit")}
+          icon={<TrendingUp className="h-3.5 w-3.5" />}
+          iconTone="warning"
+          value={
+            spend
+              ? formatAccountMoney(spend.tenant_spend)
+              : EMPTY_PLACEHOLDER
+          }
+          hint={spend?.window?.label || t("ops.timeRange.presets.30d")}
+        />
+      </div>
 
       <DataTablePage<Transaction>
+        framed
         testId="tenant-transactions-table"
-        className="min-h-[320px]"
+        className="min-h-[300px]"
         columns={txColumns}
         data={transactions}
         getRowId={(row) => row.id}
@@ -588,6 +575,7 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
               value={txFilter}
               options={filterOptions}
               placeholder={t("tenant.account.filterPlaceholder")}
+              aria-label={t("tenant.account.filterPlaceholder")}
               onChange={(e) => {
                 setTxFilter(e.target.value as TxFilterType);
                 setTxPage(1);
@@ -597,25 +585,51 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
           </div>
         }
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="md"
-            onClick={() => {
-              void loadAccount();
-              void loadTransactions();
-            }}
-            disabled={txLoading || accountLoading}
-          >
-            <RefreshCw
-              className={
-                txLoading || accountLoading
-                  ? "h-3.5 w-3.5 animate-spin"
-                  : "h-3.5 w-3.5"
-              }
-            />
-            {t("common.actions.refresh")}
-          </Button>
+          <>
+            {canWrite && accountActions.recharge && (
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                onClick={handleOpenRecharge}
+                data-testid="tenant-account-recharge-btn"
+              >
+                <CirclePlus className="h-3.5 w-3.5" />
+                {t("tenant.account.recharge")}
+              </Button>
+            )}
+            {canWrite && accountActions.refund && (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                onClick={handleOpenRefund}
+                data-testid="tenant-account-refund-btn"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {t("tenant.account.refund")}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              onClick={() => {
+                void loadAccount();
+                void loadTransactions();
+              }}
+              disabled={txLoading || accountLoading}
+            >
+              <RefreshCw
+                className={
+                  txLoading || accountLoading
+                    ? "h-3.5 w-3.5 animate-spin"
+                    : "h-3.5 w-3.5"
+                }
+              />
+              {t("common.actions.refresh")}
+            </Button>
+          </>
         }
       />
 
@@ -630,12 +644,12 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
         submitting={recharging}
         testId="tenant-recharge-modal"
       >
-        <div className="flex items-center justify-between rounded-md border border-border-subtle px-3 py-2 text-xs">
+        <div className="flex items-center justify-between rounded-md border border-border-subtle/75 px-3 py-2 text-xs">
           <span className="text-muted-foreground">
             {t("tenant.account.currentBalance")}
           </span>
           <span className="font-mono-tech font-semibold tabular-nums text-foreground">
-            {account?.currency || "CNY"} {formatMoney(account?.balance ?? "0")}
+            {currency} {formatMoney(account?.balance ?? "0")}
           </span>
         </div>
 
@@ -719,12 +733,12 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
         }
         testId="tenant-refund-modal"
       >
-        <div className="flex items-center justify-between rounded-md border border-border-subtle px-3 py-2 text-xs">
+        <div className="flex items-center justify-between rounded-md border border-border-subtle/75 px-3 py-2 text-xs">
           <span className="text-muted-foreground">
             {t("tenant.account.currentBalance")}
           </span>
           <span className="font-mono-tech font-semibold tabular-nums text-foreground">
-            {account?.currency || "CNY"} {formatMoney(account?.balance ?? "0")}
+            {currency} {formatMoney(account?.balance ?? "0")}
           </span>
         </div>
 
@@ -793,7 +807,7 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
             "flex items-center justify-between rounded-md border px-3 py-2 text-xs",
             refundExceedsBalance
               ? "border-warning-border bg-warning-bg text-warning-fg"
-              : "border-border-subtle text-foreground",
+              : "border-border-subtle/75 text-foreground",
           )}
         >
           <span
@@ -804,7 +818,7 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
             {t("tenant.account.balanceAfterRefund")}
           </span>
           <span className="font-mono-tech font-semibold tabular-nums">
-            {account?.currency || "CNY"} {formatMoney(balanceAfterRefund)}
+            {currency} {formatMoney(balanceAfterRefund)}
           </span>
         </div>
 

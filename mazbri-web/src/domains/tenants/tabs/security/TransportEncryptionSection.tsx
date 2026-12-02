@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   AlertTriangle,
@@ -8,7 +8,7 @@ import {
   LogIn,
   Plus,
   RefreshCw,
-  Save,
+  Shield,
   Trash2,
 } from "lucide-react";
 import {
@@ -29,15 +29,18 @@ import {
 import {
   Button,
   ConfirmDialog,
-  DetailFormSection,
-  FormFieldRow,
-  InfoHint,
+  DetailKeyValueGrid,
   Modal,
   NumberInput,
   SegmentedControl,
+  SettingRow,
+  SettingsSectionCard,
+  SettingsSectionLayout,
   StatusBadge,
+  StickySaveDock,
   Switch,
   Textarea,
+  type DetailFieldItem,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import type {
@@ -49,7 +52,7 @@ import type {
   TenantEncryptionMode,
 } from "@/types/api/tenant";
 import { getStatusLabel } from "@/utils/display-labels";
-import { formatDateTime } from "@/utils/format";
+import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { logger } from "@/utils/sys/logger";
 import { copyWithFeedback } from "@/utils/ui/copy-feedback";
@@ -57,6 +60,19 @@ import { showSuccessToast } from "@/utils/ui/message-guard";
 
 export interface TransportEncryptionSectionProps {
   tenantCode: string;
+  leadingCard?: React.ReactNode;
+  bottomSection?: React.ReactNode;
+}
+
+interface CryptoProfileSnapshot {
+  encryptionMode: TenantEncryptionMode;
+  requireSignature: boolean;
+  nonceTtlSeconds: number;
+  clockSkewSeconds: number;
+  suite: string | null;
+  dataAlg: string | null;
+  macAlg: string | null;
+  allowInsecure: boolean;
 }
 
 const DEFAULT_ACTIONS: TenantCryptoActions = {
@@ -68,8 +84,32 @@ const DEFAULT_ACTIONS: TenantCryptoActions = {
   manage_root_package: false,
 };
 
+function buildSnapshotFromProfile(
+  profile: TenantCryptoProfile,
+): CryptoProfileSnapshot {
+  const mode = profile.encryption_mode;
+  let suite = profile.suite ?? null;
+  const dataAlg = profile.data_alg ?? null;
+  const macAlg = profile.mac_alg ?? null;
+  if (mode !== "none" && !suite && !dataAlg) {
+    suite = DEFAULT_CRYPTO_SUITE_ID;
+  }
+  return {
+    encryptionMode: mode,
+    requireSignature: mode === "none" ? false : profile.require_signature,
+    nonceTtlSeconds: profile.nonce_ttl_seconds,
+    clockSkewSeconds: profile.clock_skew_seconds,
+    suite: mode === "none" ? null : suite,
+    dataAlg: mode === "none" ? null : dataAlg,
+    macAlg: mode === "none" ? null : macAlg,
+    allowInsecure: mode === "none" ? false : profile.allow_insecure === true,
+  };
+}
+
 export function TransportEncryptionSection({
   tenantCode,
+  leadingCard,
+  bottomSection,
 }: TransportEncryptionSectionProps) {
   const { t } = useT();
   const navigate = useNavigate();
@@ -100,6 +140,9 @@ export function TransportEncryptionSection({
     allowInsecure: false,
   });
 
+  const [baselineProfile, setBaselineProfile] =
+    useState<TenantCryptoProfile | null>(null);
+
   const [revealedKey, setRevealedKey] =
     useState<TenantCryptoKeyCreateResponse | null>(null);
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false);
@@ -112,21 +155,18 @@ export function TransportEncryptionSection({
   const tenantCryptoEnabled = licenseStatus?.issuanceAllowed === true;
 
   const applyProfile = useCallback((profile: TenantCryptoProfile) => {
-    const mode = profile.encryption_mode;
-    setEncryptionMode(mode);
-    setRequireSignature(mode === "none" ? false : profile.require_signature);
-    setNonceTtlSeconds(profile.nonce_ttl_seconds);
-    setClockSkewSeconds(profile.clock_skew_seconds);
-    const nextSuite: CryptoSuiteSelectValue = {
-      suite: profile.suite ?? null,
-      dataAlg: profile.data_alg ?? null,
-      macAlg: profile.mac_alg ?? null,
-      allowInsecure: profile.allow_insecure === true,
-    };
-    if (mode !== "none" && !nextSuite.suite && !nextSuite.dataAlg) {
-      nextSuite.suite = DEFAULT_CRYPTO_SUITE_ID;
-    }
-    setSuiteForm(nextSuite);
+    const snap = buildSnapshotFromProfile(profile);
+    setEncryptionMode(snap.encryptionMode);
+    setRequireSignature(snap.requireSignature);
+    setNonceTtlSeconds(snap.nonceTtlSeconds);
+    setClockSkewSeconds(snap.clockSkewSeconds);
+    setSuiteForm({
+      suite: snap.suite,
+      dataAlg: snap.dataAlg,
+      macAlg: snap.macAlg,
+      allowInsecure: snap.allowInsecure,
+    });
+    setBaselineProfile(profile);
   }, []);
 
   const loadData = useCallback(async () => {
@@ -182,25 +222,52 @@ export function TransportEncryptionSection({
     }
   };
 
+  const handleResetProfile = useCallback(() => {
+    if (baselineProfile) {
+      applyProfile(baselineProfile);
+    }
+  }, [baselineProfile, applyProfile]);
+
+  const isDirty = useMemo(() => {
+    if (!baselineProfile) return false;
+    const base = buildSnapshotFromProfile(baselineProfile);
+    const cur: CryptoProfileSnapshot = {
+      encryptionMode,
+      requireSignature: encryptionMode === "none" ? false : requireSignature,
+      nonceTtlSeconds,
+      clockSkewSeconds,
+      suite: encryptionMode === "none" ? null : suiteForm.suite,
+      dataAlg: encryptionMode === "none" ? null : suiteForm.dataAlg,
+      macAlg: encryptionMode === "none" ? null : suiteForm.macAlg,
+      allowInsecure:
+        encryptionMode === "none" ? false : suiteForm.allowInsecure,
+    };
+    return JSON.stringify(cur) !== JSON.stringify(base);
+  }, [
+    baselineProfile,
+    encryptionMode,
+    requireSignature,
+    nonceTtlSeconds,
+    clockSkewSeconds,
+    suiteForm,
+  ]);
+
   const modeCards = useMemo(
     () => [
       {
         value: "none" as const,
         label: t("tenant.transportEncryption.modes.none"),
-        desc: t("tenant.transportEncryption.modesDesc.none"),
-        icon: <LockOpen className="h-4 w-4" />,
+        icon: <LockOpen className="h-3.5 w-3.5" />,
       },
       {
         value: "request" as const,
         label: t("tenant.transportEncryption.modes.request"),
-        desc: t("tenant.transportEncryption.modesDesc.request"),
-        icon: <LogIn className="h-4 w-4" />,
+        icon: <LogIn className="h-3.5 w-3.5" />,
       },
       {
         value: "full" as const,
         label: t("tenant.transportEncryption.modes.full"),
-        desc: t("tenant.transportEncryption.modesDesc.full"),
-        icon: <Lock className="h-4 w-4" />,
+        icon: <Lock className="h-3.5 w-3.5" />,
       },
     ],
     [t],
@@ -323,152 +390,164 @@ export function TransportEncryptionSection({
 
   const digestPreview = cryptoKey?.secret_key_digest
     ? `${cryptoKey.secret_key_digest.slice(0, 16)}…`
-    : "";
+    : EMPTY_PLACEHOLDER;
 
-  return (
-    <div
-      className="space-y-6 min-w-0"
-      data-testid="tenant-transport-encryption-section"
-    >
-      {isInitialized && licenseStatus !== null && !tenantCryptoEnabled && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning-border bg-warning-bg px-4 py-3 text-xs text-warning-fg">
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="space-y-0.5">
-              <div className="font-semibold">
-                {t("tenant.transportEncryption.alert.title")}
-              </div>
-              <div>
-                {t("tenant.transportEncryption.alert.currentStatus", {
-                  status: getStatusLabel(licenseStatus.status ?? ""),
-                })}
-              </div>
-            </div>
-          </div>
-          {cryptoActions.manage_root_package && (
+  const secretKeyItems = useMemo<DetailFieldItem[]>(
+    () => [
+      {
+        key: "status",
+        label: t("tenant.apiKey.statusLabel"),
+        value:
+          loading && !isInitialized ? (
+            <span className="text-muted-foreground">{t("layout.loading")}</span>
+          ) : cryptoKey ? (
+            <StatusBadge
+              status="ACTIVE"
+              label={t("tenant.transportEncryption.keyStatus.ready")}
+            />
+          ) : (
+            <StatusBadge
+              status="DISABLED"
+              label={t("tenant.transportEncryption.keyStatus.unconfigured")}
+            />
+          ),
+      },
+      {
+        key: "digest",
+        label: t("tenant.transportEncryption.fields.digest"),
+        mono: true,
+        value: cryptoKey ? (
+          <code className="rounded bg-muted px-2 py-0.5 font-mono-tech text-[11px] text-foreground">
+            {digestPreview}
+          </code>
+        ) : (
+          EMPTY_PLACEHOLDER
+        ),
+      },
+      {
+        key: "updated_at",
+        label: t("common.fields.updatedAt"),
+        mono: true,
+        value: cryptoKey ? formatDateTime(cryptoKey.updated_at) : EMPTY_PLACEHOLDER,
+      },
+    ],
+    [loading, isInitialized, cryptoKey, digestPreview, t],
+  );
+
+  const licenseDisabledReason =
+    isInitialized && licenseStatus !== null && !tenantCryptoEnabled
+      ? `${t("tenant.transportEncryption.alert.title")} ${t(
+          "tenant.transportEncryption.alert.currentStatus",
+          { status: getStatusLabel(licenseStatus.status ?? "") },
+        )}`
+      : "";
+
+  const modeCardInfo =
+    licenseDisabledReason ||
+    (missingKeyForEncryption
+      ? t("tenant.transportEncryption.hints.mustCreateKeyBeforeEnable")
+      : t("tenant.transportEncryption.modeCardHint"));
+
+  const modeCardInfoTone: "muted" | "warning" =
+    licenseDisabledReason || missingKeyForEncryption ? "warning" : "muted";
+
+  const secretKeyCard = (
+    <SettingsSectionCard
+      icon={<Shield className="h-4 w-4" />}
+      title={t("tenant.transportEncryption.sections.secretKey")}
+      info={t("tenant.transportEncryption.secretKeyHint")}
+      actions={
+        <>
+          {!cryptoKey && cryptoActions.create_key && (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => navigate("/control-panel/system#license")}
+              loading={creating}
+              disabled={!tenantCryptoEnabled}
+              onClick={() => void handleCreateKey()}
+              data-testid="tenant-crypto-create-key-btn"
             >
-              {t("tenant.transportEncryption.actions.goRootPackage")}
+              <Plus className="h-3.5 w-3.5" />
+              {t("tenant.transportEncryption.actions.createKey")}
             </Button>
           )}
-        </div>
+          {cryptoKey && cryptoActions.rotate_key && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={rotating}
+              disabled={!tenantCryptoEnabled}
+              onClick={() => setRotateConfirmOpen(true)}
+              data-testid="tenant-crypto-rotate-key-btn"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {t("tenant.transportEncryption.actions.rotateKey")}
+            </Button>
+          )}
+          {cryptoKey && cryptoActions.delete_key && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!tenantCryptoEnabled}
+              onClick={() => setDeleteConfirmOpen(true)}
+              className="text-danger-fg hover:text-danger-fg"
+              data-testid="tenant-crypto-delete-key-btn"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {t("tenant.transportEncryption.actions.delete")}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <DetailKeyValueGrid variant="between" items={secretKeyItems} />
+    </SettingsSectionCard>
+  );
+
+  return (
+    <div
+      className="space-y-4 min-w-0"
+      data-testid="tenant-transport-encryption-section"
+    >
+      {leadingCard ? (
+        <SettingsSectionLayout columns={2}>
+          {leadingCard}
+          {secretKeyCard}
+        </SettingsSectionLayout>
+      ) : (
+        secretKeyCard
       )}
 
-      {/* 1. Transport Secret Key (immediate effect) */}
-      <DetailFormSection
-        title={t("tenant.transportEncryption.sections.secretKey")}
-        divider
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 min-w-0">
-            {loading && !isInitialized ? (
-              <span className="text-xs text-muted-foreground">
-                {t("layout.loading")}
-              </span>
-            ) : cryptoKey ? (
-              <StatusBadge
-                status="ACTIVE"
-                label={t("tenant.transportEncryption.keyStatus.ready")}
-              />
-            ) : (
-              <StatusBadge
-                status="DISABLED"
-                label={t(
-                  "tenant.transportEncryption.keyStatus.unconfigured",
-                )}
-              />
-            )}
-            {cryptoKey && (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-muted-foreground font-mono-tech tabular-nums">
-                <span>
-                  {t("tenant.transportEncryption.fields.digest")}:{" "}
-                  <span className="text-foreground">{digestPreview}</span>
-                </span>
-                <span>
-                  {t("common.fields.updatedAt")}:{" "}
-                  <span className="text-foreground">
-                    {formatDateTime(cryptoKey.updated_at)}
-                  </span>
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {!cryptoKey && cryptoActions.create_key && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                loading={creating}
-                disabled={!tenantCryptoEnabled}
-                onClick={() => void handleCreateKey()}
-                data-testid="tenant-crypto-create-key-btn"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {t("tenant.transportEncryption.actions.createKey")}
-              </Button>
-            )}
-            {cryptoKey && cryptoActions.rotate_key && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                loading={rotating}
-                disabled={!tenantCryptoEnabled}
-                onClick={() => setRotateConfirmOpen(true)}
-                data-testid="tenant-crypto-rotate-key-btn"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                {t("tenant.transportEncryption.actions.rotateKey")}
-              </Button>
-            )}
-            {cryptoKey && cryptoActions.delete_key && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={!tenantCryptoEnabled}
-                onClick={() => setDeleteConfirmOpen(true)}
-                className="text-danger-fg hover:text-danger-fg"
-                data-testid="tenant-crypto-delete-key-btn"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {t("tenant.transportEncryption.actions.delete")}
-              </Button>
-            )}
-          </div>
-        </div>
-      </DetailFormSection>
-
-      {/* 2. Encryption Mode & Replay Protection */}
-      <DetailFormSection
-        title={t("tenant.transportEncryption.fields.encryptionMode")}
-        divider
+      {/* Encryption Mode & Replay Protection */}
+      <SettingsSectionCard
         testId="tenant-transport-crypto-card"
-      >
-        <div className="space-y-3.5">
-          {missingKeyForEncryption && (
-            <div className="flex items-center gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg max-w-2xl">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                {t("tenant.transportEncryption.hints.mustCreateKeyBeforeEnable")}
-              </span>
-            </div>
-          )}
-
-          <div>
+        icon={<Lock className="h-4 w-4" />}
+        title={t("tenant.transportEncryption.fields.encryptionMode")}
+        info={modeCardInfo}
+        infoTone={modeCardInfoTone}
+        actions={
+          <>
+            {licenseDisabledReason && cryptoActions.manage_root_package && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => navigate("/control-panel/system#license")}
+              >
+                {t("tenant.transportEncryption.actions.goRootPackage")}
+              </Button>
+            )}
             <SegmentedControl<TenantEncryptionMode>
+              size="sm"
               value={encryptionMode}
               onChange={handleSelectMode}
               items={modeCards.map((opt) => ({
                 key: opt.value,
                 label: (
-                  <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1">
                     {opt.icon}
                     <span>{opt.label}</span>
                   </span>
@@ -476,106 +555,96 @@ export function TransportEncryptionSection({
                 disabled: !tenantCryptoEnabled || !canWrite,
               }))}
             />
+          </>
+        }
+      >
+        {encryptionMode === "none" ? (
+          <div className="py-1 text-xs text-muted-foreground">
+            {t("tenant.transportEncryption.noneStatusText")}
           </div>
-
-          {encryptionMode !== "none" && (
-            <>
-              <FormFieldRow
-                label={
-                  <span className="inline-flex items-center gap-1">
-                    <span>{t("tenant.transportEncryption.fields.suite")}</span>
-                    <InfoHint
-                      content={legacyRiskMessage || undefined}
-                      tone="warning"
-                      testId="crypto-legacy-warning-btn"
-                    />
-                  </span>
-                }
-                align="start"
-              >
-                <div className="w-full max-w-2xl">
-                  <CryptoSuiteSelect
-                    value={suiteForm}
-                    onChange={setSuiteForm}
-                    disabled={!tenantCryptoEnabled || !canWrite}
-                    canToggleInsecure={isSuperAdmin}
-                  />
-                </div>
-              </FormFieldRow>
-
-              <div className="grid grid-cols-1 gap-x-8 gap-y-3.5 lg:grid-cols-2 max-w-3xl">
-                <FormFieldRow
-                  label={t("tenant.transportEncryption.fields.nonceTtlSeconds")}
-                  unit={t("tenant.cachePolicy.seconds")}
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-3">
+            <CryptoSuiteSelect
+              asGridCells
+              value={suiteForm}
+              onChange={setSuiteForm}
+              disabled={!tenantCryptoEnabled || !canWrite}
+              canToggleInsecure={isSuperAdmin}
+              legacyRiskMessage={legacyRiskMessage || undefined}
+              firstRowRight={
+                <SettingRow
+                  layout="inline"
+                  label={t("tenant.transportEncryption.fields.signatureCheck")}
+                  hint={t("tenant.transportEncryption.hints.signatureCheck")}
+                  dimmed={!tenantCryptoEnabled || !canWrite}
                 >
-                  <NumberInput
-                    value={nonceTtlSeconds}
-                    min={60}
-                    max={3600}
-                    step={60}
+                  <Switch
+                    checked={requireSignature}
                     disabled={!tenantCryptoEnabled || !canWrite}
-                    onChange={setNonceTtlSeconds}
-                    className="w-32"
+                    onCheckedChange={setRequireSignature}
                     aria-label={t(
-                      "tenant.transportEncryption.fields.nonceTtlSeconds",
+                      "tenant.transportEncryption.fields.signatureCheck",
                     )}
                   />
-                </FormFieldRow>
+                </SettingRow>
+              }
+            />
 
-                <FormFieldRow
-                  label={t(
-                    "tenant.transportEncryption.fields.clockSkewSeconds",
-                  )}
-                  unit={t("tenant.cachePolicy.seconds")}
-                >
-                  <NumberInput
-                    value={clockSkewSeconds}
-                    min={60}
-                    max={3600}
-                    step={60}
-                    disabled={!tenantCryptoEnabled || !canWrite}
-                    onChange={setClockSkewSeconds}
-                    className="w-32"
-                    aria-label={t(
-                      "tenant.transportEncryption.fields.clockSkewSeconds",
-                    )}
-                  />
-                </FormFieldRow>
-              </div>
+            <SettingRow
+              layout="inline"
+              label={t("tenant.transportEncryption.fields.nonceTtlWithUnit")}
+              hint={t("tenant.transportEncryption.hints.nonceTtl")}
+              dimmed={!tenantCryptoEnabled || !canWrite}
+            >
+              <NumberInput
+                value={nonceTtlSeconds}
+                min={60}
+                max={3600}
+                step={60}
+                disabled={!tenantCryptoEnabled || !canWrite}
+                onChange={setNonceTtlSeconds}
+                className="w-36"
+                aria-label={t(
+                  "tenant.transportEncryption.fields.nonceTtlWithUnit",
+                )}
+              />
+            </SettingRow>
 
-              <FormFieldRow
-                label={t("tenant.transportEncryption.fields.signatureCheck")}
-              >
-                <Switch
-                  checked={requireSignature}
-                  disabled={!tenantCryptoEnabled || !canWrite}
-                  onCheckedChange={setRequireSignature}
-                  aria-label={t(
-                    "tenant.transportEncryption.fields.signatureCheck",
-                  )}
-                />
-              </FormFieldRow>
-            </>
-          )}
+            <SettingRow
+              layout="inline"
+              label={t("tenant.transportEncryption.fields.clockSkewWithUnit")}
+              hint={t("tenant.transportEncryption.hints.clockSkew")}
+              dimmed={!tenantCryptoEnabled || !canWrite}
+            >
+              <NumberInput
+                value={clockSkewSeconds}
+                min={60}
+                max={3600}
+                step={60}
+                disabled={!tenantCryptoEnabled || !canWrite}
+                onChange={setClockSkewSeconds}
+                className="w-36"
+                aria-label={t(
+                  "tenant.transportEncryption.fields.clockSkewWithUnit",
+                )}
+              />
+            </SettingRow>
+          </div>
+        )}
+      </SettingsSectionCard>
 
-          {cryptoActions.update_profile && (
-            <div className="pt-1">
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                loading={saving}
-                disabled={!tenantCryptoEnabled || missingKeyForEncryption}
-                onClick={() => void handleSaveProfile()}
-                data-testid="tenant-crypto-save-btn"
-              >
-                <Save className="h-3.5 w-3.5" />
-                {t("common.actions.save")}
-              </Button>
-            </div>
-          )}
-        </div>
-      </DetailFormSection>
+      {bottomSection}
+
+      {cryptoActions.update_profile && (
+        <StickySaveDock
+          dirty={isDirty}
+          saving={saving}
+          disabled={!tenantCryptoEnabled || missingKeyForEncryption}
+          onReset={handleResetProfile}
+          onSave={() => void handleSaveProfile()}
+          saveTestId="tenant-crypto-save-btn"
+        />
+      )}
 
       {/* Rotate Key Confirm */}
       <ConfirmDialog

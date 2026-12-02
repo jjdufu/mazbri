@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Globe, Loader2, Save, Settings, ShieldCheck } from "lucide-react";
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useState } from "react";
+import { Globe, Loader2, Settings, ShieldCheck } from "lucide-react";
 import { fetchSystemSettings, updateSystemSettings } from "@/api/settings";
 import {
-  Button,
+  DetailSection,
   Input,
   NumberInput,
   SettingRow,
@@ -42,11 +42,22 @@ const DEFAULT_FORM: BasicSystemFormState = {
   watermark_visible: false,
 };
 
-export interface BasicSettingsTabProps {
-  onDirtyChange: (dirty: boolean) => void;
+export interface BasicSettingsTabHandle {
+  save: () => Promise<boolean>;
+  reset: () => void;
 }
 
-export function BasicSettingsTab({ onDirtyChange }: BasicSettingsTabProps) {
+export interface BasicSettingsTabProps {
+  onDirtyChange: (dirty: boolean) => void;
+  onSavingChange?: (saving: boolean) => void;
+  actionRef?: React.Ref<BasicSettingsTabHandle>;
+}
+
+export function BasicSettingsTab({
+  onDirtyChange,
+  onSavingChange,
+  actionRef,
+}: BasicSettingsTabProps) {
   const { t } = useT();
   const [form, setForm] = useState<BasicSystemFormState>(DEFAULT_FORM);
   const [baseline, setBaseline] = useState<BasicSystemFormState | null>(null);
@@ -93,23 +104,27 @@ export function BasicSettingsTab({ onDirtyChange }: BasicSettingsTabProps) {
     return () => onDirtyChange(false);
   }, [isDirty, onDirtyChange]);
 
-  const handleReset = () => {
+  useEffect(() => {
+    onSavingChange?.(saving);
+  }, [saving, onSavingChange]);
+
+  const handleReset = useCallback(() => {
     if (baseline) {
       setForm(baseline);
     }
-  };
+  }, [baseline]);
 
-  const handleSave = async () => {
-    if (saving) return;
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (saving) return false;
     const siteUrl = form.site_url.trim();
     if (siteUrl && !/^https?:\/\//i.test(siteUrl)) {
       showWarningToast(t("systemSettings.validation.siteUrlInvalid"));
-      return;
+      return false;
     }
     const gatewayUrl = form.tenant_gateway_url.trim();
     if (gatewayUrl && !/^https?:\/\//i.test(gatewayUrl)) {
       showWarningToast(t("systemSettings.validation.tenantGatewayUrlInvalid"));
-      return;
+      return false;
     }
 
     setSaving(true);
@@ -127,14 +142,25 @@ export function BasicSettingsTab({ onDirtyChange }: BasicSettingsTabProps) {
       await useWatermarkStore.getState().loadFromServer(true);
       setBaseline(form);
       showSuccessToast(t("systemSettings.messages.savedSuccess"));
+      return true;
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
         logger.error("Failed to save system settings:", error);
       }
+      return false;
     } finally {
       setSaving(false);
     }
-  };
+  }, [form, saving, t]);
+
+  useImperativeHandle(
+    actionRef,
+    () => ({
+      save: handleSave,
+      reset: handleReset,
+    }),
+    [handleSave, handleReset],
+  );
 
   if (loading && !baseline) {
     return (
@@ -147,157 +173,130 @@ export function BasicSettingsTab({ onDirtyChange }: BasicSettingsTabProps) {
 
   return (
     <section className="space-y-3" data-testid="basic-settings-tab">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Settings className="h-4 w-4 text-primary shrink-0" />
-          <h2 className="text-sm font-semibold text-foreground">
-            {t("systemSettings.tabs.basic")}
-          </h2>
-        </div>
-        {isDirty && (
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={saving}
-              onClick={handleReset}
-            >
-              {t("common.reset")}
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              loading={saving}
-              onClick={() => void handleSave()}
-              data-testid="basic-settings-save-btn"
-            >
-              <Save className="h-3.5 w-3.5" />
-              {t("common.actions.save")}
-            </Button>
-          </div>
-        )}
+      <div className="flex items-center gap-2">
+        <Settings className="h-4 w-4 text-primary shrink-0" />
+        <h2 className="text-sm font-semibold text-foreground">
+          {t("systemSettings.tabs.basic")}
+        </h2>
       </div>
 
       <SettingsSectionLayout columns={2}>
-      <SettingsSectionCard
-        title={t("systemSettings.sections.basic")}
-        icon={<Globe className="h-4 w-4" />}
-      >
-        <SettingRow
-          label={t("systemSettings.form.siteName")}
-          htmlFor="setting-site-name"
+        <SettingsSectionCard
+          title={t("systemSettings.sections.basic")}
+          icon={<Globe className="h-4 w-4" />}
         >
-          <Input
-            id="setting-site-name"
-            value={form.site_name}
-            onChange={(e) =>
-              setForm((prev) => ({ ...prev, site_name: e.target.value }))
-            }
-            placeholder="Mazbri Console"
-          />
-        </SettingRow>
+          <SettingRow
+            label={t("systemSettings.form.siteName")}
+            htmlFor="setting-site-name"
+          >
+            <Input
+              id="setting-site-name"
+              value={form.site_name}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, site_name: e.target.value }))
+              }
+              placeholder="Mazbri Console"
+            />
+          </SettingRow>
 
-        <SettingRow
-          label={t("systemSettings.form.siteUrl")}
-          htmlFor="setting-site-url"
+          <SettingRow
+            label={t("systemSettings.form.siteUrl")}
+            htmlFor="setting-site-url"
+          >
+            <Input
+              id="setting-site-url"
+              value={form.site_url}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, site_url: e.target.value }))
+              }
+              placeholder="https://console.example.com"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t("systemSettings.form.tenantGatewayUrl")}
+            htmlFor="setting-gateway-url"
+          >
+            <Input
+              id="setting-gateway-url"
+              value={form.tenant_gateway_url}
+              onChange={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  tenant_gateway_url: e.target.value,
+                }))
+              }
+              placeholder="https://gateway.example.com"
+            />
+          </SettingRow>
+        </SettingsSectionCard>
+
+        <SettingsSectionCard
+          title={t("systemSettings.sections.runtimeSecurity")}
+          icon={<ShieldCheck className="h-4 w-4" />}
         >
-          <Input
-            id="setting-site-url"
-            value={form.site_url}
-            onChange={(e) =>
-              setForm((prev) => ({ ...prev, site_url: e.target.value }))
-            }
-            placeholder="https://console.example.com"
-          />
-        </SettingRow>
+          <SettingRow
+            label={t("systemSettings.form.sessionTimeout")}
+            layout="inline"
+          >
+            <NumberInput
+              value={form.session_timeout_minutes}
+              min={1}
+              max={1440}
+              onChange={(next) =>
+                setForm((prev) => ({ ...prev, session_timeout_minutes: next }))
+              }
+              aria-label={t("systemSettings.form.sessionTimeout")}
+              className="w-36"
+            />
+          </SettingRow>
 
-        <SettingRow
-          label={t("systemSettings.form.tenantGatewayUrl")}
-          htmlFor="setting-gateway-url"
-        >
-          <Input
-            id="setting-gateway-url"
-            value={form.tenant_gateway_url}
-            onChange={(e) =>
-              setForm((prev) => ({
-                ...prev,
-                tenant_gateway_url: e.target.value,
-              }))
-            }
-            placeholder="https://gateway.example.com"
-          />
-        </SettingRow>
-      </SettingsSectionCard>
+          <SettingRow
+            label={t("systemSettings.form.maxUploadSize")}
+            layout="inline"
+          >
+            <NumberInput
+              value={form.max_upload_size_mb}
+              min={1}
+              max={512}
+              onChange={(next) =>
+                setForm((prev) => ({ ...prev, max_upload_size_mb: next }))
+              }
+              aria-label={t("systemSettings.form.maxUploadSize")}
+              className="w-36"
+            />
+          </SettingRow>
 
-      <SettingsSectionCard
-        title={t("systemSettings.sections.runtimeSecurity")}
-        icon={<ShieldCheck className="h-4 w-4" />}
-      >
-        <SettingRow
-          label={t("systemSettings.form.sessionTimeout")}
-          layout="inline"
-        >
-          <NumberInput
-            value={form.session_timeout_minutes}
-            min={1}
-            max={1440}
-            onChange={(next) =>
-              setForm((prev) => ({ ...prev, session_timeout_minutes: next }))
-            }
-            aria-label={t("systemSettings.form.sessionTimeout")}
-            className="w-32"
-          />
-        </SettingRow>
+          <DetailSection divider>
+            <div className="space-y-2">
+              <SettingRow
+                label={t("systemSettings.form.enableAuditLog")}
+                layout="inline"
+              >
+                <Switch
+                  checked={form.enable_audit_log}
+                  onCheckedChange={(checked) =>
+                    setForm((prev) => ({ ...prev, enable_audit_log: checked }))
+                  }
+                  aria-label={t("systemSettings.form.enableAuditLog")}
+                />
+              </SettingRow>
 
-        <SettingRow
-          label={t("systemSettings.form.maxUploadSize")}
-          layout="inline"
-        >
-          <NumberInput
-            value={form.max_upload_size_mb}
-            min={1}
-            max={512}
-            onChange={(next) =>
-              setForm((prev) => ({ ...prev, max_upload_size_mb: next }))
-            }
-            aria-label={t("systemSettings.form.maxUploadSize")}
-            className="w-32"
-          />
-        </SettingRow>
-
-        <div className="rounded-lg border border-border divide-y divide-border bg-card">
-          <div className="px-3.5 py-2.5">
-            <SettingRow
-              label={t("systemSettings.form.enableAuditLog")}
-              layout="inline"
-            >
-              <Switch
-                checked={form.enable_audit_log}
-                onCheckedChange={(checked) =>
-                  setForm((prev) => ({ ...prev, enable_audit_log: checked }))
-                }
-                aria-label={t("systemSettings.form.enableAuditLog")}
-              />
-            </SettingRow>
-          </div>
-          <div className="px-3.5 py-2.5">
-            <SettingRow
-              label={t("systemSettings.form.watermarkVisible")}
-              layout="inline"
-            >
-              <Switch
-                checked={form.watermark_visible}
-                onCheckedChange={(checked) =>
-                  setForm((prev) => ({ ...prev, watermark_visible: checked }))
-                }
-                aria-label={t("systemSettings.form.watermarkVisible")}
-              />
-            </SettingRow>
-          </div>
-        </div>
-      </SettingsSectionCard>
+              <SettingRow
+                label={t("systemSettings.form.watermarkVisible")}
+                layout="inline"
+              >
+                <Switch
+                  checked={form.watermark_visible}
+                  onCheckedChange={(checked) =>
+                    setForm((prev) => ({ ...prev, watermark_visible: checked }))
+                  }
+                  aria-label={t("systemSettings.form.watermarkVisible")}
+                />
+              </SettingRow>
+            </div>
+          </DetailSection>
+        </SettingsSectionCard>
       </SettingsSectionLayout>
     </section>
   );

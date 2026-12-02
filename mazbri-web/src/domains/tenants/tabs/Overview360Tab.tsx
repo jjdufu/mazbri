@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EChartsCoreOption } from "echarts";
-import { CheckCircle2 } from "lucide-react";
+import {
+  Activity,
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Package,
+  ShieldCheck,
+  TrendingUp,
+  Wallet,
+} from "lucide-react";
 import { postOlapQuery } from "@/api/olap";
 import {
   fetchTenantAccount,
@@ -13,12 +22,14 @@ import {
   fetchTenantWhitelist,
   type TenantSpend,
 } from "@/api/tenant";
-import { EChartBox, type ChartThemeTokens } from "@/components/charts";
+import { ChartCard, EChartBox, type ChartThemeTokens } from "@/components/charts";
+import { detectLegacyAlgorithms } from "@/components/crypto/cryptoSuiteState";
 import {
   Badge,
-  DetailFormSection,
   DetailKeyValueGrid,
-  MetricStrip,
+  SettingsSectionCard,
+  StatCard,
+  Tooltip,
   cn,
   type DetailFieldItem,
 } from "@/components/ui";
@@ -39,9 +50,12 @@ import {
 import { isBizRole } from "@/utils/ops/roles";
 import { PRESET_SECONDS } from "@/utils/ops/time-range";
 import { showErrorToast } from "@/utils/ui/message-guard";
+import type { TenantDetailTabKey } from "../TenantDetailPage";
 
 export interface Overview360TabProps {
   tenantCode: string;
+  onSelectTab?: (tab: TenantDetailTabKey) => void;
+  onProductCountChange?: (count: number) => void;
 }
 
 function last30DayRangeUtc8(): { from: string; to: string } {
@@ -52,7 +66,11 @@ function last30DayRangeUtc8(): { from: string; to: string } {
   };
 }
 
-export function Overview360Tab({ tenantCode }: Overview360TabProps) {
+export function Overview360Tab({
+  tenantCode,
+  onSelectTab,
+  onProductCountChange,
+}: Overview360TabProps) {
   const { t } = useT();
   const role = useAuthStore((s) => s.info.role);
   const isBiz = isBizRole(role);
@@ -147,13 +165,18 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
       setErrors(erRes.status === "fulfilled" ? (erRes.value.rows ?? []) : []);
       setSpend(spRes.status === "fulfilled" ? spRes.value : null);
       setAccount(accRes.status === "fulfilled" ? accRes.value : null);
-      setProductCount(
+
+      const resolvedProductTotal =
         prodRes.status === "fulfilled"
           ? (prodRes.value.pagination?.total ??
               prodRes.value.products?.length ??
               0)
-          : null,
-      );
+          : null;
+      setProductCount(resolvedProductTotal);
+      if (resolvedProductTotal !== null) {
+        onProductCountChange?.(resolvedProductTotal);
+      }
+
       setActiveKeyCount(
         keyRes.status === "fulfilled" && keyRes.value
           ? (keyRes.value.keys ?? []).filter((k) => k.is_active).length
@@ -174,7 +197,7 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
         setLoading(false);
       }
     }
-  }, [tenantCode, isBiz, t]);
+  }, [tenantCode, isBiz, onProductCountChange, t]);
 
   useEffect(() => {
     void reload();
@@ -182,6 +205,7 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
   }, [reload]);
 
   const currency = account?.currency || "CNY";
+  const currencyPrefix = currency === "CNY" ? "" : `${currency} `;
 
   const spendDisplay = useMemo(() => {
     const raw = spend?.tenant_spend;
@@ -189,13 +213,18 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
     const formatted = formatMoney(raw);
     return formatted === EMPTY_PLACEHOLDER
       ? EMPTY_PLACEHOLDER
-      : `${currency} ${formatted}`;
-  }, [spend, currency]);
+      : `${currencyPrefix}${formatted}`;
+  }, [spend, currencyPrefix]);
 
   const availableDisplay = useMemo(() => {
     if (!account) return EMPTY_PLACEHOLDER;
-    return `${currency} ${formatMoney(account.available_balance ?? account.balance ?? "0")}`;
-  }, [account, currency]);
+    const formatted = formatMoney(
+      account.available_balance ?? account.balance ?? "0",
+    );
+    return formatted === EMPTY_PLACEHOLDER
+      ? EMPTY_PLACEHOLDER
+      : `${currencyPrefix}${formatted}`;
+  }, [account, currencyPrefix]);
 
   const totalErrorCount = useMemo(
     () => errors.reduce((acc, row) => acc + (Number(row.count) || 0), 0),
@@ -224,7 +253,7 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
 
   const errorChartHeight = useMemo(() => {
     const count = topErrors.length;
-    return Math.min(260, Math.max(140, count * 38 + 56));
+    return Math.min(240, Math.max(140, count * 36 + 52));
   }, [topErrors.length]);
 
   const buildErrorChartOption = useCallback(
@@ -241,8 +270,8 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
         grid: {
           left: 8,
           right: 72,
-          top: 12,
-          bottom: 20,
+          top: 10,
+          bottom: 16,
           containLabel: true,
         },
         tooltip: {
@@ -282,7 +311,7 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
           {
             name: t("tenant.overview360.count"),
             type: "bar",
-            barMaxWidth: 24,
+            barMaxWidth: 22,
             barCategoryGap: "42%",
             itemStyle: {
               color: tokens.primaryColor,
@@ -320,6 +349,27 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
           ? t("tenant.transportEncryption.modes.request")
           : t("tenant.transportEncryption.modes.none");
 
+    const legacyAlgs =
+      cryptoMode !== "none" && crypto?.profile
+        ? detectLegacyAlgorithms({
+            dataAlg: crypto.profile.data_alg ?? null,
+            macAlg: crypto.profile.mac_alg ?? null,
+          })
+        : [];
+    const legacyWarning =
+      legacyAlgs.length > 0
+        ? t("tenant.transportEncryption.hints.legacyRisk", {
+            algorithms: legacyAlgs.map((item) => item.label).join(", "),
+          })
+        : "";
+
+    const cipherSummary =
+      cryptoMode !== "none" && crypto?.profile
+        ? [crypto.profile.data_alg, crypto.profile.mac_alg]
+            .filter(Boolean)
+            .join(" + ") || crypto.profile.suite
+        : "";
+
     const list: DetailFieldItem[] = [];
 
     if (isBiz) {
@@ -327,8 +377,9 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
         {
           key: "api-keys",
           label: t("tenant.detail.tabs.apiKeys"),
+          onClick: onSelectTab ? () => onSelectTab("security") : undefined,
           value: (
-            <div className="inline-flex flex-wrap items-center gap-2">
+            <span className="inline-flex flex-wrap items-center gap-2">
               <Badge
                 variant={
                   activeKeyCount && activeKeyCount > 0 ? "success" : "neutral"
@@ -345,23 +396,31 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
                   })}
                 </span>
               )}
-            </div>
+            </span>
           ),
         },
         {
           key: "encryption",
           label: t("tenant.detail.tabs.transportEncryption"),
+          onClick: onSelectTab ? () => onSelectTab("security") : undefined,
           value: (
-            <div className="inline-flex flex-wrap items-center gap-2">
+            <span className="inline-flex flex-wrap items-center gap-2">
               <Badge variant={cryptoMode !== "none" ? "xblue" : "neutral"}>
                 {cryptoLabel}
               </Badge>
-              {cryptoMode !== "none" && crypto?.profile?.data_alg && (
+              {cipherSummary && (
                 <span className="font-mono-tech text-xs text-muted-foreground">
-                  {crypto.profile.data_alg}
+                  {cipherSummary}
                 </span>
               )}
-            </div>
+              {legacyWarning && (
+                <Tooltip content={legacyWarning}>
+                  <span className="inline-flex items-center text-warning-fg">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                  </span>
+                </Tooltip>
+              )}
+            </span>
           ),
         },
       );
@@ -371,8 +430,9 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
       {
         key: "whitelist",
         label: t("tenant.detail.tabs.whitelist"),
+        onClick: onSelectTab ? () => onSelectTab("security") : undefined,
         value: (
-          <div className="inline-flex flex-wrap items-center gap-2">
+          <span className="inline-flex flex-wrap items-center gap-2">
             <Badge
               variant={
                 whitelistCount && whitelistCount > 0 ? "success" : "neutral"
@@ -389,14 +449,15 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
                 })}
               </span>
             )}
-          </div>
+          </span>
         ),
       },
       {
         key: "rate-limit",
         label: t("tenant.detail.tabs.rateLimit"),
+        onClick: onSelectTab ? () => onSelectTab("rate-limit-cache") : undefined,
         value: (
-          <div className="inline-flex flex-wrap items-center gap-2">
+          <span className="inline-flex flex-wrap items-center gap-2">
             <Badge variant={rateLimit?.enabled ? "success" : "neutral"}>
               {rateLimit?.enabled
                 ? t("common.status.enabled")
@@ -404,17 +465,18 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
             </Badge>
             {rateLimit?.enabled && (
               <span className="font-mono-tech text-xs text-muted-foreground tabular-nums">
-                {rateLimit.max_concurrent} QPS
+                {rateLimit.max_concurrent.toLocaleString()} QPS
               </span>
             )}
-          </div>
+          </span>
         ),
       },
       {
         key: "cache",
         label: t("tenant.detail.tabs.cache"),
+        onClick: onSelectTab ? () => onSelectTab("rate-limit-cache") : undefined,
         value: (
-          <div className="inline-flex flex-wrap items-center gap-2">
+          <span className="inline-flex flex-wrap items-center gap-2">
             <Badge variant={cacheConfig?.enabled ? "success" : "neutral"}>
               {cacheConfig?.enabled
                 ? t("common.status.enabled")
@@ -425,7 +487,7 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
                 {cacheConfig.default_ttl}s TTL
               </span>
             )}
-          </div>
+          </span>
         ),
       },
     );
@@ -438,129 +500,164 @@ export function Overview360Tab({ tenantCode }: Overview360TabProps) {
     whitelistCount,
     rateLimit,
     cacheConfig,
+    onSelectTab,
     t,
   ]);
 
   return (
     <div
       className={cn(
-        "space-y-6 pb-6 min-w-0",
+        "space-y-4 pb-6 min-w-0",
         loading && "opacity-75 transition-opacity",
       )}
       data-testid="tenant-overview360-tab"
     >
-      <MetricStrip
-        items={[
-          isBiz
-            ? {
-                key: "available",
-                label: t("tenant.overview360.availableBalance"),
-                value: availableDisplay,
-                hint: account?.status
-                  ? account.status === "active"
-                    ? t("tenant.account.status.active")
-                    : t("tenant.account.status.frozen")
-                  : undefined,
-              }
-            : null,
-          isBiz
-            ? {
-                key: "spend",
-                label: t("tenant.overview360.tenantSpend"),
-                value: spendDisplay,
-                hint: spend?.window?.label || t("ops.timeRange.presets.30d"),
-              }
-            : null,
-          {
-            key: "products",
-            label: t("tenant.overview360.grantedProducts"),
-            value:
-              productCount != null
-                ? productCount.toLocaleString()
-                : EMPTY_PLACEHOLDER,
-          },
-          {
-            key: "calls",
-            label: t("tenant.overview360.calls"),
-            value:
-              overview?.calls != null
-                ? Math.round(overview.calls).toLocaleString()
-                : EMPTY_PLACEHOLDER,
-            hint: t("ops.timeRange.presets.24h"),
-          },
-          {
-            key: "quality",
-            label: `${t("tenant.overview360.successRate")} / ${t("tenant.overview360.p95")}`,
-            value:
-              overview?.success_rate != null
-                ? `${overview.success_rate.toFixed(1)}%`
-                : EMPTY_PLACEHOLDER,
-            hint:
-              overview?.p95_ms != null
-                ? `${t("tenant.overview360.p95")} ${Math.round(overview.p95_ms)} ms`
-                : t("ops.timeRange.presets.24h"),
-          },
-        ]}
-      />
-
-      <DetailFormSection title={t("tenant.overview360.policySummary")} divider>
-        <DetailKeyValueGrid columns={3} items={policySummaryItems} />
-      </DetailFormSection>
-
-      <DetailFormSection title={t("tenant.overview360.errors")} divider>
-        {errors.length === 0 && !loading ? (
-          <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-success-fg" />
-            <span>{t("tenant.overview360.noErrors24h")}</span>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-            <div className="lg:col-span-7 rounded-lg bg-muted/25 p-3">
-              <EChartBox
-                option={buildErrorChartOption}
-                height={errorChartHeight}
-                testId="tenant-errors-chart"
-              />
-            </div>
-
-            <div className="lg:col-span-5 overflow-x-auto">
-              <table className="w-full border-collapse text-xs text-foreground">
-                <thead>
-                  <tr className="border-b border-border-subtle text-muted-foreground">
-                    <th className="h-8 pr-3 text-left font-medium whitespace-nowrap">
-                      {t("tenant.overview360.errorCode")}
-                    </th>
-                    <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
-                      {t("tenant.overview360.count")}
-                    </th>
-                    <th className="h-8 pl-3 text-right font-medium whitespace-nowrap">
-                      {t("ops.common.share")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-subtle/60">
-                  {errorTableRows.map((row) => (
-                    <tr
-                      key={row.error_code}
-                      className="transition-colors hover:bg-hover-bg/60"
-                    >
-                      <td className="py-2 pr-3 font-mono-tech text-foreground">
-                        {row.error_code}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono-tech tabular-nums">
-                        {row.count.toLocaleString()}
-                      </td>
-                      <td className="py-2 pl-3 text-right font-mono-tech tabular-nums text-muted-foreground">
-                        {row.share}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+      <div
+        className={cn(
+          "grid grid-cols-1 sm:grid-cols-2 gap-3",
+          isBiz ? "lg:grid-cols-5" : "lg:grid-cols-3",
         )}
-      </DetailFormSection>
+      >
+        {isBiz && (
+          <StatCard
+            label={t("tenant.overview360.availableCreditUnit")}
+            info={t("tenant.overview360.availableCreditHint")}
+            icon={<Wallet className="h-3.5 w-3.5" />}
+            iconTone="primary"
+            value={availableDisplay}
+            hint={
+              account?.status
+                ? account.status === "active"
+                  ? t("tenant.account.status.active")
+                  : t("tenant.account.status.frozen")
+                : undefined
+            }
+          />
+        )}
+        {isBiz && (
+          <StatCard
+            label={t("tenant.overview360.spend30dUnit")}
+            icon={<TrendingUp className="h-3.5 w-3.5" />}
+            iconTone="warning"
+            value={spendDisplay}
+            hint={spend?.window?.label || t("ops.timeRange.presets.30d")}
+          />
+        )}
+        <StatCard
+          label={t("tenant.overview360.grantedProducts")}
+          icon={<Package className="h-3.5 w-3.5" />}
+          iconTone="primary"
+          value={
+            productCount != null
+              ? productCount.toLocaleString()
+              : EMPTY_PLACEHOLDER
+          }
+          hint={t("tenant.overview360.authorizedHint")}
+        />
+        <StatCard
+          label={t("tenant.overview360.calls24h")}
+          icon={<Activity className="h-3.5 w-3.5" />}
+          iconTone="primary"
+          value={
+            overview?.calls != null
+              ? Math.round(overview.calls).toLocaleString()
+              : EMPTY_PLACEHOLDER
+          }
+          hint={t("ops.timeRange.presets.24h")}
+        />
+        <StatCard
+          label={`${t("tenant.overview360.successRate")} / ${t("tenant.overview360.p95")}`}
+          icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+          iconTone="success"
+          value={
+            overview?.success_rate != null
+              ? `${overview.success_rate.toFixed(1)}%`
+              : EMPTY_PLACEHOLDER
+          }
+          hint={
+            overview?.p95_ms != null
+              ? `${t("tenant.overview360.p95")} ${Math.round(overview.p95_ms)} ms`
+              : t("ops.timeRange.presets.24h")
+          }
+        />
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
+        <div className="lg:col-span-5 flex flex-col">
+          <SettingsSectionCard
+            icon={<ShieldCheck className="h-4 w-4" />}
+            title={t("tenant.overview360.policySummary")}
+            info={t("tenant.overview360.policySummaryHint")}
+          >
+            <DetailKeyValueGrid variant="between" items={policySummaryItems} />
+          </SettingsSectionCard>
+        </div>
+
+        <div className="lg:col-span-7 flex flex-col">
+          <ChartCard
+            icon={<AlertCircle className="h-4 w-4" />}
+            title={t("tenant.overview360.errors24h")}
+            info={t("tenant.overview360.errors24hHint")}
+            loading={loading}
+            empty={errors.length === 0}
+            height={196}
+            emptyIcon={
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--status-ok-bg)] text-[var(--status-ok-fg)]">
+                <CheckCircle2 className="h-4 w-4" />
+              </span>
+            }
+            emptyText={t("tenant.overview360.noErrors24h")}
+            className="flex-1 flex flex-col"
+            bodyClassName="flex-1 flex flex-col justify-center px-4 pb-4 pt-1.5"
+          >
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 items-start">
+              <div className="xl:col-span-7 rounded-lg bg-muted/25 p-2.5">
+                <EChartBox
+                  option={buildErrorChartOption}
+                  height={errorChartHeight}
+                  testId="tenant-errors-chart"
+                />
+              </div>
+
+              <div className="xl:col-span-5 overflow-x-auto">
+                <table className="w-full border-collapse text-xs text-foreground">
+                  <thead>
+                    <tr className="border-b border-border-subtle/60 text-muted-foreground">
+                      <th className="h-8 pr-2 text-left font-medium whitespace-nowrap">
+                        {t("tenant.overview360.errorCode")}
+                      </th>
+                      <th className="h-8 px-2 text-right font-medium whitespace-nowrap">
+                        {t("tenant.overview360.count")}
+                      </th>
+                      <th className="h-8 pl-2 text-right font-medium whitespace-nowrap">
+                        {t("ops.common.share")}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border-subtle/50">
+                    {errorTableRows.map((row) => (
+                      <tr
+                        key={row.error_code}
+                        className="transition-colors hover:bg-hover-bg/60"
+                      >
+                        <td className="py-1.5 pr-2 font-mono-tech text-foreground">
+                          {row.error_code}
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-mono-tech tabular-nums">
+                          {row.count.toLocaleString()}
+                        </td>
+                        <td className="py-1.5 pl-2 text-right font-mono-tech tabular-nums text-muted-foreground">
+                          {row.share}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </ChartCard>
+        </div>
+      </div>
     </div>
   );
 }

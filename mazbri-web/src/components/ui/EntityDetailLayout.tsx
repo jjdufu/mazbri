@@ -5,6 +5,7 @@ import { CopyableText } from "./CopyableText";
 import {
   Card,
   IconButton,
+  InfoHint,
   StatusBadge,
   Tabs,
   type TabOption,
@@ -73,7 +74,7 @@ export function EntityDetailLayout<K extends string = string>({
     >
       <header
         className={cn(
-          "shrink-0 space-y-2.5 border-b border-border-subtle/85",
+          "shrink-0 space-y-2.5 border-b border-border-subtle/60",
           hasTabs ? "pb-0" : "pb-3.5",
         )}
       >
@@ -155,6 +156,7 @@ export function EntityDetailLayout<K extends string = string>({
 
 export interface EntityDetailCardProps {
   title: React.ReactNode;
+  info?: React.ReactNode;
   icon?: React.ReactNode;
   actions?: React.ReactNode;
   children: React.ReactNode;
@@ -165,6 +167,7 @@ export interface EntityDetailCardProps {
 
 export function EntityDetailCard({
   title,
+  info,
   icon,
   actions,
   children,
@@ -174,12 +177,11 @@ export function EntityDetailCard({
 }: EntityDetailCardProps) {
   return (
     <Card data-testid={testId} className={cn("overflow-hidden", className)}>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 pb-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0 text-sm font-semibold text-foreground">
-          {icon && (
-            <span className="shrink-0 text-muted-foreground">{icon}</span>
-          )}
+          {icon && <span className="shrink-0 text-xblue">{icon}</span>}
           <span className="truncate">{title}</span>
+          {info && <InfoHint content={info} />}
         </div>
         {actions && (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -187,7 +189,7 @@ export function EntityDetailCard({
           </div>
         )}
       </div>
-      <div className={cn("p-4", bodyClassName)}>{children}</div>
+      <div className={cn("px-4 pb-4 pt-1.5", bodyClassName)}>{children}</div>
     </Card>
   );
 }

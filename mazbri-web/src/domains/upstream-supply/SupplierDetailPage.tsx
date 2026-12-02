@@ -25,6 +25,7 @@ import {
   Input,
   PasswordInput,
   Select,
+  StickySaveDock,
   Switch,
   Textarea,
 } from "@/components/ui";
@@ -69,6 +70,7 @@ export function SupplierDetailPage() {
   const [form, setForm] = useState<SupplierFormModel>(() =>
     createEmptySupplierForm(),
   );
+  const [editBaseline, setEditBaseline] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -93,6 +95,7 @@ export function SupplierDetailPage() {
       setSupplier(data);
       const nextForm = supplierToForm(data);
       setForm(nextForm);
+      setEditBaseline(JSON.stringify(nextForm));
       captureOriginBaseline(nextForm);
     } catch (error) {
       logger.error("Failed to load supplier:", error);
@@ -110,6 +113,7 @@ export function SupplierDetailPage() {
     if (searchParams.has("edit") && supplier && !editing && canWrite) {
       const nextForm = supplierToForm(supplier);
       setForm(nextForm);
+      setEditBaseline(JSON.stringify(nextForm));
       captureOriginBaseline(nextForm);
       setEditing(true);
     }
@@ -217,6 +221,7 @@ export function SupplierDetailPage() {
     if (!supplier) return;
     const nextForm = supplierToForm(supplier);
     setForm(nextForm);
+    setEditBaseline(JSON.stringify(nextForm));
     captureOriginBaseline(nextForm);
     setErrors({});
     setEditing(true);
@@ -311,6 +316,7 @@ export function SupplierDetailPage() {
       setSupplier(updated);
       const nextForm = supplierToForm(updated);
       setForm(nextForm);
+      setEditBaseline(JSON.stringify(nextForm));
       captureOriginBaseline(nextForm);
       setEditing(false);
       showSuccessToast(t("common.feedback.saveSuccess"));
@@ -372,27 +378,15 @@ export function SupplierDetailPage() {
         actions={
           canWrite ? (
             editing ? (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="md"
-                  disabled={submitting}
-                  onClick={cancelEdit}
-                >
-                  {t("common.cancel")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="md"
-                  loading={submitting}
-                  onClick={() => void handleSave()}
-                  data-testid="supplier-detail-save-btn"
-                >
-                  {t("common.actions.save")}
-                </Button>
-              </>
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                disabled={submitting}
+                onClick={cancelEdit}
+              >
+                {t("common.cancel")}
+              </Button>
             ) : (
               <>
                 {upstreamType === "transparent" && (
@@ -1163,6 +1157,24 @@ export function SupplierDetailPage() {
               )}
             </div>
           </EntityDetailCard>
+        )}
+
+        {editing && canWrite && (
+          <StickySaveDock
+            dirty={Boolean(editBaseline) && JSON.stringify(form) !== editBaseline}
+            saving={submitting}
+            onReset={() => {
+              if (supplier) {
+                const resetForm = supplierToForm(supplier);
+                setForm(resetForm);
+                setEditBaseline(JSON.stringify(resetForm));
+                captureOriginBaseline(resetForm);
+                setErrors({});
+              }
+            }}
+            onSave={() => void handleSave()}
+            saveTestId="supplier-detail-save-btn"
+          />
         )}
       </EntityDetailLayout>
 

@@ -1,7 +1,106 @@
 import React from "react";
+import { Save } from "lucide-react";
 import { cn } from "./cn";
 import { Button, Card, InfoHint, PageHeader } from "./primitives";
 import { useUiTx } from "./tx";
+
+export interface StickySaveDockProps {
+  dirty: boolean;
+  saving?: boolean;
+  disabled?: boolean;
+  onSave?: () => void;
+  onReset?: () => void;
+  dirtyLabel?: React.ReactNode;
+  cleanLabel?: React.ReactNode;
+  saveLabel?: React.ReactNode;
+  resetLabel?: React.ReactNode;
+  dirtyActions?: React.ReactNode;
+  saveTestId?: string;
+  resetTestId?: string;
+  testId?: string;
+  className?: string;
+}
+
+/**
+ * Unified sticky frosted-glass save dock anchored at bottom-right of detail/settings panels.
+ */
+export function StickySaveDock({
+  dirty,
+  saving = false,
+  disabled = false,
+  onSave,
+  onReset,
+  dirtyLabel,
+  cleanLabel,
+  saveLabel,
+  resetLabel,
+  dirtyActions,
+  saveTestId,
+  resetTestId,
+  testId,
+  className,
+}: StickySaveDockProps) {
+  const { tx } = useUiTx();
+
+  return (
+    <div
+      data-testid={testId}
+      className={cn(
+        "sticky bottom-3 z-20 flex justify-end pt-1 pointer-events-none",
+        className,
+      )}
+    >
+      <div
+        className={cn(
+          "pointer-events-auto inline-flex items-center gap-3 rounded-lg border mazbri-glass-popover px-3.5 py-2 text-xs transition-colors",
+          dirty ? "border-primary/50" : "border-border-subtle/85",
+        )}
+      >
+        <span
+          className={cn(
+            dirty ? "font-medium text-foreground" : "text-muted-foreground",
+          )}
+        >
+          {dirty
+            ? (dirtyLabel ?? tx("有未保存改动", "Unsaved changes"))
+            : (cleanLabel ?? tx("配置已同步", "All changes saved"))}
+        </span>
+        <div className="flex items-center gap-2">
+          {dirtyActions ?? (
+            <>
+              {dirty && onReset && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={saving}
+                  onClick={onReset}
+                  data-testid={resetTestId}
+                >
+                  {resetLabel ?? tx("重置", "Reset")}
+                </Button>
+              )}
+              {onSave && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  loading={saving}
+                  disabled={!dirty || disabled}
+                  onClick={onSave}
+                  data-testid={saveTestId}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {saveLabel ?? tx("保存修改", "Save changes")}
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export interface SettingsSectionLayoutProps {
   title?: React.ReactNode;
@@ -38,8 +137,6 @@ export function SettingsSectionLayout({
   className,
   testId,
 }: SettingsSectionLayoutProps) {
-  const { tx } = useUiTx();
-
   return (
     <div data-testid={testId} className={cn("space-y-4 min-w-0", className)}>
       {title && (
@@ -49,48 +146,23 @@ export function SettingsSectionLayout({
       <div
         className={cn(
           "grid gap-4 items-stretch",
-          columns === 2 ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1",
+          columns === 2 ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1",
         )}
       >
         {children}
       </div>
 
-      {dirty && (
-        <div className="sticky bottom-3 z-20 flex justify-end pointer-events-none">
-          <div className="pointer-events-auto inline-flex items-center gap-3 rounded-lg border border-primary/40 mazbri-glass-popover px-3.5 py-2">
-            <span className="text-xs font-medium text-foreground">
-              {dirtyLabel ?? tx("有未保存改动", "Unsaved changes")}
-            </span>
-            <div className="flex items-center gap-2">
-              {dirtyActions ?? (
-                <>
-                  {onReset && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={saving}
-                      onClick={onReset}
-                    >
-                      {resetLabel ?? tx("重置", "Reset")}
-                    </Button>
-                  )}
-                  {onSave && (
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      loading={saving}
-                      onClick={onSave}
-                    >
-                      {saveLabel ?? tx("保存修改", "Save")}
-                    </Button>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
+      {(onSave || (dirty && dirtyActions)) && (
+        <StickySaveDock
+          dirty={dirty}
+          saving={saving}
+          onSave={onSave}
+          onReset={onReset}
+          dirtyLabel={dirtyLabel}
+          saveLabel={saveLabel}
+          resetLabel={resetLabel}
+          dirtyActions={dirtyActions}
+        />
       )}
     </div>
   );
@@ -98,6 +170,9 @@ export function SettingsSectionLayout({
 
 export interface SettingsSectionCardProps {
   title: React.ReactNode;
+  info?: React.ReactNode;
+  infoTone?: "muted" | "warning";
+  badge?: React.ReactNode;
   icon?: React.ReactNode;
   actions?: React.ReactNode;
   children: React.ReactNode;
@@ -108,6 +183,9 @@ export interface SettingsSectionCardProps {
 
 export function SettingsSectionCard({
   title,
+  info,
+  infoTone = "muted",
+  badge,
   icon,
   actions,
   children,
@@ -120,18 +198,20 @@ export function SettingsSectionCard({
       data-testid={testId}
       className={cn("flex flex-col h-full overflow-hidden", className)}
     >
-      <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 pt-4 pb-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0 text-sm font-semibold text-foreground">
-          {icon && (
-            <span className="shrink-0 text-primary">{icon}</span>
-          )}
+          {icon && <span className="shrink-0 text-xblue">{icon}</span>}
           <span className="truncate">{title}</span>
+          {badge}
+          {info && <InfoHint content={info} tone={infoTone} />}
         </div>
         {actions && (
-          <div className="flex items-center gap-2 shrink-0">{actions}</div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {actions}
+          </div>
         )}
       </div>
-      <div className={cn("p-4 flex-1 space-y-4", bodyClassName)}>
+      <div className={cn("px-4 pb-4 pt-1.5 flex-1 space-y-3.5", bodyClassName)}>
         {children}
       </div>
     </Card>
@@ -142,9 +222,12 @@ export interface SettingRowProps {
   label: React.ReactNode;
   htmlFor?: string;
   hint?: React.ReactNode;
+  hintTone?: "muted" | "warning";
+  hintTestId?: string;
   error?: React.ReactNode;
   required?: boolean;
   layout?: "vertical" | "inline";
+  dimmed?: boolean;
   children: React.ReactNode;
   className?: string;
 }
@@ -153,25 +236,31 @@ export function SettingRow({
   label,
   htmlFor,
   hint,
+  hintTone = "muted",
+  hintTestId,
   error,
   required = false,
   layout = "vertical",
+  dimmed = false,
   children,
   className,
 }: SettingRowProps) {
+  const LabelTag = htmlFor ? "label" : "span";
+
   if (layout === "inline") {
     return (
       <div
         className={cn(
-          "flex items-center justify-between gap-4 min-w-0",
+          "flex items-center justify-between gap-3 min-h-[32px] min-w-0 transition-opacity",
+          dimmed && "opacity-50",
           className,
         )}
       >
         <div className="min-w-0 space-y-0.5">
-          <div className="inline-flex items-center gap-1 min-w-0">
-            <label
-              htmlFor={htmlFor}
-              className="text-xs font-medium text-foreground leading-snug inline-flex items-center gap-1"
+          <div className="inline-flex items-center gap-1.5 min-w-0">
+            <LabelTag
+              {...(htmlFor ? { htmlFor } : {})}
+              className="text-xs font-medium text-foreground/90 leading-snug inline-flex items-center gap-1"
             >
               <span>{label}</span>
               {required && (
@@ -179,24 +268,32 @@ export function SettingRow({
                   *
                 </span>
               )}
-            </label>
-            {hint && <InfoHint content={hint} />}
+            </LabelTag>
+            {hint && (
+              <InfoHint content={hint} tone={hintTone} testId={hintTestId} />
+            )}
           </div>
           {error && (
             <p className="text-[11px] text-danger-fg leading-snug">{error}</p>
           )}
         </div>
-        <div className="shrink-0">{children}</div>
+        <div className="shrink-0 flex items-center">{children}</div>
       </div>
     );
   }
 
   return (
-    <div className={cn("flex flex-col gap-1.5 min-w-0", className)}>
-      <div className="inline-flex items-center gap-1 min-w-0">
-        <label
-          htmlFor={htmlFor}
-          className="text-xs font-medium text-foreground leading-snug inline-flex items-center gap-1"
+    <div
+      className={cn(
+        "flex flex-col gap-1.5 min-w-0 transition-opacity",
+        dimmed && "opacity-50",
+        className,
+      )}
+    >
+      <div className="inline-flex items-center gap-1.5 min-w-0">
+        <LabelTag
+          {...(htmlFor ? { htmlFor } : {})}
+          className="text-xs font-medium text-foreground/90 leading-snug inline-flex items-center gap-1"
         >
           <span>{label}</span>
           {required && (
@@ -204,8 +301,10 @@ export function SettingRow({
               *
             </span>
           )}
-        </label>
-        {hint && <InfoHint content={hint} />}
+        </LabelTag>
+        {hint && (
+          <InfoHint content={hint} tone={hintTone} testId={hintTestId} />
+        )}
       </div>
       <div className="min-w-0">{children}</div>
       {error && (

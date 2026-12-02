@@ -1,21 +1,33 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
-import { BasicSettingsTab } from "./BasicSettingsTab";
+import { StickySaveDock } from "@/components/ui";
+import {
+  BasicSettingsTab,
+  type BasicSettingsTabHandle,
+} from "./BasicSettingsTab";
 import { PlatformLicenseTab } from "./PlatformLicenseTab";
-import { SecurityPolicyTab } from "./SecurityPolicyTab";
+import {
+  SecurityPolicyTab,
+  type SecurityPolicyTabHandle,
+} from "./SecurityPolicyTab";
 
 export function SystemSettingsPage() {
   const location = useLocation();
   const [basicDirty, setBasicDirty] = useState(false);
   const [securityDirty, setSecurityDirty] = useState(false);
+  const [basicSaving, setBasicSaving] = useState(false);
+  const [securitySaving, setSecuritySaving] = useState(false);
   const [licenseOpen, setLicenseOpen] = useState(
     () => location.hash === "#license",
   );
 
+  const basicActionRef = useRef<BasicSettingsTabHandle | null>(null);
+  const securityActionRef = useRef<SecurityPolicyTabHandle | null>(null);
   const securityRef = useRef<HTMLDivElement | null>(null);
   const licenseRef = useRef<HTMLDivElement | null>(null);
 
   const isDirty = basicDirty || securityDirty;
+  const isSaving = basicSaving || securitySaving;
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -31,21 +43,54 @@ export function SystemSettingsPage() {
     if (location.hash === "#license") {
       setLicenseOpen(true);
       requestAnimationFrame(() => {
-        licenseRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        licenseRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
       });
     } else if (location.hash === "#security") {
       requestAnimationFrame(() => {
-        securityRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        securityRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
       });
     }
   }, [location.hash]);
 
+  const handleSaveAll = useCallback(async () => {
+    if (basicDirty) {
+      const ok = await basicActionRef.current?.save();
+      if (!ok) return;
+    }
+    if (securityDirty) {
+      await securityActionRef.current?.saveDirty();
+    }
+  }, [basicDirty, securityDirty]);
+
+  const handleResetAll = useCallback(() => {
+    if (basicDirty) {
+      basicActionRef.current?.reset();
+    }
+    if (securityDirty) {
+      securityActionRef.current?.resetDirty();
+    }
+  }, [basicDirty, securityDirty]);
+
   return (
     <div className="space-y-6 pb-8 min-w-0" data-testid="system-settings-page">
-      <BasicSettingsTab onDirtyChange={setBasicDirty} />
+      <BasicSettingsTab
+        actionRef={basicActionRef}
+        onDirtyChange={setBasicDirty}
+        onSavingChange={setBasicSaving}
+      />
 
       <div ref={securityRef} id="security" className="scroll-mt-16">
-        <SecurityPolicyTab onDirtyChange={setSecurityDirty} />
+        <SecurityPolicyTab
+          actionRef={securityActionRef}
+          onDirtyChange={setSecurityDirty}
+          onSavingChange={setSecuritySaving}
+        />
       </div>
 
       <div ref={licenseRef} id="license" className="scroll-mt-16">
@@ -54,6 +99,14 @@ export function SystemSettingsPage() {
           onExpandedChange={setLicenseOpen}
         />
       </div>
+
+      <StickySaveDock
+        dirty={isDirty}
+        saving={isSaving}
+        onReset={handleResetAll}
+        onSave={() => void handleSaveAll()}
+        saveTestId="system-settings-save-btn"
+      />
     </div>
   );
 }

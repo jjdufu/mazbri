@@ -3014,7 +3014,10 @@
         "signatureCheck": "签名校验",
         "nonceTtlSeconds": "Nonce 有效期",
         "clockSkewSeconds": "时间戳容忍",
-        "digest": "密钥摘要"
+        "digest": "密钥摘要",
+        "presetSuite": "预设套件",
+        "nonceTtlWithUnit": "Nonce 有效期 (秒)",
+        "clockSkewWithUnit": "时间戳容忍 (秒)"
       },
       "placeholders": {
         "selectSuite": "选择推荐套件",
@@ -3040,14 +3043,21 @@
         "allowInsecureAdminOnly": "仅超级管理员可开启「允许不安全算法」",
         "legacyRisk": "已选兼容弱算法（{algorithms}），仅建议在存量系统过渡期使用",
         "keyRequiredHint": "启用请求加密或双向加密前需先生成租户传输密钥",
-        "mustCreateKeyBeforeEnable": "请先生成传输密钥"
+        "mustCreateKeyBeforeEnable": "请先生成传输密钥",
+        "suiteOverview": "可直接使用平台预设推荐套件，或切换至自定义单独指定数据加密算法与 MAC 算法。",
+        "signatureCheck": "开启后强制校验每次请求的签名摘要，拦截篡改报文。",
+        "macOverview": "AEAD 算法内置完整性校验无需配置 MAC；CBC 等非 AEAD 算法必须搭配 HMAC 算法。",
+        "nonceTtl": "防重放随机串缓存保留时长（60–3600 秒），有效期内重复 Nonce 将被网关拒绝。",
+        "clockSkew": "允许客户端与网关服务器之间的最大时钟偏差（60–3600 秒），超出范围的请求将被拦截。"
       },
       "modes": {
         "none": "关闭",
         "request": "请求加密",
         "full": "双向加密",
         "suite": "推荐套件",
-        "custom": "自定义算法"
+        "custom": "自定义算法",
+        "suiteShort": "推荐套件",
+        "customShort": "自定义"
       },
       "modesDesc": {
         "none": "不进行数据加密，报文以明文传输",
@@ -3071,7 +3081,10 @@
       "keyStatus": {
         "ready": "已配置",
         "unconfigured": "未生成"
-      }
+      },
+      "secretKeyHint": "用于租户上下行报文加解密与签名校验的对称主密钥；生成、轮换或删除均立即生效。",
+      "modeCardHint": "控制网关与客户端之间的业务载荷加密范围：关闭（明文）、仅上行请求加密或上下行双向加密。",
+      "noneStatusText": "当前未启用报文加密，上下行请求以明文（TLS 通道内）传输。"
     },
     "account": {
       "overviewTitle": "账户概览",
@@ -3149,7 +3162,15 @@
       },
       "windowSpend": "近期消费",
       "statusLabel": "账户状态",
-      "creditAndAvailable": "授信 / 可用额度"
+      "creditAndAvailable": "授信 / 可用额度",
+      "cashBalanceUnit": "现金余额 (元)",
+      "availableCreditUnit": "可用额度 (元)",
+      "availableCreditHint": "可用额度 = 现金余额 + 授信额度",
+      "creditLimitUnit": "授信额度 (元)",
+      "creditLimitHint": "支持透支结算上限",
+      "spend30dUnit": "近 30 天消费 (元)",
+      "amountHeader": "金额 (元)",
+      "balanceChangeHeader": "余额变化 (元)"
     },
     "createDialog": {
       "title": "新增租户",
@@ -3216,7 +3237,10 @@
       "validation": {
         "renewDaysRequired": "请输入续期天数",
         "renewDaysRange": "续期天数范围 1-3650"
-      }
+      },
+      "cardHint": "用于客户端请求网关时的身份鉴权（X-API-Key）；轮换或吊销立即生效。",
+      "statusLabel": "当前状态",
+      "prefixLabel": "密钥标识"
     },
     "products": {
       "title": "已开通产品",
@@ -3238,7 +3262,10 @@
         "unitPrice": "单价",
         "unitPricePlaceholder": "0.001",
         "cbProFallback": "高级熔断"
-      }
+      },
+      "searchPlaceholder": "搜索产品名称或编码…",
+      "unitPriceHeader": "单价 (元)",
+      "cbProHint": "上游异常时按高级熔断策略执行自动降级保护。"
     },
     "whitelist": {
       "title": "IP 白名单",
@@ -3310,7 +3337,9 @@
         "aSegment": "A 段 /{cidr}"
       },
       "deleteConfirmAll": "确定删除全部 {count} 条白名单吗？",
-      "deleteConfirmSelected": "确定删除选中的 {count} 条白名单吗？"
+      "deleteConfirmSelected": "确定删除选中的 {count} 条白名单吗？",
+      "cardHint": "未添加任何规则时默认允许所有来源 IP 访问；添加任一 IP 或 CIDR 网段后，仅白名单内的地址可调用网关。",
+      "unrestrictedLabel": "默认放行全部来源 IP"
     },
     "cachePolicy": {
       "title": "代理响应缓存",
@@ -3328,7 +3357,19 @@
         "apiPath": "接口请求路径",
         "overrideTtl": "定制过期时间（秒）",
         "warmupKeys": "预热键名"
-      }
+      },
+      "cardTitle": "响应数据缓存策略",
+      "cardHint": "对幂等查询响应进行网关内存/分布式缓存加速，降低上游重复调用开销与计费成本。",
+      "scopeLabel": "缓存作用域",
+      "scopeHint": "「租户隔离」按租户独立命名空间存储缓存，杜绝跨租户数据串读；「全局共享」仅适用于纯公共字典接口。",
+      "scopeIsolated": "租户隔离",
+      "scopeShared": "全局共享",
+      "ttlWithUnit": "默认 TTL (秒)",
+      "ttlHint": "未命中接口单独覆盖规则时使用的默认缓存存活时长。",
+      "maxSizeWithUnit": "缓存上限 (MB)",
+      "maxSizeHint": "当前租户可占用的最大响应缓存空间（1–2047 MB）。",
+      "apiOverridesHint": "为指定接口路径单独设置缓存存活秒数（设为 0 表示该接口跳过缓存）。",
+      "warmupHint": "网关实例启动或策略刷新时自动预加载的热点缓存键列表。"
     },
     "messages": {
       "apiKeyCreated": "API 密钥创建成功",
@@ -3374,7 +3415,15 @@
       "ipWhitelistCount": "{count} 条规则",
       "apiKeyActiveCount": "{count} 个有效",
       "rateLimitQuotaNav": "基础限流",
-      "rateLimitOpsNav": "控制指令"
+      "rateLimitOpsNav": "控制指令",
+      "availableCreditUnit": "可用额度 (元)",
+      "availableCreditHint": "可用额度 = 账户现金余额 + 授信额度",
+      "spend30dUnit": "近 30d 消费 (元)",
+      "calls24h": "近 24h 调用量",
+      "authorizedHint": "已生效授权",
+      "policySummaryHint": "汇总当前租户的密钥、报文加密、IP 访问控制及网关限流缓存状态，点击任一行可跳转对应页签配置。",
+      "errors24h": "近 24h 错误分布",
+      "errors24hHint": "基于 OLAP 网关遥测统计近 24 小时非 2xx 错误码分布与占比。"
     }
   },
   "rateLimit": {
@@ -3490,7 +3539,18 @@
     "typeQuota": "配额倍率",
     "typeRefresh": "刷新策略",
     "overrideInvalidBurst": "接口覆盖「{path}」的突发无效",
-    "overrideExceedsBurst": "接口覆盖「{path}」突发 {burst} 超过全局突发 {planBurst}"
+    "overrideExceedsBurst": "接口覆盖「{path}」突发 {burst} 超过全局突发 {planBurst}",
+    "gatewaySectionTitle": "网关流量限流策略",
+    "planQpsUnit": "全局速率上限 (QPS)",
+    "planBurstUnit": "全局突发容量 (次)",
+    "planBurstHint": "令牌桶允许瞬时突发的请求上限。",
+    "clientIpQpsUnit": "单 IP 速率上限 (QPS)",
+    "clientIpQpsHint": "单个客户端来源 IP 的每秒请求上限，不超过全局速率上限。",
+    "clientIpBurstUnit": "单 IP 突发容量 (次)",
+    "bandwidthMbpsUnit": "带宽上限 (Mbps)",
+    "bandwidthZeroHint": "设为 0 表示不限制租户上下行带宽峰值。",
+    "fineGrainedOverridesHint": "按具体接口路径或产品编码设置低于全局上限的精细化 QPS 与突发配额。",
+    "activeCommandsHint": "向所有网关节点实时广播临时封禁、配额倍率调节或强制刷新快照指令（立即生效，无需点击底部保存）。"
   },
   "authorization": {
     "list": {

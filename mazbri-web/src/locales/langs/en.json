@@ -3014,7 +3014,10 @@
         "signatureCheck": "Signature Verification",
         "nonceTtlSeconds": "Nonce TTL",
         "clockSkewSeconds": "Clock Skew",
-        "digest": "Key Digest"
+        "digest": "Key Digest",
+        "presetSuite": "Preset Suite",
+        "nonceTtlWithUnit": "Nonce TTL (s)",
+        "clockSkewWithUnit": "Clock Skew (s)"
       },
       "placeholders": {
         "selectSuite": "Select a recommended suite",
@@ -3040,14 +3043,21 @@
         "allowInsecureAdminOnly": "Only super admins can enable insecure algorithms",
         "legacyRisk": "Legacy weak algorithm selected ({algorithms}); use only during migration",
         "keyRequiredHint": "Generate a tenant secret key before enabling request or full encryption",
-        "mustCreateKeyBeforeEnable": "Generate a transport key first"
+        "mustCreateKeyBeforeEnable": "Generate a transport key first",
+        "suiteOverview": "Choose a platform-recommended cipher suite, or switch to Custom to pick data and MAC algorithms individually.",
+        "signatureCheck": "Enforces request signature verification to reject tampered payloads.",
+        "macOverview": "AEAD ciphers include built-in integrity checks (no MAC needed); non-AEAD ciphers such as CBC require an HMAC algorithm.",
+        "nonceTtl": "Anti-replay nonce retention window (60–3600s); duplicate nonces within this window are rejected.",
+        "clockSkew": "Maximum allowed clock drift between client and gateway (60–3600s); out-of-window requests are rejected."
       },
       "modes": {
         "none": "Off",
         "request": "Request Encryption",
         "full": "Bidirectional Encryption",
         "suite": "Recommended Suite",
-        "custom": "Custom Algorithm"
+        "custom": "Custom Algorithm",
+        "suiteShort": "Suite",
+        "customShort": "Custom"
       },
       "modesDesc": {
         "none": "No payload encryption; messages are transmitted in plaintext",
@@ -3071,7 +3081,10 @@
       "keyStatus": {
         "ready": "Configured",
         "unconfigured": "Not Generated"
-      }
+      },
+      "secretKeyHint": "Symmetric master key for payload encryption and signature verification; creation, rotation, or deletion takes effect immediately.",
+      "modeCardHint": "Controls payload encryption scope between client and gateway: Off (plaintext), inbound Request Encryption, or Bidirectional Encryption.",
+      "noneStatusText": "Payload encryption is currently off; requests and responses are transmitted in plaintext over TLS."
     },
     "account": {
       "overviewTitle": "Account Overview",
@@ -3149,7 +3162,15 @@
       },
       "windowSpend": "Recent Spend",
       "statusLabel": "Account Status",
-      "creditAndAvailable": "Credit / Available"
+      "creditAndAvailable": "Credit / Available",
+      "cashBalanceUnit": "Cash Balance (CNY)",
+      "availableCreditUnit": "Available Credit (CNY)",
+      "availableCreditHint": "Available credit = cash balance + credit limit",
+      "creditLimitUnit": "Credit Limit (CNY)",
+      "creditLimitHint": "Maximum overdraft settlement limit",
+      "spend30dUnit": "30d Spend (CNY)",
+      "amountHeader": "Amount (CNY)",
+      "balanceChangeHeader": "Balance Change (CNY)"
     },
     "createDialog": {
       "title": "Add Tenant",
@@ -3216,7 +3237,10 @@
       "validation": {
         "renewDaysRequired": "Please enter renewal days",
         "renewDaysRange": "Renewal days must be between 1 and 3650"
-      }
+      },
+      "cardHint": "Authenticates client requests at the gateway (X-API-Key); rotation or revocation takes effect immediately.",
+      "statusLabel": "Status",
+      "prefixLabel": "Key Identifier"
     },
     "products": {
       "title": "Granted Products",
@@ -3238,7 +3262,10 @@
         "unitPrice": "Unit Price",
         "unitPricePlaceholder": "0.001",
         "cbProFallback": "CBPRO"
-      }
+      },
+      "searchPlaceholder": "Search product name or code…",
+      "unitPriceHeader": "Unit Price (CNY)",
+      "cbProHint": "Applies advanced circuit-breaker fallback protection when upstream anomalies occur."
     },
     "whitelist": {
       "title": "IP Whitelist",
@@ -3310,7 +3337,9 @@
         "aSegment": "A subnet /{cidr}"
       },
       "deleteConfirmAll": "Delete all {count} whitelist rules?",
-      "deleteConfirmSelected": "Delete the selected {count} whitelist rules?"
+      "deleteConfirmSelected": "Delete the selected {count} whitelist rules?",
+      "cardHint": "All source IPs are allowed when empty; once any IP or CIDR rule is added, only listed addresses may access the gateway.",
+      "unrestrictedLabel": "All source IPs allowed by default"
     },
     "messages": {
       "apiKeyCreated": "API key created successfully",
@@ -3350,7 +3379,19 @@
         "apiPath": "API Path",
         "overrideTtl": "Custom TTL",
         "warmupKeys": "Warmup Key Name"
-      }
+      },
+      "cardTitle": "Response Cache Policy",
+      "cardHint": "Caches idempotent upstream responses at the gateway to reduce latency and upstream invocation cost.",
+      "scopeLabel": "Cache Scope",
+      "scopeHint": "Isolated stores cache keys in a tenant-dedicated namespace; Shared is only for public dictionary endpoints.",
+      "scopeIsolated": "Isolated",
+      "scopeShared": "Shared",
+      "ttlWithUnit": "Default TTL (s)",
+      "ttlHint": "Default cache time-to-live when no per-API override matches.",
+      "maxSizeWithUnit": "Cache Limit (MB)",
+      "maxSizeHint": "Maximum response cache capacity allocated to this tenant (1–2047 MB).",
+      "apiOverridesHint": "Override TTL in seconds for specific API paths (set to 0 to bypass cache).",
+      "warmupHint": "Hot cache keys preloaded automatically upon gateway startup or policy refresh."
     },
     "overview360": {
       "calls": "Calls",
@@ -3374,7 +3415,15 @@
       "ipWhitelistCount": "{count} rules",
       "apiKeyActiveCount": "{count} active",
       "rateLimitQuotaNav": "Base Rate Limit",
-      "rateLimitOpsNav": "Commands"
+      "rateLimitOpsNav": "Commands",
+      "availableCreditUnit": "Available Credit (CNY)",
+      "availableCreditHint": "Available credit = cash balance + credit limit",
+      "spend30dUnit": "30d Spend (CNY)",
+      "calls24h": "24h Calls",
+      "authorizedHint": "Active grants",
+      "policySummaryHint": "Summarizes API keys, payload encryption, IP access rules, and gateway rate-limit/cache status. Click any row to jump to its configuration tab.",
+      "errors24h": "24h Error Distribution",
+      "errors24hHint": "Aggregates non-2xx gateway error codes and share over the past 24 hours from OLAP telemetry."
     }
   },
   "rateLimit": {
@@ -3490,7 +3539,18 @@
     "typeQuota": "Quota correction",
     "typeRefresh": "Refresh policy",
     "overrideInvalidBurst": "API override \"{path}\" burst is invalid",
-    "overrideExceedsBurst": "API override \"{path}\" burst {burst} exceeds global burst {planBurst}"
+    "overrideExceedsBurst": "API override \"{path}\" burst {burst} exceeds global burst {planBurst}",
+    "gatewaySectionTitle": "Gateway Traffic Rate Limit",
+    "planQpsUnit": "Global Rate Cap (QPS)",
+    "planBurstUnit": "Global Burst Capacity",
+    "planBurstHint": "Maximum instantaneous burst requests permitted by the token bucket.",
+    "clientIpQpsUnit": "Per-IP Rate Cap (QPS)",
+    "clientIpQpsHint": "Maximum requests per second from a single client IP (bounded by Global Rate Cap).",
+    "clientIpBurstUnit": "Per-IP Burst Capacity",
+    "bandwidthMbpsUnit": "Bandwidth Cap (Mbps)",
+    "bandwidthZeroHint": "Set to 0 for unlimited inbound/outbound tenant bandwidth.",
+    "fineGrainedOverridesHint": "Configure per-route or per-product QPS and burst caps below the global ceiling.",
+    "activeCommandsHint": "Broadcasts temporary deny, quota multiplier, or snapshot refresh commands to all gateway nodes immediately."
   },
   "authorization": {
     "list": {

@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  FormField,
   SegmentedControl,
   Select,
+  SettingRow,
+  cn,
   type SelectOptionItem,
 } from "@/components/ui";
 import { useT } from "@/locales";
@@ -31,6 +32,12 @@ export interface CryptoSuiteSelectProps {
   disabled?: boolean;
   /** 仅超级管理员可选择旧版兼容算法（allow_insecure） */
   canToggleInsecure?: boolean;
+  /** Render directly as 2-column grid cells inside parent grid */
+  asGridCells?: boolean;
+  /** Optional right-hand cell on row 1 (e.g. Signature Verification switch) */
+  firstRowRight?: React.ReactNode;
+  /** Optional warning message when a legacy weak algorithm is active */
+  legacyRiskMessage?: string;
 }
 
 export function CryptoSuiteSelect({
@@ -38,6 +45,9 @@ export function CryptoSuiteSelect({
   onChange,
   disabled = false,
   canToggleInsecure = false,
+  asGridCells = false,
+  firstRowRight,
+  legacyRiskMessage,
 }: CryptoSuiteSelectProps) {
   const { t } = useT();
   const [selectionMode, setSelectionMode] = useState<CryptoSelectionMode>(() =>
@@ -175,77 +185,123 @@ export function CryptoSuiteSelect({
     [macOptions, t],
   );
 
-  return (
-    <div className={`space-y-3.5 ${disabled ? "opacity-65" : ""}`}>
-      <div className="flex flex-wrap items-center gap-4">
+  const cells = (
+    <>
+      <SettingRow
+        layout="inline"
+        label={t("tenant.transportEncryption.fields.suite")}
+        hint={
+          legacyRiskMessage || t("tenant.transportEncryption.hints.suiteOverview")
+        }
+        hintTone={legacyRiskMessage ? "warning" : "muted"}
+        hintTestId={legacyRiskMessage ? "crypto-legacy-warning-btn" : undefined}
+        dimmed={disabled}
+      >
         <SegmentedControl<CryptoSelectionMode>
+          fullWidth
           value={selectionMode}
           onChange={handleModeChange}
+          className="w-36"
           items={[
             {
               key: "suite",
-              label: t("tenant.transportEncryption.modes.suite"),
+              label: t("tenant.transportEncryption.modes.suiteShort"),
               disabled,
             },
             {
               key: "custom",
-              label: t("tenant.transportEncryption.modes.custom"),
+              label: t("tenant.transportEncryption.modes.customShort"),
               disabled,
             },
           ]}
         />
-      </div>
+      </SettingRow>
+
+      {firstRowRight ?? <div className="hidden md:block" />}
 
       {selectionMode === "suite" ? (
-        <FormField
-          label={t("tenant.transportEncryption.modes.suite")}
-          hint={selectedSuiteHint || undefined}
-        >
-          <Select
-            value={value.suite ?? ""}
-            onChange={(e) => handleSuiteChange(e.target.value)}
-            disabled={disabled}
-            placeholder={t("tenant.transportEncryption.placeholders.selectSuite")}
-            options={suiteSelectOptions}
-            className="w-64 max-w-full"
-          />
-        </FormField>
+        <>
+          <SettingRow
+            layout="inline"
+            label={t("tenant.transportEncryption.fields.presetSuite")}
+            hint={selectedSuiteHint || undefined}
+            dimmed={disabled}
+          >
+            <Select
+              value={value.suite ?? ""}
+              onChange={(e) => handleSuiteChange(e.target.value)}
+              disabled={disabled}
+              aria-label={t("tenant.transportEncryption.fields.presetSuite")}
+              placeholder={t(
+                "tenant.transportEncryption.placeholders.selectSuite",
+              )}
+              options={suiteSelectOptions}
+              className="w-36 font-mono-tech"
+            />
+          </SettingRow>
+          <div className="hidden md:block" />
+        </>
       ) : (
-        <div className="flex flex-wrap items-start gap-4">
-          <FormField label={t("tenant.transportEncryption.fields.dataAlg")}>
+        <>
+          <SettingRow
+            layout="inline"
+            label={t("tenant.transportEncryption.fields.dataAlg")}
+            required
+            dimmed={disabled}
+          >
             <Select
               value={value.dataAlg ?? ""}
               onChange={(e) => handleDataAlgChange(e.target.value)}
               disabled={disabled}
+              aria-label={t("tenant.transportEncryption.fields.dataAlg")}
               placeholder={t(
                 "tenant.transportEncryption.placeholders.selectDataAlg",
               )}
               options={dataSelectOptions}
-              className="w-52 max-w-full"
+              className="w-36 font-mono-tech"
             />
-          </FormField>
-          <FormField
+          </SettingRow>
+
+          <SettingRow
+            layout="inline"
             label={t("tenant.transportEncryption.fields.macAlg")}
             required={macRequired}
             hint={
               macRequired
                 ? t("tenant.transportEncryption.hints.macRequired")
-                : undefined
+                : t("tenant.transportEncryption.hints.macOverview")
             }
+            dimmed={disabled}
           >
             <Select
               value={value.macAlg ?? ""}
               onChange={(e) => handleMacAlgChange(e.target.value)}
               disabled={disabled}
+              aria-label={t("tenant.transportEncryption.fields.macAlg")}
               placeholder={t(
                 "tenant.transportEncryption.placeholders.selectMacAlg",
               )}
               options={macSelectOptions}
-              className="w-52 max-w-full"
+              className="w-36 font-mono-tech"
             />
-          </FormField>
-        </div>
+          </SettingRow>
+        </>
       )}
+    </>
+  );
+
+  if (asGridCells) {
+    return cells;
+  }
+
+  return (
+    <div
+      className={cn(
+        "grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-3",
+        disabled && "opacity-65",
+      )}
+    >
+      {cells}
     </div>
   );
 }

@@ -33,7 +33,9 @@ import {
   NumberInput,
   Popover,
   Select,
+  SettingRow,
   StatusBadge,
+  StickySaveDock,
   Switch,
   Tabs,
   cn,
@@ -109,6 +111,11 @@ export function CertificateDetailDrawer({
     threshold_days: 30,
     validity_days: 365,
   });
+  const [autoRenewBaseline, setAutoRenewBaseline] = useState<AutoRenewalConfig>({
+    enabled: false,
+    threshold_days: 30,
+    validity_days: 365,
+  });
   const [nextRenewalAt, setNextRenewalAt] = useState<string | null>(null);
   const [savingAutoRenew, setSavingAutoRenew] = useState(false);
 
@@ -141,18 +148,22 @@ export function CertificateDetailDrawer({
         if (activeRequestIdRef.current !== reqId) return;
         setCert(detail);
         if (autoCfg) {
-          setAutoRenew({
+          const loaded = {
             enabled: autoCfg.enabled,
             threshold_days: autoCfg.threshold_days,
             validity_days: autoCfg.validity_days,
-          });
+          };
+          setAutoRenew(loaded);
+          setAutoRenewBaseline(loaded);
           setNextRenewalAt(autoCfg.next_renewal_at);
         } else {
-          setAutoRenew({
+          const fallback = {
             enabled: false,
             threshold_days: 30,
             validity_days: 365,
-          });
+          };
+          setAutoRenew(fallback);
+          setAutoRenewBaseline(fallback);
           setNextRenewalAt(null);
         }
       } catch (error) {
@@ -273,6 +284,7 @@ export function CertificateDetailDrawer({
         threshold_days: autoRenew.threshold_days,
         validity_days: autoRenew.validity_days,
       });
+      setAutoRenewBaseline(autoRenew);
       const refreshed = await getAutoRenewalConfig(cert.id).catch(() => null);
       if (refreshed) {
         setNextRenewalAt(refreshed.next_renewal_at);
@@ -610,11 +622,13 @@ export function CertificateDetailDrawer({
                 </div>
               }
             >
-              <div className="rounded-lg bg-muted/35 divide-y divide-border-subtle/65 overflow-hidden">
+              <div className="space-y-2.5">
                 {autoRenew.enabled && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-3.5">
-                    <FormField
+                  <>
+                    <SettingRow
+                      layout="inline"
                       label={t("certificate.detail.autoRenewal.thresholdDays")}
+                      dimmed={authorizationDisabled || isRevoked}
                     >
                       <NumberInput
                         value={autoRenew.threshold_days}
@@ -628,14 +642,17 @@ export function CertificateDetailDrawer({
                             threshold_days: next,
                           }))
                         }
+                        className="w-36"
                         aria-label={t(
                           "certificate.detail.autoRenewal.thresholdDays",
                         )}
                       />
-                    </FormField>
+                    </SettingRow>
 
-                    <FormField
+                    <SettingRow
+                      layout="inline"
                       label={t("certificate.detail.autoRenewal.validityDays")}
+                      dimmed={authorizationDisabled || isRevoked}
                     >
                       <Select
                         value={String(autoRenew.validity_days)}
@@ -647,34 +664,22 @@ export function CertificateDetailDrawer({
                           }))
                         }
                         options={validitySelectOptions}
-                        className="w-full"
+                        className="w-36"
                       />
-                    </FormField>
-                  </div>
+                    </SettingRow>
+                  </>
                 )}
 
-                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                  <div className="text-xs text-muted-foreground">
-                    <span>
-                      {t("certificate.detail.autoRenewal.nextRenewalAt")}:{" "}
-                    </span>
-                    <span className="font-mono-tech tabular-nums text-foreground">
-                      {autoRenew.enabled && nextRenewalAt
-                        ? formatDateTime(nextRenewalAt)
-                        : EMPTY_PLACEHOLDER}
-                    </span>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    loading={savingAutoRenew}
-                    disabled={authorizationDisabled || isRevoked}
-                    onClick={() => void handleSaveAutoRenewal()}
-                  >
-                    {t("certificate.detail.autoRenewal.saveAction")}
-                  </Button>
-                </div>
+                <SettingRow
+                  layout="inline"
+                  label={t("certificate.detail.autoRenewal.nextRenewalAt")}
+                >
+                  <span className="font-mono-tech tabular-nums text-xs text-foreground">
+                    {autoRenew.enabled && nextRenewalAt
+                      ? formatDateTime(nextRenewalAt)
+                      : EMPTY_PLACEHOLDER}
+                  </span>
+                </SettingRow>
               </div>
             </DetailSection>
 
@@ -816,6 +821,20 @@ export function CertificateDetailDrawer({
                   </div>
                 ))}
             </DetailSection>
+
+            {!authorizationDisabled &&
+              !isRevoked &&
+              JSON.stringify(autoRenew) !==
+                JSON.stringify(autoRenewBaseline) && (
+                <StickySaveDock
+                  dirty
+                  saving={savingAutoRenew}
+                  onReset={() => setAutoRenew(autoRenewBaseline)}
+                  onSave={() => void handleSaveAutoRenewal()}
+                  saveTestId="cert-auto-renew-save-btn"
+                  className="bottom-0"
+                />
+              )}
           </div>
         ) : null}
       </Drawer>

@@ -1,4 +1,5 @@
 import React from "react";
+import { ChevronRight } from "lucide-react";
 import { cn } from "./cn";
 import { InfoHint } from "./primitives";
 
@@ -9,17 +10,21 @@ export interface DetailFieldItem {
   /** Span across both columns in a 2-column grid (useful for long URLs, UA, descriptions). */
   readonly span?: 1 | 2;
   readonly mono?: boolean;
+  /** Optional click handler turning the row into a navigable interactive item (variant="between"). */
+  readonly onClick?: () => void;
   readonly className?: string;
   readonly valueClassName?: string;
 }
 
 export interface DetailSectionProps {
   title?: React.ReactNode;
+  info?: React.ReactNode;
   extra?: React.ReactNode;
   children: React.ReactNode;
   /** Show a subtle top hairline separating from the previous section. */
   divider?: boolean;
   className?: string;
+  testId?: string;
 }
 
 /**
@@ -28,25 +33,29 @@ export interface DetailSectionProps {
  */
 export function DetailSection({
   title,
+  info,
   extra,
   children,
   divider = false,
   className,
+  testId,
 }: DetailSectionProps) {
   return (
     <section
+      data-testid={testId}
       className={cn(
         "space-y-2.5",
-        divider && "pt-4 border-t border-border-subtle/75",
+        divider && "pt-3.5 border-t border-border-subtle/55",
         className,
       )}
     >
       {(title || extra) && (
         <div className="flex items-center justify-between gap-2">
           {title && (
-            <h4 className="text-[11px] font-semibold tracking-wide text-muted-foreground">
-              {title}
-            </h4>
+            <div className="inline-flex items-center gap-1.5 min-w-0">
+              <h4 className="text-xs font-semibold text-foreground">{title}</h4>
+              {info && <InfoHint content={info} />}
+            </div>
           )}
           {extra && <div className="shrink-0">{extra}</div>}
         </div>
@@ -60,9 +69,10 @@ export interface DetailKeyValueGridProps {
   items: readonly (DetailFieldItem | null | undefined | false)[];
   /**
    * - `grid`: airy 2-column borderless label-over-value layout (default for Drawers)
-   * - `rows`: clean horizontal key-value rows separated only by ultra-light hairlines (no outer box, no vertical lines)
+   * - `rows`: 4:8 left-label / left-aligned-value rows separated by ultra-light hairlines
+   * - `between`: label on left, value cluster flush-right separated by ultra-light hairlines (supports clickable rows)
    */
-  variant?: "grid" | "rows";
+  variant?: "grid" | "rows" | "between";
   columns?: 1 | 2 | 3;
   className?: string;
 }
@@ -78,11 +88,70 @@ export function DetailKeyValueGrid({
   );
   if (validItems.length === 0) return null;
 
+  if (variant === "between") {
+    return (
+      <div className={cn("divide-y divide-border-subtle/50 text-xs", className)}>
+        {validItems.map((item, idx) => {
+          if (item.onClick) {
+            return (
+              <div key={item.key ?? idx} className="py-0.5 first:pt-0 last:pb-0">
+                <button
+                  type="button"
+                  onClick={item.onClick}
+                  className={cn(
+                    "group w-full flex items-center justify-between gap-3 rounded-md px-2 py-2 -mx-2 text-left transition-colors hover:bg-hover-bg cursor-pointer",
+                    item.className,
+                  )}
+                >
+                  <span className="text-muted-foreground shrink-0">
+                    {item.label}
+                  </span>
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-2 min-w-0 text-foreground",
+                      item.mono && "font-mono-tech tabular-nums",
+                      item.valueClassName,
+                    )}
+                  >
+                    {item.value}
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-45 group-hover:opacity-100 transition-opacity" />
+                  </span>
+                </button>
+              </div>
+            );
+          }
+          return (
+            <div
+              key={item.key ?? idx}
+              className={cn(
+                "flex items-center justify-between gap-3 py-2 first:pt-0.5 last:pb-0.5",
+                item.className,
+              )}
+            >
+              <span className="text-muted-foreground shrink-0">
+                {item.label}
+              </span>
+              <span
+                className={cn(
+                  "min-w-0 text-right text-foreground break-words",
+                  item.mono && "font-mono-tech tabular-nums",
+                  item.valueClassName,
+                )}
+              >
+                {item.value}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   if (variant === "rows") {
     return (
       <dl
         className={cn(
-          "divide-y divide-border-subtle/60 text-xs",
+          "divide-y divide-border-subtle/55 text-xs",
           className,
         )}
       >
@@ -176,7 +245,7 @@ export function DetailActionList({
   return (
     <div
       className={cn(
-        "rounded-lg bg-muted/35 divide-y divide-border-subtle/65",
+        "rounded-lg bg-muted/35 divide-y divide-border-subtle/55",
         className,
       )}
     >
@@ -199,192 +268,6 @@ export function DetailActionList({
           <div className="shrink-0">{item.control}</div>
         </div>
       ))}
-    </div>
-  );
-}
-
-export interface MetricStripItem {
-  readonly key: string;
-  readonly label: React.ReactNode;
-  readonly value: React.ReactNode;
-  readonly hint?: React.ReactNode;
-  readonly mono?: boolean;
-  readonly tone?: "default" | "primary" | "success" | "warning" | "danger";
-}
-
-export interface MetricStripProps {
-  items: readonly (MetricStripItem | null | undefined | false)[];
-  actions?: React.ReactNode;
-  className?: string;
-  testId?: string;
-}
-
-const METRIC_TONE_CLASS: Record<
-  NonNullable<MetricStripItem["tone"]>,
-  string
-> = {
-  default: "text-foreground",
-  primary: "text-primary",
-  success: "text-success-fg",
-  warning: "text-warning-fg",
-  danger: "text-danger-fg",
-};
-
-/**
- * Borderless horizontal KPI strip separated by ultra-light hairlines instead of nested card boxes.
- */
-export function MetricStrip({
-  items,
-  actions,
-  className,
-  testId,
-}: MetricStripProps) {
-  const validItems = items.filter((item): item is MetricStripItem =>
-    Boolean(item),
-  );
-  if (validItems.length === 0) return null;
-
-  return (
-    <div
-      data-testid={testId}
-      className={cn(
-        "flex flex-wrap items-center justify-between gap-4 rounded-xl bg-muted/30 px-4 py-3.5",
-        className,
-      )}
-    >
-      <div className="flex flex-1 flex-wrap items-stretch gap-y-3 min-w-0">
-        {validItems.map((item, idx) => (
-          <div
-            key={item.key}
-            className={cn(
-              "min-w-[132px] flex-1 space-y-1 pr-5",
-              idx > 0 && "sm:border-l sm:border-border-subtle/75 sm:pl-5",
-            )}
-          >
-            <div className="text-[11px] font-medium text-muted-foreground">
-              {item.label}
-            </div>
-            <div
-              className={cn(
-                "text-base font-semibold tracking-tight leading-snug",
-                item.mono !== false && "font-mono-tech tabular-nums",
-                METRIC_TONE_CLASS[item.tone ?? "default"],
-              )}
-            >
-              {item.value}
-            </div>
-            {item.hint && (
-              <div className="text-[11px] text-muted-foreground leading-tight">
-                {item.hint}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-      {actions && (
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {actions}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export interface DetailFormSectionProps {
-  title: React.ReactNode;
-  titleExtra?: React.ReactNode;
-  divider?: boolean;
-  children: React.ReactNode;
-  className?: string;
-  testId?: string;
-}
-
-/**
- * Full-width flat configuration section: 200px left section title + right content area.
- * Separated only by a subtle top hairline (no nested card boxes, no vertical sub-tabs).
- */
-export function DetailFormSection({
-  title,
-  titleExtra,
-  divider = false,
-  children,
-  className,
-  testId,
-}: DetailFormSectionProps) {
-  return (
-    <section
-      data-testid={testId}
-      className={cn(
-        "grid grid-cols-1 gap-x-8 gap-y-3 md:grid-cols-[200px_minmax(0,1fr)] items-start",
-        divider && "pt-6 border-t border-border-subtle/75",
-        className,
-      )}
-    >
-      <div className="flex items-center gap-1.5 pt-1 min-w-0">
-        <h3 className="text-xs font-semibold text-foreground leading-snug">
-          {title}
-        </h3>
-        {titleExtra && <div className="shrink-0">{titleExtra}</div>}
-      </div>
-      <div className="min-w-0 space-y-3.5">{children}</div>
-    </section>
-  );
-}
-
-export interface FormFieldRowProps {
-  label: React.ReactNode;
-  htmlFor?: string;
-  required?: boolean;
-  align?: "center" | "start";
-  /** Optional unit suffix rendered inline immediately after the control(s). */
-  unit?: React.ReactNode;
-  children: React.ReactNode;
-  className?: string;
-}
-
-/**
- * Compact horizontal form row: fixed 128px single-line label followed by intrinsic-width controls
- * and an optional trailing unit suffix.
- */
-export function FormFieldRow({
-  label,
-  htmlFor,
-  required = false,
-  align = "center",
-  unit,
-  children,
-  className,
-}: FormFieldRowProps) {
-  return (
-    <div
-      className={cn(
-        "flex flex-wrap gap-x-4 gap-y-1.5 min-w-0",
-        align === "start" ? "items-start" : "items-center",
-        className,
-      )}
-    >
-      <label
-        htmlFor={htmlFor}
-        className={cn(
-          "w-32 shrink-0 whitespace-nowrap text-xs text-muted-foreground leading-snug",
-          align === "start" && "pt-1.5",
-        )}
-      >
-        <span>{label}</span>
-        {required && (
-          <span aria-hidden="true" className="ml-0.5 text-danger-fg">
-            *
-          </span>
-        )}
-      </label>
-      <div className="flex flex-1 flex-wrap items-center gap-x-2.5 gap-y-2 min-w-0">
-        {children}
-        {unit && (
-          <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-            {unit}
-          </span>
-        )}
-      </div>
     </div>
   );
 }

@@ -5,14 +5,17 @@ import { useT } from "@/locales";
 
 export interface ChartCardProps {
   title: React.ReactNode;
-  info?: string;
+  icon?: React.ReactNode;
+  info?: React.ReactNode;
   extra?: React.ReactNode;
   loading?: boolean;
   error?: string | null;
   empty?: boolean;
+  emptyIcon?: React.ReactNode;
   emptyText?: React.ReactNode;
   height?: number | string;
   borderless?: boolean;
+  headerClassName?: string;
   className?: string;
   bodyClassName?: string;
   testId?: string;
@@ -21,14 +24,17 @@ export interface ChartCardProps {
 
 export function ChartCard({
   title,
+  icon,
   info,
   extra,
   loading = false,
   error = null,
   empty = false,
+  emptyIcon,
   emptyText,
   height = 220,
   borderless = false,
+  headerClassName,
   className,
   bodyClassName,
   testId,
@@ -40,9 +46,21 @@ export function ChartCard({
 
   const content = (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3.5 pb-1">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <h3 className="text-xs font-semibold text-foreground truncate">
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-2 shrink-0",
+          icon ? "px-4 pt-4 pb-2" : "px-4 pt-3.5 pb-1",
+          headerClassName,
+        )}
+      >
+        <div
+          className={cn(
+            "flex items-center min-w-0 font-semibold text-foreground",
+            icon ? "gap-2 text-sm" : "gap-1.5 text-xs",
+          )}
+        >
+          {icon && <span className="shrink-0 text-xblue">{icon}</span>}
+          <h3 className={cn("truncate", icon ? "text-sm font-semibold" : "text-xs font-semibold")}>
             {title}
           </h3>
           {info && <InfoHint content={info} />}
@@ -74,9 +92,9 @@ export function ChartCard({
         ) : empty ? (
           <div
             style={{ height: styleHeight }}
-            className="flex flex-col items-center justify-center gap-1.5 text-center text-xs text-muted-foreground"
+            className="flex flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground"
           >
-            <BarChart3 className="h-4 w-4 opacity-45" />
+            {emptyIcon ?? <BarChart3 className="h-4 w-4 opacity-45" />}
             <span>{resolvedEmptyText}</span>
           </div>
         ) : (
@@ -98,7 +116,7 @@ export function ChartCard({
       <div
         data-testid={testId}
         className={cn(
-          "rounded-xl border border-border-subtle bg-card text-card-foreground overflow-hidden",
+          "rounded-xl border border-border-subtle/80 bg-card text-card-foreground overflow-hidden",
           className,
         )}
       >

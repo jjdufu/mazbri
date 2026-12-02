@@ -15,6 +15,7 @@ import {
   DataTablePage,
   FormField,
   FormModal,
+  InfoHint,
   Input,
   Select,
   StatusBadge,
@@ -40,11 +41,12 @@ import { ProductConfigModal } from "./ProductConfigModal";
 
 export interface ProductsTabProps {
   tenantCode: string;
+  onTotalChange?: (total: number) => void;
 }
 
 const UNIT_PRICE_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,6})?$/;
 
-export function ProductsTab({ tenantCode }: ProductsTabProps) {
+export function ProductsTab({ tenantCode, onTotalChange }: ProductsTabProps) {
   const { t } = useT();
   const navigate = useNavigate();
   const role = useAuthStore((s) => s.info.role);
@@ -108,8 +110,12 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
         controller.signal,
       );
       if (controller.signal.aborted) return;
+      const nextTotal = res.pagination?.total ?? 0;
       setRows(res.products ?? []);
-      setTotal(res.pagination?.total ?? 0);
+      setTotal(nextTotal);
+      if (!appliedQ) {
+        onTotalChange?.(nextTotal);
+      }
       setProductActions(res.actions ?? { grant: false, revoke: false });
     } catch (error) {
       if (!controller.signal.aborted && !isMfaStepUpCancelled(error)) {
@@ -120,7 +126,7 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
         setLoading(false);
       }
     }
-  }, [resolvedCode, page, pageSize, appliedQ]);
+  }, [resolvedCode, page, pageSize, appliedQ, onTotalChange]);
 
   useEffect(() => {
     void loadData();
@@ -237,7 +243,7 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
       {
         id: "product_id",
         header: t("tenant.products.columns.productId"),
-        width: 160,
+        width: 152,
         mono: true,
         cell: (row) => row.product_id,
       },
@@ -268,17 +274,22 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
       },
       {
         id: "unit_price",
-        header: t("tenant.products.columns.unitPrice"),
-        width: 132,
+        header: t("tenant.products.unitPriceHeader"),
+        width: 120,
         align: "right",
         mono: true,
-        cell: (row) =>
-          `${row.config.unit_price} ${t("common.currencies.cny")}`,
+        textValue: (row) => row.config.unit_price,
+        cell: (row) => row.config.unit_price,
       },
       {
         id: "cb_pro_fallback",
-        header: t("tenant.products.columns.cbProFallback"),
-        width: 112,
+        header: (
+          <span className="inline-flex items-center gap-1">
+            <span>{t("tenant.products.columns.cbProFallback")}</span>
+            <InfoHint content={t("tenant.products.cbProHint")} />
+          </span>
+        ),
+        width: 120,
         cell: (row) =>
           row.cb_pro_enabled ? (
             <StatusBadge
@@ -329,8 +340,9 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
   );
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 min-w-0">
+    <div className="flex flex-col flex-1 min-h-0 min-w-0 pb-2">
       <DataTablePage<TenantProduct>
+        framed
         testId="tenant-products-tab"
         columns={columns}
         data={rows}
@@ -358,7 +370,8 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
                   setAppliedQ(qInput.trim());
                 }
               }}
-              placeholder={t("common.search")}
+              placeholder={t("tenant.products.searchPlaceholder")}
+              aria-label={t("tenant.products.searchPlaceholder")}
               className="pl-8 pr-7"
             />
             {qInput && (
@@ -395,7 +408,7 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
               <>
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="outline"
                   size="md"
                   onClick={() =>
                     navigate(
@@ -456,38 +469,34 @@ export function ProductsTab({ tenantCode }: ProductsTabProps) {
         </FormField>
 
         <FormField
-          label={t("tenant.products.grantDialog.unitPrice")}
+          label={t("tenant.products.unitPriceHeader")}
           htmlFor="grant-product-unit-price"
           required
           error={grantErrors.unit_price}
         >
-          <div className="flex items-center gap-2">
-            <Input
-              id="grant-product-unit-price"
-              value={grantUnitPrice}
-              onChange={(e) => {
-                setGrantUnitPrice(e.target.value);
-                if (grantErrors.unit_price) {
-                  setGrantErrors((prev) => ({
-                    ...prev,
-                    unit_price: undefined,
-                  }));
-                }
-              }}
-              placeholder={t(
-                "tenant.products.grantDialog.unitPricePlaceholder",
-              )}
-              className="font-mono-tech"
-            />
-            <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-              {t("common.currencies.cny")}
-            </span>
-          </div>
+          <Input
+            id="grant-product-unit-price"
+            value={grantUnitPrice}
+            onChange={(e) => {
+              setGrantUnitPrice(e.target.value);
+              if (grantErrors.unit_price) {
+                setGrantErrors((prev) => ({
+                  ...prev,
+                  unit_price: undefined,
+                }));
+              }
+            }}
+            placeholder={t(
+              "tenant.products.grantDialog.unitPricePlaceholder",
+            )}
+            className="font-mono-tech"
+          />
         </FormField>
 
-        <div className="flex items-center justify-between gap-4 rounded-md border border-border-subtle px-3 py-2.5">
-          <span className="text-xs font-medium text-foreground">
-            {t("tenant.products.grantDialog.cbProFallback")}
+        <div className="flex items-center justify-between gap-4 rounded-md border border-border-subtle/70 px-3 py-2.5">
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+            <span>{t("tenant.products.grantDialog.cbProFallback")}</span>
+            <InfoHint content={t("tenant.products.cbProHint")} />
           </span>
           <Switch
             checked={grantCbProFallback}

@@ -497,7 +497,7 @@ export function DataTablePage<T extends RowData>({
                                 }
                           }
                           className={cn(
-                            "h-9 px-3 font-medium whitespace-nowrap select-none border-b border-border-subtle/90",
+                            "h-9 px-3 font-medium whitespace-nowrap select-none border-b border-border-subtle/55",
                             embedded
                               ? "bg-transparent"
                               : framed
@@ -526,7 +526,7 @@ export function DataTablePage<T extends RowData>({
                   </tr>
                 ))}
               </thead>
-              <tbody className="[&>tr:not(:last-child)>td]:border-b [&>tr:not(:last-child)>td]:border-border-subtle/75">
+              <tbody className="[&>tr:not(:last-child)>td]:border-b [&>tr:not(:last-child)>td]:border-border-subtle/50">
                 {rows.map((row) => {
                   const selected = selectable && row.getIsSelected();
                   return (
@@ -578,24 +578,25 @@ export function DataTablePage<T extends RowData>({
             </table>
           )}
 
-          {showPagination && (
-            <div
-              className={cn(
-                "sticky left-0 border-t border-border-subtle/75",
-                isCardSurface ? "px-4 py-2.5" : "pt-3 pb-1",
-              )}
-            >
-              <Pagination
-                page={page}
-                pageSize={pageSize}
-                total={total}
-                onPageChange={handlePageChange}
-                pageSizeOptions={pageSizeOptions}
-                onPageSizeChange={onPageSizeChange}
-              />
-            </div>
-          )}
         </div>
+
+        {showPagination && (
+          <div
+            className={cn(
+              "shrink-0 border-t border-border-subtle/55",
+              isCardSurface ? "px-4 py-2.5 bg-card" : "pt-3 pb-1",
+            )}
+          >
+            <Pagination
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              onPageChange={handlePageChange}
+              pageSizeOptions={pageSizeOptions}
+              onPageSizeChange={onPageSizeChange}
+            />
+          </div>
+        )}
       </div>
     </>
   );

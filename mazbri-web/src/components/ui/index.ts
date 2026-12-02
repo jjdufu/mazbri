@@ -64,19 +64,12 @@ export {
 
 export {
   DetailActionList,
-  DetailFormSection,
   DetailKeyValueGrid,
   DetailSection,
-  FormFieldRow,
-  MetricStrip,
   type DetailActionRowItem,
   type DetailFieldItem,
-  type DetailFormSectionProps,
   type DetailKeyValueGridProps,
   type DetailSectionProps,
-  type FormFieldRowProps,
-  type MetricStripItem,
-  type MetricStripProps,
 } from "./DetailPrimitives";
 
 export {
@@ -91,9 +84,11 @@ export {
   SettingRow,
   SettingsSectionCard,
   SettingsSectionLayout,
+  StickySaveDock,
   type SettingRowProps,
   type SettingsSectionCardProps,
   type SettingsSectionLayoutProps,
+  type StickySaveDockProps,
 } from "./SettingsSectionLayout";
 
 export {

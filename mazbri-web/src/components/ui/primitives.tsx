@@ -56,7 +56,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "rounded-xl border border-border mazbri-card text-card-foreground",
+        "rounded-xl border border-border-subtle/80 mazbri-card text-card-foreground",
         className,
       )}
       {...props}
@@ -391,10 +391,13 @@ export function StatusBadge({
 
 export function Input({
   className,
+  id,
   ...props
 }: React.ComponentPropsWithRef<"input">) {
+  const autoId = React.useId();
   return (
     <input
+      id={id ?? autoId}
       className={cn(
         "flex h-8 w-full rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs text-foreground placeholder:text-muted-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:border-xblue focus:ring-2 focus:ring-xblue/25 disabled:opacity-50",
         className,
@@ -875,6 +878,8 @@ export function NumberInput({
   max,
   step = 1,
   disabled,
+  id,
+  name,
   className,
   "aria-label": ariaLabel,
   "data-testid": testId,
@@ -885,10 +890,13 @@ export function NumberInput({
   max?: number;
   step?: number;
   disabled?: boolean;
+  id?: string;
+  name?: string;
   className?: string;
   "aria-label"?: string;
   "data-testid"?: string;
 }) {
+  const autoId = React.useId();
   const clamp = (n: number): number => {
     let next = n;
     if (min !== undefined && next < min) next = min;
@@ -914,6 +922,8 @@ export function NumberInput({
         <Minus className="h-3 w-3" />
       </button>
       <input
+        id={id ?? autoId}
+        name={name}
         type="number"
         aria-label={ariaLabel}
         data-testid={testId}
@@ -987,10 +997,13 @@ export function Switch({
 
 export function Textarea({
   className,
+  id,
   ...props
 }: React.ComponentPropsWithRef<"textarea">) {
+  const autoId = React.useId();
   return (
     <textarea
+      id={id ?? autoId}
       className={cn(
         "flex w-full rounded-md border border-control-border bg-control-bg px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:border-xblue focus:ring-2 focus:ring-xblue/25 disabled:opacity-50",
         className,
@@ -1045,29 +1058,65 @@ export function PageHeader({
   );
 }
 
+const STAT_ICON_TONE_CLASSES = {
+  primary: "bg-primary-soft text-xblue",
+  success: "bg-[var(--status-ok-bg)] text-[var(--status-ok-fg)]",
+  warning: "bg-warning-bg text-warning-fg",
+  danger: "bg-[var(--status-err-bg)] text-[var(--status-err-fg)]",
+} as const;
+
 export function StatCard({
   label,
+  info,
   value,
   hint,
   icon,
+  iconTone,
+  testId,
   className,
 }: {
   label: React.ReactNode;
+  info?: React.ReactNode;
   value: React.ReactNode;
   hint?: React.ReactNode;
   icon?: React.ReactNode;
+  iconTone?: keyof typeof STAT_ICON_TONE_CLASSES;
+  testId?: string;
   className?: string;
 }) {
   return (
-    <Card className={cn("p-3.5 space-y-1.5", className)}>
+    <Card
+      data-testid={testId}
+      className={cn(
+        "p-3.5 flex flex-col justify-between gap-1.5",
+        className,
+      )}
+    >
       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="truncate">{label}</span>
-        {icon && <span className="shrink-0 text-muted-foreground">{icon}</span>}
+        <span className="inline-flex items-center gap-1 min-w-0">
+          <span className="truncate">{label}</span>
+          {info && <InfoHint content={info} />}
+        </span>
+        {icon &&
+          (iconTone ? (
+            <span
+              className={cn(
+                "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md",
+                STAT_ICON_TONE_CLASSES[iconTone],
+              )}
+            >
+              {icon}
+            </span>
+          ) : (
+            <span className="shrink-0 text-muted-foreground">{icon}</span>
+          ))}
       </div>
       <div className="text-xl font-semibold font-mono-tech tabular-nums tracking-tight text-foreground">
         {value}
       </div>
-      {hint && <div className="text-[11px] text-muted-foreground">{hint}</div>}
+      <div className="text-[11px] text-muted-foreground truncate">
+        {hint ?? " "}
+      </div>
     </Card>
   );
 }
@@ -1173,18 +1222,23 @@ export function SegmentedControl<K extends string>({
   items,
   value,
   onChange,
+  size = "md",
+  fullWidth = false,
   className,
 }: {
   items: readonly TabOption<K>[];
   value: K;
   onChange: (next: K) => void;
+  size?: "sm" | "md";
+  fullWidth?: boolean;
   className?: string;
 }) {
   return (
     <div
       role="tablist"
       className={cn(
-        "inline-flex h-8 items-center gap-0.5 rounded-md border border-border-subtle bg-muted/85 p-0.5",
+        "inline-flex items-center gap-0.5 rounded-md bg-muted/85 p-0.5",
+        size === "sm" ? "h-7" : "h-8",
         className,
       )}
     >
@@ -1200,7 +1254,8 @@ export function SegmentedControl<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex h-full items-center gap-1.5 rounded-md px-2.5 text-xs whitespace-nowrap shrink-0 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] disabled:opacity-40 cursor-pointer [&_svg]:transition-colors",
+              "inline-flex h-full items-center justify-center gap-1 rounded-md text-xs whitespace-nowrap transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] disabled:opacity-40 cursor-pointer [&_svg]:transition-colors",
+              fullWidth ? "flex-1 min-w-0 px-1.5" : "shrink-0 px-2.5",
               active
                 ? "bg-card text-foreground font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)] dark:bg-control-hover [&_svg]:text-xblue"
                 : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg hover:[&_svg]:text-xblue active:scale-[0.97]",

@@ -95,6 +95,9 @@ export function TenantDetailPage() {
   const [visitedTabs, setVisitedTabs] = useState<Set<TenantDetailTabKey>>(
     () => new Set([activeTab]),
   );
+  const [productCount, setProductCount] = useState<number | undefined>(
+    undefined,
+  );
 
   useEffect(() => {
     setVisitedTabs((prev) => {
@@ -110,6 +113,7 @@ export function TenantDetailPage() {
     if (prevTenantCodeRef.current !== tenantCode) {
       prevTenantCodeRef.current = tenantCode;
       setVisitedTabs(new Set([activeTab]));
+      setProductCount(undefined);
     }
   }, [tenantCode, activeTab]);
 
@@ -258,6 +262,7 @@ export function TenantDetailPage() {
         key: "products",
         label: t("tenant.detail.tabs.products"),
         icon: <Package className="h-3.5 w-3.5" />,
+        count: productCount,
         testId: "tenant-tab-products",
       },
     ];
@@ -284,7 +289,7 @@ export function TenantDetailPage() {
       },
     );
     return list;
-  }, [canWrite, t]);
+  }, [canWrite, productCount, t]);
 
   const meta = useMemo<EntityDetailMetaItem[]>(
     () => [
@@ -370,8 +375,13 @@ export function TenantDetailPage() {
             {canWrite && tenant && (
               <Button
                 type="button"
-                variant={tenant.enabled ? "warning" : "primary"}
+                variant={tenant.enabled ? "outline" : "primary"}
                 size="md"
+                className={
+                  tenant.enabled
+                    ? "text-warning-fg hover:text-warning-fg"
+                    : undefined
+                }
                 onClick={() => setToggleConfirmOpen(true)}
               >
                 <Power className="h-3.5 w-3.5" />
@@ -385,7 +395,11 @@ export function TenantDetailPage() {
       >
         {tenantCode && visitedTabs.has("overview") && (
           <div className={activeTab === "overview" ? "block" : "hidden"}>
-            <Overview360Tab tenantCode={tenantCode} />
+            <Overview360Tab
+              tenantCode={tenantCode}
+              onSelectTab={handleTabChange}
+              onProductCountChange={setProductCount}
+            />
           </div>
         )}
 
@@ -397,7 +411,10 @@ export function TenantDetailPage() {
                 : "hidden"
             }
           >
-            <ProductsTab tenantCode={tenantCode} />
+            <ProductsTab
+              tenantCode={tenantCode}
+              onTotalChange={setProductCount}
+            />
           </div>
         )}
 
@@ -519,7 +536,11 @@ export function TenantDetailPage() {
         onConfirm={() => void handleConfirmToggle()}
         loading={toggling}
         danger={Boolean(tenant?.enabled)}
-        title={tenant?.enabled ? t("common.actions.disable") : t("common.actions.enable")}
+        title={
+          tenant?.enabled
+            ? t("common.actions.disable")
+            : t("common.actions.enable")
+        }
         confirmLabel={t("common.confirm")}
         description={
           tenant

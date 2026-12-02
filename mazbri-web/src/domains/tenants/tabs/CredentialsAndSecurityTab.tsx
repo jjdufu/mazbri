@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Copy,
   Download,
+  KeyRound,
   Plus,
   RefreshCw,
   Trash2,
@@ -14,20 +15,23 @@ import {
   rotateApiKey,
 } from "@/api/tenant";
 import {
+  Badge,
   Button,
   ConfirmDialog,
-  DetailFormSection,
+  DetailKeyValueGrid,
   FormField,
   FormModal,
   Modal,
   NumberInput,
+  SettingsSectionCard,
   StatusBadge,
   Textarea,
+  type DetailFieldItem,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { ApiKey, CreateApiKeyRequest } from "@/types/api/api-key";
-import { formatDateTime } from "@/utils/format";
+import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isBizRole } from "@/utils/ops/roles";
 import { logger } from "@/utils/sys/logger";
@@ -215,127 +219,206 @@ export function CredentialsAndSecurityTab({
     }
   };
 
-  return (
-    <div
-      className="space-y-6 pb-6 min-w-0"
-      data-testid="tenant-credentials-security-tab"
-    >
-      {canWrite && (
-        <DetailFormSection
-          title={t("tenant.detail.tabs.apiKeys")}
-          testId="tenant-api-keys-card"
-        >
-          {keysLoading && apiKeys.length === 0 ? (
-            <div className="py-2 text-xs text-muted-foreground">
-              {t("layout.loading")}
-            </div>
-          ) : apiKeys.length === 0 ? (
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-muted-foreground">
-                {t("common.feedback.noData")}
-              </span>
-              {apiKeyActions.create && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => {
-                    setCreateDays(365);
-                    setCreateKeyOpen(true);
-                  }}
-                  data-testid="tenant-add-apikey-btn"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {t("tenant.actions.addApiKey")}
-                </Button>
-              )}
-            </div>
+  const singleKey = apiKeys.length === 1 ? apiKeys[0] : null;
+
+  const singleKeyItems = useMemo<DetailFieldItem[]>(() => {
+    if (!singleKey) {
+      return [
+        {
+          key: "status",
+          label: t("tenant.apiKey.statusLabel"),
+          value: keysLoading ? (
+            <span className="text-muted-foreground">{t("layout.loading")}</span>
           ) : (
-            <div className="space-y-2">
-              {apiKeyActions.create && (
-                <div className="flex justify-end">
+            <StatusBadge
+              status="DISABLED"
+              label={t("tenant.overview360.notConfigured")}
+            />
+          ),
+        },
+        {
+          key: "prefix",
+          label: t("tenant.apiKey.prefixLabel"),
+          mono: true,
+          value: EMPTY_PLACEHOLDER,
+        },
+        {
+          key: "expiry",
+          label: t("tenant.apiKey.expiry"),
+          mono: true,
+          value: EMPTY_PLACEHOLDER,
+        },
+      ];
+    }
+    return [
+      {
+        key: "status",
+        label: t("tenant.apiKey.statusLabel"),
+        value: (
+          <StatusBadge
+            status={singleKey.is_active ? "ENABLED" : "DISABLED"}
+            label={
+              singleKey.is_active
+                ? t("common.status.enabled")
+                : t("common.status.disabled")
+            }
+          />
+        ),
+      },
+      {
+        key: "prefix",
+        label: t("tenant.apiKey.prefixLabel"),
+        value: (
+          <code className="rounded bg-muted px-2 py-0.5 font-mono-tech text-[11px] text-foreground">
+            ****{singleKey.key_suffix}
+          </code>
+        ),
+      },
+      {
+        key: "expiry",
+        label: t("tenant.apiKey.expiry"),
+        mono: true,
+        value: singleKey.expires_at
+          ? formatDateTime(singleKey.expires_at)
+          : t("common.status.neverExpires"),
+      },
+    ];
+  }, [singleKey, keysLoading, t]);
+
+  const apiKeysCard = canWrite ? (
+    <SettingsSectionCard
+      testId="tenant-api-keys-card"
+      icon={<KeyRound className="h-4 w-4" />}
+      title={t("tenant.detail.tabs.apiKeys")}
+      info={t("tenant.apiKey.cardHint")}
+      badge={
+        apiKeys.length > 1 ? (
+          <Badge variant="neutral">{apiKeys.length}</Badge>
+        ) : undefined
+      }
+      actions={
+        <>
+          {apiKeyActions.create && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setCreateDays(365);
+                setCreateKeyOpen(true);
+              }}
+              data-testid="tenant-add-apikey-btn"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t("tenant.actions.addApiKey")}
+            </Button>
+          )}
+          {singleKey && apiKeyActions.rotate !== false && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={rotatingPrefix === singleKey.key_prefix}
+              onClick={() => setRotateTarget(singleKey)}
+              data-testid="tenant-rotate-apikey-btn"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {t("tenant.actions.rotateApiKey")}
+            </Button>
+          )}
+          {singleKey && apiKeyActions.delete && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setRevokeTarget(singleKey)}
+              className="text-danger-fg hover:text-danger-fg"
+              data-testid="tenant-revoke-apikey-btn"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {t("tenant.actions.revokeApiKey")}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {apiKeys.length <= 1 ? (
+        <DetailKeyValueGrid variant="between" items={singleKeyItems} />
+      ) : (
+        <div className="divide-y divide-border-subtle/55">
+          {apiKeys.map((row) => (
+            <div
+              key={row.key_prefix}
+              className="flex flex-wrap items-center justify-between gap-2.5 py-2 first:pt-0.5 last:pb-0.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                <StatusBadge
+                  status={row.is_active ? "ENABLED" : "DISABLED"}
+                  label={
+                    row.is_active
+                      ? t("common.status.enabled")
+                      : t("common.status.disabled")
+                  }
+                />
+                <code className="rounded bg-muted px-2 py-0.5 font-mono-tech text-[11px] text-foreground">
+                  ****{row.key_suffix}
+                </code>
+                <span className="font-mono-tech text-muted-foreground tabular-nums">
+                  {row.expires_at
+                    ? formatDateTime(row.expires_at)
+                    : t("common.status.neverExpires")}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {apiKeyActions.rotate !== false && (
                   <Button
                     type="button"
-                    variant="primary"
+                    variant="outline"
                     size="xs"
-                    onClick={() => {
-                      setCreateDays(365);
-                      setCreateKeyOpen(true);
-                    }}
-                    data-testid="tenant-add-apikey-btn"
+                    loading={rotatingPrefix === row.key_prefix}
+                    onClick={() => setRotateTarget(row)}
+                    data-testid="tenant-rotate-apikey-btn"
                   >
-                    <Plus className="h-3.5 w-3.5" />
-                    {t("tenant.actions.addApiKey")}
+                    <RefreshCw className="h-3 w-3" />
+                    {t("tenant.actions.rotateApiKey")}
                   </Button>
-                </div>
-              )}
-              <div className="divide-y divide-border-subtle/65">
-                {apiKeys.map((row) => (
-                  <div
-                    key={row.key_prefix}
-                    className="flex flex-wrap items-center justify-between gap-3 py-2 first:pt-0 last:pb-0"
+                )}
+                {apiKeyActions.delete && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setRevokeTarget(row)}
+                    className="text-danger-fg hover:text-danger-fg"
+                    data-testid="tenant-revoke-apikey-btn"
                   >
-                    <div className="flex flex-wrap items-center gap-3 min-w-0">
-                      <StatusBadge
-                        status={row.is_active ? "ENABLED" : "DISABLED"}
-                        label={
-                          row.is_active
-                            ? t("common.status.enabled")
-                            : t("common.status.disabled")
-                        }
-                      />
-                      <code className="rounded bg-muted px-2.5 py-1 font-mono-tech text-xs text-foreground">
-                        ****{row.key_suffix}
-                      </code>
-                      <span className="text-xs text-muted-foreground">
-                        {t("tenant.apiKey.expiry")}:{" "}
-                        <span className="font-mono-tech text-foreground tabular-nums">
-                          {row.expires_at
-                            ? formatDateTime(row.expires_at)
-                            : t("common.status.neverExpires")}
-                        </span>
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      {apiKeyActions.rotate !== false && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          loading={rotatingPrefix === row.key_prefix}
-                          onClick={() => setRotateTarget(row)}
-                          data-testid="tenant-rotate-apikey-btn"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          {t("tenant.actions.rotateApiKey")}
-                        </Button>
-                      )}
-                      {apiKeyActions.delete && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={() => setRevokeTarget(row)}
-                          className="text-danger-fg hover:text-danger-fg"
-                          data-testid="tenant-revoke-apikey-btn"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          {t("tenant.actions.revokeApiKey")}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                    <Trash2 className="h-3 w-3" />
+                    {t("tenant.actions.revokeApiKey")}
+                  </Button>
+                )}
               </div>
             </div>
-          )}
-        </DetailFormSection>
+          ))}
+        </div>
       )}
+    </SettingsSectionCard>
+  ) : undefined;
 
-      <WhitelistSection tenantCode={tenantCode} divider={canWrite} />
-
-      {canWrite && <TransportEncryptionSection tenantCode={tenantCode} />}
+  return (
+    <div
+      className="space-y-4 pb-6 min-w-0"
+      data-testid="tenant-credentials-security-tab"
+    >
+      {canWrite ? (
+        <TransportEncryptionSection
+          tenantCode={tenantCode}
+          leadingCard={apiKeysCard}
+          bottomSection={<WhitelistSection tenantCode={tenantCode} />}
+        />
+      ) : (
+        <WhitelistSection tenantCode={tenantCode} />
+      )}
 
       {/* Create API Key Modal */}
       <FormModal
@@ -356,7 +439,7 @@ export function CredentialsAndSecurityTab({
               min={1}
               max={3650}
               step={30}
-              className="w-44"
+              className="w-36"
               aria-label={t("tenant.apiKey.expiryDays")}
             />
             <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">

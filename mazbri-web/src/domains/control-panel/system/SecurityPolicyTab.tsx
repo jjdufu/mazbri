@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useState } from "react";
 import {
   History,
   Loader2,
   Lock,
-  Save,
   ShieldCheck,
   Smartphone,
 } from "lucide-react";
@@ -16,7 +15,7 @@ import {
   type UpdatePasswordPolicyRequest,
 } from "@/api/audit";
 import {
-  Button,
+  DetailSection,
   Input,
   NumberInput,
   SettingRow,
@@ -70,11 +69,22 @@ const DEFAULT_MFA: MfaSettings = {
   backup_codes_count: 10,
 };
 
-export interface SecurityPolicyTabProps {
-  onDirtyChange: (dirty: boolean) => void;
+export interface SecurityPolicyTabHandle {
+  saveDirty: () => Promise<boolean>;
+  resetDirty: () => void;
 }
 
-export function SecurityPolicyTab({ onDirtyChange }: SecurityPolicyTabProps) {
+export interface SecurityPolicyTabProps {
+  onDirtyChange: (dirty: boolean) => void;
+  onSavingChange?: (saving: boolean) => void;
+  actionRef?: React.Ref<SecurityPolicyTabHandle>;
+}
+
+export function SecurityPolicyTab({
+  onDirtyChange,
+  onSavingChange,
+  actionRef,
+}: SecurityPolicyTabProps) {
   const { t } = useT();
   const [loading, setLoading] = useState(false);
 
@@ -155,14 +165,18 @@ export function SecurityPolicyTab({ onDirtyChange }: SecurityPolicyTabProps) {
     return () => onDirtyChange(false);
   }, [isPolicyDirty, isMfaDirty, onDirtyChange]);
 
-  const handleSavePasswordPolicy = async () => {
-    if (savingPolicy) return;
+  useEffect(() => {
+    onSavingChange?.(savingPolicy || savingMfa);
+  }, [savingPolicy, savingMfa, onSavingChange]);
+
+  const handleSavePasswordPolicy = useCallback(async (): Promise<boolean> => {
+    if (savingPolicy) return false;
     if (
       policyForm.require_special_char &&
       !policyForm.special_chars.trim()
     ) {
       showWarningToast(t("securityPolicy.messages.specialCharsRequired"));
-      return;
+      return false;
     }
 
     setSavingPolicy(true);
@@ -189,22 +203,24 @@ export function SecurityPolicyTab({ onDirtyChange }: SecurityPolicyTabProps) {
       setPolicyForm(nextBaseline);
       setPolicyBaseline(nextBaseline);
       showSuccessToast(t("securityPolicy.messages.savedSuccess"));
+      return true;
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
         logger.error("Failed to save password policy:", error);
       }
+      return false;
     } finally {
       setSavingPolicy(false);
     }
-  };
+  }, [policyForm, savingPolicy, t]);
 
   /** U4: Independent MFA privilege domain — NEVER merged into password policy. */
-  const handleSaveMfaSettings = async () => {
-    if (savingMfa) return;
+  const handleSaveMfaSettings = useCallback(async (): Promise<boolean> => {
+    if (savingMfa) return false;
     const issuer = mfaForm.totp_issuer.trim();
     if (!issuer) {
       showWarningToast(t("securityPolicy.messages.issuerRequired"));
-      return;
+      return false;
     }
     setSavingMfa(true);
     try {
@@ -212,14 +228,52 @@ export function SecurityPolicyTab({ onDirtyChange }: SecurityPolicyTabProps) {
       setMfaForm((prev) => ({ ...prev, totp_issuer: issuer }));
       setMfaBaseline(issuer);
       showSuccessToast(t("common.feedback.saveSuccess"));
+      return true;
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
         logger.error("Failed to save global MFA settings:", error);
       }
+      return false;
     } finally {
       setSavingMfa(false);
     }
-  };
+  }, [mfaForm.totp_issuer, savingMfa, t]);
+
+  const handleSaveDirty = useCallback(async (): Promise<boolean> => {
+    let ok = true;
+    if (isPolicyDirty) {
+      const policyOk = await handleSavePasswordPolicy();
+      if (!policyOk) ok = false;
+    }
+    if (ok && isMfaDirty) {
+      const mfaOk = await handleSaveMfaSettings();
+      if (!mfaOk) ok = false;
+    }
+    return ok;
+  }, [
+    isPolicyDirty,
+    isMfaDirty,
+    handleSavePasswordPolicy,
+    handleSaveMfaSettings,
+  ]);
+
+  const handleResetDirty = useCallback(() => {
+    if (policyBaseline) {
+      setPolicyForm(policyBaseline);
+    }
+    if (mfaBaseline !== null) {
+      setMfaForm((prev) => ({ ...prev, totp_issuer: mfaBaseline }));
+    }
+  }, [policyBaseline, mfaBaseline]);
+
+  useImperativeHandle(
+    actionRef,
+    () => ({
+      saveDirty: handleSaveDirty,
+      resetDirty: handleResetDirty,
+    }),
+    [handleSaveDirty, handleResetDirty],
+  );
 
   if (loading && !policyBaseline && mfaBaseline === null) {
     return (
@@ -232,276 +286,236 @@ export function SecurityPolicyTab({ onDirtyChange }: SecurityPolicyTabProps) {
 
   return (
     <section
-      className="space-y-3 border-t border-border pt-6"
+      className="space-y-3 border-t border-border-subtle/60 pt-6"
       data-testid="security-policy-tab"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
-          <h2 className="text-sm font-semibold text-foreground">
-            {t("systemSettings.tabs.security")}
-          </h2>
-        </div>
-        {isPolicyDirty && (
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={savingPolicy}
-              onClick={() => {
-                if (policyBaseline) setPolicyForm(policyBaseline);
-              }}
-            >
-              {t("common.reset")}
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              loading={savingPolicy}
-              onClick={() => void handleSavePasswordPolicy()}
-              data-testid="security-policy-save-btn"
-            >
-              <Save className="h-3.5 w-3.5" />
-              {t("common.actions.save")}
-            </Button>
-          </div>
-        )}
+      <div className="flex items-center gap-2">
+        <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
+        <h2 className="text-sm font-semibold text-foreground">
+          {t("systemSettings.tabs.security")}
+        </h2>
       </div>
 
       <SettingsSectionLayout columns={2}>
-      {/* 1. Password Complexity */}
-      <SettingsSectionCard
-        title={t("securityPolicy.sections.complexity.title")}
-        icon={<ShieldCheck className="h-4 w-4" />}
-      >
-        <SettingRow
-          label={t("securityPolicy.fields.minLength")}
-          layout="inline"
+        {/* 1. Password Complexity */}
+        <SettingsSectionCard
+          title={t("securityPolicy.sections.complexity.title")}
+          icon={<ShieldCheck className="h-4 w-4" />}
         >
-          <NumberInput
-            value={policyForm.min_length}
-            min={6}
-            max={32}
-            onChange={(next) =>
-              setPolicyForm((prev) => ({ ...prev, min_length: next }))
-            }
-            aria-label={t("securityPolicy.fields.minLength")}
-            className="w-32"
-          />
-        </SettingRow>
-
-        <SettingRow
-          label={t("securityPolicy.fields.maxLength")}
-          layout="inline"
-        >
-          <NumberInput
-            value={policyForm.max_length}
-            min={32}
-            max={256}
-            onChange={(next) =>
-              setPolicyForm((prev) => ({ ...prev, max_length: next }))
-            }
-            aria-label={t("securityPolicy.fields.maxLength")}
-            className="w-32"
-          />
-        </SettingRow>
-
-        <SettingRow
-          label={t("securityPolicy.fields.specialChars")}
-          htmlFor="policy-special-chars"
-        >
-          <Input
-            id="policy-special-chars"
-            value={policyForm.special_chars}
-            disabled={!policyForm.require_special_char}
-            onChange={(e) =>
-              setPolicyForm((prev) => ({
-                ...prev,
-                special_chars: e.target.value,
-              }))
-            }
-            placeholder="!@#$%^&*()_+-="
-          />
-        </SettingRow>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {(
-            [
-              [
-                "require_uppercase",
-                "securityPolicy.fields.requireUppercase",
-              ],
-              [
-                "require_lowercase",
-                "securityPolicy.fields.requireLowercase",
-              ],
-              ["require_digit", "securityPolicy.fields.requireDigit"],
-              [
-                "require_special_char",
-                "securityPolicy.fields.requireSpecialChar",
-              ],
-            ] as const
-          ).map(([field, labelKey]) => (
-            <div
-              key={field}
-              className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2"
-            >
-              <span className="text-xs text-foreground">{t(labelKey)}</span>
-              <Switch
-                checked={policyForm[field]}
-                onCheckedChange={(checked) =>
-                  setPolicyForm((prev) => ({ ...prev, [field]: checked }))
-                }
-                aria-label={t(labelKey)}
-              />
-            </div>
-          ))}
-        </div>
-      </SettingsSectionCard>
-
-      {/* 2. Password Expiry & Reuse */}
-      <SettingsSectionCard
-        title={t("securityPolicy.sections.expiration.title")}
-        icon={<History className="h-4 w-4" />}
-      >
-        <SettingRow
-          label={t("securityPolicy.fields.passwordValidity")}
-          layout="inline"
-        >
-          <NumberInput
-            value={policyForm.max_age_days}
-            min={0}
-            max={365}
-            onChange={(next) =>
-              setPolicyForm((prev) => ({ ...prev, max_age_days: next }))
-            }
-            aria-label={t("securityPolicy.fields.passwordValidity")}
-            className="w-32"
-          />
-        </SettingRow>
-
-        <SettingRow
-          label={t("securityPolicy.fields.expirationWarning")}
-          layout="inline"
-        >
-          <NumberInput
-            value={policyForm.warning_days}
-            min={0}
-            max={30}
-            onChange={(next) =>
-              setPolicyForm((prev) => ({ ...prev, warning_days: next }))
-            }
-            aria-label={t("securityPolicy.fields.expirationWarning")}
-            className="w-32"
-          />
-        </SettingRow>
-
-        <SettingRow
-          label={t("securityPolicy.fields.historyCheck")}
-          layout="inline"
-        >
-          <NumberInput
-            value={policyForm.prevent_reuse_count}
-            min={0}
-            max={24}
-            onChange={(next) =>
-              setPolicyForm((prev) => ({ ...prev, prevent_reuse_count: next }))
-            }
-            aria-label={t("securityPolicy.fields.historyCheck")}
-            className="w-32"
-          />
-        </SettingRow>
-      </SettingsSectionCard>
-
-      {/* 3. Login Protection */}
-      <SettingsSectionCard
-        title={t("securityPolicy.sections.loginProtection.title")}
-        icon={<Lock className="h-4 w-4" />}
-      >
-        <SettingRow
-          label={t("securityPolicy.fields.lockThreshold")}
-          layout="inline"
-        >
-          <NumberInput
-            value={policyForm.max_login_attempts}
-            min={3}
-            max={10}
-            onChange={(next) =>
-              setPolicyForm((prev) => ({ ...prev, max_login_attempts: next }))
-            }
-            aria-label={t("securityPolicy.fields.lockThreshold")}
-            className="w-32"
-          />
-        </SettingRow>
-
-        <SettingRow
-          label={t("securityPolicy.fields.lockDuration")}
-          layout="inline"
-        >
-          <NumberInput
-            value={policyForm.lockout_duration_minutes}
-            min={5}
-            max={1440}
-            onChange={(next) =>
-              setPolicyForm((prev) => ({
-                ...prev,
-                lockout_duration_minutes: next,
-              }))
-            }
-            aria-label={t("securityPolicy.fields.lockDuration")}
-            className="w-32"
-          />
-        </SettingRow>
-      </SettingsSectionCard>
-
-      {/* 4. Global MFA Card (U4 Independent Step-Up & Save Boundary) */}
-      <SettingsSectionCard
-        testId="global-mfa-card"
-        title={t("securityPolicy.sections.totp.globalTitle")}
-        icon={<Smartphone className="h-4 w-4" />}
-        actions={
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            loading={savingMfa}
-            disabled={!isMfaDirty}
-            onClick={() => void handleSaveMfaSettings()}
-            data-testid="global-mfa-save-btn"
+          <SettingRow
+            label={t("securityPolicy.fields.minLength")}
+            layout="inline"
           >
-            <Save className="h-3.5 w-3.5" />
-            {t("common.actions.save")}
-          </Button>
-        }
-      >
-        <SettingRow
-          label={t("securityPolicy.fields.issuerName")}
-          htmlFor="global-mfa-issuer"
-        >
-          <Input
-            id="global-mfa-issuer"
-            value={mfaForm.totp_issuer}
-            disabled={savingMfa}
-            onChange={(e) =>
-              setMfaForm((prev) => ({ ...prev, totp_issuer: e.target.value }))
-            }
-            placeholder="Mazbri"
-          />
-        </SettingRow>
+            <NumberInput
+              value={policyForm.min_length}
+              min={6}
+              max={32}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({ ...prev, min_length: next }))
+              }
+              aria-label={t("securityPolicy.fields.minLength")}
+              className="w-36"
+            />
+          </SettingRow>
 
-        <SettingRow
-          label={t("accountSecurity.mfa.specLabel")}
-          layout="inline"
+          <SettingRow
+            label={t("securityPolicy.fields.maxLength")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.max_length}
+              min={32}
+              max={256}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({ ...prev, max_length: next }))
+              }
+              aria-label={t("securityPolicy.fields.maxLength")}
+              className="w-36"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t("securityPolicy.fields.specialChars")}
+            htmlFor="policy-special-chars"
+          >
+            <Input
+              id="policy-special-chars"
+              value={policyForm.special_chars}
+              disabled={!policyForm.require_special_char}
+              onChange={(e) =>
+                setPolicyForm((prev) => ({
+                  ...prev,
+                  special_chars: e.target.value,
+                }))
+              }
+              placeholder="!@#$%^&*()_+-="
+            />
+          </SettingRow>
+
+          <DetailSection divider>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
+              {(
+                [
+                  [
+                    "require_uppercase",
+                    "securityPolicy.fields.requireUppercase",
+                  ],
+                  [
+                    "require_lowercase",
+                    "securityPolicy.fields.requireLowercase",
+                  ],
+                  ["require_digit", "securityPolicy.fields.requireDigit"],
+                  [
+                    "require_special_char",
+                    "securityPolicy.fields.requireSpecialChar",
+                  ],
+                ] as const
+              ).map(([field, labelKey]) => (
+                <SettingRow
+                  key={field}
+                  label={t(labelKey)}
+                  layout="inline"
+                >
+                  <Switch
+                    checked={policyForm[field]}
+                    onCheckedChange={(checked) =>
+                      setPolicyForm((prev) => ({ ...prev, [field]: checked }))
+                    }
+                    aria-label={t(labelKey)}
+                  />
+                </SettingRow>
+              ))}
+            </div>
+          </DetailSection>
+        </SettingsSectionCard>
+
+        {/* 2. Password Expiry & Reuse */}
+        <SettingsSectionCard
+          title={t("securityPolicy.sections.expiration.title")}
+          icon={<History className="h-4 w-4" />}
         >
-          <span className="text-xs font-mono-tech text-muted-foreground tabular-nums">
-            TOTP {mfaForm.totp_digits} {t("securityPolicy.units.digits")} ·{" "}
-            {mfaForm.totp_period}s · {mfaForm.backup_codes_count}{" "}
-            {t("securityPolicy.units.backupCodes")}
-          </span>
-        </SettingRow>
-      </SettingsSectionCard>
+          <SettingRow
+            label={t("securityPolicy.fields.passwordValidity")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.max_age_days}
+              min={0}
+              max={365}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({ ...prev, max_age_days: next }))
+              }
+              aria-label={t("securityPolicy.fields.passwordValidity")}
+              className="w-36"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t("securityPolicy.fields.expirationWarning")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.warning_days}
+              min={0}
+              max={30}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({ ...prev, warning_days: next }))
+              }
+              aria-label={t("securityPolicy.fields.expirationWarning")}
+              className="w-36"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t("securityPolicy.fields.historyCheck")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.prevent_reuse_count}
+              min={0}
+              max={24}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({ ...prev, prevent_reuse_count: next }))
+              }
+              aria-label={t("securityPolicy.fields.historyCheck")}
+              className="w-36"
+            />
+          </SettingRow>
+        </SettingsSectionCard>
+
+        {/* 3. Login Protection */}
+        <SettingsSectionCard
+          title={t("securityPolicy.sections.loginProtection.title")}
+          icon={<Lock className="h-4 w-4" />}
+        >
+          <SettingRow
+            label={t("securityPolicy.fields.lockThreshold")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.max_login_attempts}
+              min={3}
+              max={10}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({ ...prev, max_login_attempts: next }))
+              }
+              aria-label={t("securityPolicy.fields.lockThreshold")}
+              className="w-36"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t("securityPolicy.fields.lockDuration")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.lockout_duration_minutes}
+              min={5}
+              max={1440}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({
+                  ...prev,
+                  lockout_duration_minutes: next,
+                }))
+              }
+              aria-label={t("securityPolicy.fields.lockDuration")}
+              className="w-36"
+            />
+          </SettingRow>
+        </SettingsSectionCard>
+
+        {/* 4. Global MFA Card (U4 Independent Step-Up & Save Boundary) */}
+        <SettingsSectionCard
+          testId="global-mfa-card"
+          title={t("securityPolicy.sections.totp.globalTitle")}
+          icon={<Smartphone className="h-4 w-4" />}
+        >
+          <SettingRow
+            label={t("securityPolicy.fields.issuerName")}
+            htmlFor="global-mfa-issuer"
+          >
+            <Input
+              id="global-mfa-issuer"
+              value={mfaForm.totp_issuer}
+              disabled={savingMfa}
+              onChange={(e) =>
+                setMfaForm((prev) => ({ ...prev, totp_issuer: e.target.value }))
+              }
+              placeholder="Mazbri"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t("accountSecurity.mfa.specLabel")}
+            layout="inline"
+          >
+            <span className="text-xs font-mono-tech text-muted-foreground tabular-nums">
+              TOTP {mfaForm.totp_digits} {t("securityPolicy.units.digits")} ·{" "}
+              {mfaForm.totp_period}s · {mfaForm.backup_codes_count}{" "}
+              {t("securityPolicy.units.backupCodes")}
+            </span>
+          </SettingRow>
+        </SettingsSectionCard>
       </SettingsSectionLayout>
     </section>
   );
