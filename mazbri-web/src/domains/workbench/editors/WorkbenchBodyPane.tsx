@@ -4,6 +4,7 @@ import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 import {
   Button,
   CodeEditor,
+  InfoHint,
   Input,
   Select,
   cn,
@@ -49,7 +50,7 @@ function FieldRow({
   label,
   children,
 }: {
-  label: string;
+  label: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
@@ -600,8 +601,9 @@ export function WorkbenchBodyPane({
 
       {adapterKind === "jsonrpc" && (
         <div className="rounded-lg border border-border bg-card overflow-hidden">
-          <div className="border-b border-border-subtle bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground">
-            {t("upstreamConnector.adapterParamsSection")}
+          <div className="flex items-center gap-1.5 border-b border-border-subtle bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground">
+            <span>{t("upstreamConnector.adapterParamsSection")}</span>
+            <InfoHint content={t("upstreamConnector.jsonrpcIdHint")} />
           </div>
           <FieldRow label={t("upstreamConnector.jsonrpcMethod")}>
             <Input
@@ -616,9 +618,6 @@ export function WorkbenchBodyPane({
               }}
             />
           </FieldRow>
-          <p className="px-3 py-2 text-xs text-muted-foreground">
-            {t("upstreamConnector.jsonrpcIdHint")}
-          </p>
         </div>
       )}
 
@@ -740,7 +739,16 @@ export function WorkbenchBodyPane({
               }}
             />
           </FieldRow>
-          <FieldRow label={t("upstreamConnector.wsAuthIn")}>
+          <FieldRow
+            label={
+              <span className="inline-flex items-center gap-1">
+                <span>{t("upstreamConnector.wsAuthIn")}</span>
+                <InfoHint
+                  content={`${t("upstreamConnector.wsAuthInHint")}\n${t("upstreamConnector.wsUnaryPoolHint")}`}
+                />
+              </span>
+            }
+          >
             <Select
               value={wsAuthInPrimary}
               options={wsAuthInOptions}
@@ -760,12 +768,6 @@ export function WorkbenchBodyPane({
               }}
             />
           </FieldRow>
-          <div className="space-y-1 px-3 py-2 text-xs text-muted-foreground">
-            <p>{t("upstreamConnector.wsAuthInHint")}</p>
-            <p className={cn("text-muted-foreground")}>
-              {t("upstreamConnector.wsUnaryPoolHint")}
-            </p>
-          </div>
         </div>
       )}
     </div>

@@ -97,36 +97,38 @@ export function WorkbenchShell({
     responseSplitDir === "vertical" ? "horizontal" : "vertical";
 
   const mainWorkspace = (
-    <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden bg-canvas-bg">
-      <WorkbenchTabStrip />
-      <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
-        {responseCollapsed ? (
-          <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden">
-            {editorPane}
-          </div>
-        ) : (
-          <ResizableWorkspace
-            key={`workbench-inner-${responseSplitDir}`}
-            storageKey={`workbench-inner-${responseSplitDir}`}
-            direction={innerDirection}
-            panes={[
-              {
-                id: "request",
-                defaultSize: 55,
-                minSize: 22,
-                className: "bg-card",
-                children: editorPane,
-              },
-              {
-                id: "response",
-                defaultSize: 45,
-                minSize: 18,
-                className: "bg-card",
-                children: responsePane,
-              },
-            ]}
-          />
-        )}
+    <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden md:py-1.5 md:pr-1.5">
+      <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden mazbri-canvas-surface mazbri-inset-sheet md:rounded-xl md:border md:border-border">
+        <WorkbenchTabStrip />
+        <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
+          {responseCollapsed ? (
+            <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden">
+              {editorPane}
+            </div>
+          ) : (
+            <ResizableWorkspace
+              key={`workbench-inner-${responseSplitDir}`}
+              storageKey={`workbench-inner-${responseSplitDir}`}
+              direction={innerDirection}
+              panes={[
+                {
+                  id: "request",
+                  defaultSize: 55,
+                  minSize: 22,
+                  className: "bg-card",
+                  children: editorPane,
+                },
+                {
+                  id: "response",
+                  defaultSize: 45,
+                  minSize: 18,
+                  className: "bg-card",
+                  children: responsePane,
+                },
+              ]}
+            />
+          )}
+        </div>
       </div>
     </div>
   );
@@ -134,7 +136,7 @@ export function WorkbenchShell({
   return (
     <div
       data-testid="wb-shell"
-      className="flex h-screen w-full flex-col overflow-hidden bg-canvas-bg text-foreground"
+      className="connector-workbench-page flex h-screen w-full flex-col overflow-hidden mazbri-frame-surface text-foreground"
     >
       <WorkbenchTopBar onBack={onBack} onOpenEnvDrawer={onOpenEnvDrawer} />
 
@@ -142,7 +144,7 @@ export function WorkbenchShell({
         {/* Left icon rail (Endpoints / Gate / History; Env lives exclusively in TopBar per A-12) */}
         <nav
           aria-label={t("upstreamConnector.workbenchTitle")}
-          className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-border bg-card py-2"
+          className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-border-subtle bg-sidebar-bg py-2"
         >
           {railItems.map((item) => {
             const active = !sidebarCollapsed && effectivePanel === item.id;
@@ -158,8 +160,8 @@ export function WorkbenchShell({
                 className={cn(
                   "relative inline-flex h-9 w-9 flex-col items-center justify-center gap-0.5 rounded-md transition-colors cursor-pointer",
                   active
-                    ? "bg-primary-soft text-primary"
-                    : "text-muted-foreground hover:bg-hover-bg hover:text-foreground",
+                    ? "bg-sidebar-active text-sidebar-active-fg shadow-[0_1px_2px_rgba(15,23,42,0.06)] dark:shadow-none"
+                    : "text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-fg",
                 )}
               >
                 {active && (
@@ -173,7 +175,7 @@ export function WorkbenchShell({
                   <span
                     className={cn(
                       "font-mono-tech text-[9px] font-semibold leading-none tabular-nums",
-                      active ? "text-primary" : "text-muted-foreground",
+                      active ? "text-sidebar-active-fg" : "text-sidebar-muted",
                     )}
                   >
                     {item.badge}
@@ -186,7 +188,9 @@ export function WorkbenchShell({
 
         <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
           {sidebarCollapsed ? (
-            mainWorkspace
+            <div className="flex h-full w-full min-h-0 min-w-0 md:pl-1.5">
+              {mainWorkspace}
+            </div>
           ) : (
             <ResizableWorkspace
               storageKey="workbench-outer"
@@ -199,7 +203,7 @@ export function WorkbenchShell({
                   minSize: 14,
                   minPx: 200,
                   maxSize: 42,
-                  className: "bg-card border-r border-border",
+                  className: "bg-sidebar-bg",
                   children: sidebarContent,
                 },
                 {

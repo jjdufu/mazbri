@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { Loader2, Plus } from "lucide-react";
+import "./engine/workbench-tokens.css";
 import {
   LockScreen,
   MfaStepUpHost,
@@ -172,7 +173,7 @@ export function WorkbenchPage() {
       {bootstrapping && !draft ? (
         <div
           data-testid="wb-loading"
-          className="flex h-screen w-full flex-col overflow-hidden bg-canvas-bg text-foreground"
+          className="connector-workbench-page flex h-screen w-full flex-col overflow-hidden mazbri-frame-surface text-foreground"
         >
           <WorkbenchTopBar
             onBack={handleBack}
@@ -188,7 +189,7 @@ export function WorkbenchPage() {
       ) : !draft ? (
         <div
           data-testid="wb-empty-shell"
-          className="flex h-screen w-full flex-col overflow-hidden bg-canvas-bg text-foreground"
+          className="connector-workbench-page flex h-screen w-full flex-col overflow-hidden mazbri-frame-surface text-foreground"
         >
           <WorkbenchTopBar
             onBack={handleBack}

@@ -142,7 +142,7 @@ export function WorkbenchTopBar({
   };
 
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3">
+    <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-sidebar-bg px-3">
       {/* Left: Back + Draft name + Session Switcher + Status */}
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         <Button

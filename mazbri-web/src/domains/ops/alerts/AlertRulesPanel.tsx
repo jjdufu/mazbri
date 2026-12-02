@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { Info, Plus, RefreshCw } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import {
   DEFAULT_PAGE_SIZE,
   ActionChip,
@@ -18,7 +18,6 @@ import {
   StatusBadge,
   Switch,
   Textarea,
-  Tooltip,
   type DataTableColumn,
 } from "@/components/ui";
 import { alertRulesCatalog } from "@/list-catalog/common-resources";
@@ -96,19 +95,6 @@ function severityStatusKey(severity: AlertSeverity): string {
   if (severity === "critical") return "ERROR";
   if (severity === "warning") return "WARNING";
   return "DRAFT";
-}
-
-function LabelWithHint({ label, hint }: { label: string; hint: string }) {
-  return (
-    <span className="inline-flex items-center gap-1">
-      <span>{label}</span>
-      <Tooltip content={hint}>
-        <span className="inline-flex text-muted-foreground hover:text-foreground cursor-help">
-          <Info className="h-3.5 w-3.5" />
-        </span>
-      </Tooltip>
-    </span>
-  );
 }
 
 export function AlertRulesPanel() {
@@ -591,12 +577,8 @@ export function AlertRulesPanel() {
         </div>
 
         <FormField
-          label={
-            <LabelWithHint
-              label={t("ops.alerts.rules.columns.expr")}
-              hint={t("ops.alerts.rules.form.exprHint")}
-            />
-          }
+          label={t("ops.alerts.rules.columns.expr")}
+          hint={t("ops.alerts.rules.form.exprHint")}
           required
           error={errors.expr}
         >
@@ -655,12 +637,8 @@ export function AlertRulesPanel() {
         </FormField>
 
         <FormField
-          label={
-            <LabelWithHint
-              label={t("ops.alerts.rules.form.labels")}
-              hint={t("ops.alerts.rules.form.labelsInvalid")}
-            />
-          }
+          label={t("ops.alerts.rules.form.labels")}
+          hint={t("ops.alerts.rules.form.labelsInvalid")}
           error={errors.labelsText}
         >
           <Textarea
@@ -675,12 +653,8 @@ export function AlertRulesPanel() {
         </FormField>
 
         <FormField
-          label={
-            <LabelWithHint
-              label={t("ops.alerts.rules.form.emails")}
-              hint={t("ops.alerts.rules.form.emailsHint")}
-            />
-          }
+          label={t("ops.alerts.rules.form.emails")}
+          hint={t("ops.alerts.rules.form.emailsHint")}
           error={errors.emailsText}
         >
           <Textarea
@@ -695,12 +669,8 @@ export function AlertRulesPanel() {
         </FormField>
 
         <FormField
-          label={
-            <LabelWithHint
-              label={t("ops.alerts.rules.form.webhooks")}
-              hint={t("ops.alerts.rules.form.webhooksHint")}
-            />
-          }
+          label={t("ops.alerts.rules.form.webhooks")}
+          hint={t("ops.alerts.rules.form.webhooksHint")}
         >
           <Textarea
             rows={2}

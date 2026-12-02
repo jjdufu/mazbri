@@ -16,6 +16,7 @@ import {
   Drawer,
   EmptyState,
   FormField,
+  InfoHint,
   Input,
   NumberInput,
   Select,
@@ -355,13 +356,10 @@ export function UpstreamAccessWizardDrawer({
       {/* Step 0: Basic Info */}
       {step === 0 && (
         <div className="space-y-4">
-          <p className="text-xs text-muted-foreground leading-relaxed">
-            {t("upstreamOnboarding.mode.microserviceHint")}
-          </p>
-
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <FormField
               label={t("upstreamOnboarding.fields.supplierCode")}
+              hint={t("upstreamOnboarding.mode.microserviceHint")}
               htmlFor="wiz-supplier-code"
               required
               error={errors.supplier_code}
@@ -656,8 +654,9 @@ export function UpstreamAccessWizardDrawer({
         <div className="space-y-4">
           <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-success-fg/30 bg-success-fg/10 px-4 py-6 text-center">
             <CheckCircle2 className="h-9 w-9 text-success-fg" />
-            <div className="text-sm font-semibold text-foreground">
-              {t("upstreamOnboarding.done.title")}
+            <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-foreground">
+              <span>{t("upstreamOnboarding.done.title")}</span>
+              <InfoHint content={t("upstreamOnboarding.done.reloadHint")} />
             </div>
             <div className="text-xs text-muted-foreground">
               {t("upstreamOnboarding.done.subtitle", {
@@ -716,10 +715,6 @@ export function UpstreamAccessWizardDrawer({
               ]}
             />
           )}
-
-          <p className="text-xs text-muted-foreground">
-            {t("upstreamOnboarding.done.reloadHint")}
-          </p>
         </div>
       )}
     </Drawer>

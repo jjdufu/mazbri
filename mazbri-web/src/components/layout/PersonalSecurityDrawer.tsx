@@ -8,6 +8,7 @@ import {
   ConfirmDialog,
   Drawer,
   FormField,
+  InfoHint,
   Input,
   Modal,
   PasswordInput,
@@ -351,6 +352,15 @@ export function PersonalSecurityDrawer() {
                         ? t("accountSecurity.mfa.statusEnabled")
                         : t("accountSecurity.mfa.statusDisabled")}
                     </Badge>
+                    {mfaEnabled && (mfaRequired || !isAdmin) && (
+                      <InfoHint
+                        content={
+                          mfaRequired
+                            ? t("accountSecurity.mfa.forcedHint")
+                            : t("accountSecurity.mfa.userHint")
+                        }
+                      />
+                    )}
                   </div>
 
                 </div>
@@ -438,13 +448,6 @@ export function PersonalSecurityDrawer() {
                       {backupCodesRemaining}
                     </span>
                   </div>
-                  {(mfaRequired || !isAdmin) && (
-                    <p className="text-xs text-muted-foreground leading-relaxed pt-1">
-                      {mfaRequired
-                        ? t("accountSecurity.mfa.forcedHint")
-                        : t("accountSecurity.mfa.userHint")}
-                    </p>
-                  )}
                 </div>
               ) : !setupData ? (
                 <div className="space-y-2.5">
@@ -537,8 +540,9 @@ export function PersonalSecurityDrawer() {
               {backupCodes.length > 0 && (
                 <div className="border-t border-border pt-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground">
-                      {t("accountSecurity.backupCodes.title")}
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      <span>{t("accountSecurity.backupCodes.title")}</span>
+                      <InfoHint content={t("accountSecurity.backupCodes.hint")} />
                     </span>
                     <Button
                       type="button"
@@ -552,9 +556,6 @@ export function PersonalSecurityDrawer() {
                       {t("accountSecurity.actions.copyAll")}
                     </Button>
                   </div>
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    {t("accountSecurity.backupCodes.hint")}
-                  </p>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-md border border-border bg-muted/40 p-2.5">
                     {backupCodes.map((code) => (
                       <code

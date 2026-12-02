@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Info, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import {
   DEFAULT_PAGE_SIZE,
   Card,
   DataTablePage,
+  InfoHint,
   Input,
   SegmentedControl,
   Select,
-  Tooltip,
   type DataTableColumn,
   type SelectOptionItem,
 } from "@/components/ui";
@@ -287,11 +287,7 @@ export function ProductTopN({ window: win, reloadTick }: ProductTopNProps) {
           <h3 className="text-xs font-semibold text-foreground">
             {t("ops.overview.productTop")}
           </h3>
-          <Tooltip content={t("ops.products.basisNote")}>
-            <span className="inline-flex text-muted-foreground hover:text-foreground cursor-help">
-              <Info className="h-3.5 w-3.5" />
-            </span>
-          </Tooltip>
+          <InfoHint content={t("ops.products.basisNote")} />
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">

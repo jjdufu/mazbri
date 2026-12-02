@@ -1,5 +1,6 @@
 import React from "react";
 import { cn } from "./cn";
+import { InfoHint } from "./primitives";
 
 export interface DetailFieldItem {
   readonly key?: string;
@@ -184,7 +185,7 @@ export function DetailActionList({
           key={item.key}
           className="flex items-center justify-between gap-3 px-3.5 py-2.5"
         >
-          <div className="min-w-0 space-y-0.5">
+          <div className="min-w-0 flex items-center gap-1.5">
             <div
               className={cn(
                 "text-xs font-medium",
@@ -193,11 +194,7 @@ export function DetailActionList({
             >
               {item.title}
             </div>
-            {item.description && (
-              <div className="text-[11px] text-muted-foreground">
-                {item.description}
-              </div>
-            )}
+            {item.description && <InfoHint content={item.description} />}
           </div>
           <div className="shrink-0">{item.control}</div>
         </div>

@@ -173,7 +173,7 @@ export function WorkbenchMetaBar({
               onUpdateEndpoint((ep) => ({ ...ep, gate: ep.gate === false }))
             }
             className={cn(
-              "inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2.5 text-[11.5px] font-medium transition-colors hover:bg-hover-bg cursor-pointer",
+              "inline-flex h-7 items-center gap-1.5 rounded-md border border-control-border bg-control-bg px-2.5 text-[11.5px] font-medium transition-colors hover:bg-control-hover hover:border-border-hover cursor-pointer",
               gateOn ? "text-foreground" : "text-muted-foreground",
             )}
           >
@@ -207,7 +207,7 @@ export function WorkbenchMetaBar({
                   ? "border-danger-fg/45 bg-danger-fg/10 text-danger-fg hover:bg-danger-fg/15"
                   : isWsUnary
                     ? "border-primary/45 bg-primary-soft text-primary hover:bg-primary-soft-hover"
-                    : "border-border bg-muted/60 text-foreground hover:bg-hover-bg",
+                    : "border-control-border bg-control-bg text-foreground hover:bg-control-hover hover:border-border-hover",
               )}
             >
               <span className="truncate">{displayName}</span>

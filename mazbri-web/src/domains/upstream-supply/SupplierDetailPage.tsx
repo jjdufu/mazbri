@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import {
-  Info,
   Loader2,
   Pencil,
   Plug,
@@ -22,6 +21,7 @@ import {
   EntityDetailCard,
   EntityDetailLayout,
   IconButton,
+  InfoHint,
   Input,
   PasswordInput,
   Select,
@@ -450,13 +450,6 @@ export function SupplierDetailPage() {
             </div>
           ) : (
             <div className="space-y-4">
-              {editing && (
-                <div className="flex items-start gap-2 rounded-md border border-primary/30 bg-primary-soft/45 px-3 py-2 text-xs text-primary">
-                  <Info className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span>{t("supplier.form.typeLockedHint")}</span>
-                </div>
-              )}
-
               <dl className="grid grid-cols-1 md:grid-cols-2 border border-border rounded-lg overflow-hidden">
                 <div className="grid grid-cols-[152px_1fr] border-b border-border">
                   <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
@@ -472,8 +465,11 @@ export function SupplierDetailPage() {
                 </div>
 
                 <div className="grid grid-cols-[152px_1fr] border-b border-border md:border-l">
-                  <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border">
-                    {t("supplier.fields.upstreamType")}
+                  <dt className="bg-card px-3 py-2.5 text-xs font-medium text-muted-foreground border-r border-border inline-flex items-center gap-1">
+                    <span>{t("supplier.fields.upstreamType")}</span>
+                    {editing && (
+                      <InfoHint content={t("supplier.form.typeLockedHint")} />
+                    )}
                   </dt>
                   <dd className="px-3 py-2.5 text-xs">
                     <Badge

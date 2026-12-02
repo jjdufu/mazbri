@@ -9,6 +9,7 @@ import {
 import {
   Button,
   IconButton,
+  InfoHint,
   Input,
   Select,
   Switch,
@@ -759,7 +760,7 @@ export function CryptoProfileEditor({
             )}
           </div>
 
-          <div className="space-y-1">
+          <div className="inline-flex items-center gap-2">
             <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
               <Switch
                 checked={local.allow_insecure}
@@ -769,11 +770,14 @@ export function CryptoProfileEditor({
               />
               <span>{t("upstreamConnector.cryptoAllowInsecure")}</span>
             </label>
-            <p className="text-[11px] text-warning-fg">
-              {canToggleInsecure
-                ? t("upstreamConnector.cryptoAllowInsecureHint")
-                : t("upstreamConnector.cryptoAllowInsecureAdminOnly")}
-            </p>
+            <InfoHint
+              tone="warning"
+              content={
+                canToggleInsecure
+                  ? t("upstreamConnector.cryptoAllowInsecureHint")
+                  : t("upstreamConnector.cryptoAllowInsecureAdminOnly")
+              }
+            />
           </div>
 
           {issues.length > 0 && (

@@ -11,6 +11,7 @@ import {
   Badge,
   Button,
   IconButton,
+  InfoHint,
   Input,
   NumberInput,
   PasswordInput,
@@ -395,6 +396,7 @@ function AuthInvalidationSection({
           <span className="text-xs font-semibold text-foreground">
             {t("upstreamConnector.invalidation")}
           </span>
+          <InfoHint content={t("upstreamConnector.invalidationDesc")} />
           {source && (
             <Badge variant={sourceVariant}>
               {t("upstreamConnector.invalidationSource")}: {sourceLabel}
@@ -408,10 +410,6 @@ function AuthInvalidationSection({
           onCheckedChange={(enabled) => onChange({ ...form, enabled })}
         />
       </div>
-
-      <p className="text-xs text-muted-foreground">
-        {t("upstreamConnector.invalidationDesc")}
-      </p>
 
       {source === "channel" && (
         <p className="rounded-md border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs text-warning-fg">
@@ -454,8 +452,11 @@ function AuthInvalidationSection({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-foreground">
-                {t("upstreamConnector.invalidationBodyMatch")}
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                <span>{t("upstreamConnector.invalidationBodyMatch")}</span>
+                <InfoHint
+                  content={t("upstreamConnector.invalidationBodyMatchDesc")}
+                />
               </span>
               <Button
                 type="button"
@@ -473,9 +474,6 @@ function AuthInvalidationSection({
                 {t("upstreamConnector.invalidationAddBodyMatch")}
               </Button>
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              {t("upstreamConnector.invalidationBodyMatchDesc")}
-            </p>
             {form.body_match.map((row, idx) => (
               <div key={idx} className="flex items-center gap-2">
                 <Input
@@ -524,23 +522,19 @@ function AuthInvalidationSection({
           </div>
 
           {fields.wsClose && (
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <Switch
-                  checked={form.ws_close_before_reply}
-                  disabled={disabled}
-                  aria-label={t("upstreamConnector.invalidationWsClose")}
-                  onCheckedChange={(ws_close_before_reply) =>
-                    onChange({ ...form, ws_close_before_reply })
-                  }
-                />
-                <span className="text-xs font-medium text-foreground">
-                  {t("upstreamConnector.invalidationWsClose")}
-                </span>
-              </div>
-              <p className="text-[11px] text-muted-foreground">
-                {t("upstreamConnector.invalidationWsCloseDesc")}
-              </p>
+            <div className="flex items-center gap-2">
+              <Switch
+                checked={form.ws_close_before_reply}
+                disabled={disabled}
+                aria-label={t("upstreamConnector.invalidationWsClose")}
+                onCheckedChange={(ws_close_before_reply) =>
+                  onChange({ ...form, ws_close_before_reply })
+                }
+              />
+              <span className="text-xs font-medium text-foreground">
+                {t("upstreamConnector.invalidationWsClose")}
+              </span>
+              <InfoHint content={t("upstreamConnector.invalidationWsCloseDesc")} />
             </div>
           )}
 

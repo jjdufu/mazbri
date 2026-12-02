@@ -1678,6 +1678,27 @@ export function Tooltip({
   }, [visible, updateCoords]);
 
   useEffect(() => {
+    if (!visible || (side !== "top" && side !== "bottom")) return;
+    const raf = requestAnimationFrame(() => {
+      const tip = tooltipRef.current;
+      const anchor = anchorRef.current;
+      if (!tip || !anchor || typeof window === "undefined") return;
+      const tipRect = tip.getBoundingClientRect();
+      const pad = 10;
+      let nextLeft = coords.left;
+      if (tipRect.left < pad) {
+        nextLeft += pad - tipRect.left;
+      } else if (tipRect.right > window.innerWidth - pad) {
+        nextLeft -= tipRect.right - (window.innerWidth - pad);
+      }
+      if (Math.abs(nextLeft - coords.left) >= 1) {
+        setCoords((prev) => ({ ...prev, left: Math.round(nextLeft) }));
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [visible, side, coords.left, content]);
+
+  useEffect(() => {
     if (!pinned) return;
     const onMouseDown = (ev: MouseEvent) => {
       const target = ev.target as Node | null;
@@ -1761,13 +1782,57 @@ export function Tooltip({
               transform: transformStyle,
               zIndex: 90,
             }}
-            className="pointer-events-none max-w-xs rounded-md border mazbri-glass-popover px-2.5 py-1.5 text-xs text-foreground"
+            className="pointer-events-none max-w-xs whitespace-pre-line rounded-md border mazbri-glass-popover px-2.5 py-1.5 text-xs text-foreground"
           >
             {content}
           </div>,
           document.body,
         )}
     </>
+  );
+}
+
+export interface InfoHintProps {
+  content?: React.ReactNode;
+  side?: "top" | "bottom" | "left" | "right";
+  tone?: "muted" | "warning";
+  className?: string;
+  testId?: string;
+}
+
+export function InfoHint({
+  content,
+  side = "top",
+  tone = "muted",
+  className,
+  testId,
+}: InfoHintProps) {
+  if (content === null || content === undefined || content === "") {
+    return null;
+  }
+  const ariaLabel = typeof content === "string" ? content : undefined;
+  return (
+    <Tooltip clickToToggle content={content} side={side}>
+      <button
+        type="button"
+        aria-label={ariaLabel}
+        data-testid={testId}
+        onClick={(e) => e.preventDefault()}
+        className={cn(
+          "inline-flex items-center justify-center shrink-0 align-middle rounded-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45",
+          tone === "warning"
+            ? "text-warning-fg hover:opacity-85"
+            : "text-muted-foreground hover:text-foreground",
+          className,
+        )}
+      >
+        {tone === "warning" ? (
+          <AlertTriangle className="h-3.5 w-3.5" />
+        ) : (
+          <Info className="h-3.5 w-3.5" />
+        )}
+      </button>
+    </Tooltip>
   );
 }
 

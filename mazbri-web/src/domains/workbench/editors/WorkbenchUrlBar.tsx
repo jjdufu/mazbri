@@ -117,10 +117,10 @@ export function WorkbenchUrlBar({
       <div className="flex items-center gap-2">
         <div
           className={cn(
-            "flex h-8 min-w-0 flex-1 items-center rounded-md border bg-card transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/25",
+            "flex h-8 min-w-0 flex-1 items-center rounded-md border bg-control-bg transition-colors focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
             urlMissing
               ? "border-danger-fg ring-2 ring-danger-fg/20"
-              : "border-input hover:border-border-hover",
+              : "border-control-border hover:bg-control-hover hover:border-border-hover",
             !canWrite && "opacity-75",
           )}
         >

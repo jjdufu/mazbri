@@ -31,13 +31,13 @@ import {
   ConfirmDialog,
   DetailFormSection,
   FormFieldRow,
+  InfoHint,
   Modal,
   NumberInput,
   SegmentedControl,
   StatusBadge,
   Switch,
   Textarea,
-  Tooltip,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import type {
@@ -484,18 +484,11 @@ export function TransportEncryptionSection({
                 label={
                   <span className="inline-flex items-center gap-1">
                     <span>{t("tenant.transportEncryption.fields.suite")}</span>
-                    {legacyRiskMessage && (
-                      <Tooltip clickToToggle content={legacyRiskMessage}>
-                        <button
-                          type="button"
-                          aria-label={legacyRiskMessage}
-                          data-testid="crypto-legacy-warning-btn"
-                          className="inline-flex items-center justify-center text-warning-fg hover:opacity-85 cursor-pointer"
-                        >
-                          <AlertTriangle className="h-3.5 w-3.5" />
-                        </button>
-                      </Tooltip>
-                    )}
+                    <InfoHint
+                      content={legacyRiskMessage || undefined}
+                      tone="warning"
+                      testId="crypto-legacy-warning-btn"
+                    />
                   </span>
                 }
                 align="start"

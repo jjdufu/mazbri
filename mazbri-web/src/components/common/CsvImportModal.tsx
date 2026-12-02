@@ -7,7 +7,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { Badge, Button, IconButton, Modal } from "@/components/ui";
+import { Badge, Button, IconButton, InfoHint, Modal } from "@/components/ui";
 import { ErrorCodes } from "@/constants/error-codes";
 import { useT } from "@/locales";
 import {
@@ -299,23 +299,25 @@ export function CsvImportModal({
             ) : (
               <>
                 <UploadCloud className="h-7 w-7 text-muted-foreground" />
-                <div className="text-xs font-medium text-foreground">
-                  {t("common.importDialog.dragToUpload", { type: "CSV" })}
-                </div>
-                <div className="text-[11px] text-muted-foreground">
-                  {t("common.importDialog.fileTip", {
-                    ext: "csv",
-                    size: "100KB",
-                  })}
+                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <span>
+                    {t("common.importDialog.dragToUpload", { type: "CSV" })}
+                  </span>
+                  <InfoHint
+                    content={[
+                      t("common.importDialog.fileTip", {
+                        ext: "csv",
+                        size: "100KB",
+                      }),
+                      formatHint,
+                    ]
+                      .filter(Boolean)
+                      .join("\n")}
+                  />
                 </div>
               </>
             )}
           </div>
-          {formatHint && (
-            <p className="whitespace-pre-line rounded-md border border-border-subtle bg-muted/35 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
-              {formatHint}
-            </p>
-          )}
         </div>
       ) : (
         <div className="space-y-3">

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { FileCode2, Upload, X } from "lucide-react";
 import { importConfigs } from "@/api/config-center";
-import { FormModal, cn } from "@/components/ui";
+import { FormModal, InfoHint, cn } from "@/components/ui";
 import { useT } from "@/locales";
 import { formatBytes } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
@@ -169,14 +169,14 @@ export function ImportConfigModal({
         )}
       >
         <Upload className="h-5 w-5 text-muted-foreground" />
-        <div className="text-xs font-medium text-foreground">
-          {t("configCenter.importDialog.uploadText")}
-          <span className="text-primary">
-            {t("configCenter.importDialog.clickToUpload")}
+        <div className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+          <span>
+            {t("configCenter.importDialog.uploadText")}
+            <span className="text-primary">
+              {t("configCenter.importDialog.clickToUpload")}
+            </span>
           </span>
-        </div>
-        <div className="text-[11px] text-muted-foreground">
-          {t("configCenter.importDialog.tip")}
+          <InfoHint content={t("configCenter.importDialog.tip")} />
         </div>
       </div>
 

@@ -1,6 +1,6 @@
 import React from "react";
 import { cn } from "./cn";
-import { Button, Card, PageHeader } from "./primitives";
+import { Button, Card, InfoHint, PageHeader } from "./primitives";
 import { useUiTx } from "./tx";
 
 export interface SettingsSectionLayoutProps {
@@ -168,22 +168,20 @@ export function SettingRow({
         )}
       >
         <div className="min-w-0 space-y-0.5">
-          <label
-            htmlFor={htmlFor}
-            className="text-xs font-medium text-foreground leading-snug inline-flex items-center gap-1"
-          >
-            <span>{label}</span>
-            {required && (
-              <span aria-hidden="true" className="text-danger-fg">
-                *
-              </span>
-            )}
-          </label>
-          {hint && (
-            <p className="text-[11px] text-muted-foreground leading-snug">
-              {hint}
-            </p>
-          )}
+          <div className="inline-flex items-center gap-1 min-w-0">
+            <label
+              htmlFor={htmlFor}
+              className="text-xs font-medium text-foreground leading-snug inline-flex items-center gap-1"
+            >
+              <span>{label}</span>
+              {required && (
+                <span aria-hidden="true" className="text-danger-fg">
+                  *
+                </span>
+              )}
+            </label>
+            {hint && <InfoHint content={hint} />}
+          </div>
           {error && (
             <p className="text-[11px] text-danger-fg leading-snug">{error}</p>
           )}
@@ -195,23 +193,24 @@ export function SettingRow({
 
   return (
     <div className={cn("flex flex-col gap-1.5 min-w-0", className)}>
-      <label
-        htmlFor={htmlFor}
-        className="text-xs font-medium text-foreground leading-snug inline-flex items-center gap-1"
-      >
-        <span>{label}</span>
-        {required && (
-          <span aria-hidden="true" className="text-danger-fg">
-            *
-          </span>
-        )}
-      </label>
+      <div className="inline-flex items-center gap-1 min-w-0">
+        <label
+          htmlFor={htmlFor}
+          className="text-xs font-medium text-foreground leading-snug inline-flex items-center gap-1"
+        >
+          <span>{label}</span>
+          {required && (
+            <span aria-hidden="true" className="text-danger-fg">
+              *
+            </span>
+          )}
+        </label>
+        {hint && <InfoHint content={hint} />}
+      </div>
       <div className="min-w-0">{children}</div>
-      {error ? (
+      {error && (
         <p className="text-[11px] text-danger-fg leading-snug">{error}</p>
-      ) : hint ? (
-        <p className="text-[11px] text-muted-foreground leading-snug">{hint}</p>
-      ) : null}
+      )}
     </div>
   );
 }

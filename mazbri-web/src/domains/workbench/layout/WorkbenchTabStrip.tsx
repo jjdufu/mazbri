@@ -80,7 +80,7 @@ export function WorkbenchTabStrip() {
   return (
     <div
       role="tablist"
-      className="flex h-9 shrink-0 items-stretch border-b border-border bg-muted/40"
+      className="flex h-9 shrink-0 items-stretch border-b border-border bg-canvas-bg"
     >
       <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
         {tabs.map((item, idx) => {

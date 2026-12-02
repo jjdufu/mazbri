@@ -56,7 +56,7 @@ export function WorkbenchHistoryPanel({
   return (
     <div
       className={cn(
-        "flex flex-col h-full min-h-0 bg-card text-foreground",
+        "flex flex-col h-full min-h-0 bg-sidebar-bg text-foreground",
         className,
       )}
     >

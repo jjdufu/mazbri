@@ -1,6 +1,6 @@
 import React from "react";
-import { AlertCircle, BarChart3, Info, Loader2 } from "lucide-react";
-import { Card, Tooltip, cn } from "@/components/ui";
+import { AlertCircle, BarChart3, Loader2 } from "lucide-react";
+import { Card, InfoHint, cn } from "@/components/ui";
 import { useT } from "@/locales";
 
 export interface ChartCardProps {
@@ -45,13 +45,7 @@ export function ChartCard({
           <h3 className="text-xs font-semibold text-foreground truncate">
             {title}
           </h3>
-          {info && (
-            <Tooltip content={info}>
-              <span className="inline-flex items-center text-muted-foreground hover:text-foreground cursor-help shrink-0">
-                <Info className="h-3.5 w-3.5" />
-              </span>
-            </Tooltip>
-          )}
+          {info && <InfoHint content={info} />}
         </div>
         {extra && (
           <div className="flex items-center gap-2 shrink-0 text-xs text-muted-foreground">

@@ -70,8 +70,8 @@ export function EndpointTreePanel() {
   };
 
   return (
-    <div className="flex h-full w-full flex-col min-h-0 min-w-0 bg-card text-foreground">
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-border px-3">
+    <div className="flex h-full w-full flex-col min-h-0 min-w-0 bg-sidebar-bg text-foreground">
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-border-subtle px-3">
         <span className="text-xs font-semibold text-foreground truncate">
           {t("upstreamConnector.sidebarEndpoints")}
         </span>
@@ -88,7 +88,7 @@ export function EndpointTreePanel() {
         )}
       </div>
 
-      <div className="shrink-0 border-b border-border bg-muted/40 p-2">
+      <div className="shrink-0 border-b border-border-subtle p-2">
         <div className="relative flex items-center">
           <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
           <Input
@@ -180,8 +180,8 @@ export function EndpointTreePanel() {
                           className={cn(
                             "group flex items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors cursor-pointer select-none",
                             isActive
-                              ? "bg-primary-soft text-primary"
-                              : "text-foreground hover:bg-hover-bg",
+                              ? "bg-sidebar-active text-sidebar-active-fg shadow-[0_1px_2px_rgba(15,23,42,0.06)] dark:shadow-none"
+                              : "text-sidebar-fg hover:bg-sidebar-hover",
                           )}
                         >
                           <span

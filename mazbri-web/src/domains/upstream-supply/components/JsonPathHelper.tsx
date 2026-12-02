@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, Compass } from "lucide-react";
-import { Button, Popover, Textarea } from "@/components/ui";
+import { Button, InfoHint, Popover, Textarea } from "@/components/ui";
 import { useT } from "@/locales";
 import { showErrorToast, showWarningToast } from "@/utils/ui/message-guard";
 
@@ -189,15 +189,19 @@ export function JsonPathHelper({
       }
     >
       <div className="space-y-2.5">
-        <div className="text-xs font-semibold text-foreground">
-          {t("supplier.jsonPath.title")}
+        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <span>{t("supplier.jsonPath.title")}</span>
+          <InfoHint
+            content={
+              step === "input"
+                ? t("supplier.jsonPath.inputHint")
+                : t("supplier.jsonPath.treeHint")
+            }
+          />
         </div>
 
         {step === "input" ? (
           <div className="space-y-2.5">
-            <p className="text-[11px] text-muted-foreground leading-relaxed">
-              {t("supplier.jsonPath.inputHint")}
-            </p>
             <Textarea
               value={rawJsonInput}
               onChange={(e) => setRawJsonInput(e.target.value)}
@@ -219,9 +223,6 @@ export function JsonPathHelper({
           </div>
         ) : (
           <div className="space-y-2.5">
-            <p className="text-[11px] text-muted-foreground leading-relaxed">
-              {t("supplier.jsonPath.treeHint")}
-            </p>
             <div className="max-h-56 overflow-y-auto rounded-md border border-border bg-card p-1">
               {treeData.map((node) => (
                 <TreeNodeRow

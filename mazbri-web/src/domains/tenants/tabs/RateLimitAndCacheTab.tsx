@@ -3,7 +3,6 @@ import { Link } from "react-router";
 import {
   AlertTriangle,
   HelpCircle,
-  Info,
   Plus,
   RefreshCw,
   Save,
@@ -29,6 +28,7 @@ import {
   FormFieldRow,
   FormModal,
   IconButton,
+  InfoHint,
   Input,
   Modal,
   NumberInput,
@@ -461,15 +461,7 @@ export function RateLimitAndCacheTab({
         title={t("rateLimit.coreThresholds")}
         titleExtra={
           <div className="inline-flex items-center gap-1.5">
-            <Tooltip clickToToggle content={t("rateLimit.clusterNote")}>
-              <button
-                type="button"
-                aria-label={t("rateLimit.clusterNote")}
-                className="inline-flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
-              >
-                <Info className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
+            <InfoHint content={t("rateLimit.clusterNote")} />
             <Tooltip content={t("rateLimit.reasons.title")}>
               <button
                 type="button"
@@ -570,16 +562,10 @@ export function RateLimitAndCacheTab({
             label={
               <span className="inline-flex items-center gap-1">
                 <span>{t("rateLimit.bandwidthMbps")}</span>
-                <Tooltip clickToToggle content={t("rateLimit.bandwidthHint")}>
-                  <button
-                    type="button"
-                    aria-label={t("rateLimit.bandwidthHint")}
-                    data-testid="bandwidth-limit-info-btn"
-                    className="inline-flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
-                  >
-                    <Info className="h-3.5 w-3.5" />
-                  </button>
-                </Tooltip>
+                <InfoHint
+                  content={t("rateLimit.bandwidthHint")}
+                  testId="bandwidth-limit-info-btn"
+                />
               </span>
             }
             unit="Mbps"
