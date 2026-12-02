@@ -290,7 +290,7 @@ export function ConfigHistoryDrawer({
                   </tbody>
                 </table>
               </div>
-              {total > pageSize && (
+              {total >= 20 && total > pageSize && (
                 <div className="border-t border-border px-3 py-2">
                   <Pagination
                     page={page}

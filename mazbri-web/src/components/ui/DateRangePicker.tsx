@@ -289,7 +289,7 @@ export function DateRangePicker({
             if (!disabled) setOpen((v) => !v);
           }}
           className={cn(
-            "inline-flex h-8 items-center justify-between gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs text-foreground transition-colors hover:bg-hover-bg hover:border-border-hover focus:outline-none focus:ring-2 focus:ring-primary/35 disabled:opacity-50 disabled:pointer-events-none cursor-pointer whitespace-nowrap",
+            "inline-flex h-8 items-center justify-between gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs text-foreground select-none transition-[background-color,border-color,color,box-shadow] duration-150 hover:bg-hover-bg hover:border-border-hover enabled:active:bg-active-bg focus:outline-none focus:ring-2 focus:ring-primary/35 disabled:opacity-50 disabled:pointer-events-none cursor-pointer whitespace-nowrap",
             hasValue && "border-primary/45 bg-primary-soft/40 text-primary",
             open && "ring-2 ring-primary/35 border-primary",
           )}

@@ -202,7 +202,7 @@ export function TenantCreateModal({
               data-testid="tenant-create-code-random-btn"
               className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer transition-colors"
             >
-              <RefreshCw className="h-3.5 w-3.5 transition-transform duration-200 hover:rotate-90 active:rotate-180" />
+              <RefreshCw className="h-3.5 w-3.5" />
             </button>
           </div>
         </FormField>

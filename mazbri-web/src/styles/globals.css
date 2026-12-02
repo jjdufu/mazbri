@@ -696,3 +696,332 @@
 .animate-mazbri-shake {
   animation: mazbri-shake 0.35s ease-in-out;
 }
+
+@layer components {
+  /* === Mazbri Unified GPU Control & Icon Micro-Motion === */
+  @keyframes mazbri-icon-pop {
+    0% {
+      opacity: 0.45;
+      scale: 0.65;
+    }
+    100% {
+      opacity: 1;
+      scale: 1;
+    }
+  }
+
+  .animate-mazbri-icon-pop {
+    animation: mazbri-icon-pop 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      )
+      :is(svg.lucide, svg[aria-hidden="true"]):not(.animate-spin) {
+      transform-origin: center;
+      transition-property: transform, translate, rotate, scale, color, opacity;
+      transition-duration: 210ms;
+      transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Default crisp tactile lift/press for all interactive icons */
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      ):hover
+      :is(svg.lucide, svg[aria-hidden="true"]):not(.animate-spin) {
+      scale: 1.12;
+      translate: 0 -0.5px;
+    }
+
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      ):active
+      :is(svg.lucide, svg[aria-hidden="true"]):not(.animate-spin) {
+      scale: 0.88;
+      translate: 0 0.5px;
+    }
+
+    /* 1. Clockwise refresh / sync / rotate */
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):hover
+      svg:is(.lucide-refresh-cw, .lucide-rotate-cw):not(.animate-spin) {
+      rotate: 90deg;
+      scale: 1.06;
+      translate: 0 0;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):active
+      svg:is(.lucide-refresh-cw, .lucide-rotate-cw):not(.animate-spin) {
+      rotate: 180deg;
+      scale: 0.9;
+      translate: 0 0;
+    }
+
+    /* 2. Counter-clockwise reset / refund / rollback */
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):hover
+      svg:is(.lucide-rotate-ccw, .lucide-history):not(.animate-spin) {
+      rotate: -90deg;
+      scale: 1.06;
+      translate: 0 0;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):active
+      svg:is(.lucide-rotate-ccw, .lucide-history):not(.animate-spin) {
+      rotate: -180deg;
+      scale: 0.9;
+      translate: 0 0;
+    }
+
+    /* 3. Radial add / close */
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):hover
+      svg:is(.lucide-plus, .lucide-circle-plus, .lucide-x):not(.animate-spin) {
+      rotate: 90deg;
+      scale: 1.1;
+      translate: 0 0;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):active
+      svg:is(.lucide-plus, .lucide-circle-plus, .lucide-x):not(.animate-spin) {
+      rotate: 90deg;
+      scale: 0.86;
+      translate: 0 0;
+    }
+
+    /* 4. Gear / sun / compass */
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):hover
+      svg:is(.lucide-settings, .lucide-sun, .lucide-compass):not(.animate-spin) {
+      rotate: 60deg;
+      scale: 1.1;
+      translate: 0 0;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):active
+      svg:is(.lucide-settings, .lucide-sun, .lucide-compass):not(.animate-spin) {
+      rotate: 120deg;
+      scale: 0.9;
+      translate: 0 0;
+    }
+
+    /* 5. Minus stepper */
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):hover
+      svg.lucide-minus:not(.animate-spin) {
+      scale: 1.2 1.05;
+      translate: 0 0;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):active
+      svg.lucide-minus:not(.animate-spin) {
+      scale: 0.82;
+      translate: 0 0;
+    }
+
+    /* 6. Directional left / back / collapse / logout */
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      ):hover
+      svg:is(
+        .lucide-arrow-left,
+        .lucide-chevron-left,
+        .lucide-chevrons-left,
+        .lucide-log-out
+      ):not(.animate-spin) {
+      translate: -2px 0;
+      scale: 1.08;
+    }
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      ):active
+      svg:is(
+        .lucide-arrow-left,
+        .lucide-chevron-left,
+        .lucide-chevrons-left,
+        .lucide-log-out
+      ):not(.animate-spin) {
+      translate: -3.5px 0;
+      scale: 0.9;
+    }
+
+    /* 7. Directional right / next / expand / run */
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      ):hover
+      svg:is(
+        .lucide-arrow-right,
+        .lucide-chevron-right,
+        .lucide-chevrons-right,
+        .lucide-log-in,
+        .lucide-play
+      ):not(.animate-spin) {
+      translate: 2px 0;
+      scale: 1.08;
+    }
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      ):active
+      svg:is(
+        .lucide-arrow-right,
+        .lucide-chevron-right,
+        .lucide-chevrons-right,
+        .lucide-log-in,
+        .lucide-play
+      ):not(.animate-spin) {
+      translate: 3.5px 0;
+      scale: 0.9;
+    }
+
+    /* 8. Dropdown & accordion chevrons (preserves .rotate-180 open state) */
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):hover
+      svg:is(
+        .lucide-chevron-down:not(.rotate-180),
+        .lucide-chevrons-up-down
+      ):not(.animate-spin) {
+      translate: 0 1.5px;
+      scale: 1.08;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):active
+      svg:is(
+        .lucide-chevron-down:not(.rotate-180),
+        .lucide-chevrons-up-down
+      ):not(.animate-spin) {
+      translate: 0 2.5px;
+      scale: 0.9;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):hover
+      svg:is(.lucide-chevron-down.rotate-180, .lucide-chevron-up):not(.animate-spin) {
+      translate: 0 -1.5px;
+      scale: 1.08;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):active
+      svg:is(.lucide-chevron-down.rotate-180, .lucide-chevron-up):not(.animate-spin) {
+      translate: 0 -2.5px;
+      scale: 0.9;
+    }
+
+    /* 9. Upload / import */
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):hover
+      svg:is(.lucide-upload, .lucide-upload-cloud):not(.animate-spin) {
+      translate: 0 -2px;
+      scale: 1.08;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):active
+      svg:is(.lucide-upload, .lucide-upload-cloud):not(.animate-spin) {
+      translate: 0 0.5px;
+      scale: 0.9;
+    }
+
+    /* 10. Download / export / save */
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):hover
+      svg:is(.lucide-download, .lucide-save):not(.animate-spin) {
+      translate: 0 1.5px;
+      scale: 1.08;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):active
+      svg:is(.lucide-download, .lucide-save):not(.animate-spin) {
+      translate: 0 2.5px;
+      scale: 0.9;
+    }
+
+    /* 11. Diagonal launch / send */
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      ):hover
+      svg:is(.lucide-external-link, .lucide-send):not(.animate-spin) {
+      translate: 1.5px -1.5px;
+      scale: 1.08;
+    }
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      ):active
+      svg:is(.lucide-external-link, .lucide-send):not(.animate-spin) {
+      translate: 2.5px -2.5px;
+      scale: 0.88;
+    }
+
+    /* 12. Edit / configure / moon / plug / magic */
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      ):hover
+      svg:is(
+        .lucide-pencil,
+        .lucide-edit-3,
+        .lucide-sliders-horizontal,
+        .lucide-moon,
+        .lucide-sun-moon,
+        .lucide-wand-2,
+        .lucide-sparkles,
+        .lucide-plug
+      ):not(.animate-spin) {
+      rotate: -12deg;
+      translate: 0 -1px;
+      scale: 1.1;
+    }
+    :is(
+        button:not(:disabled),
+        [role="button"]:not([aria-disabled="true"]),
+        a[href]
+      ):active
+      svg:is(
+        .lucide-pencil,
+        .lucide-edit-3,
+        .lucide-sliders-horizontal,
+        .lucide-moon,
+        .lucide-sun-moon,
+        .lucide-wand-2,
+        .lucide-sparkles,
+        .lucide-plug
+      ):not(.animate-spin) {
+      rotate: 0deg;
+      translate: 0 0;
+      scale: 0.88;
+    }
+
+    /* 13. Security / power / warning / delete */
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):hover
+      svg:is(
+        .lucide-trash-2,
+        .lucide-ban,
+        .lucide-lock,
+        .lucide-unlock,
+        .lucide-lock-open,
+        .lucide-key-round,
+        .lucide-bell-ring,
+        .lucide-power,
+        .lucide-zap
+      ):not(.animate-spin) {
+      rotate: -10deg;
+      scale: 1.12;
+      translate: 0 0;
+    }
+    :is(button:not(:disabled), [role="button"]:not([aria-disabled="true"])):active
+      svg:is(
+        .lucide-trash-2,
+        .lucide-ban,
+        .lucide-lock,
+        .lucide-unlock,
+        .lucide-lock-open,
+        .lucide-key-round,
+        .lucide-bell-ring,
+        .lucide-power,
+        .lucide-zap
+      ):not(.animate-spin) {
+      rotate: 6deg;
+      scale: 0.88;
+      translate: 0 0;
+    }
+  }
+}

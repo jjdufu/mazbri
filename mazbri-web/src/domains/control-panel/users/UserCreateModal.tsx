@@ -330,7 +330,7 @@ export function UserCreateModal({
               onClick={() => void handleRegenerate()}
               className="border border-border bg-card"
             >
-              <RefreshCw className="h-3.5 w-3.5 transition-transform duration-200 hover:rotate-90 active:rotate-180" />
+              <RefreshCw className="h-3.5 w-3.5" />
             </IconButton>
           </Tooltip>
           <Tooltip

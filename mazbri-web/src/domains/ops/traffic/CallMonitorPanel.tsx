@@ -1216,8 +1216,12 @@ export function CallMonitorPanel({
               </table>
             )}
 
-            <div className="sticky left-0 border-t border-border px-4 py-2.5">
-              <Pagination
+            {tableData.length > 0 &&
+              total >= 20 &&
+              (page > 1 ||
+                tableData.length >= Math.min(20, Math.max(1, pageSize))) && (
+              <div className="sticky left-0 border-t border-border px-4 py-2.5">
+                <Pagination
                 page={page}
                 pageSize={pageSize}
                 total={total}
@@ -1247,7 +1251,8 @@ export function CallMonitorPanel({
                   void loadAll(1, nextSize, q, filters);
                 }}
               />
-            </div>
+              </div>
+            )}
           </div>
         </div>
       </Card>

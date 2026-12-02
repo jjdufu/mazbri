@@ -888,9 +888,9 @@
       "heading": "平台设置"
     },
     "sections": {
-      "basic": "站点与网关地址",
+      "basic": "站点配置",
       "basicInfo": "配置管理后台名称、访问地址及租户 API 网关入口。",
-      "runtimeSecurity": "会话、上传与全局安全",
+      "runtimeSecurity": "安全配置",
       "runtimeSecurityInfo": "配置管理端会话有效期、上传体积上限、审计日志及全员防泄密水印。"
     },
     "tabs": {

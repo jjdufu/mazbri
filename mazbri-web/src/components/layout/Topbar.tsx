@@ -116,7 +116,7 @@ export function Topbar({
             data-testid="global-cmdk-trigger"
             onClick={onOpenCommandPalette}
             aria-label={isZh ? "打开命令面板" : "Open command palette"}
-            className="inline-flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-border-subtle bg-control-bg/75 dark:bg-control-bg/80 px-3 text-xs text-muted-foreground hover:text-foreground hover:bg-control-hover hover:border-border-hover active:bg-active-bg transition-[background-color,border-color,color] duration-150 [&_svg]:transition-transform [&_svg]:duration-200 hover:[&_svg]:scale-110 active:[&_svg]:scale-90 cursor-pointer"
+            className="inline-flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-border-subtle bg-control-bg/75 dark:bg-control-bg/80 px-3 text-xs text-muted-foreground hover:text-foreground hover:bg-control-hover hover:border-border-hover active:bg-active-bg transition-[background-color,border-color,color] duration-150 cursor-pointer"
           >
             <span className="inline-flex items-center gap-2 min-w-0">
               <Search className="h-3.5 w-3.5 text-xblue shrink-0" />
@@ -185,7 +185,7 @@ export function Topbar({
                 aria-haspopup="menu"
                 onClick={() => setUserMenuOpen((prev) => !prev)}
                 className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-md pl-1.5 pr-2 text-xs transition-[background-color,color] duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 ml-0.5 [&_svg]:transition-transform [&_svg]:duration-200 hover:[&_svg]:scale-110 active:[&_svg]:scale-90",
+                  "inline-flex h-8 items-center gap-1.5 rounded-md pl-1.5 pr-2 text-xs transition-[background-color,color] duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 ml-0.5",
                   userMenuOpen
                     ? "bg-xblue-soft text-xblue"
                     : "text-foreground/82 hover:bg-hover-bg hover:text-foreground active:bg-active-bg",

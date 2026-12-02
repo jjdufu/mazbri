@@ -87,7 +87,7 @@ export function Button({
     <button
       disabled={isDisabled}
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,box-shadow,opacity,filter] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.22,1,0.36,1)] enabled:hover:[&_svg:not(.animate-spin)]:scale-110 enabled:active:[&_svg:not(.animate-spin)]:scale-90 disabled:pointer-events-none cursor-pointer",
+        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,box-shadow,opacity,filter] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 disabled:pointer-events-none cursor-pointer",
         size === "xs" && "h-6 px-2 text-xs",
         size === "sm" && "h-7 px-2.5 text-xs",
         size === "md" && "h-8 px-3 text-xs",
@@ -133,7 +133,7 @@ export function IconButton({
     <button
       type="button"
       className={cn(
-        "inline-flex items-center justify-center rounded-md select-none transition-[background-color,border-color,color,box-shadow,opacity] duration-150 ease-out shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.22,1,0.36,1)] enabled:hover:[&_svg:not(.animate-spin)]:scale-112 enabled:active:[&_svg:not(.animate-spin)]:scale-88 disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
+        "inline-flex items-center justify-center rounded-md select-none transition-[background-color,border-color,color,box-shadow,opacity] duration-150 ease-out shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
         size === "sm" ? "h-7 w-7" : "h-8 w-8",
         active
           ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:brightness-97"
@@ -173,7 +173,7 @@ export function RefreshButton({
         aria-label={label}
         data-testid={testId}
         className={cn(
-          "border border-control-border bg-control-bg shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-none hover:bg-control-hover hover:border-border-hover enabled:hover:[&_svg:not(.animate-spin)]:rotate-90 enabled:hover:[&_svg:not(.animate-spin)]:scale-105 enabled:active:[&_svg:not(.animate-spin)]:rotate-180 enabled:active:[&_svg:not(.animate-spin)]:scale-92",
+          "border border-control-border bg-control-bg shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-none hover:bg-control-hover hover:border-border-hover",
           className,
         )}
         {...props}
@@ -200,7 +200,7 @@ export function ActionChip({
     <button
       type="button"
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-md border font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,box-shadow,opacity] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.22,1,0.36,1)] enabled:hover:[&_svg:not(.animate-spin)]:scale-110 enabled:active:[&_svg:not(.animate-spin)]:scale-90 disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
+        "inline-flex items-center gap-1.5 rounded-md border font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,box-shadow,opacity] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 disabled:pointer-events-none disabled:opacity-45 cursor-pointer",
         size === "xs" ? "h-6 px-2 text-[11px]" : "h-7 px-2.5 text-xs",
         active
           ? "border-xblue/45 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:brightness-97"
@@ -469,7 +469,7 @@ export function PasswordInput({
         onClick={() => setVisible((v) => !v)}
         aria-label={toggleLabel}
         title={toggleLabel}
-        className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg [&_svg]:transition-transform [&_svg]:duration-150 hover:[&_svg]:scale-110 active:[&_svg]:scale-90 cursor-pointer transition-colors"
+        className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg active:bg-active-bg cursor-pointer transition-colors"
       >
         {visible ? (
           <EyeOff className="h-3.5 w-3.5" />
@@ -800,7 +800,7 @@ export function Select({
         }}
         onKeyDown={handleKeyDown}
         className={cn(
-          "inline-flex h-8 items-center justify-between gap-2 rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs text-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:ring-2 focus:ring-xblue/25 disabled:opacity-50 disabled:pointer-events-none cursor-pointer text-left",
+          "inline-flex h-8 items-center justify-between gap-2 rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs text-foreground select-none transition-[background-color,border-color,color,box-shadow] duration-150 hover:bg-control-hover hover:border-border-hover enabled:active:bg-active-bg focus:outline-none focus:bg-card focus:ring-2 focus:ring-xblue/25 disabled:opacity-50 disabled:pointer-events-none cursor-pointer text-left",
           open && "bg-card ring-2 ring-xblue/25 border-xblue",
           className,
         )}
@@ -991,7 +991,7 @@ export function NumberInput({
         tabIndex={-1}
         disabled={disabled || (min !== undefined && value <= min)}
         onClick={() => onChange(clamp(Number((value - step).toFixed(6))))}
-        className="inline-flex h-full w-6 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground enabled:active:bg-active-bg [&_svg]:transition-transform [&_svg]:duration-150 enabled:hover:[&_svg]:scale-115 enabled:active:[&_svg]:scale-85 disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
+        className="inline-flex h-full w-6 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground enabled:active:bg-active-bg disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
       >
         <Minus className="h-3 w-3" />
       </button>
@@ -1019,7 +1019,7 @@ export function NumberInput({
         tabIndex={-1}
         disabled={disabled || (max !== undefined && value >= max)}
         onClick={() => onChange(clamp(Number((value + step).toFixed(6))))}
-        className="inline-flex h-full w-6 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground enabled:active:bg-active-bg [&_svg]:transition-transform [&_svg]:duration-150 enabled:hover:[&_svg]:scale-115 enabled:active:[&_svg]:scale-85 disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
+        className="inline-flex h-full w-6 items-center justify-center text-muted-foreground hover:bg-hover-bg hover:text-foreground enabled:active:bg-active-bg disabled:opacity-35 cursor-pointer shrink-0 transition-colors"
       >
         <Plus className="h-3 w-3" />
       </button>
@@ -1053,15 +1053,15 @@ export function Switch({
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       className={cn(
-        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-45 disabled:pointer-events-none cursor-pointer",
+        "group/switch relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-45 disabled:pointer-events-none cursor-pointer",
         checked
-          ? "bg-primary"
+          ? "bg-primary hover:bg-primary-hover"
           : "bg-[var(--switch-track-off)] hover:bg-[var(--switch-track-off-hover)]",
       )}
     >
       <span
         className={cn(
-          "inline-block h-3.5 w-3.5 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.28)] transition-transform",
+          "inline-block h-3.5 w-3.5 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.28)] transition-[transform,scale] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-enabled/switch:group-hover/switch:scale-106 group-enabled/switch:group-active/switch:scale-x-115 group-enabled/switch:group-active/switch:scale-y-92",
           checked ? "translate-x-4.5" : "translate-x-0.5",
         )}
       />
@@ -1264,7 +1264,7 @@ export function Tabs<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-t-md border-b-2 text-xs font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,opacity] duration-150 disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px [&_svg]:transition-[transform,color] [&_svg]:duration-200 enabled:hover:[&_svg]:scale-110 enabled:active:[&_svg]:scale-90",
+              "inline-flex items-center gap-1.5 rounded-t-md border-b-2 text-xs font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,opacity] duration-150 disabled:opacity-40 disabled:pointer-events-none cursor-pointer -mb-px [&_svg]:transition-colors",
               isInline ? "px-2.5 py-1.5" : "px-2.5 py-2",
               active
                 ? "border-xblue text-xblue font-semibold"
@@ -1328,7 +1328,7 @@ export function SegmentedControl<K extends string>({
             data-testid={item.testId}
             onClick={() => onChange(item.key)}
             className={cn(
-              "inline-flex h-full items-center justify-center gap-1 rounded-md text-xs whitespace-nowrap select-none transition-[background-color,color,box-shadow,opacity] duration-150 ease-out disabled:opacity-40 cursor-pointer [&_svg]:transition-[transform,color] [&_svg]:duration-200 enabled:hover:[&_svg]:scale-110 enabled:active:[&_svg]:scale-90",
+              "inline-flex h-full items-center justify-center gap-1 rounded-md text-xs whitespace-nowrap select-none transition-[background-color,color,box-shadow,opacity] duration-150 ease-out disabled:opacity-40 cursor-pointer [&_svg]:transition-colors",
               fullWidth ? "flex-1 min-w-0 px-1.5" : "shrink-0 px-2.5",
               active
                 ? "bg-card text-foreground font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)] dark:bg-control-hover [&_svg]:text-xblue"
@@ -1374,7 +1374,7 @@ export function Pagination({
   const totalPages = Math.max(1, Math.ceil(total / safeSize));
   const formattedTotal = total.toLocaleString();
 
-  if (total <= 0 && !onPageSizeChange) return null;
+  if (total < 20) return null;
 
   const sizeItems: SelectOptionItem[] | null =
     pageSizeOptions && onPageSizeChange

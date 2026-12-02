@@ -17,9 +17,7 @@ export function SystemSettingsPage() {
   const [securityDirty, setSecurityDirty] = useState(false);
   const [basicSaving, setBasicSaving] = useState(false);
   const [securitySaving, setSecuritySaving] = useState(false);
-  const [licenseOpen, setLicenseOpen] = useState(
-    () => location.hash === "#license",
-  );
+  const [licenseOpen, setLicenseOpen] = useState(true);
 
   const basicActionRef = useRef<BasicSettingsTabHandle | null>(null);
   const securityActionRef = useRef<SecurityPolicyTabHandle | null>(null);

@@ -182,6 +182,7 @@ export function BasicSettingsTab({
           <SettingRow
             label={t("systemSettings.form.siteName")}
             htmlFor="setting-site-name"
+            layout="inline"
           >
             <Input
               id="setting-site-name"
@@ -190,12 +191,14 @@ export function BasicSettingsTab({
                 setForm((prev) => ({ ...prev, site_name: e.target.value }))
               }
               placeholder="Mazbri Console"
+              className="w-56 sm:w-64"
             />
           </SettingRow>
 
           <SettingRow
             label={t("systemSettings.form.siteUrl")}
             htmlFor="setting-site-url"
+            layout="inline"
           >
             <Input
               id="setting-site-url"
@@ -204,6 +207,7 @@ export function BasicSettingsTab({
                 setForm((prev) => ({ ...prev, site_url: e.target.value }))
               }
               placeholder="https://console.example.com"
+              className="w-56 sm:w-64"
             />
           </SettingRow>
 
@@ -211,6 +215,7 @@ export function BasicSettingsTab({
             label={t("systemSettings.form.tenantGatewayUrl")}
             htmlFor="setting-gateway-url"
             hint={t("systemSettings.form.tenantGatewayUrlHint")}
+            layout="inline"
           >
             <Input
               id="setting-gateway-url"
@@ -222,6 +227,7 @@ export function BasicSettingsTab({
                 }))
               }
               placeholder="https://gateway.example.com"
+              className="w-56 sm:w-64"
             />
           </SettingRow>
         </SettingsSectionCard>

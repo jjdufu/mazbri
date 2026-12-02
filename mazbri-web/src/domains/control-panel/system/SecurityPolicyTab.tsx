@@ -7,6 +7,7 @@ import {
 } from "@/api/audit";
 import {
   DetailSection,
+  InfoHint,
   NumberInput,
   SettingRow,
   SettingsSectionCard,
@@ -325,12 +326,16 @@ export function SecurityPolicyTab({
         </div>
 
         <DetailSection divider>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-8 gap-y-2.5">
-            <SettingRow
-              label={t("securityPolicy.fields.requireUppercase")}
-              layout="inline"
-            >
+          <div className="flex flex-wrap items-center gap-x-12 gap-y-3 pt-0.5">
+            <div className="inline-flex items-center gap-2.5">
+              <label
+                htmlFor="policy-require-uppercase"
+                className="text-xs font-medium text-foreground/90 cursor-pointer select-none"
+              >
+                {t("securityPolicy.fields.requireUppercase")}
+              </label>
               <Switch
+                id="policy-require-uppercase"
                 checked={policyForm.require_uppercase}
                 onCheckedChange={(checked) =>
                   setPolicyForm((prev) => ({
@@ -340,13 +345,17 @@ export function SecurityPolicyTab({
                 }
                 aria-label={t("securityPolicy.fields.requireUppercase")}
               />
-            </SettingRow>
+            </div>
 
-            <SettingRow
-              label={t("securityPolicy.fields.requireLowercase")}
-              layout="inline"
-            >
+            <div className="inline-flex items-center gap-2.5">
+              <label
+                htmlFor="policy-require-lowercase"
+                className="text-xs font-medium text-foreground/90 cursor-pointer select-none"
+              >
+                {t("securityPolicy.fields.requireLowercase")}
+              </label>
               <Switch
+                id="policy-require-lowercase"
                 checked={policyForm.require_lowercase}
                 onCheckedChange={(checked) =>
                   setPolicyForm((prev) => ({
@@ -356,29 +365,41 @@ export function SecurityPolicyTab({
                 }
                 aria-label={t("securityPolicy.fields.requireLowercase")}
               />
-            </SettingRow>
+            </div>
 
-            <SettingRow
-              label={t("securityPolicy.fields.requireDigit")}
-              layout="inline"
-            >
+            <div className="inline-flex items-center gap-2.5">
+              <label
+                htmlFor="policy-require-digit"
+                className="text-xs font-medium text-foreground/90 cursor-pointer select-none"
+              >
+                {t("securityPolicy.fields.requireDigit")}
+              </label>
               <Switch
+                id="policy-require-digit"
                 checked={policyForm.require_digit}
                 onCheckedChange={(checked) =>
                   setPolicyForm((prev) => ({ ...prev, require_digit: checked }))
                 }
                 aria-label={t("securityPolicy.fields.requireDigit")}
               />
-            </SettingRow>
+            </div>
 
-            <SettingRow
-              label={t("securityPolicy.fields.requireSpecialChar")}
-              hint={t("securityPolicy.hints.defaultSpecialChars", {
-                chars: DEFAULT_SPECIAL_CHARS,
-              })}
-              layout="inline"
-            >
+            <div className="inline-flex items-center gap-2.5">
+              <span className="inline-flex items-center gap-1.5">
+                <label
+                  htmlFor="policy-require-special"
+                  className="text-xs font-medium text-foreground/90 cursor-pointer select-none"
+                >
+                  {t("securityPolicy.fields.requireSpecialChar")}
+                </label>
+                <InfoHint
+                  content={t("securityPolicy.hints.defaultSpecialChars", {
+                    chars: DEFAULT_SPECIAL_CHARS,
+                  })}
+                />
+              </span>
               <Switch
+                id="policy-require-special"
                 checked={policyForm.require_special_char}
                 onCheckedChange={(checked) =>
                   setPolicyForm((prev) => ({
@@ -388,7 +409,7 @@ export function SecurityPolicyTab({
                 }
                 aria-label={t("securityPolicy.fields.requireSpecialChar")}
               />
-            </SettingRow>
+            </div>
           </div>
         </DetailSection>
       </SettingsSectionCard>

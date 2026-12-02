@@ -888,9 +888,9 @@
       "heading": "Platform Settings"
     },
     "sections": {
-      "basic": "Site & Gateway Endpoints",
+      "basic": "Site Configuration",
       "basicInfo": "Configure console display name, site URL, and tenant API gateway base URL.",
-      "runtimeSecurity": "Session, Upload & Global Security",
+      "runtimeSecurity": "Security Configuration",
       "runtimeSecurityInfo": "Configure admin session timeout, max upload size, global audit logging, and anti-leak watermark."
     },
     "tabs": {

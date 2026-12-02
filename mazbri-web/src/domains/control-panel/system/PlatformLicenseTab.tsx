@@ -56,7 +56,7 @@ export interface PlatformLicenseTabProps {
 }
 
 export function PlatformLicenseTab({
-  expanded = false,
+  expanded = true,
   onExpandedChange,
 }: PlatformLicenseTabProps) {
   const { t } = useT();

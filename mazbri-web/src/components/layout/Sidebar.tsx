@@ -131,7 +131,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
                               "h-4 w-4 shrink-0 transition-all duration-150",
                               isActive
                                 ? "text-xblue"
-                                : "text-muted-foreground group-hover:text-xblue group-hover:scale-110 group-active:scale-90",
+                                : "text-muted-foreground group-hover:text-xblue",
                             )}
                           />
                           {!collapsed && (

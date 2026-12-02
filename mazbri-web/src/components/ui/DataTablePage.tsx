@@ -313,7 +313,10 @@ export function DataTablePage<T extends RowData>({
     typeof page === "number" &&
     typeof pageSize === "number" &&
     typeof total === "number" &&
-    typeof onPageChange === "function";
+    typeof onPageChange === "function" &&
+    tableData.length > 0 &&
+    total >= 20 &&
+    (page > 1 || tableData.length >= Math.min(20, Math.max(1, pageSize)));
 
   const rows = table.getRowModel().rows;
   const headerGroups = table.getHeaderGroups();

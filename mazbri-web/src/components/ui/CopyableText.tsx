@@ -82,14 +82,14 @@ export function CopyableText({
           onClick={handleCopy}
           aria-label={label}
           className={cn(
-            "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground transition-opacity duration-150 cursor-pointer",
+            "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground transition-[opacity,background-color,color] duration-150 active:bg-active-bg cursor-pointer",
             copied
               ? "opacity-100"
               : "opacity-0 group-hover/copy:opacity-100 group-hover/row:opacity-75 hover:!opacity-100 focus-visible:opacity-100",
           )}
         >
           {copied ? (
-            <Check className="h-3 w-3 text-success-fg" />
+            <Check className="h-3 w-3 text-success-fg animate-mazbri-icon-pop" />
           ) : (
             <Copy className="h-3 w-3" />
           )}
