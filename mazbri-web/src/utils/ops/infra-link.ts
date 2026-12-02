@@ -1,9 +1,9 @@
 import type { RouteLocationRaw } from "@/types/router";
 
-/** 基础设施监控页（中间件拓扑指标 + 主机与容器）。 */
+/** 节点设施监控页（应用节点 + 中间件拓扑指标 + 主机与容器）。 */
 export const INFRA_PATH = "/ops/infra";
 
-export type InfraTabId = "middleware" | "hosts";
+export type InfraTabId = "nodes" | "middleware" | "hosts";
 
 export interface InfraLinkOptions {
   tab?: InfraTabId;

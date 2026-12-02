@@ -70,14 +70,15 @@ test("traffic customer/upstream ALL; traces ADMIN-only", () => {
   assert.equal(admin.activeTab, "traces");
 });
 
-test("infra middleware/hosts ADMIN-only; pipeline billing BIZ and storage ADMIN-only", () => {
+test("infra nodes ALL and middleware/hosts ADMIN-only; pipeline billing BIZ and storage ADMIN-only", () => {
   const infraTabs = [...getMergedRouteTabs("infra")];
   assert.deepEqual(
     infraTabs.map((tab) => tab.id),
-    ["middleware", "hosts"],
+    ["nodes", "middleware", "hosts"],
   );
-  assert.deepEqual(infraTabs[0]?.roles, ROLES_ADMIN);
+  assert.deepEqual(infraTabs[0]?.roles, ROLES_ALL);
   assert.deepEqual(infraTabs[1]?.roles, ROLES_ADMIN);
+  assert.deepEqual(infraTabs[2]?.roles, ROLES_ADMIN);
 
   const pipelineTabs = [...getMergedRouteTabs("pipeline")];
   assert.deepEqual(

@@ -109,3 +109,31 @@ export function countGreptimeDedupedOccurrences(): Record<
   }
   return counts;
 }
+
+const SERVICE_METRIC_PREFIX_MAP: Record<string, readonly string[]> = {
+  postgres: ["pg_"],
+  postgresql: ["pg_"],
+  pg: ["pg_"],
+  redis: ["redis_"],
+  clickhouse: ["clickhouse_"],
+  redpanda: ["redpanda_"],
+  kafka: ["redpanda_"],
+  greptime: ["greptime_"],
+  greptimedb: ["greptime_"],
+};
+
+export function filterMiddlewareChartsByService(
+  charts: readonly InfraChartDef[],
+  service: string | null | undefined,
+): readonly InfraChartDef[] {
+  const key = (service ?? "").trim().toLowerCase().replace(/^mazbri-/, "");
+  if (!key) return charts;
+  if (key === "vector") {
+    return PIPELINE_CHARTS.filter((c) => c.metric.startsWith("vector_"));
+  }
+  const prefixes = SERVICE_METRIC_PREFIX_MAP[key] ?? [`${key}_`];
+  const matched = charts.filter((c) =>
+    prefixes.some((prefix) => c.metric.startsWith(prefix)),
+  );
+  return matched.length > 0 ? matched : charts;
+}

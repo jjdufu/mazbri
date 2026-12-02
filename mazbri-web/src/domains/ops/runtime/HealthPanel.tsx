@@ -1,15 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { ExternalLink, Loader2 } from "lucide-react";
-import {
-  Badge,
-  Button,
-  Card,
-  DataTablePage,
-  TableRowActions,
-  cn,
-  type DataTableColumn,
-} from "@/components/ui";
+import { Loader2 } from "lucide-react";
+import { Badge, Button, Card, cn } from "@/components/ui";
 import { fetchServicesHealth } from "@/api/monitoring";
 import { useT } from "@/locales";
 import type { ServiceHealthRow } from "@/types/api/monitoring";
@@ -23,7 +15,6 @@ import {
   serviceHasPostgresPool,
   type HealthPanelMode,
 } from "@/utils/ops/service-topology";
-import { buildServiceDetailRoute } from "@/utils/ops/services-link";
 import type { TimeRangeValue } from "@/utils/ops/time-range";
 import { buildTraceSearchRoute } from "@/utils/ops/trace-link";
 import { showErrorToast } from "@/utils/ui/message-guard";
@@ -32,12 +23,15 @@ import {
   type HexagonNode,
   type HexagonStatus,
 } from "../shared/ServiceHexagonGrid";
+import { useUiTx } from "@/components/ui/tx";
 import { toLocationHref, useOpsRole } from "../shared/opsHelpers";
 
 export interface HealthPanelProps {
   mode?: HealthPanelMode;
   timeRange: TimeRangeValue;
   reloadTick: number;
+  selectedService?: string | null;
+  onSelectService?: (next: string | null) => void;
 }
 
 function healthStatusOf(row: ServiceHealthRow): HexagonStatus {
@@ -72,22 +66,35 @@ export function HealthPanel({
   mode = "apps",
   timeRange,
   reloadTick,
+  selectedService: controlledSelected,
+  onSelectService,
 }: HealthPanelProps) {
   const { t } = useT();
+  const { tx } = useUiTx();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { isAdmin } = useOpsRole();
 
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState<ServiceHealthRow[]>([]);
-  const [selectedService, setSelectedService] = useState<string | null>(
+  const [internalSelected, setInternalSelected] = useState<string | null>(
     () => searchParams.get("service")?.trim() || null,
+  );
+
+  const isControlled = controlledSelected !== undefined;
+  const selectedService = isControlled ? controlledSelected : internalSelected;
+  const setSelectedService = useCallback(
+    (next: string | null) => {
+      if (!isControlled) setInternalSelected(next);
+      onSelectService?.(next);
+    },
+    [isControlled, onSelectService],
   );
 
   const queryService = searchParams.get("service")?.trim() || null;
   useEffect(() => {
     if (queryService) setSelectedService(queryService);
-  }, [queryService]);
+  }, [queryService, setSelectedService]);
 
   const filteredRows = useMemo(
     () => filterRowsByGroup(rows, mode),
@@ -120,7 +127,7 @@ export function HealthPanel({
     ) {
       setSelectedService(null);
     }
-  }, [filteredRows, selectedService]);
+  }, [filteredRows, selectedService, setSelectedService]);
 
   const statusText = useCallback(
     (row: ServiceHealthRow) => {
@@ -211,14 +218,6 @@ export function HealthPanel({
 
   const isSelectedApp = (selectedRow?.group ?? "app") === "app";
 
-  const openDetail = useCallback(
-    (row: ServiceHealthRow) => {
-      if (!isAdmin) return;
-      void navigate(toLocationHref(buildServiceDetailRoute(row.service)));
-    },
-    [isAdmin, navigate],
-  );
-
   const openTraces = useCallback(
     (row: ServiceHealthRow) => {
       if (!isAdmin) return;
@@ -249,121 +248,23 @@ export function HealthPanel({
     return "—";
   };
 
-  const overviewColumns = useMemo<DataTableColumn<ServiceHealthRow>[]>(
-    () => [
-      {
-        id: "name",
-        header: t("ops.services.columns.service"),
-        minWidth: 200,
-        textValue: (row) => `${row.name || row.service} (${row.service})`,
-        cell: (row) => {
-          const text = `${row.name || row.service} (${row.service})`;
-          return (
-            <span className="block w-full truncate font-medium text-foreground" title={text}>
-              {text}
-            </span>
-          );
-        },
-      },
-      {
-        id: "status",
-        header: t("ops.services.columns.status"),
-        width: 96,
-        cell: (row) => (
-          <Badge variant={statusBadgeVariant(row)}>{statusText(row)}</Badge>
-        ),
-      },
-      {
-        id: "version",
-        header: t("ops.services.columns.version"),
-        minWidth: 140,
-        mono: true,
-        cell: (row) => row.version || "—",
-      },
-      {
-        id: "cpu_cores",
-        header: t("ops.services.columns.cpu"),
-        width: 116,
-        align: "right",
-        mono: true,
-        cell: (row) =>
-          formatCpuCoresDisplay(row.cpu_cores, t("ops.components.cores")),
-      },
-      {
-        id: "memory_bytes",
-        header: t("ops.services.columns.memory"),
-        width: 116,
-        align: "right",
-        mono: true,
-        cell: (row) =>
-          row.memory_bytes !== null && row.memory_bytes !== undefined
-            ? formatBytes(row.memory_bytes)
-            : "—",
-      },
-      {
-        id: "restarts_1h",
-        header: t("ops.services.columns.restarts1h"),
-        width: 116,
-        align: "right",
-        mono: true,
-        cell: (row) =>
-          row.restarts_1h !== null && row.restarts_1h !== undefined
-            ? String(Math.round(row.restarts_1h))
-            : "—",
-      },
-      {
-        id: "reasons",
-        header: t("ops.services.columns.reasons"),
-        minWidth: 160,
-        textValue: (row) => reasonsText(row),
-        cell: (row) => (
-          <span className="text-muted-foreground">{reasonsText(row)}</span>
-        ),
-      },
-      {
-        id: "operations",
-        header: t("common.fields.operations"),
-        width: 68,
-        align: "right",
-        cell: (row) => (
-          <TableRowActions
-            primary={{
-              key: "details",
-              label: t("common.actions.details"),
-              onClick: () => {
-                if (isAdmin && (row.group ?? "app") === "app") {
-                  openDetail(row);
-                } else {
-                  setSelectedService((prev) =>
-                    prev === row.service ? null : row.service,
-                  );
-                }
-              },
-            }}
-          />
-        ),
-      },
-    ],
-    [t, isAdmin, openDetail, statusText, reasonsText],
-  );
-
   const cardTitle =
     mode === "apps"
       ? t("ops.services.appHexagonTitle")
       : t("ops.services.infraHexagonTitle");
 
   return (
-    <div
-      className={cn(
-        "min-w-0",
-        mode === "apps"
-          ? "flex flex-col flex-1 min-h-0 gap-4"
-          : "space-y-4 shrink-0",
-      )}
-    >
+    <div className="space-y-4 min-w-0 shrink-0">
       <Card className="overflow-hidden shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <h3 className="text-xs font-semibold text-foreground">{cardTitle}</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="text-xs font-semibold text-foreground">{cardTitle}</h3>
+            {!selectedRow && filteredRows.length > 0 && (
+              <span className="text-[11px] text-muted-foreground">
+                · {tx("点击六边形查看明细指标", "Click a hexagon to inspect metrics")}
+              </span>
+            )}
+          </div>
           {filteredRows.length > 0 && (
             <span
               className={cn(
@@ -409,24 +310,14 @@ export function HealthPanel({
             </h3>
             <div className="flex flex-wrap items-center gap-2">
               {isSelectedApp && isAdmin && (
-                <>
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    onClick={() => openDetail(selectedRow)}
-                  >
-                    {t("ops.services.openDetail")}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    onClick={() => openTraces(selectedRow)}
-                  >
-                    {t("ops.services.openTraces")}
-                  </Button>
-                </>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  onClick={() => openTraces(selectedRow)}
+                >
+                  {t("ops.services.openTraces")}
+                </Button>
               )}
               {!isSelectedApp &&
                 selectedRow.group === "observability" &&
@@ -482,7 +373,13 @@ export function HealthPanel({
               </Badge>
             </DescItem>
             <DescItem label={t("ops.services.columns.ready")}>
-              {boolText(selectedRow.ready)}
+              {selectedRow.ready === null || selectedRow.ready === undefined ? (
+                <span className="text-muted-foreground">—</span>
+              ) : (
+                <Badge variant={selectedRow.ready ? "success" : "warning"}>
+                  {boolText(selectedRow.ready)}
+                </Badge>
+              )}
             </DescItem>
             <DescItem label={t("ops.services.columns.configCenter")}>
               {boolText(selectedRow.config_center)}
@@ -569,24 +466,6 @@ export function HealthPanel({
               {reasonsText(selectedRow)}
             </DescItem>
           </dl>
-        </Card>
-      )}
-
-      {mode === "apps" && filteredRows.length > 0 && (
-        <Card className="flex flex-col flex-1 min-h-0 overflow-hidden">
-          <div className="border-b border-border px-4 py-3 shrink-0">
-            <h3 className="text-xs font-semibold text-foreground">
-              {t("ops.services.overviewTableTitle")}
-            </h3>
-          </div>
-          <DataTablePage
-            embedded
-            columns={overviewColumns}
-            data={filteredRows}
-            getRowId={(r) => r.service}
-            loading={loading}
-            className="[&>div]:border-0 [&>div]:rounded-none"
-          />
         </Card>
       )}
     </div>

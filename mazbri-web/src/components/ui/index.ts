@@ -130,7 +130,14 @@ export {
   type DiffViewerProps,
 } from "./DiffViewer";
 
-export { CopyableText, type CopyableTextProps } from "./CopyableText";
+export {
+  CopyableText,
+  FloatingCopyOverlay,
+  TableCellAutoCopy,
+  type CopyableTextProps,
+  type FloatingCopyOverlayProps,
+  type TableCellAutoCopyProps,
+} from "./CopyableText";
 
 export {
   AuthorizationTooltipButton,

@@ -867,7 +867,7 @@
       "flowCache": "缓存",
       "securityEvents": "鉴权与安全事件",
       "alertSilences": "告警静默",
-      "opsInfra": "基础设施",
+      "opsInfra": "节点设施",
       "opsAlerts": "告警中心",
       "opsTraffic": "调用链路",
       "opsUpstream": "上游健康",

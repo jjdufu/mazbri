@@ -422,20 +422,6 @@ export function OverviewPage() {
             void reload(true);
           }}
           loading={loading}
-          extra={
-            isBiz ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  void navigate("/operations/bills?tab=overview")
-                }
-              >
-                <span>{t("ops.overview.financeShortcut")}</span>
-              </Button>
-            ) : undefined
-          }
         />
       </PageHeaderActions>
 

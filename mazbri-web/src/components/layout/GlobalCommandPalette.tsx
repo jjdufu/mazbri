@@ -127,8 +127,8 @@ const SUB_VIEW_SPECS: readonly SubViewSpec[] = [
   },
   {
     id: "sub-infra-hosts",
-    zh: "基础设施 · 主机与容器",
-    en: "Infrastructure · Hosts & Containers",
+    zh: "节点设施 · 主机与容器",
+    en: "Nodes & Infra · Hosts & Containers",
     path: "/ops/infra?tab=hosts",
     icon: HardDrive,
     roles: ROLES_ADMIN,

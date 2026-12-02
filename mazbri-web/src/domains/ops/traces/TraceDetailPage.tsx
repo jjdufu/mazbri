@@ -548,27 +548,22 @@ export function TraceDetailPage() {
         header: t("ops.traces.columns.requestId"),
         minWidth: 240,
         cell: (r) => (
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              className="px-1 font-mono-tech"
-              onClick={() =>
-                void navigate(
-                  toLocationHref(
-                    buildCallsRoute({
-                      tab: "customer",
-                      filters: { request_id: r.request_id },
-                    }),
-                  ),
-                )
-              }
-            >
-              {r.request_id}
-            </Button>
-            <CopyableText value={r.request_id} displayText="" />
-          </div>
+          <CopyableText
+            value={r.request_id}
+            mono
+            truncate
+            onTextClick={(e) => {
+              e.stopPropagation();
+              void navigate(
+                toLocationHref(
+                  buildCallsRoute({
+                    tab: "customer",
+                    filters: { request_id: r.request_id },
+                  }),
+                ),
+              );
+            }}
+          />
         ),
       },
       {

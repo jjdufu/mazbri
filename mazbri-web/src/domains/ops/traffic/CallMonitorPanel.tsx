@@ -22,6 +22,7 @@ import {
   Button,
   Card,
   CopyableText,
+  TableCellAutoCopy,
   DetailKeyValueGrid,
   DetailSection,
   Drawer,
@@ -1217,29 +1218,41 @@ export function CallMonitorPanel({
                               </td>
                             </>
                           )}
-                          <td className="max-w-[140px] truncate px-2 py-2.5 align-middle">
-                            {mode === "customer"
-                              ? row.tenant_name || row.tenant_id || "—"
-                              : row.supplier || row.supplier_name || "—"}
-                          </td>
-                          <td className="max-w-[180px] px-2 py-2.5 align-middle">
-                            <Tooltip content={tip} disabled={!tip}>
-                              <span
-                                className={cn(
-                                  "inline-block max-w-[140px] truncate",
-                                  isUnrouted(row) && "text-muted-foreground",
-                                )}
-                              >
-                                {channelText(row)}
+                          <td className="max-w-[140px] px-2 py-2.5 align-middle">
+                            <TableCellAutoCopy
+                              fullText={
+                                mode === "customer"
+                                  ? row.tenant_name || row.tenant_id || ""
+                                  : row.supplier || row.supplier_name || ""
+                              }
+                            >
+                              <span className="block truncate">
+                                {mode === "customer"
+                                  ? row.tenant_name || row.tenant_id || "—"
+                                  : row.supplier || row.supplier_name || "—"}
                               </span>
-                            </Tooltip>
+                            </TableCellAutoCopy>
                           </td>
-                          <td className="max-w-[190px] px-2 py-2.5 align-middle">
+                          <td className="max-w-[170px] px-2 py-2.5 align-middle">
+                            <TableCellAutoCopy fullText={channelText(row)}>
+                              <Tooltip content={tip} disabled={!tip}>
+                                <span
+                                  className={cn(
+                                    "block max-w-[150px] truncate",
+                                    isUnrouted(row) && "text-muted-foreground",
+                                  )}
+                                >
+                                  {channelText(row)}
+                                </span>
+                              </Tooltip>
+                            </TableCellAutoCopy>
+                          </td>
+                          <td className="max-w-[148px] px-2 py-2.5 align-middle">
                             <CopyableText
                               value={row.serial_no}
                               mono
                               truncate
-                              maxWidthClass="max-w-[120px]"
+                              maxWidthClass="max-w-[132px]"
                             />
                           </td>
                           {mode === "customer" && (

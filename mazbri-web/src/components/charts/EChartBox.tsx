@@ -305,6 +305,10 @@ function applyThemeDefaults(
     animation: enableAnimation,
     animationDuration: enableAnimation ? 180 : 0,
     animationDurationUpdate: enableAnimation ? 140 : 0,
+    stateAnimation: {
+      duration: 120,
+      easing: "cubicOut",
+    },
     ...rawOption,
   };
 
@@ -318,8 +322,27 @@ function applyThemeDefaults(
       rawTooltip.textStyle && typeof rawTooltip.textStyle === "object"
         ? (rawTooltip.textStyle as Record<string, unknown>)
         : {};
+    const rawAxisPointer =
+      rawTooltip.axisPointer && typeof rawTooltip.axisPointer === "object"
+        ? (rawTooltip.axisPointer as Record<string, unknown>)
+        : null;
+    const nextAxisPointer = rawAxisPointer
+      ? {
+          ...rawAxisPointer,
+          ...(rawAxisPointer.type === "shadow" && !rawAxisPointer.shadowStyle
+            ? {
+                shadowStyle: {
+                  color: tokens.isDark
+                    ? "rgba(255, 255, 255, 0.04)"
+                    : "rgba(15, 23, 42, 0.04)",
+                },
+              }
+            : {}),
+        }
+      : undefined;
     next.tooltip = {
       ...rawTooltip,
+      ...(nextAxisPointer ? { axisPointer: nextAxisPointer } : {}),
       confine: true,
       transitionDuration: 0,
       backgroundColor: tokens.tooltipBg,
@@ -411,7 +434,6 @@ export function EChartBox({
 
     const instance = echarts.init(el, undefined, {
       renderer: "canvas",
-      useDirtyRect: true,
     });
     chartRef.current = instance;
 

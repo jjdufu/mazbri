@@ -32,8 +32,6 @@ export type { InfraLinkOptions, InfraTabId } from "./infra-link";
 export { PIPELINE_PATH, buildPipelineRoute } from "./pipeline-link";
 export type { PipelineLinkOptions, PipelineTabId } from "./pipeline-link";
 
-export { buildServiceDetailRoute } from "./services-link";
-
 export {
   TRACE_DETAIL_BASE_PATH,
   TRACE_RETENTION_MS,

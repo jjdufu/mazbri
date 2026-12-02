@@ -23,19 +23,11 @@ const TraceDetailPage = lazy(() =>
 const AlertsPage = lazy(() =>
   import("./alerts/AlertsPage").then((m) => ({ default: m.AlertsPage })),
 );
-const NodesPage = lazy(() =>
-  import("./runtime/NodesPage").then((m) => ({ default: m.NodesPage })),
-);
 const InfraPage = lazy(() =>
   import("./runtime/InfraPage").then((m) => ({ default: m.InfraPage })),
 );
 const PipelinePage = lazy(() =>
   import("./runtime/PipelinePage").then((m) => ({ default: m.PipelinePage })),
-);
-const ServiceDetailPage = lazy(() =>
-  import("./services/ServiceDetailPage").then((m) => ({
-    default: m.ServiceDetailPage,
-  })),
 );
 
 function RequireOpsRole({
@@ -86,17 +78,9 @@ export const opsRoutes: RouteObject[] = [
     ),
   },
   {
-    path: "/ops/nodes",
-    element: (
-      <RequireOpsRole allowedRoles={ROLES_ALL}>
-        <NodesPage />
-      </RequireOpsRole>
-    ),
-  },
-  {
     path: "/ops/infra",
     element: (
-      <RequireOpsRole allowedRoles={ROLES_ADMIN}>
+      <RequireOpsRole allowedRoles={ROLES_ALL}>
         <InfraPage />
       </RequireOpsRole>
     ),
@@ -106,14 +90,6 @@ export const opsRoutes: RouteObject[] = [
     element: (
       <RequireOpsRole allowedRoles={ROLES_BIZ}>
         <PipelinePage />
-      </RequireOpsRole>
-    ),
-  },
-  {
-    path: "/ops/services/:service",
-    element: (
-      <RequireOpsRole allowedRoles={ROLES_ADMIN}>
-        <ServiceDetailPage />
       </RequireOpsRole>
     ),
   },

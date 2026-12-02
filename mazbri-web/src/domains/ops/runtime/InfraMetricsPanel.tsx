@@ -8,7 +8,11 @@ import { fetchMetricTimeseries } from "@/api/monitoring";
 import { useT } from "@/locales";
 import type { MetricSeries } from "@/types/api/monitoring";
 import { withContainerDisplayName } from "@/utils/ops/container-name";
-import { getInfraCharts, type InfraChartTab } from "@/utils/ops/infra-charts";
+import {
+  filterMiddlewareChartsByService,
+  getInfraCharts,
+  type InfraChartTab,
+} from "@/utils/ops/infra-charts";
 import type { TimeRangeValue } from "@/utils/ops/time-range";
 import { resolveStep } from "../shared/opsHelpers";
 
@@ -19,6 +23,7 @@ export interface InfraMetricsPanelProps {
   noteKey: string;
   timeRange: TimeRangeValue;
   reloadTick: number;
+  selectedService?: string | null;
 }
 
 export function InfraMetricsPanel({
@@ -26,9 +31,15 @@ export function InfraMetricsPanel({
   noteKey: _noteKey,
   timeRange,
   reloadTick,
+  selectedService,
 }: InfraMetricsPanelProps) {
   const { t } = useT();
-  const charts = useMemo(() => getInfraCharts(tab), [tab]);
+  const charts = useMemo(() => {
+    const base = getInfraCharts(tab);
+    return tab === "middleware"
+      ? filterMiddlewareChartsByService(base, selectedService)
+      : base;
+  }, [tab, selectedService]);
   const [loadingMetrics, setLoadingMetrics] = useState<ReadonlySet<string>>(
     () => new Set(),
   );

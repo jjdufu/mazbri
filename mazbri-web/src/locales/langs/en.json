@@ -867,7 +867,7 @@
       "flowCache": "Cache",
       "securityEvents": "Auth & Security",
       "alertSilences": "Alert silences",
-      "opsInfra": "Infrastructure",
+      "opsInfra": "Nodes & Infra",
       "opsAlerts": "Alert Center",
       "opsTraffic": "Calls & Traces",
       "opsUpstream": "Upstream Health",

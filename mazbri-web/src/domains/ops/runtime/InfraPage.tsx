@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useSearchParams } from "react-router";
 import { PageHeaderActions, PageHeaderTabs } from "@/components/layout";
 import { Tabs, type TabOption } from "@/components/ui";
 import { useT } from "@/locales";
@@ -8,21 +9,35 @@ import {
   type MergedTabId,
 } from "@/utils/ops/merged-route-tabs";
 import { OpsTimeBar } from "../shared/OpsTimeBar";
-import { useOpsTabUrl, useOpsTimeRangeUrl } from "../shared/opsHelpers";
+import {
+  useOpsRole,
+  useOpsTabUrl,
+  useOpsTimeRangeUrl,
+} from "../shared/opsHelpers";
+import { AppNodeMetricsPanel } from "./AppNodeMetricsPanel";
 import { HealthPanel } from "./HealthPanel";
 import { InfraMetricsPanel } from "./InfraMetricsPanel";
 
 type InfraTabId = MergedTabId<"infra">;
 
 const LABEL_MAP: Record<InfraTabId, string> = {
+  nodes: "menus.mazbri.opsNodes",
   middleware: "menus.mazbri.infraMiddleware",
   hosts: "menus.mazbri.infraHosts",
 };
 
 export function InfraPage() {
   const { t } = useT();
+  const [searchParams] = useSearchParams();
+  const { isAdmin } = useOpsRole();
   const { timeRange, setTimeRange } = useOpsTimeRangeUrl("1h");
   const [reloadTick, setReloadTick] = useState(0);
+  const [selectedNode, setSelectedNode] = useState<string | null>(
+    () => searchParams.get("service")?.trim() || null,
+  );
+  const [selectedMiddleware, setSelectedMiddleware] = useState<string | null>(
+    null,
+  );
 
   const tabDefs = useMemo(
     () =>
@@ -67,23 +82,43 @@ export function InfraPage() {
         />
       </PageHeaderActions>
 
-      {activeTab === "middleware" && (
+      {activeTab === "nodes" && (
         <div className="space-y-4 min-w-0">
           <HealthPanel
-            mode="infra"
+            mode="apps"
             timeRange={timeRange}
             reloadTick={reloadTick}
+            selectedService={selectedNode}
+            onSelectService={setSelectedNode}
           />
-          <InfraMetricsPanel
-            tab="middleware"
-            noteKey="ops.infra.middlewareNote"
+          <AppNodeMetricsPanel
+            selectedService={selectedNode}
             timeRange={timeRange}
             reloadTick={reloadTick}
           />
         </div>
       )}
 
-      {activeTab === "hosts" && (
+      {activeTab === "middleware" && isAdmin && (
+        <div className="space-y-4 min-w-0">
+          <HealthPanel
+            mode="infra"
+            timeRange={timeRange}
+            reloadTick={reloadTick}
+            selectedService={selectedMiddleware}
+            onSelectService={setSelectedMiddleware}
+          />
+          <InfraMetricsPanel
+            tab="middleware"
+            noteKey="ops.infra.middlewareNote"
+            timeRange={timeRange}
+            reloadTick={reloadTick}
+            selectedService={selectedMiddleware}
+          />
+        </div>
+      )}
+
+      {activeTab === "hosts" && isAdmin && (
         <InfraMetricsPanel
           tab="hosts"
           noteKey="ops.infra.hostsNote"

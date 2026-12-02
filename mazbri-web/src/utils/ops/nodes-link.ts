@@ -1,7 +1,8 @@
 import type { RouteLocationRaw } from "@/types/router";
+import { INFRA_PATH } from "./infra-link";
 
-/** 应用节点监控页（网关与微服务健康拓扑 + 实例明细）。 */
-export const NODES_PATH = "/ops/nodes";
+/** 应用节点已合并入节点设施（/ops/infra 默认 Tab）。 */
+export const NODES_PATH = INFRA_PATH;
 
 export interface NodesLinkOptions {
   service?: string;

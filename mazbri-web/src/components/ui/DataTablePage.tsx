@@ -12,6 +12,7 @@ import {
 import { ArrowDown, ArrowUp, ArrowUpDown, Loader2 } from "lucide-react";
 import { PageHeaderActions } from "@/components/layout/PageHeaderActions";
 import { cn } from "./cn";
+import { TableCellAutoCopy } from "./CopyableText";
 import {
   Card,
   DEFAULT_PAGE_SIZE,
@@ -435,7 +436,12 @@ export function DataTablePage<T extends RowData>({
           if (val === null || val === undefined || val === "") {
             return <span className="text-muted-foreground">—</span>;
           }
-          return String(val);
+          const str = String(val);
+          return (
+            <span className="block truncate" title={str}>
+              {str}
+            </span>
+          );
         },
       });
     }
@@ -776,9 +782,41 @@ export function DataTablePage<T extends RowData>({
                               meta?.className,
                             )}
                           >
-                            {flexRender(
-                              cell.column.columnDef.cell,
-                              cell.getContext(),
+                            {isSelectCol ||
+                            colId === "actions" ||
+                            colId === "operations" ||
+                            colId === "action" ||
+                            colId === "ops" ? (
+                              flexRender(
+                                cell.column.columnDef.cell,
+                                cell.getContext(),
+                              )
+                            ) : (
+                              <TableCellAutoCopy
+                                align={align}
+                                fullText={() => {
+                                  if (meta?.textValue) {
+                                    return meta.textValue(row.original);
+                                  }
+                                  if (meta?.accessorKey) {
+                                    const raw = (
+                                      row.original as Record<string, unknown>
+                                    )[meta.accessorKey];
+                                    if (
+                                      typeof raw === "string" ||
+                                      typeof raw === "number"
+                                    ) {
+                                      return String(raw);
+                                    }
+                                  }
+                                  return undefined;
+                                }}
+                              >
+                                {flexRender(
+                                  cell.column.columnDef.cell,
+                                  cell.getContext(),
+                                )}
+                              </TableCellAutoCopy>
                             )}
                           </td>
                         );
