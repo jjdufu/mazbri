@@ -347,7 +347,9 @@ pub fn build_request_logs_histogram_sql(where_clause: &BoundCond, bucket_seconds
         sql: format!(
             "SELECT toUnixTimestamp({ts_bucket}) AS ts, \
              toUInt64(count()) AS calls, \
-             toUInt64({SQL_COUNT_FAILURES}) AS errors \
+             toUInt64({SQL_COUNT_FAILURES}) AS errors, \
+             ifNotFinite(AVG(duration_us), 0) AS avg_duration_us, \
+             ifNotFinite(quantile(0.95)(duration_us), 0) AS p95_duration_us \
              FROM request_logs FINAL{} GROUP BY ts ORDER BY ts",
             where_clause.sql
         ),
@@ -671,6 +673,16 @@ mod call_search_sql_tests {
             bound.sql
         );
         assert!(!bound.sql.contains("(empty)"));
+        assert!(
+            bound
+                .sql
+                .contains("ifNotFinite(AVG(duration_us), 0) AS avg_duration_us")
+        );
+        assert!(
+            bound
+                .sql
+                .contains("ifNotFinite(quantile(0.95)(duration_us), 0) AS p95_duration_us")
+        );
         assert!(
             bound
                 .sql

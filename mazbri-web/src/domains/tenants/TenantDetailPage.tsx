@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import {
   Activity,
-  Database,
   Gauge,
   Package,
   Pencil,
@@ -37,16 +36,14 @@ import { AccountTab } from "./tabs/AccountTab";
 import { CredentialsAndSecurityTab } from "./tabs/CredentialsAndSecurityTab";
 import { Overview360Tab } from "./tabs/Overview360Tab";
 import { ProductsTab } from "./tabs/ProductsTab";
-import { CachePolicySection } from "./tabs/security/CachePolicySection";
-import { RateLimitSection } from "./tabs/security/RateLimitSection";
+import { RateLimitAndCacheTab } from "./tabs/RateLimitAndCacheTab";
 
 export type TenantDetailTabKey =
   | "overview"
   | "products"
   | "account"
   | "security"
-  | "rate-limit"
-  | "cache";
+  | "rate-limit-cache";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -58,8 +55,7 @@ function parseTabParam(
     case "overview":
     case "products":
     case "security":
-    case "rate-limit":
-    case "cache":
+    case "rate-limit-cache":
       return raw;
     case "account":
       return canViewAccount ? "account" : "overview";
@@ -281,16 +277,10 @@ export function TenantDetailPage() {
         testId: "tenant-tab-security",
       },
       {
-        key: "rate-limit",
-        label: t("tenant.detail.tabs.rateLimit"),
+        key: "rate-limit-cache",
+        label: t("tenant.detail.tabs.rateLimitAndCache"),
         icon: <Gauge className="h-3.5 w-3.5" />,
-        testId: "tenant-tab-rate-limit",
-      },
-      {
-        key: "cache",
-        label: t("tenant.detail.tabs.cache"),
-        icon: <Database className="h-3.5 w-3.5" />,
-        testId: "tenant-tab-cache",
+        testId: "tenant-tab-rate-limit-cache",
       },
     );
     return list;
@@ -429,15 +419,9 @@ export function TenantDetailPage() {
           </div>
         )}
 
-        {tenantCode && visitedTabs.has("rate-limit") && (
-          <div className={activeTab === "rate-limit" ? "block" : "hidden"}>
-            <RateLimitSection tenantCode={tenantCode} />
-          </div>
-        )}
-
-        {tenantCode && visitedTabs.has("cache") && (
-          <div className={activeTab === "cache" ? "block" : "hidden"}>
-            <CachePolicySection tenantCode={tenantCode} />
+        {tenantCode && visitedTabs.has("rate-limit-cache") && (
+          <div className={activeTab === "rate-limit-cache" ? "block" : "hidden"}>
+            <RateLimitAndCacheTab tenantCode={tenantCode} />
           </div>
         )}
       </EntityDetailLayout>

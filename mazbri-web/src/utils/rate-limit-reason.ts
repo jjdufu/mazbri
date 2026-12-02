@@ -111,7 +111,7 @@ export function reasonNavLocation(
       if (tenantCode) {
         return {
           path: `/operations/tenants/${tenantCode}`,
-          query: { tab: "rate-limit" },
+          query: { tab: "rate-limit-cache" },
         };
       }
       return { path: "/operations/tenants" };

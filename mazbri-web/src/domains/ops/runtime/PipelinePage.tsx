@@ -29,7 +29,6 @@ export function PipelinePage() {
   const { t } = useT();
   const { isAdmin, isBiz } = useOpsRole();
   const { timeRange, setTimeRange } = useOpsTimeRangeUrl("1h");
-  const [refreshInterval, setRefreshInterval] = useState(30);
   const [reloadTick, setReloadTick] = useState(0);
 
   const tabDefs = useMemo(
@@ -71,8 +70,6 @@ export function PipelinePage() {
         <OpsTimeBar
           value={timeRange}
           onChange={setTimeRange}
-          refreshInterval={refreshInterval}
-          onRefreshIntervalChange={setRefreshInterval}
           onRefresh={() => setReloadTick((v) => v + 1)}
         />
       </PageHeaderActions>

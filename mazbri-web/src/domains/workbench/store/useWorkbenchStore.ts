@@ -1923,7 +1923,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         title: $t("upstreamConnector.resyncFromLive"),
         description: $t("upstreamConnector.resyncFromLiveConfirm"),
         confirmLabel: $t("common.actions.confirm"),
-        danger: false,
+        danger: true,
       });
       if (!confirmed) return;
       try {
@@ -1967,7 +1967,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           title: $t("upstreamConnector.writeConfirmTitle"),
           description: $t("upstreamConnector.writeConfirmMsg"),
           confirmLabel: $t("common.actions.confirm"),
-          danger: false,
+          danger: true,
         });
         if (!ok) return;
       }
@@ -2060,6 +2060,16 @@ export const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       const ep = selectActiveEp(state);
       const supplierId = state.draft?.linked_supplier_id;
       if (!supplierId || !ep || !ep.id) return;
+      const method = (ep.method || "GET").toUpperCase();
+      if (WRITE_METHODS.has(method)) {
+        const ok = await requestConfirm({
+          title: $t("upstreamConnector.writeConfirmTitle"),
+          description: $t("upstreamConnector.writeConfirmMsg"),
+          confirmLabel: $t("common.actions.confirm"),
+          danger: true,
+        });
+        if (!ok) return;
+      }
       const flushed = flushActiveBuffersIntoEndpoints(state);
       set({ endpoints: flushed });
       const epId = ep.id;

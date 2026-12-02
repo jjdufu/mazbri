@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import {
-  Badge,
   FormField,
   SegmentedControl,
   Select,
@@ -15,10 +14,8 @@ import {
   findAlgorithm,
   findSuite,
   macAlgorithmOptions,
-  securityClassLabelKey,
   type CryptoAlgorithmMeta,
   type CryptoSuiteMeta,
-  type SecurityClass,
 } from "./cryptoCatalog";
 import {
   applySelectionModeChange,
@@ -36,15 +33,6 @@ export interface CryptoSuiteSelectProps {
   disabled?: boolean;
   /** 仅超级管理员可打开 allow_insecure */
   canToggleInsecure?: boolean;
-}
-
-function securityBadgeVariant(
-  security: SecurityClass,
-): "success" | "xblue" | "danger" | "neutral" {
-  if (security === "recommended") return "success";
-  if (security === "gm") return "xblue";
-  if (security === "legacy") return "danger";
-  return "neutral";
 }
 
 export function CryptoSuiteSelect({
@@ -150,15 +138,8 @@ export function CryptoSuiteSelect({
     () =>
       CRYPTO_SUITES.map((suite: CryptoSuiteMeta) => ({
         value: suite.id,
-        text: `${t(suite.labelKey)} (${suite.dataAlg}${suite.macAlg ? ` + ${suite.macAlg}` : ""})`,
-        label: (
-          <span className="inline-flex w-full items-center justify-between gap-2">
-            <span className="truncate">{t(suite.labelKey)}</span>
-            <Badge variant={securityBadgeVariant(suite.security)}>
-              {t(securityClassLabelKey(suite.security))}
-            </Badge>
-          </span>
-        ),
+        text: t(suite.labelKey),
+        label: <span className="truncate">{t(suite.labelKey)}</span>,
       })),
     [t],
   );
@@ -167,17 +148,10 @@ export function CryptoSuiteSelect({
     () =>
       dataOptions.map((alg: CryptoAlgorithmMeta) => ({
         value: alg.id,
-        text: `${alg.label} · ${t(securityClassLabelKey(alg.security))}`,
-        label: (
-          <span className="inline-flex w-full items-center justify-between gap-2">
-            <span className="font-mono-tech">{alg.label}</span>
-            <Badge variant={securityBadgeVariant(alg.security)}>
-              {t(securityClassLabelKey(alg.security))}
-            </Badge>
-          </span>
-        ),
+        text: alg.label,
+        label: <span className="font-mono-tech">{alg.label}</span>,
       })),
-    [dataOptions, t],
+    [dataOptions],
   );
 
   const macSelectOptions = useMemo<SelectOptionItem[]>(
@@ -193,15 +167,8 @@ export function CryptoSuiteSelect({
       },
       ...macOptions.map((alg: CryptoAlgorithmMeta) => ({
         value: alg.id,
-        text: `${alg.label} · ${t(securityClassLabelKey(alg.security))}`,
-        label: (
-          <span className="inline-flex w-full items-center justify-between gap-2">
-            <span className="font-mono-tech">{alg.label}</span>
-            <Badge variant={securityBadgeVariant(alg.security)}>
-              {t(securityClassLabelKey(alg.security))}
-            </Badge>
-          </span>
-        ),
+        text: alg.label,
+        label: <span className="font-mono-tech">{alg.label}</span>,
       })),
     ],
     [macOptions, t],
@@ -209,7 +176,7 @@ export function CryptoSuiteSelect({
 
   return (
     <div className={`space-y-3.5 ${disabled ? "opacity-65" : ""}`}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center gap-4">
         <SegmentedControl<CryptoSelectionMode>
           value={selectionMode}
           onChange={handleModeChange}
@@ -253,12 +220,12 @@ export function CryptoSuiteSelect({
             disabled={disabled}
             placeholder={t("tenant.transportEncryption.placeholders.selectSuite")}
             options={suiteSelectOptions}
-            className="w-full"
+            className="w-64 max-w-full"
           />
         </FormField>
       ) : (
         <div className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="flex flex-wrap items-start gap-4">
             <FormField label={t("tenant.transportEncryption.fields.dataAlg")}>
               <Select
                 value={value.dataAlg ?? ""}
@@ -268,7 +235,7 @@ export function CryptoSuiteSelect({
                   "tenant.transportEncryption.placeholders.selectDataAlg",
                 )}
                 options={dataSelectOptions}
-                className="w-full"
+                className="w-52 max-w-full"
               />
             </FormField>
             <FormField
@@ -288,7 +255,7 @@ export function CryptoSuiteSelect({
                   "tenant.transportEncryption.placeholders.selectMacAlg",
                 )}
                 options={macSelectOptions}
-                className="w-full"
+                className="w-52 max-w-full"
               />
             </FormField>
           </div>

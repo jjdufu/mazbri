@@ -542,10 +542,15 @@ export function SupplierListTab({
         onClose={() => setBatchDeleteIds(null)}
         onConfirm={() => void handleConfirmBatchDelete()}
         title={t("common.actions.delete")}
-        description={t("supplier.messages.deleteConfirm", {
-          name: `${batchDeleteIds?.length ?? 0}`,
-        })}
-        confirmLabel={t("common.confirm")}
+        description={
+          batchDeleteIds
+            ? t("feedback.batch.confirmSelectedAction", {
+                action: t("common.actions.delete"),
+                count: batchDeleteIds.length,
+              })
+            : ""
+        }
+        confirmLabel={t("common.actions.delete")}
         cancelLabel={t("common.cancel")}
         loading={deleting}
       />

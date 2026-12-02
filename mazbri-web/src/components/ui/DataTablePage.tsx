@@ -475,7 +475,7 @@ export function DataTablePage<T extends RowData>({
                   ))}
                 </colgroup>
               )}
-              <thead className="sticky top-0 z-10">
+              <thead className={embedded ? undefined : "sticky top-0 z-10"}>
                 {headerGroups.map((headerGroup) => (
                   <tr key={headerGroup.id} className="text-muted-foreground">
                     {headerGroup.headers.map((header, headerIdx) => {
@@ -498,9 +498,11 @@ export function DataTablePage<T extends RowData>({
                           }
                           className={cn(
                             "h-9 px-3 font-medium whitespace-nowrap select-none border-b border-border-subtle/90",
-                            isCardSurface
-                              ? "bg-[var(--table-thead-card-bg)]"
-                              : "bg-[var(--table-thead-bg)]",
+                            embedded
+                              ? "bg-transparent"
+                              : framed
+                                ? "bg-[var(--table-thead-card-bg)]"
+                                : "bg-[var(--table-thead-bg)]",
                             !isCardSurface && isFirst && "rounded-l-lg",
                             !isCardSurface && isLast && "rounded-r-lg",
                             isSelectCol && "w-10 text-center px-3",

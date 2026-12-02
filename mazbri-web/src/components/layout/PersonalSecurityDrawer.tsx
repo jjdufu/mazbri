@@ -258,11 +258,11 @@ export function PersonalSecurityDrawer() {
   };
 
   const handleRegenerateCodes = async () => {
-    setRegenConfirmOpen(false);
     setActionLoading(true);
     try {
       const result = await regenerateBackupCodes();
       setBackupCodes(result.backup_codes ?? []);
+      setRegenConfirmOpen(false);
       await loadStatus();
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
@@ -275,12 +275,12 @@ export function PersonalSecurityDrawer() {
 
   const handleDisableMfa = async () => {
     if (!isAdmin || mfaRequired) return;
-    setDisableConfirmOpen(false);
     setActionLoading(true);
     try {
       const refreshed = await disableMfa();
       applyMfaSessionExpiry(refreshed);
       setBackupCodes([]);
+      setDisableConfirmOpen(false);
       await refreshAfterMfaChange();
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
@@ -754,7 +754,7 @@ export function PersonalSecurityDrawer() {
         description={t("accountSecurity.backupCodes.regenerateConfirm")}
         confirmLabel={t("common.confirm")}
         cancelLabel={t("common.cancel")}
-        danger={false}
+        danger
         loading={actionLoading}
       />
 

@@ -1119,7 +1119,8 @@
       "retrySuccess": "已重新排队",
       "retryFailed": "重试失败",
       "createFailed": "创建失败",
-      "noAuthorizedProducts": "当前租户暂无已授权产品"
+      "noAuthorizedProducts": "当前租户暂无已授权产品",
+      "retryConfirm": "确定重发事件「{eventId}」的回调通知吗？这将立即向租户回调地址发起一次投递。"
     },
     "fields": {
       "addTitle": "新建回调订阅",
@@ -2074,7 +2075,8 @@
           "pending": "授权尚未生效",
           "invalid": "授权无效",
           "unconfigured": "尚未导入许可证"
-        }
+        },
+        "replaceConfirm": "当前已存在生效许可，导入新许可将立即替换现有授权。确定继续吗？"
       },
       "filePicker": {
         "title": "选择或拖拽 .jws 许可证文件",
@@ -2584,7 +2586,9 @@
       "deleteSystemAdminBlocked": "无法删除超级管理员账号",
       "systemAdminDeleteBlocked": "无法删除超级管理员账号",
       "deleteUserConfirm": "确定要删除用户 \"{username}\" 吗？",
-      "deleteAdminConfirm": "确定要删除管理员 \"{username}\" 吗？"
+      "deleteAdminConfirm": "确定要删除管理员 \"{username}\" 吗？",
+      "enableUserConfirm": "确定启用管理员「{username}」吗？",
+      "disableUserConfirm": "确定停用管理员「{username}」吗？停用后该账号将立即无法登录管理后台。"
     }
   },
   "supplier": {
@@ -2997,7 +3001,7 @@
         "currentStatus": "当前平台状态：{status}"
       },
       "sections": {
-        "strategy": "报文传输加密",
+        "strategy": "传输加密",
         "secretKey": "租户传输密钥"
       },
       "fields": {
@@ -3397,7 +3401,7 @@
     "overrideExceedsPlan": "接口覆盖「{path}」的 QPS（{limit}）超过全局 QPS（{planQps}），请调低后再保存",
     "overrideInvalidLimit": "接口覆盖「{path}」的上限无效",
     "clientIpHint": "",
-    "bandwidthHint": "",
+    "bandwidthHint": "0 为不限",
     "enforcementNotice": "",
     "opsTitle": "控制指令",
     "opsHint": "",
@@ -3507,7 +3511,8 @@
         "batchRevoke": "撤销授权",
         "viewTenant": "租户详情",
         "viewProduct": "产品详情"
-      }
+      },
+      "revokeNamedConfirm": "确定撤销「{name}」的产品授权吗？撤销后相关调用将立即被拒绝。"
     },
     "config": {
       "title": "授权/订阅配置",
@@ -3644,7 +3649,9 @@
       "filtered": "未找到匹配的产品"
     },
     "messages": {
-      "deleteProductConfirm": "确定要删除产品 \"{name}\" 吗？"
+      "deleteProductConfirm": "确定要删除产品 \"{name}\" 吗？",
+      "enableProductConfirm": "确定启用产品「{name}」吗？",
+      "disableProductConfirm": "确定停用产品「{name}」吗？停用后已授权租户将无法调用该产品接口。"
     }
   },
   "table": {
@@ -4535,14 +4542,6 @@
         "custom": "自定义"
       }
     },
-    "autoRefresh": {
-      "label": "自动刷新周期",
-      "refreshNow": "立即刷新",
-      "off": "关闭自动刷新",
-      "tenSeconds": "10 秒",
-      "thirtySeconds": "30 秒",
-      "oneMinute": "1 分钟"
-    },
     "overview": {
       "loadFailed": "加载运营指标失败",
       "viewerSlim": "当前角色为只读视图，计费与管理明细已隐藏",
@@ -4841,7 +4840,9 @@
         "summary": "共 {total} 次 · 错误 {errors} 次 · 统计间隔 {bucket}",
         "brushHint": "在图表上横向拖拽框选可缩窄时间范围",
         "resetZoom": "还原时间窗",
-        "loadFailed": "加载调用分布失败"
+        "loadFailed": "加载调用分布失败",
+        "avgLatency": "平均耗时",
+        "p95Latency": "P95 耗时"
       },
       "stages": {
         "placeholder": "输入 request_id 或 trace_id",
@@ -5060,7 +5061,9 @@
         "notifyOff": "关闭（仅页面）",
         "conditionImmediate": "立即触发",
         "conditionFor": "持续 {duration}",
-        "conditionSloBurn": "燃烧触发"
+        "conditionSloBurn": "燃烧触发",
+        "enableConfirm": "确定启用告警规则「{name}」吗？",
+        "disableConfirm": "确定停用告警规则「{name}」吗？停用后将暂停该规则的评估与通知。"
       },
       "silenced": "已静默",
       "inhibited": "已抑制",
@@ -5072,7 +5075,8 @@
         "createdBy": "创建人",
         "comment": "备注",
         "startsAt": "开始",
-        "endsAt": "结束"
+        "endsAt": "结束",
+        "deleteConfirm": "确定删除静默规则「{matchers}」吗？删除后匹配告警将恢复通知。"
       },
       "inhibits": {
         "title": "抑制规则",
@@ -5080,7 +5084,10 @@
         "name": "名称",
         "source": "源匹配",
         "target": "目标匹配",
-        "equal": "相等标签"
+        "equal": "相等标签",
+        "enableConfirm": "确定启用抑制规则「{name}」吗？",
+        "disableConfirm": "确定停用抑制规则「{name}」吗？",
+        "deleteConfirm": "确定删除抑制规则「{name}」吗？删除后受抑制告警将恢复触发。"
       },
       "relatedChanges": "同时段变更",
       "noRelatedChanges": "无同时段变更"

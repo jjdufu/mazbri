@@ -22,7 +22,6 @@ const LABEL_MAP: Record<InfraTabId, string> = {
 export function InfraPage() {
   const { t } = useT();
   const { timeRange, setTimeRange } = useOpsTimeRangeUrl("1h");
-  const [refreshInterval, setRefreshInterval] = useState(30);
   const [reloadTick, setReloadTick] = useState(0);
 
   const tabDefs = useMemo(
@@ -64,8 +63,6 @@ export function InfraPage() {
         <OpsTimeBar
           value={timeRange}
           onChange={setTimeRange}
-          refreshInterval={refreshInterval}
-          onRefreshIntervalChange={setRefreshInterval}
           onRefresh={() => setReloadTick((v) => v + 1)}
         />
       </PageHeaderActions>

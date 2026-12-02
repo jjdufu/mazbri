@@ -231,19 +231,46 @@ export function SecurityPolicyTab({ onDirtyChange }: SecurityPolicyTabProps) {
   }
 
   return (
-    <SettingsSectionLayout
-      testId="security-policy-tab"
-      columns={2}
-      dirty={isPolicyDirty}
-      saving={savingPolicy}
-      onSave={() => void handleSavePasswordPolicy()}
-      onReset={() => {
-        if (policyBaseline) setPolicyForm(policyBaseline);
-      }}
-      dirtyLabel={t("systemSettings.unsavedChanges")}
-      saveLabel={t("common.actions.save")}
-      resetLabel={t("common.reset")}
+    <section
+      className="space-y-3 border-t border-border pt-6"
+      data-testid="security-policy-tab"
     >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
+          <h2 className="text-sm font-semibold text-foreground">
+            {t("systemSettings.tabs.security")}
+          </h2>
+        </div>
+        {isPolicyDirty && (
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={savingPolicy}
+              onClick={() => {
+                if (policyBaseline) setPolicyForm(policyBaseline);
+              }}
+            >
+              {t("common.reset")}
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={savingPolicy}
+              onClick={() => void handleSavePasswordPolicy()}
+              data-testid="security-policy-save-btn"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {t("common.actions.save")}
+            </Button>
+          </div>
+        )}
+      </div>
+
+      <SettingsSectionLayout columns={2}>
       {/* 1. Password Complexity */}
       <SettingsSectionCard
         title={t("securityPolicy.sections.complexity.title")}
@@ -475,6 +502,7 @@ export function SecurityPolicyTab({ onDirtyChange }: SecurityPolicyTabProps) {
           </span>
         </SettingRow>
       </SettingsSectionCard>
-    </SettingsSectionLayout>
+      </SettingsSectionLayout>
+    </section>
   );
 }

@@ -175,7 +175,6 @@ export function OverviewPage() {
   const { isAdmin, isBiz, isViewer } = useOpsRole();
   const { timeRange, setTimeRange } = useOpsTimeRangeUrl("6h");
 
-  const [refreshInterval, setRefreshInterval] = useState(30);
   const [reloadTick, setReloadTick] = useState(0);
   const [loading, setLoading] = useState(false);
   const [exemplarLoading, setExemplarLoading] = useState(false);
@@ -399,8 +398,6 @@ export function OverviewPage() {
           className="xl:flex-nowrap"
           value={timeRange}
           onChange={setTimeRange}
-          refreshInterval={refreshInterval}
-          onRefreshIntervalChange={setRefreshInterval}
           onRefresh={() => void reload()}
           loading={loading}
           extra={

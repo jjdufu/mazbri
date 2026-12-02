@@ -91,21 +91,21 @@ export function Button({
         size === "sm" && "h-7 px-2.5 text-xs",
         size === "md" && "h-8 px-3 text-xs",
         variant === "primary" &&
-          "bg-primary text-primary-foreground border border-white/12 shadow-[0_1px_2px_rgba(0,0,0,0.14),inset_0_1px_0_rgba(255,255,255,0.2)] hover:bg-primary-hover hover:-translate-y-[1px] hover:shadow-[0_4px_12px_color-mix(in_srgb,var(--primary)_40%,transparent),inset_0_1px_0_rgba(255,255,255,0.28)] active:translate-y-0 active:scale-[0.97] disabled:bg-muted disabled:text-muted-foreground disabled:border-border disabled:shadow-none",
+          "bg-primary text-primary-foreground border border-primary hover:bg-primary-hover active:scale-[0.98] disabled:bg-muted disabled:text-muted-foreground disabled:border-border",
         variant === "outline" &&
           (active
-            ? "border border-xblue/45 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.97] disabled:opacity-45"
-            : "border border-control-border bg-control-bg text-foreground/95 hover:bg-control-hover hover:text-foreground hover:border-border-hover hover:-translate-y-[1px] hover:shadow-[0_3px_8px_rgba(15,23,42,0.07)] dark:hover:shadow-[0_4px_12px_rgba(0,0,0,0.38)] active:translate-y-0 active:scale-[0.97] active:shadow-none disabled:opacity-50"),
+            ? "border border-xblue/50 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover active:scale-[0.98] disabled:opacity-45"
+            : "border border-control-border bg-control-bg text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-none hover:bg-control-hover hover:border-border-hover active:scale-[0.98] disabled:opacity-50"),
         variant === "ghost" &&
           (active
-            ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover active:scale-[0.97] disabled:opacity-45"
-            : "text-muted-foreground hover:bg-hover-bg hover:text-foreground active:bg-active-bg active:scale-[0.97] disabled:opacity-45"),
+            ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover active:scale-[0.98] disabled:opacity-45"
+            : "text-foreground/75 hover:bg-hover-bg hover:text-foreground active:bg-active-bg active:scale-[0.98] disabled:opacity-45"),
         variant === "danger" &&
-          "border border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)] hover:brightness-110 hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.97] disabled:opacity-45",
+          "border border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)] hover:brightness-105 active:scale-[0.98] disabled:opacity-45",
         variant === "warning" &&
-          "border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)] hover:brightness-110 hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.97] disabled:opacity-45",
+          "border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)] hover:brightness-105 active:scale-[0.98] disabled:opacity-45",
         variant === "link" &&
-          "bg-transparent text-xblue hover:bg-xblue-soft hover:text-xblue-hover active:bg-xblue-soft-hover active:scale-[0.97] disabled:opacity-45",
+          "bg-transparent text-xblue hover:bg-xblue-soft hover:text-xblue-hover active:bg-xblue-soft-hover active:scale-[0.98] disabled:opacity-45",
         className,
       )}
       {...props}
@@ -970,12 +970,14 @@ export function Switch({
       onClick={() => onCheckedChange(!checked)}
       className={cn(
         "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-45 disabled:pointer-events-none cursor-pointer",
-        checked ? "bg-primary" : "bg-muted border border-border",
+        checked
+          ? "bg-primary"
+          : "bg-[var(--switch-track-off)] hover:bg-[var(--switch-track-off-hover)]",
       )}
     >
       <span
         className={cn(
-          "inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform",
+          "inline-block h-3.5 w-3.5 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.28)] transition-transform",
           checked ? "translate-x-4.5" : "translate-x-0.5",
         )}
       />
@@ -1606,6 +1608,7 @@ export interface TooltipProps {
   content: React.ReactNode;
   disabled?: boolean;
   side?: "top" | "bottom" | "left" | "right";
+  clickToToggle?: boolean;
   children: React.ReactNode;
   className?: string;
 }
@@ -1614,15 +1617,19 @@ export function Tooltip({
   content,
   disabled = false,
   side = "top",
+  clickToToggle = false,
   children,
   className,
 }: TooltipProps) {
-  const [visible, setVisible] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const visible = hovered || pinned;
   const [coords, setCoords] = useState<{ top: number; left: number }>({
     top: 0,
     left: 0,
   });
   const anchorRef = useRef<HTMLSpanElement | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
 
   const updateCoords = useCallback(() => {
     const el = anchorRef.current;
@@ -1654,7 +1661,8 @@ export function Tooltip({
 
   useEffect(() => {
     if (disabled) {
-      setVisible(false);
+      setHovered(false);
+      setPinned(false);
     }
   }, [disabled]);
 
@@ -1668,6 +1676,31 @@ export function Tooltip({
       window.removeEventListener("resize", updateCoords);
     };
   }, [visible, updateCoords]);
+
+  useEffect(() => {
+    if (!pinned) return;
+    const onMouseDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (
+        target &&
+        !anchorRef.current?.contains(target) &&
+        !tooltipRef.current?.contains(target)
+      ) {
+        setPinned(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        setPinned(false);
+      }
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pinned]);
 
   if (disabled || content === null || content === undefined || content === "") {
     return <>{children}</>;
@@ -1688,15 +1721,28 @@ export function Tooltip({
         ref={anchorRef}
         onMouseEnter={() => {
           updateCoords();
-          setVisible(true);
+          setHovered(true);
         }}
-        onMouseLeave={() => setVisible(false)}
-        onPointerDown={() => setVisible(false)}
+        onMouseLeave={() => setHovered(false)}
+        onPointerDown={() => {
+          if (!clickToToggle) {
+            setHovered(false);
+          }
+        }}
+        onClick={
+          clickToToggle
+            ? (e) => {
+                e.stopPropagation();
+                updateCoords();
+                setPinned((prev) => !prev);
+              }
+            : undefined
+        }
         onFocus={() => {
           updateCoords();
-          setVisible(true);
+          setHovered(true);
         }}
-        onBlur={() => setVisible(false)}
+        onBlur={() => setHovered(false)}
         className={cn("inline-flex items-center", className)}
       >
         {children}
@@ -1705,6 +1751,7 @@ export function Tooltip({
         typeof document !== "undefined" &&
         createPortal(
           <div
+            ref={tooltipRef}
             role="tooltip"
             data-slot="tooltip"
             style={{

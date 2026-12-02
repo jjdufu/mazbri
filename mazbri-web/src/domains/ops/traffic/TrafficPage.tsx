@@ -23,7 +23,6 @@ const LABEL_MAP: Record<TrafficTabId, string> = {
 export function TrafficPage() {
   const { t } = useT();
   const { timeRange, setTimeRange } = useOpsTimeRangeUrl("1h");
-  const [refreshInterval, setRefreshInterval] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
 
   const tabDefs = useMemo(
@@ -65,8 +64,6 @@ export function TrafficPage() {
         <OpsTimeBar
           value={timeRange}
           onChange={setTimeRange}
-          refreshInterval={refreshInterval}
-          onRefreshIntervalChange={setRefreshInterval}
           onRefresh={() => setReloadTick((v) => v + 1)}
         />
       </PageHeaderActions>

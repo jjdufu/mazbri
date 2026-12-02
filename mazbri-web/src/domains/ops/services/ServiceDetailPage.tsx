@@ -55,7 +55,6 @@ export function ServiceDetailPage() {
   const { timeRange, setTimeRange } = useOpsTimeRangeUrl("1h");
 
   const serviceKey = (params.service ?? "").trim();
-  const [refreshInterval, setRefreshInterval] = useState(30);
   const [loading, setLoading] = useState(false);
 
   const [allAppRows, setAllAppRows] = useState<ServiceHealthRow[]>([]);
@@ -298,8 +297,6 @@ export function ServiceDetailPage() {
           <OpsTimeBar
             value={timeRange}
             onChange={setTimeRange}
-            refreshInterval={refreshInterval}
-            onRefreshIntervalChange={setRefreshInterval}
             onRefresh={() => void reload()}
             loading={loading}
           />

@@ -1317,14 +1317,17 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         onClose={() => setStatusConfirm(null)}
         onConfirm={() => void handleConfirmStatus()}
         loading={statusUpdating}
-        danger={statusConfirm?.status === "overdue"}
+        danger={
+          statusConfirm?.status === "overdue" ||
+          statusConfirm?.status === "cancelled"
+        }
         title={t("billing.statusConfirm.title")}
         confirmLabel={t("common.confirm")}
         description={
           statusConfirm
             ? t("billing.statusConfirm.message", {
                 status: getStatusLabel(statusConfirm.status),
-                name: statusConfirm.row.tenant_name || statusConfirm.row.id,
+                name: getBillDisplayName(statusConfirm.row),
               })
             : ""
         }

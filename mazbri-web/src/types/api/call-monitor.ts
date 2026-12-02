@@ -94,6 +94,8 @@ export interface CallHistogramBucket {
   ts: number;
   calls: number;
   errors: number;
+  avg_duration_ms?: number;
+  p95_duration_ms?: number;
 }
 
 export interface CallHistogramResponse {

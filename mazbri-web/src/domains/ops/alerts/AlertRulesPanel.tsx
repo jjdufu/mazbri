@@ -118,6 +118,11 @@ export function AlertRulesPanel() {
 
   const [loading, setLoading] = useState(false);
   const [rules, setRules] = useState<AlertRule[]>([]);
+  const [toggleTarget, setToggleTarget] = useState<{
+    rule: AlertRule;
+    enabled: boolean;
+  } | null>(null);
+  const [toggling, setToggling] = useState(false);
   const [keyword, setKeyword] = useState("");
   const [listFilters, setListFilters] = useState<ListFilter[]>([]);
   const [page, setPage] = useState(1);
@@ -289,13 +294,18 @@ export function AlertRulesPanel() {
     }
   };
 
-  const handleToggle = async (rule: AlertRule, enabled: boolean) => {
+  const handleConfirmToggle = async () => {
+    if (!toggleTarget || toggling) return;
+    setToggling(true);
     try {
-      await setAlertRuleEnabled(rule.id, enabled);
+      await setAlertRuleEnabled(toggleTarget.rule.id, toggleTarget.enabled);
       showSuccessToast(t("ops.alerts.rules.saved"));
+      setToggleTarget(null);
       await reload();
     } catch (error) {
       if (isMfaStepUpCancelled(error)) return;
+    } finally {
+      setToggling(false);
     }
   };
 
@@ -327,7 +337,7 @@ export function AlertRulesPanel() {
             checked={row.enabled}
             disabled={!isAdmin}
             aria-label={row.name}
-            onCheckedChange={(next) => void handleToggle(row, next)}
+            onCheckedChange={(next) => setToggleTarget({ rule: row, enabled: next })}
           />
         ),
       },
@@ -726,6 +736,35 @@ export function AlertRulesPanel() {
           </div>
         </div>
       </FormDrawer>
+
+      <ConfirmDialog
+        open={Boolean(toggleTarget)}
+        onClose={() => setToggleTarget(null)}
+        onConfirm={() => void handleConfirmToggle()}
+        title={
+          toggleTarget?.enabled
+            ? t("common.actions.enable")
+            : t("common.actions.disable")
+        }
+        description={
+          toggleTarget
+            ? toggleTarget.enabled
+              ? t("ops.alerts.rules.enableConfirm", {
+                  name: toggleTarget.rule.name,
+                })
+              : t("ops.alerts.rules.disableConfirm", {
+                  name: toggleTarget.rule.name,
+                })
+            : ""
+        }
+        confirmLabel={
+          toggleTarget?.enabled
+            ? t("common.actions.enable")
+            : t("common.actions.disable")
+        }
+        danger={toggleTarget ? !toggleTarget.enabled : false}
+        loading={toggling}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

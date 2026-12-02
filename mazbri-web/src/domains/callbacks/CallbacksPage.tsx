@@ -126,6 +126,9 @@ export function CallbacksPage() {
   const [delFilters, setDelFilters] = useState<ListFilter[]>([]);
   const [detailDelivery, setDetailDelivery] =
     useState<CallbackDeliveryLog | null>(null);
+  const [retryTarget, setRetryTarget] = useState<CallbackDeliveryLog | null>(
+    null,
+  );
   const [retryingId, setRetryingId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -619,7 +622,7 @@ export function CallbacksPage() {
                       icon: <RotateCw className="h-3.5 w-3.5" />,
                       disabled:
                         row.status === "success" || retryingId === row.id,
-                      onClick: () => void handleRetryDelivery(row),
+                      onClick: () => setRetryTarget(row),
                     },
                   ]
                 : []
@@ -841,7 +844,7 @@ export function CallbacksPage() {
         onConfirm={() => void handleConfirmSingleDelete()}
         title={t("common.actions.delete")}
         description={t("callbacks.messages.deleteConfirm")}
-        confirmLabel={t("common.confirm")}
+        confirmLabel={t("common.actions.delete")}
         cancelLabel={t("common.cancel")}
         loading={deleting}
       />
@@ -851,10 +854,43 @@ export function CallbacksPage() {
         onClose={() => setBatchDeleteIds(null)}
         onConfirm={() => void handleConfirmBatchDelete()}
         title={t("common.actions.delete")}
-        description={t("callbacks.messages.deleteConfirm")}
-        confirmLabel={t("common.confirm")}
+        description={
+          batchDeleteIds
+            ? t("feedback.batch.confirmSelectedAction", {
+                action: t("common.actions.delete"),
+                count: batchDeleteIds.length,
+              })
+            : ""
+        }
+        confirmLabel={t("common.actions.delete")}
         cancelLabel={t("common.cancel")}
         loading={deleting}
+      />
+
+      <ConfirmDialog
+        open={Boolean(retryTarget)}
+        onClose={() => setRetryTarget(null)}
+        onConfirm={async () => {
+          if (!retryTarget) return;
+          const target = retryTarget;
+          await handleRetryDelivery(target);
+          setRetryTarget(null);
+          if (detailDelivery?.id === target.id) {
+            setDetailDelivery(null);
+          }
+        }}
+        title={t("callbacks.actions.retry")}
+        description={
+          retryTarget
+            ? t("callbacks.messages.retryConfirm", {
+                eventId: retryTarget.event_id,
+              })
+            : ""
+        }
+        confirmLabel={t("callbacks.actions.retry")}
+        cancelLabel={t("common.cancel")}
+        danger={false}
+        loading={Boolean(retryTarget && retryingId === retryTarget.id)}
       />
 
       <Modal
@@ -872,10 +908,7 @@ export function CallbacksPage() {
                   type="button"
                   variant="primary"
                   loading={retryingId === detailDelivery.id}
-                  onClick={async () => {
-                    await handleRetryDelivery(detailDelivery);
-                    setDetailDelivery(null);
-                  }}
+                  onClick={() => setRetryTarget(detailDelivery)}
                 >
                   <RotateCw className="h-3.5 w-3.5" />
                   {t("callbacks.actions.retry")}

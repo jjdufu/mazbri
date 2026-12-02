@@ -697,13 +697,44 @@ export function CallMonitorPanel({
       const labels = histogram.buckets.map((b) =>
         bucketLabel(b.ts, histogram.bucket_seconds, spanSecs),
       );
+      const avgLabel = t("ops.calls.histogram.avgLatency");
+      const p95Label = t("ops.calls.histogram.p95Latency");
       return {
         tooltip: {
           trigger: "axis",
-          axisPointer: { type: "shadow" },
+          axisPointer: { type: "cross" },
+          formatter: (params: unknown) => {
+            const list = Array.isArray(params) ? params : [params];
+            const first = list[0] as { axisValueLabel?: string } | undefined;
+            const title = first?.axisValueLabel ?? "";
+            const rows = list
+              .map((entry) => {
+                const item = entry as {
+                  marker?: string;
+                  seriesName?: string;
+                  value?: number | null;
+                };
+                const isLatency =
+                  item.seriesName === avgLabel || item.seriesName === p95Label;
+                const valText =
+                  item.value == null || !Number.isFinite(item.value)
+                    ? "—"
+                    : isLatency
+                      ? `${Number(item.value).toFixed(2)} ms`
+                      : Math.round(Number(item.value)).toLocaleString();
+                return `<div style="display:flex;justify-content:space-between;gap:16px;"><span>${item.marker ?? ""}${item.seriesName ?? ""}</span><b style="font-variant-numeric:tabular-nums;">${valText}</b></div>`;
+              })
+              .join("");
+            return `<div style="font-weight:600;margin-bottom:4px;">${title}</div>${rows}`;
+          },
         },
         legend: {
-          data: [t("ops.calls.histogram.calls"), t("ops.calls.histogram.errors")],
+          data: [
+            t("ops.calls.histogram.calls"),
+            t("ops.calls.histogram.errors"),
+            avgLabel,
+            p95Label,
+          ],
           top: 0,
           right: 0,
           left: 84,
@@ -713,7 +744,7 @@ export function CallMonitorPanel({
           padding: [2, 0, 2, 0],
           textStyle: { color: tokens.textColor, fontSize: 12 },
         },
-        grid: { ...OPS_CHART_GRID },
+        grid: { ...OPS_CHART_GRID, right: 20 },
         toolbox: { show: false },
         brush: {
           toolbox: ["lineX"],
@@ -728,34 +759,86 @@ export function CallMonitorPanel({
           axisTick: { lineStyle: { color: tokens.axisLineColor } },
           axisLabel: { color: tokens.textColor, hideOverlap: true },
         },
-        yAxis: {
-          type: "value",
-          minInterval: 1,
-          axisLine: { show: false },
-          axisTick: { show: false },
-          splitLine: { lineStyle: { color: tokens.splitLineColor } },
-          axisLabel: {
-            color: tokens.textColor,
-            hideOverlap: true,
-            formatter: (v: number) => Math.round(v).toLocaleString(),
+        yAxis: [
+          {
+            type: "value",
+            minInterval: 1,
+            axisLine: { show: false },
+            axisTick: { show: false },
+            splitLine: { lineStyle: { color: tokens.splitLineColor } },
+            axisLabel: {
+              color: tokens.textColor,
+              hideOverlap: true,
+              formatter: (v: number) => Math.round(v).toLocaleString(),
+            },
           },
-        },
+          {
+            type: "value",
+            name: "ms",
+            nameTextStyle: { color: tokens.textColor, fontSize: 11 },
+            min: 0,
+            axisLine: { show: false },
+            axisTick: { show: false },
+            splitLine: { show: false },
+            axisLabel: {
+              color: tokens.textColor,
+              hideOverlap: true,
+              formatter: (v: number) => `${Math.round(v)} ms`,
+            },
+          },
+        ],
         series: [
           {
             name: t("ops.calls.histogram.calls"),
             type: "bar",
+            yAxisIndex: 0,
             stack: "calls",
-            barMaxWidth: 32,
+            barMaxWidth: 28,
             data: histogram.buckets.map((b) => Math.max(0, b.calls - b.errors)),
             itemStyle: { color: tokens.primaryColor },
           },
           {
             name: t("ops.calls.histogram.errors"),
             type: "bar",
+            yAxisIndex: 0,
             stack: "calls",
-            barMaxWidth: 32,
+            barMaxWidth: 28,
             data: histogram.buckets.map((b) => b.errors),
             itemStyle: { color: tokens.dangerColor },
+          },
+          {
+            name: avgLabel,
+            type: "line",
+            yAxisIndex: 1,
+            smooth: 0.25,
+            showSymbol: histogram.buckets.length <= 24,
+            symbolSize: 5,
+            lineStyle: { width: 2, color: tokens.warningColor },
+            itemStyle: { color: tokens.warningColor },
+            data: histogram.buckets.map((b) =>
+              b.calls > 0 && typeof b.avg_duration_ms === "number"
+                ? b.avg_duration_ms
+                : null,
+            ),
+          },
+          {
+            name: p95Label,
+            type: "line",
+            yAxisIndex: 1,
+            smooth: 0.25,
+            showSymbol: histogram.buckets.length <= 24,
+            symbolSize: 4,
+            lineStyle: {
+              width: 1.75,
+              type: "dashed",
+              color: tokens.successColor,
+            },
+            itemStyle: { color: tokens.successColor },
+            data: histogram.buckets.map((b) =>
+              b.calls > 0 && typeof b.p95_duration_ms === "number"
+                ? b.p95_duration_ms
+                : null,
+            ),
           },
         ],
       };

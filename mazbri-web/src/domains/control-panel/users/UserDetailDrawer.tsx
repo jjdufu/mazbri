@@ -24,8 +24,10 @@ import type { AdminUser } from "@/types/api/admin";
 import { getRoleLabel } from "@/utils/display-labels";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import { isAdminRole } from "@/utils/ops/roles";
 import { logger } from "@/utils/sys/logger";
 import { showSuccessToast } from "@/utils/ui/message-guard";
+import { UserChangePasswordModal } from "./UserChangePasswordModal";
 import { UserEditModal } from "./UserEditModal";
 import { UserResetPasswordModal } from "./UserResetPasswordModal";
 
@@ -54,6 +56,8 @@ export function UserDetailDrawer({
 }: UserDetailDrawerProps) {
   const { t } = useT();
   const currentUserId = useAuthStore((s) => String(s.info.id ?? ""));
+  const currentUserRole = useAuthStore((s) => s.info.role);
+  const isCurrentSuperAdmin = isAdminRole(currentUserRole);
 
   const [user, setUser] = useState<AdminUser | null>(null);
   const [loading, setLoading] = useState(false);
@@ -63,6 +67,8 @@ export function UserDetailDrawer({
 
   const [editOpen, setEditOpen] = useState(false);
   const [resetPwOpen, setResetPwOpen] = useState(false);
+  const [changeSelfPwOpen, setChangeSelfPwOpen] = useState(false);
+  const [pendingStatus, setPendingStatus] = useState<boolean | null>(null);
   const [confirmMfaOpen, setConfirmMfaOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
@@ -82,6 +88,8 @@ export function UserDetailDrawer({
     if (!open) {
       setEditOpen(false);
       setResetPwOpen(false);
+      setChangeSelfPwOpen(false);
+      setPendingStatus(null);
       setConfirmMfaOpen(false);
       setConfirmDeleteOpen(false);
       return;
@@ -97,12 +105,14 @@ export function UserDetailDrawer({
   const isSuperAdminTarget = user?.role === "R_ADMIN";
   const isSelf = Boolean(user?.id) && user?.id === currentUserId;
 
-  const handleStatusChange = async (nextActive: boolean) => {
-    if (!user || isSuperAdminTarget || isSelf || statusLoading) return;
+  const handleConfirmStatusChange = async () => {
+    if (!user || pendingStatus === null || isSuperAdminTarget || isSelf || statusLoading) return;
+    const nextActive = pendingStatus;
     setStatusLoading(true);
     try {
       await setAdminStatus(user.id, { is_active: nextActive });
       setUser((prev) => (prev ? { ...prev, is_active: nextActive } : prev));
+      setPendingStatus(null);
       showSuccessToast(
         nextActive
           ? t("common.feedback.enabled")
@@ -355,9 +365,7 @@ export function UserDetailDrawer({
                       <Switch
                         checked={user.is_active}
                         disabled={isSuperAdminTarget || isSelf || statusLoading}
-                        onCheckedChange={(checked) =>
-                          void handleStatusChange(checked)
-                        }
+                        onCheckedChange={(checked) => setPendingStatus(checked)}
                         aria-label={t(
                           "userManagement.detail.controls.statusTitle",
                         )}
@@ -367,23 +375,35 @@ export function UserDetailDrawer({
                   {
                     key: "password",
                     title: t("userManagement.detail.controls.passwordTitle"),
-                    description: isSuperAdminTarget
-                      ? t(
-                          "userManagement.detail.controls.passwordProtectedHint",
-                        )
-                      : undefined,
-                    control: (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={isSuperAdminTarget}
-                        onClick={() => setResetPwOpen(true)}
-                      >
-                        <KeyRound className="h-3.5 w-3.5" />
-                        {t("userManagement.detail.resetPassword")}
-                      </Button>
-                    ),
+                    description:
+                      isSuperAdminTarget && !(isCurrentSuperAdmin && isSelf)
+                        ? t(
+                            "userManagement.detail.controls.passwordProtectedHint",
+                          )
+                        : undefined,
+                    control:
+                      isSuperAdminTarget && isCurrentSuperAdmin && isSelf ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setChangeSelfPwOpen(true)}
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          {t("accountSecurity.password.title")}
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isSuperAdminTarget}
+                          onClick={() => setResetPwOpen(true)}
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          {t("userManagement.detail.resetPassword")}
+                        </Button>
+                      ),
                   },
                   {
                     key: "mfa",
@@ -449,6 +469,46 @@ export function UserDetailDrawer({
           }
           onChanged();
         }}
+      />
+
+      <UserChangePasswordModal
+        open={changeSelfPwOpen}
+        username={user?.username}
+        onClose={() => setChangeSelfPwOpen(false)}
+        onSuccess={() => {
+          if (user) {
+            void loadUser(user.id);
+          }
+          onChanged();
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingStatus !== null}
+        onClose={() => setPendingStatus(null)}
+        onConfirm={() => void handleConfirmStatusChange()}
+        title={
+          pendingStatus
+            ? t("common.actions.enable")
+            : t("common.actions.disable")
+        }
+        description={
+          pendingStatus
+            ? t("userManagement.messages.enableUserConfirm", {
+                username: user?.username ?? "",
+              })
+            : t("userManagement.messages.disableUserConfirm", {
+                username: user?.username ?? "",
+              })
+        }
+        confirmLabel={
+          pendingStatus
+            ? t("common.actions.enable")
+            : t("common.actions.disable")
+        }
+        cancelLabel={t("common.cancel")}
+        danger={pendingStatus === false}
+        loading={statusLoading}
       />
 
       <ConfirmDialog

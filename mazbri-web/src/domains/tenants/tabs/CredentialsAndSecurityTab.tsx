@@ -309,9 +309,6 @@ export function CredentialsAndSecurityTab({
                     className="flex flex-wrap items-center justify-between gap-3 py-2 first:pt-0 last:pb-0"
                   >
                     <div className="flex flex-wrap items-center gap-3 min-w-0">
-                      <code className="rounded bg-muted px-2.5 py-1 font-mono-tech text-xs text-foreground">
-                        ****{row.key_suffix}
-                      </code>
                       <StatusBadge
                         status={row.is_active ? "ENABLED" : "DISABLED"}
                         label={
@@ -320,6 +317,9 @@ export function CredentialsAndSecurityTab({
                             : t("common.status.disabled")
                         }
                       />
+                      <code className="rounded bg-muted px-2.5 py-1 font-mono-tech text-xs text-foreground">
+                        ****{row.key_suffix}
+                      </code>
                       <span className="text-xs text-muted-foreground">
                         {t("tenant.apiKey.expiry")}:{" "}
                         <span className="font-mono-tech text-foreground tabular-nums">
@@ -377,9 +377,9 @@ export function CredentialsAndSecurityTab({
         </DetailFormSection>
       )}
 
-      {canWrite && <TransportEncryptionSection tenantCode={tenantCode} />}
-
       <WhitelistSection tenantCode={tenantCode} divider={canWrite} />
+
+      {canWrite && <TransportEncryptionSection tenantCode={tenantCode} />}
 
       {/* Create API Key Modal */}
       <FormModal
@@ -462,9 +462,9 @@ export function CredentialsAndSecurityTab({
         onClose={() => setRotateTarget(null)}
         onConfirm={() => void handleConfirmRotate()}
         loading={Boolean(rotatingPrefix)}
-        danger={false}
+        danger
         title={t("tenant.actions.rotateApiKey")}
-        confirmLabel={t("common.confirm")}
+        confirmLabel={t("tenant.actions.rotateApiKey")}
         description={t("tenant.messages.rotateApiKeyConfirm")}
       />
 

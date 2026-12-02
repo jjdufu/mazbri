@@ -1,117 +1,59 @@
-import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router";
-import { Award, Settings, ShieldCheck } from "lucide-react";
-import { PageHeaderTabs } from "@/components/layout";
-import { ConfirmDialog, Tabs } from "@/components/ui";
-import { useT } from "@/locales";
+import { useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router";
 import { BasicSettingsTab } from "./BasicSettingsTab";
 import { PlatformLicenseTab } from "./PlatformLicenseTab";
 import { SecurityPolicyTab } from "./SecurityPolicyTab";
 
-type PlatformTab = "basic" | "security" | "license";
-
-const VALID_TABS: readonly PlatformTab[] = ["basic", "security", "license"];
-
-function parseTab(raw: string | null): PlatformTab {
-  if (raw && (VALID_TABS as readonly string[]).includes(raw)) {
-    return raw as PlatformTab;
-  }
-  return "basic";
-}
-
 export function SystemSettingsPage() {
-  const { t } = useT();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = parseTab(searchParams.get("tab"));
+  const location = useLocation();
+  const [basicDirty, setBasicDirty] = useState(false);
+  const [securityDirty, setSecurityDirty] = useState(false);
+  const [licenseOpen, setLicenseOpen] = useState(
+    () => location.hash === "#license",
+  );
 
-  const [tabDirty, setTabDirty] = useState(false);
-  const [pendingTab, setPendingTab] = useState<PlatformTab | null>(null);
+  const securityRef = useRef<HTMLDivElement | null>(null);
+  const licenseRef = useRef<HTMLDivElement | null>(null);
+
+  const isDirty = basicDirty || securityDirty;
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (!tabDirty) return;
+      if (!isDirty) return;
       e.preventDefault();
       e.returnValue = "";
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [tabDirty]);
+  }, [isDirty]);
 
-  const commitTabChange = useCallback(
-    (next: PlatformTab) => {
-      setTabDirty(false);
-      setPendingTab(null);
-      setSearchParams(
-        (prev) => {
-          const updated = new URLSearchParams(prev);
-          updated.set("tab", next);
-          return updated;
-        },
-        { replace: true },
-      );
-    },
-    [setSearchParams],
-  );
-
-  const handleTabChange = (next: PlatformTab) => {
-    if (next === activeTab) return;
-    if (tabDirty) {
-      setPendingTab(next);
-      return;
+  useEffect(() => {
+    if (location.hash === "#license") {
+      setLicenseOpen(true);
+      requestAnimationFrame(() => {
+        licenseRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    } else if (location.hash === "#security") {
+      requestAnimationFrame(() => {
+        securityRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     }
-    commitTabChange(next);
-  };
+  }, [location.hash]);
 
   return (
-    <div className="space-y-4 min-w-0" data-testid="system-settings-page">
-      <PageHeaderTabs>
-        <Tabs<PlatformTab>
-          variant="inline"
-          value={activeTab}
-          onChange={handleTabChange}
-          items={[
-            {
-              key: "basic",
-              label: t("systemSettings.tabs.basic"),
-              icon: <Settings className="h-3.5 w-3.5" />,
-              testId: "system-tab-basic",
-            },
-            {
-              key: "security",
-              label: t("systemSettings.tabs.security"),
-              icon: <ShieldCheck className="h-3.5 w-3.5" />,
-              testId: "system-tab-security",
-            },
-            {
-              key: "license",
-              label: t("systemSettings.tabs.license"),
-              icon: <Award className="h-3.5 w-3.5" />,
-              testId: "system-tab-license",
-            },
-          ]}
+    <div className="space-y-6 pb-8 min-w-0" data-testid="system-settings-page">
+      <BasicSettingsTab onDirtyChange={setBasicDirty} />
+
+      <div ref={securityRef} id="security" className="scroll-mt-16">
+        <SecurityPolicyTab onDirtyChange={setSecurityDirty} />
+      </div>
+
+      <div ref={licenseRef} id="license" className="scroll-mt-16">
+        <PlatformLicenseTab
+          expanded={licenseOpen}
+          onExpandedChange={setLicenseOpen}
         />
-      </PageHeaderTabs>
-
-      {activeTab === "basic" && (
-        <BasicSettingsTab onDirtyChange={setTabDirty} />
-      )}
-      {activeTab === "security" && (
-        <SecurityPolicyTab onDirtyChange={setTabDirty} />
-      )}
-      {activeTab === "license" && <PlatformLicenseTab />}
-
-      <ConfirmDialog
-        open={pendingTab !== null}
-        onClose={() => setPendingTab(null)}
-        onConfirm={() => {
-          if (pendingTab) commitTabChange(pendingTab);
-        }}
-        title={t("systemSettings.unsavedChanges")}
-        description={t("systemSettings.unsavedLeaveConfirm")}
-        confirmLabel={t("common.confirm")}
-        cancelLabel={t("common.cancel")}
-        danger={false}
-      />
+      </div>
     </div>
   );
 }

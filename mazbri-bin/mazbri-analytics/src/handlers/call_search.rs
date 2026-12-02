@@ -35,6 +35,8 @@ pub struct HistogramBucket {
     pub ts: i64,
     pub calls: u64,
     pub errors: u64,
+    pub avg_duration_ms: f64,
+    pub p95_duration_ms: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -119,10 +121,21 @@ pub async fn request_histogram(
             let errors = rows.iter().map(|r| r.errors).sum();
             let buckets = rows
                 .into_iter()
-                .map(|r| HistogramBucket {
-                    ts: i64::from(r.ts),
-                    calls: r.calls,
-                    errors: r.errors,
+                .map(|r| {
+                    let round_ms = |us: f64| -> f64 {
+                        if us.is_finite() && us > 0.0 {
+                            (us / 10.0).round() / 100.0
+                        } else {
+                            0.0
+                        }
+                    };
+                    HistogramBucket {
+                        ts: i64::from(r.ts),
+                        calls: r.calls,
+                        errors: r.errors,
+                        avg_duration_ms: round_ms(r.avg_duration_us),
+                        p95_duration_ms: round_ms(r.p95_duration_us),
+                    }
                 })
                 .collect();
             Json(HistogramResponse {

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Globe, Loader2, ShieldCheck } from "lucide-react";
+import { Globe, Loader2, Save, Settings, ShieldCheck } from "lucide-react";
 import { fetchSystemSettings, updateSystemSettings } from "@/api/settings";
 import {
+  Button,
   Input,
   NumberInput,
   SettingRow,
@@ -145,17 +146,41 @@ export function BasicSettingsTab({ onDirtyChange }: BasicSettingsTabProps) {
   }
 
   return (
-    <SettingsSectionLayout
-      testId="basic-settings-tab"
-      columns={2}
-      dirty={isDirty}
-      saving={saving}
-      onSave={() => void handleSave()}
-      onReset={handleReset}
-      dirtyLabel={t("systemSettings.unsavedChanges")}
-      saveLabel={t("common.actions.save")}
-      resetLabel={t("common.reset")}
-    >
+    <section className="space-y-3" data-testid="basic-settings-tab">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Settings className="h-4 w-4 text-primary shrink-0" />
+          <h2 className="text-sm font-semibold text-foreground">
+            {t("systemSettings.tabs.basic")}
+          </h2>
+        </div>
+        {isDirty && (
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={saving}
+              onClick={handleReset}
+            >
+              {t("common.reset")}
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={saving}
+              onClick={() => void handleSave()}
+              data-testid="basic-settings-save-btn"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {t("common.actions.save")}
+            </Button>
+          </div>
+        )}
+      </div>
+
+      <SettingsSectionLayout columns={2}>
       <SettingsSectionCard
         title={t("systemSettings.sections.basic")}
         icon={<Globe className="h-4 w-4" />}
@@ -273,6 +298,7 @@ export function BasicSettingsTab({ onDirtyChange }: BasicSettingsTabProps) {
           </div>
         </div>
       </SettingsSectionCard>
-    </SettingsSectionLayout>
+      </SettingsSectionLayout>
+    </section>
   );
 }

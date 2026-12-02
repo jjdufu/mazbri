@@ -110,6 +110,7 @@ export function ProductDetailPage() {
   const [tenantKeywordInput, setTenantKeywordInput] = useState("");
   const [tenantAppliedKeyword, setTenantAppliedKeyword] = useState("");
   const [grantOpen, setGrantOpen] = useState(false);
+  const [toggleStatusOpen, setToggleStatusOpen] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ProductTenantAccess | null>(
     null,
   );
@@ -218,13 +219,15 @@ export function ProductDetailPage() {
     setSearchParams(nextParams, { replace: true });
   };
 
-  const handleStatusChange = async (enabled: boolean) => {
-    if (!productCode || statusLoading) return;
+  const handleConfirmStatusChange = async () => {
+    if (!productCode || !product || statusLoading) return;
+    const nextEnabled = !product.enabled;
     setStatusLoading(true);
     try {
-      const updated = await updateProduct(productCode, { enabled });
+      const updated = await updateProduct(productCode, { enabled: nextEnabled });
       setProduct(updated);
       syncEditForm(updated);
+      setToggleStatusOpen(false);
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
         logger.error("Failed to change status:", error);
@@ -543,7 +546,7 @@ export function ProductDetailPage() {
                   variant={product.enabled ? "warning" : "primary"}
                   size="md"
                   loading={statusLoading}
-                  onClick={() => void handleStatusChange(!product.enabled)}
+                  onClick={() => setToggleStatusOpen(true)}
                   data-testid="product-detail-toggle-btn"
                 >
                   <Power className="h-3.5 w-3.5" />
@@ -878,6 +881,36 @@ export function ProductDetailPage() {
       />
 
       <ConfirmDialog
+        open={toggleStatusOpen}
+        onClose={() => setToggleStatusOpen(false)}
+        onConfirm={() => void handleConfirmStatusChange()}
+        title={
+          product?.enabled
+            ? t("common.actions.disable")
+            : t("common.actions.enable")
+        }
+        description={
+          product
+            ? product.enabled
+              ? t("product.messages.disableProductConfirm", {
+                  name: product.name,
+                })
+              : t("product.messages.enableProductConfirm", {
+                  name: product.name,
+                })
+            : ""
+        }
+        confirmLabel={
+          product?.enabled
+            ? t("common.actions.disable")
+            : t("common.actions.enable")
+        }
+        cancelLabel={t("common.cancel")}
+        danger={Boolean(product?.enabled)}
+        loading={statusLoading}
+      />
+
+      <ConfirmDialog
         open={deleteOpen}
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => void handleConfirmDelete()}
@@ -885,7 +918,7 @@ export function ProductDetailPage() {
         description={t("product.messages.deleteProductConfirm", {
           name: product?.name ?? "",
         })}
-        confirmLabel={t("common.confirm")}
+        confirmLabel={t("common.actions.delete")}
         cancelLabel={t("common.cancel")}
         loading={deleting}
       />
@@ -895,7 +928,13 @@ export function ProductDetailPage() {
         onClose={() => setRevokeTarget(null)}
         onConfirm={() => void handleConfirmRevokeTenant()}
         title={t("authorization.list.actions.revoke")}
-        description={t("authorization.list.revokeConfirm")}
+        description={
+          revokeTarget
+            ? t("authorization.list.revokeNamedConfirm", {
+                name: revokeTarget.tenant_name || revokeTarget.tenant_code,
+              })
+            : t("authorization.list.revokeConfirm")
+        }
         confirmLabel={t("authorization.list.actions.revoke")}
         cancelLabel={t("common.cancel")}
         loading={revoking}

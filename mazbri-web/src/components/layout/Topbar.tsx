@@ -73,8 +73,11 @@ export function Topbar({
   const themeTooltip = formatThemeTooltip(theme, isZh);
 
   const handleConfirmLogout = async () => {
-    setLogoutConfirmOpen(false);
-    await logOut();
+    try {
+      await logOut();
+    } finally {
+      setLogoutConfirmOpen(false);
+    }
   };
 
   return (

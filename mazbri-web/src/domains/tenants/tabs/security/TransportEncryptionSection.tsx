@@ -319,7 +319,7 @@ export function TransportEncryptionSection({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => navigate("/control-panel/system?tab=license")}
+              onClick={() => navigate("/control-panel/system#license")}
             >
               {t("tenant.transportEncryption.actions.goRootPackage")}
             </Button>
@@ -545,7 +545,7 @@ export function TransportEncryptionSection({
         onClose={() => setRotateConfirmOpen(false)}
         onConfirm={() => void handleConfirmRotateKey()}
         loading={rotating}
-        danger={false}
+        danger
         title={t("tenant.transportEncryption.actions.rotateKey")}
         confirmLabel={t("tenant.transportEncryption.actions.rotateKey")}
         description={t("tenant.transportEncryption.messages.rotateKeyConfirm")}

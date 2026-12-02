@@ -1927,9 +1927,16 @@ export function ProductRoutesSection({
         open={Boolean(batchDeleteIds)}
         onClose={() => setBatchDeleteIds(null)}
         onConfirm={() => void handleConfirmBatchDelete()}
-        title={t("common.warning")}
-        description={t("common.actions.delete")}
-        confirmLabel={t("common.confirm")}
+        title={t("common.actions.delete")}
+        description={
+          batchDeleteIds
+            ? t("feedback.batch.confirmSelectedAction", {
+                action: t("common.actions.delete"),
+                count: batchDeleteIds.length,
+              })
+            : ""
+        }
+        confirmLabel={t("common.actions.delete")}
         cancelLabel={t("common.cancel")}
         loading={deleting}
       />

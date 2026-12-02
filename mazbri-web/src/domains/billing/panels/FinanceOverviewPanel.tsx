@@ -38,17 +38,13 @@ import { showErrorToast } from "@/utils/ui/message-guard";
 import { buildUniformCurrencyYAxisFormatter } from "../helpers/financeChartHelpers";
 
 export interface FinanceOverviewPanelProps {
-  active?: boolean;
   days?: number;
-  refreshSeconds?: number;
   reloadTick?: number;
   onLoadingChange?: (loading: boolean) => void;
 }
 
 export function FinanceOverviewPanel({
-  active = true,
   days = 30,
-  refreshSeconds = 60,
   reloadTick = 0,
   onLoadingChange,
 }: FinanceOverviewPanelProps) {
@@ -95,14 +91,6 @@ export function FinanceOverviewPanel({
     void reload();
     return () => abortRef.current?.abort();
   }, [reload, reloadTick]);
-
-  useEffect(() => {
-    if (!active || refreshSeconds <= 0) return;
-    const timer = window.setInterval(() => {
-      void reload();
-    }, refreshSeconds * 1000);
-    return () => window.clearInterval(timer);
-  }, [active, refreshSeconds, reload]);
 
   const costUnavailable =
     overview != null && overview.cost_status === "unavailable";
@@ -376,7 +364,7 @@ export function FinanceOverviewPanel({
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs text-foreground">
                 <thead>
-                  <tr className="border-b border-border bg-muted/45 text-muted-foreground">
+                  <tr className="border-b border-border-subtle text-muted-foreground">
                     <th className="h-8 px-3 text-left font-medium">
                       {t("ops.finance.tenantName")}
                     </th>
@@ -435,7 +423,7 @@ export function FinanceOverviewPanel({
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs text-foreground">
                 <thead>
-                  <tr className="border-b border-border bg-muted/45 text-muted-foreground">
+                  <tr className="border-b border-border-subtle text-muted-foreground">
                     <th className="h-8 px-3 text-left font-medium">
                       {t("ops.finance.productName")}
                     </th>
@@ -477,7 +465,7 @@ export function FinanceOverviewPanel({
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs text-foreground">
                 <thead>
-                  <tr className="border-b border-border bg-muted/45 text-muted-foreground">
+                  <tr className="border-b border-border-subtle text-muted-foreground">
                     <th className="h-8 px-3 text-left font-medium">
                       {t("ops.finance.supplierName")}
                     </th>
@@ -517,7 +505,7 @@ export function FinanceOverviewPanel({
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-xs text-foreground">
               <thead>
-                <tr className="border-b border-border bg-muted/45 text-muted-foreground">
+                <tr className="border-b border-border-subtle text-muted-foreground">
                   <th className="h-9 px-3 text-left font-medium whitespace-nowrap">
                     {t("ops.finance.tenantName")}
                   </th>

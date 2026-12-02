@@ -472,10 +472,15 @@ export function CertificatesPage() {
         open={Boolean(batchRevokeIds && batchRevokeIds.length > 0)}
         onClose={() => setBatchRevokeIds(null)}
         onConfirm={() => void handleConfirmBatchRevoke()}
-        title={t("common.warning")}
-        description={t("certificate.messages.revokeConfirm", {
-          name: `${batchRevokeIds?.length ?? 0}`,
-        })}
+        title={t("certificate.list.actions.revoke")}
+        description={
+          batchRevokeIds
+            ? t("feedback.batch.confirmSelectedAction", {
+                action: t("certificate.list.actions.revoke"),
+                count: batchRevokeIds.length,
+              })
+            : ""
+        }
         confirmLabel={t("certificate.messages.confirmRevoke")}
         cancelLabel={t("common.cancel")}
         danger

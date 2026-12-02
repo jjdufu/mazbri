@@ -22,11 +22,13 @@ import { getRoleLabel } from "@/utils/display-labels";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { encodeFilters } from "@/utils/list-query/serialize";
+import { isAdminRole } from "@/utils/ops/roles";
 import { logger } from "@/utils/sys/logger";
 import {
   showSuccessToast,
   showWarningToast,
 } from "@/utils/ui/message-guard";
+import { UserChangePasswordModal } from "./UserChangePasswordModal";
 import { UserCreateModal } from "./UserCreateModal";
 import { UserDetailDrawer } from "./UserDetailDrawer";
 
@@ -39,6 +41,9 @@ function roleBadgeVariant(role: string): "danger" | "xblue" | "neutral" {
 export function UsersPage() {
   const { t } = useT();
   const currentUserId = useAuthStore((s) => String(s.info.id ?? ""));
+  const currentUserRole = useAuthStore((s) => s.info.role);
+  const currentUsername = useAuthStore((s) => s.info.username ?? "");
+  const isCurrentSuperAdmin = isAdminRole(currentUserRole);
 
   const [rows, setRows] = useState<AdminUser[]>([]);
   const [total, setTotal] = useState(0);
@@ -52,6 +57,7 @@ export function UsersPage() {
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
+  const [changePwOpen, setChangePwOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [selectedAdmin, setSelectedAdmin] = useState<AdminUser | null>(null);
 
@@ -310,22 +316,32 @@ export function UsersPage() {
               },
             }}
             secondary={
-              row.role !== "R_ADMIN" && row.id !== currentUserId
-                ? [
-                    {
-                      key: "delete",
-                      label: t("common.actions.delete"),
-                      danger: true,
-                      onClick: () => setDeleteTarget(row),
-                    },
-                  ]
-                : []
+              row.role === "R_ADMIN"
+                ? isCurrentSuperAdmin && row.id === currentUserId
+                  ? [
+                      {
+                        key: "change-password",
+                        label: t("accountSecurity.password.title"),
+                        onClick: () => setChangePwOpen(true),
+                      },
+                    ]
+                  : []
+                : row.id !== currentUserId
+                  ? [
+                      {
+                        key: "delete",
+                        label: t("common.actions.delete"),
+                        danger: true,
+                        onClick: () => setDeleteTarget(row),
+                      },
+                    ]
+                  : []
             }
           />
         ),
       },
     ],
-    [t, currentUserId],
+    [t, currentUserId, isCurrentSuperAdmin],
   );
 
   const hasFilters = Boolean(appliedQ) || listFilters.length > 0;
@@ -431,6 +447,13 @@ export function UsersPage() {
         onDeleted={() => void loadData()}
       />
 
+      <UserChangePasswordModal
+        open={changePwOpen}
+        username={currentUsername}
+        onClose={() => setChangePwOpen(false)}
+        onSuccess={() => void loadData()}
+      />
+
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
@@ -439,7 +462,7 @@ export function UsersPage() {
         description={t("userManagement.messages.deleteUserConfirm", {
           username: deleteTarget?.username ?? "",
         })}
-        confirmLabel={t("common.confirm")}
+        confirmLabel={t("common.actions.delete")}
         cancelLabel={t("common.cancel")}
         danger
         loading={deleting}
@@ -450,8 +473,15 @@ export function UsersPage() {
         onClose={() => setBatchDeleteIds(null)}
         onConfirm={() => void handleConfirmBatchDelete()}
         title={t("common.actions.delete")}
-        description={t("common.confirmDelete")}
-        confirmLabel={t("common.confirm")}
+        description={
+          batchDeleteIds
+            ? t("feedback.batch.confirmSelectedAction", {
+                action: t("common.actions.delete"),
+                count: batchDeleteIds.length,
+              })
+            : ""
+        }
+        confirmLabel={t("common.actions.delete")}
         cancelLabel={t("common.cancel")}
         danger
         loading={deleting}

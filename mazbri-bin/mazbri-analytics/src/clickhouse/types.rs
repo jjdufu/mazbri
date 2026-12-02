@@ -246,6 +246,8 @@ pub struct CallHistogramRow {
     pub ts: u32,
     pub calls: u64,
     pub errors: u64,
+    pub avg_duration_us: f64,
+    pub p95_duration_us: f64,
 }
 
 /// `request_stage_logs` 阶段行。

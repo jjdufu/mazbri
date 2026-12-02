@@ -6,7 +6,6 @@ import { HealthPanel } from "./HealthPanel";
 
 export function NodesPage() {
   const { timeRange, setTimeRange } = useOpsTimeRangeUrl("1h");
-  const [refreshInterval, setRefreshInterval] = useState(30);
   const [reloadTick, setReloadTick] = useState(0);
 
   return (
@@ -15,8 +14,6 @@ export function NodesPage() {
         <OpsTimeBar
           value={timeRange}
           onChange={setTimeRange}
-          refreshInterval={refreshInterval}
-          onRefreshIntervalChange={setRefreshInterval}
           onRefresh={() => setReloadTick((v) => v + 1)}
         />
       </PageHeaderActions>

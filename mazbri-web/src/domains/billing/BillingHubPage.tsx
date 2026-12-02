@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router";
 import { BarChart3, CheckSquare, FileText } from "lucide-react";
 import { PageHeaderActions, PageHeaderTabs } from "@/components/layout";
 import { Select, Tabs, type SelectOptionItem, type TabOption } from "@/components/ui";
-import { AutoRefreshControl } from "@/domains/ops/shared/OpsTimeBar";
+import { RefreshButton } from "@/domains/ops/shared/OpsTimeBar";
 import { useT } from "@/locales";
 import { BillListPanel } from "./panels/BillListPanel";
 import { FinanceOverviewPanel } from "./panels/FinanceOverviewPanel";
@@ -25,7 +25,6 @@ export function BillingHubPage() {
   const activeTab = resolveTab(rawTab);
 
   const [overviewDays, setOverviewDays] = useState<number>(30);
-  const [overviewRefresh, setOverviewRefresh] = useState<number>(60);
   const [overviewReloadTick, setOverviewReloadTick] = useState<number>(0);
   const [overviewLoading, setOverviewLoading] = useState<boolean>(false);
 
@@ -125,12 +124,9 @@ export function BillingHubPage() {
               className="w-24"
               aria-label={t("ops.units.days")}
             />
-            <AutoRefreshControl
-              refreshInterval={overviewRefresh}
-              onRefreshIntervalChange={setOverviewRefresh}
+            <RefreshButton
               onRefresh={() => setOverviewReloadTick((n) => n + 1)}
               loading={overviewLoading}
-              includeFiveMinutes
             />
           </div>
         </PageHeaderActions>
@@ -143,9 +139,7 @@ export function BillingHubPage() {
           }
         >
           <FinanceOverviewPanel
-            active={activeTab === "overview"}
             days={overviewDays}
-            refreshSeconds={overviewRefresh}
             reloadTick={overviewReloadTick}
             onLoadingChange={setOverviewLoading}
           />

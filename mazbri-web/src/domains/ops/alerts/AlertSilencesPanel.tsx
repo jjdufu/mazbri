@@ -83,6 +83,11 @@ export function AlertSilencesPanel() {
     useState<AlertSilence | null>(null);
   const [deleteInhibitTarget, setDeleteInhibitTarget] =
     useState<AlertInhibit | null>(null);
+  const [toggleInhibitTarget, setToggleInhibitTarget] = useState<{
+    row: AlertInhibit;
+    enabled: boolean;
+  } | null>(null);
+  const [togglingInhibit, setTogglingInhibit] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const reloadSilences = useCallback(async () => {
@@ -198,7 +203,10 @@ export function AlertSilencesPanel() {
     }
   };
 
-  const handleToggleInhibit = async (row: AlertInhibit, nextEnabled: boolean) => {
+  const handleConfirmToggleInhibit = async () => {
+    if (!toggleInhibitTarget || togglingInhibit) return;
+    const { row, enabled: nextEnabled } = toggleInhibitTarget;
+    setTogglingInhibit(true);
     try {
       await updateAlertInhibit(row.id, {
         name: row.name,
@@ -208,9 +216,12 @@ export function AlertSilencesPanel() {
         enabled: nextEnabled,
       });
       showSuccessToast(t("common.success"));
+      setToggleInhibitTarget(null);
       await reloadInhibits();
     } catch (error) {
       if (isMfaStepUpCancelled(error)) return;
+    } finally {
+      setTogglingInhibit(false);
     }
   };
 
@@ -368,7 +379,9 @@ export function AlertSilencesPanel() {
             <Switch
               checked={row.enabled}
               aria-label={row.name}
-              onCheckedChange={(next) => void handleToggleInhibit(row, next)}
+              onCheckedChange={(next) =>
+                setToggleInhibitTarget({ row, enabled: next })
+              }
             />
           ) : (
             <StatusBadge status={row.enabled ? "ENABLED" : "DISABLED"} />
@@ -630,11 +643,49 @@ export function AlertSilencesPanel() {
       </FormModal>
 
       <ConfirmDialog
+        open={Boolean(toggleInhibitTarget)}
+        onClose={() => setToggleInhibitTarget(null)}
+        onConfirm={() => void handleConfirmToggleInhibit()}
+        title={
+          toggleInhibitTarget?.enabled
+            ? t("common.actions.enable")
+            : t("common.actions.disable")
+        }
+        description={
+          toggleInhibitTarget
+            ? toggleInhibitTarget.enabled
+              ? t("ops.alerts.inhibits.enableConfirm", {
+                  name: toggleInhibitTarget.row.name,
+                })
+              : t("ops.alerts.inhibits.disableConfirm", {
+                  name: toggleInhibitTarget.row.name,
+                })
+            : ""
+        }
+        confirmLabel={
+          toggleInhibitTarget?.enabled
+            ? t("common.actions.enable")
+            : t("common.actions.disable")
+        }
+        danger={toggleInhibitTarget ? !toggleInhibitTarget.enabled : false}
+        loading={togglingInhibit}
+      />
+
+      <ConfirmDialog
         open={Boolean(deleteSilenceTarget)}
         onClose={() => setDeleteSilenceTarget(null)}
         onConfirm={() => void confirmDeleteSilence()}
         title={t("common.delete")}
-        description={t("common.confirmDelete")}
+        description={
+          deleteSilenceTarget
+            ? t("ops.alerts.silences.deleteConfirm", {
+                matchers: formatAlertMatchers(
+                  deleteSilenceTarget.matchers,
+                  t("common.all"),
+                ),
+              })
+            : t("common.confirmDelete")
+        }
         confirmLabel={t("common.delete")}
         danger
         loading={deleting}
@@ -645,7 +696,13 @@ export function AlertSilencesPanel() {
         onClose={() => setDeleteInhibitTarget(null)}
         onConfirm={() => void confirmDeleteInhibit()}
         title={t("common.delete")}
-        description={t("common.confirmDelete")}
+        description={
+          deleteInhibitTarget
+            ? t("ops.alerts.inhibits.deleteConfirm", {
+                name: deleteInhibitTarget.name,
+              })
+            : t("common.confirmDelete")
+        }
         confirmLabel={t("common.delete")}
         danger
         loading={deleting}

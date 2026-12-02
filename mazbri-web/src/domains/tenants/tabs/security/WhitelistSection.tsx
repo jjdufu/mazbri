@@ -513,15 +513,20 @@ export function WhitelistSection({
       <div>
       {isCompactEmpty ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-xs text-muted-foreground">
-            {t("tenant.whitelist.emptyHint1")}
-          </span>
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <Badge variant="neutral">
+              {t("tenant.overview360.unlimited")}
+            </Badge>
+            <span className="text-xs text-muted-foreground">
+              {t("tenant.whitelist.emptyHint1")}
+            </span>
+          </div>
           {canWrite && (
             <div className="flex items-center gap-2 shrink-0">
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="xs"
                 onClick={() => setImportOpen(true)}
               >
                 <Upload className="h-3.5 w-3.5" />
@@ -529,8 +534,8 @@ export function WhitelistSection({
               </Button>
               <Button
                 type="button"
-                variant="primary"
-                size="sm"
+                variant="outline"
+                size="xs"
                 onClick={() => {
                   setIpText("");
                   setDescText("");
@@ -581,7 +586,7 @@ export function WhitelistSection({
                   <Button
                     type="button"
                     variant="outline"
-                    size="md"
+                    size="xs"
                     onClick={() => setImportOpen(true)}
                   >
                     <Upload className="h-3.5 w-3.5" />
@@ -589,8 +594,8 @@ export function WhitelistSection({
                   </Button>
                   <Button
                     type="button"
-                    variant="primary"
-                    size="md"
+                    variant="outline"
+                    size="xs"
                     onClick={() => {
                       setIpText("");
                       setDescText("");

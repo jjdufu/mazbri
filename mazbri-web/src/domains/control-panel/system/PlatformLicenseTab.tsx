@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Award,
+  ChevronDown,
   Download,
   FileKey2,
   FileText,
@@ -15,6 +16,8 @@ import {
 } from "@/api/authorizations";
 import {
   Button,
+  Card,
+  ConfirmDialog,
   DetailKeyValueGrid,
   EmptyState,
   SettingRow,
@@ -47,7 +50,15 @@ function mapLicenseStatusBadge(status: string): string {
   return status.toUpperCase();
 }
 
-export function PlatformLicenseTab() {
+export interface PlatformLicenseTabProps {
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+}
+
+export function PlatformLicenseTab({
+  expanded = false,
+  onExpandedChange,
+}: PlatformLicenseTabProps) {
   const { t } = useT();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -59,6 +70,7 @@ export function PlatformLicenseTab() {
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [confirmReplaceOpen, setConfirmReplaceOpen] = useState(false);
 
   const loadStatus = useCallback(
     async (withSpinner = true) => {
@@ -93,7 +105,7 @@ export function PlatformLicenseTab() {
     setPackageFile(file);
   };
 
-  const handleImport = async () => {
+  const executeImport = async () => {
     if (importing) return;
     let file = packageFile;
     const rawText = licenseText.trim();
@@ -112,6 +124,7 @@ export function PlatformLicenseTab() {
       await importLicense(file);
       setPackageFile(null);
       setLicenseText("");
+      setConfirmReplaceOpen(false);
       await loadStatus(false);
       showSuccessToast(
         t("certificate.authorizationManagement.license.importSuccess"),
@@ -123,6 +136,21 @@ export function PlatformLicenseTab() {
     } finally {
       setImporting(false);
     }
+  };
+
+  const handleImport = () => {
+    if (importing) return;
+    if (!packageFile && !licenseText.trim()) {
+      showWarningToast(
+        t("certificate.authorizationManagement.license.selectFile"),
+      );
+      return;
+    }
+    if (summary?.status === "active") {
+      setConfirmReplaceOpen(true);
+      return;
+    }
+    void executeImport();
   };
 
   const handleExportRequest = async () => {
@@ -240,8 +268,63 @@ export function PlatformLicenseTab() {
   const importDisabled =
     (!packageFile && !licenseText.trim()) || importing;
 
+  const headerStatusLabel = summary
+    ? summary.status === "active"
+      ? t("certificate.authorizationManagement.status.active")
+      : summary.status === "grace"
+        ? t("certificate.authorizationManagement.status.grace")
+        : summary.status === "expired"
+          ? t("certificate.authorizationManagement.status.expired")
+          : summary.status === "invalid"
+            ? t("certificate.authorizationManagement.status.invalid")
+            : summary.status === "pending"
+              ? t("certificate.authorizationManagement.status.pending")
+              : summary.status === "unconfigured"
+                ? t("certificate.authorizationManagement.status.unconfigured")
+                : getStatusLabel(summary.status)
+    : null;
+
   return (
-    <SettingsSectionLayout testId="platform-license-tab" columns={2}>
+    <section
+      className="border-t border-border pt-6"
+      data-testid="platform-license-tab"
+    >
+      <Card className="overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          data-testid="platform-license-toggle"
+          onClick={() => onExpandedChange?.(!expanded)}
+          className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-hover-bg cursor-pointer"
+        >
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <Award className="h-4 w-4 text-primary shrink-0" />
+            <h2 className="text-sm font-semibold text-foreground">
+              {t("systemSettings.tabs.license")}
+            </h2>
+            {summary && headerStatusLabel && (
+              <StatusBadge
+                status={mapLicenseStatusBadge(summary.status)}
+                label={headerStatusLabel}
+              />
+            )}
+            {summary?.expiresAt && (
+              <span className="text-xs font-mono-tech text-muted-foreground tabular-nums">
+                {formatDateTime(summary.expiresAt)}
+              </span>
+            )}
+          </div>
+          <ChevronDown
+            className={cn(
+              "h-4 w-4 text-muted-foreground shrink-0 transition-transform duration-150",
+              expanded && "rotate-180",
+            )}
+          />
+        </button>
+
+        {expanded && (
+          <div className="border-t border-border-subtle p-4">
+            <SettingsSectionLayout columns={2}>
       <SettingsSectionCard
         title={t("certificate.authorizationManagement.sections.import")}
         icon={<FileKey2 className="h-4 w-4" />}
@@ -330,7 +413,7 @@ export function PlatformLicenseTab() {
             size="md"
             loading={importing}
             disabled={importDisabled}
-            onClick={() => void handleImport()}
+            onClick={handleImport}
             data-testid="license-import-btn"
           >
             <Upload className="h-3.5 w-3.5" />
@@ -385,6 +468,22 @@ export function PlatformLicenseTab() {
           />
         )}
       </SettingsSectionCard>
-    </SettingsSectionLayout>
+            </SettingsSectionLayout>
+          </div>
+        )}
+      </Card>
+
+      <ConfirmDialog
+        open={confirmReplaceOpen}
+        onClose={() => setConfirmReplaceOpen(false)}
+        onConfirm={() => void executeImport()}
+        title={t("certificate.authorizationManagement.license.importLicense")}
+        description={t("certificate.authorizationManagement.license.replaceConfirm")}
+        confirmLabel={t("common.confirm")}
+        cancelLabel={t("common.cancel")}
+        danger
+        loading={importing}
+      />
+    </section>
   );
 }

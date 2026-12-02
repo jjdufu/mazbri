@@ -624,7 +624,13 @@ export function AuthorizationListTab({
         onClose={() => setRevokeTarget(null)}
         onConfirm={() => void handleConfirmRevoke()}
         title={t("authorization.list.actions.revoke")}
-        description={t("authorization.list.revokeConfirm")}
+        description={
+          revokeTarget
+            ? t("authorization.list.revokeNamedConfirm", {
+                name: `${revokeTarget.tenant_name || revokeTarget.tenant_code} / ${revokeTarget.product_name || revokeTarget.product_code}`,
+              })
+            : t("authorization.list.revokeConfirm")
+        }
         confirmLabel={t("authorization.list.actions.revoke")}
         cancelLabel={t("common.cancel")}
         loading={revoking}
@@ -635,7 +641,14 @@ export function AuthorizationListTab({
         onClose={() => setBatchRevokeIds(null)}
         onConfirm={() => void handleConfirmBatchRevoke()}
         title={t("authorization.list.actions.batchRevoke")}
-        description={t("authorization.list.revokeConfirm")}
+        description={
+          batchRevokeIds
+            ? t("feedback.batch.confirmSelectedAction", {
+                action: t("authorization.list.actions.revoke"),
+                count: batchRevokeIds.length,
+              })
+            : ""
+        }
         confirmLabel={t("authorization.list.actions.batchRevoke")}
         cancelLabel={t("common.cancel")}
         loading={revoking}

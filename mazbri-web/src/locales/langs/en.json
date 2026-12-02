@@ -1119,7 +1119,8 @@
       "retrySuccess": "Requeued successfully",
       "retryFailed": "Retry failed",
       "createFailed": "Creation failed",
-      "noAuthorizedProducts": "No authorized products for this tenant"
+      "noAuthorizedProducts": "No authorized products for this tenant",
+      "retryConfirm": "Retry callback delivery for event \"{eventId}\"? This will immediately send a webhook request to the tenant endpoint."
     },
     "fields": {
       "addTitle": "New Callback Subscription",
@@ -2074,7 +2075,8 @@
           "pending": "The license is not yet effective.",
           "invalid": "The license is invalid.",
           "unconfigured": "No license has been imported."
-        }
+        },
+        "replaceConfirm": "An active license is currently installed. Importing will replace it immediately. Continue?"
       },
       "filePicker": {
         "title": "Select or drop .jws license file",
@@ -2584,7 +2586,9 @@
       "deleteSystemAdminBlocked": "Super administrator accounts cannot be deleted",
       "systemAdminDeleteBlocked": "Super administrator accounts cannot be deleted",
       "deleteUserConfirm": "Are you sure you want to delete user \"{username}\"?",
-      "deleteAdminConfirm": "Are you sure you want to delete administrator \"{username}\"?"
+      "deleteAdminConfirm": "Are you sure you want to delete administrator \"{username}\"?",
+      "enableUserConfirm": "Enable admin \"{username}\"?",
+      "disableUserConfirm": "Disable admin \"{username}\"? Console access will be revoked immediately."
     }
   },
   "supplier": {
@@ -3397,7 +3401,7 @@
     "overrideExceedsPlan": "Override for \"{path}\" ({limit} QPS) exceeds global QPS ({planQps}). Lower it before saving.",
     "overrideInvalidLimit": "Override for \"{path}\" has an invalid limit",
     "clientIpHint": "",
-    "bandwidthHint": "",
+    "bandwidthHint": "0 for unlimited",
     "enforcementNotice": "",
     "opsTitle": "Commands",
     "opsHint": "",
@@ -3507,7 +3511,8 @@
         "batchRevoke": "Revoke Authorization",
         "viewTenant": "Tenant",
         "viewProduct": "Product"
-      }
+      },
+      "revokeNamedConfirm": "Revoke product authorization for \"{name}\"? Calls will be rejected immediately."
     },
     "config": {
       "title": "Authorization / Subscription Config",
@@ -3644,7 +3649,9 @@
       "filtered": "No matching products found"
     },
     "messages": {
-      "deleteProductConfirm": "Are you sure you want to delete product \"{name}\"?"
+      "deleteProductConfirm": "Are you sure you want to delete product \"{name}\"?",
+      "enableProductConfirm": "Enable product \"{name}\"?",
+      "disableProductConfirm": "Disable product \"{name}\"? Authorized tenants will no longer be able to call this product."
     }
   },
   "table": {
@@ -4535,14 +4542,6 @@
         "custom": "Custom"
       }
     },
-    "autoRefresh": {
-      "label": "Auto refresh interval",
-      "refreshNow": "Refresh now",
-      "off": "Off",
-      "tenSeconds": "10s",
-      "thirtySeconds": "30s",
-      "oneMinute": "1m"
-    },
     "overview": {
       "loadFailed": "Failed to load ops metrics",
       "viewerSlim": "Slim overview: billing and admin drills are hidden by role",
@@ -4841,7 +4840,9 @@
         "summary": "{total} calls · {errors} errors · bucket {bucket}",
         "brushHint": "Brush horizontally on the chart to narrow the time range",
         "resetZoom": "Reset zoom",
-        "loadFailed": "Failed to load call distribution"
+        "loadFailed": "Failed to load call distribution",
+        "avgLatency": "Avg latency",
+        "p95Latency": "P95 latency"
       },
       "stages": {
         "placeholder": "Enter a request_id or trace_id",
@@ -5060,7 +5061,9 @@
         "notifyOff": "Off (UI only)",
         "conditionImmediate": "Immediate",
         "conditionFor": "For {duration}",
-        "conditionSloBurn": "Burn firing"
+        "conditionSloBurn": "Burn firing",
+        "enableConfirm": "Enable alert rule \"{name}\"?",
+        "disableConfirm": "Disable alert rule \"{name}\"? Evaluation and notifications for this rule will pause."
       },
       "silenced": "Silenced",
       "inhibited": "Inhibited",
@@ -5072,7 +5075,8 @@
         "createdBy": "Created by",
         "comment": "Comment",
         "startsAt": "Starts",
-        "endsAt": "Ends"
+        "endsAt": "Ends",
+        "deleteConfirm": "Delete silence \"{matchers}\"? Matching alerts will resume notifying."
       },
       "inhibits": {
         "title": "Inhibit rules",
@@ -5080,7 +5084,10 @@
         "name": "Name",
         "source": "Source",
         "target": "Target",
-        "equal": "Equal labels"
+        "equal": "Equal labels",
+        "enableConfirm": "Enable inhibit rule \"{name}\"?",
+        "disableConfirm": "Disable inhibit rule \"{name}\"?",
+        "deleteConfirm": "Delete inhibit rule \"{name}\"? Suppressed alerts will resume firing."
       },
       "relatedChanges": "Related changes",
       "noRelatedChanges": "No related changes"

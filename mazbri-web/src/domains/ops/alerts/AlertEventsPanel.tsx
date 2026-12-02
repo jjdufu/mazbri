@@ -54,7 +54,7 @@ import {
   isTraceExpired,
 } from "@/utils/ops/trace-link";
 import { showErrorToast, showSuccessToast } from "@/utils/ui/message-guard";
-import { AutoRefreshControl } from "../shared/OpsTimeBar";
+import { RefreshButton } from "../shared/OpsTimeBar";
 import { toLocationHref, useOpsRole } from "../shared/opsHelpers";
 
 function severityStatusKey(severity: string): string {
@@ -77,7 +77,6 @@ export function AlertEventsPanel() {
 
   const [keyword, setKeyword] = useState("");
   const [listFilters, setListFilters] = useState<ListFilter[]>([]);
-  const [refreshInterval, setRefreshInterval] = useState(30);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
@@ -150,15 +149,6 @@ export function AlertEventsPanel() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  useEffect(() => {
-    if (!refreshInterval || refreshInterval <= 0) return;
-    const timer = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      void load();
-    }, refreshInterval * 1000);
-    return () => window.clearInterval(timer);
-  }, [refreshInterval, load]);
 
   const filteredRows = useMemo(() => {
     const q = keyword.trim().toLowerCase();
@@ -544,9 +534,7 @@ export function AlertEventsPanel() {
           </div>
         }
         actions={
-          <AutoRefreshControl
-            refreshInterval={refreshInterval}
-            onRefreshIntervalChange={setRefreshInterval}
+          <RefreshButton
             onRefresh={() => void load()}
             loading={loading}
           />
