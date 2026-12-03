@@ -860,14 +860,14 @@ export function CertificateDetailDrawer({
         cancelLabel={t("common.cancel")}
         submitting={renewing}
       >
-        <FormField label={t("certificate.issueDialog.validity")}>
+        <FormField label={t("certificate.issueDialog.validityDaysLabel")}>
           <NumberInput
             value={renewDays}
             min={1}
             max={36135}
             step={1}
             onChange={setRenewDays}
-            aria-label={t("certificate.issueDialog.validity")}
+            aria-label={t("certificate.issueDialog.validityDaysLabel")}
           />
         </FormField>
       </FormModal>

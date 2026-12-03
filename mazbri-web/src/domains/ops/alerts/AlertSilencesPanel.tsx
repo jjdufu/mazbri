@@ -548,7 +548,7 @@ export function AlertSilencesPanel() {
         onClose={() => setSilenceModalOpen(false)}
         onSubmit={handleSaveSilence}
         title={t("ops.alerts.silences.create")}
-        size="md"
+        size="sm"
         submitting={savingSilence}
       >
         <FormField label={t("ops.alerts.silences.matchers")} required>
@@ -574,6 +574,7 @@ export function AlertSilencesPanel() {
           <Input
             value={silenceComment}
             onChange={(e) => setSilenceComment(e.target.value)}
+            placeholder={t("ops.alerts.silences.commentPlaceholder")}
           />
         </FormField>
       </FormModal>
@@ -588,7 +589,7 @@ export function AlertSilencesPanel() {
             ? t("common.actions.edit")
             : t("ops.alerts.inhibits.create")
         }
-        size="md"
+        size="sm"
         submitting={savingInhibit}
       >
         <FormField label={t("ops.alerts.inhibits.name")} required>

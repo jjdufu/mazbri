@@ -125,7 +125,7 @@ export function ImportConfigModal({
       onClose={onClose}
       onSubmit={handleSubmit}
       title={t("configCenter.importDialog.title")}
-      size="md"
+      size="sm"
       submitLabel={t("configCenter.importDialog.confirm")}
       cancelLabel={t("common.cancel")}
       submitting={importing}

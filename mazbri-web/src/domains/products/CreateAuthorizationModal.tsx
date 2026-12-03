@@ -164,7 +164,7 @@ export function CreateAuthorizationModal({
       onClose={onClose}
       onSubmit={handleSubmit}
       title={t("authorization.grantDialog.title")}
-      size="md"
+      size="sm"
       submitLabel={t("authorization.grantDialog.confirm")}
       cancelLabel={t("common.cancel")}
       submitting={saving}

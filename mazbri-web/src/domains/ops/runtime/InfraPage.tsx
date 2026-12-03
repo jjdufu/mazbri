@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { PageHeaderActions, PageHeaderTabs } from "@/components/layout";
 import { Tabs, type TabOption } from "@/components/ui";
 import { useT } from "@/locales";
+import type { ServiceNodeInstance } from "@/types/api/monitoring";
 import {
   MERGED_DEFAULT_TAB,
   getMergedRouteTabs,
@@ -32,12 +33,19 @@ export function InfraPage() {
   const { isAdmin } = useOpsRole();
   const { timeRange, setTimeRange } = useOpsTimeRangeUrl("1h");
   const [reloadTick, setReloadTick] = useState(0);
-  const [selectedNode, setSelectedNode] = useState<string | null>(
+  const [selectedNode, setSelectedNodeState] = useState<string | null>(
     () => searchParams.get("service")?.trim() || null,
   );
+  const [selectedInstance, setSelectedInstance] = useState<string | null>(null);
+  const [nodeInstances, setNodeInstances] = useState<ServiceNodeInstance[]>([]);
   const [selectedMiddleware, setSelectedMiddleware] = useState<string | null>(
     null,
   );
+
+  const setSelectedNode = useCallback((next: string | null) => {
+    setSelectedNodeState(next);
+    setSelectedInstance(null);
+  }, []);
 
   const tabDefs = useMemo(
     () =>
@@ -90,9 +98,15 @@ export function InfraPage() {
             reloadTick={reloadTick}
             selectedService={selectedNode}
             onSelectService={setSelectedNode}
+            selectedInstance={selectedInstance}
+            onSelectInstance={setSelectedInstance}
+            onInstancesChange={setNodeInstances}
           />
           <AppNodeMetricsPanel
             selectedService={selectedNode}
+            selectedInstance={selectedInstance}
+            onSelectInstance={setSelectedInstance}
+            instances={nodeInstances}
             timeRange={timeRange}
             reloadTick={reloadTick}
           />

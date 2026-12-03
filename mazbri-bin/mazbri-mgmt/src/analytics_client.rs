@@ -241,6 +241,7 @@ impl AnalyticsHttpClient {
         end: i64,
         step: Option<u64>,
         service: Option<&str>,
+        instance: Option<&str>,
     ) -> AnalyticsResult<serde_json::Value> {
         let mut params = vec![
             ("metric", metric.to_string()),
@@ -252,6 +253,9 @@ impl AnalyticsHttpClient {
         }
         if let Some(service) = service {
             params.push(("service", service.to_string()));
+        }
+        if let Some(instance) = instance {
+            params.push(("instance", instance.to_string()));
         }
         self.get_json("/api/v1/metrics/timeseries", &params).await
     }

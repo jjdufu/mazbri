@@ -1369,11 +1369,8 @@ export function ProductRoutesSection({
         size="lg"
         testId="route-bindings-modal"
       >
-        <div className="flex items-center justify-between gap-2 pb-2">
-          <span className="text-xs font-medium text-foreground">
-            {currentRuleTitle}
-          </span>
-          {canWrite && (
+        {canWrite && (
+          <div className="flex items-center justify-end pb-1">
             <Button
               type="button"
               variant="primary"
@@ -1384,8 +1381,8 @@ export function ProductRoutesSection({
               <Plus className="h-3.5 w-3.5" />
               {t("routes.actions.addUpstreamBinding")}
             </Button>
-          )}
-        </div>
+          </div>
+        )}
 
         <div className="overflow-x-auto rounded-lg border border-border">
           <table className="w-full border-collapse text-xs">
@@ -1627,6 +1624,8 @@ export function ProductRoutesSection({
           <div className="space-y-2.5">
             <SegmentedControl
               value={routeForm.effective_mode}
+              fullWidth
+              className="w-full"
               onChange={(next) =>
                 setRouteForm((prev) => ({
                   ...prev,
@@ -1696,31 +1695,29 @@ export function ProductRoutesSection({
               />
             </FormField>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <FormField label={t("routes.fields.timeoutMs")}>
-                <NumberInput
-                  value={routeForm.timeout_ms}
-                  min={100}
-                  step={100}
-                  onChange={(val) =>
-                    setRouteForm((prev) => ({ ...prev, timeout_ms: val }))
-                  }
-                  aria-label={t("routes.fields.timeoutMs")}
-                />
-              </FormField>
+            <FormField label={t("routes.fields.timeoutMs")}>
+              <NumberInput
+                value={routeForm.timeout_ms}
+                min={100}
+                step={100}
+                onChange={(val) =>
+                  setRouteForm((prev) => ({ ...prev, timeout_ms: val }))
+                }
+                aria-label={t("routes.fields.timeoutMs")}
+              />
+            </FormField>
 
-              <FormField label={t("routes.fields.maxRetries")}>
-                <NumberInput
-                  value={routeForm.max_retries}
-                  min={0}
-                  step={1}
-                  onChange={(val) =>
-                    setRouteForm((prev) => ({ ...prev, max_retries: val }))
-                  }
-                  aria-label={t("routes.fields.maxRetries")}
-                />
-              </FormField>
-            </div>
+            <FormField label={t("routes.fields.maxRetries")}>
+              <NumberInput
+                value={routeForm.max_retries}
+                min={0}
+                step={1}
+                onChange={(val) =>
+                  setRouteForm((prev) => ({ ...prev, max_retries: val }))
+                }
+                aria-label={t("routes.fields.maxRetries")}
+              />
+            </FormField>
           </div>
         )}
       </FormModal>

@@ -461,51 +461,45 @@ export function ProductsTab({ tenantCode, onTotalChange }: ProductsTabProps) {
           />
         </FormField>
 
-        <div className="divide-y divide-border-subtle/55 pt-1">
-          <div className="pb-3">
-            <SettingRow
-              layout="inline"
-              label={t("tenant.products.unitPriceHeader")}
-              htmlFor="grant-product-unit-price"
-              required
-              error={grantErrors.unit_price}
-            >
-              <Input
-                id="grant-product-unit-price"
-                value={grantUnitPrice}
-                onChange={(e) => {
-                  setGrantUnitPrice(e.target.value);
-                  if (grantErrors.unit_price) {
-                    setGrantErrors((prev) => ({
-                      ...prev,
-                      unit_price: undefined,
-                    }));
-                  }
-                }}
-                placeholder={t(
-                  "tenant.products.grantDialog.unitPricePlaceholder",
-                )}
-                className="w-36 font-mono-tech tabular-nums"
-              />
-            </SettingRow>
-          </div>
+        <FormField
+          label={t("tenant.products.unitPriceHeader")}
+          htmlFor="grant-product-unit-price"
+          required
+          error={grantErrors.unit_price}
+        >
+          <Input
+            id="grant-product-unit-price"
+            inputMode="decimal"
+            value={grantUnitPrice}
+            onChange={(e) => {
+              setGrantUnitPrice(e.target.value);
+              if (grantErrors.unit_price) {
+                setGrantErrors((prev) => ({
+                  ...prev,
+                  unit_price: undefined,
+                }));
+              }
+            }}
+            placeholder={t(
+              "tenant.products.grantDialog.unitPricePlaceholder",
+            )}
+            className="font-mono-tech tabular-nums"
+          />
+        </FormField>
 
-          <div className="pt-3">
-            <SettingRow
-              layout="inline"
-              label={t("tenant.products.grantDialog.cbProFallback")}
-              hint={t("tenant.products.cbProHint")}
-              dimmed={!selectedGrantProduct?.cb_pro_enabled}
-            >
-              <Switch
-                checked={grantCbProFallback}
-                disabled={!selectedGrantProduct?.cb_pro_enabled}
-                onCheckedChange={setGrantCbProFallback}
-                aria-label={t("tenant.products.grantDialog.cbProFallback")}
-              />
-            </SettingRow>
-          </div>
-        </div>
+        <SettingRow
+          layout="inline"
+          label={t("tenant.products.grantDialog.cbProFallback")}
+          hint={t("tenant.products.cbProHint")}
+          dimmed={!selectedGrantProduct?.cb_pro_enabled}
+        >
+          <Switch
+            checked={grantCbProFallback}
+            disabled={!selectedGrantProduct?.cb_pro_enabled}
+            onCheckedChange={setGrantCbProFallback}
+            aria-label={t("tenant.products.grantDialog.cbProFallback")}
+          />
+        </SettingRow>
       </FormModal>
 
       <AuthorizationConfigModal

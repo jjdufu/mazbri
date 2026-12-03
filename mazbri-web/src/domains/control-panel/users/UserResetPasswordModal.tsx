@@ -134,53 +134,53 @@ export function UserResetPasswordModal({
         htmlFor="reset-user-password"
         required
         error={error}
-      >
-        <div className="flex items-center gap-1.5">
-          <div className="flex-1 min-w-0">
-            <PasswordInput
-              id="reset-user-password"
-              value={newPassword}
-              onChange={(e) => {
-                setNewPassword(e.target.value);
-                setError(undefined);
-              }}
-              autoComplete="new-password"
-            />
-          </div>
-          <Tooltip
-            content={t(
-              "userManagement.resetPasswordDialog.actions.regeneratePassword",
-            )}
-          >
-            <IconButton
-              aria-label={t(
+        action={
+          <>
+            <Tooltip
+              content={t(
                 "userManagement.resetPasswordDialog.actions.regeneratePassword",
               )}
-              onClick={() => void handleRegenerate()}
-              className="border border-border bg-card"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-            </IconButton>
-          </Tooltip>
-          <Tooltip
-            content={t(
-              "userManagement.resetPasswordDialog.actions.copyPassword",
-            )}
-          >
-            <IconButton
-              disabled={!newPassword}
-              aria-label={t(
+              <IconButton
+                size="sm"
+                aria-label={t(
+                  "userManagement.resetPasswordDialog.actions.regeneratePassword",
+                )}
+                onClick={() => void handleRegenerate()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </IconButton>
+            </Tooltip>
+            <Tooltip
+              content={t(
                 "userManagement.resetPasswordDialog.actions.copyPassword",
               )}
-              onClick={() => {
-                if (newPassword) void copyWithFeedback(newPassword);
-              }}
-              className="border border-border bg-card"
             >
-              <Copy className="h-3.5 w-3.5" />
-            </IconButton>
-          </Tooltip>
-        </div>
+              <IconButton
+                size="sm"
+                disabled={!newPassword}
+                aria-label={t(
+                  "userManagement.resetPasswordDialog.actions.copyPassword",
+                )}
+                onClick={() => {
+                  if (newPassword) void copyWithFeedback(newPassword);
+                }}
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </IconButton>
+            </Tooltip>
+          </>
+        }
+      >
+        <PasswordInput
+          id="reset-user-password"
+          value={newPassword}
+          onChange={(e) => {
+            setNewPassword(e.target.value);
+            setError(undefined);
+          }}
+          autoComplete="new-password"
+        />
       </FormField>
 
       <SwitchGrid

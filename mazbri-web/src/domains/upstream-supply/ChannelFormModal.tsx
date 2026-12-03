@@ -269,7 +269,7 @@ export function ChannelFormModal({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <FormField
-          label={t("channels.fields.costPrice")}
+          label={t("channels.fields.costPriceWithUnit")}
           htmlFor="channel-cost-price"
           required
           error={errors.cost_price}

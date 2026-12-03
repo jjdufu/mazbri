@@ -305,49 +305,49 @@ export function UserCreateModal({
         htmlFor="create-user-password"
         required
         error={errors.password}
-      >
-        <div className="flex items-center gap-1.5">
-          <div className="flex-1 min-w-0">
-            <PasswordInput
-              id="create-user-password"
-              value={form.password}
-              onChange={(e) => {
-                setForm((prev) => ({ ...prev, password: e.target.value }));
-                setErrors((prev) => ({ ...prev, password: undefined }));
-              }}
-              autoComplete="new-password"
-            />
-          </div>
-          <Tooltip
-            content={t(
-              "userManagement.createDialog.actions.regeneratePassword",
-            )}
-          >
-            <IconButton
-              aria-label={t(
+        action={
+          <>
+            <Tooltip
+              content={t(
                 "userManagement.createDialog.actions.regeneratePassword",
               )}
-              onClick={() => void handleRegenerate()}
-              className="border border-border bg-card"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-            </IconButton>
-          </Tooltip>
-          <Tooltip
-            content={t("userManagement.createDialog.actions.copyPassword")}
-          >
-            <IconButton
-              disabled={!form.password}
-              aria-label={t("userManagement.createDialog.actions.copyPassword")}
-              onClick={() => {
-                if (form.password) void copyWithFeedback(form.password);
-              }}
-              className="border border-border bg-card"
+              <IconButton
+                size="sm"
+                aria-label={t(
+                  "userManagement.createDialog.actions.regeneratePassword",
+                )}
+                onClick={() => void handleRegenerate()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </IconButton>
+            </Tooltip>
+            <Tooltip
+              content={t("userManagement.createDialog.actions.copyPassword")}
             >
-              <Copy className="h-3.5 w-3.5" />
-            </IconButton>
-          </Tooltip>
-        </div>
+              <IconButton
+                size="sm"
+                disabled={!form.password}
+                aria-label={t("userManagement.createDialog.actions.copyPassword")}
+                onClick={() => {
+                  if (form.password) void copyWithFeedback(form.password);
+                }}
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </IconButton>
+            </Tooltip>
+          </>
+        }
+      >
+        <PasswordInput
+          id="create-user-password"
+          value={form.password}
+          onChange={(e) => {
+            setForm((prev) => ({ ...prev, password: e.target.value }));
+            setErrors((prev) => ({ ...prev, password: undefined }));
+          }}
+          autoComplete="new-password"
+        />
       </FormField>
 
       <SwitchGrid

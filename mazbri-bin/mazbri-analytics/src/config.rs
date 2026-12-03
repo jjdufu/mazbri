@@ -255,6 +255,14 @@ impl ValidateConfig for AnalyticsConfig {
             slo.validate()
                 .map_err(|e| anyhow::anyhow!("slo: {e}"))?;
         }
+        for target in &self.metrics_targets {
+            if target.resolved_endpoints().is_empty() {
+                anyhow::bail!(
+                    "metrics_targets[{}] 至少需要配置 endpoint 或 endpoints",
+                    target.key.as_str()
+                );
+            }
+        }
         if let Some(ref alerting) = self.alerting {
             alerting
                 .validate()
@@ -270,6 +278,27 @@ pub struct ServiceMetricTargetConfig {
     /// 规范服务名，反序列化时即校验
     pub key: Identity,
     pub name: String,
-    /// 指标抓取地址（与 vector `prometheus_scrape` 目标一致），端口由此解析
-    pub endpoint: String,
+    /// 单节点指标抓取地址（兼容单实例配置）
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// 多节点指标抓取地址列表（与 vector `prometheus_scrape` 目标一致）
+    #[serde(default)]
+    pub endpoints: Vec<String>,
+}
+
+impl ServiceMetricTargetConfig {
+    #[must_use]
+    pub fn resolved_endpoints(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(ep) = self.endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            out.push(ep.to_owned());
+        }
+        for ep in &self.endpoints {
+            let trimmed = ep.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_owned());
+            }
+        }
+        out
+    }
 }

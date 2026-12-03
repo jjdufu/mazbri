@@ -10,11 +10,12 @@ import {
   isMetricSeriesEmpty,
   isMetricSeriesZeroOrEmpty,
 } from "@/components/charts";
-import { LazyMountSection } from "@/components/ui";
+import { LazyMountSection, cn } from "@/components/ui";
 import { useT } from "@/locales";
 import type {
   MetricCatalogItem,
   MetricSeries,
+  ServiceNodeInstance,
 } from "@/types/api/monitoring";
 import {
   buildChangeAnnotations,
@@ -35,12 +36,18 @@ const USE_METRIC_KEYS = [
 
 export interface AppNodeMetricsPanelProps {
   selectedService: string | null;
+  selectedInstance?: string | null;
+  onSelectInstance?: (next: string | null) => void;
+  instances?: readonly ServiceNodeInstance[];
   timeRange: TimeRangeValue;
   reloadTick: number;
 }
 
 export function AppNodeMetricsPanel({
   selectedService,
+  selectedInstance = null,
+  onSelectInstance,
+  instances = [],
   timeRange,
   reloadTick,
 }: AppNodeMetricsPanelProps) {
@@ -114,6 +121,7 @@ export function AppNodeMetricsPanel({
   }, [isBiz, timeRange.start, timeRange.end, reloadTick]);
 
   const serviceKey = (selectedService ?? "").trim();
+  const instanceParam = (selectedInstance ?? "").trim() || undefined;
 
   const specificPrefix = useMemo(() => {
     const key = serviceKey.replace(/^mazbri-/, "").replace(/-/g, "_");
@@ -161,15 +169,36 @@ export function AppNodeMetricsPanel({
             ? Promise.resolve({ metrics: catalogCacheRef.current })
             : fetchMetricsCatalog().catch(() => ({ metrics: [] })),
           fetchMetricTimeseries(
-            { metric: "service_qps", start, end, step, service: serviceKey },
+            {
+              metric: "service_qps",
+              start,
+              end,
+              step,
+              service: serviceKey,
+              instance: instanceParam,
+            },
             ctrl.signal,
           ).catch(() => null),
           fetchMetricTimeseries(
-            { metric: "error_rate", start, end, step, service: serviceKey },
+            {
+              metric: "service_error_rate",
+              start,
+              end,
+              step,
+              service: serviceKey,
+              instance: instanceParam,
+            },
             ctrl.signal,
           ).catch(() => null),
           fetchMetricTimeseries(
-            { metric: "p95_latency_ms", start, end, step, service: serviceKey },
+            {
+              metric: "p95_latency_ms",
+              start,
+              end,
+              step,
+              service: serviceKey,
+              instance: instanceParam,
+            },
             ctrl.signal,
           ).catch(() => null),
         ]);
@@ -201,7 +230,14 @@ export function AppNodeMetricsPanel({
             const item = allSecondary[cursor++];
             if (!item) break;
             const data = await fetchMetricTimeseries(
-              { metric: item.key, start, end, step, service: serviceKey },
+              {
+                metric: item.key,
+                start,
+                end,
+                step,
+                service: serviceKey,
+                instance: instanceParam,
+              },
               ctrl.signal,
             ).catch(() => null);
             results.set(item.key, data);
@@ -233,7 +269,15 @@ export function AppNodeMetricsPanel({
     })();
 
     return () => ctrl.abort();
-  }, [serviceKey, isAdmin, timeRange.start, timeRange.end, specificPrefix, reloadTick]);
+  }, [
+    serviceKey,
+    instanceParam,
+    isAdmin,
+    timeRange.start,
+    timeRange.end,
+    specificPrefix,
+    reloadTick,
+  ]);
 
   const redHasNoTraffic =
     isMetricSeriesZeroOrEmpty(qpsSeries) &&
@@ -269,9 +313,64 @@ export function AppNodeMetricsPanel({
       {serviceKey && isAdmin && (
         <>
           <section className="space-y-2.5">
-            <h2 className="text-sm font-semibold text-foreground">
-              {t("ops.services.detail.redTitle")} · {serviceKey}
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-foreground">
+                {t("ops.services.detail.redTitle")} · {serviceKey}
+              </h2>
+              {instances.length > 0 && onSelectInstance && (
+                <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => onSelectInstance(null)}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer",
+                      !selectedInstance
+                        ? "bg-card text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {t("ops.services.instanceFilterAll")}
+                  </button>
+                  {instances.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectInstance("*")}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer",
+                        selectedInstance === "*"
+                          ? "bg-card text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {t("ops.services.instanceCompare")}
+                    </button>
+                  )}
+                  {instances.map((inst) => {
+                    const active = selectedInstance === inst.instance;
+                    const label = inst.node_ip
+                      ? `${inst.node_ip} (${inst.instance})`
+                      : inst.instance;
+                    return (
+                      <button
+                        key={inst.instance}
+                        type="button"
+                        onClick={() =>
+                          onSelectInstance(active ? null : inst.instance)
+                        }
+                        className={cn(
+                          "rounded-md px-2.5 py-1 font-mono-tech text-[11px] transition-colors cursor-pointer",
+                          active
+                            ? "bg-card text-xblue font-semibold shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               {redPanels.map((red) => (
                 <ChartCard

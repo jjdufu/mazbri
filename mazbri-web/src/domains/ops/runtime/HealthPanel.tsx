@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { Loader2 } from "lucide-react";
-import { Badge, Button, Card, cn } from "@/components/ui";
+import { Badge, Button, Card, CopyableText, cn } from "@/components/ui";
 import { fetchServicesHealth } from "@/api/monitoring";
 import { useT } from "@/locales";
-import type { ServiceHealthRow } from "@/types/api/monitoring";
+import type {
+  ComponentStatus,
+  ServiceHealthRow,
+  ServiceNodeInstance,
+} from "@/types/api/monitoring";
 import { formatBytes, formatDateTime } from "@/utils/format";
 import { formatShortVersion } from "@/utils/ops/components-health";
 import { buildInfraRoute } from "@/utils/ops/infra-link";
@@ -23,7 +27,6 @@ import {
   type HexagonNode,
   type HexagonStatus,
 } from "../shared/ServiceHexagonGrid";
-import { useUiTx } from "@/components/ui/tx";
 import { toLocationHref, useOpsRole } from "../shared/opsHelpers";
 
 export interface HealthPanelProps {
@@ -32,20 +35,27 @@ export interface HealthPanelProps {
   reloadTick: number;
   selectedService?: string | null;
   onSelectService?: (next: string | null) => void;
+  selectedInstance?: string | null;
+  onSelectInstance?: (next: string | null) => void;
+  onInstancesChange?: (instances: ServiceNodeInstance[]) => void;
+}
+
+function mapComponentStatus(status?: ComponentStatus): HexagonStatus {
+  switch (status) {
+    case "green":
+      return "healthy";
+    case "yellow":
+      return "degraded";
+    case "red":
+      return "down";
+    default:
+      return "unknown";
+  }
 }
 
 function healthStatusOf(row: ServiceHealthRow): HexagonStatus {
   if (row.status) {
-    switch (row.status) {
-      case "green":
-        return "healthy";
-      case "yellow":
-        return "degraded";
-      case "red":
-        return "down";
-      default:
-        return "unknown";
-    }
+    return mapComponentStatus(row.status);
   }
   if (!row.health_ok) return "down";
   if (row.ready === false) return "degraded";
@@ -62,15 +72,61 @@ function statusBadgeVariant(
   return "neutral";
 }
 
+const INSTANCE_DOT_CLASS: Record<HexagonStatus, string> = {
+  healthy: "bg-success-fg",
+  degraded: "bg-warning-fg",
+  down: "bg-danger-fg",
+  unknown: "bg-muted-foreground",
+};
+
+function resolveNodeCounts(row: ServiceHealthRow): {
+  healthy: number;
+  total: number;
+} {
+  const instList = row.instances ?? [];
+  const total =
+    row.total_instances !== undefined && row.total_instances > 0
+      ? row.total_instances
+      : Math.max(1, instList.length);
+  const healthy =
+    row.healthy_instances !== undefined
+      ? row.healthy_instances
+      : instList.length > 0
+        ? instList.filter((i) => i.health_ok && i.ready !== false).length
+        : row.health_ok
+          ? 1
+          : 0;
+  return { healthy, total };
+}
+
+function fallbackHostIp(instance: string): string {
+  const trimmed = instance.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    return end > 1 ? trimmed.slice(1, end) : trimmed;
+  }
+  const colonIdx = trimmed.lastIndexOf(":");
+  if (colonIdx > 0 && !trimmed.slice(0, colonIdx).includes(":")) {
+    const host = trimmed.slice(0, colonIdx);
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+      return host;
+    }
+  }
+  return "";
+}
+
 export function HealthPanel({
   mode = "apps",
   timeRange,
   reloadTick,
   selectedService: controlledSelected,
   onSelectService,
+  selectedInstance = null,
+  onSelectInstance,
+  onInstancesChange,
 }: HealthPanelProps) {
   const { t } = useT();
-  const { tx } = useUiTx();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { isAdmin } = useOpsRole();
@@ -129,11 +185,26 @@ export function HealthPanel({
     }
   }, [filteredRows, selectedService, setSelectedService]);
 
+  const selectedRow = useMemo(
+    () => filteredRows.find((r) => r.service === selectedService) ?? null,
+    [filteredRows, selectedService],
+  );
+
+  useEffect(() => {
+    onInstancesChange?.(selectedRow?.instances ?? []);
+  }, [selectedRow, onInstancesChange]);
+
   const statusText = useCallback(
     (row: ServiceHealthRow) => {
       const statusKey = row.status ?? (row.health_ok ? "green" : "red");
       return t(`ops.components.statusName.${statusKey}`);
     },
+    [t],
+  );
+
+  const instanceStatusText = useCallback(
+    (inst: ServiceNodeInstance) =>
+      t(`ops.components.statusName.${inst.status}`),
     [t],
   );
 
@@ -161,20 +232,25 @@ export function HealthPanel({
 
   const buildTooltipLines = useCallback(
     (row: ServiceHealthRow): string[] => {
+      const { healthy, total } = resolveNodeCounts(row);
       const lines: string[] = [
         `${row.name || row.service} (${row.service})`,
         `${t("ops.components.status")}：${statusText(row)}`,
+        `${t("ops.services.columns.nodeCount")}：${t("ops.services.nodesSummary", { healthy, total })}`,
       ];
+      const ips = (row.instances ?? [])
+        .map((i) => i.node_ip || fallbackHostIp(i.instance) || i.instance)
+        .filter(Boolean);
+      if (ips.length > 0) {
+        const preview = ips.slice(0, 3).join(", ");
+        const suffix = ips.length > 3 ? ` (+${ips.length - 3})` : "";
+        lines.push(`${t("ops.services.instanceColumns.nodeIp")}：${preview}${suffix}`);
+      }
       if (row.reasons && row.reasons.length > 0) {
         lines.push(reasonsText(row));
       }
       if (row.version) {
         lines.push(`${t("ops.components.version")}：v${row.version}`);
-      }
-      if (row.restarts_1h !== null && row.restarts_1h !== undefined) {
-        lines.push(
-          `${t("ops.components.restarts1h")}：${Math.round(row.restarts_1h)}`,
-        );
       }
       if (row.cpu_cores !== null && row.cpu_cores !== undefined) {
         lines.push(
@@ -199,21 +275,31 @@ export function HealthPanel({
     [filteredRows],
   );
 
+  const clusterInstanceTotals = useMemo(() => {
+    let healthy = 0;
+    let total = 0;
+    for (const r of filteredRows) {
+      const c = resolveNodeCounts(r);
+      healthy += c.healthy;
+      total += c.total;
+    }
+    return { healthy, total };
+  }, [filteredRows]);
+
   const hexagonNodes = useMemo<HexagonNode[]>(
     () =>
-      filteredRows.map((row) => ({
-        id: row.service,
-        label: row.name || row.service,
-        status: healthStatusOf(row),
-        badge: resolveBadge(row),
-        tooltipLines: buildTooltipLines(row),
-      })),
+      filteredRows.map((row) => {
+        const { healthy, total } = resolveNodeCounts(row);
+        return {
+          id: row.service,
+          label: row.name || row.service,
+          status: healthStatusOf(row),
+          badge: resolveBadge(row),
+          meta: `${healthy}/${total}`,
+          tooltipLines: buildTooltipLines(row),
+        };
+      }),
     [filteredRows, resolveBadge, buildTooltipLines],
-  );
-
-  const selectedRow = useMemo(
-    () => filteredRows.find((r) => r.service === selectedService) ?? null,
-    [filteredRows, selectedService],
   );
 
   const isSelectedApp = (selectedRow?.group ?? "app") === "app";
@@ -253,37 +339,259 @@ export function HealthPanel({
       ? t("ops.services.appHexagonTitle")
       : t("ops.services.infraHexagonTitle");
 
+  const selectedNodeCounts = selectedRow
+    ? resolveNodeCounts(selectedRow)
+    : { healthy: 0, total: 0 };
+  const selectedInstances = selectedRow?.instances ?? [];
+  const canFilterByInstance = Boolean(
+    isSelectedApp && isAdmin && onSelectInstance,
+  );
+
+  const summaryItems = useMemo(() => {
+    if (!selectedRow) return [];
+    const items: { key: string; label: React.ReactNode; value: React.ReactNode }[] = [];
+    const appGroup = (selectedRow.group ?? "app") === "app";
+
+    if (!appGroup) {
+      items.push({
+        key: "group",
+        label: t("ops.services.columns.group"),
+        value: t(`ops.components.group.${selectedRow.group ?? "middleware"}`),
+      });
+    }
+
+    items.push({
+      key: "nodes",
+      label: t("ops.services.columns.nodeCount"),
+      value: (
+        <span className="font-mono-tech tabular-nums">
+          {t("ops.services.nodesSummary", {
+            healthy: selectedNodeCounts.healthy,
+            total: selectedNodeCounts.total,
+          })}
+        </span>
+      ),
+    });
+
+    items.push({
+      key: "health",
+      label: t("ops.services.columns.health"),
+      value: (
+        <span
+          className={cn(
+            "font-medium",
+            selectedRow.health_ok ? "text-success-fg" : "text-danger-fg",
+          )}
+        >
+          {boolText(selectedRow.health_ok)}
+        </span>
+      ),
+    });
+
+    if (appGroup) {
+      items.push({
+        key: "ready",
+        label: t("ops.services.columns.ready"),
+        value:
+          selectedRow.ready === null || selectedRow.ready === undefined ? (
+            <span className="text-muted-foreground">—</span>
+          ) : (
+            <span
+              className={cn(
+                "font-medium",
+                selectedRow.ready ? "text-success-fg" : "text-warning-fg",
+              )}
+            >
+              {boolText(selectedRow.ready)}
+            </span>
+          ),
+      });
+      items.push({
+        key: "configCenter",
+        label: t("ops.services.columns.configCenter"),
+        value: boolText(selectedRow.config_center),
+      });
+    }
+
+    items.push({
+      key: "container",
+      label: t("ops.services.columns.container"),
+      value: containerText(selectedRow),
+    });
+
+    if (appGroup || (selectedRow.cpu_cores !== null && selectedRow.cpu_cores !== undefined)) {
+      items.push({
+        key: "cpu",
+        label: t("ops.services.columns.cpu"),
+        value: (
+          <span className="font-mono-tech tabular-nums">
+            {formatCpuCoresDisplay(
+              selectedRow.cpu_cores,
+              t("ops.components.cores"),
+            )}
+          </span>
+        ),
+      });
+    }
+
+    if (appGroup || (selectedRow.memory_bytes !== null && selectedRow.memory_bytes !== undefined)) {
+      items.push({
+        key: "memory",
+        label: t("ops.services.columns.memory"),
+        value: (
+          <span className="font-mono-tech tabular-nums">
+            {selectedRow.memory_bytes !== null &&
+            selectedRow.memory_bytes !== undefined
+              ? formatBytes(selectedRow.memory_bytes)
+              : "—"}
+          </span>
+        ),
+      });
+    }
+
+    if (appGroup) {
+      items.push({
+        key: "fds",
+        label: t("ops.services.columns.fds"),
+        value: (
+          <span className="font-mono-tech tabular-nums">
+            {selectedRow.open_fds !== null && selectedRow.open_fds !== undefined
+              ? selectedRow.open_fds.toFixed(0)
+              : "—"}
+          </span>
+        ),
+      });
+      items.push({
+        key: "tokio",
+        label: t("ops.services.columns.tokio"),
+        value: (
+          <span className="font-mono-tech tabular-nums">
+            {selectedRow.tokio_busy !== null &&
+            selectedRow.tokio_busy !== undefined
+              ? `${(selectedRow.tokio_busy * 100).toFixed(1)}%`
+              : "—"}
+          </span>
+        ),
+      });
+      items.push({
+        key: "dbPool",
+        label: t("ops.services.columns.dbPool"),
+        value: !serviceHasPostgresPool(selectedRow.service) ? (
+          <span className="text-muted-foreground">
+            {t("ops.services.notApplicable")}
+          </span>
+        ) : selectedRow.db_pool_usage === null ||
+          selectedRow.db_pool_usage === undefined ? (
+          <span className="text-warning-fg">
+            {t("ops.services.unreported")}
+          </span>
+        ) : (
+          <span className="font-mono-tech tabular-nums">
+            {(selectedRow.db_pool_usage * 100).toFixed(1)}%
+          </span>
+        ),
+      });
+      items.push({
+        key: "panic",
+        label: t("ops.services.columns.panic"),
+        value: (
+          <span className="font-mono-tech tabular-nums">
+            {selectedRow.panic_count !== null &&
+            selectedRow.panic_count !== undefined
+              ? selectedRow.panic_count.toFixed(0)
+              : "—"}
+          </span>
+        ),
+      });
+    }
+
+    if (appGroup || (selectedRow.restarts_1h !== null && selectedRow.restarts_1h !== undefined)) {
+      items.push({
+        key: "restarts1h",
+        label: t("ops.services.columns.restarts1h"),
+        value: (
+          <span className="font-mono-tech tabular-nums">
+            {selectedRow.restarts_1h !== null &&
+            selectedRow.restarts_1h !== undefined
+              ? selectedRow.restarts_1h.toFixed(0)
+              : "—"}
+          </span>
+        ),
+      });
+    }
+
+    if (appGroup || selectedRow.last_restart_ts) {
+      items.push({
+        key: "restart",
+        label: t("ops.services.columns.restart"),
+        value: (
+          <span className="font-mono-tech tabular-nums">
+            {selectedRow.last_restart_ts
+              ? formatDateTime(selectedRow.last_restart_ts)
+              : "—"}
+          </span>
+        ),
+      });
+    }
+
+    if (appGroup || selectedRow.version) {
+      items.push({
+        key: "version",
+        label: t("ops.services.columns.version"),
+        value: <span className="font-mono-tech">{selectedRow.version || "—"}</span>,
+      });
+    }
+
+    if (selectedRow.reasons && selectedRow.reasons.length > 0) {
+      items.push({
+        key: "reasons",
+        label: t("ops.services.columns.reasons"),
+        value: <span className="text-warning-fg">{reasonsText(selectedRow)}</span>,
+      });
+    }
+
+    return items;
+  }, [selectedRow, selectedNodeCounts, t, reasonsText]);
+
   return (
     <div className="space-y-4 min-w-0 shrink-0">
       <Card className="overflow-hidden shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
           <div className="flex items-center gap-2">
             <h3 className="text-xs font-semibold text-foreground">{cardTitle}</h3>
             {!selectedRow && filteredRows.length > 0 && (
               <span className="text-[11px] text-muted-foreground">
-                · {tx("点击六边形查看明细指标", "Click a hexagon to inspect metrics")}
+                · {t("ops.services.clickHexagonHint")}
               </span>
             )}
           </div>
           {filteredRows.length > 0 && (
-            <span
-              className={cn(
-                "text-xs font-semibold font-mono-tech tabular-nums",
-                abnormalCount > 0 ? "text-danger-fg" : "text-success-fg",
-              )}
-            >
-              {abnormalCount > 0
-                ? t("ops.components.abnormalOf", {
-                    n: abnormalCount,
-                    total: filteredRows.length,
-                  })
-                : t("ops.components.allHealthy", {
-                    total: filteredRows.length,
-                  })}
-            </span>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="font-mono-tech tabular-nums text-muted-foreground">
+                {t("ops.services.topologyInstances", {
+                  healthy: clusterInstanceTotals.healthy,
+                  total: clusterInstanceTotals.total,
+                })}
+              </span>
+              <span
+                className={cn(
+                  "font-semibold font-mono-tech tabular-nums",
+                  abnormalCount > 0 ? "text-danger-fg" : "text-success-fg",
+                )}
+              >
+                {abnormalCount > 0
+                  ? t("ops.components.abnormalOf", {
+                      n: abnormalCount,
+                      total: filteredRows.length,
+                    })
+                  : t("ops.components.allHealthy", {
+                      total: filteredRows.length,
+                    })}
+              </span>
+            </div>
           )}
         </div>
-        <div className="relative p-4">
+        <div className="relative px-4 py-3.5">
           {loading && filteredRows.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -302,12 +610,32 @@ export function HealthPanel({
 
       {selectedRow && (
         <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-            <h3 className="text-xs font-semibold text-foreground">
-              {t("ops.services.detailTitle", {
-                name: selectedRow.name || selectedRow.service,
-              })}
-            </h3>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-3">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <h3 className="text-sm font-semibold text-foreground">
+                {t("ops.services.detailTitle", {
+                  name: selectedRow.name || selectedRow.service,
+                })}
+              </h3>
+              <code className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-mono-tech text-muted-foreground">
+                {selectedRow.service}
+              </code>
+              <Badge variant={statusBadgeVariant(selectedRow)}>
+                {statusText(selectedRow)}
+              </Badge>
+              <Badge
+                variant={
+                  selectedNodeCounts.healthy < selectedNodeCounts.total
+                    ? "warning"
+                    : "xblue"
+                }
+              >
+                {t("ops.services.nodesSummary", {
+                  healthy: selectedNodeCounts.healthy,
+                  total: selectedNodeCounts.total,
+                })}
+              </Badge>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               {isSelectedApp && isAdmin && (
                 <Button
@@ -352,137 +680,250 @@ export function HealthPanel({
             </div>
           </div>
 
-          <dl className="grid grid-cols-1 divide-y divide-border-subtle text-xs sm:grid-cols-2 lg:grid-cols-3">
-            <DescItem label={t("ops.services.columns.service")}>
-              {selectedRow.name || selectedRow.service}
-            </DescItem>
-            <DescItem label={t("ops.services.columns.key")}>
-              <span className="font-mono-tech">{selectedRow.service}</span>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.group")}>
-              {t(`ops.components.group.${selectedRow.group ?? "app"}`)}
-            </DescItem>
-            <DescItem label={t("ops.services.columns.status")}>
-              <Badge variant={statusBadgeVariant(selectedRow)}>
-                {statusText(selectedRow)}
-              </Badge>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.health")}>
-              <Badge variant={selectedRow.health_ok ? "success" : "danger"}>
-                {boolText(selectedRow.health_ok)}
-              </Badge>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.ready")}>
-              {selectedRow.ready === null || selectedRow.ready === undefined ? (
-                <span className="text-muted-foreground">—</span>
-              ) : (
-                <Badge variant={selectedRow.ready ? "success" : "warning"}>
-                  {boolText(selectedRow.ready)}
-                </Badge>
-              )}
-            </DescItem>
-            <DescItem label={t("ops.services.columns.configCenter")}>
-              {boolText(selectedRow.config_center)}
-            </DescItem>
-            <DescItem label={t("ops.services.columns.container")}>
-              {containerText(selectedRow)}
-            </DescItem>
-            <DescItem label={t("ops.services.columns.dbPool")}>
-              {(selectedRow.group ?? "app") !== "app" ||
-              !serviceHasPostgresPool(selectedRow.service) ? (
-                <span className="text-muted-foreground">
-                  {t("ops.services.notApplicable")}
-                </span>
-              ) : selectedRow.db_pool_usage === null ||
-                selectedRow.db_pool_usage === undefined ? (
-                <Badge variant="warning">
-                  {t("ops.services.unreported")} (—)
-                </Badge>
-              ) : (
-                <span className="font-mono-tech tabular-nums">
-                  {(selectedRow.db_pool_usage * 100).toFixed(1)}%
-                </span>
-              )}
-            </DescItem>
-            <DescItem label={t("ops.services.columns.cpu")}>
-              <span className="font-mono-tech tabular-nums">
-                {formatCpuCoresDisplay(
-                  selectedRow.cpu_cores,
-                  t("ops.components.cores"),
-                )}
-              </span>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.memory")}>
-              <span className="font-mono-tech tabular-nums">
-                {selectedRow.memory_bytes !== null &&
-                selectedRow.memory_bytes !== undefined
-                  ? formatBytes(selectedRow.memory_bytes)
-                  : "—"}
-              </span>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.fds")}>
-              <span className="font-mono-tech tabular-nums">
-                {selectedRow.open_fds !== null &&
-                selectedRow.open_fds !== undefined
-                  ? selectedRow.open_fds.toFixed(0)
-                  : "—"}
-              </span>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.tokio")}>
-              <span className="font-mono-tech tabular-nums">
-                {selectedRow.tokio_busy !== null &&
-                selectedRow.tokio_busy !== undefined
-                  ? `${(selectedRow.tokio_busy * 100).toFixed(1)}%`
-                  : "—"}
-              </span>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.panic")}>
-              <span className="font-mono-tech tabular-nums">
-                {selectedRow.panic_count !== null &&
-                selectedRow.panic_count !== undefined
-                  ? selectedRow.panic_count.toFixed(0)
-                  : "—"}
-              </span>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.restarts1h")}>
-              <span className="font-mono-tech tabular-nums">
-                {selectedRow.restarts_1h !== null &&
-                selectedRow.restarts_1h !== undefined
-                  ? selectedRow.restarts_1h.toFixed(0)
-                  : "—"}
-              </span>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.restart")}>
-              <span className="font-mono-tech tabular-nums">
-                {selectedRow.last_restart_ts
-                  ? formatDateTime(selectedRow.last_restart_ts)
-                  : "—"}
-              </span>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.version")}>
-              <span className="font-mono-tech">{selectedRow.version || "—"}</span>
-            </DescItem>
-            <DescItem label={t("ops.services.columns.reasons")}>
-              {reasonsText(selectedRow)}
-            </DescItem>
-          </dl>
+          <div className="px-5 pb-4 space-y-4">
+            <dl className="grid grid-cols-2 gap-x-6 gap-y-3 rounded-lg bg-muted/35 px-4 py-3.5 text-xs sm:grid-cols-3 lg:grid-cols-5">
+              {summaryItems.map((item) => (
+                <div key={item.key} className="min-w-0 space-y-1">
+                  <dt className="text-[11px] text-muted-foreground">
+                    {item.label}
+                  </dt>
+                  <dd className="min-w-0 truncate text-foreground">
+                    {item.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+
+            {selectedInstances.length > 0 && (
+              <section className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-xs font-semibold text-foreground">
+                      {t("ops.services.instancesTitle")}
+                    </h4>
+                    <span className="text-[11px] font-mono-tech tabular-nums text-muted-foreground">
+                      ({selectedInstances.length})
+                    </span>
+                  </div>
+                  {canFilterByInstance && (
+                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                      {selectedInstance && selectedInstance !== "*" ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => onSelectInstance?.(null)}
+                        >
+                          {t("ops.services.instanceFilterAll")}
+                        </Button>
+                      ) : (
+                        <span>{t("ops.services.instanceClickHint")}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="overflow-x-auto rounded-lg bg-muted/25 px-3.5 py-1.5">
+                  <table className="w-full border-collapse text-xs text-foreground">
+                    <thead>
+                      <tr className="border-b border-border-subtle/55 text-[11px] text-muted-foreground">
+                        <th className="h-8 pr-3 text-left font-medium whitespace-nowrap">
+                          {t("ops.services.instanceColumns.nodeIp")}
+                        </th>
+                        <th className="h-8 px-3 text-left font-medium whitespace-nowrap">
+                          {t("ops.services.instanceColumns.instance")}
+                        </th>
+                        {!isSelectedApp && (
+                          <th className="h-8 px-3 text-left font-medium whitespace-nowrap">
+                            {t("ops.services.instanceColumns.endpoint")}
+                          </th>
+                        )}
+                        <th className="h-8 px-3 text-left font-medium whitespace-nowrap">
+                          {t("ops.services.instanceColumns.status")}
+                        </th>
+                        {isSelectedApp && (
+                          <th className="h-8 px-3 text-left font-medium whitespace-nowrap">
+                            {t("ops.services.instanceColumns.probes")}
+                          </th>
+                        )}
+                        <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
+                          {t("ops.services.instanceColumns.cpu")}
+                        </th>
+                        <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
+                          {t("ops.services.instanceColumns.memory")}
+                        </th>
+                        {isSelectedApp && (
+                          <>
+                            <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
+                              {t("ops.services.instanceColumns.fds")}
+                            </th>
+                            <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
+                              {t("ops.services.instanceColumns.tokio")}
+                            </th>
+                            <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
+                              {t("ops.services.instanceColumns.dbPool")}
+                            </th>
+                            <th className="h-8 px-3 text-left font-medium whitespace-nowrap">
+                              {t("ops.services.instanceColumns.version")}
+                            </th>
+                          </>
+                        )}
+                        <th className="h-8 pl-3 text-right font-medium whitespace-nowrap">
+                          {t("ops.services.instanceColumns.restart")}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border-subtle/45">
+                      {selectedInstances.map((inst) => {
+                        const hexStatus = mapComponentStatus(inst.status);
+                        const resolvedIp =
+                          inst.node_ip || fallbackHostIp(inst.instance);
+                        const rowSelected =
+                          canFilterByInstance &&
+                          selectedInstance === inst.instance;
+                        return (
+                          <tr
+                            key={inst.instance}
+                            onClick={
+                              canFilterByInstance
+                                ? (e) => {
+                                    if (
+                                      (e.target as HTMLElement).closest("button")
+                                    ) {
+                                      return;
+                                    }
+                                    onSelectInstance?.(
+                                      rowSelected ? null : inst.instance,
+                                    );
+                                  }
+                                : undefined
+                            }
+                            className={cn(
+                              "transition-colors",
+                              canFilterByInstance && "cursor-pointer",
+                              rowSelected
+                                ? "bg-xblue-soft/75"
+                                : "hover:bg-hover-bg/60",
+                            )}
+                          >
+                            <td className="py-2 pr-3 whitespace-nowrap">
+                              {resolvedIp ? (
+                                <CopyableText value={resolvedIp} mono />
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              <CopyableText value={inst.instance} mono />
+                            </td>
+                            {!isSelectedApp && (
+                              <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
+                                {inst.endpoint ? (
+                                  <CopyableText value={inst.endpoint} mono />
+                                ) : (
+                                  "—"
+                                )}
+                              </td>
+                            )}
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1.5">
+                                <span
+                                  className={cn(
+                                    "h-1.5 w-1.5 rounded-full shrink-0",
+                                    INSTANCE_DOT_CLASS[hexStatus],
+                                  )}
+                                />
+                                <span>{instanceStatusText(inst)}</span>
+                              </span>
+                            </td>
+                            {isSelectedApp && (
+                              <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
+                                <span
+                                  className={
+                                    inst.health_ok
+                                      ? "text-foreground"
+                                      : "text-danger-fg"
+                                  }
+                                >
+                                  {boolText(inst.health_ok)}
+                                </span>
+                                <span className="mx-1 text-muted-foreground/60">
+                                  /
+                                </span>
+                                <span
+                                  className={
+                                    inst.ready === false
+                                      ? "text-warning-fg"
+                                      : "text-foreground"
+                                  }
+                                >
+                                  {boolText(inst.ready)}
+                                </span>
+                              </td>
+                            )}
+                            <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
+                              {formatCpuCoresDisplay(
+                                inst.cpu_cores,
+                                t("ops.components.cores"),
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
+                              {inst.memory_bytes !== null &&
+                              inst.memory_bytes !== undefined
+                                ? formatBytes(inst.memory_bytes)
+                                : "—"}
+                            </td>
+                            {isSelectedApp && (
+                              <>
+                                <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
+                                  {inst.open_fds !== null &&
+                                  inst.open_fds !== undefined
+                                    ? inst.open_fds.toFixed(0)
+                                    : "—"}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
+                                  {inst.tokio_busy !== null &&
+                                  inst.tokio_busy !== undefined
+                                    ? `${(inst.tokio_busy * 100).toFixed(1)}%`
+                                    : "—"}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
+                                  {!serviceHasPostgresPool(
+                                    selectedRow.service,
+                                  ) ? (
+                                    <span className="font-sans text-muted-foreground">
+                                      {t("ops.services.notApplicable")}
+                                    </span>
+                                  ) : inst.db_pool_usage !== null &&
+                                    inst.db_pool_usage !== undefined ? (
+                                    `${(inst.db_pool_usage * 100).toFixed(1)}%`
+                                  ) : (
+                                    "—"
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 font-mono-tech whitespace-nowrap">
+                                  {formatShortVersion(inst.version) ||
+                                    inst.version ||
+                                    "—"}
+                                </td>
+                              </>
+                            )}
+                            <td className="py-2 pl-3 text-right font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
+                              {inst.last_restart_ts
+                                ? formatDateTime(inst.last_restart_ts)
+                                : "—"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+          </div>
         </Card>
       )}
-    </div>
-  );
-}
-
-function DescItem({
-  label,
-  children,
-}: {
-  label: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-2 px-4 py-2 border-r border-border-subtle last:border-r-0">
-      <dt className="text-muted-foreground shrink-0">{label}</dt>
-      <dd className="min-w-0 truncate text-right text-foreground">{children}</dd>
     </div>
   );
 }

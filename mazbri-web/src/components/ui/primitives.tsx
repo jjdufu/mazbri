@@ -1507,7 +1507,7 @@ export function Modal({
           OVERLAY_SIZE_CLASSES[size],
         )}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3 shrink-0">
+        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5 shrink-0">
           <div className="min-w-0 space-y-0.5">
             <div className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate text-foreground">
               {title}
@@ -1528,11 +1528,11 @@ export function Modal({
             <X className="h-4 w-4" />
           </IconButton>
         </div>
-        <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4 text-xs">
           {children}
         </div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3 bg-muted/20 shrink-0">
+          <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3 bg-muted/20 shrink-0">
             {footer}
           </div>
         )}

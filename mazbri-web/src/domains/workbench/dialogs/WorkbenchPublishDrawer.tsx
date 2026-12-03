@@ -479,13 +479,14 @@ function WorkbenchPublishDrawerBody() {
                     </td>
                     <td className="px-2 py-1.5">
                       <Input
-                        type="number"
-                        min={0}
-                        value={row.qps_limit}
+                        type="text"
+                        inputMode="numeric"
+                        value={String(row.qps_limit)}
                         aria-label={t("listFilters.fields.qpsLimit")}
                         className="h-7 font-mono-tech tabular-nums"
                         onChange={(e) => {
-                          const n = Number(e.target.value);
+                          const raw = e.target.value.replace(/[^\d]/g, "");
+                          const n = raw === "" ? 0 : Number(raw);
                           updateChannel(idx, {
                             qps_limit: Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0,
                           });

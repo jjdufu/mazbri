@@ -77,7 +77,7 @@ function WorkbenchImportDialogBody({ showMode = true }: WorkbenchImportDialogPro
         if (!importing) setShowImport(false);
       }}
       title={t("upstreamConnector.import")}
-      size="lg"
+      size="md"
       closeOnBackdrop={!importing}
       footer={
         <>

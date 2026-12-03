@@ -544,6 +544,8 @@ export function AlertRulesPanel() {
         <div className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
           <FormField label={t("ops.alerts.rules.form.kind")} required>
             <SegmentedControl
+              fullWidth
+              className="w-full"
               value={form.kind}
               onChange={(kind) => setForm((f) => ({ ...f, kind }))}
               items={[

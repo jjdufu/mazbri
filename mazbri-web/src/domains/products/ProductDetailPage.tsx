@@ -830,18 +830,11 @@ export function ProductDetailPage() {
             </FormField>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 items-center">
-            <div className="min-w-0 space-y-0.5">
-              <span className="text-xs font-medium text-foreground/90 leading-snug inline-flex items-center gap-1">
-                <span>{t("product.fields.timeoutSecs")}</span>
-                <span aria-hidden="true" className="text-danger-fg">*</span>
-              </span>
-              {editErrors.timeout_secs && (
-                <p className="text-[11px] text-danger-fg leading-snug">
-                  {editErrors.timeout_secs}
-                </p>
-              )}
-            </div>
+          <FormField
+            label={t("product.fields.timeoutSecs")}
+            required
+            error={editErrors.timeout_secs}
+          >
             <NumberInput
               value={editForm.timeout_secs}
               min={1}
@@ -851,7 +844,7 @@ export function ProductDetailPage() {
               }
               aria-label={t("product.fields.timeoutSecs")}
             />
-          </div>
+          </FormField>
         )}
       </FormModal>
 

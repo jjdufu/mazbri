@@ -1164,6 +1164,8 @@ export function RateLimitAndCacheTab({
           <SegmentedControl<IssueCommandKind>
             value={commandKind}
             onChange={setCommandKind}
+            fullWidth
+            className="w-full"
             items={[
               { key: "deny", label: t("rateLimit.issueDeny") },
               { key: "quota", label: t("rateLimit.issueQuota") },
@@ -1174,7 +1176,7 @@ export function RateLimitAndCacheTab({
 
         {commandKind === "deny" && (
           <FormField
-            label={`${t("rateLimit.denyForMinutes")} (${t("rateLimit.minutesUnit")})`}
+            label={t("rateLimit.denyForMinutesWithUnit")}
             required
           >
             <NumberInput
@@ -1183,8 +1185,7 @@ export function RateLimitAndCacheTab({
               max={1440}
               step={5}
               onChange={setDenyMinutes}
-              className="w-36"
-              aria-label={t("rateLimit.denyForMinutes")}
+              aria-label={t("rateLimit.denyForMinutesWithUnit")}
             />
           </FormField>
         )}
@@ -1192,7 +1193,7 @@ export function RateLimitAndCacheTab({
         {commandKind === "quota" && (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <FormField
-              label={`${t("rateLimit.quotaMultiplier")} (${t("rateLimit.multiplierUnit")})`}
+              label={t("rateLimit.quotaMultiplierWithUnit")}
               required
             >
               <NumberInput
@@ -1201,13 +1202,12 @@ export function RateLimitAndCacheTab({
                 max={10}
                 step={0.1}
                 onChange={setQuotaMultiplier}
-                className="w-36"
-                aria-label={t("rateLimit.quotaMultiplier")}
+                aria-label={t("rateLimit.quotaMultiplierWithUnit")}
               />
             </FormField>
 
             <FormField
-              label={`${t("rateLimit.expiresInMinutes")} (${t("rateLimit.minutesUnit")})`}
+              label={t("rateLimit.expiresInMinutesWithUnit")}
               required
             >
               <NumberInput
@@ -1216,8 +1216,7 @@ export function RateLimitAndCacheTab({
                 max={10080}
                 step={10}
                 onChange={setQuotaExpiresMinutes}
-                className="w-36"
-                aria-label={t("rateLimit.expiresInMinutes")}
+                aria-label={t("rateLimit.expiresInMinutesWithUnit")}
               />
             </FormField>
           </div>

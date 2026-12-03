@@ -1107,7 +1107,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         </FormField>
 
         <FormField
-          label={t("billing.adjustments.amount")}
+          label={t("billing.adjustments.amountWithUnit")}
           htmlFor="bill-adj-amount"
           required
           error={adjErrors.amount}
@@ -1156,7 +1156,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         onClose={() => setGenOpen(false)}
         onSubmit={handleSubmitGenerate}
         title={t("billing.generateDialog.title")}
-        size="md"
+        size="sm"
         submitLabel={t("billing.generateDialog.confirm")}
         submitting={generating}
         testId="generate-bill-modal"

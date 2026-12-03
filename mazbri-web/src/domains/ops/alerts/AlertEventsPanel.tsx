@@ -693,7 +693,7 @@ export function AlertEventsPanel() {
         onClose={() => setSilenceTarget(null)}
         onSubmit={submitQuickSilence}
         title={t("ops.alerts.silences.create")}
-        size="md"
+        size="sm"
         submitting={silenceSaving}
       >
         <FormField label={t("ops.alerts.silences.matchers")} required>
@@ -717,9 +717,7 @@ export function AlertEventsPanel() {
           <Input
             value={silenceComment}
             onChange={(e) => setSilenceComment(e.target.value)}
-            placeholder={
-              locale === LanguageEnum.ZH ? "临时静默原因" : "Silence note"
-            }
+            placeholder={t("ops.alerts.silences.commentPlaceholder")}
           />
         </FormField>
       </FormModal>

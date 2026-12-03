@@ -722,12 +722,14 @@
     "initFailed": "Failed to initialize screen lock, please try again",
     "lock": {
       "inputPlaceholder": "Please input lock screen password",
-      "btnText": "Lock"
+      "btnText": "Lock",
+      "passwordLabel": "Lock password"
     },
     "unlock": {
       "inputPlaceholder": "Please input unlock password",
       "btnText": "Unlock",
-      "backBtnText": "Back to login"
+      "backBtnText": "Back to login",
+      "passwordLabel": "Unlock password"
     }
   },
   "greeting": {
@@ -1008,7 +1010,8 @@
       "qpsUnit": "QPS",
       "qpsUnlimited": "Unlimited",
       "costPriceHint": "Up to 12 integer and 6 decimal places (e.g. 0.000050)",
-      "qpsLimitWithUnit": "Capacity (QPS)"
+      "qpsLimitWithUnit": "Capacity (QPS)",
+      "costPriceWithUnit": "Cost Price (CNY)"
     },
     "placeholders": {
       "supplier": "Please select a supplier",
@@ -2386,7 +2389,8 @@
       "batchIssueFailed": "{name}: Issue failed",
       "validation": {
         "serviceRequired": "Please select a service"
-      }
+      },
+      "validityDaysLabel": "Validity (days)"
     },
     "autoRenewalDialog": {
       "hints": {
@@ -2862,7 +2866,8 @@
       "statuses": {
         "posted": "Posted",
         "void": "Void"
-      }
+      },
+      "amountWithUnit": "Amount (CNY)"
     },
     "detail": {
       "title": "Bill Detail",
@@ -3117,9 +3122,9 @@
       "rechargeConfirm": "Confirm Recharge",
       "refundConfirm": "Confirm Refund",
       "currentBalance": "Current Balance",
-      "rechargeAmount": "Recharge Amount",
+      "rechargeAmount": "Recharge Amount (CNY)",
       "rechargeAmountPlaceholder": "Please enter a recharge amount",
-      "refundAmount": "Refund Amount",
+      "refundAmount": "Refund Amount (CNY)",
       "refundAmountPlaceholder": "Please enter a refund amount",
       "description": "Description",
       "descriptionPlaceholder": "Please enter a recharge description",
@@ -3259,7 +3264,7 @@
         "confirm": "Grant",
         "product": "Select Product",
         "productPlaceholder": "Please select or search a product to grant",
-        "unitPrice": "Unit Price",
+        "unitPrice": "Unit Price (CNY)",
         "unitPricePlaceholder": "0.001",
         "cbProFallback": "CBPRO"
       },
@@ -3550,7 +3555,10 @@
     "bandwidthMbpsUnit": "Bandwidth Cap (Mbps)",
     "bandwidthZeroHint": "Set to 0 for unlimited inbound/outbound tenant bandwidth.",
     "fineGrainedOverridesHint": "Configure per-route or per-product QPS and burst caps below the global ceiling.",
-    "activeCommandsHint": "Broadcasts temporary deny, quota multiplier, or snapshot refresh commands to all gateway nodes immediately."
+    "activeCommandsHint": "Broadcasts temporary deny, quota multiplier, or snapshot refresh commands to all gateway nodes immediately.",
+    "denyForMinutesWithUnit": "Deny duration (min)",
+    "quotaMultiplierWithUnit": "Quota multiplier (×)",
+    "expiresInMinutesWithUnit": "Duration (min)"
   },
   "authorization": {
     "list": {
@@ -3580,7 +3588,7 @@
       "billingSection": "Billing Config",
       "fallbackSection": "CBPRO",
       "billingSubscription": "Monthly Subscription",
-      "unitPrice": "Unit Price",
+      "unitPrice": "Unit Price (CNY)",
       "unitPricePlaceholder": "0.001",
       "cbProFallback": "CBPRO",
       "cbProEnabledHint": "",
@@ -3599,7 +3607,7 @@
       "searchTenantPlaceholder": "Search tenant name or code",
       "searchProductPlaceholder": "Search product name or code",
       "billingSubscription": "Monthly Subscription",
-      "unitPrice": "Unit Price",
+      "unitPrice": "Unit Price (CNY)",
       "unitPricePlaceholder": "0.001",
       "cbProFallback": "CBPRO",
       "cbProEnabledHint": "",
@@ -4745,7 +4753,8 @@
         "version": "Version",
         "cpu": "CPU Usage",
         "memory": "Memory",
-        "fds": "FDs"
+        "fds": "FDs",
+        "nodeCount": "Nodes"
       },
       "detail": {
         "health": "Health",
@@ -4775,7 +4784,28 @@
       "openMiddleware": "View middleware metrics",
       "openPipeline": "View pipeline metrics",
       "openHosts": "View host & container metrics",
-      "empty": "No health data"
+      "empty": "No health data",
+      "nodesSummary": "{healthy} / {total} online",
+      "instancesTitle": "Node Instances",
+      "instanceFilterAll": "All nodes",
+      "instanceColumns": {
+        "instance": "Instance",
+        "nodeIp": "Node IP",
+        "status": "Status",
+        "probes": "Health / Ready",
+        "cpu": "CPU",
+        "memory": "Memory",
+        "fds": "FDs",
+        "tokio": "Tokio Busy",
+        "dbPool": "DB Pool",
+        "version": "Version",
+        "restart": "Started At",
+        "endpoint": "Scrape Endpoint"
+      },
+      "instanceCompare": "Compare nodes",
+      "instanceClickHint": "Click an instance row to filter timeseries charts by node",
+      "topologyInstances": "Instances {healthy}/{total}",
+      "clickHexagonHint": "Click a hexagon to inspect node & instance metrics"
     },
     "traffic": {
       "qpsByMode": "QPS by mode",
@@ -5140,7 +5170,8 @@
         "comment": "Comment",
         "startsAt": "Starts",
         "endsAt": "Ends",
-        "deleteConfirm": "Delete silence \"{matchers}\"? Matching alerts will resume notifying."
+        "deleteConfirm": "Delete silence \"{matchers}\"? Matching alerts will resume notifying.",
+        "commentPlaceholder": "Enter silence note"
       },
       "inhibits": {
         "title": "Inhibit rules",
