@@ -277,6 +277,17 @@
         "enabled": true
       },
       {
+        "rule_id": "exclude-agents-plugins",
+        "action": "exclude",
+        "pattern": ".agents/plugins",
+        "pattern_kind": "directory",
+        "reason": "Third-party workspace agent skill plugins (Google Stitch) are non-business tooling assets",
+        "source": "user",
+        "created_by": "human",
+        "order": 0,
+        "enabled": true
+      },
+      {
         "rule_id": "exclude-ts-rs-generated",
         "action": "exclude",
         "pattern": "mazbri-web/src/types/api/generated",
