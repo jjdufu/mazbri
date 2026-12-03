@@ -3177,10 +3177,10 @@
       "placeholders": {
         "code": "A1B2C3D4",
         "accountId": "my-company",
-        "name": "Please enter a tenant name",
-        "contactPerson": "Please enter a contact person",
-        "contactPhone": "Please enter a contact phone number",
-        "contactEmail": "Please enter a contact email"
+        "name": "Example Corp",
+        "contactPerson": "Alex Chen",
+        "contactPhone": "13800138000",
+        "contactEmail": "ops@example.com"
       },
       "tips": {
         "code": "8 uppercase letters and digits.",
@@ -4608,7 +4608,7 @@
     "overview": {
       "loadFailed": "Failed to load ops metrics",
       "viewerSlim": "Slim overview: billing and admin drills are hidden by role",
-      "latencySecondary": "P50 {p50} ms · P95 {p95} ms",
+      "latencySecondary": "P50 {p50}ms · P95 {p95}ms",
       "billingOldestAgeHint": "Oldest pending {age}s",
       "stats": {
         "qps": "Business QPS",

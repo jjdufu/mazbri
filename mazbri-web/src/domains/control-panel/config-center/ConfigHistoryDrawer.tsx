@@ -5,14 +5,14 @@ import {
   DEFAULT_PAGE_SIZE,
   AuthorizationTooltipButton,
   Button,
-  CodeEditor,
   ConfirmDialog,
-  DiffViewer,
   Drawer,
   Pagination,
   Select,
   cn,
 } from "@/components/ui";
+import { CodeEditor } from "@/components/ui/CodeEditor";
+import { DiffViewer } from "@/components/ui/DiffViewer";
 import { useT } from "@/locales";
 import type { ConfigHistory, ConfigSummary } from "@/types/api/config-center";
 import { formatDateTime } from "@/utils/format";

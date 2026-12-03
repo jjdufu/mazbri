@@ -140,11 +140,11 @@ export function AppShell() {
             >
               <div
                 ref={setHeaderTabsEl}
-                className="flex flex-wrap items-center gap-1 min-w-0 empty:hidden"
+                className="peer flex flex-wrap items-center gap-1 min-w-0 empty:hidden"
               />
               <div
                 ref={setHeaderActionsEl}
-                className="flex flex-wrap items-center justify-end gap-2 ml-auto min-w-0 empty:hidden"
+                className="flex flex-wrap items-center justify-end gap-2 ml-auto peer-empty:ml-0 peer-empty:flex-1 peer-empty:justify-between min-w-0 empty:hidden"
               />
             </div>
           )}

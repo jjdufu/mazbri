@@ -5,6 +5,7 @@ import { useT } from "@/locales";
 
 export interface ChartCardProps {
   title: React.ReactNode;
+  unit?: React.ReactNode;
   icon?: React.ReactNode;
   info?: React.ReactNode;
   extra?: React.ReactNode;
@@ -24,6 +25,7 @@ export interface ChartCardProps {
 
 export function ChartCard({
   title,
+  unit,
   icon,
   info,
   extra,
@@ -63,6 +65,11 @@ export function ChartCard({
           <h3 className={cn("truncate", icon ? "text-sm font-semibold" : "text-xs font-semibold")}>
             {title}
           </h3>
+          {unit && (
+            <span className="text-[11px] font-normal text-muted-foreground shrink-0">
+              {unit}
+            </span>
+          )}
           {info && <InfoHint content={info} />}
         </div>
         {extra && (
@@ -116,7 +123,7 @@ export function ChartCard({
       <div
         data-testid={testId}
         className={cn(
-          "rounded-xl border border-border-subtle/80 bg-card text-card-foreground overflow-hidden",
+          "rounded-lg border border-border bg-card text-card-foreground overflow-hidden",
           className,
         )}
       >

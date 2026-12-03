@@ -21,7 +21,6 @@ import {
   isMetricSeriesZeroOrEmpty,
   type MetricPointClick,
 } from "@/components/charts";
-import { PageHeaderActions } from "@/components/layout";
 import { Button, Card, LazyMountSection, cn } from "@/components/ui";
 import { fetchAlertSummary } from "@/api/alerts";
 import { fetchPlatformInventory } from "@/api/analytics";
@@ -117,9 +116,11 @@ function OverviewKpiCard({
     }).format(value);
   }, [value, locale, digits]);
 
+  const showSkeleton = loading && (value === null || value === undefined);
+
   const inner = (
     <>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex w-full items-center justify-between gap-2">
         <span className="truncate text-xs text-muted-foreground">{label}</span>
         <span
           className={cn(
@@ -130,27 +131,36 @@ function OverviewKpiCard({
           {icon}
         </span>
       </div>
-      <div className="flex items-baseline gap-1 min-w-0">
-        <span
-          className={cn(
-            "text-xl font-semibold font-mono-tech tabular-nums tracking-tight truncate",
-            mutedValue ? "font-medium text-muted-foreground" : "text-foreground",
-            loading && "opacity-60",
-          )}
-        >
-          {formatted}
-        </span>
-        {unit && formatted !== "—" && (
-          <span className="text-[11px] text-muted-foreground shrink-0">
-            {unit}
-          </span>
+      <div className="flex w-full items-baseline gap-1 min-w-0 min-h-[28px]">
+        {showSkeleton ? (
+          <span className="inline-block h-6 w-20 rounded bg-muted animate-pulse" />
+        ) : (
+          <>
+            <span
+              className={cn(
+                "text-xl font-semibold font-mono-tech tabular-nums tracking-tight truncate",
+                mutedValue
+                  ? "font-medium text-muted-foreground"
+                  : "text-foreground",
+                loading && "opacity-60",
+              )}
+            >
+              {formatted}
+            </span>
+            {unit && formatted !== "—" && (
+              <span className="text-[11px] text-muted-foreground shrink-0">
+                {unit}
+              </span>
+            )}
+          </>
         )}
       </div>
-      {hint && (
-        <div className="truncate text-[11px] text-muted-foreground font-mono-tech tabular-nums">
-          {hint}
-        </div>
-      )}
+      <div
+        title={hint || undefined}
+        className="w-full h-4 truncate text-[11px] leading-4 text-muted-foreground font-mono-tech tabular-nums"
+      >
+        {hint || "\u00a0"}
+      </div>
     </>
   );
 
@@ -159,14 +169,18 @@ function OverviewKpiCard({
       <button
         type="button"
         onClick={onClick}
-        className="w-full rounded-xl border border-border mazbri-card mazbri-card-interactive p-3.5 text-left space-y-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        className="flex flex-col items-start justify-start gap-1.5 w-full min-h-[106px] rounded-lg border border-border mazbri-card mazbri-card-interactive p-3.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
       >
         {inner}
       </button>
     );
   }
 
-  return <Card className="p-3.5 space-y-1.5">{inner}</Card>;
+  return (
+    <Card className="flex flex-col items-start justify-start gap-1.5 min-h-[106px] p-3.5">
+      {inner}
+    </Card>
+  );
 }
 
 export function OverviewPage() {
@@ -276,15 +290,26 @@ export function OverviewPage() {
     });
   }, [realtime, t]);
 
+  const fmtCompactMs = useCallback(
+    (n: number | null | undefined) => {
+      if (n === null || n === undefined || Number.isNaN(n)) return "—";
+      const maxDigits = Math.abs(n) >= 10 ? 0 : 1;
+      return new Intl.NumberFormat(locale, {
+        maximumFractionDigits: maxDigits,
+      }).format(n);
+    },
+    [locale],
+  );
+
   const latencyHint = useCallback(
     (k: TrafficKpis | null) => {
       if (!k || k.p99_latency_ms == null) return "";
       return t("ops.overview.latencySecondary", {
-        p50: fmt(k.p50_latency_ms),
-        p95: fmt(k.p95_latency_ms),
+        p50: fmtCompactMs(k.p50_latency_ms),
+        p95: fmtCompactMs(k.p95_latency_ms),
       });
     },
-    [t, fmt],
+    [t, fmtCompactMs],
   );
 
   const inventoryHint = useMemo(() => {
@@ -409,27 +434,37 @@ export function OverviewPage() {
   const qpsEmpty = noTrafficInWindow || isMetricSeriesEmpty(qpsSeries);
   const p99Empty = noTrafficInWindow || isMetricSeriesEmpty(p99Series);
 
+  const p99Ms = traffic?.p99_latency_ms ?? 0;
+  const latencyTone =
+    p99Ms >= 2000 ? "danger" : p99Ms >= 500 ? "warning" : "primary";
+  const successRateTone =
+    traffic?.success_rate != null && traffic.success_rate < 99
+      ? "warning"
+      : "success";
+  const error4xxTone = (traffic?.error_rate_4xx ?? 0) > 0 ? "warning" : "neutral";
+  const error5xxTone = (traffic?.error_rate_5xx ?? 0) > 0 ? "danger" : "neutral";
+  const ratelimitTone =
+    (traffic?.rate_limit_rejections_per_sec ?? 0) > 0 ? "warning" : "neutral";
+
   return (
-    <div className="space-y-5 min-w-0">
-
-      <PageHeaderActions>
-        <OpsTimeBar
-          className="xl:flex-nowrap"
-          value={timeRange}
-          onChange={setTimeRange}
-          onRefresh={() => {
-            setReloadTick((v) => v + 1);
-            void reload(true);
-          }}
-          loading={loading}
-        />
-      </PageHeaderActions>
-
-      {/* Window KPI section */}
+    <div className="space-y-4 min-w-0">
+      {/* Window KPI section (merged header + time-range bar) */}
       <section className="space-y-2.5">
-        <h2 className="text-sm font-semibold text-foreground">
-          {t("ops.overview.sections.kpi")}
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <h2 className="text-sm font-semibold text-foreground">
+            {t("ops.overview.sections.kpi")}
+          </h2>
+          <OpsTimeBar
+            className="xl:flex-nowrap"
+            value={timeRange}
+            onChange={setTimeRange}
+            onRefresh={() => {
+              setReloadTick((v) => v + 1);
+              void reload(true);
+            }}
+            loading={loading}
+          />
+        </div>
 
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           <OverviewKpiCard
@@ -448,7 +483,7 @@ export function OverviewPage() {
             value={traffic?.success_rate}
             unit={t("ops.units.percent")}
             icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-            iconTone="success"
+            iconTone={successRateTone}
             loading={loading}
             locale={locale}
             interactive={canDrill("2.4")}
@@ -460,7 +495,7 @@ export function OverviewPage() {
             unit={t("ops.units.ms")}
             hint={latencyHint(traffic)}
             icon={<Clock className="h-3.5 w-3.5" />}
-            iconTone="warning"
+            iconTone={latencyTone}
             loading={loading}
             locale={locale}
             interactive={canDrill("2.2")}
@@ -471,7 +506,7 @@ export function OverviewPage() {
             value={traffic?.error_rate_4xx}
             unit={t("ops.units.percent")}
             icon={<AlertTriangle className="h-3.5 w-3.5" />}
-            iconTone="warning"
+            iconTone={error4xxTone}
             loading={loading}
             locale={locale}
             interactive={canDrill("2.4")}
@@ -482,7 +517,7 @@ export function OverviewPage() {
             value={traffic?.error_rate_5xx}
             unit={t("ops.units.percent")}
             icon={<OctagonAlert className="h-3.5 w-3.5" />}
-            iconTone="danger"
+            iconTone={error5xxTone}
             loading={loading}
             locale={locale}
             interactive={canDrill("2.4")}
@@ -493,7 +528,7 @@ export function OverviewPage() {
             value={traffic?.rate_limit_rejections_per_sec}
             unit={t("ops.units.perSec")}
             icon={<StopCircle className="h-3.5 w-3.5" />}
-            iconTone="neutral"
+            iconTone={ratelimitTone}
             loading={loading}
             locale={locale}
             interactive={canDrill("4.1")}
@@ -502,15 +537,39 @@ export function OverviewPage() {
         </div>
       </section>
 
-      {/* Realtime section */}
+      {/* Realtime section (inline zero-alert status capsule on right) */}
       <section className="space-y-2.5">
-        <div className="flex flex-wrap items-baseline gap-2.5">
-          <h2 className="text-sm font-semibold text-foreground">
-            {t("ops.overview.sections.realtime")}
-          </h2>
-          <span className="text-xs text-muted-foreground font-mono-tech">
-            {realtimeSemantics}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-baseline gap-2.5 min-w-0">
+            <h2 className="text-sm font-semibold text-foreground">
+              {t("ops.overview.sections.realtime")}
+            </h2>
+            <span className="text-xs text-muted-foreground font-mono-tech tabular-nums">
+              {realtimeSemantics}
+            </span>
+          </div>
+
+          {firingCount === 0 && (
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {isAdmin && (
+                <CertExpiryBadge days={realtime?.cert_min_expiry_days} />
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  void navigate(toLocationHref(buildAlertsRoute()))
+                }
+                className="inline-flex h-7 items-center gap-2 rounded-full border border-border bg-card px-3 text-xs text-foreground transition-colors hover:border-border-hover hover:bg-hover-bg cursor-pointer"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-success-fg shrink-0" />
+                <span className="font-medium text-foreground">
+                  {t("ops.overview.alertsNone")}
+                </span>
+                <span className="text-border-hover">·</span>
+                <span className="text-xblue">{t("ops.overview.alertsOpen")}</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div
@@ -564,7 +623,7 @@ export function OverviewPage() {
               iconTone={
                 (realtime?.billing_pipeline?.backlog ?? 0) > 0
                   ? "warning"
-                  : "primary"
+                  : "neutral"
               }
               loading={loading}
               locale={locale}
@@ -575,106 +634,94 @@ export function OverviewPage() {
         </div>
       </section>
 
-      {/* Active alerts compact strip */}
-      <div
-        className={cn(
-          "rounded-xl border px-4",
-          firingCount > 0
-            ? "border-danger-fg/40 bg-danger-fg/8 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
-            : "border-border mazbri-card",
-        )}
-      >
-        <div className="flex min-h-[44px] flex-wrap items-center justify-between gap-3 py-1.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span
-              className={cn(
-                "h-2 w-2 rounded-full shrink-0",
-                firingCount > 0 ? "bg-danger-fg" : "bg-success-fg",
+      {/* Active alerts banner (rendered prominently only when firing > 0) */}
+      {firingCount > 0 && (
+        <div className="rounded-lg border border-danger-fg/40 bg-danger-fg/8 px-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <div className="flex min-h-[44px] flex-wrap items-center justify-between gap-3 py-1.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="h-2 w-2 rounded-full bg-danger-fg shrink-0" />
+              <span className="text-xs font-medium text-foreground">
+                {t("ops.overview.alertsFiring", { n: firingCount })}
+              </span>
+              {Boolean(alertSummary?.latest.length) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setAlertsExpanded((v) => !v)}
+                  className="text-danger-fg hover:text-danger-fg"
+                >
+                  {alertsExpanded ? (
+                    <>
+                      <span>{locale === LanguageEnum.ZH ? "收起" : "Collapse"}</span>
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    </>
+                  ) : (
+                    <>
+                      <span>{locale === LanguageEnum.ZH ? "展开" : "Expand"}</span>
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    </>
+                  )}
+                </Button>
               )}
-            />
-            <span className="text-xs font-medium text-foreground">
-              {firingCount > 0
-                ? t("ops.overview.alertsFiring", { n: firingCount })
-                : t("ops.overview.alertsNone")}
-            </span>
-            {Boolean(alertSummary?.latest.length) && (
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              {isAdmin && (
+                <CertExpiryBadge days={realtime?.cert_min_expiry_days} />
+              )}
               <Button
                 type="button"
-                variant="ghost"
+                variant="link"
                 size="xs"
-                onClick={() => setAlertsExpanded((v) => !v)}
-                className="text-danger-fg hover:text-danger-fg"
+                onClick={() => void navigate(toLocationHref(buildAlertsRoute()))}
               >
-                {alertsExpanded ? (
-                  <>
-                    <span>{locale === LanguageEnum.ZH ? "收起" : "Collapse"}</span>
-                    <ChevronUp className="h-3.5 w-3.5" />
-                  </>
-                ) : (
-                  <>
-                    <span>{locale === LanguageEnum.ZH ? "展开" : "Expand"}</span>
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </>
-                )}
+                {t("ops.overview.alertsOpen")}
               </Button>
-            )}
+            </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            {isAdmin && (
-              <CertExpiryBadge days={realtime?.cert_min_expiry_days} />
-            )}
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => void navigate(toLocationHref(buildAlertsRoute()))}
-            >
-              {t("ops.overview.alertsOpen")}
-            </Button>
-          </div>
-        </div>
-
-        {alertsExpanded && alertSummary?.latest.length ? (
-          <div className="border-t border-border-subtle py-2 space-y-1">
-            {alertSummary.latest.map((item) => {
-              const labelText = Object.entries(item.labels ?? {})
-                .filter(([k]) => k !== "category" && k !== "unit")
-                .map(([k, v]) => `${k}=${v}`)
-                .join(", ");
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() =>
-                    void navigate(
-                      toLocationHref(buildAlertsRoute({ eventId: item.id })),
-                    )
-                  }
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-hover-bg cursor-pointer"
-                >
-                  <span
-                    className={cn(
-                      "h-2 w-2 rounded-full shrink-0",
-                      item.severity === "critical"
-                        ? "bg-danger-fg"
-                        : "bg-warning-fg",
-                    )}
-                  />
-                  <span className="font-medium text-foreground shrink-0">
-                    {item.rule_name}
-                  </span>
-                  {labelText && (
-                    <span className="truncate font-mono-tech text-muted-foreground">
-                      {labelText}
+          {alertsExpanded && alertSummary?.latest.length ? (
+            <div className="border-t border-border-subtle py-2 space-y-1">
+              {alertSummary.latest.map((item) => {
+                const labelText = Object.entries(item.labels ?? {})
+                  .filter(([k]) => k !== "category" && k !== "unit")
+                  .map(([k, v]) => `${k}=${v}`)
+                  .join(", ");
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      void navigate(
+                        toLocationHref(buildAlertsRoute({ eventId: item.id })),
+                      )
+                    }
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-hover-bg cursor-pointer"
+                  >
+                    <span
+                      className={cn(
+                        "h-2 w-2 rounded-full shrink-0",
+                        item.severity === "critical"
+                          ? "bg-danger-fg"
+                          : "bg-warning-fg",
+                      )}
+                    />
+                    <span className="font-medium text-foreground shrink-0">
+                      {item.rule_name}
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-      </div>
+                    {labelText && (
+                      <span className="truncate font-mono-tech text-muted-foreground">
+                        {labelText}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {/* Traffic quality charts */}
       <section className="space-y-2.5">
@@ -695,30 +742,44 @@ export function OverviewPage() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <ChartCard
             title={t("ops.overview.charts.qps")}
+            unit={t("ops.units.perSec")}
+            extra={
+              <span className="text-[11px] font-mono-tech text-muted-foreground/80">
+                UTC+8
+              </span>
+            }
             loading={loading}
             empty={!loading && qpsEmpty}
             emptyText={t("ops.charts.empty")}
-            height={240}
+            height={216}
           >
             <MetricSeriesChart
               series={qpsSeries}
               window={chartWindow}
-              height={240}
+              height={216}
+              hideYAxisName
               onPointClick={isViewer ? undefined : onQpsClick}
             />
           </ChartCard>
 
           <ChartCard
             title={t("ops.overview.charts.p99")}
+            unit={t("ops.units.ms")}
+            extra={
+              <span className="text-[11px] font-mono-tech text-muted-foreground/80">
+                UTC+8
+              </span>
+            }
             loading={loading || exemplarLoading}
             empty={!loading && p99Empty}
             emptyText={t("ops.charts.empty")}
-            height={240}
+            height={216}
           >
             <MetricSeriesChart
               series={p99Series}
               window={chartWindow}
-              height={240}
+              height={216}
+              hideYAxisName
               onPointClick={isViewer ? undefined : (p) => void onP99Click(p)}
             />
           </ChartCard>

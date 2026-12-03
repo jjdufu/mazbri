@@ -17,12 +17,11 @@ import {
   Badge,
   Button,
   cn,
-  CodeEditor,
   EmptyState,
   IconButton,
   Tooltip,
-  type CodeLanguage,
 } from "@/components/ui";
+import { CodeEditor, type CodeLanguage } from "@/components/ui/CodeEditor";
 import { extractRetryInfo } from "../engine/authInvalidation";
 import { statusGroupClass, statusPhrase } from "../engine/hopp/statusPhrases";
 import {

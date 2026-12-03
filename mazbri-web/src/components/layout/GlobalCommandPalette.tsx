@@ -414,6 +414,8 @@ export function GlobalCommandPalette({
           <Search className="h-4 w-4 text-xblue shrink-0" />
           <input
             ref={inputRef}
+            id="global-cmdk-input"
+            name="globalCommandQuery"
             type="text"
             data-testid="global-cmdk-input"
             value={query}

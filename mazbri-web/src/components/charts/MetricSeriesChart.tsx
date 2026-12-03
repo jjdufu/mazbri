@@ -79,6 +79,8 @@ export interface MetricSeriesChartProps {
   window?: { start: number; end: number } | null;
   unit?: string;
   unitType?: OpsChartUnitType;
+  /** Hide the Y-axis unit label when the parent ChartCard already displays the unit in its header. */
+  hideYAxisName?: boolean;
   className?: string;
   testId?: string;
 }
@@ -91,6 +93,7 @@ export function MetricSeriesChart({
   window: win,
   unit: unitOverride,
   unitType: unitTypeOverride,
+  hideYAxisName = false,
   className,
   testId,
 }: MetricSeriesChartProps) {
@@ -150,6 +153,14 @@ export function MetricSeriesChart({
         return String(rounded);
       };
 
+      const showLegend = legend.length > 1;
+      const effectiveYAxisName = hideYAxisName ? "" : yAxisName;
+      const gridTop = showLegend
+        ? OPS_CHART_GRID.top
+        : effectiveYAxisName
+          ? 28
+          : 16;
+
       return {
         tooltip: {
           trigger: "axis",
@@ -174,7 +185,7 @@ export function MetricSeriesChart({
               : String(v ?? "—"),
         },
         legend: {
-          show: legend.length > 0,
+          show: showLegend,
           data: legend,
           type: "scroll",
           top: 0,
@@ -189,7 +200,7 @@ export function MetricSeriesChart({
           pageIconColor: tokens.titleColor,
           pageIconInactiveColor: tokens.axisLineColor,
         },
-        grid: { ...OPS_CHART_GRID },
+        grid: { ...OPS_CHART_GRID, top: gridTop },
         xAxis: {
           type: "time",
           ...(win ? { min: win.start * 1000, max: win.end * 1000 } : {}),
@@ -204,8 +215,8 @@ export function MetricSeriesChart({
         },
         yAxis: {
           type: "value",
-          name: yAxisName,
-          nameGap: 12,
+          name: effectiveYAxisName,
+          nameGap: 10,
           nameTextStyle: {
             color: tokens.textColor,
             align: "left",
@@ -264,7 +275,7 @@ export function MetricSeriesChart({
         }),
       };
     },
-    [series, win, unitOverride, resolvedUnitType, fewPoints, annotations, t, locale],
+    [series, win, unitOverride, resolvedUnitType, hideYAxisName, fewPoints, annotations, t, locale],
   );
 
   const handleZrClick = useCallback(

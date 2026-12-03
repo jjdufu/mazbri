@@ -2,6 +2,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -114,6 +115,7 @@ export function StructuredFilterBar({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputId = useId();
   const suggestRef = useRef<HTMLUListElement | null>(null);
   const composingRef = useRef(false);
   const liveCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -801,6 +803,8 @@ export function StructuredFilterBar({
 
           <input
             ref={inputRef}
+            id={inputId}
+            name={inputId}
             type="text"
             value={draftText}
             onFocus={() => {

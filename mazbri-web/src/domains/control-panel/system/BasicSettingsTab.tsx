@@ -268,7 +268,7 @@ export function BasicSettingsTab({
             />
           </SettingRow>
 
-          <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-2 min-h-[32px]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 min-h-[32px] items-center">
             <InlineSwitch
               id="setting-enable-audit-log"
               label={t("systemSettings.form.enableAuditLog")}
@@ -276,6 +276,7 @@ export function BasicSettingsTab({
               onCheckedChange={(checked) =>
                 setForm((prev) => ({ ...prev, enable_audit_log: checked }))
               }
+              className="w-full justify-between"
             />
             <InlineSwitch
               id="setting-watermark-visible"
@@ -284,6 +285,7 @@ export function BasicSettingsTab({
               onCheckedChange={(checked) =>
                 setForm((prev) => ({ ...prev, watermark_visible: checked }))
               }
+              className="w-full justify-between"
             />
           </div>
         </SettingsSectionCard>

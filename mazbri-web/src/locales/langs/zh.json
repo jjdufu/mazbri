@@ -3177,10 +3177,10 @@
       "placeholders": {
         "code": "A1B2C3D4",
         "accountId": "my-company",
-        "name": "请输入租户名称",
-        "contactPerson": "请输入联系人姓名",
-        "contactPhone": "请输入联系电话",
-        "contactEmail": "请输入联系邮箱"
+        "name": "示例科技",
+        "contactPerson": "张三",
+        "contactPhone": "13800138000",
+        "contactEmail": "ops@example.com"
       },
       "tips": {
         "code": "8 位大写字母与数字。",
@@ -4608,7 +4608,7 @@
     "overview": {
       "loadFailed": "加载运营指标失败",
       "viewerSlim": "当前角色为只读视图，计费与管理明细已隐藏",
-      "latencySecondary": "P50 {p50} ms · P95 {p95} ms",
+      "latencySecondary": "P50 {p50}ms · P95 {p95}ms",
       "billingOldestAgeHint": "最长积压 {age} 秒",
       "stats": {
         "qps": "业务 QPS",

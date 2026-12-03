@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   flexRender,
   rowSelectionFeature,
@@ -169,6 +169,7 @@ function IndeterminateCheckbox({
   ariaLabel: string;
 }) {
   const ref = useRef<HTMLInputElement | null>(null);
+  const autoId = useId();
   useEffect(() => {
     if (ref.current) {
       ref.current.indeterminate = Boolean(!checked && indeterminate);
@@ -178,6 +179,8 @@ function IndeterminateCheckbox({
   return (
     <input
       ref={ref}
+      id={autoId}
+      name={autoId}
       type="checkbox"
       checked={checked}
       onChange={onChange}
@@ -778,7 +781,7 @@ export function DataTablePage<T extends RowData>({
                               !isSelectCol &&
                                 align === "right" &&
                                 "text-right pr-4 tabular-nums",
-                              meta?.mono && "font-mono-tech",
+                              meta?.mono && "font-mono-tech tabular-nums",
                               meta?.className,
                             )}
                           >
@@ -827,28 +830,28 @@ export function DataTablePage<T extends RowData>({
               </tbody>
             </table>
           )}
-
-          {showPagination && (
-            <div
-              className={cn(
-                "sticky left-0 border-t border-border-subtle/55",
-                isCardSurface ? "px-4 py-2.5" : "pt-3 pb-1",
-              )}
-            >
-              <Pagination
-                page={effectivePage!}
-                pageSize={effectivePageSize!}
-                total={effectiveTotal!}
-                onPageChange={(nextPage) => {
-                  scrollContainerRef.current?.scrollTo({ top: 0 });
-                  effectiveOnPageChange?.(nextPage);
-                }}
-                pageSizeOptions={pageSizeOptions}
-                onPageSizeChange={effectiveOnPageSizeChange}
-              />
-            </div>
-          )}
         </div>
+
+        {showPagination && (
+          <div
+            className={cn(
+              "shrink-0 border-t border-border-subtle/55",
+              isCardSurface ? "px-4 py-2.5" : "pt-2.5 pb-0.5 bg-canvas-bg",
+            )}
+          >
+            <Pagination
+              page={effectivePage!}
+              pageSize={effectivePageSize!}
+              total={effectiveTotal!}
+              onPageChange={(nextPage) => {
+                scrollContainerRef.current?.scrollTo({ top: 0 });
+                effectiveOnPageChange?.(nextPage);
+              }}
+              pageSizeOptions={pageSizeOptions}
+              onPageSizeChange={effectiveOnPageSizeChange}
+            />
+          </div>
+        )}
       </div>
     </>
   );
@@ -870,9 +873,13 @@ export function DataTablePage<T extends RowData>({
 
       {hasHeaderToolbar && (
         <PageHeaderActions>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {filters}
-            {actions}
+          <div className="flex flex-1 flex-wrap items-center justify-between gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 empty:hidden">
+              {filters}
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 ml-auto shrink-0 empty:hidden">
+              {actions}
+            </div>
           </div>
         </PageHeaderActions>
       )}

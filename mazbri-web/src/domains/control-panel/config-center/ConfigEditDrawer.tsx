@@ -9,7 +9,6 @@ import { fetchCanonicalServiceNames } from "@/api/service-names";
 import {
   Badge,
   Button,
-  CodeEditor,
   FormDrawer,
   FormField,
   SwitchGrid,
@@ -17,6 +16,7 @@ import {
   Select,
   Tabs,
 } from "@/components/ui";
+import { CodeEditor } from "@/components/ui/CodeEditor";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { ConfigEntry } from "@/types/api/config-center";

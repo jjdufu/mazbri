@@ -119,18 +119,6 @@ export {
 } from "./DateRangePicker";
 
 export {
-  CodeEditor,
-  type CodeEditorProps,
-  type CodeLanguage,
-} from "./CodeEditor";
-
-export {
-  DiffViewer,
-  type DiffOutputFormat,
-  type DiffViewerProps,
-} from "./DiffViewer";
-
-export {
   CopyableText,
   FloatingCopyOverlay,
   TableCellAutoCopy,

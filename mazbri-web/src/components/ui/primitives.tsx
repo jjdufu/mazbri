@@ -57,7 +57,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "rounded-xl border border-border-subtle/80 mazbri-card text-card-foreground",
+        "rounded-lg border border-border mazbri-card text-card-foreground",
         className,
       )}
       {...props}
@@ -87,24 +87,24 @@ export function Button({
     <button
       disabled={isDisabled}
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,box-shadow,opacity,filter] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 disabled:pointer-events-none cursor-pointer",
+        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap shrink-0 select-none transition-[background-color,border-color,color,box-shadow,opacity,transform] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 [&_svg]:shrink-0 disabled:pointer-events-none cursor-pointer",
         size === "xs" && "h-6 px-2 text-xs",
         size === "sm" && "h-7 px-2.5 text-xs",
         size === "md" && "h-8 px-3 text-xs",
         variant === "primary" &&
-          "bg-primary text-primary-foreground border border-primary hover:bg-primary-hover enabled:active:brightness-95 enabled:active:shadow-[inset_0_1px_2px_rgba(0,0,0,0.18)] disabled:bg-muted disabled:text-muted-foreground disabled:border-border",
+          "bg-primary text-primary-foreground border border-primary hover:bg-primary-hover enabled:active:scale-[0.98] enabled:active:shadow-[inset_0_1px_2px_rgba(0,0,0,0.18)] disabled:bg-muted disabled:text-muted-foreground disabled:border-border",
         variant === "outline" &&
           (active
-            ? "border border-xblue/50 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:brightness-97 disabled:opacity-45"
-            : "border border-control-border bg-control-bg text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-none hover:bg-control-hover hover:border-border-hover enabled:active:bg-active-bg enabled:active:shadow-none disabled:opacity-50"),
+            ? "border border-xblue/50 bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:scale-[0.98] disabled:opacity-45"
+            : "border border-control-border bg-control-bg text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-none hover:bg-control-hover hover:border-border-hover enabled:active:bg-active-bg enabled:active:scale-[0.98] enabled:active:shadow-none disabled:opacity-50"),
         variant === "ghost" &&
           (active
-            ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:brightness-97 disabled:opacity-45"
+            ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:scale-[0.98] disabled:opacity-45"
             : "text-foreground/75 hover:bg-hover-bg hover:text-foreground enabled:active:bg-active-bg disabled:opacity-45"),
         variant === "danger" &&
-          "border border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)] hover:brightness-105 enabled:active:brightness-95 disabled:opacity-45",
+          "border border-[var(--status-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)] hover:bg-[var(--status-err-bg)]/85 hover:border-danger-fg/60 enabled:active:scale-[0.98] disabled:opacity-45",
         variant === "warning" &&
-          "border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)] hover:brightness-105 enabled:active:brightness-95 disabled:opacity-45",
+          "border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)] hover:bg-[var(--status-warn-bg)]/85 hover:border-warning-fg/60 enabled:active:scale-[0.98] disabled:opacity-45",
         variant === "link" &&
           "bg-transparent text-xblue hover:bg-xblue-soft hover:text-xblue-hover enabled:active:bg-xblue-soft-hover disabled:opacity-45",
         className,
@@ -439,7 +439,7 @@ export function Input({
     <input
       id={id ?? autoId}
       className={cn(
-        "flex h-8 w-full rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs text-foreground placeholder:text-muted-foreground transition-all duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:border-xblue focus:ring-2 focus:ring-xblue/25 disabled:opacity-50",
+        "flex h-8 w-full rounded-md border border-control-border bg-control-bg px-2.5 py-1 text-xs text-foreground placeholder:text-muted-foreground transition-[background-color,border-color,box-shadow,color] duration-150 hover:bg-control-hover hover:border-border-hover focus:outline-none focus:bg-card focus:border-xblue focus:ring-2 focus:ring-xblue/25 disabled:opacity-50",
         className,
       )}
       {...props}
@@ -1499,11 +1499,11 @@ export function Modal({
       onMouseDown={(e) => {
         if (closeOnBackdrop && e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center mazbri-glass-backdrop p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center mazbri-glass-backdrop mazbri-backdrop-enter p-4"
     >
       <Card
         className={cn(
-          "w-full max-h-[88vh] rounded-lg flex flex-col overflow-hidden mazbri-glass-dialog",
+          "w-full max-h-[88vh] rounded-lg flex flex-col overflow-hidden mazbri-glass-dialog mazbri-modal-enter",
           OVERLAY_SIZE_CLASSES[size],
         )}
       >
@@ -1581,11 +1581,11 @@ export function Drawer({
       onMouseDown={(e) => {
         if (closeOnBackdrop && e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex justify-end mazbri-glass-backdrop"
+      className="fixed inset-0 z-50 flex justify-end mazbri-glass-backdrop mazbri-backdrop-enter"
     >
       <div
         className={cn(
-          "w-full h-full mazbri-glass-dialog text-card-foreground border-l flex flex-col",
+          "w-full h-full mazbri-glass-dialog mazbri-drawer-enter text-card-foreground border-l flex flex-col",
           OVERLAY_SIZE_CLASSES[size],
         )}
       >
@@ -1989,7 +1989,7 @@ export function InfoHint({
         data-testid={testId}
         onClick={(e) => e.preventDefault()}
         className={cn(
-          "inline-flex items-center justify-center shrink-0 align-middle rounded-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45",
+          "inline-flex h-6 w-6 -m-1 items-center justify-center shrink-0 align-middle rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45",
           tone === "warning"
             ? "text-warning-fg hover:opacity-85"
             : "text-muted-foreground hover:text-foreground",

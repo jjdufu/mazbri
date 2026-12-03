@@ -40,7 +40,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
       data-testid="app-sidebar"
       data-collapsed={collapsed ? "true" : "false"}
       className={cn(
-        "h-full bg-transparent flex flex-col justify-between shrink-0 transition-all overflow-y-auto overflow-x-hidden select-none",
+        "h-full bg-transparent flex flex-col justify-between shrink-0 transition-[width] duration-150 ease-out overflow-y-auto overflow-x-hidden select-none",
         collapsed ? "w-[52px] px-1.5 py-2.5" : "w-[152px] px-2 py-2.5",
       )}
     >
@@ -110,7 +110,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
                           aria-label={collapsed ? label : undefined}
                           aria-current={isActive ? "page" : undefined}
                           className={cn(
-                            "group relative flex items-center rounded-lg text-[13px] transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer",
+                            "group relative flex items-center rounded-lg text-[13px] transition-colors duration-150 ease-out cursor-pointer",
                             collapsed
                               ? "h-9 w-9 mx-auto justify-center p-0"
                               : "w-full gap-2 px-2 py-1.5",
@@ -126,7 +126,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
                         >
                           <Icon
                             className={cn(
-                              "h-4 w-4 shrink-0 transition-all duration-150",
+                              "h-4 w-4 shrink-0 transition-colors duration-150",
                               isActive
                                 ? "text-xblue"
                                 : "text-muted-foreground group-hover:text-xblue",
