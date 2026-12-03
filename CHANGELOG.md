@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.4](https://github.com/jjdufu/mazbri/compare/v0.7.3...v0.7.4) (2026-12-03)
+
+
+### Features
+
+* **ops,web:** 落地节点设施多节点适配、全站列表排序分页与弹窗排布统一 ([#103](https://github.com/jjdufu/mazbri/issues/103)) ([260879a](https://github.com/jjdufu/mazbri/commit/260879a210139db80b13a96b85860a63dc74876c))
+
 ## [0.7.3](https://github.com/jjdufu/mazbri/compare/v0.7.2...v0.7.3) (2026-12-02)
 
 
