@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Info, Loader2, RotateCcw } from "lucide-react";
 import { fetchConfigHistory, rollbackConfig } from "@/api/config-center";
 import {
@@ -64,6 +64,7 @@ export function ConfigHistoryDrawer({
     null,
   );
   const [rollingBack, setRollingBack] = useState(false);
+  const historyScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open || !initialData) {
@@ -222,10 +223,14 @@ export function ConfigHistoryDrawer({
                   <Loader2 className="h-4 w-4 animate-spin text-primary" />
                 </div>
               )}
-              <div className="max-h-60 overflow-y-auto">
+              <div
+                ref={historyScrollRef}
+                data-table-scroll-container="true"
+                className="max-h-60 overflow-y-auto"
+              >
                 <table className="w-full border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-border bg-card text-muted-foreground sticky top-0">
+                    <tr className="border-b border-border bg-card text-muted-foreground sticky top-0 z-10">
                       <th className="h-8 px-3 text-left font-medium w-20">
                         {t("configCenter.historyDrawer.columns.version")}
                       </th>
@@ -289,25 +294,46 @@ export function ConfigHistoryDrawer({
                     })}
                   </tbody>
                 </table>
+                {historyData.length > 0 &&
+                  total >= 20 &&
+                  (page > 1 ||
+                    historyData.length >= Math.min(20, Math.max(1, pageSize))) && (
+                    <div className="sticky left-0 border-t border-border-subtle/55 px-3 py-2">
+                      <Pagination
+                        page={page}
+                        pageSize={pageSize}
+                        total={total}
+                        onPageChange={(next) => {
+                          setPage(next);
+                          if (
+                            historyScrollRef.current &&
+                            historyScrollRef.current.scrollTop > 0
+                          ) {
+                            historyScrollRef.current.scrollTo({
+                              top: 0,
+                              behavior: "smooth",
+                            });
+                          }
+                          void loadPage(next, pageSize);
+                        }}
+                        onPageSizeChange={(nextSize) => {
+                          setPageSize(nextSize);
+                          setPage(1);
+                          if (
+                            historyScrollRef.current &&
+                            historyScrollRef.current.scrollTop > 0
+                          ) {
+                            historyScrollRef.current.scrollTo({
+                              top: 0,
+                              behavior: "smooth",
+                            });
+                          }
+                          void loadPage(1, nextSize);
+                        }}
+                      />
+                    </div>
+                  )}
               </div>
-              {total >= 20 && total > pageSize && (
-                <div className="border-t border-border px-3 py-2">
-                  <Pagination
-                    page={page}
-                    pageSize={pageSize}
-                    total={total}
-                    onPageChange={(next) => {
-                      setPage(next);
-                      void loadPage(next, pageSize);
-                    }}
-                    onPageSizeChange={(nextSize) => {
-                      setPageSize(nextSize);
-                      setPage(1);
-                      void loadPage(1, nextSize);
-                    }}
-                  />
-                </div>
-              )}
             </div>
 
             {selectedVersion && (

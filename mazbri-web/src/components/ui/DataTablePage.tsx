@@ -572,6 +572,19 @@ export function DataTablePage<T extends RowData>({
   }, [columns, selectable, tableData, containerWidth, isColumnSortable]);
 
 
+  const scrollTableToTop = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (el.scrollTop > 0) {
+      el.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.top < 72) {
+      el.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+  }, []);
+
   const surfaceBody = (
     <>
       {showInlineToolbar && (
@@ -620,7 +633,12 @@ export function DataTablePage<T extends RowData>({
         </div>
       )}
 
-      <div className="relative flex flex-col flex-1 min-h-0">
+      <div
+        className={cn(
+          "relative flex flex-col min-h-0",
+          !isCardSurface && "flex-1",
+        )}
+      >
         {loading && rows.length > 0 && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-canvas-bg/55 backdrop-blur-[2px]">
             <Loader2 className="h-5 w-5 animate-spin text-primary" />
@@ -630,7 +648,7 @@ export function DataTablePage<T extends RowData>({
         <div
           ref={scrollContainerRef}
           data-table-scroll-container="true"
-          className="flex-1 min-h-0 overflow-auto"
+          className={cn("min-h-0 overflow-auto", !isCardSurface && "flex-1")}
         >
           {loading && rows.length === 0 ? (
             <div className="flex min-h-[200px] items-center justify-center gap-2 py-14 text-xs text-muted-foreground">
@@ -830,28 +848,35 @@ export function DataTablePage<T extends RowData>({
               </tbody>
             </table>
           )}
-        </div>
 
-        {showPagination && (
-          <div
-            className={cn(
-              "shrink-0 border-t border-border-subtle/55",
-              isCardSurface ? "px-4 py-2.5" : "pt-2.5 pb-0.5 bg-canvas-bg",
-            )}
-          >
-            <Pagination
-              page={effectivePage!}
-              pageSize={effectivePageSize!}
-              total={effectiveTotal!}
-              onPageChange={(nextPage) => {
-                scrollContainerRef.current?.scrollTo({ top: 0 });
-                effectiveOnPageChange?.(nextPage);
-              }}
-              pageSizeOptions={pageSizeOptions}
-              onPageSizeChange={effectiveOnPageSizeChange}
-            />
-          </div>
-        )}
+          {showPagination && (
+            <div
+              className={cn(
+                "sticky left-0 border-t border-border-subtle/55",
+                isCardSurface ? "px-4 py-2.5" : "pt-3 pb-1",
+              )}
+            >
+              <Pagination
+                page={effectivePage!}
+                pageSize={effectivePageSize!}
+                total={effectiveTotal!}
+                onPageChange={(nextPage) => {
+                  scrollTableToTop();
+                  effectiveOnPageChange?.(nextPage);
+                }}
+                pageSizeOptions={pageSizeOptions}
+                onPageSizeChange={
+                  effectiveOnPageSizeChange
+                    ? (nextSize) => {
+                        scrollTableToTop();
+                        effectiveOnPageSizeChange(nextSize);
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          )}
+        </div>
       </div>
     </>
   );
@@ -885,7 +910,7 @@ export function DataTablePage<T extends RowData>({
       )}
 
       {framed ? (
-        <Card className="flex flex-col flex-1 min-h-0 overflow-hidden">
+        <Card className="flex flex-col flex-initial min-h-0 overflow-hidden">
           {surfaceBody}
         </Card>
       ) : (

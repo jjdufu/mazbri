@@ -1016,7 +1016,7 @@ export function CallMonitorPanel({
       </ChartCard>
 
       {/* Unified Single-Row Data Table Card Header */}
-      <Card className="flex flex-col flex-1 min-h-[360px] overflow-hidden">
+      <Card className="flex flex-col flex-initial min-h-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle px-4 py-3 shrink-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
             <StructuredFilterBar
@@ -1091,7 +1091,7 @@ export function CallMonitorPanel({
           </div>
         </div>
 
-        <div className="relative flex flex-col flex-1 min-h-0">
+        <div className="relative flex flex-col min-h-0">
           {loading && tableData.length > 0 && (
             <div className="absolute inset-0 z-20 flex items-center justify-center bg-card/65 backdrop-blur-[1px]">
               <Loader2 className="h-5 w-5 animate-spin text-primary" />
@@ -1101,7 +1101,7 @@ export function CallMonitorPanel({
           <div
             ref={tableScrollRef}
             data-table-scroll-container="true"
-            className="flex-1 min-h-0 overflow-auto"
+            className="min-h-0 overflow-auto"
           >
             {loading && tableData.length === 0 ? (
               <div className="flex items-center justify-center gap-2 py-14 text-xs text-muted-foreground">
@@ -1312,37 +1312,46 @@ export function CallMonitorPanel({
               total >= 20 &&
               (page > 1 ||
                 tableData.length >= Math.min(20, Math.max(1, pageSize))) && (
-              <div className="sticky left-0 border-t border-border px-4 py-2.5">
+              <div className="sticky left-0 border-t border-border-subtle/55 px-4 py-2.5">
                 <Pagination
-                page={page}
-                pageSize={pageSize}
-                total={total}
-                onPageChange={(nextPage) => {
-                  const clamped = clampPageToSafeRange(
-                    nextPage,
-                    total,
-                    pageSize,
-                    totalPages || undefined,
-                  );
-                  setPage(clamped);
-                  if (
-                    tableScrollRef.current &&
-                    tableScrollRef.current.scrollTop > 0
-                  ) {
-                    tableScrollRef.current.scrollTo({
-                      top: 0,
-                      behavior: "smooth",
-                    });
-                  }
-                  void loadAll(clamped, pageSize, q, filters);
-                }}
-                onPageSizeChange={(nextSize) => {
-                  setPageSize(nextSize);
-                  setPage(1);
-                  setTotalPages(0);
-                  void loadAll(1, nextSize, q, filters);
-                }}
-              />
+                  page={page}
+                  pageSize={pageSize}
+                  total={total}
+                  onPageChange={(nextPage) => {
+                    const clamped = clampPageToSafeRange(
+                      nextPage,
+                      total,
+                      pageSize,
+                      totalPages || undefined,
+                    );
+                    setPage(clamped);
+                    if (
+                      tableScrollRef.current &&
+                      tableScrollRef.current.scrollTop > 0
+                    ) {
+                      tableScrollRef.current.scrollTo({
+                        top: 0,
+                        behavior: "smooth",
+                      });
+                    }
+                    void loadAll(clamped, pageSize, q, filters);
+                  }}
+                  onPageSizeChange={(nextSize) => {
+                    setPageSize(nextSize);
+                    setPage(1);
+                    setTotalPages(0);
+                    if (
+                      tableScrollRef.current &&
+                      tableScrollRef.current.scrollTop > 0
+                    ) {
+                      tableScrollRef.current.scrollTo({
+                        top: 0,
+                        behavior: "smooth",
+                      });
+                    }
+                    void loadAll(1, nextSize, q, filters);
+                  }}
+                />
               </div>
             )}
           </div>
