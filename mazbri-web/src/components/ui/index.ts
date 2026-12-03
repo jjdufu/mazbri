@@ -54,6 +54,8 @@ export {
 
 export {
   DataTablePage,
+  SortableHeaderLabel,
+  type SortableHeaderLabelProps,
   type DataTableColumn,
   type DataTablePageProps,
 } from "./DataTablePage";
@@ -108,25 +110,22 @@ export {
 export { FormDrawer, type FormDrawerProps } from "./FormDrawer";
 
 export {
+  DatePicker,
   DateRangePicker,
+  type DatePickerProps,
   type DateRangePickerProps,
   type DateRangePreset,
   type DateRangeValue,
 } from "./DateRangePicker";
 
 export {
-  CodeEditor,
-  type CodeEditorProps,
-  type CodeLanguage,
-} from "./CodeEditor";
-
-export {
-  DiffViewer,
-  type DiffOutputFormat,
-  type DiffViewerProps,
-} from "./DiffViewer";
-
-export { CopyableText, type CopyableTextProps } from "./CopyableText";
+  CopyableText,
+  FloatingCopyOverlay,
+  TableCellAutoCopy,
+  type CopyableTextProps,
+  type FloatingCopyOverlayProps,
+  type TableCellAutoCopyProps,
+} from "./CopyableText";
 
 export {
   AuthorizationTooltipButton,
@@ -139,3 +138,17 @@ export {
   type StructuredFilterBarProps as ListQueryBarProps,
   type StructuredFilterBarProps,
 } from "./ListQueryBar";
+
+export {
+  DataTableLiveContext,
+  compareSortableValues,
+  nextSortState,
+  type DataTableLiveContextValue,
+  type TableSortOrder,
+  type TableSortState,
+} from "./tableSort";
+
+export {
+  LazyMountSection,
+  type LazyMountSectionProps,
+} from "./LazyMountSection";

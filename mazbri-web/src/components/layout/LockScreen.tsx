@@ -163,7 +163,7 @@ export function LockScreen() {
             className="hidden"
           />
           <FormField
-            label={locale === LanguageEnum.ZH ? "锁屏密码" : "Lock password"}
+            label={t("lockScreen.lock.passwordLabel")}
             htmlFor="lock-screen-password-input"
             error={lockError}
             required
@@ -198,7 +198,7 @@ export function LockScreen() {
           />
           <Card
             className={cn(
-              "relative z-10 w-full max-w-sm rounded-2xl p-6 space-y-5 mazbri-glass-card",
+              "relative z-10 w-full max-w-[480px] rounded-lg p-6 space-y-5 mazbri-glass-card",
               shaking && "animate-mazbri-shake",
             )}
           >
@@ -226,9 +226,7 @@ export function LockScreen() {
                 className="hidden"
               />
               <FormField
-                label={
-                  locale === LanguageEnum.ZH ? "解锁密码" : "Unlock password"
-                }
+                label={t("lockScreen.unlock.passwordLabel")}
                 htmlFor="lock-screen-unlock-input"
                 error={unlockError}
               >

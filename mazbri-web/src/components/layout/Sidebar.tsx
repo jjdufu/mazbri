@@ -8,7 +8,6 @@ import { useAuthStore } from "@/stores/auth";
 import {
   getFilteredMenuGroups,
   resolveActiveMenuPath,
-  resolveDefaultHomePath,
 } from "./menuConfig";
 
 export interface SidebarProps {
@@ -26,7 +25,6 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
     () => resolveActiveMenuPath(location.pathname),
     [location.pathname],
   );
-  const homePath = useMemo(() => resolveDefaultHomePath(role), [role]);
 
   const isZh = locale === LanguageEnum.ZH;
   const collapseLabel = collapsed
@@ -42,8 +40,8 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
       data-testid="app-sidebar"
       data-collapsed={collapsed ? "true" : "false"}
       className={cn(
-        "h-full bg-transparent flex flex-col justify-between shrink-0 transition-all overflow-y-auto overflow-x-hidden select-none",
-        collapsed ? "w-[60px] px-2 py-2.5" : "w-52 px-2.5 py-2.5",
+        "h-full bg-transparent flex flex-col justify-between shrink-0 transition-[width] duration-150 ease-out overflow-y-auto overflow-x-hidden select-none",
+        collapsed ? "w-[52px] px-1.5 py-2.5" : "w-[152px] px-2 py-2.5",
       )}
     >
       <div className="space-y-3">
@@ -55,7 +53,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
           )}
         >
           <Link
-            to={homePath}
+            to="/dashboard"
             className={cn(
               "flex items-center gap-2 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-xblue/45 rounded-md",
               collapsed && "mx-auto justify-center",
@@ -86,7 +84,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
                   />
                 )
               ) : (
-                <div className="px-2.5 pb-1 text-[11px] font-medium text-sidebar-muted tracking-wide truncate">
+                <div className="px-2 pb-1 text-[11px] font-medium text-sidebar-muted tracking-wide truncate">
                   {t(group.titleKey)}
                 </div>
               )}
@@ -112,10 +110,10 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
                           aria-label={collapsed ? label : undefined}
                           aria-current={isActive ? "page" : undefined}
                           className={cn(
-                            "group relative flex items-center rounded-lg text-[13px] transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer",
+                            "group relative flex items-center rounded-lg text-[13px] transition-colors duration-150 ease-out cursor-pointer",
                             collapsed
                               ? "h-9 w-9 mx-auto justify-center p-0"
-                              : "w-full gap-2.5 px-2.5 py-1.5",
+                              : "w-full gap-2 px-2 py-1.5",
                             isActive
                               ? cn(
                                   "bg-white/95 text-xblue font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.06)] dark:bg-white/[0.075] dark:shadow-none before:absolute before:w-[2.5px] before:rounded-full before:bg-primary",
@@ -128,7 +126,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
                         >
                           <Icon
                             className={cn(
-                              "h-4 w-4 shrink-0 transition-all duration-150",
+                              "h-4 w-4 shrink-0 transition-colors duration-150",
                               isActive
                                 ? "text-xblue"
                                 : "text-muted-foreground group-hover:text-xblue",
@@ -152,7 +150,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
         <div
           className={cn(
             "h-8 select-none flex items-center",
-            collapsed ? "justify-center" : "pl-2.5 pr-0.5 justify-between",
+            collapsed ? "justify-center" : "pl-2 pr-0.5 justify-between",
           )}
         >
           {!collapsed && (

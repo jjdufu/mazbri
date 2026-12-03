@@ -4,13 +4,13 @@ import { Upload } from "lucide-react";
 import { useT } from "@/locales";
 import {
   Button,
-  CodeEditor,
   Modal,
   SegmentedControl,
   Tabs,
   Textarea,
   type TabOption,
 } from "@/components/ui";
+import { CodeEditor } from "@/components/ui/CodeEditor";
 import {
   useWorkbenchStore,
   type ImportMode,
@@ -77,7 +77,7 @@ function WorkbenchImportDialogBody({ showMode = true }: WorkbenchImportDialogPro
         if (!importing) setShowImport(false);
       }}
       title={t("upstreamConnector.import")}
-      size="lg"
+      size="md"
       closeOnBackdrop={!importing}
       footer={
         <>

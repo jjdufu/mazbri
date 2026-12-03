@@ -140,6 +140,7 @@ pub struct AppProbe {
     pub health_ok: bool,
     pub ready: Option<bool>,
     pub config_center: Option<bool>,
+    pub under_replicated: bool,
 }
 
 /// 容器层读数（key → 值）。
@@ -151,17 +152,39 @@ pub struct ContainerReadings {
     pub restarts: BTreeMap<String, f64>,
     pub cpu: BTreeMap<String, f64>,
     pub memory: BTreeMap<String, f64>,
+    /// 每个组件 key 对应的容器实例名列表（如 pod 名或 compose 服务容器）。
+    pub instances: BTreeMap<String, Vec<String>>,
 }
 
-/// 中间件探针读数（指标名 → 值）。
+/// 中间件探针单实例读数：(instance, endpoint, value)。
+pub type ProbeInstanceTuple = (String, Option<String>, f64);
+
+/// 中间件探针读数（指标名 → 最大值）。
 pub type ProbeReadings = BTreeMap<&'static str, f64>;
 
-fn app_status(probe: AppProbe) -> (ComponentStatus, Vec<ComponentReason>) {
+/// 中间件探针实例明细（指标名 → 实例列表）。
+pub type ProbeInstanceMap = BTreeMap<&'static str, Vec<ProbeInstanceTuple>>;
+
+#[must_use]
+pub fn middleware_probe_metric(key: &str) -> Option<&'static str> {
+    match key {
+        "postgresql" | "postgres-exporter" => Some(PG_UP),
+        "redis" | "redis-exporter" => Some(REDIS_UP),
+        "clickhouse" => Some(CLICKHOUSE_DISK),
+        "redpanda" => Some(REDPANDA_PARTITIONS),
+        _ => None,
+    }
+}
+
+pub(super) fn app_status(probe: AppProbe) -> (ComponentStatus, Vec<ComponentReason>) {
     let mut reasons = Vec::new();
     let mut status = ComponentStatus::Green;
     if !probe.health_ok {
         reasons.push(ComponentReason::HealthCheckFailed);
         status = ComponentStatus::Red;
+    } else if probe.under_replicated {
+        reasons.push(ComponentReason::UnderReplicated);
+        status = status.worse(ComponentStatus::Yellow);
     }
     if probe.ready == Some(false) {
         reasons.push(ComponentReason::NotReady);
@@ -360,12 +383,47 @@ fn by_container_max(rows: Vec<(BTreeMap<String, String>, f64)>) -> BTreeMap<Stri
     out
 }
 
+fn by_container_instances(rows: &[(BTreeMap<String, String>, f64)]) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (labels, _) in rows {
+        let Some(key) = container_key(labels) else {
+            continue;
+        };
+        let inst = labels
+            .get("container_label_io_kubernetes_pod_name")
+            .filter(|s| !s.is_empty())
+            .or_else(|| labels.get("name").filter(|s| !s.is_empty()))
+            .cloned()
+            .unwrap_or_else(|| key.clone());
+        let entry = out.entry(key).or_default();
+        if !entry.iter().any(|existing| existing == &inst) {
+            entry.push(inst);
+        }
+    }
+    out
+}
+
 impl GreptimeDBClient {
-    /// 拉取中间件探针读数（[`MIDDLEWARE_CATALOG`] 引用的全部指标）。
-    pub(super) async fn load_probe_readings(&self) -> Result<ProbeReadings> {
+    /// 拉取中间件探针读数（含聚合最大值与各探针实例标签）。
+    pub(super) async fn load_probe_readings_with_instances(
+        &self,
+    ) -> Result<(ProbeReadings, ProbeInstanceMap)> {
         let one = |m: &'static str| async move {
-            let rows = self.query_instant_vector(&format!("max({m})")).await?;
-            Ok::<_, crate::error::AnalyticsError>(rows.into_iter().next().map(|(_, v)| (m, v)))
+            let rows = self.query_instant_vector(m).await?;
+            let mut max_val: Option<f64> = None;
+            let mut insts: Vec<ProbeInstanceTuple> = Vec::new();
+            for (labels, v) in rows {
+                max_val = Some(max_val.map_or(v, |cur| cur.max(v)));
+                if let Some(inst) = labels
+                    .get("instance")
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                {
+                    let ep = labels.get("endpoint").filter(|s| !s.is_empty()).cloned();
+                    insts.push((inst, ep, v));
+                }
+            }
+            Ok::<_, crate::error::AnalyticsError>((m, max_val, insts))
         };
         let (pg, redis, ch, parts, under) = tokio::try_join!(
             one(PG_UP),
@@ -374,7 +432,23 @@ impl GreptimeDBClient {
             one(REDPANDA_PARTITIONS),
             one(REDPANDA_UNDER_REPLICATED),
         )?;
-        Ok([pg, redis, ch, parts, under].into_iter().flatten().collect())
+        let mut readings = ProbeReadings::new();
+        let mut instances = ProbeInstanceMap::new();
+        for (m, max_v, insts) in [pg, redis, ch, parts, under] {
+            if let Some(v) = max_v {
+                readings.insert(m, v);
+            }
+            if !insts.is_empty() {
+                instances.insert(m, insts);
+            }
+        }
+        Ok((readings, instances))
+    }
+
+    /// 拉取中间件探针读数（[`MIDDLEWARE_CATALOG`] 引用的全部指标）。
+    pub(super) async fn load_probe_readings(&self) -> Result<ProbeReadings> {
+        let (readings, _) = self.load_probe_readings_with_instances().await?;
+        Ok(readings)
     }
 
     /// 拉取 cAdvisor 容器读数（按 [`ContainerScope`] 隔离当前平台项目/命名空间）。
@@ -400,19 +474,21 @@ impl GreptimeDBClient {
             scope,
             "",
         ));
-        let (running, restarts, cpu, memory) = tokio::try_join!(
+        let (running_rows, restarts, cpu, memory) = tokio::try_join!(
             self.query_instant_vector(&running_q),
             self.query_instant_vector(&restarts_q),
             self.query_instant_vector(&cpu_q),
             self.query_instant_vector(&mem_q),
         )?;
-        let running = by_container_max(running);
+        let instances = by_container_instances(&running_rows);
+        let running = by_container_max(running_rows);
         Ok(ContainerReadings {
             available: !running.is_empty(),
             running,
             restarts: by_container(restarts),
             cpu: by_container(cpu),
             memory: by_container(memory),
+            instances,
         })
     }
 }
@@ -422,11 +498,13 @@ mod tests {
     use super::*;
 
     fn target(key: &str, name: &str) -> ServiceMetricTarget {
+        let ep = format!("http://{key}:9000/metrics");
         ServiceMetricTarget {
             key: key.into(),
             name: name.into(),
             port: 9000,
-            endpoint: format!("http://{key}:9000/metrics"),
+            endpoint: ep.clone(),
+            endpoints: vec![ep],
         }
     }
 
@@ -440,13 +518,16 @@ mod tests {
 
     #[test]
     fn app_status_reasons() {
-        let (s, r) = app_status(AppProbe { health_ok: false, ready: Some(true), config_center: None });
+        let (s, r) = app_status(AppProbe { health_ok: false, ready: Some(true), config_center: None, under_replicated: false });
         assert_eq!(s, ComponentStatus::Red);
         assert_eq!(r, vec![ComponentReason::HealthCheckFailed]);
-        let (s, r) = app_status(AppProbe { health_ok: true, ready: None, config_center: Some(false) });
+        let (s, r) = app_status(AppProbe { health_ok: true, ready: None, config_center: Some(false), under_replicated: false });
         assert_eq!(s, ComponentStatus::Yellow);
         assert_eq!(r, vec![ComponentReason::ConfigCenterDisconnected]);
-        let (s, _) = app_status(AppProbe { health_ok: true, ready: Some(true), config_center: Some(true) });
+        let (s, r) = app_status(AppProbe { health_ok: true, ready: Some(true), config_center: Some(true), under_replicated: true });
+        assert_eq!(s, ComponentStatus::Yellow);
+        assert_eq!(r, vec![ComponentReason::UnderReplicated]);
+        let (s, _) = app_status(AppProbe { health_ok: true, ready: Some(true), config_center: Some(true), under_replicated: false });
         assert_eq!(s, ComponentStatus::Green);
     }
 
@@ -454,8 +535,8 @@ mod tests {
     fn assemble_groups_sorts_abnormal_first_without_duplicates() {
         let targets = vec![target("mazbri-auth", "认证服务"), target("mazbri-gateway", "网关")];
         let apps = BTreeMap::from([
-            ("mazbri-auth".to_owned(), AppProbe { health_ok: true, ready: Some(true), config_center: Some(true) }),
-            ("mazbri-gateway".to_owned(), AppProbe { health_ok: true, ready: Some(true), config_center: None }),
+            ("mazbri-auth".to_owned(), AppProbe { health_ok: true, ready: Some(true), config_center: Some(true), under_replicated: false }),
+            ("mazbri-gateway".to_owned(), AppProbe { health_ok: true, ready: Some(true), config_center: None, under_replicated: false }),
         ]);
         let probes = ProbeReadings::from([("pg_up", 1.0), ("redis_up", 0.0)]);
         let mut c = containers(&["mazbri-auth", "mazbri-gateway", "postgresql", "redis", "vector", "mystery"]);

@@ -335,6 +335,8 @@ pub struct MetricsTimeseriesParams {
     pub end: i64,
     pub step: Option<u64>,
     pub service: Option<String>,
+    #[serde(default)]
+    pub instance: Option<String>,
 }
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1140,6 +1142,7 @@ pub async fn get_metric_timeseries(
             window.end_unix,
             params.step,
             params.service.as_deref(),
+            params.instance.as_deref(),
         )
         .await
     {

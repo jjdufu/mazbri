@@ -33,6 +33,8 @@ export interface SuggestOptions {
   t: TranslateFn;
   draftText: string;
   maxFields?: number;
+  maxRowValues?: number;
+  rows?: readonly Record<string, unknown>[];
 
   opLabel?: (op: FilterOp) => string;
 
@@ -41,6 +43,88 @@ export interface SuggestOptions {
 }
 
 const DEFAULT_MAX_FIELDS = 48;
+const DEFAULT_MAX_ROW_VALUES = 20;
+const IGNORED_PLACEHOLDERS = new Set(["", "—", "-", "--", "N/A", "null", "undefined"]);
+
+const FIELD_ROW_KEY_FALLBACKS: Record<string, readonly string[]> = {
+  request_id: ["request_id", "serial_no"],
+  serial_no: ["serial_no", "request_id"],
+  client_ip: ["client_ip", "request_ip"],
+  request_ip: ["request_ip", "client_ip"],
+  supplier: ["supplier", "supplier_code", "supplier_name"],
+  supplier_code: ["supplier_code", "supplier"],
+  supplier_name: ["supplier_name", "supplier"],
+  channel: ["channel", "channel_code", "channel_name"],
+  channel_code: ["channel_code", "channel"],
+  channel_name: ["channel_name", "channel"],
+  tenant_id: ["tenant_id", "tenant_code"],
+  tenant_code: ["tenant_code", "code"],
+  tenant_name: ["tenant_name", "name"],
+  product_code: ["product_code", "code"],
+  product_name: ["product_name", "name"],
+  service_name: ["service_name", "service", "root_service"],
+  span_name: ["span_name", "root_operation", "operation"],
+  actor: ["actor", "username", "operator"],
+};
+
+function extractRowCandidatesForField(
+  rows: readonly Record<string, unknown>[] | undefined,
+  field: string,
+  unit: string | undefined,
+  limit: number,
+): string[] {
+  if (!rows || rows.length === 0 || limit <= 0) return [];
+  const keys = FIELD_ROW_KEY_FALLBACKS[field] ?? [field];
+  const convertUsToMs = unit === "ms" && field.endsWith("_us");
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const pushPrimitive = (raw: unknown) => {
+    if (out.length >= limit || raw === null || raw === undefined) return;
+    if (typeof raw === "number") {
+      if (!Number.isFinite(raw)) return;
+      const num = convertUsToMs ? Math.round((raw / 1000) * 100) / 100 : raw;
+      const text = String(num);
+      if (!seen.has(text)) {
+        seen.add(text);
+        out.push(text);
+      }
+      return;
+    }
+    if (typeof raw === "boolean") {
+      const text = raw ? "true" : "false";
+      if (!seen.has(text)) {
+        seen.add(text);
+        out.push(text);
+      }
+      return;
+    }
+    if (typeof raw === "string") {
+      const text = raw.trim();
+      if (!text || text.length > 96 || IGNORED_PLACEHOLDERS.has(text)) return;
+      if (!seen.has(text)) {
+        seen.add(text);
+        out.push(text);
+      }
+    }
+  };
+
+  for (const row of rows) {
+    if (out.length >= limit) break;
+    if (!row || typeof row !== "object") continue;
+    for (const k of keys) {
+      const val = row[k];
+      if (val === undefined || val === null) continue;
+      if (Array.isArray(val)) {
+        for (const item of val) pushPrimitive(item);
+      } else {
+        pushPrimitive(val);
+      }
+      if (val !== undefined && val !== "") break;
+    }
+  }
+  return out;
+}
 
 type Stage = "empty" | "field" | "op" | "value" | "free";
 
@@ -239,18 +323,19 @@ export function buildSuggestItems(options: SuggestOptions): SuggestItem[] {
 
   if (stage === "value" && field && op) {
     const def = maps.byField.get(field);
+    const fieldEnd = matchFieldRefAtStart(draft, maps)?.endIndex ?? 0;
+    const opEnd = matchOperatorAtStart(draft.slice(fieldEnd))?.endIndex ?? 0;
+    const afterOp = draft.slice(fieldEnd + opEnd);
+    const partial = afterOp.trim().replace(/^["']|["']$/g, "").toLowerCase();
+    const emittedValues = new Set<string>();
+    const maxRowValues = options.maxRowValues ?? DEFAULT_MAX_ROW_VALUES;
+
     if (def?.value_type === "enum" && def.enum_values?.length) {
-      const afterOp = draft.slice(
-        (matchFieldRefAtStart(draft, maps)?.endIndex ?? 0) +
-          (matchOperatorAtStart(
-            draft.slice(matchFieldRefAtStart(draft, maps)?.endIndex ?? 0),
-          )?.endIndex ?? 0),
-      );
-      const partial = afterOp.trim().toLowerCase();
       def.enum_values.forEach((ev, idx) => {
         const elabel = def.enum_label_keys?.[idx]
           ? resolveLabel(t, def.enum_label_keys[idx]!, ev)
           : ev;
+        emittedValues.add(ev);
         if (
           partial &&
           !ev.toLowerCase().includes(partial) &&
@@ -262,7 +347,7 @@ export function buildSuggestItems(options: SuggestOptions): SuggestItem[] {
           id: `enum:${field}:${ev}`,
           kind: "enum",
           label: elabel,
-          detail: ev,
+          detail: elabel !== ev ? ev : undefined,
           apply: {
             type: "set_draft",
             draft: appendValueToDraft(draft, maps, ev),
@@ -274,6 +359,8 @@ export function buildSuggestItems(options: SuggestOptions): SuggestItem[] {
         ["true", "true"],
         ["false", "false"],
       ] as const) {
+        emittedValues.add(val);
+        if (partial && !val.includes(partial)) continue;
         items.push({
           id: `enum:${field}:${val}`,
           kind: "enum",
@@ -284,7 +371,35 @@ export function buildSuggestItems(options: SuggestOptions): SuggestItem[] {
           },
         });
       }
-    } else if (def?.unit === "ms") {
+    }
+
+    if (def?.value_type !== "bool" && def?.value_type !== "datetime") {
+      const liveCandidates = extractRowCandidatesForField(
+        options.rows,
+        field,
+        def?.unit,
+        maxRowValues * 2,
+      );
+      let pushedLive = 0;
+      for (const candidate of liveCandidates) {
+        if (pushedLive >= maxRowValues) break;
+        if (emittedValues.has(candidate)) continue;
+        if (partial && !candidate.toLowerCase().includes(partial)) continue;
+        emittedValues.add(candidate);
+        pushedLive += 1;
+        items.push({
+          id: `rowval:${field}:${candidate}`,
+          kind: "enum",
+          label: candidate,
+          apply: {
+            type: "set_draft",
+            draft: appendValueToDraft(draft, maps, candidate),
+          },
+        });
+      }
+    }
+
+    if (def?.unit === "ms" && items.length === 0) {
       items.push({
         id: "hint:ms",
         kind: "hint",

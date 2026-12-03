@@ -645,26 +645,21 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
           required
           error={rechargeErrors.amount}
         >
-          <div className="flex items-center gap-2">
-            <Input
-              id="recharge-amount-input"
-              type="text"
-              inputMode="decimal"
-              value={rechargeAmountStr}
-              onChange={(e) => {
-                setRechargeAmountStr(e.target.value);
-                if (rechargeErrors.amount) {
-                  setRechargeErrors((prev) => ({ ...prev, amount: undefined }));
-                }
-              }}
-              placeholder={t("tenant.account.rechargeAmountPlaceholder")}
-              className="font-mono-tech tabular-nums"
-              data-testid="recharge-amount-input"
-            />
-            <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-              {t("common.currencies.cny")}
-            </span>
-          </div>
+          <Input
+            id="recharge-amount-input"
+            type="text"
+            inputMode="decimal"
+            value={rechargeAmountStr}
+            onChange={(e) => {
+              setRechargeAmountStr(e.target.value);
+              if (rechargeErrors.amount) {
+                setRechargeErrors((prev) => ({ ...prev, amount: undefined }));
+              }
+            }}
+            placeholder={t("tenant.account.rechargeAmountPlaceholder")}
+            className="font-mono-tech tabular-nums"
+            data-testid="recharge-amount-input"
+          />
         </FormField>
 
         <FormField label={t("tenant.account.reasonCode")} required>
@@ -734,26 +729,21 @@ export function AccountTab({ tenantCode }: AccountTabProps) {
           required
           error={refundErrors.amount}
         >
-          <div className="flex items-center gap-2">
-            <Input
-              id="refund-amount-input"
-              type="text"
-              inputMode="decimal"
-              value={refundAmountStr}
-              onChange={(e) => {
-                setRefundAmountStr(e.target.value);
-                if (refundErrors.amount) {
-                  setRefundErrors((prev) => ({ ...prev, amount: undefined }));
-                }
-              }}
-              placeholder={t("tenant.account.refundAmountPlaceholder")}
-              className="font-mono-tech tabular-nums"
-              data-testid="refund-amount-input"
-            />
-            <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-              {t("common.currencies.cny")}
-            </span>
-          </div>
+          <Input
+            id="refund-amount-input"
+            type="text"
+            inputMode="decimal"
+            value={refundAmountStr}
+            onChange={(e) => {
+              setRefundAmountStr(e.target.value);
+              if (refundErrors.amount) {
+                setRefundErrors((prev) => ({ ...prev, amount: undefined }));
+              }
+            }}
+            placeholder={t("tenant.account.refundAmountPlaceholder")}
+            className="font-mono-tech tabular-nums"
+            data-testid="refund-amount-input"
+          />
         </FormField>
 
         <FormField label={t("tenant.account.reasonCode")} required>

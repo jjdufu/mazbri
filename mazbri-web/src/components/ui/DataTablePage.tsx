@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   flexRender,
   rowSelectionFeature,
@@ -9,16 +9,30 @@ import {
   type RowSelectionState,
   type Updater,
 } from "@tanstack/react-table";
-import { Loader2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Loader2 } from "lucide-react";
 import { PageHeaderActions } from "@/components/layout/PageHeaderActions";
 import { cn } from "./cn";
-import { Card, EmptyState, PageHeader, Pagination } from "./primitives";
+import { TableCellAutoCopy } from "./CopyableText";
+import {
+  Card,
+  DEFAULT_PAGE_SIZE,
+  EmptyState,
+  PageHeader,
+  Pagination,
+} from "./primitives";
 import {
   computeAdaptiveColumnWidths,
   measureVisualChars,
   percentile90,
   type AdaptiveColumnSpec,
 } from "./tableColumnLayout";
+import {
+  DataTableLiveContext,
+  compareSortableValues,
+  nextSortState,
+  type TableSortOrder,
+  type TableSortState,
+} from "./tableSort";
 import { useUiTx } from "./tx";
 
 const dataTableFeatures = tableFeatures({
@@ -27,6 +41,37 @@ const dataTableFeatures = tableFeatures({
 
 type DataTableFeatures = typeof dataTableFeatures;
 
+export interface SortableHeaderLabelProps {
+  readonly children: React.ReactNode;
+  readonly sortOrder: TableSortOrder | null;
+  readonly align?: "left" | "center" | "right";
+}
+
+export function SortableHeaderLabel({
+  children,
+  sortOrder,
+  align = "left",
+}: SortableHeaderLabelProps) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 max-w-full",
+        align === "right" && "justify-end",
+        align === "center" && "justify-center",
+      )}
+    >
+      <span className="truncate">{children}</span>
+      {sortOrder === "asc" ? (
+        <ArrowUp className="h-3 w-3 shrink-0 text-primary" />
+      ) : sortOrder === "desc" ? (
+        <ArrowDown className="h-3 w-3 shrink-0 text-primary" />
+      ) : (
+        <ArrowUpDown className="h-3 w-3 shrink-0 opacity-0 group-hover/th:opacity-45 transition-opacity" />
+      )}
+    </span>
+  );
+}
+
 export interface DataTableColumn<T> {
   readonly id: string;
   readonly header: React.ReactNode;
@@ -34,6 +79,10 @@ export interface DataTableColumn<T> {
   readonly accessorFn?: (row: T) => unknown;
   /** Optional plain-text extractor for adaptive column width measurement when using custom `cell`. */
   readonly textValue?: (row: T) => string;
+  /** Whether clicking the column header sorts by this column (defaults to true for data columns). */
+  readonly sortable?: boolean;
+  /** Optional raw value extractor used for sorting when `cell` renders custom JSX. */
+  readonly sortValue?: (row: T) => string | number | boolean | null | undefined;
   readonly cell?: (row: T, index: number) => React.ReactNode;
   readonly align?: "left" | "center" | "right";
   readonly width?: string | number;
@@ -69,6 +118,11 @@ export interface DataTablePageProps<T> {
   onPageChange?: (page: number) => void;
   pageSizeOptions?: readonly number[];
   onPageSizeChange?: (pageSize: number) => void;
+  /** Enable automatic client-side pagination when `onPageChange` is omitted and `data.length >= 20` (default true). */
+  paginated?: boolean;
+  sortBy?: string | null;
+  sortOrder?: TableSortOrder | null;
+  onSortChange?: (sortBy: string | null, sortOrder: TableSortOrder | null) => void;
   onRowClick?: (row: T) => void;
   rowClassName?: (row: T) => string;
   /** Wraps the entire table surface inside its own Card. */
@@ -115,6 +169,7 @@ function IndeterminateCheckbox({
   ariaLabel: string;
 }) {
   const ref = useRef<HTMLInputElement | null>(null);
+  const autoId = useId();
   useEffect(() => {
     if (ref.current) {
       ref.current.indeterminate = Boolean(!checked && indeterminate);
@@ -124,6 +179,8 @@ function IndeterminateCheckbox({
   return (
     <input
       ref={ref}
+      id={autoId}
+      name={autoId}
       type="checkbox"
       checked={checked}
       onChange={onChange}
@@ -156,6 +213,10 @@ export function DataTablePage<T extends RowData>({
   onPageChange,
   pageSizeOptions,
   onPageSizeChange,
+  paginated = true,
+  sortBy,
+  sortOrder,
+  onSortChange,
   onRowClick,
   rowClassName,
   framed = false,
@@ -223,7 +284,119 @@ export function DataTablePage<T extends RowData>({
     handleRowSelectionChange({});
   }, [handleRowSelectionChange]);
 
-  const tableData = useMemo(() => [...data], [data]);
+  const [internalSort, setInternalSort] = useState<TableSortState | null>(null);
+  const [internalPage, setInternalPage] = useState(1);
+  const [internalPageSize, setInternalPageSize] = useState(
+    pageSize ?? DEFAULT_PAGE_SIZE,
+  );
+
+  const isControlledPagination = typeof onPageChange === "function";
+  const isControlledSort = typeof onSortChange === "function";
+  const activeSort = useMemo<TableSortState | null>(() => {
+    if (isControlledSort) {
+      return sortBy && sortOrder ? { id: sortBy, order: sortOrder } : null;
+    }
+    if (!internalSort) return null;
+    return columns.some((c) => c.id === internalSort.id) ? internalSort : null;
+  }, [isControlledSort, sortBy, sortOrder, internalSort, columns]);
+
+  const isColumnSortable = useCallback((col: DataTableColumn<T>): boolean => {
+    if (typeof col.sortable === "boolean") return col.sortable;
+    if (
+      col.id === "actions" ||
+      col.id === "operations" ||
+      col.id === "action" ||
+      col.id === "ops"
+    ) {
+      return false;
+    }
+    return extractNodeText(col.header).trim().length > 0;
+  }, []);
+
+  const handleHeaderSort = useCallback(
+    (col: DataTableColumn<T>) => {
+      if (!isColumnSortable(col)) return;
+      const next = nextSortState(activeSort, col.id);
+      if (isControlledSort) {
+        onSortChange?.(next?.id ?? null, next?.order ?? null);
+      } else {
+        setInternalSort(next);
+        if (!isControlledPagination) {
+          setInternalPage(1);
+        }
+      }
+    },
+    [
+      activeSort,
+      isColumnSortable,
+      isControlledPagination,
+      isControlledSort,
+      onSortChange,
+    ],
+  );
+
+  const sortedData = useMemo(() => {
+    const copy = [...data];
+    if (!activeSort || isControlledSort) return copy;
+    const col = columns.find((c) => c.id === activeSort.id);
+    if (!col) return copy;
+
+    const indexed = copy.map((row, index) => {
+      let val: unknown;
+      if (col.sortValue) {
+        val = col.sortValue(row);
+      } else if (col.accessorFn) {
+        val = col.accessorFn(row);
+      } else if (col.accessorKey) {
+        val = (row as Record<string, unknown>)[col.accessorKey];
+      } else {
+        const direct = (row as Record<string, unknown>)[col.id];
+        if (direct !== undefined && typeof direct !== "object") {
+          val = direct;
+        } else if (col.textValue) {
+          val = col.textValue(row);
+        } else if (col.cell) {
+          val = extractNodeText(col.cell(row, index));
+        } else {
+          val = direct;
+        }
+      }
+      return { row, index, val };
+    });
+
+    indexed.sort((a, b) => {
+      const cmp = compareSortableValues(a.val, b.val, activeSort.order);
+      return cmp !== 0 ? cmp : a.index - b.index;
+    });
+
+    return indexed.map((item) => item.row);
+  }, [data, activeSort, isControlledSort, columns]);
+
+  const useAutoClientPagination =
+    !isControlledPagination && paginated && sortedData.length >= 20;
+
+  const safeClientPage = useMemo(() => {
+    if (!useAutoClientPagination) return 1;
+    const maxPage = Math.max(
+      1,
+      Math.ceil(sortedData.length / Math.max(1, internalPageSize)),
+    );
+    return Math.min(Math.max(1, internalPage), maxPage);
+  }, [useAutoClientPagination, sortedData.length, internalPage, internalPageSize]);
+
+  const tableData = useMemo(() => {
+    if (!useAutoClientPagination) return sortedData;
+    const start = (safeClientPage - 1) * internalPageSize;
+    return sortedData.slice(start, start + internalPageSize);
+  }, [useAutoClientPagination, sortedData, safeClientPage, internalPageSize]);
+
+  const liveContextValue = useMemo(
+    () => ({
+      data: data as unknown as readonly Record<string, unknown>[],
+      columnIds: columns.map((c) => c.id),
+    }),
+    [data, columns],
+  );
 
   const columnDefs = useMemo<ColumnDef<DataTableFeatures, T, unknown>[]>(() => {
     const defs: ColumnDef<DataTableFeatures, T, unknown>[] = [];
@@ -266,7 +439,12 @@ export function DataTablePage<T extends RowData>({
           if (val === null || val === undefined || val === "") {
             return <span className="text-muted-foreground">—</span>;
           }
-          return String(val);
+          const str = String(val);
+          return (
+            <span className="block truncate" title={str}>
+              {str}
+            </span>
+          );
         },
       });
     }
@@ -309,14 +487,33 @@ export function DataTablePage<T extends RowData>({
   const hasHeaderToolbar = toolbarInHeader && Boolean(filters || actions);
   const showInlineToolbar = !toolbarInHeader && Boolean(filters || actions || resolvedBatchActions);
   const showBatchStrip = toolbarInHeader && Boolean(hasSelection || resolvedBatchActions);
+  const effectivePage = isControlledPagination ? page : safeClientPage;
+  const effectivePageSize = isControlledPagination ? pageSize : internalPageSize;
+  const effectiveTotal = isControlledPagination ? total : sortedData.length;
+  const effectiveOnPageChange = isControlledPagination
+    ? onPageChange
+    : useAutoClientPagination
+      ? setInternalPage
+      : undefined;
+  const effectiveOnPageSizeChange = isControlledPagination
+    ? onPageSizeChange
+    : useAutoClientPagination
+      ? (nextSize: number) => {
+          setInternalPageSize(nextSize);
+          setInternalPage(1);
+        }
+      : undefined;
+
   const showPagination =
-    typeof page === "number" &&
-    typeof pageSize === "number" &&
-    typeof total === "number" &&
-    typeof onPageChange === "function" &&
+    paginated &&
+    typeof effectivePage === "number" &&
+    typeof effectivePageSize === "number" &&
+    typeof effectiveTotal === "number" &&
+    typeof effectiveOnPageChange === "function" &&
     tableData.length > 0 &&
-    total >= 20 &&
-    (page > 1 || tableData.length >= Math.min(20, Math.max(1, pageSize)));
+    effectiveTotal >= 20 &&
+    (effectivePage > 1 ||
+      tableData.length >= Math.min(20, Math.max(1, effectivePageSize)));
 
   const rows = table.getRowModel().rows;
   const headerGroups = table.getHeaderGroups();
@@ -335,7 +532,7 @@ export function DataTablePage<T extends RowData>({
     for (const col of columns) {
       const widthPx = parsePixelWidth(col.width);
       const minWidthPx = parsePixelWidth(col.minWidth);
-      const headerChars = measureVisualChars(extractNodeText(col.header));
+      const headerChars = measureVisualChars(extractNodeText(col.header)) + (isColumnSortable(col) ? 2 : 0);
       let sampleP90Chars = 0;
       if (widthPx === undefined && sampleRows.length > 0) {
         const samples: number[] = [];
@@ -372,17 +569,21 @@ export function DataTablePage<T extends RowData>({
       });
     }
     return computeAdaptiveColumnWidths(specs, containerWidth);
-  }, [columns, selectable, tableData, containerWidth]);
+  }, [columns, selectable, tableData, containerWidth, isColumnSortable]);
 
-  const handlePageChange = useCallback(
-    (nextPage: number) => {
-      onPageChange?.(nextPage);
-      if (scrollContainerRef.current && scrollContainerRef.current.scrollTop > 0) {
-        scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
-      }
-    },
-    [onPageChange],
-  );
+
+  const scrollTableToTop = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (el.scrollTop > 0) {
+      el.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.top < 72) {
+      el.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+  }, []);
 
   const surfaceBody = (
     <>
@@ -432,7 +633,12 @@ export function DataTablePage<T extends RowData>({
         </div>
       )}
 
-      <div className="relative flex flex-col flex-1 min-h-0">
+      <div
+        className={cn(
+          "relative flex flex-col min-h-0",
+          !isCardSurface && "flex-1",
+        )}
+      >
         {loading && rows.length > 0 && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-canvas-bg/55 backdrop-blur-[2px]">
             <Loader2 className="h-5 w-5 animate-spin text-primary" />
@@ -442,7 +648,7 @@ export function DataTablePage<T extends RowData>({
         <div
           ref={scrollContainerRef}
           data-table-scroll-container="true"
-          className="flex-1 min-h-0 overflow-auto"
+          className={cn("min-h-0 overflow-auto", !isCardSurface && "flex-1")}
         >
           {loading && rows.length === 0 ? (
             <div className="flex min-h-[200px] items-center justify-center gap-2 py-14 text-xs text-muted-foreground">
@@ -488,9 +694,26 @@ export function DataTablePage<T extends RowData>({
                       const align = meta?.align ?? "left";
                       const isFirst = headerIdx === 0;
                       const isLast = headerIdx === headerGroup.headers.length - 1;
+                      const sortable = Boolean(meta && !isSelectCol && isColumnSortable(meta));
+                      const colSortOrder =
+                        sortable && activeSort?.id === colId ? activeSort.order : null;
                       return (
                         <th
                           key={header.id}
+                          aria-sort={
+                            colSortOrder === "asc"
+                              ? "ascending"
+                              : colSortOrder === "desc"
+                                ? "descending"
+                                : sortable
+                                  ? "none"
+                                  : undefined
+                          }
+                          onClick={
+                            sortable && meta
+                              ? () => handleHeaderSort(meta)
+                              : undefined
+                          }
                           style={
                             containerWidth > 0
                               ? undefined
@@ -500,7 +723,7 @@ export function DataTablePage<T extends RowData>({
                                 }
                           }
                           className={cn(
-                            "h-9 px-3 font-medium whitespace-nowrap select-none border-b border-border-subtle/55",
+                            "group/th h-9 px-3 font-medium whitespace-nowrap select-none border-b border-border-subtle/55",
                             embedded
                               ? "bg-transparent"
                               : framed
@@ -514,15 +737,28 @@ export function DataTablePage<T extends RowData>({
                             !isSelectCol &&
                               align === "right" &&
                               "text-right pr-4",
+                            sortable &&
+                              "cursor-pointer transition-colors hover:text-foreground",
+                            colSortOrder && "text-foreground",
                             meta?.headerClassName,
                           )}
                         >
-                          {header.isPlaceholder
-                            ? null
-                            : flexRender(
+                          {header.isPlaceholder ? null : sortable ? (
+                            <SortableHeaderLabel
+                              sortOrder={colSortOrder}
+                              align={align}
+                            >
+                              {flexRender(
                                 header.column.columnDef.header,
                                 header.getContext(),
                               )}
+                            </SortableHeaderLabel>
+                          ) : (
+                            flexRender(
+                              header.column.columnDef.header,
+                              header.getContext(),
+                            )
+                          )}
                         </th>
                       );
                     })}
@@ -563,13 +799,45 @@ export function DataTablePage<T extends RowData>({
                               !isSelectCol &&
                                 align === "right" &&
                                 "text-right pr-4 tabular-nums",
-                              meta?.mono && "font-mono-tech",
+                              meta?.mono && "font-mono-tech tabular-nums",
                               meta?.className,
                             )}
                           >
-                            {flexRender(
-                              cell.column.columnDef.cell,
-                              cell.getContext(),
+                            {isSelectCol ||
+                            colId === "actions" ||
+                            colId === "operations" ||
+                            colId === "action" ||
+                            colId === "ops" ? (
+                              flexRender(
+                                cell.column.columnDef.cell,
+                                cell.getContext(),
+                              )
+                            ) : (
+                              <TableCellAutoCopy
+                                align={align}
+                                fullText={() => {
+                                  if (meta?.textValue) {
+                                    return meta.textValue(row.original);
+                                  }
+                                  if (meta?.accessorKey) {
+                                    const raw = (
+                                      row.original as Record<string, unknown>
+                                    )[meta.accessorKey];
+                                    if (
+                                      typeof raw === "string" ||
+                                      typeof raw === "number"
+                                    ) {
+                                      return String(raw);
+                                    }
+                                  }
+                                  return undefined;
+                                }}
+                              >
+                                {flexRender(
+                                  cell.column.columnDef.cell,
+                                  cell.getContext(),
+                                )}
+                              </TableCellAutoCopy>
                             )}
                           </td>
                         );
@@ -589,12 +857,22 @@ export function DataTablePage<T extends RowData>({
               )}
             >
               <Pagination
-                page={page}
-                pageSize={pageSize}
-                total={total}
-                onPageChange={handlePageChange}
+                page={effectivePage!}
+                pageSize={effectivePageSize!}
+                total={effectiveTotal!}
+                onPageChange={(nextPage) => {
+                  scrollTableToTop();
+                  effectiveOnPageChange?.(nextPage);
+                }}
                 pageSizeOptions={pageSizeOptions}
-                onPageSizeChange={onPageSizeChange}
+                onPageSizeChange={
+                  effectiveOnPageSizeChange
+                    ? (nextSize) => {
+                        scrollTableToTop();
+                        effectiveOnPageSizeChange(nextSize);
+                      }
+                    : undefined
+                }
               />
             </div>
           )}
@@ -604,6 +882,7 @@ export function DataTablePage<T extends RowData>({
   );
 
   return (
+    <DataTableLiveContext.Provider value={liveContextValue}>
     <div
       data-testid={testId}
       className={cn("flex flex-col flex-1 min-h-0 space-y-3 min-w-0", className)}
@@ -619,15 +898,19 @@ export function DataTablePage<T extends RowData>({
 
       {hasHeaderToolbar && (
         <PageHeaderActions>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {filters}
-            {actions}
+          <div className="flex flex-1 flex-wrap items-center justify-between gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 empty:hidden">
+              {filters}
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 ml-auto shrink-0 empty:hidden">
+              {actions}
+            </div>
           </div>
         </PageHeaderActions>
       )}
 
       {framed ? (
-        <Card className="flex flex-col flex-1 min-h-0 overflow-hidden">
+        <Card className="flex flex-col flex-initial min-h-0 overflow-hidden">
           {surfaceBody}
         </Card>
       ) : (
@@ -636,5 +919,6 @@ export function DataTablePage<T extends RowData>({
         </div>
       )}
     </div>
+    </DataTableLiveContext.Provider>
   );
 }

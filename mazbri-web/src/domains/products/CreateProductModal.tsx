@@ -157,18 +157,11 @@ export function CreateProductModal({
         />
       </FormField>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 items-center">
-        <div className="min-w-0 space-y-0.5">
-          <span className="text-xs font-medium text-foreground/90 leading-snug inline-flex items-center gap-1">
-            <span>{t("product.fields.timeoutSecs")}</span>
-            <span aria-hidden="true" className="text-danger-fg">*</span>
-          </span>
-          {errors.timeout_secs && (
-            <p className="text-[11px] text-danger-fg leading-snug">
-              {errors.timeout_secs}
-            </p>
-          )}
-        </div>
+      <FormField
+        label={t("product.fields.timeoutSecs")}
+        required
+        error={errors.timeout_secs}
+      >
         <NumberInput
           value={timeoutSecs}
           onChange={(val) => {
@@ -182,7 +175,7 @@ export function CreateProductModal({
           aria-label={t("product.fields.timeoutSecs")}
           data-testid="create-product-timeout-input"
         />
-      </div>
+      </FormField>
 
       <SwitchGrid
         columns={2}

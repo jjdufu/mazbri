@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { EChartsCoreOption } from "echarts";
+import type { EChartsCoreOption } from "echarts/core";
 import {
   Activity,
   AlertCircle,
@@ -610,51 +610,84 @@ export function Overview360Tab({
             className="flex-1 flex flex-col"
             bodyClassName="flex-1 flex flex-col justify-center px-4 pb-4 pt-1.5"
           >
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 items-start">
-              <div className="xl:col-span-7 rounded-lg bg-muted/25 p-2.5">
-                <EChartBox
-                  option={buildErrorChartOption}
-                  height={errorChartHeight}
-                  testId="tenant-errors-chart"
-                />
-              </div>
-
-              <div className="xl:col-span-5 overflow-x-auto">
-                <table className="w-full border-collapse text-xs text-foreground">
-                  <thead>
-                    <tr className="border-b border-border-subtle/60 text-muted-foreground">
-                      <th className="h-8 pr-2 text-left font-medium whitespace-nowrap">
-                        {t("tenant.overview360.errorCode")}
-                      </th>
-                      <th className="h-8 px-2 text-right font-medium whitespace-nowrap">
-                        {t("tenant.overview360.count")}
-                      </th>
-                      <th className="h-8 pl-2 text-right font-medium whitespace-nowrap">
-                        {t("ops.common.share")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border-subtle/50">
-                    {errorTableRows.map((row) => (
-                      <tr
-                        key={row.error_code}
-                        className="transition-colors hover:bg-hover-bg/60"
-                      >
-                        <td className="py-1.5 pr-2 font-mono-tech text-foreground">
-                          {row.error_code}
-                        </td>
-                        <td className="px-2 py-1.5 text-right font-mono-tech tabular-nums">
+            {topErrors.length <= 3 ? (
+              <div className="space-y-3 py-1" data-testid="tenant-errors-compact">
+                {topErrors.map((row) => (
+                  <div
+                    key={row.error_code}
+                    className="space-y-1.5 rounded-md border border-border-subtle/70 px-3 py-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-3 text-xs">
+                      <span className="font-mono-tech font-medium text-foreground truncate">
+                        {row.error_code}
+                      </span>
+                      <div className="flex items-center gap-2.5 shrink-0 font-mono-tech tabular-nums">
+                        <span className="font-semibold text-foreground">
                           {row.count.toLocaleString()}
-                        </td>
-                        <td className="py-1.5 pl-2 text-right font-mono-tech tabular-nums text-muted-foreground">
+                        </span>
+                        <span className="text-muted-foreground min-w-[44px] text-right">
                           {row.share}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        </span>
+                      </div>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full bg-primary transition-[width] duration-200 ease-out"
+                        style={{
+                          width: `${Math.max(4, Math.min(100, row.pct))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
-            </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 items-start">
+                <div className="xl:col-span-7">
+                  <EChartBox
+                    option={buildErrorChartOption}
+                    height={errorChartHeight}
+                    testId="tenant-errors-chart"
+                  />
+                </div>
+
+                <div className="xl:col-span-5 overflow-x-auto">
+                  <table className="w-full border-collapse text-xs text-foreground">
+                    <thead>
+                      <tr className="border-b border-border-subtle/60 text-muted-foreground">
+                        <th className="h-8 pr-2 text-left font-medium whitespace-nowrap">
+                          {t("tenant.overview360.errorCode")}
+                        </th>
+                        <th className="h-8 px-2 text-right font-medium whitespace-nowrap">
+                          {t("tenant.overview360.count")}
+                        </th>
+                        <th className="h-8 pl-2 text-right font-medium whitespace-nowrap">
+                          {t("ops.common.share")}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border-subtle/50">
+                      {topErrors.map((row) => (
+                        <tr
+                          key={row.error_code}
+                          className="transition-colors hover:bg-hover-bg/60"
+                        >
+                          <td className="py-1.5 pr-2 font-mono-tech text-foreground">
+                            {row.error_code}
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono-tech tabular-nums">
+                            {row.count.toLocaleString()}
+                          </td>
+                          <td className="py-1.5 pl-2 text-right font-mono-tech tabular-nums text-muted-foreground">
+                            {row.share}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </ChartCard>
         </div>
       </div>

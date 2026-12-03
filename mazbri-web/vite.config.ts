@@ -77,7 +77,31 @@ export default defineConfig(({ mode }) => {
     build: {
       target: "es2020",
       outDir: "dist",
-      chunkSizeWarningLimit: 2000,
+      chunkSizeWarningLimit: 1200,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes("node_modules")) return undefined;
+            if (id.includes("echarts") || id.includes("zrender")) {
+              return "vendor-echarts";
+            }
+            if (id.includes("@codemirror") || id.includes("@lezer")) {
+              return "vendor-codemirror";
+            }
+            if (id.includes("diff2html") || id.includes("/diff/")) {
+              return "vendor-diff";
+            }
+            if (
+              id.includes("react-dom") ||
+              id.includes("react-router") ||
+              id.includes("/react/")
+            ) {
+              return "vendor-react";
+            }
+            return undefined;
+          },
+        },
+      },
     },
   };
 });

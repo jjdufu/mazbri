@@ -1,6 +1,5 @@
 import {
   Boxes,
-  HardDrive,
   Workflow,
   Award,
   BellRing,
@@ -117,18 +116,11 @@ export const MENU_GROUPS: readonly MenuGroup[] = [
         roles: ROLES_ALL,
       },
       {
-        key: "ops-nodes",
-        path: "/ops/nodes",
-        titleKey: "menus.mazbri.opsNodes",
-        icon: Boxes,
-        roles: ROLES_ALL,
-      },
-      {
         key: "ops-infra",
         path: "/ops/infra",
         titleKey: "menus.mazbri.opsInfra",
-        icon: HardDrive,
-        roles: ROLES_ADMIN,
+        icon: Boxes,
+        roles: ROLES_ALL,
       },
       {
         key: "ops-pipeline",
@@ -208,11 +200,6 @@ const DETAIL_ROUTE_RULES: readonly DetailRouteRule[] = [
     pattern: /^\/ops\/traces\/[^/]+$/,
     groupKey: "ops",
     activePath: "/ops/traffic",
-  },
-  {
-    pattern: /^\/ops\/services\/[^/]+$/,
-    groupKey: "ops",
-    activePath: "/ops/nodes",
   },
 ];
 

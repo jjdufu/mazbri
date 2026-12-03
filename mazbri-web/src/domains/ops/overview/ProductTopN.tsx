@@ -52,6 +52,8 @@ export function ProductTopN({ window: win, reloadTick }: ProductTopNProps) {
 
   const activeSeqRef = useRef(0);
   const zeroSeqRef = useRef(0);
+  const namesCacheRef = useRef<Map<string, string> | null>(null);
+  const lastNamesTickRef = useRef(-1);
 
   const nf = useMemo(() => new Intl.NumberFormat(locale), [locale]);
 
@@ -59,20 +61,25 @@ export function ProductTopN({ window: win, reloadTick }: ProductTopNProps) {
     async (
       range: { start: number; end: number },
       nextMetric: ProductRankMetric,
+      forceNames = false,
     ) => {
       const mine = ++activeSeqRef.current;
       setLoading(true);
       try {
+        const needNames = forceNames || !namesCacheRef.current;
         const [rankRes, catalog] = await Promise.all([
           postOlapQuery<ProductRankRow>({
             template: "product_rank",
             params: { ...range, metric: nextMetric, limit: TOP },
           }),
-          listProductNames(),
+          needNames ? listProductNames() : Promise.resolve(null),
         ]);
         if (mine !== activeSeqRef.current) return;
+        if (catalog) {
+          namesCacheRef.current = productNameMap(catalog);
+        }
         const ranked = normalizeProductRankRows(rankRes.rows);
-        const names = productNameMap(catalog);
+        const names = namesCacheRef.current ?? new Map<string, string>();
         setRows(withProductNames(ranked.slice(0, TOP), names));
       } catch (error) {
         if (mine !== activeSeqRef.current) return;
@@ -141,9 +148,15 @@ export function ProductTopN({ window: win, reloadTick }: ProductTopNProps) {
 
   useEffect(() => {
     if (!win || win.end <= win.start) return;
+    const forceNames = lastNamesTickRef.current !== reloadTick;
+    lastNamesTickRef.current = reloadTick;
     setZeroPage(1);
-    void loadActive(win, metric);
-    void loadZeroPage(win, 1, zeroPageSize, zeroQuery, true);
+    void loadActive(win, metric, forceNames);
+    if (viewMode === "zero") {
+      void loadZeroPage(win, 1, zeroPageSize, zeroQuery, true);
+    } else {
+      void loadZeroPage(win, 1, 1, "", true);
+    }
   }, [win?.start, win?.end, reloadTick]);
 
   const handleMetricChange = (nextMetric: ProductRankMetric) => {

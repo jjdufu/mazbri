@@ -1,7 +1,7 @@
 use super::client::GreptimeDBClient;
 use super::components::{
     AppProbe, ComponentGroup, ComponentHealth, ComponentReason, ComponentStatus,
-    assemble_components,
+    ProbeInstanceMap, app_status, assemble_components, middleware_probe_metric,
 };
 use crate::error::{AnalyticsError, Result};
 use serde::{Deserialize, Serialize};
@@ -16,25 +16,50 @@ pub struct ServiceMetricTarget {
     pub name: String,
     /// 指标抓取端口（取自抓取地址）
     pub port: u16,
-    /// 指标抓取地址（与 vector `prometheus_scrape` 目标一致）
+    /// 主指标抓取地址（兼容单地址调用方）
     pub endpoint: String,
+    /// 全部指标抓取地址列表（支持单服务多实例部署）
+    pub endpoints: Vec<String>,
 }
 
 impl ServiceMetricTarget {
-    /// 由抓取地址构造，端口从地址解析（缺省按协议取 80/443）。
+    /// 由单个抓取地址构造，端口从地址解析（缺省按协议取 80/443）。
     ///
     /// # Errors
     ///
     /// 地址不是 `http(s)://host[:port]/...` 形式时返回错误。
     pub fn new(key: String, name: String, endpoint: String) -> Result<Self> {
-        let port = endpoint_port(&endpoint)?;
+        Self::with_endpoints(key, name, vec![endpoint])
+    }
+
+    /// 由一个或多个抓取地址构造多节点服务目标。
+    ///
+    /// # Errors
+    ///
+    /// 列表为空或任一地址不是合法 `http(s)://host[:port]/...` 时返回错误。
+    pub fn with_endpoints(key: String, name: String, endpoints: Vec<String>) -> Result<Self> {
+        let first = endpoints
+            .first()
+            .ok_or_else(|| AnalyticsError::Config(format!("服务 {key} 未配置指标抓取地址")))?
+            .clone();
+        let port = endpoint_port(&first)?;
+        for ep in &endpoints[1..] {
+            let _ = endpoint_port(ep)?;
+        }
         Ok(Self {
             key,
             name,
             port,
-            endpoint,
+            endpoint: first,
+            endpoints,
         })
     }
+}
+
+fn endpoint_authority(endpoint: &str) -> Option<String> {
+    let (_, rest) = endpoint.split_once("://")?;
+    let authority = rest.split('/').next().unwrap_or_default().trim();
+    (!authority.is_empty()).then(|| authority.to_owned())
 }
 
 fn endpoint_port(endpoint: &str) -> Result<u16> {
@@ -73,6 +98,30 @@ pub struct BillingPipelineOverview {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ServiceNodeInstance {
+    /// Prometheus 抓取实例标识（如 `192.168.50.51:9000` 或 `mazbri-cbpro:9000`）
+    pub instance: String,
+    /// 实例解析出的节点 IP（直连 IP 或容器/K8s DNS 解析结果）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_ip: Option<String>,
+    /// 原始指标抓取端点 URL
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    pub status: ComponentStatus,
+    pub health_ok: bool,
+    pub ready: Option<bool>,
+    pub config_center: Option<bool>,
+    pub version: Option<String>,
+    pub cpu_cores: Option<f64>,
+    pub memory_bytes: Option<f64>,
+    pub open_fds: Option<f64>,
+    pub tokio_busy: Option<f64>,
+    pub db_pool_usage: Option<f64>,
+    pub panic_count: Option<f64>,
+    pub last_restart_ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ServiceHealthRow {
     pub service: String,
     pub name: String,
@@ -100,6 +149,12 @@ pub struct ServiceHealthRow {
     pub memory_bytes: Option<f64>,
     /// 打开的文件描述符数
     pub open_fds: Option<f64>,
+    /// 期望/已发现的总实例节点数
+    pub total_instances: usize,
+    /// 当前健康在线的实例节点数
+    pub healthy_instances: usize,
+    /// 单实例节点明细列表（含节点 IP 与独立运行时指标）
+    pub instances: Vec<ServiceNodeInstance>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +162,7 @@ struct AppRuntimeSnapshot {
     health_ok: bool,
     ready: Option<bool>,
     config_center: Option<bool>,
+    under_replicated: bool,
     db_pool_usage: Option<f64>,
     panic_count: Option<f64>,
     tokio_busy: Option<f64>,
@@ -115,6 +171,9 @@ struct AppRuntimeSnapshot {
     cpu_cores: Option<f64>,
     memory_bytes: Option<f64>,
     open_fds: Option<f64>,
+    total_instances: usize,
+    healthy_instances: usize,
+    instances: Vec<ServiceNodeInstance>,
 }
 
 /// Overview 时间窗（绝对区间，Unix 秒；与趋势图、TopN 同一窗口）。
@@ -190,6 +249,9 @@ pub struct MetricQueryParams {
     pub step: Option<i64>,
     #[serde(default)]
     pub service: Option<String>,
+    /// 可选节点实例过滤（如 `192.168.50.51:9000` 或 `mazbri-cbpro:9000`）
+    #[serde(default)]
+    pub instance: Option<String>,
 }
 
 /// 单次时序查询允许的最大采样区间数 `(end - start) / step <= 1500`。
@@ -384,6 +446,7 @@ impl GreptimeDBClient {
                         health_ok: r.health_ok,
                         ready: r.ready,
                         config_center: r.config_center,
+                        under_replicated: r.under_replicated,
                     },
                 )
             })
@@ -512,10 +575,10 @@ impl GreptimeDBClient {
     }
 
     async fn load_service_health_rows(&self) -> Result<Vec<ServiceHealthRow>> {
-        let (rows, probes, containers) = Box::pin(async {
+        let (mut rows, (probes, probe_instances), containers) = Box::pin(async {
             tokio::try_join!(
                 self.load_app_runtime_snapshots(),
-                self.load_probe_readings(),
+                self.load_probe_readings_with_instances(),
                 self.load_container_readings(),
             )
         })
@@ -529,6 +592,7 @@ impl GreptimeDBClient {
                         health_ok: r.health_ok,
                         ready: r.ready,
                         config_center: r.config_center,
+                        under_replicated: r.under_replicated,
                     },
                 )
             })
@@ -544,96 +608,55 @@ impl GreptimeDBClient {
             &probes,
             &containers,
         );
+
+        let mut middleware_insts = build_middleware_instances(
+            &components,
+            &probe_instances,
+            &containers,
+            &self.http_url,
+        );
+
+        // 并发解析全部节点实例的 IP 地址（DNS 超时 200ms 兜底，绝不阻塞健康接口）
+        populate_resolved_node_ips(&mut rows, &mut middleware_insts).await;
+
         Ok(components
             .into_iter()
             .map(|c| {
-                let container_start_ts =
-                    containers.running.get(&c.key).and_then(|v| epoch_secs(*v));
-                if let Some(app) = rows.get(&c.key) {
-                    ServiceHealthRow {
-                        service: c.key,
-                        name: c.name,
-                        group: c.group,
-                        status: c.status,
-                        reasons: c.reasons,
-                        health_ok: app.health_ok,
-                        ready: app.ready,
-                        config_center: app.config_center,
-                        container_running: c.container_running,
-                        restarts_1h: c.restarts_1h,
-                        db_pool_usage: app.db_pool_usage,
-                        panic_count: app.panic_count,
-                        tokio_busy: app.tokio_busy,
-                        last_restart_ts: app.last_restart_ts.or(container_start_ts),
-                        version: c.version.or_else(|| app.version.clone()),
-                        cpu_cores: app.cpu_cores.or(c.cpu_cores),
-                        memory_bytes: app.memory_bytes.or(c.memory_bytes),
-                        open_fds: app.open_fds,
-                    }
-                } else {
-                    let health_ok =
-                        matches!(c.status, ComponentStatus::Green | ComponentStatus::Yellow);
-                    let ready = match c.status {
-                        ComponentStatus::Green => Some(true),
-                        ComponentStatus::Yellow | ComponentStatus::Red => Some(false),
-                        ComponentStatus::Unknown => None,
-                    };
-                    ServiceHealthRow {
-                        service: c.key,
-                        name: c.name,
-                        group: c.group,
-                        status: c.status,
-                        reasons: c.reasons,
-                        health_ok,
-                        ready,
-                        config_center: None,
-                        container_running: c.container_running,
-                        restarts_1h: c.restarts_1h,
-                        db_pool_usage: None,
-                        panic_count: None,
-                        tokio_busy: None,
-                        last_restart_ts: container_start_ts,
-                        version: c.version,
-                        cpu_cores: c.cpu_cores,
-                        memory_bytes: c.memory_bytes,
-                        open_fds: None,
-                    }
-                }
+                let start_ts = containers.running.get(&c.key).and_then(|v| epoch_secs(*v));
+                let app = rows.remove(&c.key);
+                let mw_insts = middleware_insts.remove(&c.key);
+                component_to_health_row(c, start_ts, app, mw_insts)
             })
             .collect())
     }
 
     async fn load_app_runtime_snapshots(&self) -> Result<BTreeMap<String, AppRuntimeSnapshot>> {
-        let health = self
-            .prometheus_instant_by_label(r#"mazbri_rpc_health_check{status="healthy"}"#, "service");
-        let ready = self.prometheus_instant_by_label("mazbri_rpc_ready", "service");
-        let config = self.prometheus_instant_by_label("mazbri_config_center_connected", "service");
-        let active =
-            self.prometheus_instant_by_label("mazbri_db_pool_active_connections", "service");
-        let idle = self.prometheus_instant_by_label("mazbri_db_pool_idle_connections", "service");
         let window = REALTIME_LOOKBACK_SECS;
-        let panics = self.prometheus_instant_by_label(
-            "sum by (service) (mazbri_recovered_panics_total)",
-            "service",
-        );
+        let health = self.query_instant_vector(r#"mazbri_rpc_health_check{status="healthy"}"#);
+        let ready = self.query_instant_vector("max by (service, instance) (mazbri_rpc_ready)");
+        let config = self
+            .query_instant_vector("max by (service, instance) (mazbri_config_center_connected)");
+        let active = self
+            .query_instant_vector("max by (service, instance) (mazbri_db_pool_active_connections)");
+        let idle = self
+            .query_instant_vector("max by (service, instance) (mazbri_db_pool_idle_connections)");
+        let panics = self
+            .query_instant_vector("sum by (service, instance) (mazbri_recovered_panics_total)");
         let busy_query = format!(
-            "sum by (service) (rate(tokio_worker_busy_seconds_total[{window}s])) / (sum by (service) (tokio_workers) > 0)"
+            "sum by (service, instance) (rate(tokio_worker_busy_seconds_total[{window}s])) / (sum by (service, instance) (tokio_workers) > 0)"
         );
-        let busy = self.prometheus_instant_by_label(&busy_query, "service");
-        let started = self.prometheus_instant_by_label(
-            "max by (service) (process_start_time_seconds)",
-            "service",
+        let busy = self.query_instant_vector(&busy_query);
+        let started =
+            self.query_instant_vector("max by (service, instance) (process_start_time_seconds)");
+        let cpu_query =
+            format!("sum by (service, instance) (rate(process_cpu_seconds_total[{window}s]))");
+        let cpu = self.query_instant_vector(&cpu_query);
+        let memory = self
+            .query_instant_vector("sum by (service, instance) (process_resident_memory_bytes)");
+        let fds = self.query_instant_vector("sum by (service, instance) (process_open_fds)");
+        let build = self.query_instant_vector(
+            "max by (service, instance, version, git_sha) (mazbri_build_info)",
         );
-        let cpu_query = format!("sum by (service) (rate(process_cpu_seconds_total[{window}s]))");
-        let cpu = self.prometheus_instant_by_label(&cpu_query, "service");
-        let memory = self.prometheus_instant_by_label(
-            "sum by (service) (process_resident_memory_bytes)",
-            "service",
-        );
-        let fds =
-            self.prometheus_instant_by_label("sum by (service) (process_open_fds)", "service");
-        let build =
-            self.query_instant_vector("max by (service, version, git_sha) (mazbri_build_info)");
         let (health, ready, config, active, idle, panics, busy, started, cpu, memory, fds, build) =
             Box::pin(async {
                 tokio::try_join!(
@@ -642,36 +665,24 @@ impl GreptimeDBClient {
                 )
             })
             .await?;
-        let versions = build_versions(build);
-        Ok(self
-            .service_targets
-            .iter()
-            .map(|target| {
-                let health_ok = health.get(&target.key).copied().unwrap_or(0.0) >= 1.0;
-                let ready = ready.get(&target.key).map(|v| *v >= 1.0);
-                let config_center = config.get(&target.key).map(|v| *v >= 1.0);
-                let a = active.get(&target.key).copied().unwrap_or(0.0);
-                let i = idle.get(&target.key).copied().unwrap_or(0.0);
-                let denom = a + i;
-                let db_pool_usage = if denom > 0.0 { Some(a / denom) } else { None };
-                (
-                    target.key.clone(),
-                    AppRuntimeSnapshot {
-                        health_ok,
-                        ready,
-                        config_center,
-                        db_pool_usage,
-                        panic_count: panics.get(&target.key).copied(),
-                        tokio_busy: busy.get(&target.key).copied(),
-                        last_restart_ts: started.get(&target.key).and_then(|v| epoch_secs(*v)),
-                        version: versions.get(&target.key).cloned(),
-                        cpu_cores: cpu.get(&target.key).copied(),
-                        memory_bytes: memory.get(&target.key).copied(),
-                        open_fds: fds.get(&target.key).copied(),
-                    },
-                )
-            })
-            .collect())
+
+        Ok(assemble_app_runtime_snapshots(
+            &self.service_targets,
+            &AppVectorInputs {
+                health,
+                ready,
+                config,
+                active,
+                idle,
+                panics,
+                busy,
+                started,
+                cpu,
+                memory,
+                fds,
+                build,
+            },
+        ))
     }
     /// # Errors
     ///
@@ -686,9 +697,10 @@ impl GreptimeDBClient {
                 })?;
             let step = resolve_timeseries_step(params.start, params.end, params.step)
                 .map_err(AnalyticsError::Config)?;
-            let query = build_metric_query(
+            let query = build_metric_query_with_instance(
                 metric.key,
                 params.service.as_deref(),
+                params.instance.as_deref(),
                 &self.service_targets,
                 rate_window(step),
                 &self.container_scope,
@@ -802,41 +814,6 @@ impl GreptimeDBClient {
         })
         .await
     }
-    async fn prometheus_instant_by_label(
-        &self,
-        query: &str,
-        label: &str,
-    ) -> Result<BTreeMap<String, f64>> {
-        let url = format!(
-            "{}/v1/prometheus/api/v1/query?db={}&query={}",
-            self.http_url,
-            METRICS_DATABASE,
-            urlencoding::encode(query)
-        );
-        let envelope = self
-            .client
-            .get(url)
-            .basic_auth(&self.user, Some(&self.password))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<PrometheusEnvelope>()
-            .await?;
-        ensure_prometheus_success(&envelope)?;
-        Ok(envelope.data.map_or_default(|data| {
-            data.result
-                .into_iter()
-                .filter_map(|r| {
-                    let key = r.metric.get(label)?.clone();
-                    let value = r
-                        .value
-                        .as_ref()
-                        .and_then(|(_, v)| parse_prometheus_number(v))?;
-                    Some((key, value))
-                })
-                .collect()
-        }))
-    }
     async fn prometheus_range_values(
         &self,
         query: &str,
@@ -929,6 +906,13 @@ fn metric_catalog_core() -> Vec<MetricCatalogItem> {
             note: None,
         },
         MetricCatalogItem {
+            key: "service_error_rate",
+            label: "服务 5xx 错误率（不含探活）",
+            unit: "%",
+            default_chart: "line",
+            note: None,
+        },
+        MetricCatalogItem {
             key: "error_rate",
             label: "业务错误率",
             unit: "%",
@@ -1009,6 +993,526 @@ fn metric_catalog_core() -> Vec<MetricCatalogItem> {
 }
 
 /// 服务 → `版本 (git_sha)`；同一服务多条序列（滚动发布期间）取版本号最大的一条。
+type VectorRows = Vec<(BTreeMap<String, String>, f64)>;
+type ServiceInstMap<T> = BTreeMap<(String, String), T>;
+
+struct AppVectorInputs {
+    health: VectorRows,
+    ready: VectorRows,
+    config: VectorRows,
+    active: VectorRows,
+    idle: VectorRows,
+    panics: VectorRows,
+    busy: VectorRows,
+    started: VectorRows,
+    cpu: VectorRows,
+    memory: VectorRows,
+    fds: VectorRows,
+    build: VectorRows,
+}
+
+fn index_by_service_instance(rows: &[(BTreeMap<String, String>, f64)]) -> ServiceInstMap<f64> {
+    let mut out = BTreeMap::new();
+    for (labels, value) in rows {
+        let Some(service) = labels.get("service").filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let inst = labels
+            .get("instance")
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| service.clone());
+        out.insert((service.clone(), inst), *value);
+    }
+    out
+}
+
+fn parse_literal_ip_from_authority(authority: &str) -> Option<String> {
+    let trimmed = authority.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(sock) = trimmed.parse::<std::net::SocketAddr>() {
+        return Some(sock.ip().to_string());
+    }
+    let host = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(h, _)| h))
+        .unwrap_or_else(|| trimmed.rsplit_once(':').map_or(trimmed, |(h, _)| h));
+    host.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string())
+}
+
+fn component_to_health_row(
+    c: ComponentHealth,
+    container_start_ts: Option<i64>,
+    app: Option<AppRuntimeSnapshot>,
+    mw_insts: Option<Vec<ServiceNodeInstance>>,
+) -> ServiceHealthRow {
+    if let Some(app) = app {
+        return ServiceHealthRow {
+            service: c.key,
+            name: c.name,
+            group: c.group,
+            status: c.status,
+            reasons: c.reasons,
+            health_ok: app.health_ok,
+            ready: app.ready,
+            config_center: app.config_center,
+            container_running: c.container_running,
+            restarts_1h: c.restarts_1h,
+            db_pool_usage: app.db_pool_usage,
+            panic_count: app.panic_count,
+            tokio_busy: app.tokio_busy,
+            last_restart_ts: app.last_restart_ts.or(container_start_ts),
+            version: c.version.or(app.version),
+            cpu_cores: app.cpu_cores.or(c.cpu_cores),
+            memory_bytes: app.memory_bytes.or(c.memory_bytes),
+            open_fds: app.open_fds,
+            total_instances: app.total_instances,
+            healthy_instances: app.healthy_instances,
+            instances: app.instances,
+        };
+    }
+    let health_ok = matches!(c.status, ComponentStatus::Green | ComponentStatus::Yellow);
+    let ready = match c.status {
+        ComponentStatus::Green => Some(true),
+        ComponentStatus::Yellow | ComponentStatus::Red => Some(false),
+        ComponentStatus::Unknown => None,
+    };
+    let instances = mw_insts.unwrap_or_default();
+    let total_instances = instances
+        .len()
+        .max(usize::from(c.container_running == Some(true) || health_ok));
+    let healthy_instances = if instances.is_empty() {
+        usize::from(health_ok)
+    } else {
+        instances.iter().filter(|i| i.health_ok).count()
+    };
+    ServiceHealthRow {
+        service: c.key,
+        name: c.name,
+        group: c.group,
+        status: c.status,
+        reasons: c.reasons,
+        health_ok,
+        ready,
+        config_center: None,
+        container_running: c.container_running,
+        restarts_1h: c.restarts_1h,
+        db_pool_usage: None,
+        panic_count: None,
+        tokio_busy: None,
+        last_restart_ts: container_start_ts,
+        version: c.version,
+        cpu_cores: c.cpu_cores,
+        memory_bytes: c.memory_bytes,
+        open_fds: None,
+        total_instances,
+        healthy_instances,
+        instances,
+    }
+}
+
+async fn populate_resolved_node_ips(
+    rows: &mut BTreeMap<String, AppRuntimeSnapshot>,
+    middleware_insts: &mut BTreeMap<String, Vec<ServiceNodeInstance>>,
+) {
+    let mut authorities: Vec<String> = Vec::new();
+    for inst in rows.values().flat_map(|s| &s.instances) {
+        if inst.node_ip.is_none() && !authorities.iter().any(|a| a == &inst.instance) {
+            authorities.push(inst.instance.clone());
+        }
+    }
+    for inst in middleware_insts.values().flatten() {
+        if inst.node_ip.is_none() && !authorities.iter().any(|a| a == &inst.instance) {
+            authorities.push(inst.instance.clone());
+        }
+    }
+    let resolved_ips = resolve_instance_ips(&authorities).await;
+    for inst in rows.values_mut().flat_map(|s| &mut s.instances) {
+        if inst.node_ip.is_none()
+            && let Some(ip) = resolved_ips.get(&inst.instance)
+        {
+            inst.node_ip = Some(ip.clone());
+        }
+    }
+    for inst in middleware_insts.values_mut().flatten() {
+        if inst.node_ip.is_none()
+            && let Some(ip) = resolved_ips.get(&inst.instance)
+        {
+            inst.node_ip = Some(ip.clone());
+        }
+    }
+}
+
+async fn resolve_instance_ips(authorities: &[String]) -> BTreeMap<String, String> {
+    use tokio::task::JoinSet;
+    use tokio::time::{Duration, timeout};
+    let mut set = JoinSet::new();
+    for auth in authorities {
+        let auth = auth.clone();
+        set.spawn(async move {
+            if let Some(ip) = parse_literal_ip_from_authority(&auth) {
+                return Some((auth, ip));
+            }
+            let lookup_target = if auth.contains(':') {
+                auth.clone()
+            } else {
+                format!("{auth}:80")
+            };
+            let resolved = timeout(
+                Duration::from_millis(200),
+                tokio::net::lookup_host(lookup_target),
+            )
+            .await
+            .ok()?
+            .ok()?
+            .next()?
+            .ip()
+            .to_string();
+            Some((auth, resolved))
+        });
+    }
+    let mut out = BTreeMap::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some((auth, ip))) = res {
+            out.insert(auth, ip);
+        }
+    }
+    out
+}
+
+fn build_instance_versions(
+    build: &[(BTreeMap<String, String>, f64)],
+) -> ServiceInstMap<String> {
+    let mut best: BTreeMap<(String, String), (Vec<u64>, String)> = BTreeMap::new();
+    for (labels, _) in build {
+        let (Some(service), Some(version)) = (labels.get("service"), labels.get("version")) else {
+            continue;
+        };
+        let inst = labels
+            .get("instance")
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| service.clone());
+        let text = match labels.get("git_sha") {
+            Some(sha) if !sha.is_empty() => format!("{version} ({sha})"),
+            _ => version.clone(),
+        };
+        let key = version_key(version);
+        let map_key = (service.clone(), inst);
+        match best.get(&map_key) {
+            Some((current, _)) if *current >= key => {}
+            _ => {
+                best.insert(map_key, (key, text));
+            }
+        }
+    }
+    best.into_iter().map(|(k, (_, text))| (k, text)).collect()
+}
+
+struct IndexedAppVectors {
+    health: ServiceInstMap<(f64, Option<String>)>,
+    ready: ServiceInstMap<f64>,
+    config: ServiceInstMap<f64>,
+    active: ServiceInstMap<f64>,
+    idle: ServiceInstMap<f64>,
+    panics: ServiceInstMap<f64>,
+    busy: ServiceInstMap<f64>,
+    started: ServiceInstMap<f64>,
+    cpu: ServiceInstMap<f64>,
+    memory: ServiceInstMap<f64>,
+    fds: ServiceInstMap<f64>,
+    inst_versions: ServiceInstMap<String>,
+    svc_versions: BTreeMap<String, String>,
+}
+
+impl IndexedAppVectors {
+    fn from_inputs(inputs: &AppVectorInputs) -> Self {
+        let mut health = BTreeMap::new();
+        for (labels, value) in &inputs.health {
+            let Some(service) = labels.get("service").filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let inst = labels
+                .get("instance")
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| service.clone());
+            let endpoint = labels.get("endpoint").filter(|s| !s.is_empty()).cloned();
+            health.insert((service.clone(), inst), (*value, endpoint));
+        }
+        Self {
+            health,
+            ready: index_by_service_instance(&inputs.ready),
+            config: index_by_service_instance(&inputs.config),
+            active: index_by_service_instance(&inputs.active),
+            idle: index_by_service_instance(&inputs.idle),
+            panics: index_by_service_instance(&inputs.panics),
+            busy: index_by_service_instance(&inputs.busy),
+            started: index_by_service_instance(&inputs.started),
+            cpu: index_by_service_instance(&inputs.cpu),
+            memory: index_by_service_instance(&inputs.memory),
+            fds: index_by_service_instance(&inputs.fds),
+            inst_versions: build_instance_versions(&inputs.build),
+            svc_versions: build_versions(inputs.build.clone()),
+        }
+    }
+
+    fn collect_target_instances(&self, target: &ServiceMetricTarget) -> BTreeMap<String, Option<String>> {
+        let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for ep in &target.endpoints {
+            if let Some(auth) = endpoint_authority(ep) {
+                out.entry(auth).or_insert_with(|| Some(ep.clone()));
+            }
+        }
+        for ((svc, inst), (_, ep)) in &self.health {
+            if svc == &target.key {
+                let entry = out.entry(inst.clone()).or_insert(None);
+                if entry.is_none() {
+                    entry.clone_from(ep);
+                }
+            }
+        }
+        for map in [
+            &self.ready,
+            &self.config,
+            &self.cpu,
+            &self.memory,
+            &self.fds,
+            &self.started,
+        ] {
+            for (svc, inst) in map.keys() {
+                if svc == &target.key {
+                    out.entry(inst.clone()).or_insert(None);
+                }
+            }
+        }
+        for (svc, inst) in self.inst_versions.keys() {
+            if svc == &target.key {
+                out.entry(inst.clone()).or_insert(None);
+            }
+        }
+        out
+    }
+
+    fn build_node_instance(
+        &self,
+        service_key: &str,
+        inst: String,
+        endpoint: Option<String>,
+    ) -> (ServiceNodeInstance, f64, f64) {
+        let key = (service_key.to_owned(), inst.clone());
+        let inst_health_ok = self.health.get(&key).is_some_and(|(v, _)| *v >= 1.0);
+        let inst_ready = self.ready.get(&key).map(|v| *v >= 1.0);
+        let inst_config = self.config.get(&key).map(|v| *v >= 1.0);
+        let active = self.active.get(&key).copied().unwrap_or(0.0);
+        let idle = self.idle.get(&key).copied().unwrap_or(0.0);
+        let denom = active + idle;
+        let db_pool_usage = (denom > 0.0).then(|| active / denom);
+        let (status, _) = app_status(AppProbe {
+            health_ok: inst_health_ok,
+            ready: inst_ready,
+            config_center: inst_config,
+            under_replicated: false,
+        });
+        let node = ServiceNodeInstance {
+            node_ip: parse_literal_ip_from_authority(&inst),
+            instance: inst,
+            endpoint,
+            status,
+            health_ok: inst_health_ok,
+            ready: inst_ready,
+            config_center: inst_config,
+            version: self
+                .inst_versions
+                .get(&key)
+                .cloned()
+                .or_else(|| self.svc_versions.get(service_key).cloned()),
+            cpu_cores: self.cpu.get(&key).copied(),
+            memory_bytes: self.memory.get(&key).copied(),
+            open_fds: self.fds.get(&key).copied(),
+            tokio_busy: self.busy.get(&key).copied(),
+            db_pool_usage,
+            panic_count: self.panics.get(&key).copied(),
+            last_restart_ts: self.started.get(&key).and_then(|v| epoch_secs(*v)),
+        };
+        (node, active, idle)
+    }
+}
+
+fn sum_opt_metric(instances: &[ServiceNodeInstance], f: impl Fn(&ServiceNodeInstance) -> Option<f64>) -> Option<f64> {
+    let mut acc: Option<f64> = None;
+    for item in instances {
+        if let Some(v) = f(item) {
+            acc = Some(acc.unwrap_or(0.0) + v);
+        }
+    }
+    acc
+}
+
+fn assemble_app_runtime_snapshots(
+    targets: &[ServiceMetricTarget],
+    inputs: &AppVectorInputs,
+) -> BTreeMap<String, AppRuntimeSnapshot> {
+    let indexed = IndexedAppVectors::from_inputs(inputs);
+    targets
+        .iter()
+        .map(|target| {
+            let instance_endpoints = indexed.collect_target_instances(target);
+            let mut instances = Vec::with_capacity(instance_endpoints.len());
+            let mut total_active = 0.0;
+            let mut total_idle = 0.0;
+            for (inst, ep) in instance_endpoints {
+                let (node, a, i) = indexed.build_node_instance(&target.key, inst, ep);
+                total_active += a;
+                total_idle += i;
+                instances.push(node);
+            }
+            let total_instances = instances.len();
+            let healthy_instances = instances
+                .iter()
+                .filter(|i| i.health_ok && i.ready != Some(false))
+                .count();
+            let any_health_ok = instances.iter().any(|i| i.health_ok);
+            let under_replicated =
+                total_instances > 1 && any_health_ok && healthy_instances < total_instances;
+            let ready = if instances.iter().all(|i| i.ready.is_none()) {
+                None
+            } else if any_health_ok && healthy_instances > 0 {
+                Some(!instances.iter().all(|i| i.ready == Some(false)))
+            } else {
+                Some(false)
+            };
+            let config_center = if instances.iter().all(|i| i.config_center.is_none()) {
+                None
+            } else {
+                Some(!instances.iter().any(|i| i.config_center == Some(false)))
+            };
+            let denom = total_active + total_idle;
+            let busy_vals: Vec<f64> = instances.iter().filter_map(|i| i.tokio_busy).collect();
+            let tokio_busy = (!busy_vals.is_empty()).then(|| {
+                let count_f64 = f64::from(u32::try_from(busy_vals.len()).unwrap_or(u32::MAX));
+                busy_vals.iter().sum::<f64>() / count_f64
+            });
+            let last_restart_ts = instances.iter().filter_map(|i| i.last_restart_ts).max();
+            (
+                target.key.clone(),
+                AppRuntimeSnapshot {
+                    health_ok: any_health_ok,
+                    ready,
+                    config_center,
+                    under_replicated,
+                    db_pool_usage: (denom > 0.0).then(|| total_active / denom),
+                    panic_count: sum_opt_metric(&instances, |i| i.panic_count),
+                    tokio_busy,
+                    last_restart_ts,
+                    version: indexed.svc_versions.get(&target.key).cloned(),
+                    cpu_cores: sum_opt_metric(&instances, |i| i.cpu_cores),
+                    memory_bytes: sum_opt_metric(&instances, |i| i.memory_bytes),
+                    open_fds: sum_opt_metric(&instances, |i| i.open_fds),
+                    total_instances,
+                    healthy_instances,
+                    instances,
+                },
+            )
+        })
+        .collect()
+}
+
+fn build_middleware_instances(
+    components: &[ComponentHealth],
+    probe_instances: &ProbeInstanceMap,
+    containers: &super::components::ContainerReadings,
+    greptime_http_url: &str,
+) -> BTreeMap<String, Vec<ServiceNodeInstance>> {
+    let mut out: BTreeMap<String, Vec<ServiceNodeInstance>> = BTreeMap::new();
+    for comp in components {
+        if comp.group == ComponentGroup::App {
+            continue;
+        }
+        let mut list: Vec<ServiceNodeInstance> = Vec::new();
+        if let Some(metric) = middleware_probe_metric(&comp.key)
+            && let Some(tuples) = probe_instances.get(metric)
+        {
+            for (inst, ep, val) in tuples {
+                let is_up_metric = matches!(metric, "pg_up" | "redis_up");
+                let inst_ok = if is_up_metric { *val >= 1.0 } else { true };
+                let inst_status = if inst_ok {
+                    comp.status
+                } else {
+                    ComponentStatus::Red
+                };
+                list.push(ServiceNodeInstance {
+                    node_ip: parse_literal_ip_from_authority(inst),
+                    instance: inst.clone(),
+                    endpoint: ep.clone(),
+                    status: inst_status,
+                    health_ok: inst_ok,
+                    ready: Some(inst_ok),
+                    config_center: None,
+                    version: None,
+                    cpu_cores: comp.cpu_cores,
+                    memory_bytes: comp.memory_bytes,
+                    open_fds: None,
+                    tokio_busy: None,
+                    db_pool_usage: None,
+                    panic_count: None,
+                    last_restart_ts: containers.running.get(&comp.key).and_then(|v| epoch_secs(*v)),
+                });
+            }
+        } else if comp.key == "greptimedb"
+            && let Some(auth) = endpoint_authority(greptime_http_url)
+        {
+            let inst_ok = matches!(comp.status, ComponentStatus::Green | ComponentStatus::Yellow);
+            list.push(ServiceNodeInstance {
+                node_ip: parse_literal_ip_from_authority(&auth),
+                instance: auth,
+                endpoint: Some(greptime_http_url.to_owned()),
+                status: comp.status,
+                health_ok: inst_ok,
+                ready: Some(inst_ok),
+                config_center: None,
+                version: None,
+                cpu_cores: comp.cpu_cores,
+                memory_bytes: comp.memory_bytes,
+                open_fds: None,
+                tokio_busy: None,
+                db_pool_usage: None,
+                panic_count: None,
+                last_restart_ts: containers.running.get(&comp.key).and_then(|v| epoch_secs(*v)),
+            });
+        } else if let Some(names) = containers.instances.get(&comp.key) {
+            let count_f64 = f64::from(u32::try_from(names.len().max(1)).unwrap_or(1));
+            for name in names {
+                let clean = name.trim_start_matches('/').to_owned();
+                let inst_ok = matches!(comp.status, ComponentStatus::Green | ComponentStatus::Yellow);
+                list.push(ServiceNodeInstance {
+                    node_ip: parse_literal_ip_from_authority(&clean),
+                    instance: clean,
+                    endpoint: None,
+                    status: comp.status,
+                    health_ok: inst_ok,
+                    ready: Some(inst_ok),
+                    config_center: None,
+                    version: None,
+                    cpu_cores: comp.cpu_cores.map(|v| v / count_f64),
+                    memory_bytes: comp.memory_bytes.map(|v| v / count_f64),
+                    open_fds: None,
+                    tokio_busy: None,
+                    db_pool_usage: None,
+                    panic_count: None,
+                    last_restart_ts: containers.running.get(&comp.key).and_then(|v| epoch_secs(*v)),
+                });
+            }
+        }
+        if !list.is_empty() {
+            out.insert(comp.key.clone(), list);
+        }
+    }
+    out
+}
+
 fn build_versions(build: Vec<(BTreeMap<String, String>, f64)>) -> BTreeMap<String, String> {
     let mut best: BTreeMap<String, (Vec<u64>, String)> = BTreeMap::new();
     for (labels, _) in build {
@@ -1894,24 +2398,58 @@ pub fn default_service_targets() -> Vec<ServiceMetricTarget> {
         (S::Analytics, "分析服务"),
     ]
     .into_iter()
-    .map(|(svc, name)| ServiceMetricTarget {
-        key: svc.as_str().to_owned(),
-        name: name.to_owned(),
-        port: DEFAULT_SCRAPE_PORT,
-        endpoint: format!("http://{}:{DEFAULT_SCRAPE_PORT}/metrics", svc.as_str()),
+    .map(|(svc, name)| {
+        let endpoint = format!("http://{}:{DEFAULT_SCRAPE_PORT}/metrics", svc.as_str());
+        ServiceMetricTarget {
+            key: svc.as_str().to_owned(),
+            name: name.to_owned(),
+            port: DEFAULT_SCRAPE_PORT,
+            endpoint: endpoint.clone(),
+            endpoints: vec![endpoint],
+        }
     })
     .collect()
 }
+fn validate_instance_label(instance: Option<&str>) -> Result<Option<&str>> {
+    let Some(trimmed) = instance
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all" && *s != "*")
+    else {
+        return Ok(None);
+    };
+    if trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b':' | b'-' | b'_' | b'[' | b']'))
+    {
+        return Err(AnalyticsError::Config(format!("非法节点实例参数: {trimmed}")));
+    }
+    Ok(Some(trimmed))
+}
+#[cfg(test)]
 fn endpoint_filter(service: Option<&str>, targets: &[ServiceMetricTarget]) -> Result<String> {
+    endpoint_filter_with_instance(service, None, targets)
+}
+fn endpoint_filter_with_instance(
+    service: Option<&str>,
+    instance: Option<&str>,
+    targets: &[ServiceMetricTarget],
+) -> Result<String> {
+    let clean_inst = validate_instance_label(instance)?;
     match service.map(str::trim).filter(|s| !s.is_empty()) {
-        Some("all") | None => Ok(String::new()),
+        Some("all") | None => Ok(match clean_inst {
+            Some(inst) => format!(r#"{{instance="{inst}"}}"#),
+            None => String::new(),
+        }),
         Some(key) => {
             let target = targets
                 .iter()
                 .find(|t| t.key == key)
                 .ok_or_else(|| AnalyticsError::Config(format!("Unsupported service: {key}")))?;
-            // key 来自规范列表，只含 [a-z0-9-]，无需转义
-            Ok(format!(r#"{{service="{}"}}"#, target.key))
+            Ok(match clean_inst {
+                Some(inst) => format!(r#"{{service="{}",instance="{inst}"}}"#, target.key),
+                None => format!(r#"{{service="{}"}}"#, target.key),
+            })
         }
     }
 }
@@ -1984,6 +2522,7 @@ fn finite_or_zero(value: f64) -> f64 {
     if value.is_finite() { value } else { 0.0 }
 }
 
+#[cfg(test)]
 fn build_metric_query(
     metric: &str,
     service: Option<&str>,
@@ -1991,7 +2530,26 @@ fn build_metric_query(
     window: u64,
     scope: &ContainerScope,
 ) -> Result<String> {
-    let filter = endpoint_filter(service, targets)?;
+    build_metric_query_with_instance(metric, service, None, targets, window, scope)
+}
+
+fn build_metric_query_with_instance(
+    metric: &str,
+    service: Option<&str>,
+    instance: Option<&str>,
+    targets: &[ServiceMetricTarget],
+    window: u64,
+    scope: &ContainerScope,
+) -> Result<String> {
+    let filter = endpoint_filter_with_instance(service, instance, targets)?;
+    let split_by_instance = instance
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty() && s != "all");
+    let group_by = if split_by_instance {
+        "service, instance"
+    } else {
+        "service"
+    };
     Ok(match metric {
         // 业务口径只来自网关代理请求，与 service 过滤无关。
         "qps" => business_qps_query(window),
@@ -1999,9 +2557,15 @@ fn build_metric_query(
         "error_rate_4xx" => business_error_rate_query(ErrorClass::Client, window),
         "error_rate_5xx" => business_error_rate_query(ErrorClass::Server, window),
         "service_qps" => format!(
-            "sum by (service) (rate(http_requests_total{{{PROBE_EXCLUSION}{}}}[{window}s]))",
+            "sum by ({group_by}) (rate(http_requests_total{{{PROBE_EXCLUSION}{}}}[{window}s]))",
             label_filter_suffix(&filter)
         ),
+        "service_error_rate" => {
+            let suffix = label_filter_suffix(&filter);
+            format!(
+                r#"100 * sum by ({group_by}) (rate(http_requests_total{{{PROBE_EXCLUSION},status=~"5.."{suffix}}}[{window}s])) / (sum by ({group_by}) (rate(http_requests_total{{{PROBE_EXCLUSION}{suffix}}}[{window}s])) > 0)"#
+            )
+        }
         "p50_latency_ms" | "p95_latency_ms" | "p99_latency_ms" => {
             let q = match metric {
                 "p50_latency_ms" => 0.50,
@@ -2010,6 +2574,10 @@ fn build_metric_query(
             };
             if filter.is_empty() {
                 business_latency_quantile_query(q, window)
+            } else if split_by_instance {
+                format!(
+                    "histogram_quantile({q}, sum(rate(http_request_duration_seconds_bucket{filter}[{window}s])) by (le, instance))"
+                )
             } else {
                 format!(
                     "histogram_quantile({q}, sum(rate(http_request_duration_seconds_bucket{filter}[{window}s])) by (le))"
@@ -2027,18 +2595,18 @@ fn build_metric_query(
             "max(gateway_ratelimit_snapshot_age_seconds)".to_string()
         }
         "process_cpu_cores" => {
-            format!("sum by (service) (rate(process_cpu_seconds_total{filter}[{window}s]))")
+            format!("sum by ({group_by}) (rate(process_cpu_seconds_total{filter}[{window}s]))")
         }
         "process_resident_memory_mb" => {
-            format!("sum by (service) (process_resident_memory_bytes{filter}) / 1048576")
+            format!("sum by ({group_by}) (process_resident_memory_bytes{filter}) / 1048576")
         }
-        "process_open_fds" => format!("sum by (service) (process_open_fds{filter})"),
+        "process_open_fds" => format!("sum by ({group_by}) (process_open_fds{filter})"),
         "tokio_busy_ratio" => format!(
-            "100 * sum by (service) (rate(tokio_worker_busy_seconds_total{filter}[{window}s])) / (sum by (service) (tokio_workers{filter}) > 0)"
+            "100 * sum by ({group_by}) (rate(tokio_worker_busy_seconds_total{filter}[{window}s])) / (sum by ({group_by}) (tokio_workers{filter}) > 0)"
         ),
-        "tokio_alive_tasks" => format!("sum by (service) (tokio_alive_tasks{filter})"),
+        "tokio_alive_tasks" => format!("sum by ({group_by}) (tokio_alive_tasks{filter})"),
         "tokio_scheduler_lag_p99_ms" => format!(
-            "histogram_quantile(0.99, sum by (le, service) (rate(tokio_scheduler_lag_seconds_bucket{filter}[{window}s]))) * 1000"
+            "histogram_quantile(0.99, sum by (le, {group_by}) (rate(tokio_scheduler_lag_seconds_bucket{filter}[{window}s]))) * 1000"
         ),
         "qps_by_mode" => {
             format!("sum by (mode) (rate(api_proxy_requests_total[{window}s]))")
@@ -2557,6 +3125,71 @@ mod tests {
             super::endpoint_filter(Some("mazbri-gateway"), &targets)?,
             r#"{service="mazbri-gateway"}"#
         );
+        assert_eq!(
+            super::endpoint_filter_with_instance(
+                Some("mazbri-gateway"),
+                Some("192.168.50.51:9000"),
+                &targets
+            )?,
+            r#"{service="mazbri-gateway",instance="192.168.50.51:9000"}"#
+        );
+        assert!(super::endpoint_filter_with_instance(
+            Some("mazbri-gateway"),
+            Some(r#"bad"inst"#),
+            &targets
+        )
+        .is_err());
+
+        // Multi-node snapshot assembly test (2 healthy + 1 unhealthy => under_replicated)
+        let multi_target = ServiceMetricTarget::with_endpoints(
+            "mazbri-cbpro".into(),
+            "熔断保护服务".into(),
+            vec![
+                "http://10.0.0.11:9000/metrics".into(),
+                "http://10.0.0.12:9000/metrics".into(),
+                "http://10.0.0.13:9000/metrics".into(),
+            ],
+        )?;
+        let mk = |inst: &str, v: f64| {
+            (
+                BTreeMap::from([
+                    ("service".to_owned(), "mazbri-cbpro".to_owned()),
+                    ("instance".to_owned(), inst.to_owned()),
+                ]),
+                v,
+            )
+        };
+        let snaps = super::assemble_app_runtime_snapshots(
+            &[multi_target],
+            &super::AppVectorInputs {
+                health: vec![
+                    mk("10.0.0.11:9000", 1.0),
+                    mk("10.0.0.12:9000", 1.0),
+                    mk("10.0.0.13:9000", 0.0),
+                ],
+                ready: vec![
+                    mk("10.0.0.11:9000", 1.0),
+                    mk("10.0.0.12:9000", 1.0),
+                    mk("10.0.0.13:9000", 0.0),
+                ],
+                config: Vec::new(),
+                active: Vec::new(),
+                idle: Vec::new(),
+                panics: Vec::new(),
+                busy: Vec::new(),
+                started: Vec::new(),
+                cpu: vec![mk("10.0.0.11:9000", 0.4), mk("10.0.0.12:9000", 0.6)],
+                memory: Vec::new(),
+                fds: Vec::new(),
+                build: Vec::new(),
+            },
+        );
+        let cb = snaps.get("mazbri-cbpro").expect("mazbri-cbpro");
+        assert_eq!(cb.total_instances, 3);
+        assert_eq!(cb.healthy_instances, 2);
+        assert!(cb.under_replicated);
+        assert_eq!(cb.instances[0].node_ip.as_deref(), Some("10.0.0.11"));
+        assert_eq!(cb.instances[2].status, ComponentStatus::Red);
         Ok(())
     }
 }

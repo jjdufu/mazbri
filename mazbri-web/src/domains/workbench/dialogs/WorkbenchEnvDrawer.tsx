@@ -14,12 +14,12 @@ import {
   Badge,
   Button,
   cn,
-  CodeEditor,
   Drawer,
   IconButton,
   Input,
   Tooltip,
 } from "@/components/ui";
+import { CodeEditor } from "@/components/ui/CodeEditor";
 import {
   emptyKvRow,
   kvEnabledCount,

@@ -110,7 +110,7 @@ export function WorkbenchImportModal({
             items={[
               { key: "curl", label: "cURL" },
               { key: "postman", label: "Postman" },
-              { key: "openapi", label: "OpenAPI" },
+              { key: "openapi", label: "OpenAPI 3.x" },
             ]}
           />
         </div>

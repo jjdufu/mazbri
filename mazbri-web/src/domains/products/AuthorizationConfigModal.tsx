@@ -8,6 +8,7 @@ import {
 } from "@/api/tenant";
 import {
   Button,
+  FormField,
   FormModal,
   Input,
   Modal,
@@ -180,48 +181,44 @@ export function AuthorizationConfigModal({
             <span>{t("layout.loading")}</span>
           </div>
         ) : (
-          <div className="divide-y divide-border-subtle/55">
-            <div className="pb-3">
-              <SettingRow
-                layout="inline"
-                label={t("tenant.products.unitPriceHeader")}
-                htmlFor="tenant-product-unit-price"
-                required
-                error={priceError}
-              >
-                <Input
-                  id="tenant-product-unit-price"
-                  value={unitPrice}
-                  disabled={loading}
-                  onChange={(e) => {
-                    setUnitPrice(e.target.value);
-                    if (priceError) setPriceError(undefined);
-                  }}
-                  placeholder={t("authorization.config.unitPricePlaceholder")}
-                  className="w-36 font-mono-tech tabular-nums"
-                />
-              </SettingRow>
-            </div>
+          <div className="space-y-4">
+            <FormField
+              label={t("tenant.products.unitPriceHeader")}
+              htmlFor="tenant-product-unit-price"
+              required
+              error={priceError}
+            >
+              <Input
+                id="tenant-product-unit-price"
+                inputMode="decimal"
+                value={unitPrice}
+                disabled={loading}
+                onChange={(e) => {
+                  setUnitPrice(e.target.value);
+                  if (priceError) setPriceError(undefined);
+                }}
+                placeholder={t("authorization.config.unitPricePlaceholder")}
+                className="font-mono-tech tabular-nums"
+              />
+            </FormField>
 
-            <div className="pt-3">
-              <SettingRow
-                layout="inline"
-                label={t("authorization.config.cbProFallback")}
-                hint={
-                  !activeProduct?.cb_pro_enabled
-                    ? t("authorization.config.cbProDisabledHint")
-                    : t("tenant.products.cbProHint")
-                }
-                dimmed={!activeProduct?.cb_pro_enabled}
-              >
-                <Switch
-                  checked={cbProFallback}
-                  onCheckedChange={setCbProFallback}
-                  disabled={loading || !activeProduct?.cb_pro_enabled}
-                  aria-label={t("authorization.config.cbProFallback")}
-                />
-              </SettingRow>
-            </div>
+            <SettingRow
+              layout="inline"
+              label={t("authorization.config.cbProFallback")}
+              hint={
+                !activeProduct?.cb_pro_enabled
+                  ? t("authorization.config.cbProDisabledHint")
+                  : t("tenant.products.cbProHint")
+              }
+              dimmed={!activeProduct?.cb_pro_enabled}
+            >
+              <Switch
+                checked={cbProFallback}
+                onCheckedChange={setCbProFallback}
+                disabled={loading || !activeProduct?.cb_pro_enabled}
+                aria-label={t("authorization.config.cbProFallback")}
+              />
+            </SettingRow>
           </div>
         )}
       </FormModal>

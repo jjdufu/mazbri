@@ -26,6 +26,7 @@ import {
   ConfirmDialog,
   CopyableText,
   DataTablePage,
+  DateRangePicker,
   DetailKeyValueGrid,
   DetailSection,
   Drawer,
@@ -1106,7 +1107,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         </FormField>
 
         <FormField
-          label={t("billing.adjustments.amount")}
+          label={t("billing.adjustments.amountWithUnit")}
           htmlFor="bill-adj-amount"
           required
           error={adjErrors.amount}
@@ -1155,7 +1156,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         onClose={() => setGenOpen(false)}
         onSubmit={handleSubmitGenerate}
         title={t("billing.generateDialog.title")}
-        size="md"
+        size="sm"
         submitLabel={t("billing.generateDialog.confirm")}
         submitting={generating}
         testId="generate-bill-modal"
@@ -1275,32 +1276,19 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
           required
           error={genErrors.period}
         >
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Input
-              type="date"
-              value={periodStart}
-              onChange={(e) => {
-                setPeriodStart(e.target.value);
-                if (genErrors.period) {
-                  setGenErrors((prev) => ({ ...prev, period: undefined }));
-                }
-              }}
-              aria-label={t("billing.generateDialog.periodStartPlaceholder")}
-              className="font-mono-tech"
-            />
-            <Input
-              type="date"
-              value={periodEnd}
-              onChange={(e) => {
-                setPeriodEnd(e.target.value);
-                if (genErrors.period) {
-                  setGenErrors((prev) => ({ ...prev, period: undefined }));
-                }
-              }}
-              aria-label={t("billing.generateDialog.periodEndPlaceholder")}
-              className="font-mono-tech"
-            />
-          </div>
+          <DateRangePicker
+            showTime={false}
+            clearable={false}
+            className="w-full"
+            value={{ start: periodStart, end: periodEnd }}
+            onChange={({ start, end }) => {
+              setPeriodStart(start.slice(0, 10));
+              setPeriodEnd(end.slice(0, 10));
+              if (genErrors.period) {
+                setGenErrors((prev) => ({ ...prev, period: undefined }));
+              }
+            }}
+          />
         </FormField>
       </FormModal>
 

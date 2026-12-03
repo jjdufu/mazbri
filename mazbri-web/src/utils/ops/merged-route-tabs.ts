@@ -19,15 +19,15 @@ const TRAFFIC_TABS = [
 ] as const satisfies readonly TabSeed<"customer" | "upstream" | "traces">[];
 
 const INFRA_TABS = [
+  { id: "nodes", roles: ROLES_ALL },
   { id: "middleware", roles: ROLES_ADMIN },
   { id: "hosts", roles: ROLES_ADMIN },
-] as const satisfies readonly TabSeed<"middleware" | "hosts">[];
+] as const satisfies readonly TabSeed<"nodes" | "middleware" | "hosts">[];
 
 const PIPELINE_TABS = [
   { id: "billing", roles: ROLES_BIZ },
-  { id: "control", roles: ROLES_BIZ },
   { id: "storage", roles: ROLES_ADMIN },
-] as const satisfies readonly TabSeed<"billing" | "control" | "storage">[];
+] as const satisfies readonly TabSeed<"billing" | "storage">[];
 
 const DOMAIN_TABS = {
   infra: INFRA_TABS,
@@ -43,7 +43,7 @@ export type MergedTabId<D extends MergedOpsDomain> =
 export const MERGED_DEFAULT_TAB: {
   readonly [D in MergedOpsDomain]: MergedTabId<D>;
 } = {
-  infra: "middleware",
+  infra: "nodes",
   pipeline: "billing",
   alerts: "events",
   traffic: "customer",

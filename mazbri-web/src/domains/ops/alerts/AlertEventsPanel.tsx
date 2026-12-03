@@ -355,28 +355,25 @@ export function AlertEventsPanel() {
                     row.for_seconds,
                   );
                   return (
-                    <div key={tid} className="flex items-center gap-1">
-                      <Button
-                        type="button"
-                        variant="link"
-                        size="xs"
-                        className="px-1 font-mono-tech"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void navigate(
-                            toLocationHref(
-                              buildTraceRoute(tid, {
-                                start: win?.start,
-                                end: win?.end,
-                              }),
-                            ),
-                          );
-                        }}
-                      >
-                        {tid.slice(0, 12)}
-                      </Button>
-                      <CopyableText value={tid} displayText="" />
-                    </div>
+                    <CopyableText
+                      key={tid}
+                      value={tid}
+                      displayText={tid.slice(0, 12)}
+                      mono
+                      truncate
+                      maxWidthClass="max-w-[108px]"
+                      onTextClick={(e) => {
+                        e.stopPropagation();
+                        void navigate(
+                          toLocationHref(
+                            buildTraceRoute(tid, {
+                              start: win?.start,
+                              end: win?.end,
+                            }),
+                          ),
+                        );
+                      }}
+                    />
                   );
                 }
                 return (
@@ -696,7 +693,7 @@ export function AlertEventsPanel() {
         onClose={() => setSilenceTarget(null)}
         onSubmit={submitQuickSilence}
         title={t("ops.alerts.silences.create")}
-        size="md"
+        size="sm"
         submitting={silenceSaving}
       >
         <FormField label={t("ops.alerts.silences.matchers")} required>
@@ -720,9 +717,7 @@ export function AlertEventsPanel() {
           <Input
             value={silenceComment}
             onChange={(e) => setSilenceComment(e.target.value)}
-            placeholder={
-              locale === LanguageEnum.ZH ? "临时静默原因" : "Silence note"
-            }
+            placeholder={t("ops.alerts.silences.commentPlaceholder")}
           />
         </FormField>
       </FormModal>

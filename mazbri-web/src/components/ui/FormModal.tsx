@@ -9,6 +9,7 @@ export interface FormFieldProps {
   required?: boolean;
   error?: React.ReactNode;
   hint?: React.ReactNode;
+  action?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
 }
@@ -19,26 +20,34 @@ export function FormField({
   required = false,
   error,
   hint,
+  action,
   children,
   className,
 }: FormFieldProps) {
   return (
     <div className={cn("flex flex-col gap-1.5 min-w-0", className)}>
-      <div className="inline-flex items-center gap-1 min-w-0">
-        <label
-          htmlFor={htmlFor}
-          className="text-xs font-medium text-foreground leading-snug inline-flex items-center gap-1"
-        >
-          <span>{label}</span>
-          {required && (
-            <span aria-hidden="true" className="text-danger-fg">
-              *
-            </span>
-          )}
-        </label>
-        {hint && <InfoHint content={hint} />}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="inline-flex items-center gap-1 min-w-0">
+          <label
+            htmlFor={htmlFor}
+            className="text-xs font-medium text-foreground leading-snug inline-flex items-center gap-1"
+          >
+            <span>{label}</span>
+            {required && (
+              <span aria-hidden="true" className="text-danger-fg">
+                *
+              </span>
+            )}
+          </label>
+          {hint && <InfoHint content={hint} />}
+        </div>
+        {action && (
+          <div className="shrink-0 inline-flex items-center gap-1">
+            {action}
+          </div>
+        )}
       </div>
-      <div className="min-w-0">{children}</div>
+      <div className="min-w-0 [&>[role=combobox]]:w-full">{children}</div>
       {error && (
         <p className="text-[11px] text-danger-fg leading-snug">{error}</p>
       )}

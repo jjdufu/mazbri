@@ -3,13 +3,13 @@ import { Upload, Wand2 } from "lucide-react";
 import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 import {
   Button,
-  CodeEditor,
   InfoHint,
   Input,
   Select,
   cn,
   type SelectOptionItem,
 } from "@/components/ui";
+import { CodeEditor } from "@/components/ui/CodeEditor";
 import { useT } from "@/locales";
 import {
   WRAP_OPTIONS,

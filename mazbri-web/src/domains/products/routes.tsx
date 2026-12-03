@@ -1,10 +1,17 @@
-import type { ReactNode } from "react";
+import { lazy, type ReactNode } from "react";
 import { Navigate, type RouteObject } from "react-router";
 import { useAuthStore } from "@/stores/auth";
 import type { AdminRole } from "@/types/api";
 import { ROLES_ALL, canAccessRoles } from "@/utils/ops/roles";
-import { ProductAuthorizationPage } from "./ProductAuthorizationPage";
-import { ProductDetailPage } from "./ProductDetailPage";
+
+const ProductAuthorizationPage = lazy(() =>
+  import("./ProductAuthorizationPage").then((m) => ({
+    default: m.ProductAuthorizationPage,
+  })),
+);
+const ProductDetailPage = lazy(() =>
+  import("./ProductDetailPage").then((m) => ({ default: m.ProductDetailPage })),
+);
 
 function RequireProductsRole({
   allowedRoles,

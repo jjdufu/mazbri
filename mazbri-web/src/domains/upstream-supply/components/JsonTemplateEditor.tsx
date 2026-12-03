@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import {
   Button,
-  CodeEditor,
   IconButton,
   Input,
   Popover,
   SegmentedControl,
   Tooltip,
 } from "@/components/ui";
+import { CodeEditor } from "@/components/ui/CodeEditor";
 import { useT } from "@/locales";
 
 export interface JsonTemplateEditorProps {

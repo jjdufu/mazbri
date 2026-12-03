@@ -722,12 +722,14 @@
     "initFailed": "锁屏初始化失败，请重试",
     "lock": {
       "inputPlaceholder": "请输入锁屏密码",
-      "btnText": "锁定"
+      "btnText": "锁定",
+      "passwordLabel": "锁屏密码"
     },
     "unlock": {
       "inputPlaceholder": "请输入解锁密码",
       "btnText": "解锁",
-      "backBtnText": "返回登录"
+      "backBtnText": "返回登录",
+      "passwordLabel": "解锁密码"
     }
   },
   "greeting": {
@@ -867,7 +869,7 @@
       "flowCache": "缓存",
       "securityEvents": "鉴权与安全事件",
       "alertSilences": "告警静默",
-      "opsInfra": "基础设施",
+      "opsInfra": "节点设施",
       "opsAlerts": "告警中心",
       "opsTraffic": "调用链路",
       "opsUpstream": "上游健康",
@@ -876,7 +878,6 @@
       "opsNodes": "应用节点",
       "opsPipeline": "数据管道",
       "pipelineBilling": "计费管道",
-      "pipelineControl": "控制面",
       "pipelineStorage": "消息与存储"
     }
   },
@@ -1009,7 +1010,8 @@
       "qpsUnit": "QPS",
       "qpsUnlimited": "不限",
       "costPriceHint": "最多支持 12 位整数与 6 位小数（如 0.000050）",
-      "qpsLimitWithUnit": "容量上限（QPS）"
+      "qpsLimitWithUnit": "容量上限（QPS）",
+      "costPriceWithUnit": "成本价（元）"
     },
     "placeholders": {
       "supplier": "请选择供应商",
@@ -2387,7 +2389,8 @@
       "batchIssueFailed": "{name}: 签发失败",
       "validation": {
         "serviceRequired": "请选择服务"
-      }
+      },
+      "validityDaysLabel": "有效期（天）"
     },
     "autoRenewalDialog": {
       "hints": {
@@ -2863,7 +2866,8 @@
       "statuses": {
         "posted": "已入账",
         "void": "已作废"
-      }
+      },
+      "amountWithUnit": "金额（元）"
     },
     "detail": {
       "title": "账单详情",
@@ -3118,9 +3122,9 @@
       "rechargeConfirm": "确定",
       "refundConfirm": "确定",
       "currentBalance": "当前余额",
-      "rechargeAmount": "充值金额",
+      "rechargeAmount": "充值金额（元）",
       "rechargeAmountPlaceholder": "请输入充值金额",
-      "refundAmount": "退款金额",
+      "refundAmount": "退款金额（元）",
       "refundAmountPlaceholder": "请输入退款金额",
       "description": "说明",
       "descriptionPlaceholder": "请输入充值说明",
@@ -3178,10 +3182,10 @@
       "placeholders": {
         "code": "A1B2C3D4",
         "accountId": "my-company",
-        "name": "请输入租户名称",
-        "contactPerson": "请输入联系人姓名",
-        "contactPhone": "请输入联系电话",
-        "contactEmail": "请输入联系邮箱"
+        "name": "示例科技",
+        "contactPerson": "张三",
+        "contactPhone": "13800138000",
+        "contactEmail": "ops@example.com"
       },
       "tips": {
         "code": "8 位大写字母与数字。",
@@ -3260,12 +3264,12 @@
         "confirm": "开通",
         "product": "选择产品",
         "productPlaceholder": "请选择或搜索要开通的产品",
-        "unitPrice": "单价",
+        "unitPrice": "单价（元）",
         "unitPricePlaceholder": "0.001",
         "cbProFallback": "高级熔断"
       },
       "searchPlaceholder": "搜索产品名称或编码…",
-      "unitPriceHeader": "单价 (元)",
+      "unitPriceHeader": "单价（元）",
       "cbProHint": "上游异常时按高级熔断策略执行自动降级保护。"
     },
     "whitelist": {
@@ -3551,7 +3555,10 @@
     "bandwidthMbpsUnit": "带宽上限 (Mbps)",
     "bandwidthZeroHint": "设为 0 表示不限制租户上下行带宽峰值。",
     "fineGrainedOverridesHint": "按具体接口路径或产品编码设置低于全局上限的精细化 QPS 与突发配额。",
-    "activeCommandsHint": "向所有网关节点实时广播临时封禁、配额倍率调节或强制刷新快照指令（立即生效，无需点击底部保存）。"
+    "activeCommandsHint": "向所有网关节点实时广播临时封禁、配额倍率调节或强制刷新快照指令（立即生效，无需点击底部保存）。",
+    "denyForMinutesWithUnit": "封禁时长（分钟）",
+    "quotaMultiplierWithUnit": "配额倍率（倍）",
+    "expiresInMinutesWithUnit": "有效期（分钟）"
   },
   "authorization": {
     "list": {
@@ -3581,7 +3588,7 @@
       "billingSection": "计费配置",
       "fallbackSection": "高级熔断",
       "billingSubscription": "包月订阅",
-      "unitPrice": "单价",
+      "unitPrice": "单价（元）",
       "unitPricePlaceholder": "0.001",
       "cbProFallback": "高级熔断",
       "cbProEnabledHint": "",
@@ -3600,7 +3607,7 @@
       "searchTenantPlaceholder": "搜索租户名称或编码",
       "searchProductPlaceholder": "搜索产品名称或编码",
       "billingSubscription": "包月订阅",
-      "unitPrice": "单价",
+      "unitPrice": "单价（元）",
       "unitPricePlaceholder": "0.001",
       "cbProFallback": "高级熔断",
       "cbProEnabledHint": "",
@@ -3764,7 +3771,7 @@
       "name": "名称",
       "upstreamUrl": "上游地址",
       "contractId": "契约 ID",
-      "timeoutMs": "总超时(ms)",
+      "timeoutMs": "总超时（毫秒）",
       "channelCode": "通道编码",
       "channelName": "通道名称",
       "pathPrefix": "路径前缀",
@@ -4609,7 +4616,7 @@
     "overview": {
       "loadFailed": "加载运营指标失败",
       "viewerSlim": "当前角色为只读视图，计费与管理明细已隐藏",
-      "latencySecondary": "P50 {p50} ms · P95 {p95} ms",
+      "latencySecondary": "P50 {p50}ms · P95 {p95}ms",
       "billingOldestAgeHint": "最长积压 {age} 秒",
       "stats": {
         "qps": "业务 QPS",
@@ -4746,7 +4753,8 @@
         "version": "版本",
         "cpu": "CPU 用量",
         "memory": "内存",
-        "fds": "文件描述符"
+        "fds": "文件描述符",
+        "nodeCount": "节点数量"
       },
       "detail": {
         "health": "健康状态",
@@ -4776,7 +4784,28 @@
       "openMiddleware": "查看中间件指标",
       "openPipeline": "查看数据管道指标",
       "openHosts": "查看容器与主机指标",
-      "empty": "暂无健康数据"
+      "empty": "暂无健康数据",
+      "nodesSummary": "{healthy} / {total} 在线",
+      "instancesTitle": "实例节点明细",
+      "instanceFilterAll": "全部节点",
+      "instanceColumns": {
+        "instance": "实例标识",
+        "nodeIp": "节点 IP",
+        "status": "状态",
+        "probes": "健康 / 就绪",
+        "cpu": "CPU",
+        "memory": "内存",
+        "fds": "FD",
+        "tokio": "Tokio 繁忙",
+        "dbPool": "DB 连接池",
+        "version": "版本",
+        "restart": "启动时间",
+        "endpoint": "采集端点"
+      },
+      "instanceCompare": "按节点对比",
+      "instanceClickHint": "点击实例行可按单节点筛选下方时序图表",
+      "topologyInstances": "实例 {healthy}/{total}",
+      "clickHexagonHint": "点击六边形查看节点与实例指标"
     },
     "traffic": {
       "qpsByMode": "QPS（按 mode）",
@@ -5141,7 +5170,8 @@
         "comment": "备注",
         "startsAt": "开始",
         "endsAt": "结束",
-        "deleteConfirm": "确定删除静默规则「{matchers}」吗？删除后匹配告警将恢复通知。"
+        "deleteConfirm": "确定删除静默规则「{matchers}」吗？删除后匹配告警将恢复通知。",
+        "commentPlaceholder": "请输入静默原因说明"
       },
       "inhibits": {
         "title": "抑制规则",

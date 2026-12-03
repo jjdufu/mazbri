@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import type { EChartsCoreOption } from "echarts";
+import type { EChartsCoreOption } from "echarts/core";
 import {
   ChevronDown,
   ChevronRight,
@@ -22,14 +22,19 @@ import {
   Button,
   Card,
   CopyableText,
+  TableCellAutoCopy,
   DetailKeyValueGrid,
   DetailSection,
   Drawer,
   EmptyState,
   Pagination,
   Popover,
+  SortableHeaderLabel,
   Tooltip,
   cn,
+  compareSortableValues,
+  nextSortState,
+  type TableSortState,
 } from "@/components/ui";
 import {
   fetchCallHistogram,
@@ -281,6 +286,7 @@ export function CallMonitorPanel({
 
   const [loading, setLoading] = useState(false);
   const [tableData, setTableData] = useState<CallMonitorItem[]>([]);
+  const [sortState, setSortState] = useState<TableSortState | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(
     () => new Set(),
   );
@@ -495,10 +501,15 @@ export function CallMonitorPanel({
   );
 
   useEffect(() => {
+    const allowedFields = new Set(listCatalog.fields.map((f) => f.field));
+    const validFilters = filters.filter((f) => allowedFields.has(f.field));
+    if (validFilters.length !== filters.length) {
+      setFilters(validFilters);
+    }
     setPage(1);
     setExpandedKeys(new Set());
-    void loadAll(1, pageSize, q, filters);
-  }, [mode, timeRange.start, timeRange.end, reloadTick]);
+    void loadAll(1, pageSize, q, validFilters);
+  }, [mode, listCatalog, timeRange.start, timeRange.end, reloadTick]);
 
   const triggerSearch = (nextQ = q, nextFilters = filters) => {
     setPage(1);
@@ -877,6 +888,88 @@ export function CallMonitorPanel({
       ? t("operations.monitoring.placeholders.upstream")
       : t("operations.monitoring.placeholders.customer");
 
+  const toggleColumnSort = useCallback((colId: string) => {
+    setSortState((prev) => nextSortState(prev, colId));
+  }, []);
+
+  const sortedRows = useMemo(() => {
+    const indexed = tableData.map((row, originalIndex) => ({
+      row,
+      originalIndex,
+      rowKey: row.serial_no
+        ? `${row.serial_no}-${row.response_time ?? originalIndex}`
+        : `idx-${originalIndex}`,
+    }));
+    if (!sortState) return indexed;
+
+    const getSortVal = (row: CallMonitorItem): unknown => {
+      switch (sortState.id) {
+        case "response_time":
+          return row.timestamp ?? row.response_time;
+        case "status_code":
+          return row.status_code;
+        case "latency":
+          return mode === "customer"
+            ? row.duration_us
+            : row.upstream_service_time_us;
+        case "upstream_latency":
+          return row.upstream_service_time_us;
+        case "internal_latency":
+          return row.internal_us;
+        case "party":
+          return mode === "customer"
+            ? row.tenant_name || row.tenant_id
+            : row.supplier || row.supplier_name;
+        case "channel":
+          return channelText(row);
+        case "serial_no":
+          return row.serial_no;
+        case "request_ip":
+          return row.request_ip || row.client_ip;
+        default:
+          return null;
+      }
+    };
+
+    return [...indexed].sort((a, b) => {
+      const cmp = compareSortableValues(
+        getSortVal(a.row),
+        getSortVal(b.row),
+        sortState.order,
+      );
+      return cmp !== 0 ? cmp : a.originalIndex - b.originalIndex;
+    });
+  }, [tableData, sortState, mode, t]);
+
+  const renderSortTh = (
+    colId: string,
+    label: React.ReactNode,
+    align: "left" | "right" = "left",
+  ) => {
+    const order = sortState?.id === colId ? sortState.order : null;
+    return (
+      <th
+        aria-sort={
+          order === "asc"
+            ? "ascending"
+            : order === "desc"
+              ? "descending"
+              : "none"
+        }
+        onClick={() => toggleColumnSort(colId)}
+        className={cn(
+          "group/th h-9 px-2 font-medium whitespace-nowrap select-none border-b border-border bg-[var(--table-thead-card-bg)] cursor-pointer transition-colors hover:text-foreground",
+          align === "right" ? "text-right" : "text-left",
+          order && "text-foreground",
+        )}
+      >
+        <SortableHeaderLabel sortOrder={order} align={align}>
+          {label}
+        </SortableHeaderLabel>
+      </th>
+    );
+  };
+
   const histogramEmpty =
     histogram !== null && !histogramLoading && histogram.total === 0;
 
@@ -923,7 +1016,7 @@ export function CallMonitorPanel({
       </ChartCard>
 
       {/* Unified Single-Row Data Table Card Header */}
-      <Card className="flex flex-col flex-1 min-h-[360px] overflow-hidden">
+      <Card className="flex flex-col flex-initial min-h-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border-subtle px-4 py-3 shrink-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
             <StructuredFilterBar
@@ -932,6 +1025,7 @@ export function CallMonitorPanel({
               filters={filters}
               onFiltersChange={setFilters}
               catalog={listCatalog}
+              data={tableData as unknown as readonly Record<string, unknown>[]}
               placeholder={queryPlaceholder}
               onSearch={() => triggerSearch()}
             />
@@ -997,7 +1091,7 @@ export function CallMonitorPanel({
           </div>
         </div>
 
-        <div className="relative flex flex-col flex-1 min-h-0">
+        <div className="relative flex flex-col min-h-0">
           {loading && tableData.length > 0 && (
             <div className="absolute inset-0 z-20 flex items-center justify-center bg-card/65 backdrop-blur-[1px]">
               <Loader2 className="h-5 w-5 animate-spin text-primary" />
@@ -1007,7 +1101,7 @@ export function CallMonitorPanel({
           <div
             ref={tableScrollRef}
             data-table-scroll-container="true"
-            className="flex-1 min-h-0 overflow-auto"
+            className="min-h-0 overflow-auto"
           >
             {loading && tableData.length === 0 ? (
               <div className="flex items-center justify-center gap-2 py-14 text-xs text-muted-foreground">
@@ -1023,53 +1117,63 @@ export function CallMonitorPanel({
                 <thead className="sticky top-0 z-10">
                   <tr className="text-muted-foreground">
                     <th className="h-9 w-9 px-2 text-center border-b border-border bg-[var(--table-thead-card-bg)]" />
-                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {t("operations.monitoring.columns.responseTime")}
-                    </th>
-                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {t("operations.monitoring.columns.statusCode")}
-                    </th>
-                    <th className="h-9 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {mode === "customer"
+                    {renderSortTh(
+                      "response_time",
+                      t("operations.monitoring.columns.responseTime"),
+                    )}
+                    {renderSortTh(
+                      "status_code",
+                      t("operations.monitoring.columns.statusCode"),
+                    )}
+                    {renderSortTh(
+                      "latency",
+                      mode === "customer"
                         ? t("operations.monitoring.columns.customerLatency")
-                        : t("operations.monitoring.columns.upstreamLatency")}
-                    </th>
+                        : t("operations.monitoring.columns.upstreamLatency"),
+                      "right",
+                    )}
                     {mode === "customer" && (
                       <>
-                        <th className="h-9 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                          {t("operations.monitoring.columns.upstreamLatency")}
-                        </th>
-                        <th className="h-9 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                          {t("operations.monitoring.columns.internalLatency")}
-                        </th>
+                        {renderSortTh(
+                          "upstream_latency",
+                          t("operations.monitoring.columns.upstreamLatency"),
+                          "right",
+                        )}
+                        {renderSortTh(
+                          "internal_latency",
+                          t("operations.monitoring.columns.internalLatency"),
+                          "right",
+                        )}
                       </>
                     )}
-                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {mode === "customer"
+                    {renderSortTh(
+                      "party",
+                      mode === "customer"
                         ? t("operations.monitoring.columns.tenantName")
-                        : t("operations.monitoring.columns.supplier")}
-                    </th>
-                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {mode === "upstream"
-                        ? t("operations.monitoring.columns.channelNameUpstream")
-                        : t("operations.monitoring.columns.channelName")}
-                    </th>
-                    <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                      {t("operations.monitoring.columns.serialNo")}
-                    </th>
-                    {mode === "customer" && (
-                      <th className="h-9 px-2 text-left font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
-                        {t("operations.monitoring.columns.requestIp")}
-                      </th>
+                        : t("operations.monitoring.columns.supplier"),
                     )}
+                    {renderSortTh(
+                      "channel",
+                      mode === "upstream"
+                        ? t("operations.monitoring.columns.channelNameUpstream")
+                        : t("operations.monitoring.columns.channelName"),
+                    )}
+                    {renderSortTh(
+                      "serial_no",
+                      t("operations.monitoring.columns.serialNo"),
+                    )}
+                    {mode === "customer" &&
+                      renderSortTh(
+                        "request_ip",
+                        t("operations.monitoring.columns.requestIp"),
+                      )}
                     <th className="h-9 w-14 px-2 text-right font-medium whitespace-nowrap border-b border-border bg-[var(--table-thead-card-bg)]">
                       {t("common.fields.operations")}
                     </th>
                   </tr>
                 </thead>
                 <tbody className="[&>tr:not(:last-child)>td]:border-b [&>tr:not(:last-child)>td]:border-border-subtle">
-                  {tableData.map((row, idx) => {
-                    const rowKey = `${row.serial_no || idx}-${idx}`;
+                  {sortedRows.map(({ row, rowKey }) => {
                     const expanded = expandedKeys.has(rowKey);
                     const rowTs = row.timestamp ?? row.response_time;
                     const tip = channelTooltip(row);
@@ -1114,29 +1218,41 @@ export function CallMonitorPanel({
                               </td>
                             </>
                           )}
-                          <td className="max-w-[140px] truncate px-2 py-2.5 align-middle">
-                            {mode === "customer"
-                              ? row.tenant_name || row.tenant_id || "—"
-                              : row.supplier || row.supplier_name || "—"}
-                          </td>
-                          <td className="max-w-[180px] px-2 py-2.5 align-middle">
-                            <Tooltip content={tip} disabled={!tip}>
-                              <span
-                                className={cn(
-                                  "inline-block max-w-[140px] truncate",
-                                  isUnrouted(row) && "text-muted-foreground",
-                                )}
-                              >
-                                {channelText(row)}
+                          <td className="max-w-[140px] px-2 py-2.5 align-middle">
+                            <TableCellAutoCopy
+                              fullText={
+                                mode === "customer"
+                                  ? row.tenant_name || row.tenant_id || ""
+                                  : row.supplier || row.supplier_name || ""
+                              }
+                            >
+                              <span className="block truncate">
+                                {mode === "customer"
+                                  ? row.tenant_name || row.tenant_id || "—"
+                                  : row.supplier || row.supplier_name || "—"}
                               </span>
-                            </Tooltip>
+                            </TableCellAutoCopy>
                           </td>
-                          <td className="max-w-[190px] px-2 py-2.5 align-middle">
+                          <td className="max-w-[170px] px-2 py-2.5 align-middle">
+                            <TableCellAutoCopy fullText={channelText(row)}>
+                              <Tooltip content={tip} disabled={!tip}>
+                                <span
+                                  className={cn(
+                                    "block max-w-[150px] truncate",
+                                    isUnrouted(row) && "text-muted-foreground",
+                                  )}
+                                >
+                                  {channelText(row)}
+                                </span>
+                              </Tooltip>
+                            </TableCellAutoCopy>
+                          </td>
+                          <td className="max-w-[148px] px-2 py-2.5 align-middle">
                             <CopyableText
                               value={row.serial_no}
                               mono
                               truncate
-                              maxWidthClass="max-w-[120px]"
+                              maxWidthClass="max-w-[132px]"
                             />
                           </td>
                           {mode === "customer" && (
@@ -1196,37 +1312,46 @@ export function CallMonitorPanel({
               total >= 20 &&
               (page > 1 ||
                 tableData.length >= Math.min(20, Math.max(1, pageSize))) && (
-              <div className="sticky left-0 border-t border-border px-4 py-2.5">
+              <div className="sticky left-0 border-t border-border-subtle/55 px-4 py-2.5">
                 <Pagination
-                page={page}
-                pageSize={pageSize}
-                total={total}
-                onPageChange={(nextPage) => {
-                  const clamped = clampPageToSafeRange(
-                    nextPage,
-                    total,
-                    pageSize,
-                    totalPages || undefined,
-                  );
-                  setPage(clamped);
-                  if (
-                    tableScrollRef.current &&
-                    tableScrollRef.current.scrollTop > 0
-                  ) {
-                    tableScrollRef.current.scrollTo({
-                      top: 0,
-                      behavior: "smooth",
-                    });
-                  }
-                  void loadAll(clamped, pageSize, q, filters);
-                }}
-                onPageSizeChange={(nextSize) => {
-                  setPageSize(nextSize);
-                  setPage(1);
-                  setTotalPages(0);
-                  void loadAll(1, nextSize, q, filters);
-                }}
-              />
+                  page={page}
+                  pageSize={pageSize}
+                  total={total}
+                  onPageChange={(nextPage) => {
+                    const clamped = clampPageToSafeRange(
+                      nextPage,
+                      total,
+                      pageSize,
+                      totalPages || undefined,
+                    );
+                    setPage(clamped);
+                    if (
+                      tableScrollRef.current &&
+                      tableScrollRef.current.scrollTop > 0
+                    ) {
+                      tableScrollRef.current.scrollTo({
+                        top: 0,
+                        behavior: "smooth",
+                      });
+                    }
+                    void loadAll(clamped, pageSize, q, filters);
+                  }}
+                  onPageSizeChange={(nextSize) => {
+                    setPageSize(nextSize);
+                    setPage(1);
+                    setTotalPages(0);
+                    if (
+                      tableScrollRef.current &&
+                      tableScrollRef.current.scrollTop > 0
+                    ) {
+                      tableScrollRef.current.scrollTo({
+                        top: 0,
+                        behavior: "smooth",
+                      });
+                    }
+                    void loadAll(1, nextSize, q, filters);
+                  }}
+                />
               </div>
             )}
           </div>

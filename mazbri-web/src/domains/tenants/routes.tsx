@@ -1,10 +1,15 @@
-import type { ReactNode } from "react";
+import { lazy, type ReactNode } from "react";
 import { Navigate, type RouteObject } from "react-router";
 import { useAuthStore } from "@/stores/auth";
 import type { AdminRole } from "@/types/api";
 import { ROLES_ALL, canAccessRoles } from "@/utils/ops/roles";
-import { TenantDetailPage } from "./TenantDetailPage";
-import { TenantListPage } from "./TenantListPage";
+
+const TenantListPage = lazy(() =>
+  import("./TenantListPage").then((m) => ({ default: m.TenantListPage })),
+);
+const TenantDetailPage = lazy(() =>
+  import("./TenantDetailPage").then((m) => ({ default: m.TenantDetailPage })),
+);
 
 function RequireTenantRole({
   allowedRoles,

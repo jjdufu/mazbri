@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { Outlet, useLocation } from "react-router";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -140,17 +140,19 @@ export function AppShell() {
             >
               <div
                 ref={setHeaderTabsEl}
-                className="flex flex-wrap items-center gap-1 min-w-0 empty:hidden"
+                className="peer flex flex-wrap items-center gap-1 min-w-0 empty:hidden"
               />
               <div
                 ref={setHeaderActionsEl}
-                className="flex flex-wrap items-center justify-end gap-2 ml-auto min-w-0 empty:hidden"
+                className="flex flex-wrap items-center justify-end gap-2 ml-auto peer-empty:ml-0 peer-empty:flex-1 peer-empty:justify-between min-w-0 empty:hidden"
               />
             </div>
           )}
           <PageHeaderSlotContext.Provider value={headerSlotValue}>
             <div className="flex flex-col flex-1 min-h-0 min-w-0">
-              <Outlet />
+              <Suspense fallback={<div className="flex flex-1 items-center justify-center py-12 text-xs text-muted-foreground">{t("layout.loading")}</div>}>
+                <Outlet />
+              </Suspense>
             </div>
           </PageHeaderSlotContext.Provider>
         </main>

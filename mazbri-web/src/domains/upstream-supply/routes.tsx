@@ -1,10 +1,19 @@
-import type { ReactNode } from "react";
+import { lazy, type ReactNode } from "react";
 import { Navigate, type RouteObject } from "react-router";
 import { useAuthStore } from "@/stores/auth";
 import type { AdminRole } from "@/types/api";
 import { ROLES_ALL, canAccessRoles } from "@/utils/ops/roles";
-import { SupplierDetailPage } from "./SupplierDetailPage";
-import { UpstreamSupplyPage } from "./UpstreamSupplyPage";
+
+const UpstreamSupplyPage = lazy(() =>
+  import("./UpstreamSupplyPage").then((m) => ({
+    default: m.UpstreamSupplyPage,
+  })),
+);
+const SupplierDetailPage = lazy(() =>
+  import("./SupplierDetailPage").then((m) => ({
+    default: m.SupplierDetailPage,
+  })),
+);
 
 function RequireUpstreamSupplyRole({
   allowedRoles,

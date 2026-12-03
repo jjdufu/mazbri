@@ -76,7 +76,7 @@ export function SystemSettingsPage() {
   }, [basicDirty, securityDirty]);
 
   return (
-    <div className="space-y-4 pb-8 min-w-0" data-testid="system-settings-page">
+    <div className="space-y-4 pb-16 min-w-0" data-testid="system-settings-page">
       <BasicSettingsTab
         actionRef={basicActionRef}
         onDirtyChange={setBasicDirty}

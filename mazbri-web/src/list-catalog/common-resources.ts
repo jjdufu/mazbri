@@ -69,8 +69,12 @@ export const suppliersCatalog: ResourceFilterCatalog = {
       value_type: "enum",
       ops: ENUM_OPS,
       label_key: "common.fields.status",
-      enum_values: ["active", "disabled"],
-      enum_label_keys: ["common.status.active", "common.status.disabled"],
+      enum_values: ["active", "inactive", "suspended"],
+      enum_label_keys: [
+        "common.status.active",
+        "common.status.disabled",
+        "common.status.suspended",
+      ],
     },
   ],
 };
@@ -112,8 +116,12 @@ export const channelsCatalog: ResourceFilterCatalog = {
       value_type: "enum",
       ops: ENUM_OPS,
       label_key: "common.fields.status",
-      enum_values: ["active", "disabled"],
-      enum_label_keys: ["common.status.active", "common.status.disabled"],
+      enum_values: ["active", "inactive", "suspended"],
+      enum_label_keys: [
+        "common.status.active",
+        "common.status.disabled",
+        "common.status.suspended",
+      ],
     },
     {
       field: "qps_limit",

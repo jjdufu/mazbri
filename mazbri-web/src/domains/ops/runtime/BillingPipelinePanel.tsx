@@ -15,6 +15,7 @@ import {
   DEFAULT_PAGE_SIZE,
   Card,
   DataTablePage,
+  LazyMountSection,
   StatCard,
   type DataTableColumn,
 } from "@/components/ui";
@@ -259,47 +260,6 @@ export function BillingPipelinePanel({
     [series, lagSeries, batchThroughputSeries, t],
   );
 
-  const funnelColumns = useMemo<DataTableColumn<FunnelStage>[]>(
-    () => [
-      {
-        id: "name",
-        header: t("ops.billing.stage"),
-        minWidth: 160,
-        cell: (row) => formatPipelineStageLabel(row.name || row.key, t),
-      },
-      {
-        id: "count",
-        header: t("ops.billing.count"),
-        width: 100,
-        align: "right",
-        mono: true,
-        accessorKey: "count",
-      },
-      {
-        id: "ratio_from_prev",
-        header: t("ops.billing.ratioFromPrev"),
-        width: 110,
-        align: "right",
-        mono: true,
-        cell: (row) =>
-          row.ratio_from_prev === null ||
-          row.ratio_from_prev === undefined ||
-          Number.isNaN(row.ratio_from_prev)
-            ? "—"
-            : `${(row.ratio_from_prev * 100).toFixed(1)}%`,
-      },
-      {
-        id: "failed",
-        header: t("ops.billing.stageFailed"),
-        width: 90,
-        align: "right",
-        mono: true,
-        accessorKey: "failed",
-      },
-    ],
-    [t],
-  );
-
   const failureColumns = useMemo<DataTableColumn<ChargeFailureRow>[]>(
     () => [
       {
@@ -443,54 +403,96 @@ export function BillingPipelinePanel({
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card className="overflow-hidden">
-          <div className="flex items-center gap-1.5 border-b border-border px-4 py-3">
-            <h3 className="text-xs font-semibold text-foreground">
-              {funnelTitle}
-            </h3>
-
-          </div>
-          <DataTablePage
-            embedded
-            columns={funnelColumns}
-            data={funnel?.stages ?? []}
-            getRowId={(r) => r.key}
-            loading={loading}
-            className="[&>div]:border-0 [&>div]:rounded-none"
-          />
-        </Card>
-
-        <div className="flex flex-col gap-4">
-          <ChartCard
-            title={t("ops.billing.queueTrend")}
-            loading={loading}
-            empty={!loading && isMetricSeriesEmpty(series.billing_outbox_pending)}
-            height={180}
-          >
-            <MetricSeriesChart
-              series={series.billing_outbox_pending}
-              window={chartWindow}
-              height={180}
-            />
-          </ChartCard>
-          <ChartCard
-            title={t("ops.billing.oldestAge")}
-            loading={loading}
-            empty={
-              !loading && isMetricSeriesEmpty(series.billing_oldest_pending_age)
-            }
-            height={180}
-          >
-            <MetricSeriesChart
-              series={series.billing_oldest_pending_age}
-              window={chartWindow}
-              height={180}
-            />
-          </ChartCard>
+      <Card className="overflow-hidden">
+        <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+          <h3 className="text-xs font-semibold text-foreground">
+            {funnelTitle}
+          </h3>
         </div>
+        {(funnel?.stages ?? []).length === 0 ? (
+          <div className="px-4 py-4 text-center text-xs text-muted-foreground">
+            {loading ? t("layout.loading") : t("ops.charts.empty")}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 divide-y divide-border-subtle/60 sm:grid-cols-3 sm:divide-y-0 sm:divide-x">
+            {(funnel?.stages ?? []).map((stage, idx) => {
+              const ratioText =
+                stage.ratio_from_prev === null ||
+                stage.ratio_from_prev === undefined ||
+                Number.isNaN(stage.ratio_from_prev)
+                  ? "—"
+                  : `${(stage.ratio_from_prev * 100).toFixed(1)}%`;
+              const hasFailed = (stage.failed ?? 0) > 0;
+              return (
+                <div
+                  key={stage.key}
+                  className="flex flex-col justify-between gap-1.5 px-4 py-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-foreground truncate">
+                      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary-soft text-[10px] font-mono-tech font-semibold text-primary">
+                        {idx + 1}
+                      </span>
+                      <span className="truncate">
+                        {formatPipelineStageLabel(stage.name || stage.key, t)}
+                      </span>
+                    </span>
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-mono-tech tabular-nums text-muted-foreground">
+                      {t("ops.billing.ratioFromPrev")} {ratioText}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-base font-semibold font-mono-tech tabular-nums text-foreground">
+                      {Number(stage.count ?? 0).toLocaleString()}
+                    </span>
+                    <span
+                      className={
+                        hasFailed
+                          ? "text-xs font-semibold font-mono-tech tabular-nums text-danger-fg"
+                          : "text-xs font-mono-tech tabular-nums text-muted-foreground"
+                      }
+                    >
+                      {t("ops.billing.stageFailed")}{" "}
+                      {Number(stage.failed ?? 0).toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <ChartCard
+          title={t("ops.billing.queueTrend")}
+          loading={loading}
+          empty={!loading && isMetricSeriesEmpty(series.billing_outbox_pending)}
+          height={180}
+        >
+          <MetricSeriesChart
+            series={series.billing_outbox_pending}
+            window={chartWindow}
+            height={180}
+          />
+        </ChartCard>
+        <ChartCard
+          title={t("ops.billing.oldestAge")}
+          loading={loading}
+          empty={
+            !loading && isMetricSeriesEmpty(series.billing_oldest_pending_age)
+          }
+          height={180}
+        >
+          <MetricSeriesChart
+            series={series.billing_oldest_pending_age}
+            window={chartWindow}
+            height={180}
+          />
+        </ChartCard>
       </div>
 
+      <LazyMountSection minHeight={220}>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {trendCharts.map((c) => (
           <ChartCard
@@ -509,6 +511,9 @@ export function BillingPipelinePanel({
         ))}
       </div>
 
+      </LazyMountSection>
+
+      <LazyMountSection minHeight={260}>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="overflow-hidden">
           <div className="border-b border-border px-4 py-3">
@@ -568,6 +573,7 @@ export function BillingPipelinePanel({
           />
         </Card>
       </div>
+      </LazyMountSection>
     </div>
   );
 }

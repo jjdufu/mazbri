@@ -127,21 +127,12 @@ const SUB_VIEW_SPECS: readonly SubViewSpec[] = [
   },
   {
     id: "sub-infra-hosts",
-    zh: "基础设施 · 主机与容器",
-    en: "Infrastructure · Hosts & Containers",
+    zh: "节点设施 · 主机与容器",
+    en: "Nodes & Infra · Hosts & Containers",
     path: "/ops/infra?tab=hosts",
     icon: HardDrive,
     roles: ROLES_ADMIN,
     keywords: ["host", "container", "docker", "cpu", "memory", "主机", "容器"],
-  },
-  {
-    id: "sub-pipeline-control",
-    zh: "数据管道 · 控制面",
-    en: "Data Pipelines · Control Plane",
-    path: "/ops/pipeline?tab=control",
-    icon: Workflow,
-    roles: ROLES_BIZ,
-    keywords: ["pipeline", "control", "reload", "控制面", "热更新"],
   },
   {
     id: "sub-pipeline-storage",
@@ -299,6 +290,18 @@ export function GlobalCommandPalette({
   }, [query]);
 
   useEffect(() => {
+    if (!open) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        onOpenChange(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onOpenChange]);
+
+  useEffect(() => {
     if (!open || !listRef.current) return;
     const activeEl = listRef.current.querySelector<HTMLElement>(
       `[data-cmdk-idx="${activeIndex}"]`,
@@ -417,12 +420,14 @@ export function GlobalCommandPalette({
             if (picked) executeEntry(picked);
           }
         }}
-        className="w-full max-w-xl overflow-hidden rounded-lg border mazbri-glass-popover text-card-foreground"
+        className="w-full max-w-[600px] overflow-hidden rounded-lg border mazbri-glass-popover text-card-foreground"
       >
         <div className="flex items-center gap-2.5 border-b border-border px-3.5 py-2.5">
           <Search className="h-4 w-4 text-xblue shrink-0" />
           <input
             ref={inputRef}
+            id="global-cmdk-input"
+            name="globalCommandQuery"
             type="text"
             data-testid="global-cmdk-input"
             value={query}

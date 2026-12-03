@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   countGreptimeDedupedOccurrences,
+  filterMiddlewareChartsByService,
   getInfraCharts,
   GREPTIME_DEDUPED_METRICS,
   infraChartMetrics,
@@ -36,4 +37,18 @@ test("hosts container metrics are marked remapContainers", () => {
   for (const chart of container) {
     assert.equal(chart.remapContainers, true, chart.metric);
   }
+});
+
+test("filterMiddlewareChartsByService filters charts when a middleware hexagon is selected", () => {
+  const base = getInfraCharts("middleware");
+  const pg = filterMiddlewareChartsByService(base, "postgres");
+  assert.ok(pg.length > 0 && pg.every((c) => c.metric.startsWith("pg_")));
+
+  const redis = filterMiddlewareChartsByService(base, "redis");
+  assert.ok(redis.length > 0 && redis.every((c) => c.metric.startsWith("redis_")));
+
+  const vector = filterMiddlewareChartsByService(base, "vector");
+  assert.ok(vector.length > 0 && vector.every((c) => c.metric.startsWith("vector_")));
+
+  assert.equal(filterMiddlewareChartsByService(base, null).length, base.length);
 });

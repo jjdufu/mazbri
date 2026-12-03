@@ -1,9 +1,12 @@
-import type { ReactNode } from "react";
+import { lazy, type ReactNode } from "react";
 import { Navigate, type RouteObject } from "react-router";
 import { useAuthStore } from "@/stores/auth";
 import type { AdminRole } from "@/types/api";
 import { ROLES_ALL, canAccessRoles } from "@/utils/ops/roles";
-import { CallbacksPage } from "./CallbacksPage";
+
+const CallbacksPage = lazy(() =>
+  import("./CallbacksPage").then((m) => ({ default: m.CallbacksPage })),
+);
 
 function RequireCallbacksRole({
   allowedRoles,

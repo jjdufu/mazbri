@@ -70,10 +70,10 @@ async fn init_greptimedb(config: &AnalyticsConfig) -> Option<Arc<GreptimeDBClien
                     .metrics_targets
                     .iter()
                     .map(|t| {
-                        mazbri_analytics::greptimedb::ServiceMetricTarget::new(
+                        mazbri_analytics::greptimedb::ServiceMetricTarget::with_endpoints(
                             t.key.as_str().to_owned(),
                             t.name.clone(),
-                            t.endpoint.clone(),
+                            t.resolved_endpoints(),
                         )
                     })
                     .collect::<Result<Vec<_>, _>>()

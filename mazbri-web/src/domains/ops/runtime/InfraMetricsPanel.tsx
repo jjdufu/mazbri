@@ -8,15 +8,22 @@ import { fetchMetricTimeseries } from "@/api/monitoring";
 import { useT } from "@/locales";
 import type { MetricSeries } from "@/types/api/monitoring";
 import { withContainerDisplayName } from "@/utils/ops/container-name";
-import { getInfraCharts, type InfraChartTab } from "@/utils/ops/infra-charts";
+import {
+  filterMiddlewareChartsByService,
+  getInfraCharts,
+  type InfraChartTab,
+} from "@/utils/ops/infra-charts";
 import type { TimeRangeValue } from "@/utils/ops/time-range";
 import { resolveStep } from "../shared/opsHelpers";
+
+const FETCH_CONCURRENCY = 4;
 
 export interface InfraMetricsPanelProps {
   tab: InfraChartTab;
   noteKey: string;
   timeRange: TimeRangeValue;
   reloadTick: number;
+  selectedService?: string | null;
 }
 
 export function InfraMetricsPanel({
@@ -24,10 +31,18 @@ export function InfraMetricsPanel({
   noteKey: _noteKey,
   timeRange,
   reloadTick,
+  selectedService,
 }: InfraMetricsPanelProps) {
   const { t } = useT();
-  const charts = useMemo(() => getInfraCharts(tab), [tab]);
-  const [loading, setLoading] = useState(false);
+  const charts = useMemo(() => {
+    const base = getInfraCharts(tab);
+    return tab === "middleware"
+      ? filterMiddlewareChartsByService(base, selectedService)
+      : base;
+  }, [tab, selectedService]);
+  const [loadingMetrics, setLoadingMetrics] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [seriesMap, setSeriesMap] = useState<
     Record<string, MetricSeries | null>
   >({});
@@ -42,10 +57,24 @@ export function InfraMetricsPanel({
     const mine = ++seqRef.current;
     const ctrl = new AbortController();
     const step = resolveStep(Math.max(60, timeRange.end - timeRange.start));
-    setLoading(true);
+    setLoadingMetrics(new Set(charts.map((c) => c.metric)));
 
-    Promise.all(
-      charts.map(async (def) => {
+    let cursor = 0;
+    const accumulated: Record<string, MetricSeries | null> = {};
+    const pendingSet = new Set(charts.map((c) => c.metric));
+
+    const flushProgress = () => {
+      if (mine !== seqRef.current || ctrl.signal.aborted) return;
+      setSeriesMap({ ...accumulated });
+      setLoadingMetrics(new Set(pendingSet));
+    };
+
+    const worker = async () => {
+      let completedInWorker = 0;
+      while (cursor < charts.length && !ctrl.signal.aborted) {
+        const idx = cursor++;
+        const def = charts[idx];
+        if (!def) break;
         try {
           const data = await fetchMetricTimeseries(
             {
@@ -56,26 +85,35 @@ export function InfraMetricsPanel({
             },
             ctrl.signal,
           );
-          if (!data) return [def.metric, null] as const;
-          if (def.remapContainers && data.series?.length) {
-            return [
-              def.metric,
-              { ...data, series: withContainerDisplayName(data.series) },
-            ] as const;
+          if (!data) {
+            accumulated[def.metric] = null;
+          } else if (def.remapContainers && data.series?.length) {
+            accumulated[def.metric] = {
+              ...data,
+              series: withContainerDisplayName(data.series),
+            };
+          } else {
+            accumulated[def.metric] = data;
           }
-          return [def.metric, data] as const;
         } catch {
-          return [def.metric, null] as const;
+          accumulated[def.metric] = null;
         }
-      }),
-    )
-      .then((entries) => {
-        if (mine !== seqRef.current || ctrl.signal.aborted) return;
-        setSeriesMap(Object.fromEntries(entries));
-      })
-      .finally(() => {
-        if (mine === seqRef.current) setLoading(false);
-      });
+        pendingSet.delete(def.metric);
+        completedInWorker += 1;
+        if (idx < FETCH_CONCURRENCY || completedInWorker % 2 === 0) {
+          flushProgress();
+        }
+      }
+    };
+
+    void Promise.all(
+      Array.from(
+        { length: Math.min(FETCH_CONCURRENCY, charts.length) },
+        () => worker(),
+      ),
+    ).then(() => {
+      flushProgress();
+    });
 
     return () => ctrl.abort();
   }, [charts, timeRange.start, timeRange.end, reloadTick]);
@@ -85,12 +123,13 @@ export function InfraMetricsPanel({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {charts.map((chart) => {
           const data = seriesMap[chart.metric] ?? null;
-          const empty = !loading && isMetricSeriesEmpty(data);
+          const isChartLoading = loadingMetrics.has(chart.metric);
+          const empty = !isChartLoading && isMetricSeriesEmpty(data);
           return (
             <ChartCard
               key={chart.metric}
               title={t(chart.title)}
-              loading={loading}
+              loading={isChartLoading}
               empty={empty}
               emptyText={t("ops.charts.empty")}
               height={220}

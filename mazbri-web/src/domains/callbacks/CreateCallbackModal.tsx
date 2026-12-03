@@ -178,7 +178,7 @@ export function CreateCallbackModal({
       onClose={onClose}
       onSubmit={handleSubmit}
       title={t("callbacks.fields.addTitle")}
-      size="md"
+      size="sm"
       submitLabel={t("common.confirm")}
       cancelLabel={t("common.cancel")}
       submitting={submitting}
@@ -257,27 +257,11 @@ export function CreateCallbackModal({
         htmlFor="callback-secret-input"
         required
         error={errors.secret_key}
-      >
-        <div className="flex items-center gap-2">
-          <div className="flex-1 min-w-0">
-            <PasswordInput
-              id="callback-secret-input"
-              value={secretKey}
-              onChange={(e) => {
-                setSecretKey(e.target.value);
-                if (errors.secret_key) {
-                  setErrors((prev) => ({ ...prev, secret_key: "" }));
-                }
-              }}
-              placeholder={t("callbacks.placeholders.secretKey")}
-              className="font-mono-tech"
-              data-testid="callback-secret-input"
-            />
-          </div>
+        action={
           <Button
             type="button"
-            variant="outline"
-            size="md"
+            variant="link"
+            size="xs"
             onClick={() => {
               setSecretKey(generateRandomSecretValue());
               if (errors.secret_key) {
@@ -286,10 +270,24 @@ export function CreateCallbackModal({
             }}
             data-testid="callback-generate-secret-btn"
           >
-            <Sparkles className="h-3.5 w-3.5" />
+            <Sparkles className="h-3 w-3" />
             {t("callbacks.actions.generateSecret")}
           </Button>
-        </div>
+        }
+      >
+        <PasswordInput
+          id="callback-secret-input"
+          value={secretKey}
+          onChange={(e) => {
+            setSecretKey(e.target.value);
+            if (errors.secret_key) {
+              setErrors((prev) => ({ ...prev, secret_key: "" }));
+            }
+          }}
+          placeholder={t("callbacks.placeholders.secretKey")}
+          className="font-mono-tech"
+          data-testid="callback-secret-input"
+        />
       </FormField>
     </FormModal>
   );

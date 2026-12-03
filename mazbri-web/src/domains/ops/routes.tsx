@@ -1,4 +1,4 @@
-import React, { type ReactNode } from "react";
+import React, { lazy, type ReactNode } from "react";
 import { Navigate, type RouteObject } from "react-router";
 import { useAuthStore } from "@/stores/auth";
 import type { AdminRole } from "@/types/api";
@@ -8,14 +8,27 @@ import {
   ROLES_BIZ,
   canAccessRoles,
 } from "@/utils/ops/roles";
-import { AlertsPage } from "./alerts/AlertsPage";
-import { OverviewPage } from "./overview/OverviewPage";
-import { InfraPage } from "./runtime/InfraPage";
-import { NodesPage } from "./runtime/NodesPage";
-import { PipelinePage } from "./runtime/PipelinePage";
-import { ServiceDetailPage } from "./services/ServiceDetailPage";
-import { TraceDetailPage } from "./traces/TraceDetailPage";
-import { TrafficPage } from "./traffic/TrafficPage";
+
+const OverviewPage = lazy(() =>
+  import("./overview/OverviewPage").then((m) => ({ default: m.OverviewPage })),
+);
+const TrafficPage = lazy(() =>
+  import("./traffic/TrafficPage").then((m) => ({ default: m.TrafficPage })),
+);
+const TraceDetailPage = lazy(() =>
+  import("./traces/TraceDetailPage").then((m) => ({
+    default: m.TraceDetailPage,
+  })),
+);
+const AlertsPage = lazy(() =>
+  import("./alerts/AlertsPage").then((m) => ({ default: m.AlertsPage })),
+);
+const InfraPage = lazy(() =>
+  import("./runtime/InfraPage").then((m) => ({ default: m.InfraPage })),
+);
+const PipelinePage = lazy(() =>
+  import("./runtime/PipelinePage").then((m) => ({ default: m.PipelinePage })),
+);
 
 function RequireOpsRole({
   allowedRoles,
@@ -65,17 +78,9 @@ export const opsRoutes: RouteObject[] = [
     ),
   },
   {
-    path: "/ops/nodes",
-    element: (
-      <RequireOpsRole allowedRoles={ROLES_ALL}>
-        <NodesPage />
-      </RequireOpsRole>
-    ),
-  },
-  {
     path: "/ops/infra",
     element: (
-      <RequireOpsRole allowedRoles={ROLES_ADMIN}>
+      <RequireOpsRole allowedRoles={ROLES_ALL}>
         <InfraPage />
       </RequireOpsRole>
     ),
@@ -85,14 +90,6 @@ export const opsRoutes: RouteObject[] = [
     element: (
       <RequireOpsRole allowedRoles={ROLES_BIZ}>
         <PipelinePage />
-      </RequireOpsRole>
-    ),
-  },
-  {
-    path: "/ops/services/:service",
-    element: (
-      <RequireOpsRole allowedRoles={ROLES_ADMIN}>
-        <ServiceDetailPage />
       </RequireOpsRole>
     ),
   },

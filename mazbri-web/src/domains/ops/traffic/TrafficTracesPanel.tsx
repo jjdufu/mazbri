@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import type { EChartsCoreOption } from "echarts";
+import type { EChartsCoreOption } from "echarts/core";
 import { RotateCcw } from "lucide-react";
 import {
   ChartCard,
@@ -448,18 +448,15 @@ export function TrafficTracesPanel({
         header: t("ops.traces.columns.traceId"),
         minWidth: 240,
         cell: (r) => (
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              className="px-1 font-mono-tech"
-              onClick={() => openTraceRow(r)}
-            >
-              {r.trace_id}
-            </Button>
-            <CopyableText value={r.trace_id} displayText="" />
-          </div>
+          <CopyableText
+            value={r.trace_id}
+            mono
+            truncate
+            onTextClick={(e) => {
+              e.stopPropagation();
+              openTraceRow(r);
+            }}
+          />
         ),
       },
     ],

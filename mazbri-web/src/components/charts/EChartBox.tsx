@@ -1,6 +1,33 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import * as echarts from "echarts";
-import type { ECharts, EChartsCoreOption } from "echarts";
+import * as echarts from "echarts/core";
+import { BarChart, LineChart, ScatterChart } from "echarts/charts";
+import {
+  BrushComponent,
+  GridComponent,
+  LegendComponent,
+  LegendScrollComponent,
+  MarkLineComponent,
+  ToolboxComponent,
+  TooltipComponent,
+} from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+import type { EChartsCoreOption } from "echarts/core";
+
+echarts.use([
+  LineChart,
+  BarChart,
+  ScatterChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  LegendScrollComponent,
+  MarkLineComponent,
+  BrushComponent,
+  ToolboxComponent,
+  CanvasRenderer,
+]);
+
+export type EChartsInstance = ReturnType<typeof echarts.init>;
 import { useThemeStore } from "@/stores/theme";
 import {
   formatBytes,
@@ -248,24 +275,76 @@ export function useChartDarkMode(): boolean {
   return storeIsDark || domDark;
 }
 
+function countSeriesPoints(rawSeries: unknown): number {
+  const list = Array.isArray(rawSeries)
+    ? rawSeries
+    : rawSeries && typeof rawSeries === "object"
+      ? [rawSeries]
+      : [];
+  let total = 0;
+  for (const item of list) {
+    if (item && typeof item === "object") {
+      const data = (item as { data?: unknown }).data;
+      if (Array.isArray(data)) total += data.length;
+    }
+  }
+  return total;
+}
+
 function applyThemeDefaults(
   rawOption: EChartsCoreOption,
   tokens: ChartThemeTokens,
 ): EChartsCoreOption {
+  const totalPoints = countSeriesPoints(
+    (rawOption as { series?: unknown }).series,
+  );
+  const enableAnimation = totalPoints <= 120;
   const next: EChartsCoreOption = {
     backgroundColor: "transparent",
     color: [...tokens.palette],
+    animation: enableAnimation,
+    animationDuration: enableAnimation ? 180 : 0,
+    animationDurationUpdate: enableAnimation ? 140 : 0,
+    stateAnimation: {
+      duration: 120,
+      easing: "cubicOut",
+    },
     ...rawOption,
   };
 
-  if (rawOption.tooltip && typeof rawOption.tooltip === "object" && !Array.isArray(rawOption.tooltip)) {
+  if (
+    rawOption.tooltip &&
+    typeof rawOption.tooltip === "object" &&
+    !Array.isArray(rawOption.tooltip)
+  ) {
     const rawTooltip = rawOption.tooltip as Record<string, unknown>;
     const rawTextStyle =
       rawTooltip.textStyle && typeof rawTooltip.textStyle === "object"
         ? (rawTooltip.textStyle as Record<string, unknown>)
         : {};
+    const rawAxisPointer =
+      rawTooltip.axisPointer && typeof rawTooltip.axisPointer === "object"
+        ? (rawTooltip.axisPointer as Record<string, unknown>)
+        : null;
+    const nextAxisPointer = rawAxisPointer
+      ? {
+          ...rawAxisPointer,
+          ...(rawAxisPointer.type === "shadow" && !rawAxisPointer.shadowStyle
+            ? {
+                shadowStyle: {
+                  color: tokens.isDark
+                    ? "rgba(255, 255, 255, 0.04)"
+                    : "rgba(15, 23, 42, 0.04)",
+                },
+              }
+            : {}),
+        }
+      : undefined;
     next.tooltip = {
       ...rawTooltip,
+      ...(nextAxisPointer ? { axisPointer: nextAxisPointer } : {}),
+      confine: true,
+      transitionDuration: 0,
       backgroundColor: tokens.tooltipBg,
       borderColor: tokens.tooltipBorder,
       borderWidth: 1,
@@ -287,10 +366,10 @@ export interface EChartBoxProps {
   height?: number | string;
   className?: string;
   autoBrushLineX?: boolean;
-  onReady?: (chart: ECharts) => void;
+  onReady?: (chart: EChartsInstance) => void;
   onClick?: (params: unknown) => void;
   onBrushEnd?: (params: unknown) => void;
-  onZrClick?: (offsetX: number, offsetY: number, chart: ECharts) => void;
+  onZrClick?: (offsetX: number, offsetY: number, chart: EChartsInstance) => void;
   testId?: string;
 }
 
@@ -306,7 +385,10 @@ export function EChartBox({
   testId,
 }: EChartBoxProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const chartRef = useRef<ECharts | null>(null);
+  const chartRef = useRef<EChartsInstance | null>(null);
+  const [inView, setInView] = useState<boolean>(
+    () => typeof IntersectionObserver === "undefined",
+  );
   const isDark = useChartDarkMode();
   const tokens = useMemo(() => getChartThemeTokens(isDark), [isDark]);
 
@@ -319,16 +401,40 @@ export function EChartBox({
   onZrClickRef.current = onZrClick;
   onReadyRef.current = onReady;
 
-  const resolvedOption = useMemo(() => {
+  useEffect(() => {
+    if (inView) return;
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "240px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [inView]);
+
+  const resolvedOption = useMemo<EChartsCoreOption | null>(() => {
+    if (!inView) return null;
     const base = typeof option === "function" ? option(tokens, isDark) : option;
     return applyThemeDefaults(base, tokens);
-  }, [option, tokens, isDark]);
+  }, [inView, option, tokens, isDark]);
 
   useEffect(() => {
+    if (!inView) return;
     const el = containerRef.current;
     if (!el) return;
 
-    const instance = echarts.init(el, undefined, { renderer: "canvas" });
+    const instance = echarts.init(el, undefined, {
+      renderer: "canvas",
+    });
     chartRef.current = instance;
 
     instance.on("click", (params) => {
@@ -343,28 +449,47 @@ export function EChartBox({
 
     onReadyRef.current?.(instance);
 
-    const handleResize = () => {
-      instance.resize();
+    let rafId = 0;
+    let lastW = el.clientWidth;
+    let lastH = el.clientHeight;
+    const scheduleResize = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const nextW = el.clientWidth;
+        const nextH = el.clientHeight;
+        if (nextW > 0 && nextH > 0 && (nextW !== lastW || nextH !== lastH)) {
+          lastW = nextW;
+          lastH = nextH;
+          instance.resize();
+        }
+      });
     };
+
     const observer =
       typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(handleResize)
+        ? new ResizeObserver(scheduleResize)
         : null;
     observer?.observe(el);
-    window.addEventListener("resize", handleResize);
+    if (!observer) {
+      window.addEventListener("resize", scheduleResize, { passive: true });
+    }
 
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       observer?.disconnect();
-      window.removeEventListener("resize", handleResize);
+      if (!observer) {
+        window.removeEventListener("resize", scheduleResize);
+      }
       instance.dispose();
       chartRef.current = null;
     };
-  }, []);
+  }, [inView]);
 
   useEffect(() => {
     const instance = chartRef.current;
-    if (!instance) return;
-    instance.setOption(resolvedOption, { notMerge: true });
+    if (!instance || !resolvedOption) return;
+    instance.setOption(resolvedOption, { notMerge: true, lazyUpdate: true });
     if (autoBrushLineX) {
       instance.dispatchAction({
         type: "takeGlobalCursor",

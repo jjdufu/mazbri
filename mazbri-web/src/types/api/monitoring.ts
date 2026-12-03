@@ -78,6 +78,7 @@ export interface MetricOverview {
   error_budget_remaining?: number | null;
   error_budget_slo?: string | null;
 }
+
 /** 计费链路概览：来自 billing 自身暴露的 Prometheus 指标。 */
 export interface BillingPipelineOverview {
   /** 两段积压合计（outbox + queue） */
@@ -86,6 +87,26 @@ export interface BillingPipelineOverview {
   dead_letters: number;
   charge_lag_p99_ms: number;
 }
+
+/** 单个实例节点健康与运行时指标明细。 */
+export interface ServiceNodeInstance {
+  instance: string;
+  node_ip?: string | null;
+  endpoint?: string | null;
+  status: ComponentStatus;
+  health_ok: boolean;
+  ready: boolean | null;
+  config_center: boolean | null;
+  version: string | null;
+  cpu_cores: number | null;
+  memory_bytes: number | null;
+  open_fds: number | null;
+  tokio_busy: number | null;
+  db_pool_usage: number | null;
+  panic_count: number | null;
+  last_restart_ts: number | null;
+}
+
 export interface ServiceHealthRow {
   service: string;
   name: string;
@@ -105,21 +126,28 @@ export interface ServiceHealthRow {
   cpu_cores: number | null;
   memory_bytes: number | null;
   open_fds: number | null;
+  total_instances?: number;
+  healthy_instances?: number;
+  instances?: ServiceNodeInstance[];
 }
+
 export interface MetricDataPoint {
   timestamp: number;
   value: number;
 }
+
 export interface MetricSeriesData {
   labels: Record<string, string>;
   points: MetricDataPoint[];
 }
+
 export interface MetricSeries {
   metric: string;
   label: string;
   unit: string;
   series: MetricSeriesData[];
 }
+
 export interface MetricCatalogItem {
   key: string;
   label: string;
@@ -128,16 +156,20 @@ export interface MetricCatalogItem {
   /** 口径说明 */
   note?: string;
 }
+
 export interface ServiceMetricTarget {
   key: string;
   name: string;
   port: number;
   endpoint: string;
+  endpoints?: string[];
 }
+
 export interface MetricsCatalog {
   services: ServiceMetricTarget[];
   metrics: MetricCatalogItem[];
 }
+
 export interface MetricTimeseriesQuery {
   metric: string;
   /** Unix 秒 */
@@ -147,4 +179,6 @@ export interface MetricTimeseriesQuery {
   /** 秒；缺省由后端按范围自适应 */
   step?: number;
   service?: string;
+  /** 可选实例过滤：`undefined` 为服务聚合，`"*"` 为按实例拆分，具体值为单实例 */
+  instance?: string;
 }

@@ -20,8 +20,6 @@ import {
   ConfirmDialog,
   DetailKeyValueGrid,
   EmptyState,
-  SettingsSectionCard,
-  SettingsSectionLayout,
   StatusBadge,
   cn,
 } from "@/components/ui";
@@ -292,13 +290,13 @@ export function PlatformLicenseTab({
             <h2 className="text-sm font-semibold text-foreground">
               {t("systemSettings.tabs.license")}
             </h2>
-            {summary && headerStatusLabel && (
+            {!expanded && summary && headerStatusLabel && (
               <StatusBadge
                 status={mapLicenseStatusBadge(summary.status)}
                 label={headerStatusLabel}
               />
             )}
-            {summary?.expiresAt && (
+            {!expanded && summary?.expiresAt && (
               <span className="text-xs font-mono-tech text-muted-foreground tabular-nums">
                 {formatDateTime(summary.expiresAt)}
               </span>
@@ -313,139 +311,142 @@ export function PlatformLicenseTab({
         </button>
 
         {expanded && (
-          <div className="border-t border-border-subtle p-4">
-            <SettingsSectionLayout columns={2}>
-      <SettingsSectionCard
-        title={t("certificate.authorizationManagement.sections.import")}
-        icon={<FileKey2 className="h-4 w-4" />}
-        bodyClassName="flex flex-col justify-between gap-3 space-y-0"
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".jws,.txt,text/plain,application/jose"
-          className="hidden"
-          onChange={(e) => {
-            acceptFile(e.target.files?.[0]);
-            e.target.value = "";
-          }}
-        />
-
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragging(false);
-            acceptFile(e.dataTransfer.files?.[0]);
-          }}
-          onClick={() => fileInputRef.current?.click()}
-          className={cn(
-            "flex flex-1 min-h-[112px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-5 text-center transition-colors cursor-pointer",
-            dragging
-              ? "border-primary bg-primary-soft/50"
-              : "border-border bg-muted/20 hover:border-primary/60 hover:bg-hover-bg/60",
-          )}
-        >
-          {packageFile ? (
-            <div className="flex items-center gap-2.5 text-xs">
-              <FileText className="h-5 w-5 text-primary shrink-0" />
-              <div className="text-left min-w-0">
-                <div className="font-medium text-foreground truncate max-w-[260px]">
-                  {packageFile.name}
-                </div>
-                <div className="text-[11px] text-muted-foreground font-mono-tech">
-                  {formatBytes(packageFile.size)}
-                </div>
+          <div className="border-t border-border-subtle grid grid-cols-1 md:grid-cols-2 md:divide-x divide-y md:divide-y-0 divide-border-subtle">
+            <div className="p-4 flex flex-col justify-between gap-3.5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <FileKey2 className="h-4 w-4 shrink-0 text-xblue" />
+                <span>{t("certificate.authorizationManagement.sections.import")}</span>
               </div>
-              <button
-                type="button"
-                aria-label={t("common.filePicker.remove")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPackageFile(null);
+
+              <input
+                ref={fileInputRef}
+                id="platform-license-file-input"
+                name="licenseFile"
+                type="file"
+                accept=".jws,.txt,text/plain,application/jose"
+                className="hidden"
+                onChange={(e) => {
+                  acceptFile(e.target.files?.[0]);
+                  e.target.value = "";
                 }}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
+              />
+
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragging(false);
+                  acceptFile(e.dataTransfer.files?.[0]);
+                }}
+                onClick={() => fileInputRef.current?.click()}
+                className={cn(
+                  "flex flex-1 min-h-[112px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-5 text-center transition-colors cursor-pointer",
+                  dragging
+                    ? "border-primary bg-primary-soft/50"
+                    : "border-border bg-muted/20 hover:border-primary/60 hover:bg-hover-bg/60",
+                )}
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ) : (
-            <>
-              <Upload className="h-5 w-5 text-muted-foreground" />
-              <div className="text-xs font-medium text-foreground">
-                {t("certificate.authorizationManagement.filePicker.title")}
+                {packageFile ? (
+                  <div className="flex items-center gap-2.5 text-xs">
+                    <FileText className="h-5 w-5 text-primary shrink-0" />
+                    <div className="text-left min-w-0">
+                      <div className="font-medium text-foreground truncate max-w-[260px]">
+                        {packageFile.name}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground font-mono-tech">
+                        {formatBytes(packageFile.size)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={t("common.filePicker.remove")}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPackageFile(null);
+                      }}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-hover-bg cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <Upload className="h-5 w-5 text-muted-foreground" />
+                    <div className="text-xs font-medium text-foreground">
+                      {t("certificate.authorizationManagement.filePicker.title")}
+                    </div>
+                  </>
+                )}
               </div>
-            </>
-          )}
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Button
-            type="button"
-            variant="primary"
-            size="md"
-            loading={importing}
-            disabled={importDisabled}
-            onClick={handleImport}
-            data-testid="license-import-btn"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            {t("certificate.authorizationManagement.license.importLicense")}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="md"
-            loading={exporting}
-            onClick={() => void handleExportRequest()}
-            data-testid="license-export-request-btn"
-          >
-            <Download className="h-3.5 w-3.5" />
-            {t("certificate.authorizationManagement.license.exportRequest")}
-          </Button>
-        </div>
-      </SettingsSectionCard>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="md"
+                  loading={importing}
+                  disabled={importDisabled}
+                  onClick={handleImport}
+                  data-testid="license-import-btn"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {t("certificate.authorizationManagement.license.importLicense")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="md"
+                  loading={exporting}
+                  onClick={() => void handleExportRequest()}
+                  data-testid="license-export-request-btn"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {t("certificate.authorizationManagement.license.exportRequest")}
+                </Button>
+              </div>
+            </div>
 
-      <SettingsSectionCard
-        title={t("certificate.authorizationManagement.sections.detail")}
-        icon={<Award className="h-4 w-4" />}
-      >
-        {loadingStatus && !summary ? (
-          <div className="flex items-center justify-center py-12 text-xs text-muted-foreground gap-2">
-            <Loader2 className="h-4 w-4 animate-spin text-primary" />
-            <span>{t("layout.loading")}</span>
-          </div>
-        ) : summaryRows.length > 0 ? (
-          <DetailKeyValueGrid
-            variant="rows"
-            items={summaryRows.map((row) => ({
-              key: row.label,
-              label: row.label,
-              mono: Boolean(row.mono),
-              valueClassName: row.mono ? "tabular-nums break-all" : "break-all",
-              value: row.isStatus ? (
-                <StatusBadge
-                  status={row.statusCode ?? ""}
-                  label={row.value}
+            <div className="p-4 flex flex-col gap-3.5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <Award className="h-4 w-4 shrink-0 text-xblue" />
+                <span>{t("certificate.authorizationManagement.sections.detail")}</span>
+              </div>
+
+              {loadingStatus && !summary ? (
+                <div className="flex items-center justify-center py-12 text-xs text-muted-foreground gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                  <span>{t("layout.loading")}</span>
+                </div>
+              ) : summaryRows.length > 0 ? (
+                <DetailKeyValueGrid
+                  variant="rows"
+                  items={summaryRows.map((row) => ({
+                    key: row.label,
+                    label: row.label,
+                    mono: Boolean(row.mono),
+                    valueClassName: row.mono ? "tabular-nums break-all" : "break-all",
+                    value: row.isStatus ? (
+                      <StatusBadge
+                        status={row.statusCode ?? ""}
+                        label={row.value}
+                      />
+                    ) : (
+                      row.value
+                    ),
+                  }))}
                 />
               ) : (
-                row.value
-              ),
-            }))}
-          />
-        ) : (
-          <EmptyState
-            title={t(
-              "certificate.authorizationManagement.sections.emptyDetail",
-            )}
-          />
-        )}
-      </SettingsSectionCard>
-            </SettingsSectionLayout>
+                <EmptyState
+                  title={t(
+                    "certificate.authorizationManagement.sections.emptyDetail",
+                  )}
+                />
+              )}
+            </div>
           </div>
         )}
       </Card>

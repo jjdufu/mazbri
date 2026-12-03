@@ -21,7 +21,7 @@ import {
 
 test("opsRoutes re-exports split IA parent paths", () => {
   assert.equal(DASHBOARD_PATH, "/dashboard");
-  assert.equal(NODES_PATH, "/ops/nodes");
+  assert.equal(NODES_PATH, "/ops/infra");
   assert.equal(INFRA_PATH, "/ops/infra");
   assert.equal(PIPELINE_PATH, "/ops/pipeline");
   assert.equal(ALERTS_PATH, "/ops/alerts");
