@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.5](https://github.com/jjdufu/mazbri/compare/v0.7.4...v0.7.5) (2026-12-04)
+
+
+### Features
+
+* **callback:** 支持网关回调 SSRF 配置、订阅变更即时失效、连续排空与软停用保留投递日志 ([c6013c5](https://github.com/jjdufu/mazbri/commit/c6013c5877881af861f054f4d968ebe023c892cb))
+
 ## [0.7.4](https://github.com/jjdufu/mazbri/compare/v0.7.3...v0.7.4) (2026-12-03)
 
 
