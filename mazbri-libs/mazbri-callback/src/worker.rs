@@ -60,16 +60,17 @@ impl CallbackWorker {
 
     #[must_use]
     pub fn with_ssrf(pool: PgPool, config: &CallbackWorkerConfig, ssrf: SsrfChecker) -> Self {
-        let client = build_safe_http_client(&ssrf, CALLBACK_CONNECT_TIMEOUT, CALLBACK_REQUEST_TIMEOUT)
-            .unwrap_or_else(|e| {
-                error!(
-                    error = %e,
-                    "Failed to build callback safe HTTP client; retrying minimal safe builder"
-                );
-                ssrf.configure_http_client(Client::builder())
-                    .build()
-                    .unwrap_or_default()
-            });
+        let client =
+            build_safe_http_client(&ssrf, CALLBACK_CONNECT_TIMEOUT, CALLBACK_REQUEST_TIMEOUT)
+                .unwrap_or_else(|e| {
+                    error!(
+                        error = %e,
+                        "Failed to build callback safe HTTP client; retrying minimal safe builder"
+                    );
+                    ssrf.configure_http_client(Client::builder())
+                        .build()
+                        .unwrap_or_default()
+                });
         let config = CallbackWorkerConfig {
             batch_size: config.batch_size.max(1),
             poll_interval: config.poll_interval,
@@ -116,24 +117,30 @@ impl CallbackWorker {
     async fn run_one(&self, worker_id: usize) {
         info!(worker_id, "CallbackWorker loop started");
         let mut interval = tokio::time::interval(self.config.poll_interval);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let batch_size = usize::try_from(self.config.batch_size).unwrap_or(1);
         loop {
             interval.tick().await;
-            if let Err(e) = self.process_batch(worker_id).await {
-                error!(worker_id, "Error processing callback batch: {}", e);
+            loop {
+                match self.process_batch(worker_id).await {
+                    Ok(claimed) if claimed >= batch_size => {}
+                    Ok(_) => break,
+                    Err(e) => {
+                        error!(worker_id, "Error processing callback batch: {}", e);
+                        break;
+                    }
+                }
             }
         }
     }
 
-    async fn process_batch(&self, worker_id: usize) -> anyhow::Result<()> {
+    async fn process_batch(&self, worker_id: usize) -> anyhow::Result<usize> {
         let tasks = repository::fetch_pending_tasks(&self.pool, self.config.batch_size).await?;
-        if tasks.is_empty() {
-            return Ok(());
+        let claimed = tasks.len();
+        if claimed == 0 {
+            return Ok(0);
         }
-        info!(
-            worker_id,
-            count = tasks.len(),
-            "Processing pending callbacks"
-        );
+        info!(worker_id, count = claimed, "Processing pending callbacks");
 
         let semaphore = Arc::new(Semaphore::new(self.config.max_concurrent_deliveries));
         let mut set = JoinSet::new();
@@ -160,7 +167,7 @@ impl CallbackWorker {
                 }
             }
         }
-        Ok(())
+        Ok(claimed)
     }
 
     async fn mark_terminal(
@@ -261,7 +268,7 @@ impl CallbackWorker {
             .header("Content-Type", "application/json")
             .header("X-Mazbri-Signature", signature)
             .header("X-Mazbri-Timestamp", timestamp)
-            .json(&task.payload)
+            .body(payload_str)
             .send()
             .await;
         match response {

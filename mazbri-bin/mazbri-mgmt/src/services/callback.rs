@@ -88,7 +88,9 @@ pub const MAX_CALLBACK_RETRIES: i64 = 10;
 pub const MIN_BACKOFF_MULTIPLIER: f64 = 1.0;
 pub const MAX_BACKOFF_MULTIPLIER: f64 = 10.0;
 
-pub(crate) fn validate_retry_policy(raw: Option<serde_json::Value>) -> Result<serde_json::Value, ApiError> {
+pub(crate) fn validate_retry_policy(
+    raw: Option<serde_json::Value>,
+) -> Result<serde_json::Value, ApiError> {
     let Some(policy) = raw else {
         return Ok(serde_json::json!({
             "max_retries": 5,
@@ -231,18 +233,23 @@ pub async fn list_subscriptions(
 pub async fn create_subscription(
     pool: &PgPool,
     audit: &AuditService,
+    ssrf: &mazbri_upstream_runtime::SsrfChecker,
     req: CreateSubscriptionRequest,
     user_id: Uuid,
     _username: &str,
     client_ip: Option<String>,
 ) -> Result<SubscriptionResponse, ApiError> {
-    let parsed_url = url::Url::parse(req.callback_url.trim())
+    let trimmed_url = req.callback_url.trim();
+    let parsed_url = url::Url::parse(trimmed_url)
         .map_err(|e| ApiError::validation(format!("callback_url 格式非法: {e}")))?;
     if !matches!(parsed_url.scheme(), "http" | "https") || parsed_url.host_str().is_none() {
         return Err(ApiError::validation(
             "callback_url 必须使用 http 或 https 协议".to_string(),
         ));
     }
+    crate::services::ssrf::validate_public_http_url(ssrf, trimmed_url)
+        .await
+        .map_err(ApiError::validation)?;
     let retry_policy = validate_retry_policy(req.retry_policy)?;
     let tenant_id = crate::services::tenant::resolve_tenant_id(pool, &req.tenant_code).await?;
     let product_id = resolve_product_id(pool, &req.product_code).await?;
@@ -261,7 +268,7 @@ pub async fn create_subscription(
         )
         .bind(tenant_id)
         .bind(product_id)
-        .bind(req.callback_url)
+        .bind(trimmed_url)
         .bind(req.secret_key)
         .bind(retry_policy)
         .fetch_one(pool)
@@ -269,6 +276,17 @@ pub async fn create_subscription(
         .map_err(|e| ApiError::internal(
             format!("Failed to create subscription: {e}"),
         ))?;
+    if let Err(error) = mazbri_core::config_watch::bump_config_version_and_notify(
+        pool,
+        mazbri_core::config_watch::CALLBACK_SUBSCRIPTION_VERSION_KEY,
+    )
+    .await
+    {
+        tracing::warn!(
+            error = %error,
+            "Failed to bump callback_subscription_version after subscription create"
+        );
+    }
     let resp = SubscriptionResponse {
         id: row.get("id"),
         tenant_code: row.get("tenant_code"),
@@ -301,23 +319,56 @@ pub async fn delete_subscription(
     _username: &str,
     client_ip: Option<String>,
 ) -> Result<(), ApiError> {
-    let result = sqlx::query("DELETE FROM mazbri_platform.callback_subscriptions WHERE id = $1")
+    let has_deliveries: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mazbri_platform.callback_delivery_logs WHERE subscription_id = $1)",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| ApiError::internal(format!("Failed to check callback deliveries: {e}")))?;
+
+    let rows_affected = if has_deliveries {
+        sqlx::query(
+            "UPDATE mazbri_platform.callback_subscriptions \
+             SET is_active = false, updated_at = NOW() \
+             WHERE id = $1 AND is_active = true",
+        )
         .bind(id)
         .execute(pool)
         .await
-        .map_err(|e| ApiError::internal(format!("Failed to delete subscription: {e}")))?;
-    if result.rows_affected() == 0 {
+        .map_err(|e| ApiError::internal(format!("Failed to deactivate subscription: {e}")))?
+        .rows_affected()
+    } else {
+        sqlx::query("DELETE FROM mazbri_platform.callback_subscriptions WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(|e| ApiError::internal(format!("Failed to delete subscription: {e}")))?
+            .rows_affected()
+    };
+    if rows_affected == 0 {
         return Err(ApiError::not_found(
             "subscription".to_string(),
             id.to_string(),
         ));
+    }
+    if let Err(error) = mazbri_core::config_watch::bump_config_version_and_notify(
+        pool,
+        mazbri_core::config_watch::CALLBACK_SUBSCRIPTION_VERSION_KEY,
+    )
+    .await
+    {
+        tracing::warn!(
+            error = %error,
+            "Failed to bump callback_subscription_version after subscription delete"
+        );
     }
     audit.log(create_audit_log(
         user_id,
         AuditAction::CallbackSubscriptionDelete,
         AuditResourceType::Callback,
         id.to_string(),
-        serde_json::json!({ "action" : "delete" }),
+        serde_json::json!({ "action" : if has_deliveries { "deactivate" } else { "delete" } }),
         client_ip,
     ));
     Ok(())

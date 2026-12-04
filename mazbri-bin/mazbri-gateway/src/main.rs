@@ -29,6 +29,7 @@ use crate::ratelimit::register_local_ratelimit_metrics;
 use crate::startup_metrics::{register_gateway_startup_metrics, set_gateway_startup_ready};
 use anyhow::Result;
 use axum::serve::ListenerExt;
+use mazbri_core::metrics::set_rpc_ready;
 use mazbri_core::{
     config::{
         PureBootstrap, ServiceConfig, ValidateConfig, build_log_routes, get_cert_service_token,
@@ -40,7 +41,6 @@ use mazbri_registry::{
     ConfigCenterRegistry, ConfigHandler, HttpConfigClientBuilder, ServiceRegistry,
 };
 use mazbri_service::{create_shutdown_manager, start_simple_admin_server};
-use mazbri_core::metrics::set_rpc_ready;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing::info;
@@ -70,6 +70,7 @@ async fn main() -> Result<()> {
     info!("Mazbri API Gateway starting...");
     info!("Configuration loaded from config center");
     info!("Server configuration: {:?}", config.server);
+    config.ssrf.log_startup("mazbri-gateway");
     register_all_metrics()?;
     mazbri_core::metrics::init_service_metrics("mazbri-gateway");
     let (cert, cert_handle, renewal_task, tls_ca_cert) =
@@ -86,8 +87,10 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("Failed to load JWT secret from database: {e}"))?;
     info!("JWT secret loaded from database (HKDF derived)");
     info!("Using log-based request logging (tracing output)");
-    let service_health_cache =
-        Some(init_service_health_cache(&bootstrap, &tls_config.cert_service_token));
+    let service_health_cache = Some(init_service_health_cache(
+        &bootstrap,
+        &tls_config.cert_service_token,
+    ));
     let app = Box::pin(router::create_router(router::RouterInit {
         service_name: service_name.clone(),
         config: config.clone(),
@@ -173,7 +176,9 @@ fn init_service_health_cache(
     info!("Service health cache enabled with dynamic registry monitoring (interval 15s)");
     let cache = service_health_cache::ServiceHealthCache::new();
     let cert_url = bootstrap.cert_service.base().to_owned();
-    let _handle = cache.clone().spawn_dynamic(cert_url, cert_service_token.to_owned());
+    let _handle = cache
+        .clone()
+        .spawn_dynamic(cert_url, cert_service_token.to_owned());
     cache
 }
 

@@ -127,8 +127,13 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
         .map_err(|error| anyhow::anyhow!("Failed to connect to Redis: {error}"))?;
     let (product_service, cache_policy_lookup) =
         init_product_service(&db, &redis, config.cache_database.as_ref()).await;
-    let (tarpc_pool, upstream_http2_pool) =
-        init_client_pools(&config, &tls_ca_cert, &client_cert, &cert_handle, tls_config)?;
+    let (tarpc_pool, upstream_http2_pool) = init_client_pools(
+        &config,
+        &tls_ca_cert,
+        &client_cert,
+        &cert_handle,
+        tls_config,
+    )?;
     let route_engine =
         load_routes_and_warmup(&db, &tarpc_pool, &upstream_http2_pool, &config).await?;
     let route_engine = Arc::new(arc_swap::ArcSwap::new(Arc::new(route_engine)));
@@ -496,7 +501,8 @@ fn spawn_background_workers(
     }
     spawn_supervised("callback-worker", {
         let cb_cfg = config.callback.to_runtime();
-        let worker = CallbackWorker::with_config(db.clone(), &cb_cfg);
+        let ssrf = mazbri_core::net::ssrf::SsrfChecker::from_config(&config.ssrf);
+        let worker = CallbackWorker::with_ssrf(db.clone(), &cb_cfg, ssrf);
         async move {
             worker.run().await;
         }
@@ -572,10 +578,20 @@ fn spawn_background_workers(
             }
         },
     );
+    mazbri_core::config_watch::spawn_config_watch(
+        db.clone(),
+        config.database.clone(),
+        config.config_watch.clone(),
+        mazbri_core::config_watch::CALLBACK_SUBSCRIPTION_VERSION_KEY,
+        "gateway-callback-subscription",
+        || async {
+            crate::gateway::post_response::clear_callback_subscription_cache();
+        },
+    );
     tracing::info!(
         interval_secs = config.config_watch.interval_secs,
         listen_notify = config.config_watch.listen_notify,
-        "Product detail and cache L1 config watches started"
+        "Product detail, cache L1, and callback subscription config watches started"
     );
 }
 

@@ -77,6 +77,8 @@ pub async fn find_active_subscription(
         SELECT id, tenant_id, product_id, callback_url, secret_key, retry_policy, is_active
         FROM mazbri_platform.callback_subscriptions
         WHERE tenant_id = $1 AND product_id = $2 AND is_active = true
+        ORDER BY created_at DESC
+        LIMIT 1
         ",
     )
     .bind(tenant_id)

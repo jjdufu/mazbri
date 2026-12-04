@@ -156,6 +156,9 @@ pub struct GatewayConfig {
     /// Tenant callback delivery fleet (multi-worker + bounded concurrent HTTP).
     #[serde(default)]
     pub callback: CallbackWorkerTomlConfig,
+    /// Outbound SSRF policy applied to tenant callback deliveries.
+    #[serde(default)]
+    pub ssrf: mazbri_core::net::ssrf::SsrfConfig,
 }
 impl ServiceConfig for GatewayConfig {
     fn admin_health(&self) -> Option<mazbri_core::config::AdminHealthEndpoint<'_>> {

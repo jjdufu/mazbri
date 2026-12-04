@@ -45,6 +45,7 @@ pub async fn create_subscription(
     let data = svc::create_subscription(
         &state.db,
         &state.audit,
+        state.connector_runtime.ssrf(),
         payload,
         user_id,
         &claims.sub,

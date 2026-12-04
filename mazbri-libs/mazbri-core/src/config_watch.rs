@@ -15,6 +15,7 @@ pub const PRODUCT_DETAIL_VERSION_KEY: &str = "product_detail_version";
 pub const AUTH_WHITELIST_VERSION_KEY: &str = "auth_whitelist_version";
 pub const AUTH_API_KEY_VERSION_KEY: &str = "auth_api_key_version";
 pub const CACHE_L1_VERSION_KEY: &str = "cache_l1_version";
+pub const CALLBACK_SUBSCRIPTION_VERSION_KEY: &str = "callback_subscription_version";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -236,9 +237,10 @@ async fn run_config_watch<F, Fut>(
                 }
             }
             Ok(Some(version)) => {
+                let appeared_after_missing = last_seen.is_none() && missing_warned;
                 missing_warned = false;
                 consecutive_failures = 0;
-                if should_reload(last_seen, version) {
+                if should_reload(last_seen, version) || appeared_after_missing {
                     tracing::info!(
                         label,
                         old_version = last_seen,

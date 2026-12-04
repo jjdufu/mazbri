@@ -94,6 +94,10 @@ static CALLBACK_SUBSCRIPTION_CACHE: LazyLock<moka::future::Cache<(Uuid, Uuid), O
             .build()
     });
 
+pub(crate) fn clear_callback_subscription_cache() {
+    CALLBACK_SUBSCRIPTION_CACHE.invalidate_all();
+}
+
 pub(crate) async fn enqueue_callback_delivery(
     state: &ProxyState,
     product_id: Uuid,
@@ -624,7 +628,10 @@ mod charge_retry_tests {
         for status in [400, 401, 402, 403, 409, 413, 422] {
             let code = billing_code_for_status(status);
             assert_eq!(code, BillingCode::BAD_REQUEST, "status={status}");
-            assert!(!code.default_billable(), "status={status} must not be billable");
+            assert!(
+                !code.default_billable(),
+                "status={status} must not be billable"
+            );
         }
         assert!(billing_code_for_status(200).default_billable());
         assert!(!billing_code_for_status(502).default_billable());
