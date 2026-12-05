@@ -95,6 +95,47 @@ impl CallbackWorker {
             poll_interval_ms = u64::saturating_from(self.config.poll_interval.as_millis()),
             "Starting CallbackWorker fleet"
         );
+        let cleanup_pool = self.pool.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(600));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let mut total_deleted: u64 = 0;
+                loop {
+                    let res = sqlx::query(
+                        r"
+                        DELETE FROM mazbri_platform.callback_delivery_logs
+                        WHERE id IN (
+                            SELECT id FROM mazbri_platform.callback_delivery_logs
+                            WHERE status = 'success' AND updated_at < NOW() - INTERVAL '14 days'
+                            ORDER BY updated_at ASC
+                            LIMIT 5000 FOR UPDATE SKIP LOCKED
+                        )
+                        ",
+                    )
+                    .execute(&cleanup_pool)
+                    .await;
+                    match res {
+                        Ok(done) => {
+                            let n = done.rows_affected();
+                            total_deleted += n;
+                            if n < 5000 {
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                        Err(err) => {
+                            warn!(error = %err, "callback_delivery_logs 14d cleanup batch failed");
+                            break;
+                        }
+                    }
+                }
+                if total_deleted > 0 {
+                    info!(deleted = total_deleted, "Cleaned up terminal callback_delivery_logs (>14d)");
+                }
+            }
+        });
         if worker_count == 1 {
             self.run_one(0).await;
             return;

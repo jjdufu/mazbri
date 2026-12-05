@@ -71,6 +71,11 @@ async fn main() -> Result<()> {
     info!("Configuration loaded from config center");
     info!("Server configuration: {:?}", config.server);
     config.ssrf.log_startup("mazbri-gateway");
+    crate::interaction_store::set_mode(config.interaction_store.mode);
+    crate::gateway::stage_log::configure(
+        config.stage_log.sample_every_n,
+        config.stage_log.slow_stage_us,
+    );
     register_all_metrics()?;
     mazbri_core::metrics::init_service_metrics("mazbri-gateway");
     let (cert, cert_handle, renewal_task, tls_ca_cert) =

@@ -1,7 +1,7 @@
 //! 步骤 21：服务拓扑——静态骨架 + 指标边 / span 边 / CH 上游边合并。
 use crate::clickhouse::ClickHouseClient;
 use crate::greptimedb::GreptimeDBClient;
-use crate::greptimedb::traces::{DependencyEdge, DependencyGraph, EdgeKind};
+use crate::clickhouse::traces::{DependencyEdge, DependencyGraph, EdgeKind};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -466,7 +466,7 @@ pub async fn build_topology(
         &dep_p99.unwrap_or_default(),
     );
 
-    let span_edges = match greptime.trace_dependencies(start, end).await {
+    let span_edges = match clickhouse.trace_dependencies(start, end).await {
         Ok(DependencyGraph { edges, .. }) => edges
             .iter()
             .map(|e| from_dependency_edge(e, "span", window_secs))
@@ -522,7 +522,17 @@ pub async fn query_topology(
     let Some(gt) = greptime.as_deref() else {
         return Err("greptimedb_unavailable".into());
     };
-    build_topology(gt, clickhouse.as_ref(), start, end).await
+    let key = ((start / 30) * 30, (end / 30) * 30);
+    let cached = gt
+        .caches
+        .topology
+        .try_get_with(key, async {
+            let graph = build_topology(gt, clickhouse.as_ref(), start, end).await?;
+            Ok::<_, String>(Arc::new(graph))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((*cached).clone())
 }
 
 #[cfg(test)]

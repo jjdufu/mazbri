@@ -19,6 +19,47 @@ async fn main() -> Result<()> {
         tracing::info!("Server configuration: {:?}", runtime.ctx.config.server);
         let db = create_pool(&runtime.ctx.config.database, None).await?;
         tracing::info!("Connected to database");
+        let cleanup_db = db.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(600));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let mut total_deleted: u64 = 0;
+                loop {
+                    let res = sqlx::query(
+                        r"
+                        DELETE FROM public.rate_limit_events
+                        WHERE id IN (
+                            SELECT id FROM public.rate_limit_events
+                            WHERE created_at < NOW() - INTERVAL '14 days'
+                            ORDER BY created_at ASC
+                            LIMIT 5000 FOR UPDATE SKIP LOCKED
+                        )
+                        ",
+                    )
+                    .execute(&*cleanup_db)
+                    .await;
+                    match res {
+                        Ok(done) => {
+                            let n = done.rows_affected();
+                            total_deleted += n;
+                            if n < 5000 {
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                        Err(err) => {
+                            tracing::warn!(error = %err, "rate_limit_events 14d cleanup batch failed");
+                            break;
+                        }
+                    }
+                }
+                if total_deleted > 0 {
+                    tracing::info!(deleted = total_deleted, "Cleaned up expired rate_limit_events (>14d)");
+                }
+            }
+        });
         let admin_state = runtime.start_admin(&runtime.ctx.config.admin, Some(db.clone()))?;
         let audit_enabled = runtime.ctx.config.is_audit_enabled();
         let (audit_sink, audit_handle) = audit::start(&runtime.ctx.config.rate_limit.audit)?

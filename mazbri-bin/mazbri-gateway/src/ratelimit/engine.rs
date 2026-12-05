@@ -394,6 +394,17 @@ impl LocalRateLimitEngine {
         )
     }
 
+    /// 默认策略（`tenant_id.is_nil()`）在控制面同步正常时属于正常兜底，不算降级；
+    /// 仅当同步距今超过 `max_snapshot_age_secs` 或租户快照本身过期时才判定为陈旧/降级。
+    fn is_snapshot_stale(&self, snapshot: &TenantPolicySnapshot) -> bool {
+        if snapshot.tenant_id.is_nil() {
+            self.snapshots.seconds_since_last_sync()
+                > mazbri_core::num::u64_to_f64(snapshot.max_snapshot_age_secs)
+        } else {
+            snapshot.is_stale()
+        }
+    }
+
     /// Pre-checks before token buckets: deny-until command, disabled policy, stale, deny-all.
     /// Returns `Ok(degraded)` to continue or the final decision.
     fn check_policy_state(
@@ -402,7 +413,8 @@ impl LocalRateLimitEngine {
         snapshot: &TenantPolicySnapshot,
         meta: DecisionMeta,
     ) -> Result<bool, LocalRateLimitDecision> {
-        let mut degraded = snapshot.tenant_id.is_nil() || snapshot.is_stale();
+        let stale = self.is_snapshot_stale(snapshot);
+        let mut degraded = stale;
         let now_unix = chrono::Utc::now().timestamp();
         if let Some(deny_until_unix) = self.commands.is_denied(input.tenant_id, now_unix)
             && deny_until_unix > now_unix
@@ -433,7 +445,7 @@ impl LocalRateLimitEngine {
                 quota: None,
             });
         }
-        if snapshot.is_stale() {
+        if stale {
             match snapshot.stale_policy {
                 StalePolicy::StaleDeny => {
                     return Err(self.deny(input, meta, true, "snapshot_stale", 1000));
@@ -597,19 +609,21 @@ impl LocalRateLimitEngine {
             Err(decision @ LocalRateLimitDecision::Allow { .. }) => return decision.with_quota(quota),
             Err(decision) => return decision,
         };
-        // U3: keep QPS allowed_count here; bytes filled by record_transfer at response path.
-        self.push_usage(
-            input,
-            UsagePush {
-                policy_version: meta.policy_version,
-                snapshot_age_ms: meta.snapshot_age_ms,
-                degraded,
-                allowed: true,
-                reason: None,
-                bytes_in: 0,
-                bytes_out: 0,
-            },
-        );
+        // Only buffer degraded windows; normal allowed requests do not write to PG observation tables.
+        if degraded {
+            self.push_usage(
+                input,
+                UsagePush {
+                    policy_version: meta.policy_version,
+                    snapshot_age_ms: meta.snapshot_age_ms,
+                    degraded,
+                    allowed: true,
+                    reason: None,
+                    bytes_in: 0,
+                    bytes_out: 0,
+                },
+            );
+        }
         Self::record_decision("allow", degraded, "ok", meta.started_at);
         LocalRateLimitDecision::Allow {
             policy_version: meta.policy_version,
@@ -642,7 +656,7 @@ impl LocalRateLimitEngine {
         }
         let rule = snapshot.api_rule(input.product_id.as_deref(), &input.api_endpoint)?;
         let started_at = Instant::now();
-        let degraded = snapshot.tenant_id.is_nil() || snapshot.is_stale();
+        let degraded = self.is_snapshot_stale(&snapshot);
         let multiplier = self
             .commands
             .quota_multiplier(input.tenant_id)
@@ -721,28 +735,6 @@ impl LocalRateLimitEngine {
                 guard.refresh_if_needed(&spec, now);
                 guard.consume_up_to(debit, now);
             }
-        }
-
-        // Bytes-only usage row (allowed_count/denied_count = 0) so QPS counts stay single-sourced.
-        if rec.bytes_in > 0 || rec.bytes_out > 0 {
-            let delta = UsageDelta {
-                gateway_id: self.gateway_id.to_string(),
-                tenant_id: rec.tenant_id.to_string(),
-                policy_version: rec.policy_version,
-                product_id: rec.product_id.unwrap_or_default(),
-                api_endpoint: rec.api_endpoint,
-                client_ip: Some(rec.client_ip),
-                window_start_unix: chrono::Utc::now().timestamp(),
-                window_secs: 1,
-                allowed_count: 0,
-                denied_count: 0,
-                bytes_in: i64::saturating_from(rec.bytes_in),
-                bytes_out: i64::saturating_from(rec.bytes_out),
-                snapshot_age_ms: i64::saturating_from(rec.snapshot_age_ms),
-                degraded: rec.degraded,
-                degrade_reason: None,
-            };
-            self.usage_buffer.record(delta);
         }
     }
 
@@ -1169,6 +1161,26 @@ mod tests {
         assert_eq!(
             total_allowed, 6,
             "stage 2 must never double-count allowed_count"
+        );
+    }
+
+    #[test]
+    fn default_policy_with_fresh_sync_is_not_degraded_and_skips_usage_buffer() {
+        let eng = engine();
+        let tenant = Uuid::new_v4();
+        // Empty tenant policy set with fresh sync uses default_snapshot (tenant_id == nil).
+        eng.replace_snapshots_for_test(Vec::new());
+        match eng.check(&input(tenant, 0)) {
+            LocalRateLimitDecision::Allow { degraded, .. } => {
+                assert!(!degraded, "fresh default policy must not be marked degraded");
+            }
+            LocalRateLimitDecision::Deny { reason, .. } => {
+                panic!("unexpected deny on default policy: {reason}");
+            }
+        }
+        assert!(
+            eng.flush_usage_buffer().is_empty(),
+            "normal allowed request under healthy default policy must not flood rate_limit_events"
         );
     }
 }

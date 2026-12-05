@@ -54,6 +54,17 @@ pub async fn get_topology(
             }),
         )
             .into_response(),
+        Err(e) if e.contains("timed out") || e.contains("超时") => {
+            warn!(error = %e, "拓扑查询超时");
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(HandlerError {
+                    error: "query_timeout".into(),
+                    message: "查询超时，请缩小时间范围后重试".into(),
+                }),
+            )
+                .into_response()
+        }
         Err(e) => {
             warn!(error = %e, "拓扑查询失败");
             (

@@ -16,13 +16,14 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
 const MICRO_SCALE: u32 = 6;
 const MICRO_FACTOR_I128: i128 = 1_000_000;
 const L3_RECHECK_MIN_INTERVAL: Duration = Duration::from_secs(1);
+const L3_SINGLEFLIGHT_HARD_TIMEOUT: Duration = Duration::from_secs(5);
 const L2_FLUSH_WINDOW: Duration = Duration::from_millis(25);
 const L2_FLUSH_BATCH_SIZE: usize = 64;
 
@@ -57,7 +58,7 @@ struct FlushedDeltaEntry {
 struct BalanceCacheInner {
     l1: Cache<Uuid, Arc<L1BalanceSlot>>,
     last_l3_fetch: Cache<Uuid, Instant>,
-    l3_recheck_locks: DashMap<Uuid, Arc<tokio::sync::Mutex<()>>>,
+    l3_inflight: DashMap<Uuid, watch::Receiver<Option<Result<Decimal, String>>>>,
     pending_l2_deltas: DashMap<Uuid, PendingTenantDelta>,
     dirty_queue: Mutex<Vec<Uuid>>,
     tenant_epochs: DashMap<Uuid, u64>,
@@ -289,7 +290,7 @@ impl BalancePrecheckCache {
         let inner = Arc::new(BalanceCacheInner {
             l1,
             last_l3_fetch,
-            l3_recheck_locks: DashMap::new(),
+            l3_inflight: DashMap::new(),
             pending_l2_deltas: DashMap::new(),
             dirty_queue: Mutex::new(Vec::new()),
             tenant_epochs: DashMap::new(),
@@ -387,21 +388,63 @@ impl BalancePrecheckCache {
             .is_none_or(|fetched_at| fetched_at.elapsed() > L3_RECHECK_MIN_INTERVAL)
     }
 
-    #[must_use]
-    pub fn acquire_l3_recheck_gate(&self, tenant_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(
-            self.inner
-                .l3_recheck_locks
-                .entry(tenant_id)
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .value(),
-        )
-    }
-
-    pub fn release_l3_recheck_gate(&self, tenant_id: Uuid) {
-        self.inner
-            .l3_recheck_locks
-            .remove_if(&tenant_id, |_, gate| Arc::strong_count(gate) <= 2);
+    /// Singleflight L3 回源（后台 `tokio::spawn` 执行，不随调用方 500ms 超时取消）。
+    ///
+    /// 避免调用方 `tokio::time::timeout` 中断 `sqlx` 正在建立的 PG 连接导致连接池永远空池 + `TIME_WAIT` 雪崩：
+    /// 调用方超时后可立即 fail-open 返回，后台任务继续把连接放回池并回填 L1/L2，后续请求立刻命中缓存。
+    pub async fn fetch_l3_singleflight<F, Fut>(
+        &self,
+        tenant_id: Uuid,
+        fetch: F,
+    ) -> Result<Decimal, String>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<Decimal, String>> + Send + 'static,
+    {
+        let mut rx = match self.inner.l3_inflight.entry(tenant_id) {
+            dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().clone(),
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                let (tx, rx) = watch::channel(None);
+                entry.insert(rx.clone());
+                let cache = self.clone();
+                tokio::spawn(async move {
+                    struct CleanupGuard {
+                        inner: Arc<BalanceCacheInner>,
+                        tenant_id: Uuid,
+                    }
+                    impl Drop for CleanupGuard {
+                        fn drop(&mut self) {
+                            self.inner.l3_inflight.remove(&self.tenant_id);
+                        }
+                    }
+                    let _guard = CleanupGuard {
+                        inner: Arc::clone(&cache.inner),
+                        tenant_id,
+                    };
+                    let outcome =
+                        match tokio::time::timeout(L3_SINGLEFLIGHT_HARD_TIMEOUT, fetch()).await {
+                            Ok(Ok(available)) => {
+                                cache.put_available(tenant_id, available).await;
+                                Ok(available)
+                            }
+                            Ok(Err(err)) => Err(err),
+                            Err(_) => Err(format!(
+                                "l3 balance fetch timed out after {}s",
+                                L3_SINGLEFLIGHT_HARD_TIMEOUT.as_secs()
+                            )),
+                        };
+                    let _ = tx.send(Some(outcome));
+                });
+                rx
+            }
+        };
+        match rx.wait_for(Option::is_some).await {
+            Ok(guard) => guard
+                .as_ref()
+                .cloned()
+                .unwrap_or_else(|| Err("l3 singleflight empty result".to_string())),
+            Err(_) => Err("l3 singleflight channel closed".to_string()),
+        }
     }
 
     /// 返回缓存中的 `available_balance`（若有）。
@@ -638,5 +681,43 @@ mod tests {
         let exp_batch = cache.inner.drain_dirty_batches();
         cache.inner.apply_l2_batch_results(&exp_batch[0], vec![None]);
         assert!(cache.get_available(tenant).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn l3_singleflight_survives_caller_timeout_and_populates_cache() {
+        let cache = disconnected_cache();
+        let tenant = Uuid::new_v4();
+        let calls = Arc::new(AtomicU64::new(0));
+
+        let c1 = Arc::clone(&calls);
+        let timed_out = tokio::time::timeout(
+            Duration::from_millis(20),
+            cache.fetch_l3_singleflight(tenant, move || async move {
+                c1.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                Ok(Decimal::from_str_exact("42.500000").unwrap())
+            }),
+        )
+        .await;
+        assert!(timed_out.is_err(), "caller should time out at 20ms");
+
+        // Concurrent second caller joins the same in-flight fetch instead of spawning a second one.
+        let c2 = Arc::clone(&calls);
+        let joined = cache
+            .fetch_l3_singleflight(tenant, move || async move {
+                c2.fetch_add(1, Ordering::SeqCst);
+                Ok(Decimal::from_str_exact("99.000000").unwrap())
+            })
+            .await
+            .expect("joined singleflight succeeds");
+        assert_eq!(joined, Decimal::from_str_exact("42.500000").unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let (cached, source) = cache
+            .get_available(tenant)
+            .await
+            .expect("detached singleflight populated L1");
+        assert_eq!(source, BalanceCacheSource::L1);
+        assert_eq!(cached, Decimal::from_str_exact("42.500000").unwrap());
     }
 }

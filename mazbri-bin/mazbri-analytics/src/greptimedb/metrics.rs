@@ -158,7 +158,7 @@ pub struct ServiceHealthRow {
 }
 
 #[derive(Debug, Clone)]
-struct AppRuntimeSnapshot {
+pub(super) struct AppRuntimeSnapshot {
     health_ok: bool,
     ready: Option<bool>,
     config_center: Option<bool>,
@@ -391,52 +391,90 @@ impl GreptimeDBClient {
     /// 时间窗非法（[`OVERVIEW_MIN_SECS`]–[`OVERVIEW_MAX_SECS`] 之外）或底层查询失败时返回错误。
     pub async fn query_metrics_overview(&self, start: i64, end: i64) -> Result<MetricOverview> {
         let window = overview_window(start, end)?;
-        self.with_query_timeout(
-            "metrics_overview",
-            Box::pin(async move {
-                let eval_at = now_unix();
-                let (traffic, now_traffic, realtime, components, budget) = tokio::try_join!(
-                    self.fetch_traffic(window.lookback_secs, Some(window.end)),
-                    self.fetch_traffic(REALTIME_LOOKBACK_SECS, None),
-                    self.fetch_realtime_gauges(),
-                    self.load_components(),
-                    async { Ok(self.load_error_budget_snapshot().await) },
-                )?;
-                let (billing_pipeline, active, proxy_active, breakers, cert_days) = realtime;
-                let (error_budget_slo, error_budget_remaining) = budget;
-                Ok(MetricOverview {
-                    window,
-                    traffic: gate_traffic(&traffic),
-                    realtime: RealtimeStatus {
-                        eval_at,
-                        lookback_secs: REALTIME_LOOKBACK_SECS,
-                        traffic: gate_traffic(&now_traffic),
-                        active_connections: active,
-                        proxy_active_connections: proxy_active,
-                        circuit_breaker_open_count: breakers,
-                        billing_pipeline,
-                        cert_min_expiry_days: cert_days,
-                    },
-                    components,
-                    error_budget_connected: error_budget_remaining.is_some(),
-                    error_budget_remaining,
-                    error_budget_slo,
+        let cache_key = ((window.start / 5) * 5, (window.end / 5) * 5);
+        let cached = self
+            .caches
+            .overview
+            .try_get_with(cache_key, async {
+                let res = self
+                    .with_query_timeout(
+                        "metrics_overview",
+                        Box::pin(async move {
+                            let eval_at = now_unix();
+                            let (traffic, now_traffic, realtime, components, budget) = tokio::try_join!(
+                                self.fetch_traffic(window.lookback_secs, Some(window.end)),
+                                self.fetch_traffic(REALTIME_LOOKBACK_SECS, None),
+                                self.fetch_realtime_gauges(),
+                                self.load_components(),
+                                async { Ok(self.load_error_budget_snapshot().await) },
+                            )?;
+                            let (billing_pipeline, active, proxy_active, breakers, cert_days) =
+                                realtime;
+                            let (error_budget_slo, error_budget_remaining) = budget;
+                            Ok(MetricOverview {
+                                window,
+                                traffic: gate_traffic(&traffic),
+                                realtime: RealtimeStatus {
+                                    eval_at,
+                                    lookback_secs: REALTIME_LOOKBACK_SECS,
+                                    traffic: gate_traffic(&now_traffic),
+                                    active_connections: active,
+                                    proxy_active_connections: proxy_active,
+                                    circuit_breaker_open_count: breakers,
+                                    billing_pipeline,
+                                    cert_min_expiry_days: cert_days,
+                                },
+                                components,
+                                error_budget_connected: error_budget_remaining.is_some(),
+                                error_budget_remaining,
+                                error_budget_slo,
+                            })
+                        }),
+                    )
+                    .await?;
+                Ok::<_, AnalyticsError>(std::sync::Arc::new(res))
+            })
+            .await
+            .map_err(|e| {
+                if e.to_string().contains("超时") || e.to_string().contains("timed out") {
+                    AnalyticsError::QueryTimeout(e.to_string())
+                } else {
+                    AnalyticsError::GreptimeDB(e.to_string())
+                }
+            })?;
+        Ok((*cached).clone())
+    }
+
+    async fn load_component_snapshots_cached(
+        &self,
+    ) -> Result<std::sync::Arc<super::client::ComponentSnapshotTuple>> {
+        self.caches
+            .component_snapshots
+            .try_get_with((), async {
+                let tuple = Box::pin(async {
+                    tokio::try_join!(
+                        self.load_app_runtime_snapshots(),
+                        self.load_probe_readings_with_instances(),
+                        self.load_container_readings(),
+                    )
                 })
-            }),
-        )
-        .await
+                .await?;
+                Ok::<_, AnalyticsError>(std::sync::Arc::new(tuple))
+            })
+            .await
+            .map_err(|e| {
+                if e.to_string().contains("超时") || e.to_string().contains("timed out") {
+                    AnalyticsError::QueryTimeout(e.to_string())
+                } else {
+                    AnalyticsError::GreptimeDB(e.to_string())
+                }
+            })
     }
 
     /// 组件健康列表（应用服务 + 中间件 + 观测组件），异常在前。
     async fn load_components(&self) -> Result<Vec<ComponentHealth>> {
-        let (rows, probes, containers) = Box::pin(async {
-            tokio::try_join!(
-                self.load_app_runtime_snapshots(),
-                self.load_probe_readings(),
-                self.load_container_readings(),
-            )
-        })
-        .await?;
+        let snap = self.load_component_snapshots_cached().await?;
+        let (rows, (probes, _), containers) = &*snap;
         let apps = rows
             .iter()
             .map(|(k, r)| {
@@ -568,21 +606,33 @@ impl GreptimeDBClient {
     ///
     /// Propagates Prometheus query or `GreptimeDB` failures.
     pub async fn query_services_health(&self) -> Result<Vec<ServiceHealthRow>> {
-        self.with_query_timeout("metrics_services_health", async {
-            self.load_service_health_rows().await
-        })
-        .await
+        let cached = self
+            .caches
+            .services_health
+            .try_get_with((), async {
+                let rows = self
+                    .with_query_timeout("metrics_services_health", async {
+                        self.load_service_health_rows().await
+                    })
+                    .await?;
+                Ok::<_, AnalyticsError>(std::sync::Arc::new(rows))
+            })
+            .await
+            .map_err(|e| {
+                if e.to_string().contains("超时") || e.to_string().contains("timed out") {
+                    AnalyticsError::QueryTimeout(e.to_string())
+                } else {
+                    AnalyticsError::GreptimeDB(e.to_string())
+                }
+            })?;
+        Ok((*cached).clone())
     }
 
     async fn load_service_health_rows(&self) -> Result<Vec<ServiceHealthRow>> {
-        let (mut rows, (probes, probe_instances), containers) = Box::pin(async {
-            tokio::try_join!(
-                self.load_app_runtime_snapshots(),
-                self.load_probe_readings_with_instances(),
-                self.load_container_readings(),
-            )
-        })
-        .await?;
+        let snap = self.load_component_snapshots_cached().await?;
+        let mut rows = snap.0.clone();
+        let (probes, probe_instances) = &snap.1;
+        let containers = &snap.2;
         let apps = rows
             .iter()
             .map(|(k, r)| {
@@ -688,42 +738,73 @@ impl GreptimeDBClient {
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn query_metric_series(&self, params: &MetricQueryParams) -> Result<MetricSeries> {
-        self.with_query_timeout("metrics_timeseries", async {
-            let metric = metric_catalog()
-                .into_iter()
-                .find(|item| item.key == params.metric)
-                .ok_or_else(|| {
-                    AnalyticsError::Config(format!("Unsupported metric: {}", params.metric))
-                })?;
-            let step = resolve_timeseries_step(params.start, params.end, params.step)
-                .map_err(AnalyticsError::Config)?;
-            let query = build_metric_query_with_instance(
-                metric.key,
-                params.service.as_deref(),
-                params.instance.as_deref(),
-                &self.service_targets,
-                rate_window(step),
-                &self.container_scope,
-            )?;
-            let mut series = self
-                .prometheus_range_values(&query, params.start, params.end, step)
-                .await?;
-            if matches!(
-                params.metric.as_str(),
-                "p50_latency_ms" | "p95_latency_ms" | "p99_latency_ms"
-            ) {
-                for point in series.iter_mut().flat_map(|s| s.points.iter_mut()) {
-                    point.value *= 1000.0;
-                }
-            }
-            Ok(MetricSeries {
-                metric: metric.key.to_string(),
-                label: metric.label.to_string(),
-                unit: metric.unit.to_string(),
-                series,
+        let metric = metric_catalog()
+            .into_iter()
+            .find(|item| item.key == params.metric)
+            .ok_or_else(|| {
+                AnalyticsError::Config(format!("Unsupported metric: {}", params.metric))
+            })?;
+        let step = resolve_timeseries_step(params.start, params.end, params.step)
+            .map_err(AnalyticsError::Config)?;
+        let align = i64::try_from(step.max(5)).unwrap_or(5);
+        let b_start = (params.start / align) * align;
+        let b_end = (params.end / align) * align;
+        let cache_key = format!(
+            "{}:{b_start}:{b_end}:{step}:{}:{}",
+            params.metric,
+            params.service.as_deref().unwrap_or(""),
+            params.instance.as_deref().unwrap_or(""),
+        );
+        let cache = if step >= 300 {
+            &self.caches.timeseries_long
+        } else {
+            &self.caches.timeseries_short
+        };
+        let cached = cache
+            .try_get_with(cache_key, async {
+                let res = self
+                    .with_query_timeout("metrics_timeseries", async {
+                        let query = build_metric_query_with_instance(
+                            metric.key,
+                            params.service.as_deref(),
+                            params.instance.as_deref(),
+                            &self.service_targets,
+                            rate_window(step),
+                            &self.container_scope,
+                        )?;
+                        let mut series = self
+                            .prometheus_range_values(&query, params.start, params.end, step)
+                            .await?;
+                        if matches!(
+                            params.metric.as_str(),
+                            "p50_latency_ms" | "p95_latency_ms" | "p99_latency_ms"
+                        ) {
+                            for point in series.iter_mut().flat_map(|s| s.points.iter_mut()) {
+                                point.value *= 1000.0;
+                            }
+                        }
+                        Ok(MetricSeries {
+                            metric: metric.key.to_string(),
+                            label: metric.label.to_string(),
+                            unit: metric.unit.to_string(),
+                            series,
+                        })
+                    })
+                    .await?;
+                Ok::<_, AnalyticsError>(std::sync::Arc::new(res))
             })
-        })
-        .await
+            .await
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.starts_with("配置错误:") {
+                    AnalyticsError::Config(msg.trim_start_matches("配置错误: ").to_string())
+                } else if msg.contains("超时") || msg.contains("timed out") {
+                    AnalyticsError::QueryTimeout(msg)
+                } else {
+                    AnalyticsError::GreptimeDB(msg)
+                }
+            })?;
+        Ok((*cached).clone())
     }
     #[must_use]
     pub fn metric_services(&self) -> Vec<ServiceMetricTarget> {

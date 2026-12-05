@@ -1,9 +1,9 @@
 use anyhow::Result;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::spawn;
 use tokio::sync::oneshot;
 use tokio::time::interval;
@@ -246,6 +246,7 @@ pub fn init_tracing_with_routes(
                 endpoint,
                 service_name,
                 sample_ratio: config.otel_sample_ratio,
+                trust_remote_sampled: config.trust_remote_sampled,
                 batch: crate::otlp::OtlpBatchOptions {
                     max_queue_size: config.otel_max_queue_size,
                     max_export_batch_size: config.otel_max_export_batch_size,
@@ -373,14 +374,17 @@ fn setup_file_logging(
     );
     let cleanup_task = spawn(async move {
         check_and_rotate_logs(&log_dir_path, &basenames_for_task);
-        let mut timer = interval(Duration::from_secs(3600));
+        cleanup_rotated_logs(&log_dir_path);
+        let mut timer = interval(Duration::from_secs(600));
         timer.tick().await;
         loop {
             tokio::select! {
                 biased; _ = & mut shutdown_rx => {
                 tracing::info!("Log cleanup task received shutdown signal"); break; } _ =
-                timer.tick() => { check_and_rotate_logs(& log_dir_path, &
-                basenames_for_task); }
+                timer.tick() => {
+                    check_and_rotate_logs(&log_dir_path, &basenames_for_task);
+                    cleanup_rotated_logs(&log_dir_path);
+                }
             }
         }
         tracing::info!("Log cleanup task stopped");
@@ -560,11 +564,19 @@ fn setup_pretty_layers(
     subscriber.try_init()?;
     Ok(guards)
 }
+const LOG_BUF_WRITER_CAPACITY: usize = 64 * 1024;
+const MAX_LOG_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const ROTATED_LOG_RETENTION_SECS: u64 = 24 * 3600;
+const ROTATED_LOG_DIR_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
 struct DailyRollingWriter {
     log_dir: PathBuf,
     service_name: String,
-    current_file: Option<File>,
+    current_file: Option<BufWriter<File>>,
     current_date: String,
+    current_size: u64,
+    rotate_seq: u32,
+    pending_rotate: bool,
     writes_since_check: u64,
     last_check: std::time::Instant,
 }
@@ -575,52 +587,90 @@ impl DailyRollingWriter {
             service_name,
             current_file: None,
             current_date: String::new(),
+            current_size: 0,
+            rotate_seq: 0,
+            pending_rotate: false,
             writes_since_check: 0,
             last_check: std::time::Instant::now(),
         }
     }
-    fn ensure_open_for_today(&mut self) -> io::Result<()> {
+    fn open_active_file(&mut self, today: String) -> io::Result<()> {
+        let path = self.log_dir.join(format!("{}.log", self.service_name));
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        self.current_file = Some(BufWriter::with_capacity(LOG_BUF_WRITER_CAPACITY, file));
+        self.current_date = today;
+        self.current_size = size;
+        self.pending_rotate = false;
+        Ok(())
+    }
+    fn rotate_current_file(&mut self, today: String) -> io::Result<()> {
+        if let Some(mut writer) = self.current_file.take() {
+            let _ = writer.flush();
+        }
+        let active_path = self.log_dir.join(format!("{}.log", self.service_name));
+        if active_path.exists() {
+            self.rotate_seq = self.rotate_seq.wrapping_add(1);
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+            let rotated_path = self.log_dir.join(format!(
+                "{}.{}-{:04}.log",
+                self.service_name, stamp, self.rotate_seq
+            ));
+            let _ = fs::rename(&active_path, &rotated_path);
+        }
+        self.open_active_file(today)
+    }
+    fn ensure_open(&mut self) -> io::Result<()> {
+        if self.current_file.is_none() {
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            return self.open_active_file(today);
+        }
+        if self.current_size >= MAX_LOG_FILE_BYTES {
+            self.pending_rotate = true;
+            return Ok(());
+        }
         self.writes_since_check += 1;
         if self.writes_since_check < 1000
             && self.last_check.elapsed() < std::time::Duration::from_secs(1)
-            && self.current_file.is_some()
         {
             return Ok(());
         }
         self.writes_since_check = 0;
         self.last_check = std::time::Instant::now();
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        if self.current_date == today && self.current_file.is_some() {
-            return Ok(());
+        if self.current_date != today {
+            self.pending_rotate = true;
         }
-        self.current_file = None;
-        let path = self.log_dir.join(format!("{}.log", self.service_name));
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        self.current_file = Some(file);
-        self.current_date = today;
         Ok(())
     }
 }
 impl io::Write for DailyRollingWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.ensure_open_for_today()?;
-        self.current_file
+        self.ensure_open()?;
+        let written = self
+            .current_file
             .as_mut()
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotConnected,
-                    "no file handle open after ensure_open_for_today",
+                    "no file handle open after ensure_open",
                 )
             })?
-            .write(buf)
+            .write(buf)?;
+        self.current_size = self.current_size.saturating_add(written as u64);
+        // Only rotate at a complete newline boundary so multi-write JSON lines are never split.
+        if (self.pending_rotate || self.current_size >= MAX_LOG_FILE_BYTES)
+            && buf.ends_with(b"\n")
+        {
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            let _ = self.rotate_current_file(today);
+        }
+        Ok(written)
     }
     fn flush(&mut self) -> io::Result<()> {
         match self.current_file.as_mut() {
-            Some(file) => file.sync_all(),
-            None => Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "no file handle open",
-            )),
+            Some(writer) => writer.flush(),
+            None => Ok(()),
         }
     }
 }
@@ -710,6 +760,62 @@ fn check_and_rotate_log(log_dir: &Path, basename: &str) {
         }
     }
 }
+fn is_rotated_log_shard(file_name: &str) -> bool {
+    if file_name.ends_with("-audit-fallback.jsonl") || file_name.ends_with("-panic.jsonl") {
+        return false;
+    }
+    let Some(stem) = file_name.strip_suffix(".log") else {
+        return false;
+    };
+    let Some((_, last_seg)) = stem.rsplit_once('.') else {
+        return false;
+    };
+    // Matches YYYY-MM-DD or YYYYMMDD-HHMMSS-mmm-seq
+    last_seg.len() >= 10 && last_seg.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
+}
+
+fn cleanup_rotated_logs(log_dir: &Path) {
+    let Ok(entries) = fs::read_dir(log_dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let max_age = Duration::from_secs(ROTATED_LOG_RETENTION_SECS);
+    let mut kept: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_rotated_log_shard(name) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if now.duration_since(mtime).unwrap_or_default() > max_age {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        kept.push((mtime, meta.len(), path));
+    }
+    let mut total_bytes: u64 = kept.iter().map(|(_, sz, _)| *sz).sum();
+    if total_bytes > ROTATED_LOG_DIR_MAX_BYTES {
+        kept.sort_by_key(|(mtime, _, _)| *mtime);
+        for (_, sz, path) in kept {
+            if total_bytes <= ROTATED_LOG_DIR_MAX_BYTES {
+                break;
+            }
+            if fs::remove_file(&path).is_ok() {
+                total_bytes = total_bytes.saturating_sub(sz);
+            }
+        }
+    }
+}
+
 fn collect_log_basenames(base_name: &str, routes: &[LogRoute]) -> Vec<String> {
     let mut basenames = vec![base_name.to_string()];
     for route in routes {

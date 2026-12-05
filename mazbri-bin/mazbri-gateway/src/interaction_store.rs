@@ -1,13 +1,42 @@
 use chrono::{DateTime, Utc};
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::{AttemptStatus, InteractionEvent};
+use serde::Deserialize;
 use sqlx::PgPool;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc};
 use tracing::{error, info, warn};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionStoreMode {
+    #[default]
+    Off,
+    ErrorsOnly,
+    All,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractionStoreConfig {
+    #[serde(default)]
+    pub mode: InteractionStoreMode,
+}
+
+static CURRENT_MODE: AtomicU8 = AtomicU8::new(0); // 0 = Off, 1 = ErrorsOnly, 2 = All
+
+pub fn set_mode(mode: InteractionStoreMode) {
+    let val = match mode {
+        InteractionStoreMode::Off => 0,
+        InteractionStoreMode::ErrorsOnly => 1,
+        InteractionStoreMode::All => 2,
+    };
+    CURRENT_MODE.store(val, Ordering::Release);
+    info!(?mode, "Configured gateway interaction_store mode");
+}
 
 const INTERACTION_QUEUE_CAPACITY: usize = 32_768;
 const INTERACTION_BATCH_MAX: usize = 128;
@@ -40,6 +69,18 @@ fn batcher() -> &'static InteractionBatcher {
 
 /// 将交互事件推入有界异步批写队列（请求热路径零克隆、零逐请求 `tokio::spawn`）。
 pub fn enqueue_interaction_event(pool: &Arc<PgPool>, event: InteractionEvent) {
+    match CURRENT_MODE.load(Ordering::Acquire) {
+        0 => return,
+        1 => {
+            if matches!(
+                event.final_status.as_deref(),
+                Some("success" | "ok" | "200")
+            ) {
+                return;
+            }
+        }
+        _ => {}
+    }
     PENDING_EVENTS.fetch_add(1, Ordering::AcqRel);
     let item = QueuedInteraction {
         pool: Arc::clone(pool),

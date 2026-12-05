@@ -50,6 +50,14 @@ pub struct UsageEventsConfig {
     pub produce_timeout_ms: u64,
     pub fetch_max_wait_ms: i32,
     pub fetch_max_bytes: i32,
+    /// Producer in-memory bounded queue capacity (response path enqueue).
+    pub queue_capacity: usize,
+    /// Producer side-channel capacity for events routed back to outbox on failure.
+    pub failed_capacity: usize,
+    /// Producer flush batch size per partition (default 256).
+    pub batch_max: usize,
+    /// Producer max linger duration before flushing a non-empty batch (ms, default 25).
+    pub linger_ms: u64,
 }
 
 impl Default for UsageEventsConfig {
@@ -65,6 +73,10 @@ impl Default for UsageEventsConfig {
             produce_timeout_ms: 2000,
             fetch_max_wait_ms: 200,
             fetch_max_bytes: 4 * 1024 * 1024,
+            queue_capacity: USAGE_EVENT_QUEUE_CAPACITY,
+            failed_capacity: USAGE_EVENT_FAILED_CAPACITY,
+            batch_max: USAGE_EVENT_BATCH_MAX,
+            linger_ms: USAGE_EVENT_LINGER_MS,
         }
     }
 }
@@ -103,7 +115,8 @@ impl UsageEventsConfig {
     }
 }
 
-/// Stable partition for a key (FNV-1a). The producer keys by `event_id`.
+/// Stable partition for a key (FNV-1a). The producer keys by `tenant_id` so same-tenant
+/// events stay affine to one consumer partition (minimizing `tenant_accounts` row lock contention).
 #[must_use]
 pub fn partition_for(key: &[u8], partitions: i32) -> i32 {
     let mut h: u32 = 0x811c_9dc5;
@@ -115,13 +128,13 @@ pub fn partition_for(key: &[u8], partitions: i32) -> i32 {
     i32::try_from(h % n).unwrap_or(0)
 }
 
-/// Bounded in-memory queue capacity for response-path enqueue.
+/// Default bounded in-memory queue capacity for response-path enqueue.
 const USAGE_EVENT_QUEUE_CAPACITY: usize = 32_768;
-/// Flush when this many events accumulate for a partition (or overall batch).
-const USAGE_EVENT_BATCH_MAX: usize = 64;
-/// Max time to wait for more events before flushing a non-empty batch.
-const USAGE_EVENT_LINGER: Duration = Duration::from_millis(2);
-/// Side channel for events that failed background produce (gateway drains → outbox).
+/// Default flush threshold per partition.
+const USAGE_EVENT_BATCH_MAX: usize = 256;
+/// Default max time to wait for more events before flushing a non-empty batch (ms).
+const USAGE_EVENT_LINGER_MS: u64 = 25;
+/// Default side channel for events that failed background produce (gateway drains → outbox).
 const USAGE_EVENT_FAILED_CAPACITY: usize = 16_384;
 
 #[derive(Clone)]
@@ -142,21 +155,27 @@ impl UsageEventProducer {
     pub async fn connect(cfg: &UsageEventsConfig) -> Result<UsageEventProducerHandles, String> {
         let partitions = cfg.partition_clients().await?;
         let timeout = Duration::from_millis(cfg.produce_timeout_ms.max(1));
-        let (tx, rx) = mpsc::channel(USAGE_EVENT_QUEUE_CAPACITY);
-        let (failed_tx, failed_rx) = mpsc::channel(USAGE_EVENT_FAILED_CAPACITY);
+        let queue_capacity = cfg.queue_capacity.max(64);
+        let failed_capacity = cfg.failed_capacity.max(64);
+        let batch_max = cfg.batch_max.max(1);
+        let linger = Duration::from_millis(cfg.linger_ms.max(1));
+        let (tx, rx) = mpsc::channel(queue_capacity);
+        let (failed_tx, failed_rx) = mpsc::channel(failed_capacity);
         info!(
             topic = %cfg.topic,
             partitions = partitions.len(),
-            queue_capacity = USAGE_EVENT_QUEUE_CAPACITY,
-            batch_max = USAGE_EVENT_BATCH_MAX,
-            linger_ms = USAGE_EVENT_LINGER.as_millis(),
-            "usage event producer connected (async batch, acks=all on flush)"
+            queue_capacity,
+            batch_max,
+            linger_ms = linger.as_millis(),
+            "usage event producer connected (async batch, tenant-keyed, acks=all on flush)"
         );
         tokio::spawn(run_batch_flusher(
             rx,
             failed_tx,
             Arc::new(partitions),
             timeout,
+            batch_max,
+            linger,
         ));
         Ok(UsageEventProducerHandles {
             producer: Self { tx },
@@ -178,22 +197,25 @@ impl UsageEventProducer {
     }
 }
 
-fn record_for_event(event: &UsageOutboxEvent, partitions: i32) -> Result<(usize, Record), String> {
-    let key = event.event_id.to_string().into_bytes();
+fn partition_index_for_event(event: &UsageOutboxEvent, partitions: i32) -> usize {
+    let p = partition_for(event.tenant_id.as_bytes(), partitions);
+    usize::try_from(p).unwrap_or(0)
+}
+
+fn record_for_event(event: &UsageOutboxEvent) -> Result<Record, String> {
+    let key = event.tenant_id.to_string().into_bytes();
     let value = serde_json::to_vec(event).map_err(|e| e.to_string())?;
     let mut headers = BTreeMap::new();
     headers.insert(
         "event_id".to_string(),
         event.event_id.to_string().into_bytes(),
     );
-    let record = Record {
-        key: Some(key.clone()),
+    Ok(Record {
+        key: Some(key),
         value: Some(value),
         headers,
         timestamp: Utc::now(),
-    };
-    let idx = usize::try_from(partition_for(&key, partitions)).unwrap_or(0);
-    Ok((idx, record))
+    })
 }
 
 async fn run_batch_flusher(
@@ -201,6 +223,8 @@ async fn run_batch_flusher(
     failed_tx: mpsc::Sender<UsageOutboxEvent>,
     partitions: Arc<Vec<Arc<PartitionClient>>>,
     timeout: Duration,
+    batch_max: usize,
+    linger_duration: Duration,
 ) {
     let partition_count = i32::try_from(partitions.len()).unwrap_or(1);
     // Per-partition pending events (preserve event for outbox fallback on produce failure).
@@ -230,21 +254,17 @@ async fn run_batch_flusher(
             break;
         };
 
-        let Ok((idx, _)) = record_for_event(&event, partition_count) else {
-            warn!(event_id = %event.event_id, "usage event serialize failed; routing to outbox");
-            let _ = failed_tx.try_send(event);
-            continue;
-        };
-        let idx = idx.min(pending.len().saturating_sub(1));
+        let idx = partition_index_for_event(&event, partition_count)
+            .min(pending.len().saturating_sub(1));
         pending[idx].push(event);
-        if pending[idx].len() >= USAGE_EVENT_BATCH_MAX {
+        if pending[idx].len() >= batch_max {
             let batch = std::mem::take(&mut pending[idx]);
             flush_partition(idx, batch, &partitions, timeout, &failed_tx).await;
             if pending.iter().all(Vec::is_empty) {
                 linger = None;
             }
         } else if linger.is_none() {
-            linger = Some(tokio::time::Instant::now() + USAGE_EVENT_LINGER);
+            linger = Some(tokio::time::Instant::now() + linger_duration);
         }
     }
 }
@@ -274,12 +294,11 @@ async fn flush_partition(
     if batch.is_empty() {
         return;
     }
-    let partition_count = i32::try_from(partitions.len()).unwrap_or(1);
     let mut records = Vec::with_capacity(batch.len());
     let mut kept = Vec::with_capacity(batch.len());
     for event in batch {
-        match record_for_event(&event, partition_count) {
-            Ok((_, record)) => {
+        match record_for_event(&event) {
+            Ok(record) => {
                 records.push(record);
                 kept.push(event);
             }
@@ -296,7 +315,7 @@ async fn flush_partition(
     let started = std::time::Instant::now();
     let result = tokio::time::timeout(
         timeout,
-        pc.produce(records, Compression::NoCompression),
+        pc.produce(records, Compression::Lz4),
     )
     .await;
     let ok = matches!(&result, Ok(Ok(_)));
@@ -608,7 +627,23 @@ async fn store_batch(
             "partition lock {lock_key} no longer held by pid {lock_pid}; batch fenced"
         ));
     }
-    let mut inserted = 0;
+    let mut event_ids = Vec::with_capacity(records.len());
+    let mut request_ids = Vec::with_capacity(records.len());
+    let mut tenant_ids = Vec::with_capacity(records.len());
+    let mut account_ids = Vec::with_capacity(records.len());
+    let mut product_ids = Vec::with_capacity(records.len());
+    let mut api_endpoints = Vec::with_capacity(records.len());
+    let mut http_methods = Vec::with_capacity(records.len());
+    let mut response_statuses = Vec::with_capacity(records.len());
+    let mut request_sizes = Vec::with_capacity(records.len());
+    let mut response_sizes = Vec::with_capacity(records.len());
+    let mut durations = Vec::with_capacity(records.len());
+    let mut unit_prices = Vec::with_capacity(records.len());
+    let mut billable_units = Vec::with_capacity(records.len());
+    let mut billable_amounts = Vec::with_capacity(records.len());
+    let mut billing_codes = Vec::with_capacity(records.len());
+    let mut trace_parents = Vec::with_capacity(records.len());
+
     for r in records {
         let Some(value) = r.record.value.as_deref() else {
             continue;
@@ -620,14 +655,71 @@ async fn store_batch(
                 continue;
             }
         };
-        let q =
-            crate::repository::queries::outbox_insert_query(&event).map_err(|e| e.to_string())?;
-        inserted += q
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?
-            .rows_affected();
+        if event.billing_result.amount < rust_decimal::Decimal::ZERO {
+            error!(partition, offset = r.offset, event_id = %event.event_id, "negative billable_amount skipped");
+            continue;
+        }
+        let Ok(units) = i64::try_from(event.billing_result.units) else {
+            error!(partition, offset = r.offset, event_id = %event.event_id, "billing units overflow skipped");
+            continue;
+        };
+        event_ids.push(event.event_id);
+        request_ids.push(event.request_id);
+        tenant_ids.push(event.tenant_id);
+        account_ids.push(event.account_id);
+        product_ids.push(event.product_id);
+        api_endpoints.push(event.api_endpoint);
+        http_methods.push(event.http_method);
+        response_statuses.push(i32::from(event.response_status));
+        request_sizes.push(event.request_size);
+        response_sizes.push(event.response_size);
+        durations.push(event.billing_service_duration_ms);
+        unit_prices.push(event.billing_result.unit_price);
+        billable_units.push(units);
+        billable_amounts.push(event.billing_result.amount);
+        billing_codes.push(event.billing_code);
+        trace_parents.push(event.trace_parent);
     }
+
+    let inserted = if event_ids.is_empty() {
+        0
+    } else {
+        sqlx::query(
+            r"INSERT INTO usage_outbox (
+                event_id, request_id, tenant_id, account_id, product_id,
+                api_endpoint, http_method, response_status, request_size,
+                response_size, billing_service_duration_ms, unit_price,
+                billable_units, billable_amount, billing_code, trace_parent
+            )
+            SELECT * FROM UNNEST(
+                $1::uuid[], $2::varchar[], $3::uuid[], $4::uuid[], $5::varchar[],
+                $6::varchar[], $7::varchar[], $8::int4[], $9::bigint[],
+                $10::bigint[], $11::int4[], $12::numeric[],
+                $13::bigint[], $14::numeric[], $15::int2[], $16::varchar[]
+            )
+            ON CONFLICT (event_id) DO NOTHING",
+        )
+        .bind(&event_ids)
+        .bind(&request_ids)
+        .bind(&tenant_ids)
+        .bind(&account_ids)
+        .bind(&product_ids)
+        .bind(&api_endpoints)
+        .bind(&http_methods)
+        .bind(&response_statuses)
+        .bind(&request_sizes)
+        .bind(&response_sizes)
+        .bind(&durations)
+        .bind(&unit_prices)
+        .bind(&billable_units)
+        .bind(&billable_amounts)
+        .bind(&billing_codes)
+        .bind(&trace_parents)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected()
+    };
     sqlx::query(STORE_OFFSET_SQL)
         .bind(topic)
         .bind(partition)
@@ -678,9 +770,28 @@ mod tests {
     }
 
     #[test]
+    fn tenant_affinity_keeps_same_tenant_on_same_partition() {
+        let mut e1 = sample_event();
+        let mut e2 = sample_event();
+        e2.tenant_id = e1.tenant_id;
+        assert_eq!(
+            partition_index_for_event(&e1, 12),
+            partition_index_for_event(&e2, 12)
+        );
+        e1.event_id = uuid::Uuid::new_v4();
+        assert_eq!(
+            partition_index_for_event(&e1, 12),
+            partition_index_for_event(&e2, 12)
+        );
+    }
+
+    #[test]
     fn default_sink_is_outbox() {
         let c = UsageEventsConfig::default();
         assert!(!c.redpanda_enabled());
+        assert_eq!(c.batch_max, USAGE_EVENT_BATCH_MAX);
+        assert_eq!(c.linger_ms, USAGE_EVENT_LINGER_MS);
+        assert_eq!(c.queue_capacity, USAGE_EVENT_QUEUE_CAPACITY);
     }
 
     #[tokio::test]
@@ -713,7 +824,7 @@ mod tests {
     fn sample_event() -> UsageOutboxEvent {
         UsageOutboxEvent {
             event_id: uuid::Uuid::new_v4(),
-            request_id: uuid::Uuid::new_v4(),
+            request_id: uuid::Uuid::new_v4().to_string(),
             tenant_id: uuid::Uuid::new_v4(),
             account_id: None,
             product_id: Some("8000000001".into()),

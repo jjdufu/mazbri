@@ -165,7 +165,7 @@ pub struct TraceBillingParams {
 /// 一条请求的计费流水（outbox 事件与落账记录）。
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct TraceBillingRow {
-    pub request_id: Uuid,
+    pub request_id: String,
     pub event_id: Uuid,
     pub outbox_status: String,
     pub retry_count: i32,
@@ -182,12 +182,18 @@ pub struct TraceBillingRow {
     pub recorded_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-fn parse_request_ids(raw: &str) -> Result<Vec<Uuid>, String> {
+fn parse_request_ids(raw: &str) -> Result<Vec<String>, String> {
     let ids = raw
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| Uuid::parse_str(s).map_err(|_| format!("request_id 格式无效: {s}")))
+        .map(|s| {
+            if s.len() > 128 {
+                Err(format!("request_id 长度超限: {s}"))
+            } else {
+                Ok(s.to_string())
+            }
+        })
         .collect::<Result<Vec<_>, _>>()?;
     if ids.is_empty() {
         return Err("需要 request_ids".to_string());
@@ -204,13 +210,32 @@ pub async fn billing(pool: &PgPool, params: &TraceBillingParams) -> axum::respon
         Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e),
     };
     let rows = sqlx::query_as::<_, TraceBillingRow>(
-        "SELECT o.request_id, o.event_id, o.status::text AS outbox_status, o.retry_count, \
-                o.error_message, o.trace_parent, o.created_at, o.processed_at, \
-                r.id AS usage_record_id, COALESCE(r.product_id, o.product_id) AS product_id, \
-                r.billable_units, r.billable_amount::text AS billable_amount, \
-                r.charge_status, r.charged_at, r.recorded_at \
-         FROM usage_outbox o LEFT JOIN usage_records r ON r.event_id = o.event_id \
-         WHERE o.request_id = ANY($1) ORDER BY o.created_at",
+        "SELECT * FROM ( \
+            SELECT COALESCE(r.request_id, o.request_id) AS request_id, \
+                   COALESCE(r.event_id, o.event_id) AS event_id, \
+                   COALESCE(o.status::text, 'processed') AS outbox_status, \
+                   COALESCE(o.retry_count, 0) AS retry_count, \
+                   o.error_message, o.trace_parent, \
+                   COALESCE(o.created_at, r.recorded_at) AS created_at, \
+                   COALESCE(o.processed_at, r.recorded_at) AS processed_at, \
+                   r.id AS usage_record_id, COALESCE(r.product_id, o.product_id) AS product_id, \
+                   r.billable_units, r.billable_amount::text AS billable_amount, \
+                   r.charge_status, r.charged_at, r.recorded_at \
+            FROM usage_records r \
+            LEFT JOIN usage_outbox o ON o.event_id = r.event_id \
+            WHERE r.request_id = ANY($1) \
+            UNION ALL \
+            SELECT o.request_id, o.event_id, o.status::text AS outbox_status, \
+                   o.retry_count, o.error_message, o.trace_parent, \
+                   o.created_at, o.processed_at, \
+                   NULL::bigint AS usage_record_id, o.product_id, \
+                   o.billable_units, o.billable_amount::text AS billable_amount, \
+                   NULL::varchar AS charge_status, NULL::timestamptz AS charged_at, \
+                   NULL::timestamptz AS recorded_at \
+            FROM usage_outbox o \
+            WHERE o.request_id = ANY($1) \
+              AND NOT EXISTS (SELECT 1 FROM usage_records r WHERE r.event_id = o.event_id) \
+         ) combined ORDER BY created_at",
     )
     .bind(&ids)
     .fetch_all(pool)

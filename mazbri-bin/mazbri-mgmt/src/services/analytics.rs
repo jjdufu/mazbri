@@ -39,28 +39,28 @@ const RATELIMIT_ANALYTICS_SQL_HOUR: &str = "SELECT DATE_TRUNC('hour', created_at
      COUNT(*) FILTER (WHERE allowed = true) AS allowed_count, \
      COUNT(*) FILTER (WHERE allowed = false) AS denied_count, \
      COUNT(DISTINCT scope) AS unique_scopes, \
-     COUNT(DISTINCT counter_type) AS unique_counter_types \
+     COUNT(DISTINCT reason) AS unique_counter_types \
      FROM rate_limit_events WHERE tenant_id = ";
 const RATELIMIT_ANALYTICS_SQL_DAY: &str = "SELECT DATE_TRUNC('day', created_at) AS period, \
      COUNT(*) AS total_checks, \
      COUNT(*) FILTER (WHERE allowed = true) AS allowed_count, \
      COUNT(*) FILTER (WHERE allowed = false) AS denied_count, \
      COUNT(DISTINCT scope) AS unique_scopes, \
-     COUNT(DISTINCT counter_type) AS unique_counter_types \
+     COUNT(DISTINCT reason) AS unique_counter_types \
      FROM rate_limit_events WHERE tenant_id = ";
 const RATELIMIT_ANALYTICS_SQL_WEEK: &str = "SELECT DATE_TRUNC('week', created_at) AS period, \
      COUNT(*) AS total_checks, \
      COUNT(*) FILTER (WHERE allowed = true) AS allowed_count, \
      COUNT(*) FILTER (WHERE allowed = false) AS denied_count, \
      COUNT(DISTINCT scope) AS unique_scopes, \
-     COUNT(DISTINCT counter_type) AS unique_counter_types \
+     COUNT(DISTINCT reason) AS unique_counter_types \
      FROM rate_limit_events WHERE tenant_id = ";
 const RATELIMIT_ANALYTICS_SQL_MONTH: &str = "SELECT DATE_TRUNC('month', created_at) AS period, \
      COUNT(*) AS total_checks, \
      COUNT(*) FILTER (WHERE allowed = true) AS allowed_count, \
      COUNT(*) FILTER (WHERE allowed = false) AS denied_count, \
      COUNT(DISTINCT scope) AS unique_scopes, \
-     COUNT(DISTINCT counter_type) AS unique_counter_types \
+     COUNT(DISTINCT reason) AS unique_counter_types \
      FROM rate_limit_events WHERE tenant_id = ";
 fn select_usage_sql_template(group_by: Option<&str>) -> &'static str {
     match group_by {

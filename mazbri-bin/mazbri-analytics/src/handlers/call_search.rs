@@ -189,7 +189,7 @@ fn stage_lookup_key(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(|v| {
-            mazbri_analytics::greptimedb::traces::validate_trace_id(v)
+            mazbri_analytics::clickhouse::traces::validate_trace_id(v)
                 .map_err(|e| invalid("invalid_trace_id", e))
         })
         .transpose()?;

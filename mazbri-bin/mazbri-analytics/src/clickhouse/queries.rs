@@ -529,14 +529,27 @@ pub fn build_upstream_usage_summary_bound(
     })
 }
 
-/// 窗口 `[start, end)`（Unix 秒，UTC）内全量有调用去重 `product_id` 集合（`FINAL` 去重，无 `LIMIT` 截断）。
+/// 窗口 `[start, end)`（Unix 秒，UTC）内全量有调用去重 `product_id` 集合（走预聚合表 `req_agg_1m` / `req_agg_1h`）。
+#[must_use]
+pub const fn build_active_products_sql_for_span(span_secs: i64) -> &'static str {
+    if span_secs <= 86_400 {
+        "SELECT DISTINCT toString(product_id) AS product_id \
+         FROM req_agg_1m \
+         WHERE product_id != '' \
+           AND ts_1m >= toStartOfMinute(toDateTime(?, 'UTC')) \
+           AND ts_1m <= toStartOfMinute(toDateTime(?, 'UTC'))"
+    } else {
+        "SELECT DISTINCT toString(product_id) AS product_id \
+         FROM req_agg_1h \
+         WHERE product_id != '' \
+           AND ts_1h >= toStartOfHour(toDateTime(?, 'UTC')) \
+           AND ts_1h <= toStartOfHour(toDateTime(?, 'UTC'))"
+    }
+}
+
 #[must_use]
 pub const fn build_active_products_sql() -> &'static str {
-    "SELECT DISTINCT toString(product_id) AS product_id \
-     FROM request_logs FINAL \
-     WHERE event_target = 'gateway' AND product_id != '' \
-       AND timestamp >= toDateTime(?, 'UTC') \
-       AND timestamp < toDateTime(?, 'UTC')"
+    build_active_products_sql_for_span(3600)
 }
 
 /// 按整点小时（UTC）分桶的上游用量聚合 SQL（左闭右开 `[start_unix, end_unix)` + 原生 `.bind(...)`）。

@@ -146,7 +146,7 @@ pub fn build_scope_breakdown_query(
     end_time: Option<i64>,
 ) -> Qb {
     let mut builder = QueryBuilder::new(
-        "SELECT scope, counter_type, COUNT(*) AS total_checks, \
+        "SELECT scope, COALESCE(reason, 'unknown') AS counter_type, COUNT(*) AS total_checks, \
          COUNT(*) FILTER (WHERE allowed = true) AS allowed_count, \
          COUNT(*) FILTER (WHERE allowed = false) AS denied_count \
          FROM rate_limit_events WHERE tenant_id = ",
@@ -162,7 +162,7 @@ pub fn build_scope_breakdown_query(
         builder.push_bind(end);
         builder.push(")");
     }
-    builder.push(" GROUP BY scope, counter_type ORDER BY total_checks DESC");
+    builder.push(" GROUP BY scope, COALESCE(reason, 'unknown') ORDER BY total_checks DESC");
     builder
 }
 #[must_use]

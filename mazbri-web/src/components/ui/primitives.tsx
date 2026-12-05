@@ -1356,6 +1356,7 @@ export function Pagination({
   page,
   pageSize,
   total,
+  hasMore,
   onPageChange,
   pageSizeOptions = DEFAULT_PAGE_SIZE_OPTIONS,
   onPageSizeChange,
@@ -1364,6 +1365,7 @@ export function Pagination({
   page: number;
   pageSize: number;
   total: number;
+  hasMore?: boolean;
   onPageChange: (nextPage: number) => void;
   pageSizeOptions?: readonly number[];
   onPageSizeChange?: (nextPageSize: number) => void;
@@ -1373,8 +1375,10 @@ export function Pagination({
   const safeSize = Math.max(1, pageSize);
   const totalPages = Math.max(1, Math.ceil(total / safeSize));
   const formattedTotal = total.toLocaleString();
+  const hasMoreMode = hasMore === true;
+  const approxTotal = Math.max(total - 1, page * safeSize).toLocaleString();
 
-  if (total < 20) return null;
+  if (total < 20 && !hasMoreMode && page <= 1) return null;
 
   const sizeItems: SelectOptionItem[] | null =
     pageSizeOptions && onPageSizeChange
@@ -1385,6 +1389,8 @@ export function Pagination({
         }))
       : null;
 
+  const nextDisabled = hasMore !== undefined ? !hasMore : page >= totalPages;
+
   return (
     <div
       className={cn(
@@ -1393,10 +1399,15 @@ export function Pagination({
       )}
     >
       <span className="tabular-nums">
-        {tx(
-          `共 ${formattedTotal} 条 · 第 ${page} / ${totalPages} 页`,
-          `${formattedTotal} items · Page ${page} of ${totalPages}`,
-        )}
+        {hasMoreMode
+          ? tx(
+              `共 ${approxTotal}+ 条 · 第 ${page} 页`,
+              `${approxTotal}+ items · Page ${page}`,
+            )
+          : tx(
+              `共 ${formattedTotal} 条 · 第 ${page} / ${totalPages} 页`,
+              `${formattedTotal} items · Page ${page} of ${totalPages}`,
+            )}
       </span>
       <div className="flex items-center gap-1.5">
         {sizeItems && onPageSizeChange && (
@@ -1427,7 +1438,7 @@ export function Pagination({
           type="button"
           variant="outline"
           size="md"
-          disabled={page >= totalPages}
+          disabled={nextDisabled}
           onClick={() => onPageChange(page + 1)}
         >
           {tx("下一页", "Next")}

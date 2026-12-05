@@ -43,7 +43,7 @@ impl Default for AnalyticsClientConfig {
             url: String::new(),
             internal_token: String::new(),
             connect_timeout_secs: 5,
-            read_timeout_secs: 10,
+            read_timeout_secs: 35,
             write_timeout_secs: 5,
             retry_after_secs: 5,
         }
@@ -53,7 +53,10 @@ impl Default for AnalyticsClientConfig {
 /// 调用 analytics 的失败分类。`Display` 不含内部 URL，可安全写入日志与持久化字段。
 #[derive(Debug, thiserror::Error)]
 pub enum AnalyticsError {
-    /// 连接失败、超时、DNS 等：analytics 未就绪。
+    /// 查询超时（客户端读超时或上游返回 504）。
+    #[error("analytics 查询超时: {detail}")]
+    Timeout { detail: String },
+    /// 连接失败、DNS 等：analytics 未就绪。
     #[error("analytics 不可达: {source}")]
     Unavailable {
         #[source]
@@ -73,6 +76,8 @@ pub enum AnalyticsError {
 
 pub type AnalyticsResult<T> = Result<T, AnalyticsError>;
 
+/// 前端可见的错误码：analytics 查询超时。
+pub const ANALYTICS_TIMEOUT_CODE: &str = "ANALYTICS_TIMEOUT";
 /// 前端可见的错误码：analytics 不可达。
 pub const ANALYTICS_UNAVAILABLE_CODE: &str = "ANALYTICS_UNAVAILABLE";
 /// 前端可见的错误码：analytics 响应异常（非 JSON 或 5xx）。
@@ -83,18 +88,28 @@ impl AnalyticsError {
     #[must_use]
     pub fn status(&self) -> StatusCode {
         match self {
+            Self::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,
             Self::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::Upstream { status, .. } if status.is_client_error() => *status,
             Self::BadResponse { .. } | Self::Upstream { .. } => StatusCode::BAD_GATEWAY,
         }
     }
 
-    /// 统一的前端响应：不可达 → 503 + `Retry-After`；非 JSON / 5xx → 502；4xx 原样透传。
+    /// 统一的前端响应：超时 → 504；不可达 → 503 + `Retry-After`；非 JSON / 5xx → 502；4xx 原样透传。
     /// 只返回中文提示，不带内部 URL 与错误链（细节写日志）。
     #[must_use]
     pub fn into_response(self, what: &str) -> Response {
         let status = self.status();
         match &self {
+            Self::Timeout { .. } => {
+                tracing::warn!(error = %self, what, "analytics 查询超时");
+                crate::response::coded_err(
+                    status,
+                    ANALYTICS_TIMEOUT_CODE,
+                    format!("{what}超时，请缩小时间范围后重试"),
+                    &serde_json::json!({}),
+                )
+            }
             Self::Upstream { status: up, body } if up.is_client_error() => {
                 tracing::info!(%up, what, "analytics 拒绝请求，透传 4xx");
                 let message = body
@@ -432,18 +447,39 @@ impl AnalyticsHttpClient {
         if let Some(ref token) = self.internal_token {
             req = req.header(INTERNAL_TOKEN_HEADER, token.clone());
         }
-        let unavailable = |e: reqwest::Error| AnalyticsError::Unavailable {
-            source: e.without_url(),
-            retry_after_secs: self.retry_after_secs,
+        let map_transport_err = |e: reqwest::Error| {
+            let clean = e.without_url();
+            if clean.is_timeout() {
+                AnalyticsError::Timeout {
+                    detail: clean.to_string(),
+                }
+            } else {
+                AnalyticsError::Unavailable {
+                    source: clean,
+                    retry_after_secs: self.retry_after_secs,
+                }
+            }
         };
-        let resp = req.send().await.map_err(unavailable)?;
+        let resp = req.send().await.map_err(map_transport_err)?;
         let status = resp.status();
-        let bytes = resp.bytes().await.map_err(unavailable)?;
+        let bytes = resp.bytes().await.map_err(map_transport_err)?;
         classify_response(status, &bytes)
     }
 }
 
 fn classify_response(status: StatusCode, bytes: &[u8]) -> AnalyticsResult<serde_json::Value> {
+    if status == StatusCode::GATEWAY_TIMEOUT {
+        let detail = serde_json::from_slice::<serde_json::Value>(bytes)
+            .ok()
+            .and_then(|v| {
+                v.get("message")
+                    .or_else(|| v.get("error"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "upstream 504 gateway timeout".to_string());
+        return Err(AnalyticsError::Timeout { detail });
+    }
     let body: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| AnalyticsError::BadResponse { status })?;
     if status.is_success() {

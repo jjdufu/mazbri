@@ -39,6 +39,7 @@ urlencoding = { workspace = true }
 clickhouse = { workspace = true }
 uuid = { workspace = true }
 lettre = { workspace = true }
+moka = { workspace = true, features = ["future"] }
 
 [lints]
 workspace = true

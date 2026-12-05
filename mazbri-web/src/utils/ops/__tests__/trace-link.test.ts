@@ -48,11 +48,12 @@ test("buildTraceSearchRoute points to /ops/traffic?tab=traces", () => {
   );
 });
 
-test("canDrillToTrace blocks non-admin and >7d expired traces", () => {
+test("canDrillToTrace blocks non-admin and >3d expired traces", () => {
   const nowMs = 1_800_000_000_000;
   const freshMs = nowMs - 3600_000;
   const expiredMs = nowMs - TRACE_RETENTION_MS - 1_000;
 
+  assert.equal(TRACE_RETENTION_MS, 3 * 86_400_000);
   assert.equal(isTraceExpired(freshMs, nowMs), false);
   assert.equal(isTraceExpired(expiredMs, nowMs), true);
 

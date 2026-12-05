@@ -188,7 +188,8 @@ pub async fn billing_funnel_pg(
 ) -> Result<BillingFunnelPg, BillingError> {
     let end = Utc::now();
     let start = range.since(end);
-    let (outbox, queue, ledger, failures) = tokio::try_join!(
+    let long_window = matches!(range, OpsRange::D7 | OpsRange::D30);
+    let (outbox, queue, ledger, failures, usage_totals) = tokio::try_join!(
         async {
             repo::outbox_by_status(pool, start)
                 .await
@@ -209,10 +210,32 @@ pub async fn billing_funnel_pg(
                 .await
                 .map_err(db_err("charge_failures"))
         },
+        async {
+            if long_window {
+                sqlx::query_as::<_, (i64, i64)>(
+                    "SELECT COUNT(*), COUNT(*) FILTER (WHERE billable_amount > 0) \
+                     FROM usage_records WHERE recorded_at >= $1",
+                )
+                .bind(start)
+                .fetch_one(pool)
+                .await
+                .map(Some)
+                .map_err(db_err("usage_records"))
+            } else {
+                Ok(None)
+            }
+        },
     )?;
+    let (outbox_total, queue_total) = match usage_totals {
+        Some((recorded_total, billable_total)) => (
+            recorded_total.max(total(&outbox)),
+            billable_total.max(total(&queue)),
+        ),
+        None => (total(&outbox), total(&queue)),
+    };
     let stages = funnel_stages(
-        total(&outbox),
-        total(&queue),
+        outbox_total,
+        queue_total,
         ledger,
         failed_statuses(&outbox),
         failed_statuses(&queue),

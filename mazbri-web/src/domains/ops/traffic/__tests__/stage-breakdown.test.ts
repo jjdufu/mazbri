@@ -92,9 +92,9 @@ test("formatUsAsMs formats microsecond latencies to 2 decimal ms", () => {
   assert.equal(formatUsAsMs(null), "0.00 ms");
 });
 
-test("7-day trace retention guard blocks expired rows and non-admin roles", () => {
+test("3-day trace retention guard blocks expired rows and non-admin roles", () => {
   const now = 1_800_000_000_000;
-  assert.equal(canDrillToTrace(now - 6 * 86400_000, true, now), true);
+  assert.equal(canDrillToTrace(now - 2 * 86400_000, true, now), true);
   assert.equal(
     canDrillToTrace(now - TRACE_RETENTION_MS - 60_000, true, now),
     false,

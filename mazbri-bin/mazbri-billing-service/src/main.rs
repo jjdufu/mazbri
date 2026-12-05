@@ -44,6 +44,105 @@ async fn main() -> Result<()> {
             db.clone()
         };
         let admin_state = runtime.start_admin(&runtime.ctx.config.admin, Some(db.clone()))?;
+        let cleanup_cfg = runtime.ctx.config.cleanup.clone();
+        if cleanup_cfg.enabled {
+            let cleanup_db = db.clone();
+            tracing::info!(
+                interval_secs = cleanup_cfg.interval_secs,
+                outbox_retention_secs = cleanup_cfg.outbox_retention_secs,
+                charge_queue_retention_secs = cleanup_cfg.charge_queue_retention_secs,
+                batch_size = cleanup_cfg.batch_size,
+                "Billing terminal queue cleanup task started"
+            );
+            tokio::spawn(async move {
+                let mut interval =
+                    tokio::time::interval(std::time::Duration::from_secs(cleanup_cfg.interval_secs));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let outbox_ret = i64::try_from(cleanup_cfg.outbox_retention_secs).unwrap_or(i64::MAX);
+                let queue_ret =
+                    i64::try_from(cleanup_cfg.charge_queue_retention_secs).unwrap_or(i64::MAX);
+                let batch_limit = cleanup_cfg.batch_size;
+                let batch_limit_u64 = u64::try_from(batch_limit).unwrap_or(5000);
+                loop {
+                    interval.tick().await;
+                    let mut outbox_deleted: u64 = 0;
+                    loop {
+                        let res = sqlx::query(
+                            r"
+                            DELETE FROM mazbri_billing.usage_outbox
+                            WHERE id IN (
+                                SELECT id FROM mazbri_billing.usage_outbox
+                                WHERE status = 'processed'
+                                  AND processed_at < NOW() - make_interval(secs => $1::double precision)
+                                ORDER BY processed_at ASC
+                                LIMIT $2 FOR UPDATE SKIP LOCKED
+                            )
+                            ",
+                        )
+                        .bind(outbox_ret)
+                        .bind(batch_limit)
+                        .execute(&*cleanup_db)
+                        .await;
+                        match res {
+                            Ok(done) => {
+                                let n = done.rows_affected();
+                                outbox_deleted += n;
+                                if n < batch_limit_u64 {
+                                    break;
+                                }
+                                tokio::task::yield_now().await;
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "usage_outbox cleanup batch failed");
+                                break;
+                            }
+                        }
+                    }
+                    let mut queue_deleted: u64 = 0;
+                    loop {
+                        let res = sqlx::query(
+                            r"
+                            DELETE FROM mazbri_billing.usage_charge_queue
+                            WHERE id IN (
+                                SELECT id FROM mazbri_billing.usage_charge_queue
+                                WHERE status = 'completed'
+                                  AND processed_at < NOW() - make_interval(secs => $1::double precision)
+                                ORDER BY processed_at ASC
+                                LIMIT $2 FOR UPDATE SKIP LOCKED
+                            )
+                            ",
+                        )
+                        .bind(queue_ret)
+                        .bind(batch_limit)
+                        .execute(&*cleanup_db)
+                        .await;
+                        match res {
+                            Ok(done) => {
+                                let n = done.rows_affected();
+                                queue_deleted += n;
+                                if n < batch_limit_u64 {
+                                    break;
+                                }
+                                tokio::task::yield_now().await;
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "usage_charge_queue cleanup batch failed");
+                                break;
+                            }
+                        }
+                    }
+                    if outbox_deleted > 0 || queue_deleted > 0 {
+                        tracing::info!(
+                            outbox_deleted,
+                            queue_deleted,
+                            outbox_retention_secs = cleanup_cfg.outbox_retention_secs,
+                            charge_queue_retention_secs = cleanup_cfg.charge_queue_retention_secs,
+                            "Cleaned up terminal billing queue rows"
+                        );
+                    }
+                }
+            });
+        }
         mazbri_billing::register_billing_metrics()
             .map_err(|e| anyhow::anyhow!("Failed to register billing metrics: {e}"))?;
         tracing::info!("计费指标已注册");

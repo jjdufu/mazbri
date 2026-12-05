@@ -22,7 +22,10 @@ import { fetchCallStages } from "@/api/call-monitor";
 import { fetchTrace, fetchTraceBilling } from "@/api/traces";
 import { useT } from "@/locales";
 import { useThemeStore } from "@/stores/theme";
-import type { CallStageAccessRow } from "@/types/api/call-monitor";
+import type {
+  CallStageAccessRow,
+  CallStageEntry,
+} from "@/types/api/call-monitor";
 import type {
   LinkedSpan,
   TraceBillingRow,
@@ -44,6 +47,7 @@ import {
 } from "@/utils/ops/opsRoutes";
 import { showErrorToast } from "@/utils/ui/message-guard";
 import { toLocationHref } from "../shared/opsHelpers";
+import { StageBreakdown } from "../traffic/StageBreakdown";
 import { formatUsAsMs } from "../traffic/stage-breakdown";
 import { TraceAttributionBar } from "./TraceAttributionBar";
 import { TraceJourneyView } from "./TraceJourneyView";
@@ -166,6 +170,7 @@ export function TraceDetailPage() {
 
   const [callsLoading, setCallsLoading] = useState(false);
   const [calls, setCalls] = useState<CallStageAccessRow[]>([]);
+  const [stages, setStages] = useState<CallStageEntry[]>([]);
   const [billingLoading, setBillingLoading] = useState(false);
   const [billing, setBilling] = useState<TraceBillingRow[]>([]);
   const [billingError, setBillingError] = useState("");
@@ -205,6 +210,8 @@ export function TraceDetailPage() {
     setScaleMode("linear");
     setLoading(true);
     setCallsLoading(true);
+    setCalls([]);
+    setStages([]);
     setBilling([]);
     setBillingError("");
 
@@ -239,6 +246,7 @@ export function TraceDetailPage() {
         if (mine !== seqRef.current || ctrl.signal.aborted) return;
         const rows = res.calls ?? [];
         setCalls(rows);
+        setStages(res.stages ?? []);
         const ids = [...new Set(rows.map((c) => c.request_id).filter(Boolean))];
         if (ids.length > 0) {
           setBillingLoading(true);
@@ -263,7 +271,10 @@ export function TraceDetailPage() {
           }
         }
       } catch {
-        if (mine === seqRef.current) setCalls([]);
+        if (mine === seqRef.current) {
+          setCalls([]);
+          setStages([]);
+        }
       } finally {
         if (mine === seqRef.current) setCallsLoading(false);
       }
@@ -471,8 +482,57 @@ export function TraceDetailPage() {
     );
   };
 
+  const primaryFallbackCall = useMemo(
+    () =>
+      calls.find((c) => c.target === "gateway") ??
+      calls[0] ??
+      null,
+    [calls],
+  );
+
   const metaItems = useMemo<EntityDetailMetaItem[]>(() => {
-    if (!detail) return [];
+    if (!detail) {
+      if (!missing || !primaryFallbackCall) return [];
+      const fallbackItems: EntityDetailMetaItem[] = [
+        {
+          label: t("ops.traces.detail.startedAt"),
+          value: (
+            <span className="font-mono-tech tabular-nums">
+              {formatDateTime(primaryFallbackCall.timestamp)}
+            </span>
+          ),
+        },
+      ];
+      if (primaryFallbackCall.tenant_code) {
+        fallbackItems.push({
+          label: t("ops.traces.form.tenant"),
+          value: (
+            <span className="font-mono-tech">
+              {primaryFallbackCall.tenant_code}
+            </span>
+          ),
+        });
+      }
+      if (primaryFallbackCall.supplier_code) {
+        fallbackItems.push({
+          label: t("ops.calls.stages.columns.supplier"),
+          value: (
+            <span className="font-mono-tech">
+              {primaryFallbackCall.supplier_code}
+            </span>
+          ),
+        });
+      }
+      fallbackItems.push({
+        label: t("ops.traces.columns.duration"),
+        value: (
+          <span className="font-mono-tech tabular-nums">
+            {formatUsAsMs(primaryFallbackCall.duration_us)}
+          </span>
+        ),
+      });
+      return fallbackItems;
+    }
     const items: EntityDetailMetaItem[] = [
       {
         label: t("ops.traces.detail.startedAt"),
@@ -526,7 +586,7 @@ export function TraceDetailPage() {
       });
     }
     return items;
-  }, [detail, bizMeta, errorCount, t]);
+  }, [detail, missing, primaryFallbackCall, bizMeta, errorCount, t]);
 
   const logColumns = useMemo<DataTableColumn<CallStageAccessRow>[]>(
     () => [
@@ -685,19 +745,41 @@ export function TraceDetailPage() {
     [t],
   );
 
-  const httpStatusNum = bizMeta?.httpStatus ? Number(bizMeta.httpStatus) : NaN;
-  const headerBadge = bizMeta?.httpStatus ? (
-    <Badge
-      variant={
-        Number.isFinite(httpStatusNum) && httpStatusNum >= 400
-          ? "danger"
-          : "outline"
-      }
-      className="font-mono-tech"
-    >
-      HTTP {bizMeta.httpStatus}
-    </Badge>
-  ) : undefined;
+  const hasFallbackRecords = calls.length > 0 || stages.length > 0;
+  const expiredFallback = missing && !detail && hasFallbackRecords;
+  const bothEmpty = missing && !detail && !callsLoading && !hasFallbackRecords;
+
+  const httpStatusNum = bizMeta?.httpStatus
+    ? Number(bizMeta.httpStatus)
+    : expiredFallback && primaryFallbackCall
+      ? primaryFallbackCall.status_code
+      : NaN;
+  const statusDisplay = bizMeta?.httpStatus
+    ? bizMeta.httpStatus
+    : expiredFallback && primaryFallbackCall?.status_code
+      ? String(primaryFallbackCall.status_code)
+      : "";
+  const headerBadge = (
+    <>
+      {expiredFallback && (
+        <Badge variant="warning">
+          {t("ops.traces.fallback.expiredBadge")}
+        </Badge>
+      )}
+      {statusDisplay && (
+        <Badge
+          variant={
+            Number.isFinite(httpStatusNum) && httpStatusNum >= 400
+              ? "danger"
+              : "outline"
+          }
+          className="font-mono-tech"
+        >
+          HTTP {statusDisplay}
+        </Badge>
+      )}
+    </>
+  );
 
   const hasTechSection =
     Boolean(selected?.span_id) ||
@@ -715,25 +797,44 @@ export function TraceDetailPage() {
         void navigate(toLocationHref(buildTraceSearchRoute()))
       }
     >
-      {missing && (
-        <div className="flex items-start gap-2.5 rounded-lg border border-warning-border bg-warning-bg px-4 py-3 text-xs text-warning-fg">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <div className="space-y-0.5">
-            <div className="font-semibold">
-              {t("ops.traces.fallback.title")}
-            </div>
-            <div>{t("ops.traces.fallback.description")}</div>
-          </div>
-        </div>
-      )}
-
-      {loading && !detail ? (
-        <Card className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
+      {(loading || (missing && callsLoading)) && !detail ? (
+        <Card className="shrink-0 flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin text-primary" />
           <span>{t("layout.loading")}</span>
         </Card>
+      ) : bothEmpty ? (
+        <Card className="shrink-0 py-16">
+          <EmptyState
+            title={t("ops.traces.fallback.title")}
+            action={
+              <span className="text-xs text-muted-foreground">
+                {t("ops.traces.fallback.description")}
+              </span>
+            }
+          />
+        </Card>
+      ) : expiredFallback ? (
+        <Card className="shrink-0 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
+            <h3 className="text-xs font-semibold text-foreground">
+              {t("ops.traces.fallback.stageFallbackTitle")}
+            </h3>
+            <span className="inline-flex items-center gap-1.5 text-xs text-warning-fg">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>{t("ops.traces.fallback.expiredBadge")}</span>
+            </span>
+          </div>
+          <StageBreakdown
+            traceId={traceId}
+            requestId={primaryFallbackCall?.request_id}
+            timestamp={primaryFallbackCall?.timestamp}
+            totalDurationUs={primaryFallbackCall?.duration_us}
+            stages={stages}
+            calls={calls}
+          />
+        </Card>
       ) : detail ? (
-        <Card className="p-4 space-y-4 overflow-x-auto">
+        <Card className="shrink-0 p-4 space-y-4 overflow-x-auto">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-3.5">
             <div className="min-w-[260px] flex-1 max-w-[680px]">
               {breakdown && (
@@ -1059,7 +1160,7 @@ export function TraceDetailPage() {
       ) : null}
 
       {/* Related Logs & Billing */}
-      <Card className="overflow-hidden">
+      <Card className="shrink-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 pt-2">
           <h3 className="text-xs font-semibold text-foreground pb-1.5">
             {t("ops.traces.detail.relatedRecords")}

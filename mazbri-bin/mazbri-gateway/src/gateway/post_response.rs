@@ -162,11 +162,10 @@ pub(crate) fn build_usage_event(ctx: &UsageChargeContext<'_>) -> (UsageOutboxEve
     let billable = billing_code.default_billable() && !ctx.from_cbpro_fallback;
     let calculator = build_billing_calculator(ctx.product_detail);
     let calc_result = calculator.calculate_call();
-    let request_uuid = Uuid::parse_str(ctx.request_id).unwrap_or_else(|_| Uuid::now_v7());
     let event_id = ctx.idempotency_epoch_id.unwrap_or(ctx.interaction_event_id);
     let event = UsageOutboxEvent {
         event_id,
-        request_id: request_uuid,
+        request_id: ctx.request_id.to_string(),
         tenant_id: ctx.tenant_id,
         account_id: None,
         product_id: Some(ctx.req.product_id.clone()),
@@ -301,10 +300,10 @@ pub(crate) async fn deliver_usage_event(
 
 static DEFERRED_TX: OnceLock<mpsc::Sender<UsageOutboxEvent>> = OnceLock::new();
 static INFLIGHT_POST_TASKS: AtomicUsize = AtomicUsize::new(0);
-static DEFERRED_PENDING: LazyLock<Mutex<HashMap<Uuid, (Uuid, Decimal)>>> =
+static DEFERRED_PENDING: LazyLock<Mutex<HashMap<Uuid, (String, Decimal)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn pending_lock() -> std::sync::MutexGuard<'static, HashMap<Uuid, (Uuid, Decimal)>> {
+fn pending_lock() -> std::sync::MutexGuard<'static, HashMap<Uuid, (String, Decimal)>> {
     DEFERRED_PENDING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -338,8 +337,8 @@ pub async fn drain_on_shutdown(timeout: Duration) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let (inflight, _) = outstanding_charges();
-    let remaining: Vec<(Uuid, (Uuid, Decimal))> =
-        pending_lock().iter().map(|(k, v)| (*k, *v)).collect();
+    let remaining: Vec<(Uuid, (String, Decimal))> =
+        pending_lock().iter().map(|(k, v)| (*k, v.clone())).collect();
     for (event_id, (request_id, amount)) in &remaining {
         error!(
             event_id = %event_id,
@@ -387,7 +386,7 @@ pub(crate) fn defer_usage_event(service: &Arc<BillingService>, event: UsageOutbo
     });
     pending_lock().insert(
         event.event_id,
-        (event.request_id, event.billing_result.amount),
+        (event.request_id.clone(), event.billing_result.amount),
     );
     if let Err(error) = sender.try_send(event) {
         let event = match error {

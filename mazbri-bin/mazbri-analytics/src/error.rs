@@ -13,6 +13,8 @@ pub enum AnalyticsError {
     GreptimeDB(String),
     #[error("ClickHouse 错误: {0}")]
     ClickHouse(String),
+    #[error("查询超时: {0}")]
+    QueryTimeout(String),
     #[error("配置错误: {0}")]
     Config(String),
     #[error("HTTP 请求失败: {0}")]
@@ -22,6 +24,7 @@ pub type Result<T> = std::result::Result<T, AnalyticsError>;
 impl ErrorResponse for AnalyticsError {
     fn status_code(&self) -> StatusCode {
         core_error_response_match!(self, status_code, {
+            Self::QueryTimeout(_) => StatusCode::GATEWAY_TIMEOUT,
             Self::GreptimeDB(_) | Self::ClickHouse(_) | Self::Config(_) | Self::Http(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
@@ -29,6 +32,7 @@ impl ErrorResponse for AnalyticsError {
     }
     fn error_code(&self) -> &'static str {
         core_error_response_match!(self, error_code, {
+            Self::QueryTimeout(_) => "QUERY_TIMEOUT",
             Self::GreptimeDB(_) | Self::ClickHouse(_) => error_codes::DATABASE_ERROR,
             Self::Config(_) => error_codes::CONFIG_ERROR,
             Self::Http(_) => error_codes::NETWORK_ERROR,
@@ -41,6 +45,7 @@ impl ErrorResponse for AnalyticsError {
     }
     fn safe_message(&self) -> String {
         core_error_response_match!(self, safe_message, {
+            Self::QueryTimeout(_) => "查询超时，请缩小时间范围后重试".to_string(),
             Self::GreptimeDB(_) | Self::ClickHouse(_) => "数据库查询失败".to_string(),
             Self::Config(_) => "配置错误".to_string(),
             Self::Http(_) => "网络请求失败".to_string(),

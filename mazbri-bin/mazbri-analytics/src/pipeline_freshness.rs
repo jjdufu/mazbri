@@ -14,6 +14,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 const INTERVAL: Duration = Duration::from_secs(30);
+/// 优先探测的近 5 分钟窗口（秒）。
+const FAST_LOOKBACK_SECS: u64 = 300;
 /// 扫描窗口与新鲜度上限（秒）。
 const LOOKBACK_SECS: u64 = 86_400;
 
@@ -35,33 +37,39 @@ pub fn register_pipeline_freshness_metrics() -> Result<(), prometheus::Error> {
     register_collector_once(&REGISTRY, Box::new(PIPELINE_FRESHNESS_SECONDS.clone()))
 }
 
+/// ClickHouse 关键表（按时间列 `timestamp` 探测）。
+const CH_TABLES: &[&str] = &["request_logs", "otel_traces"];
+
 /// Greptime 关键表：（库, 表, 时间列）。指标表选所有服务恒有的进程指标，不依赖业务流量。
-const GREPTIME_TABLES: &[(&str, &str, &str)] = &[
-    (
-        "mazbri_metrics",
-        "process_resident_memory_bytes",
-        "greptime_timestamp",
-    ),
-    ("mazbri_traces", "opentelemetry_traces", "timestamp"),
-];
+const GREPTIME_TABLES: &[(&str, &str, &str)] = &[(
+    "mazbri_metrics",
+    "process_resident_memory_bytes",
+    "greptime_timestamp",
+)];
 
 #[derive(clickhouse::Row, Deserialize)]
 struct AgeRow {
+    cnt: u64,
     age: u64,
 }
 
-fn ch_request_logs_sql() -> String {
+fn ch_table_sql(table: &str, lookback_secs: u64) -> String {
     format!(
-        "SELECT toUInt64(least({LOOKBACK_SECS}, greatest(0, dateDiff('second', max(timestamp), now())))) AS age \
-         FROM request_logs WHERE timestamp > now() - INTERVAL {LOOKBACK_SECS} SECOND"
+        "SELECT count() AS cnt, \
+         toUInt64(least({LOOKBACK_SECS}, greatest(0, dateDiff('second', max(timestamp), now())))) AS age \
+         FROM {table} WHERE timestamp > now() - INTERVAL {lookback_secs} SECOND"
+    )
+}
+
+fn greptime_sql_window(db: &str, table: &str, ts: &str, lookback_secs: u64) -> String {
+    format!(
+        "SELECT now() - max({ts}) AS age FROM {db}.{table} \
+         WHERE {ts} > now() - INTERVAL '{lookback_secs} seconds'"
     )
 }
 
 fn greptime_sql(db: &str, table: &str, ts: &str) -> String {
-    format!(
-        "SELECT now() - max({ts}) AS age FROM {db}.{table} \
-         WHERE {ts} > now() - INTERVAL '{LOOKBACK_SECS} seconds'"
-    )
+    greptime_sql_window(db, table, ts, LOOKBACK_SECS)
 }
 
 /// Greptime 返回的 Duration 为纳秒整数；空窗口为 null。
@@ -72,21 +80,60 @@ fn age_from_nanos(value: Option<&serde_json::Value>) -> f64 {
         .map_or(cap, |nanos| (i64_to_f64(nanos.max(0)) / 1e9).min(cap))
 }
 
-async fn ch_age(ch: &ClickHouseClient) -> f64 {
-    match ch.execute_query::<AgeRow>(&ch_request_logs_sql()).await {
+async fn ch_table_age(ch: &ClickHouseClient, table: &str) -> f64 {
+    let fast_sql = ch_table_sql(table, FAST_LOOKBACK_SECS);
+    match ch.execute_query::<AgeRow>(&fast_sql).await {
+        Ok(rows) => {
+            if let Some(row) = rows.first()
+                && row.cnt > 0
+            {
+                return u64_to_f64(row.age);
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, table, "pipeline freshness: clickhouse fast probe failed");
+            return u64_to_f64(LOOKBACK_SECS);
+        }
+    }
+    let full_sql = ch_table_sql(table, LOOKBACK_SECS);
+    match ch.execute_query::<AgeRow>(&full_sql).await {
         Ok(rows) => rows
             .first()
+            .filter(|r| r.cnt > 0)
             .map_or(u64_to_f64(LOOKBACK_SECS), |r| u64_to_f64(r.age)),
         Err(error) => {
-            tracing::warn!(%error, "pipeline freshness: clickhouse query failed");
+            tracing::warn!(%error, table, "pipeline freshness: clickhouse query failed");
             u64_to_f64(LOOKBACK_SECS)
         }
     }
 }
 
 async fn greptime_age(client: &GreptimeDBClient, db: &str, table: &str, ts: &str) -> f64 {
+    let fast_sql = greptime_sql_window(db, table, ts, FAST_LOOKBACK_SECS);
     match client
-        .execute_query_rows(&greptime_sql(db, table, ts), "pipeline freshness")
+        .with_query_timeout(
+            "pipeline freshness fast",
+            client.execute_query_rows(&fast_sql, "pipeline freshness fast"),
+        )
+        .await
+    {
+        Ok(rows) => {
+            if let Some(val) = rows.first().and_then(|row| row.get("age"))
+                && val.as_i64().is_some()
+            {
+                return age_from_nanos(Some(val));
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, table, "pipeline freshness fast probe failed");
+            return u64_to_f64(LOOKBACK_SECS);
+        }
+    }
+    match client
+        .with_query_timeout(
+            "pipeline freshness",
+            client.execute_query_rows(&greptime_sql(db, table, ts), "pipeline freshness"),
+        )
         .await
     {
         Ok(rows) => age_from_nanos(rows.first().and_then(|row| row.get("age"))),
@@ -98,10 +145,12 @@ async fn greptime_age(client: &GreptimeDBClient, db: &str, table: &str, ts: &str
 }
 
 async fn tick(greptime: Option<&GreptimeDBClient>, ch: &ClickHouseClient) {
-    let age = ch_age(ch).await;
-    PIPELINE_FRESHNESS_SECONDS
-        .with_label_values(&["ch", "request_logs"])
-        .set(age);
+    for table in CH_TABLES {
+        let age = ch_table_age(ch, table).await;
+        PIPELINE_FRESHNESS_SECONDS
+            .with_label_values(&["ch", table])
+            .set(age);
+    }
     if let Some(client) = greptime {
         for (db, table, ts) in GREPTIME_TABLES {
             let age = greptime_age(client, db, table, ts).await;
@@ -141,10 +190,15 @@ mod tests {
 
     #[test]
     fn sql_is_bounded() {
-        assert!(ch_request_logs_sql().contains("INTERVAL 86400 SECOND"));
+        assert!(ch_table_sql("request_logs", LOOKBACK_SECS).contains("INTERVAL 86400 SECOND"));
+        assert!(ch_table_sql("otel_traces", FAST_LOOKBACK_SECS).contains("FROM otel_traces"));
         assert!(
-            greptime_sql("mazbri_traces", "opentelemetry_traces", "timestamp")
-                .contains("FROM mazbri_traces.opentelemetry_traces")
+            greptime_sql(
+                "mazbri_metrics",
+                "process_resident_memory_bytes",
+                "greptime_timestamp"
+            )
+            .contains("FROM mazbri_metrics.process_resident_memory_bytes")
         );
     }
 }

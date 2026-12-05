@@ -4,8 +4,8 @@ import { TRAFFIC_PATH } from "./calls-link";
 /** 链路详情瀑布流下钻基路径（/ops/traces/:traceId）。 */
 export const TRACE_DETAIL_BASE_PATH = "/ops/traces";
 
-/** GreptimeDB opentelemetry_traces 保留期（7 天，毫秒）。 */
-export const TRACE_RETENTION_MS = 7 * 86_400_000;
+/** ClickHouse otel_traces 保留期（3 天，毫秒）。 */
+export const TRACE_RETENTION_MS = 3 * 86_400_000;
 
 export interface TraceLinkOptions {
   /** Unix seconds hint for the trace start; narrows the detail query window. */
@@ -64,7 +64,7 @@ export function unixSecondsOf(
 }
 
 /**
- * 判断记录时间戳是否已超出 GreptimeDB 7 天链路保留期。
+ * 判断记录时间戳是否已超出 ClickHouse otel_traces 3 天链路保留期。
  */
 export function isTraceExpired(
   rowTimestamp: string | number | null | undefined,
@@ -76,8 +76,8 @@ export function isTraceExpired(
 }
 
 /**
- * 跨存储 7 天 TTL 与超管角色联合下钻守卫：
- * 仅当当前角色为 R_ADMIN 且未超出 7 天链路保留期时，允许渲染跳转 `/ops/traces/:traceId` 链接。
+ * 跨表 3 天 TTL 与超管角色联合下钻守卫：
+ * 仅当当前角色为 R_ADMIN 且未超出 3 天链路保留期时，允许渲染跳转 `/ops/traces/:traceId` 链接。
  */
 export function canDrillToTrace(
   rowTimestamp: string | number | null | undefined,

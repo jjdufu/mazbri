@@ -448,7 +448,7 @@ pub(crate) fn outbox_insert_query(
         ON CONFLICT (event_id) DO NOTHING",
     )
     .bind(event.event_id)
-    .bind(event.request_id)
+    .bind(&event.request_id)
     .bind(event.tenant_id)
     .bind(event.account_id)
     .bind(&event.product_id)

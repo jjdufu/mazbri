@@ -50,6 +50,16 @@ pub async fn olap_query(State(state): State<AppState>, body: Bytes) -> Response 
             .into_response(),
         Err(e) => {
             error!(template = query.template_name(), error = %e, "OLAP 查询失败");
+            if matches!(e, mazbri_analytics::error::AnalyticsError::QueryTimeout(_)) {
+                return (
+                    StatusCode::GATEWAY_TIMEOUT,
+                    Json(HandlerError {
+                        error: "query_timeout".to_string(),
+                        message: "查询超时，请缩小时间范围后重试".to_string(),
+                    }),
+                )
+                    .into_response();
+            }
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(HandlerError {
@@ -95,6 +105,16 @@ pub async fn get_active_products(
             .into_response(),
         Err(e) => {
             error!(error = %e, "查询活跃产品集合失败");
+            if matches!(e, mazbri_analytics::error::AnalyticsError::QueryTimeout(_)) {
+                return (
+                    StatusCode::GATEWAY_TIMEOUT,
+                    Json(HandlerError {
+                        error: "query_timeout".to_string(),
+                        message: "查询超时，请缩小时间范围后重试".to_string(),
+                    }),
+                )
+                    .into_response();
+            }
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(HandlerError {

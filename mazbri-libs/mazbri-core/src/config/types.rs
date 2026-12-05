@@ -208,6 +208,10 @@ pub struct TracingConfig {
     /// child spans follow the parent's sampled flag). Default `1.0` (full capture).
     #[serde(default = "default_otel_sample_ratio")]
     pub otel_sample_ratio: f64,
+    /// Whether `mazbri-gateway` trusts inbound `traceparent` `sampled=1` flags from external callers.
+    /// Default `false`: external requests are resampled using `otel_sample_ratio`.
+    #[serde(default)]
+    pub trust_remote_sampled: bool,
     /// Span export queue capacity; spans beyond it are dropped and counted in
     /// `mazbri_otlp_spans_dropped_total`. Default `8192`.
     #[serde(default = "default_otel_max_queue_size")]
@@ -230,6 +234,7 @@ impl Default for TracingConfig {
             format: default_tracing_format(),
             otel_endpoint: None,
             otel_sample_ratio: default_otel_sample_ratio(),
+            trust_remote_sampled: false,
             otel_max_queue_size: default_otel_max_queue_size(),
             otel_max_export_batch_size: default_otel_max_export_batch_size(),
             otel_scheduled_delay_ms: default_otel_scheduled_delay_ms(),

@@ -30,6 +30,7 @@ export interface TraceSearchResponse {
   start: number;
   end: number;
   total: number;
+  has_more: boolean;
   page: number;
   page_size: number;
   resolved_from_logs: number | null;

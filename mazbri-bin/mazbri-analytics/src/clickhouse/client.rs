@@ -4,12 +4,47 @@ use crate::error::{AnalyticsError, Result};
 use crate::list_query::{BoundCond, BoundValue};
 use chrono::{DateTime, Utc};
 use clickhouse::Client;
+use std::sync::Arc;
 use std::time::Duration;
+
+pub(super) struct ClickHouseCaches {
+    pub(super) active_products: moka::future::Cache<(i64, i64), Arc<Vec<String>>>,
+    pub(super) product_rank:
+        moka::future::Cache<String, Arc<Vec<super::olap::ProductRankRow>>>,
+    pub(super) trace_services:
+        moka::future::Cache<(i64, i64), Arc<Vec<super::traces::TraceServiceCount>>>,
+    pub(super) trace_deps:
+        moka::future::Cache<(i64, i64), Arc<super::traces::DependencyGraph>>,
+}
+
+impl ClickHouseCaches {
+    fn new() -> Self {
+        Self {
+            active_products: moka::future::Cache::builder()
+                .max_capacity(256)
+                .time_to_live(Duration::from_secs(15))
+                .build(),
+            product_rank: moka::future::Cache::builder()
+                .max_capacity(256)
+                .time_to_live(Duration::from_secs(15))
+                .build(),
+            trace_services: moka::future::Cache::builder()
+                .max_capacity(64)
+                .time_to_live(Duration::from_secs(45))
+                .build(),
+            trace_deps: moka::future::Cache::builder()
+                .max_capacity(64)
+                .time_to_live(Duration::from_secs(45))
+                .build(),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct ClickHouseClient {
     pub(super) inner: Client,
     pub query_timeout_secs: u64,
+    pub(super) caches: Arc<ClickHouseCaches>,
 }
 
 impl std::fmt::Debug for ClickHouseClient {
@@ -63,6 +98,7 @@ impl ClickHouseClient {
         Ok(Self {
             inner: client,
             query_timeout_secs: timeout_secs,
+            caches: Arc::new(ClickHouseCaches::new()),
         })
     }
 
@@ -219,7 +255,7 @@ impl ClickHouseClient {
         .await
         {
             Ok(result) => result,
-            Err(_) => Err(AnalyticsError::ClickHouse(format!(
+            Err(_) => Err(AnalyticsError::QueryTimeout(format!(
                 "{} query timed out after {} seconds",
                 operation_name, self.query_timeout_secs
             ))),
@@ -300,15 +336,34 @@ impl ClickHouseClient {
         start_unix: i64,
         end_unix: i64,
     ) -> Result<Vec<String>> {
-        let sql = super::queries::build_active_products_sql();
-        let binds = [BoundValue::I64(start_unix), BoundValue::I64(end_unix)];
-        let rows = self
-            .with_query_timeout(
-                "active_products",
-                self.execute_bound_query::<super::types::ActiveProductIdRow>(sql, &binds),
-            )
-            .await?;
-        Ok(rows.into_iter().map(|r| r.product_id).collect())
+        let key = ((start_unix / 15) * 15, (end_unix / 15) * 15);
+        let cached = self
+            .caches
+            .active_products
+            .try_get_with(key, async {
+                let sql = super::queries::build_active_products_sql_for_span(
+                    end_unix.saturating_sub(start_unix),
+                );
+                let binds = [BoundValue::I64(start_unix), BoundValue::I64(end_unix)];
+                let rows = self
+                    .with_query_timeout(
+                        "active_products",
+                        self.execute_bound_query::<super::types::ActiveProductIdRow>(sql, &binds),
+                    )
+                    .await?;
+                Ok::<_, AnalyticsError>(Arc::new(
+                    rows.into_iter().map(|r| r.product_id).collect::<Vec<_>>(),
+                ))
+            })
+            .await
+            .map_err(|e| {
+                if e.to_string().contains("超时") || e.to_string().contains("timed out") {
+                    AnalyticsError::QueryTimeout(e.to_string())
+                } else {
+                    AnalyticsError::ClickHouse(e.to_string())
+                }
+            })?;
+        Ok((*cached).clone())
     }
 
     /// 按整点小时（UTC）分桶查询左闭右开时间窗 `[start_unix, end_unix)` 的上游旁路调用汇总。

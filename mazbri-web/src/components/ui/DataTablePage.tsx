@@ -115,6 +115,7 @@ export interface DataTablePageProps<T> {
   page?: number;
   pageSize?: number;
   total?: number;
+  hasMore?: boolean;
   onPageChange?: (page: number) => void;
   pageSizeOptions?: readonly number[];
   onPageSizeChange?: (pageSize: number) => void;
@@ -210,6 +211,7 @@ export function DataTablePage<T extends RowData>({
   page,
   pageSize,
   total,
+  hasMore,
   onPageChange,
   pageSizeOptions,
   onPageSizeChange,
@@ -511,9 +513,10 @@ export function DataTablePage<T extends RowData>({
     typeof effectiveTotal === "number" &&
     typeof effectiveOnPageChange === "function" &&
     tableData.length > 0 &&
-    effectiveTotal >= 20 &&
-    (effectivePage > 1 ||
-      tableData.length >= Math.min(20, Math.max(1, effectivePageSize)));
+    (hasMore === true ||
+      effectivePage > 1 ||
+      (effectiveTotal >= 20 &&
+        tableData.length >= Math.min(20, Math.max(1, effectivePageSize))));
 
   const rows = table.getRowModel().rows;
   const headerGroups = table.getHeaderGroups();
@@ -860,6 +863,7 @@ export function DataTablePage<T extends RowData>({
                 page={effectivePage!}
                 pageSize={effectivePageSize!}
                 total={effectiveTotal!}
+                hasMore={isControlledPagination ? hasMore : undefined}
                 onPageChange={(nextPage) => {
                   scrollTableToTop();
                   effectiveOnPageChange?.(nextPage);

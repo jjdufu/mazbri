@@ -25,6 +25,9 @@ pub struct BillingServiceConfig {
     /// 计费链路健康自查（积压 / 最老记录年龄 / 死信 gauge）。
     #[serde(default)]
     pub pipeline_health: mazbri_billing::PipelineHealthConfig,
+    /// 终态队列行清理（`usage_outbox.processed` / `usage_charge_queue.completed`）。
+    #[serde(default)]
+    pub cleanup: CleanupConfig,
 }
 
 impl ServiceConfig for BillingServiceConfig {
@@ -44,10 +47,73 @@ impl ServiceConfig for BillingServiceConfig {
 impl ValidateConfig for BillingServiceConfig {
     fn validate(&self) -> Result<()> {
         self.worker.validate()?;
+        self.cleanup.validate()?;
         mazbri_billing::validate_clickhouse_table_ident(&self.reconcile.clickhouse_table)
             .map_err(|e| anyhow::anyhow!(e))?;
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupConfig {
+    #[serde(default = "default_cleanup_enabled")]
+    pub enabled: bool,
+    /// 后台清理轮询周期（秒），默认 300。
+    #[serde(default = "default_cleanup_interval_secs")]
+    pub interval_secs: u64,
+    /// `usage_outbox` 已处理行（`processed`）保留时长（秒），默认 72h。
+    #[serde(default = "default_queue_retention_secs")]
+    pub outbox_retention_secs: u64,
+    /// `usage_charge_queue` 已完成行（`completed`）保留时长（秒），默认 72h。
+    #[serde(default = "default_queue_retention_secs")]
+    pub charge_queue_retention_secs: u64,
+    /// 每批 `DELETE` 上限，默认 5000。
+    #[serde(default = "default_cleanup_batch_size")]
+    pub batch_size: i64,
+}
+
+impl Default for CleanupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_cleanup_enabled(),
+            interval_secs: default_cleanup_interval_secs(),
+            outbox_retention_secs: default_queue_retention_secs(),
+            charge_queue_retention_secs: default_queue_retention_secs(),
+            batch_size: default_cleanup_batch_size(),
+        }
+    }
+}
+
+impl CleanupConfig {
+    fn validate(&self) -> Result<()> {
+        if self.interval_secs < 5 {
+            anyhow::bail!("cleanup.interval_secs must be >= 5");
+        }
+        if self.outbox_retention_secs < 60 {
+            anyhow::bail!("cleanup.outbox_retention_secs must be >= 60");
+        }
+        if self.charge_queue_retention_secs < 60 {
+            anyhow::bail!("cleanup.charge_queue_retention_secs must be >= 60");
+        }
+        if self.batch_size < 100 {
+            anyhow::bail!("cleanup.batch_size must be >= 100");
+        }
+        Ok(())
+    }
+}
+
+fn default_cleanup_enabled() -> bool {
+    true
+}
+fn default_cleanup_interval_secs() -> u64 {
+    300
+}
+fn default_queue_retention_secs() -> u64 {
+    72 * 3600
+}
+fn default_cleanup_batch_size() -> i64 {
+    5000
 }
 
 #[derive(Debug, Clone, Deserialize)]

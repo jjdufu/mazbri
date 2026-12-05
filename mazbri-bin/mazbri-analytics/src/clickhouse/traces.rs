@@ -1,17 +1,23 @@
-//! Trace 查询：基于 `GreptimeDB` `opentelemetry_traces` 表的检索、span 树与服务依赖聚合。
+//! Trace 查询：基于 `ClickHouse` `otel_traces` 与 `otel_traces_trace_id_ts` 表的检索、span 树与服务依赖聚合。
 //!
-//! - 检索：按 trace 聚合 span（起止、span 数、服务数、错误数），再取根 span 名；
-//! - 详情：全部 span 按父子关系展开为深度优先列表，并计算关键路径；
+//! - 检索：默认走入口 span 两阶段快路径（命中主排序键前缀 `(service_name, span_name, toUnixTimestamp(timestamp))`）；
+//!   带跨子 span 过滤（`errors_only`、耗时范围、下游服务或显式 `trace_ids`）时走受限窗口全量聚合；
+//! - 详情：先查 `otel_traces_trace_id_ts` 精准定位单日分区时间窗，再并行查询主表全量 Span 与计费批处理回链；
 //! - 依赖：`parent_span_id` 自关联得到跨服务调用边，另从 CLIENT span 推出 Redis / PG 依赖，
-//!   从网关 `upstream.attempt` 与其下游 bypass span 推出 bypass → 上游供应商边。
-use super::GreptimeDBClient;
-use crate::error::Result;
-use serde::Serialize;
+//!   从网关 `upstream.attempt`（含顶层 `supplier_code` 列）与其下游 bypass span 推出 bypass → 上游供应商边。
+
+use super::ClickHouseClient;
+use crate::error::{AnalyticsError, Result};
+use crate::list_query::{BoundCond, BoundValue};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
-/// trace 表名。
-const TRACE_TABLE: &str = "opentelemetry_traces";
+/// trace 主表名。
+const TRACE_TABLE: &str = "otel_traces";
+/// `trace_id` 时间定位索引表名。
+const TRACE_ID_TS_TABLE: &str = "otel_traces_trace_id_ts";
 /// 检索默认每页条数。
 pub const DEFAULT_SEARCH_PAGE_SIZE: u32 = 20;
 /// 检索单页条数上限。
@@ -23,8 +29,8 @@ const BILLING_LINK_WINDOW_SECS: i64 = 2 * 3_600;
 /// 计费服务名。
 const BILLING_SERVICE: &str = "mazbri-billing";
 const STATUS_ERROR: &str = "STATUS_CODE_ERROR";
-const ATTR_PREFIX: &str = "span_attributes.";
-const RESOURCE_PREFIX: &str = "resource_attributes.";
+/// 索引时间窗向两侧扩充的余量（秒）。
+const INDEX_WINDOW_SLACK_SECS: i64 = 5;
 
 /// 校验 W3C trace id（32 位十六进制）。
 ///
@@ -84,6 +90,7 @@ pub struct TraceSearchFilter {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TraceSearchPage {
     pub total: u64,
+    pub has_more: bool,
     pub page: u32,
     pub page_size: u32,
     pub traces: Vec<TraceSummary>,
@@ -186,7 +193,6 @@ pub struct DependencyEdge {
     pub p99_ms: f64,
 }
 
-
 /// 时间窗内出现过的服务（任意 span 的 `service_name`）。
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TraceServiceCount {
@@ -203,137 +209,231 @@ pub struct DependencyGraph {
     pub edges: Vec<DependencyEdge>,
 }
 
-fn time_window(column: &str, start: i64, end: i64) -> String {
-    format!("{column} >= to_timestamp_seconds({start}) AND {column} < to_timestamp_seconds({end})")
+// ---------------------------------------------------------------------------
+// ClickHouse RowBinary wire structs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct Stage1Row {
+    trace_id: String,
+    #[allow(dead_code)]
+    start_ns: i64,
 }
 
-fn quoted_list(ids: &[String]) -> String {
-    ids.iter()
-        .map(|id| format!("'{id}'"))
-        .collect::<Vec<_>>()
-        .join(", ")
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct TraceAggRow {
+    trace_id: String,
+    start_ns: i64,
+    duration_ns: i64,
+    span_count: u64,
+    service_count: u64,
+    error_count: u64,
 }
 
-
-/// 时间窗内 `DISTINCT service_name`（按 span 数降序）。
-#[must_use]
-pub fn build_services_sql(start: i64, end: i64) -> String {
-    format!(
-        "SELECT service_name, count(*) AS span_count FROM {TRACE_TABLE}          WHERE {} AND service_name IS NOT NULL AND service_name <> ''          GROUP BY service_name ORDER BY span_count DESC, service_name ASC",
-        time_window("timestamp", start, end),
-    )
+#[derive(Debug, Clone, clickhouse::Row, Deserialize)]
+struct SkeletonRow {
+    trace_id: String,
+    span_id: String,
+    parent_span_id: String,
+    service_name: String,
+    span_name: String,
+    start_ns: i64,
+    duration_ns: i64,
 }
+
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct TraceIdTsRow {
+    cnt: u64,
+    min_s: i64,
+    max_s: i64,
+}
+
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct SpanDetailRow {
+    span_id: String,
+    parent_span_id: String,
+    service_name: String,
+    span_name: String,
+    span_kind: String,
+    status_code: String,
+    status_message: String,
+    start_ns: i64,
+    end_ns: i64,
+    #[allow(dead_code)]
+    duration_ns: i64,
+    span_attributes: Vec<(String, String)>,
+    resource_attributes: Vec<(String, String)>,
+    events_json: String,
+    links_json: String,
+}
+
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct LinkedSpanRow {
+    trace_id: String,
+    span_id: String,
+    service_name: String,
+    span_name: String,
+    links_json: String,
+}
+
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct ServiceCountRow {
+    service_name: String,
+    span_count: u64,
+}
+
+#[derive(Debug, Clone, clickhouse::Row, Deserialize)]
+struct EdgeAggRow {
+    source: String,
+    target: String,
+    calls: u64,
+    errors: u64,
+    p99_ns: f64,
+}
+
+// ---------------------------------------------------------------------------
+// Parameterized SQL builders
+// ---------------------------------------------------------------------------
 
 const DURATION_EXPR: &str =
-    "(CAST(max(timestamp_end) AS BIGINT) - CAST(min(timestamp) AS BIGINT))";
+    "toInt64(toUnixTimestamp64Nano(max(timestamp_end)) - toUnixTimestamp64Nano(min(timestamp)))";
 
-/// Greptime 懒加载列：HTTP 入口中间件写入的请求路径。
-const PATH_ATTR: &str = "span_attributes.path";
-
-/// 检查 trace 表是否已有 `span_attributes.path`（OTLP 懒加列，兼容空表冷启动）。
-#[must_use]
-pub fn build_path_column_check_sql() -> String {
-    format!(
-        "SELECT column_name FROM information_schema.columns \
-         WHERE table_name = '{TRACE_TABLE}' \
-           AND column_name = '{PATH_ATTR}' LIMIT 1"
-    )
+fn placeholders(n: usize) -> String {
+    vec!["?"; n].join(", ")
 }
 
-fn internal_root_exclusion_sql(start: i64, end: i64, has_path_attr: bool) -> String {
-    let win = time_window("timestamp", start, end);
-    let root_cond = "(parent_span_id IS NULL OR parent_span_id = '')";
-    if has_path_attr {
-        format!(
-            "trace_id NOT IN (\
-             SELECT trace_id FROM {TRACE_TABLE} \
-             WHERE {win} AND trace_id IS NOT NULL AND {root_cond} \
-               AND (\
-                 service_name IN ('mazbri-mgmt', 'mazbri-cert') \
-                 OR \"{PATH_ATTR}\" LIKE '/api/v1/mgmt/%' \
-                 OR \"{PATH_ATTR}\" IN ('/health', '/ready', '/metrics', '/nodes/heartbeat')\
-               )\
-             )"
-        )
-    } else {
-        format!(
-            "trace_id NOT IN (\
-             SELECT trace_id FROM {TRACE_TABLE} \
-             WHERE {win} AND trace_id IS NOT NULL AND {root_cond} \
-               AND service_name IN ('mazbri-mgmt', 'mazbri-cert')\
-             )"
-        )
+fn push_ids(binds: &mut Vec<BoundValue>, ids: &[String]) {
+    for id in ids {
+        binds.push(BoundValue::Str(id.clone()));
     }
 }
 
-fn search_where_and_having_with_columns(
-    f: &TraceSearchFilter,
-    has_path_attr: bool,
-) -> (String, String) {
-    let mut conds = vec![time_window("timestamp", f.start, f.end)];
+/// 快路径 Stage 1：命中 `(service_name, span_name, toUnixTimestamp(timestamp))` 主排序键前缀。
+#[must_use]
+pub fn build_fast_stage1_bound(f: &TraceSearchFilter, limit: u64, offset: u64) -> BoundCond {
+    let mut binds = vec![BoundValue::I64(f.start), BoundValue::I64(f.end)];
+    let extra = if f.exclude_internal {
+        "AND service_name = 'mazbri-gateway' \
+         AND span_name = 'request' \
+         AND NOT startsWith(http_path, '/api/v1/mgmt/') \
+         AND http_path NOT IN ('/health', '/ready', '/metrics', '/nodes/heartbeat')"
+    } else if f.service.as_deref() == Some("mazbri-gateway") {
+        "AND service_name = 'mazbri-gateway' AND span_name = 'request'"
+    } else {
+        "AND span_name IN ('request', 'billing.charge_batch', 'billing.outbox_batch')"
+    };
+    binds.push(BoundValue::U64(limit));
+    binds.push(BoundValue::U64(offset));
+    let sql = format!(
+        "SELECT trace_id, toUnixTimestamp64Nano(timestamp) AS start_ns \
+         FROM {TRACE_TABLE} \
+         WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
+           {extra} \
+         ORDER BY timestamp DESC \
+         LIMIT ? OFFSET ?"
+    );
+    BoundCond::with_binds(sql, binds)
+}
+
+/// 快路径 Stage 2：按命中的候选 `trace_id` 拉取聚合统计。
+#[must_use]
+pub fn build_stage2_stats_bound(ids: &[String], start: i64, end: i64) -> BoundCond {
+    let mut binds = vec![BoundValue::I64(start), BoundValue::I64(end)];
+    push_ids(&mut binds, ids);
+    let sql = format!(
+        "SELECT \
+             trace_id, \
+             toUnixTimestamp64Nano(min(timestamp)) AS start_ns, \
+             {DURATION_EXPR} AS duration_ns, \
+             count() AS span_count, \
+             uniqExact(service_name) AS service_count, \
+             countIf(status_code = '{STATUS_ERROR}') AS error_count \
+         FROM {TRACE_TABLE} \
+         WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
+           AND trace_id IN ({}) \
+         GROUP BY trace_id",
+        placeholders(ids.len()),
+    );
+    BoundCond::with_binds(sql, binds)
+}
+
+fn search_where_and_having(f: &TraceSearchFilter) -> (String, String, Vec<BoundValue>) {
+    let mut conds = vec![
+        "timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC')".to_string(),
+    ];
+    let mut binds = vec![BoundValue::I64(f.start), BoundValue::I64(f.end)];
+
     if let Some(ids) = &f.trace_ids {
-        conds.push(format!("trace_id IN ({})", quoted_list(ids)));
+        conds.push(format!("trace_id IN ({})", placeholders(ids.len())));
+        push_ids(&mut binds, ids);
     }
     if let Some(service) = &f.service {
         conds.push(format!(
-            "trace_id IN (SELECT trace_id FROM {TRACE_TABLE} WHERE {} AND service_name = '{service}')",
-            time_window("timestamp", f.start, f.end)
+            "trace_id IN (\
+             SELECT trace_id FROM {TRACE_TABLE} \
+             WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
+               AND service_name = ?\
+             )"
         ));
+        binds.push(BoundValue::I64(f.start));
+        binds.push(BoundValue::I64(f.end));
+        binds.push(BoundValue::Str(service.clone()));
     }
     if f.exclude_internal {
-        conds.push(internal_root_exclusion_sql(f.start, f.end, has_path_attr));
+        conds.push(format!(
+            "trace_id NOT IN (\
+             SELECT trace_id FROM {TRACE_TABLE} \
+             WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
+               AND (\
+                 (service_name IN ('mazbri-mgmt', 'mazbri-cert') AND span_name = 'request') \
+                 OR span_name IN ('billing.charge_batch', 'billing.outbox_batch') \
+                 OR startsWith(http_path, '/api/v1/mgmt/') \
+                 OR http_path IN ('/health', '/ready', '/metrics', '/nodes/heartbeat')\
+               )\
+             )"
+        ));
+        binds.push(BoundValue::I64(f.start));
+        binds.push(BoundValue::I64(f.end));
     }
+
     let mut having = Vec::new();
     if let Some(min) = f.min_duration_ms {
-        having.push(format!(
-            "{DURATION_EXPR} >= {}",
-            min.saturating_mul(1_000_000)
-        ));
+        having.push(format!("{DURATION_EXPR} >= ?"));
+        let ns = i64::try_from(min.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
+        binds.push(BoundValue::I64(ns));
     }
     if let Some(max) = f.max_duration_ms {
-        having.push(format!(
-            "{DURATION_EXPR} <= {}",
-            max.saturating_mul(1_000_000)
-        ));
+        having.push(format!("{DURATION_EXPR} <= ?"));
+        let ns = i64::try_from(max.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
+        binds.push(BoundValue::I64(ns));
     }
     if f.errors_only {
-        having.push(format!(
-            "sum(CASE WHEN span_status_code = '{STATUS_ERROR}' THEN 1 ELSE 0 END) > 0"
-        ));
+        having.push(format!("countIf(status_code = '{STATUS_ERROR}') > 0"));
     }
-    let having = if having.is_empty() {
+    let having_sql = if having.is_empty() {
         String::new()
     } else {
         format!(" HAVING {}", having.join(" AND "))
     };
-    (conds.join(" AND "), having)
+    (conds.join(" AND "), having_sql, binds)
 }
 
-/// 检索匹配的 trace 总数 SQL。
+/// 受限窗口全量聚合：匹配 trace 总数。
 #[must_use]
-pub fn build_search_count_sql(f: &TraceSearchFilter) -> String {
-    build_search_count_sql_with_columns(f, true)
-}
-
-#[must_use]
-pub fn build_search_count_sql_with_columns(f: &TraceSearchFilter, has_path_attr: bool) -> String {
-    let (conds, having) = search_where_and_having_with_columns(f, has_path_attr);
-    format!(
-        "SELECT count(*) AS total FROM \
+pub fn build_search_count_bound(f: &TraceSearchFilter) -> BoundCond {
+    let (conds, having, binds) = search_where_and_having(f);
+    let sql = format!(
+        "SELECT count() AS total FROM \
          (SELECT trace_id FROM {TRACE_TABLE} WHERE {conds} GROUP BY trace_id{having}) \
          AS matched_traces"
-    )
+    );
+    BoundCond::with_binds(sql, binds)
 }
 
-/// 检索聚合分页 SQL：每个 trace 一行，按开始时间（或耗时）倒序分页。
+/// 受限窗口全量聚合：按开始时间或耗时倒序分页。
 #[must_use]
-pub fn build_search_sql(f: &TraceSearchFilter) -> String {
-    build_search_sql_with_columns(f, true)
-}
-
-#[must_use]
-pub fn build_search_sql_with_columns(f: &TraceSearchFilter, has_path_attr: bool) -> String {
-    let (conds, having) = search_where_and_having_with_columns(f, has_path_attr);
+pub fn build_search_bound(f: &TraceSearchFilter) -> BoundCond {
+    let (conds, having, mut binds) = search_where_and_having(f);
     let order = if f.min_duration_ms.is_some() {
         "duration_ns DESC"
     } else {
@@ -342,141 +442,198 @@ pub fn build_search_sql_with_columns(f: &TraceSearchFilter, has_path_attr: bool)
     let page = f.page.max(1);
     let page_size = f.page_size.clamp(1, MAX_SEARCH_PAGE_SIZE);
     let offset = u64::from(page - 1) * u64::from(page_size);
-    format!(
-        "SELECT trace_id, CAST(min(timestamp) AS BIGINT) AS start_ns, \
-         {DURATION_EXPR} AS duration_ns, count(*) AS span_count, \
-         count(DISTINCT service_name) AS service_count, \
-         sum(CASE WHEN span_status_code = '{STATUS_ERROR}' THEN 1 ELSE 0 END) AS error_count \
-         FROM {TRACE_TABLE} WHERE {conds} GROUP BY trace_id{having} \
-         ORDER BY {order} LIMIT {page_size} OFFSET {offset}"
-    )
+    binds.push(BoundValue::U64(u64::from(page_size)));
+    binds.push(BoundValue::U64(offset));
+    let sql = format!(
+        "SELECT \
+             trace_id, \
+             toUnixTimestamp64Nano(min(timestamp)) AS start_ns, \
+             {DURATION_EXPR} AS duration_ns, \
+             count() AS span_count, \
+             uniqExact(service_name) AS service_count, \
+             countIf(status_code = '{STATUS_ERROR}') AS error_count \
+         FROM {TRACE_TABLE} \
+         WHERE {conds} \
+         GROUP BY trace_id{having} \
+         ORDER BY {order} \
+         LIMIT ? OFFSET ?"
+    );
+    BoundCond::with_binds(sql, binds)
 }
 
 /// 检索结果所需的 span 骨架（用于确定根 span）。
 #[must_use]
-pub fn build_skeleton_sql(trace_ids: &[String], start: i64, end: i64) -> String {
-    format!(
+pub fn build_skeleton_bound(trace_ids: &[String], start: i64, end: i64) -> BoundCond {
+    let mut binds = vec![BoundValue::I64(start), BoundValue::I64(end)];
+    push_ids(&mut binds, trace_ids);
+    let sql = format!(
         "SELECT trace_id, span_id, parent_span_id, service_name, span_name, \
-         CAST(timestamp AS BIGINT) AS start_ns, duration_nano FROM {TRACE_TABLE} \
-         WHERE {} AND trace_id IN ({})",
-        time_window("timestamp", start, end),
-        quoted_list(trace_ids)
-    )
+                toUnixTimestamp64Nano(timestamp) AS start_ns, duration_ns \
+         FROM {TRACE_TABLE} \
+         WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
+           AND trace_id IN ({})",
+        placeholders(trace_ids.len()),
+    );
+    BoundCond::with_binds(sql, binds)
 }
 
-/// 单 trace 全部 span。
+/// 索引表定位单个 `trace_id` 的时间窗。
 #[must_use]
-pub fn build_detail_sql(trace_id: &str, start: i64, end: i64) -> String {
-    format!(
-        "SELECT * FROM {TRACE_TABLE} WHERE trace_id = '{trace_id}' AND {} \
-         ORDER BY timestamp LIMIT {MAX_TRACE_SPANS}",
-        time_window("timestamp", start, end)
+pub fn build_trace_id_ts_bound(trace_id: &str) -> BoundCond {
+    BoundCond::with_binds(
+        format!(
+            "SELECT count() AS cnt, \
+                    toInt64(toUnixTimestamp(min(start))) AS min_s, \
+                    toInt64(toUnixTimestamp(max(end))) AS max_s \
+             FROM {TRACE_ID_TS_TABLE} \
+             WHERE trace_id = ?"
+        ),
+        vec![BoundValue::Str(trace_id.to_string())],
     )
 }
 
-/// 链接到本 trace 的计费 worker span。
+/// 单 trace 全量 span（带精确分区裁剪窗口）。
 #[must_use]
-pub fn build_linked_from_sql(trace_id: &str, start: i64) -> String {
-    format!(
-        "SELECT trace_id, span_id, service_name, span_name, span_links FROM {TRACE_TABLE} \
-         WHERE service_name = '{BILLING_SERVICE}' AND {} \
-         AND json_to_string(span_links) LIKE '%{trace_id}%' LIMIT 50",
-        time_window("timestamp", start - 60, start + BILLING_LINK_WINDOW_SECS)
+pub fn build_detail_bound(trace_id: &str, min_s: i64, max_s: i64) -> BoundCond {
+    BoundCond::with_binds(
+        format!(
+            "SELECT \
+                 span_id, parent_span_id, service_name, span_name, span_kind, \
+                 status_code, status_message, \
+                 toUnixTimestamp64Nano(timestamp) AS start_ns, \
+                 toUnixTimestamp64Nano(timestamp_end) AS end_ns, \
+                 duration_ns, span_attributes, resource_attributes, events_json, links_json \
+             FROM {TRACE_TABLE} \
+             WHERE trace_id = ? \
+               AND timestamp >= toDateTime(?, 'UTC') AND timestamp <= toDateTime(?, 'UTC') \
+             ORDER BY timestamp ASC \
+             LIMIT {MAX_TRACE_SPANS}"
+        ),
+        vec![
+            BoundValue::Str(trace_id.to_string()),
+            BoundValue::I64(min_s),
+            BoundValue::I64(max_s),
+        ],
     )
 }
 
-/// 跨服务父子 span 边。
+/// 链接到本 trace 的计费批处理 span（使用 `linked_trace_ids` 顶层数组 + bloom filter）。
 #[must_use]
-pub fn build_rpc_edges_sql(start: i64, end: i64) -> String {
-    format!(
-        "SELECT p.service_name AS source, c.service_name AS target, count(*) AS calls, \
-         sum(CASE WHEN c.span_status_code = '{STATUS_ERROR}' THEN 1 ELSE 0 END) AS errors, \
-         approx_percentile_cont(c.duration_nano, 0.99) AS p99_ns \
-         FROM {TRACE_TABLE} c JOIN {TRACE_TABLE} p \
-           ON c.trace_id = p.trace_id AND c.parent_span_id = p.span_id \
-         WHERE {} AND {} AND p.service_name <> c.service_name \
-         GROUP BY p.service_name, c.service_name",
-        time_window("c.timestamp", start, end),
-        time_window("p.timestamp", start, end)
+pub fn build_linked_from_bound(trace_id: &str, start_s: i64) -> BoundCond {
+    BoundCond::with_binds(
+        format!(
+            "SELECT trace_id, span_id, service_name, span_name, links_json \
+             FROM {TRACE_TABLE} \
+             WHERE service_name = '{BILLING_SERVICE}' \
+               AND timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
+               AND has(linked_trace_ids, ?) \
+             LIMIT 50"
+        ),
+        vec![
+            BoundValue::I64(start_s.saturating_sub(60).max(0)),
+            BoundValue::I64(start_s.saturating_add(BILLING_LINK_WINDOW_SECS)),
+            BoundValue::Str(trace_id.to_string()),
+        ],
     )
 }
 
-/// CLIENT span 推出的存储依赖边。
+/// 时间窗内出现过的服务名（按 span 数降序）。
 #[must_use]
-pub fn build_storage_edges_sql(start: i64, end: i64) -> String {
-    format!(
-        "SELECT service_name AS source, \
-           CASE WHEN span_name LIKE 'redis.%' OR span_name LIKE 'cache.%' THEN 'redis' \
-                WHEN span_name LIKE 'db.%' THEN 'postgres' END AS target, \
-         count(*) AS calls, \
-         sum(CASE WHEN span_status_code = '{STATUS_ERROR}' THEN 1 ELSE 0 END) AS errors, \
-         approx_percentile_cont(duration_nano, 0.99) AS p99_ns \
-         FROM {TRACE_TABLE} WHERE {} AND span_kind = 'SPAN_KIND_CLIENT' \
-           AND (span_name LIKE 'redis.%' OR span_name LIKE 'cache.%' OR span_name LIKE 'db.%') \
-         GROUP BY 1, 2",
-        time_window("timestamp", start, end)
+pub fn build_services_bound(start: i64, end: i64) -> BoundCond {
+    BoundCond::with_binds(
+        format!(
+            "SELECT service_name, count() AS span_count \
+             FROM {TRACE_TABLE} \
+             WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
+               AND service_name != '' \
+             GROUP BY service_name \
+             ORDER BY span_count DESC, service_name ASC"
+        ),
+        vec![BoundValue::I64(start), BoundValue::I64(end)],
     )
 }
 
-/// Greptime 懒加载列：`upstream.attempt` 写入前可能尚不存在。
-const SUPPLIER_CODE_ATTR: &str = "span_attributes.supplier_code";
-
-/// 检查 trace 表是否已有 `span_attributes.supplier_code`（OTLP 懒加列）。
+/// 跨服务父子 span RPC 边。
 #[must_use]
-pub fn build_supplier_code_column_check_sql() -> String {
-    format!(
-        "SELECT column_name FROM information_schema.columns          WHERE table_name = '{TRACE_TABLE}'            AND column_name = '{SUPPLIER_CODE_ATTR}' LIMIT 1"
+pub fn build_rpc_edges_bound(start: i64, end: i64) -> BoundCond {
+    BoundCond::with_binds(
+        format!(
+            "SELECT p.service_name AS source, c.service_name AS target, \
+                    count() AS calls, \
+                    countIf(c.status_code = '{STATUS_ERROR}') AS errors, \
+                    toFloat64(quantileTDigest(0.99)(c.duration_ns)) AS p99_ns \
+             FROM {TRACE_TABLE} AS c \
+             INNER JOIN {TRACE_TABLE} AS p \
+                 ON c.trace_id = p.trace_id AND c.parent_span_id = p.span_id \
+             WHERE c.timestamp >= toDateTime(?, 'UTC') AND c.timestamp < toDateTime(?, 'UTC') \
+               AND p.timestamp >= toDateTime(?, 'UTC') AND p.timestamp < toDateTime(?, 'UTC') \
+               AND p.service_name != c.service_name \
+             GROUP BY source, target"
+        ),
+        vec![
+            BoundValue::I64(start),
+            BoundValue::I64(end),
+            BoundValue::I64(start),
+            BoundValue::I64(end),
+        ],
     )
 }
 
-/// bypass → 上游供应商边：网关 `upstream.attempt` 记录供应商，其子 span 为 bypass 出站。
+/// CLIENT span 推出的存储依赖边（Redis / PostgreSQL）。
 #[must_use]
-pub fn build_upstream_edges_sql(start: i64, end: i64) -> String {
-    format!(
-        "SELECT c.service_name AS source, p.\"{SUPPLIER_CODE_ATTR}\" AS supplier, \
-         count(*) AS calls, \
-         sum(CASE WHEN p.span_status_code = '{STATUS_ERROR}' \
-                    OR c.span_status_code = '{STATUS_ERROR}' THEN 1 ELSE 0 END) AS errors, \
-         approx_percentile_cont(c.duration_nano, 0.99) AS p99_ns \
-         FROM {TRACE_TABLE} c JOIN {TRACE_TABLE} p \
-           ON c.trace_id = p.trace_id AND c.parent_span_id = p.span_id \
-         WHERE {} AND {} AND p.span_name = 'upstream.attempt' \
-           AND p.service_name <> c.service_name \
-         GROUP BY 1, 2",
-        time_window("c.timestamp", start, end),
-        time_window("p.timestamp", start, end)
+pub fn build_storage_edges_bound(start: i64, end: i64) -> BoundCond {
+    BoundCond::with_binds(
+        format!(
+            "SELECT service_name AS source, \
+                    multiIf(\
+                        startsWith(span_name, 'redis.') OR startsWith(span_name, 'cache.'), 'redis', \
+                        startsWith(span_name, 'db.'), 'postgres', \
+                        ''\
+                    ) AS target, \
+                    count() AS calls, \
+                    countIf(status_code = '{STATUS_ERROR}') AS errors, \
+                    toFloat64(quantileTDigest(0.99)(duration_ns)) AS p99_ns \
+             FROM {TRACE_TABLE} \
+             WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
+               AND span_kind = 'SPAN_KIND_CLIENT' \
+               AND (startsWith(span_name, 'redis.') OR startsWith(span_name, 'cache.') OR startsWith(span_name, 'db.')) \
+             GROUP BY source, target"
+        ),
+        vec![BoundValue::I64(start), BoundValue::I64(end)],
     )
 }
 
-fn str_field(row: &HashMap<String, Value>, key: &str) -> String {
-    match row.get(key) {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
+/// bypass → 上游供应商边：直接过滤顶层列 `p.supplier_code`。
+#[must_use]
+pub fn build_upstream_edges_bound(start: i64, end: i64) -> BoundCond {
+    BoundCond::with_binds(
+        format!(
+            "SELECT c.service_name AS source, p.supplier_code AS target, \
+                    count() AS calls, \
+                    countIf(p.status_code = '{STATUS_ERROR}' OR c.status_code = '{STATUS_ERROR}') AS errors, \
+                    toFloat64(quantileTDigest(0.99)(c.duration_ns)) AS p99_ns \
+             FROM {TRACE_TABLE} AS c \
+             INNER JOIN {TRACE_TABLE} AS p \
+                 ON c.trace_id = p.trace_id AND c.parent_span_id = p.span_id \
+             WHERE c.timestamp >= toDateTime(?, 'UTC') AND c.timestamp < toDateTime(?, 'UTC') \
+               AND p.timestamp >= toDateTime(?, 'UTC') AND p.timestamp < toDateTime(?, 'UTC') \
+               AND p.span_name = 'upstream.attempt' \
+               AND p.supplier_code != '' \
+               AND p.service_name != c.service_name \
+             GROUP BY source, target"
+        ),
+        vec![
+            BoundValue::I64(start),
+            BoundValue::I64(end),
+            BoundValue::I64(start),
+            BoundValue::I64(end),
+        ],
+    )
 }
 
-fn int_field(row: &HashMap<String, Value>, key: &str) -> i64 {
-    match row.get(key) {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_f64().and_then(f64_to_i64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s.parse().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn u64_field(row: &HashMap<String, Value>, key: &str) -> u64 {
-    u64::try_from(int_field(row, key)).unwrap_or(0)
-}
-
-fn f64_field(row: &HashMap<String, Value>, key: &str) -> f64 {
-    match row.get(key) {
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
-        _ => 0.0,
-    }
-}
+// ---------------------------------------------------------------------------
+// Pure domain transformations & tree computation
+// ---------------------------------------------------------------------------
 
 /// 有限且落在 i64 范围内的浮点取整。
 fn f64_to_i64(v: f64) -> Option<i64> {
@@ -488,7 +645,6 @@ fn f64_to_i64(v: f64) -> Option<i64> {
 }
 
 fn ns_to_ms(ns: i64) -> f64 {
-    // 纳秒值远小于 2^53 ms 精度损失阈值的场景下按十进制换算。
     let whole = ns / 1_000_000;
     let frac = ns % 1_000_000;
     let whole = whole.to_string().parse::<f64>().unwrap_or(0.0);
@@ -496,59 +652,46 @@ fn ns_to_ms(ns: i64) -> f64 {
     whole + frac / 1_000_000.0
 }
 
-fn parent_of(row: &HashMap<String, Value>) -> Option<String> {
-    Some(str_field(row, "parent_span_id")).filter(|p| !p.is_empty())
+fn non_empty(s: String) -> Option<String> {
+    if s.is_empty() { None } else { Some(s) }
 }
 
 /// 骨架行中每个 trace 的根 span（父 span 不在本 trace 内；多个时取最早开始、其次最长）。
-fn pick_roots(rows: &[HashMap<String, Value>]) -> HashMap<String, (String, String)> {
-    let mut by_trace: HashMap<String, Vec<&HashMap<String, Value>>> = HashMap::new();
+fn pick_roots(rows: &[SkeletonRow]) -> HashMap<String, (String, String)> {
+    let mut by_trace: HashMap<&str, Vec<&SkeletonRow>> = HashMap::new();
     for row in rows {
-        by_trace
-            .entry(str_field(row, "trace_id"))
-            .or_default()
-            .push(row);
+        by_trace.entry(row.trace_id.as_str()).or_default().push(row);
     }
     by_trace
         .into_iter()
         .filter_map(|(trace_id, spans)| {
-            let ids: HashSet<String> = spans.iter().map(|r| str_field(r, "span_id")).collect();
+            let ids: HashSet<&str> = spans.iter().map(|r| r.span_id.as_str()).collect();
             let root = spans
                 .iter()
-                .filter(|r| parent_of(r).is_none_or(|p| !ids.contains(&p)))
-                .min_by_key(|r| {
-                    (
-                        int_field(r, "start_ns"),
-                        std::cmp::Reverse(int_field(r, "duration_nano")),
-                    )
-                })?;
+                .filter(|r| r.parent_span_id.is_empty() || !ids.contains(r.parent_span_id.as_str()))
+                .min_by_key(|r| (r.start_ns, std::cmp::Reverse(r.duration_ns)))?;
             Some((
-                trace_id,
-                (
-                    str_field(root, "service_name"),
-                    str_field(root, "span_name"),
-                ),
+                trace_id.to_string(),
+                (root.service_name.clone(), root.span_name.clone()),
             ))
         })
         .collect()
 }
 
-/// 聚合行 + 根 span → 检索结果。
 fn summaries_from_rows(
-    rows: &[HashMap<String, Value>],
+    rows: &[TraceAggRow],
     roots: &HashMap<String, (String, String)>,
 ) -> Vec<TraceSummary> {
     rows.iter()
         .map(|row| {
-            let trace_id = str_field(row, "trace_id");
-            let (root_service, root_span) = roots.get(&trace_id).cloned().unwrap_or_default();
+            let (root_service, root_span) = roots.get(&row.trace_id).cloned().unwrap_or_default();
             TraceSummary {
-                start_ms: ns_to_ms(int_field(row, "start_ns")),
-                duration_ms: ns_to_ms(int_field(row, "duration_ns")),
-                span_count: u64_field(row, "span_count"),
-                service_count: u64_field(row, "service_count"),
-                error_count: u64_field(row, "error_count"),
-                trace_id,
+                start_ms: ns_to_ms(row.start_ns),
+                duration_ms: ns_to_ms(row.duration_ns.max(0)),
+                span_count: row.span_count,
+                service_count: row.service_count,
+                error_count: row.error_count,
+                trace_id: row.trace_id.clone(),
                 root_service,
                 root_span,
             }
@@ -556,37 +699,36 @@ fn summaries_from_rows(
         .collect()
 }
 
-fn json_field(row: &HashMap<String, Value>, key: &str) -> Value {
-    match row.get(key) {
-        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::String(s.clone())),
-        Some(Value::Null) | None => Value::Array(Vec::new()),
-        Some(v) => v.clone(),
+fn parse_json_array(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Value::Array(Vec::new());
     }
+    serde_json::from_str(trimmed).unwrap_or_else(|_| Value::Array(Vec::new()))
 }
 
-fn prefixed(row: &HashMap<String, Value>, prefix: &str) -> BTreeMap<String, Value> {
-    row.iter()
-        .filter(|(k, v)| k.starts_with(prefix) && !v.is_null())
-        .map(|(k, v)| (k[prefix.len()..].to_string(), v.clone()))
+fn attrs_to_map(pairs: Vec<(String, String)>) -> BTreeMap<String, Value> {
+    pairs
+        .into_iter()
+        .map(|(k, v)| (k, Value::String(v)))
         .collect()
 }
 
-/// 详情行 → 未排序的 span。
-fn spans_from_rows(rows: &[HashMap<String, Value>]) -> Vec<SpanNode> {
-    rows.iter()
+fn spans_from_rows(rows: Vec<SpanDetailRow>) -> Vec<SpanNode> {
+    rows.into_iter()
         .map(|row| {
-            let start_ns = int_field(row, "timestamp");
-            let end_ns = int_field(row, "timestamp_end").max(start_ns);
-            let status_code = str_field(row, "span_status_code");
+            let start_ns = row.start_ns;
+            let end_ns = row.end_ns.max(start_ns);
+            let error = row.status_code == STATUS_ERROR;
             SpanNode {
-                span_id: str_field(row, "span_id"),
-                parent_span_id: parent_of(row),
-                service_name: str_field(row, "service_name"),
-                span_name: str_field(row, "span_name"),
-                span_kind: str_field(row, "span_kind"),
-                error: status_code == STATUS_ERROR,
-                status_code,
-                status_message: str_field(row, "span_status_message"),
+                span_id: row.span_id,
+                parent_span_id: non_empty(row.parent_span_id),
+                service_name: row.service_name,
+                span_name: row.span_name,
+                span_kind: row.span_kind,
+                error,
+                status_code: row.status_code,
+                status_message: row.status_message,
                 start_ns,
                 end_ns,
                 duration_ns: end_ns - start_ns,
@@ -596,10 +738,10 @@ fn spans_from_rows(rows: &[HashMap<String, Value>]) -> Vec<SpanNode> {
                 depth: 0,
                 child_count: 0,
                 critical: false,
-                attributes: prefixed(row, ATTR_PREFIX),
-                resource: prefixed(row, RESOURCE_PREFIX),
-                events: json_field(row, "span_events"),
-                links: json_field(row, "span_links"),
+                attributes: attrs_to_map(row.span_attributes),
+                resource: attrs_to_map(row.resource_attributes),
+                events: parse_json_array(&row.events_json),
+                links: parse_json_array(&row.links_json),
             }
         })
         .collect()
@@ -611,8 +753,6 @@ const SUMMARY_COVERAGE_PERCENT: i128 = 95;
 
 /// 关键路径：自 `idx` 起，从结束时刻向前回溯，每次取在游标之前结束最晚的子 span
 /// 并递归，游标移到其开始时刻；子 span 之间的串行等待因此都落在路径上。
-/// 选中的子 span 若无子 span、但时间上包含另一个有子 span 或 CLIENT 类的兄弟
-/// （阶段 span 与其内部真实调用平级上报），一并标记并递归进入被包含的兄弟。
 fn critical_path(
     spans: &[SpanNode],
     children: &HashMap<String, Vec<usize>>,
@@ -915,8 +1055,17 @@ pub fn compute_wire_and_overhead(
     (wire_ns, overhead_ns)
 }
 
+struct DerivedSpanMetrics {
+    depth: usize,
+    child_count: usize,
+    critical: bool,
+    self_ns: i64,
+    transit_req_ns: Option<i64>,
+    transit_resp_ns: Option<i64>,
+}
+
 /// 把 span 排成深度优先列表（兄弟按开始时间），填充深度、子数、自身净耗时、跨服传输耗时与关键路径标记；
-/// 返回关键路径 span id（见 [`critical_path`]）。
+/// 返回关键路径 span id。
 #[must_use]
 pub fn build_tree(spans: Vec<SpanNode>) -> (Vec<SpanNode>, Vec<String>) {
     let mut spans: Vec<SpanNode> = spans
@@ -1002,29 +1151,19 @@ pub fn build_tree(spans: Vec<SpanNode>) -> (Vec<SpanNode>, Vec<String>) {
     (ordered, critical)
 }
 
-struct DerivedSpanMetrics {
-    depth: usize,
-    child_count: usize,
-    critical: bool,
-    self_ns: i64,
-    transit_req_ns: Option<i64>,
-    transit_resp_ns: Option<i64>,
-}
-
-/// 计费 span 行 → 指向本 trace 的链接。
-fn linked_from_rows(rows: &[HashMap<String, Value>], trace_id: &str) -> Vec<LinkedSpan> {
+fn linked_from_rows(rows: &[LinkedSpanRow], trace_id: &str) -> Vec<LinkedSpan> {
     let mut out = Vec::new();
     for row in rows {
-        let links = json_field(row, "span_links");
+        let links = parse_json_array(&row.links_json);
         for link in links.as_array().into_iter().flatten() {
             if link.get("trace_id").and_then(Value::as_str) != Some(trace_id) {
                 continue;
             }
             out.push(LinkedSpan {
-                trace_id: str_field(row, "trace_id"),
-                span_id: str_field(row, "span_id"),
-                service_name: str_field(row, "service_name"),
-                span_name: str_field(row, "span_name"),
+                trace_id: row.trace_id.clone(),
+                span_id: row.span_id.clone(),
+                service_name: row.service_name.clone(),
+                span_name: row.span_name.clone(),
                 linked_span_id: link
                     .get("span_id")
                     .and_then(Value::as_str)
@@ -1037,20 +1176,25 @@ fn linked_from_rows(rows: &[HashMap<String, Value>], trace_id: &str) -> Vec<Link
 }
 
 fn edges_from_rows(
-    rows: &[HashMap<String, Value>],
+    rows: &[EdgeAggRow],
     kind: EdgeKind,
-    target_of: impl Fn(&HashMap<String, Value>) -> Option<String>,
+    target_of: impl Fn(&EdgeAggRow) -> Option<String>,
 ) -> Vec<DependencyEdge> {
     rows.iter()
         .filter_map(|row| {
             let target = target_of(row)?;
+            let p99_ms = if row.p99_ns.is_finite() {
+                (row.p99_ns / 1_000_000.0).max(0.0)
+            } else {
+                0.0
+            };
             Some(DependencyEdge {
-                source: str_field(row, "source"),
+                source: row.source.clone(),
                 target,
                 kind,
-                calls: u64_field(row, "calls"),
-                errors: u64_field(row, "errors"),
-                p99_ms: f64_field(row, "p99_ns") / 1_000_000.0,
+                calls: row.calls,
+                errors: row.errors,
+                p99_ms,
             })
         })
         .collect()
@@ -1060,21 +1204,19 @@ fn edges_from_rows(
 fn assemble_graph(
     start: i64,
     end: i64,
-    rpc: &[HashMap<String, Value>],
-    storage: &[HashMap<String, Value>],
-    upstream: &[HashMap<String, Value>],
+    rpc: &[EdgeAggRow],
+    storage: &[EdgeAggRow],
+    upstream: &[EdgeAggRow],
 ) -> DependencyGraph {
-    let non_empty = |s: String| Some(s).filter(|s| !s.is_empty());
-    let mut edges = edges_from_rows(rpc, EdgeKind::Rpc, |r| non_empty(str_field(r, "target")));
+    let mut edges = edges_from_rows(rpc, EdgeKind::Rpc, |r| non_empty(r.target.clone()));
     edges.extend(edges_from_rows(storage, EdgeKind::Storage, |r| {
-        non_empty(str_field(r, "target"))
+        non_empty(r.target.clone())
     }));
     edges.extend(edges_from_rows(upstream, EdgeKind::Upstream, |r| {
-        let supplier = str_field(r, "supplier");
-        Some(if supplier.is_empty() {
+        Some(if r.target.is_empty() {
             "upstream".to_string()
         } else {
-            format!("upstream:{supplier}")
+            format!("upstream:{}", r.target)
         })
     }));
     edges.retain(|e| !e.source.is_empty());
@@ -1094,102 +1236,166 @@ fn assemble_graph(
     }
 }
 
-impl GreptimeDBClient {
-    /// trace 检索（服务端分页 + 总数统计）。
+fn map_cache_err(e: impl std::fmt::Display) -> AnalyticsError {
+    let msg = e.to_string();
+    if msg.contains("超时") || msg.contains("timed out") {
+        AnalyticsError::QueryTimeout(msg)
+    } else {
+        AnalyticsError::ClickHouse(msg)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ClickHouseClient methods
+// ---------------------------------------------------------------------------
+
+impl ClickHouseClient {
+    /// trace 检索（默认走入口 span 两阶段快路径；带跨子 span 过滤时走全窗聚合）。
     ///
     /// # Errors
     ///
-    /// `GreptimeDB` 查询失败或超时时返回错误。
+    /// `ClickHouse` 查询失败或超时时返回错误。
     pub async fn search_traces(&self, filter: &TraceSearchFilter) -> Result<TraceSearchPage> {
         let page = filter.page.max(1);
         let page_size = filter.page_size.clamp(1, MAX_SEARCH_PAGE_SIZE);
         if filter.trace_ids.as_ref().is_some_and(Vec::is_empty) {
             return Ok(TraceSearchPage {
                 total: 0,
+                has_more: false,
                 page,
                 page_size,
                 traces: Vec::new(),
             });
         }
-        let has_path_attr = if filter.exclude_internal {
-            let cols = self
-                .with_query_timeout(
-                    "trace path column",
-                    self.execute_trace_query_rows(
-                        &build_path_column_check_sql(),
-                        "trace path column",
-                    ),
-                )
+
+        let can_fast_path = !filter.errors_only
+            && filter.min_duration_ms.is_none()
+            && filter.max_duration_ms.is_none()
+            && filter.trace_ids.is_none()
+            && (filter.service.is_none() || filter.service.as_deref() == Some("mazbri-gateway"));
+
+        if can_fast_path {
+            let offset = u64::from(page - 1) * u64::from(page_size);
+            let fetch_limit = u64::from(page_size) + 1;
+            let stage1 = build_fast_stage1_bound(filter, fetch_limit, offset);
+            let candidate_rows = self
+                .execute_bound_query::<Stage1Row>(&stage1.sql, &stage1.binds)
                 .await?;
-            !cols.is_empty()
-        } else {
-            false
-        };
-        let count_sql = build_search_count_sql_with_columns(filter, has_path_attr);
-        let search_sql = build_search_sql_with_columns(filter, has_path_attr);
-        let (count_rows, rows) = tokio::try_join!(
-            self.with_query_timeout(
-                "trace search count",
-                self.execute_trace_query_rows(&count_sql, "trace search count"),
-            ),
-            self.with_query_timeout(
-                "trace search",
-                self.execute_trace_query_rows(&search_sql, "trace search"),
-            ),
+            if candidate_rows.is_empty() {
+                return Ok(TraceSearchPage {
+                    total: offset,
+                    has_more: false,
+                    page,
+                    page_size,
+                    traces: Vec::new(),
+                });
+            }
+            let page_size_usize = usize::try_from(page_size).unwrap_or(MAX_SEARCH_PAGE_SIZE as usize);
+            let has_more = candidate_rows.len() > page_size_usize;
+            let mut ids: Vec<String> = Vec::with_capacity(page_size_usize);
+            for row in candidate_rows.into_iter().take(page_size_usize) {
+                if !row.trace_id.is_empty() && !ids.contains(&row.trace_id) {
+                    ids.push(row.trace_id);
+                }
+            }
+            if ids.is_empty() {
+                return Ok(TraceSearchPage {
+                    total: offset,
+                    has_more: false,
+                    page,
+                    page_size,
+                    traces: Vec::new(),
+                });
+            }
+            let stats_q = build_stage2_stats_bound(&ids, filter.start, filter.end);
+            let skeleton_q = build_skeleton_bound(&ids, filter.start, filter.end);
+            let (stat_rows, skeleton_rows) = tokio::try_join!(
+                self.execute_bound_query::<TraceAggRow>(&stats_q.sql, &stats_q.binds),
+                self.execute_bound_query::<SkeletonRow>(&skeleton_q.sql, &skeleton_q.binds),
+            )?;
+            let mut summaries = summaries_from_rows(&stat_rows, &pick_roots(&skeleton_rows));
+            let order_map: HashMap<&str, usize> = ids
+                .iter()
+                .enumerate()
+                .map(|(idx, id)| (id.as_str(), idx))
+                .collect();
+            summaries.sort_by_key(|s| {
+                order_map
+                    .get(s.trace_id.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
+            let count_u64 = u64::try_from(summaries.len()).unwrap_or(0);
+            let total = offset + count_u64 + u64::from(has_more);
+            return Ok(TraceSearchPage {
+                total,
+                has_more,
+                page,
+                page_size,
+                traces: summaries,
+            });
+        }
+
+        let count_q = build_search_count_bound(filter);
+        let search_q = build_search_bound(filter);
+        let (total, rows) = tokio::try_join!(
+            self.execute_count_query_inner(&count_q),
+            self.execute_bound_query::<TraceAggRow>(&search_q.sql, &search_q.binds),
         )?;
-        let total = count_rows
-            .first()
-            .map_or(0, |row| u64_field(row, "total"));
+        let offset = u64::from(page - 1) * u64::from(page_size);
+        let rows_len_u64 = u64::try_from(rows.len()).unwrap_or(0);
+        let has_more = offset + rows_len_u64 < total;
         if rows.is_empty() {
             return Ok(TraceSearchPage {
                 total,
+                has_more: false,
                 page,
                 page_size,
                 traces: Vec::new(),
             });
         }
-        let ids: Vec<String> = rows.iter().map(|r| str_field(r, "trace_id")).collect();
-        let skeleton = self
-            .with_query_timeout(
-                "trace roots",
-                self.execute_trace_query_rows(
-                    &build_skeleton_sql(&ids, filter.start, filter.end),
-                    "trace roots",
-                ),
-            )
+        let ids: Vec<String> = rows.iter().map(|r| r.trace_id.clone()).collect();
+        let skeleton_q = build_skeleton_bound(&ids, filter.start, filter.end);
+        let skeleton_rows = self
+            .execute_bound_query::<SkeletonRow>(&skeleton_q.sql, &skeleton_q.binds)
             .await?;
         Ok(TraceSearchPage {
             total,
+            has_more,
             page,
             page_size,
-            traces: summaries_from_rows(&rows, &pick_roots(&skeleton)),
+            traces: summaries_from_rows(&rows, &pick_roots(&skeleton_rows)),
         })
     }
 
     /// 单条 trace 详情；trace 不存在时返回 `None`。
     ///
+    /// 先查 `otel_traces_trace_id_ts` 精准定位分区时间窗，再并行查主表全量 Span 与计费批处理回链。
+    ///
     /// # Errors
     ///
-    /// `GreptimeDB` 查询失败或超时时返回错误。
-    pub async fn trace_detail(
-        &self,
-        trace_id: &str,
-        start: i64,
-        end: i64,
-    ) -> Result<Option<TraceDetail>> {
-        let rows = self
-            .with_query_timeout(
-                "trace detail",
-                self.execute_trace_query_rows(
-                    &build_detail_sql(trace_id, start, end),
-                    "trace detail",
-                ),
-            )
+    /// `ClickHouse` 查询失败或超时时返回错误。
+    pub async fn trace_detail(&self, trace_id: &str) -> Result<Option<TraceDetail>> {
+        let idx_q = build_trace_id_ts_bound(trace_id);
+        let idx_rows = self
+            .execute_bound_query::<TraceIdTsRow>(&idx_q.sql, &idx_q.binds)
             .await?;
+        let Some(bounds) = idx_rows.first().filter(|r| r.cnt > 0) else {
+            return Ok(None);
+        };
+        let min_s = bounds.min_s.saturating_sub(INDEX_WINDOW_SLACK_SECS).max(0);
+        let max_s = bounds.max_s.saturating_add(INDEX_WINDOW_SLACK_SECS);
+
+        let detail_q = build_detail_bound(trace_id, min_s, max_s);
+        let linked_q = build_linked_from_bound(trace_id, bounds.min_s);
+        let (rows, linked_rows) = tokio::try_join!(
+            self.execute_bound_query::<SpanDetailRow>(&detail_q.sql, &detail_q.binds),
+            self.execute_bound_query::<LinkedSpanRow>(&linked_q.sql, &linked_q.binds),
+        )?;
         if rows.is_empty() {
             return Ok(None);
         }
-        let (spans, critical_path) = build_tree(spans_from_rows(&rows));
+        let (spans, critical_path) = build_tree(spans_from_rows(rows));
         let start_ns = spans.iter().map(|s| s.start_ns).min().unwrap_or(0);
         let end_ns = spans.iter().map(|s| s.end_ns).max().unwrap_or(start_ns);
         let (upstream_wire_ns, platform_overhead_ns) =
@@ -1201,15 +1407,6 @@ impl GreptimeDBClient {
             .into_iter()
             .collect();
         services.sort();
-        let linked = self
-            .with_query_timeout(
-                "trace linked spans",
-                self.execute_trace_query_rows(
-                    &build_linked_from_sql(trace_id, start_ns / 1_000_000_000),
-                    "trace linked spans",
-                ),
-            )
-            .await?;
         Ok(Some(TraceDetail {
             trace_id: trace_id.to_string(),
             start_ns,
@@ -1220,86 +1417,70 @@ impl GreptimeDBClient {
             services,
             critical_path,
             spans,
-            linked_from: linked_from_rows(&linked, trace_id),
+            linked_from: linked_from_rows(&linked_rows, trace_id),
         }))
     }
 
-
-    /// 时间窗内出现过的服务名（任意 span），含 span 计数。
+    /// 时间窗内出现过的服务名（任意 span），含 span 计数（45s TTL、30s 时间桶单飞缓存）。
     ///
     /// # Errors
     ///
-    /// `GreptimeDB` 查询失败或超时时返回错误。
+    /// `ClickHouse` 查询失败或超时时返回错误。
     pub async fn list_trace_services(
         &self,
         start: i64,
         end: i64,
     ) -> Result<Vec<TraceServiceCount>> {
-        let rows = self
-            .with_query_timeout(
-                "trace services",
-                self.execute_trace_query_rows(&build_services_sql(start, end), "trace services"),
-            )
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| TraceServiceCount {
-                service_name: str_field(&row, "service_name"),
-                span_count: u64_field(&row, "span_count"),
+        let key = ((start / 30) * 30, (end / 30) * 30);
+        let cached = self
+            .caches
+            .trace_services
+            .try_get_with(key, async {
+                let q = build_services_bound(start, end);
+                let rows = self
+                    .execute_bound_query::<ServiceCountRow>(&q.sql, &q.binds)
+                    .await?;
+                let list: Vec<TraceServiceCount> = rows
+                    .into_iter()
+                    .filter(|r| !r.service_name.is_empty())
+                    .map(|r| TraceServiceCount {
+                        service_name: r.service_name,
+                        span_count: r.span_count,
+                    })
+                    .collect();
+                Ok::<_, AnalyticsError>(Arc::new(list))
             })
-            .filter(|s| !s.service_name.is_empty())
-            .collect())
+            .await
+            .map_err(map_cache_err)?;
+        Ok((*cached).clone())
     }
 
-    /// 服务依赖图。
+    /// 服务依赖图（45s TTL、30s 时间桶单飞缓存）。
     ///
     /// # Errors
     ///
-    /// `GreptimeDB` 查询失败或超时时返回错误。
+    /// `ClickHouse` 查询失败或超时时返回错误。
     pub async fn trace_dependencies(&self, start: i64, end: i64) -> Result<DependencyGraph> {
-        let rpc_sql = build_rpc_edges_sql(start, end);
-        let storage_sql = build_storage_edges_sql(start, end);
-        let (rpc, storage, upstream) = tokio::try_join!(
-            self.with_query_timeout(
-                "trace rpc edges",
-                self.execute_trace_query_rows(&rpc_sql, "trace rpc edges"),
-            ),
-            self.with_query_timeout(
-                "trace storage edges",
-                self.execute_trace_query_rows(&storage_sql, "trace storage edges"),
-            ),
-            self.upstream_edges_or_empty(start, end),
-        )?;
-        Ok(assemble_graph(start, end, &rpc, &storage, &upstream))
-    }
-
-    /// 上游边依赖懒加列 `span_attributes.supplier_code`；列不存在时退化为空边，避免 502。
-    async fn upstream_edges_or_empty(
-        &self,
-        start: i64,
-        end: i64,
-    ) -> Result<Vec<HashMap<String, Value>>> {
-        let cols = self
-            .with_query_timeout(
-                "trace supplier_code column",
-                self.execute_trace_query_rows(
-                    &build_supplier_code_column_check_sql(),
-                    "trace supplier_code column",
-                ),
-            )
-            .await?;
-        if cols.is_empty() {
-            tracing::debug!(
-                "trace dependencies: skip upstream edges; column {SUPPLIER_CODE_ATTR} absent"
-            );
-            return Ok(Vec::new());
-        }
-        let upstream_sql = build_upstream_edges_sql(start, end);
-        self.with_query_timeout(
-            "trace upstream edges",
-            self.execute_trace_query_rows(&upstream_sql, "trace upstream edges"),
-        )
-        .await
+        let key = ((start / 30) * 30, (end / 30) * 30);
+        let cached = self
+            .caches
+            .trace_deps
+            .try_get_with(key, async {
+                let rpc_q = build_rpc_edges_bound(start, end);
+                let storage_q = build_storage_edges_bound(start, end);
+                let upstream_q = build_upstream_edges_bound(start, end);
+                let (rpc, storage, upstream) = tokio::try_join!(
+                    self.execute_bound_query::<EdgeAggRow>(&rpc_q.sql, &rpc_q.binds),
+                    self.execute_bound_query::<EdgeAggRow>(&storage_q.sql, &storage_q.binds),
+                    self.execute_bound_query::<EdgeAggRow>(&upstream_q.sql, &upstream_q.binds),
+                )?;
+                Ok::<_, AnalyticsError>(Arc::new(assemble_graph(
+                    start, end, &rpc, &storage, &upstream,
+                )))
+            })
+            .await
+            .map_err(map_cache_err)?;
+        Ok((*cached).clone())
     }
 }
 
@@ -1429,7 +1610,6 @@ mod tests {
 
     #[test]
     fn tree_is_depth_first_with_sorted_siblings() {
-        // root 的父 span 来自客户端 traceparent，不在本 trace 内。
         let spans = vec![
             span("c2", Some("root"), 50, 90),
             span("g1", Some("c1"), 15, 20),
@@ -1456,7 +1636,6 @@ mod tests {
             span("billing", Some("root"), 20, 30),
         ];
         let (ordered, path) = build_tree(spans);
-        // billing 与 upstream 并行、在 upstream 开始前未结束，不在关键路径上。
         assert_eq!(
             path,
             vec!["root", "upstream", "attempt2", "attempt1", "auth"]
@@ -1549,34 +1728,27 @@ mod tests {
         assert_eq!(path, vec!["a"]);
     }
 
-    fn row(pairs: &[(&str, Value)]) -> HashMap<String, Value> {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), v.clone()))
-            .collect()
-    }
-
     #[test]
     fn roots_ignore_external_parent() {
         let rows = vec![
-            row(&[
-                ("trace_id", json!("t1")),
-                ("span_id", json!("a")),
-                ("parent_span_id", json!("client")),
-                ("service_name", json!("mazbri-gateway")),
-                ("span_name", json!("request")),
-                ("start_ns", json!(10)),
-                ("duration_nano", json!(100)),
-            ]),
-            row(&[
-                ("trace_id", json!("t1")),
-                ("span_id", json!("b")),
-                ("parent_span_id", json!("a")),
-                ("service_name", json!("mazbri-bypass")),
-                ("span_name", json!("Execute")),
-                ("start_ns", json!(5)),
-                ("duration_nano", json!(10)),
-            ]),
+            SkeletonRow {
+                trace_id: "t1".into(),
+                span_id: "a".into(),
+                parent_span_id: "client".into(),
+                service_name: "mazbri-gateway".into(),
+                span_name: "request".into(),
+                start_ns: 10,
+                duration_ns: 100,
+            },
+            SkeletonRow {
+                trace_id: "t1".into(),
+                span_id: "b".into(),
+                parent_span_id: "a".into(),
+                service_name: "mazbri-bypass".into(),
+                span_name: "Execute".into(),
+                start_ns: 5,
+                duration_ns: 10,
+            },
         ];
         let roots = pick_roots(&rows);
         assert_eq!(
@@ -1586,49 +1758,24 @@ mod tests {
     }
 
     #[test]
-    fn supplier_code_column_check_sql_targets_lazy_attr() {
-        let sql = build_supplier_code_column_check_sql();
-        assert!(sql.contains("information_schema.columns"));
-        assert!(sql.contains(SUPPLIER_CODE_ATTR));
-        assert!(sql.contains(TRACE_TABLE));
-        assert!(!sql.contains("JOIN"));
-    }
-
-    #[test]
-    fn upstream_edges_sql_quotes_supplier_attr() {
-        let sql = build_upstream_edges_sql(1, 2);
-        assert!(sql.contains(&format!("p.\"{SUPPLIER_CODE_ATTR}\"")));
-        assert!(sql.contains("upstream.attempt"));
-    }
-
-    #[test]
-    fn assemble_graph_allows_empty_upstream_when_column_missing() {
-        let rpc = vec![row(&[
-            ("source", json!("mazbri-gateway")),
-            ("target", json!("mazbri-auth")),
-            ("calls", json!(3)),
-            ("errors", json!(0)),
-            ("p99_ns", json!(1_000_000)),
-        ])];
-        let g = assemble_graph(0, 1, &rpc, &[], &[]);
-        assert_eq!(g.edges.len(), 1);
-        assert!(g.nodes.contains(&"mazbri-gateway".to_string()));
-        assert!(g.nodes.contains(&"mazbri-auth".to_string()));
-    }
-
-    #[test]
-    fn spans_split_attributes_and_parse_links() {
-        let rows = vec![row(&[
-            ("timestamp", json!(1_000)),
-            ("timestamp_end", json!(3_000)),
-            ("span_id", json!("s")),
-            ("parent_span_id", Value::Null),
-            ("span_status_code", json!(STATUS_ERROR)),
-            ("span_attributes.supplier_code", json!("upupt-rest")),
-            ("span_attributes.hit", Value::Null),
-            ("span_links", json!([{"trace_id": "t", "span_id": "x"}])),
-        ])];
-        let spans = spans_from_rows(&rows);
+    fn spans_convert_map_attributes_and_parse_links() {
+        let rows = vec![SpanDetailRow {
+            span_id: "s".into(),
+            parent_span_id: String::new(),
+            service_name: "mazbri-gateway".into(),
+            span_name: "request".into(),
+            span_kind: "SPAN_KIND_SERVER".into(),
+            status_code: STATUS_ERROR.into(),
+            status_message: "boom".into(),
+            start_ns: 1_000,
+            end_ns: 3_000,
+            duration_ns: 2_000,
+            span_attributes: vec![("supplier_code".into(), "upupt-rest".into())],
+            resource_attributes: vec![("service.name".into(), "mazbri-gateway".into())],
+            events_json: "[]".into(),
+            links_json: r#"[{"trace_id":"t","span_id":"x"}]"#.into(),
+        }];
+        let spans = spans_from_rows(rows);
         assert_eq!(spans[0].duration_ns, 2_000);
         assert!(spans[0].error);
         assert_eq!(spans[0].parent_span_id, None);
@@ -1636,15 +1783,16 @@ mod tests {
             spans[0].attributes.keys().collect::<Vec<_>>(),
             vec!["supplier_code"]
         );
+
         let linked = linked_from_rows(
-            &[row(&[
-                ("trace_id", json!("billing")),
-                ("span_id", json!("b1")),
-                (
-                    "span_links",
-                    json!([{"trace_id": "t", "span_id": "x"}, {"trace_id": "o", "span_id": "y"}]),
-                ),
-            ])],
+            &[LinkedSpanRow {
+                trace_id: "billing".into(),
+                span_id: "b1".into(),
+                service_name: "mazbri-billing".into(),
+                span_name: "billing.charge_batch".into(),
+                links_json: r#"[{"trace_id":"t","span_id":"x"},{"trace_id":"o","span_id":"y"}]"#
+                    .into(),
+            }],
             "t",
         );
         assert_eq!(linked.len(), 1);
@@ -1653,27 +1801,27 @@ mod tests {
 
     #[test]
     fn graph_merges_edge_kinds() {
-        let rpc = vec![row(&[
-            ("source", json!("mazbri-gateway")),
-            ("target", json!("mazbri-bypass")),
-            ("calls", json!(10)),
-            ("errors", json!(1)),
-            ("p99_ns", json!(2_500_000.0)),
-        ])];
-        let storage = vec![row(&[
-            ("source", json!("mazbri-gateway")),
-            ("target", json!("redis")),
-            ("calls", json!(30)),
-            ("errors", json!(0)),
-            ("p99_ns", json!(1_000_000)),
-        ])];
-        let upstream = vec![row(&[
-            ("source", json!("mazbri-bypass")),
-            ("supplier", json!("upupt-rest")),
-            ("calls", json!(10)),
-            ("errors", json!(0)),
-            ("p99_ns", json!(100_000_000)),
-        ])];
+        let rpc = vec![EdgeAggRow {
+            source: "mazbri-gateway".into(),
+            target: "mazbri-bypass".into(),
+            calls: 10,
+            errors: 1,
+            p99_ns: 2_500_000.0,
+        }];
+        let storage = vec![EdgeAggRow {
+            source: "mazbri-gateway".into(),
+            target: "redis".into(),
+            calls: 30,
+            errors: 0,
+            p99_ns: 1_000_000.0,
+        }];
+        let upstream = vec![EdgeAggRow {
+            source: "mazbri-bypass".into(),
+            target: "upupt-rest".into(),
+            calls: 10,
+            errors: 0,
+            p99_ns: 100_000_000.0,
+        }];
         let g = assemble_graph(0, 1, &rpc, &storage, &upstream);
         let pairs: Vec<(&str, &str, EdgeKind)> = g
             .edges
@@ -1693,7 +1841,7 @@ mod tests {
     }
 
     #[test]
-    fn search_sql_applies_filters_and_pagination() {
+    fn search_bound_applies_filters_and_pagination() {
         let filter = TraceSearchFilter {
             start: 100,
             end: 200,
@@ -1706,26 +1854,23 @@ mod tests {
             page: 3,
             page_size: 9_999,
         };
-        let sql = build_search_sql(&filter);
-        assert!(sql.contains("trace_id IN ('ab')"));
-        assert!(sql.contains("service_name = 'mazbri-bypass'"));
-        assert!(sql.contains(">= 1500000000"));
-        assert!(sql.contains("> 0"));
-        assert!(!sql.contains("trace_id NOT IN"));
-        assert!(sql.contains("ORDER BY duration_ns DESC LIMIT 100 OFFSET 200"));
+        let q = build_search_bound(&filter);
+        assert!(q.sql.contains("FROM otel_traces"));
+        assert!(q.sql.contains("trace_id IN (?)"));
+        assert!(q.sql.contains("service_name = ?"));
+        assert!(q.sql.contains("HAVING"));
+        assert!(q.sql.contains("ORDER BY duration_ns DESC LIMIT ? OFFSET ?"));
+        assert!(q.binds.contains(&BoundValue::I64(1_500_000_000)));
+        assert!(q.binds.contains(&BoundValue::U64(100)));
+        assert!(q.binds.contains(&BoundValue::U64(200)));
 
-        let count_sql = build_search_count_sql(&filter);
-        assert!(count_sql.contains("SELECT count(*) AS total FROM"));
-        assert!(count_sql.contains("GROUP BY trace_id HAVING"));
-        assert!(count_sql.contains("AS matched_traces"));
+        let count_q = build_search_count_bound(&filter);
+        assert!(count_q.sql.contains("SELECT count() AS total FROM"));
+        assert!(count_q.sql.contains("GROUP BY trace_id HAVING"));
     }
 
     #[test]
-    fn search_sql_excludes_internal_roots_and_handles_missing_path_column() {
-        let check_sql = build_path_column_check_sql();
-        assert!(check_sql.contains("information_schema.columns"));
-        assert!(check_sql.contains(PATH_ATTR));
-
+    fn fast_stage1_uses_top_level_http_path() {
         let filter = TraceSearchFilter {
             start: 100,
             end: 200,
@@ -1734,16 +1879,36 @@ mod tests {
             page_size: 20,
             ..TraceSearchFilter::default()
         };
-        let sql_with_path = build_search_sql_with_columns(&filter, true);
-        assert!(sql_with_path.contains("trace_id NOT IN ("));
-        assert!(sql_with_path.contains("(parent_span_id IS NULL OR parent_span_id = '')"));
-        assert!(sql_with_path.contains("service_name IN ('mazbri-mgmt', 'mazbri-cert')"));
-        assert!(sql_with_path.contains("\"span_attributes.path\" LIKE '/api/v1/mgmt/%'"));
-        assert!(sql_with_path.contains("/nodes/heartbeat"));
+        let q = build_fast_stage1_bound(&filter, 21, 0);
+        assert!(q.sql.contains("FROM otel_traces"));
+        assert!(q.sql.contains("service_name = 'mazbri-gateway'"));
+        assert!(q.sql.contains("NOT startsWith(http_path, '/api/v1/mgmt/')"));
+        assert!(q.sql.contains("ORDER BY timestamp DESC LIMIT ? OFFSET ?"));
+        assert_eq!(
+            q.binds,
+            vec![
+                BoundValue::I64(100),
+                BoundValue::I64(200),
+                BoundValue::U64(21),
+                BoundValue::U64(0),
+            ]
+        );
+    }
 
-        let sql_cold_start = build_search_sql_with_columns(&filter, false);
-        assert!(sql_cold_start.contains("service_name IN ('mazbri-mgmt', 'mazbri-cert')"));
-        assert!(!sql_cold_start.contains("span_attributes.path"));
+    #[test]
+    fn detail_and_edges_queries_target_clickhouse_tables() {
+        let idx = build_trace_id_ts_bound("abcd");
+        assert!(idx.sql.contains("FROM otel_traces_trace_id_ts"));
+        let detail = build_detail_bound("abcd", 95, 105);
+        assert!(detail.sql.contains("FROM otel_traces"));
+        let linked = build_linked_from_bound("abcd", 100);
+        assert!(linked.sql.contains("has(linked_trace_ids, ?)"));
+        let upstream = build_upstream_edges_bound(1, 2);
+        assert!(upstream.sql.contains("p.supplier_code != ''"));
+        assert!(upstream.sql.contains("quantileTDigest(0.99)"));
+        let svcs = build_services_bound(100, 200);
+        assert!(svcs.sql.contains("FROM otel_traces"));
+        assert!(svcs.sql.contains("GROUP BY service_name"));
     }
 
     #[test]
@@ -1752,15 +1917,6 @@ mod tests {
         assert!(validate_trace_id("x' OR 1=1").is_err());
         assert!(validate_service_name("mazbri-gateway").is_ok());
         assert!(validate_service_name("a'b").is_err());
-    }
-
-    #[test]
-    fn build_services_sql_groups_by_service() {
-        let sql = build_services_sql(100, 200);
-        assert!(sql.contains("GROUP BY service_name"), "{sql}");
-        assert!(sql.contains("opentelemetry_traces"), "{sql}");
-        assert!(sql.contains("to_timestamp_seconds(100)"), "{sql}");
-        assert!(sql.contains("to_timestamp_seconds(200)"), "{sql}");
     }
 
     #[test]

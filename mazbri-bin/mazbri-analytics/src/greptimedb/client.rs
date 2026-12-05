@@ -2,8 +2,65 @@ use crate::config::GreptimeDBConfig;
 use crate::error::{AnalyticsError, Result};
 use reqwest::Client;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
+
+pub(super) type ComponentSnapshotTuple = (
+    BTreeMap<String, super::metrics::AppRuntimeSnapshot>,
+    (
+        super::components::ProbeReadings,
+        super::components::ProbeInstanceMap,
+    ),
+    super::components::ContainerReadings,
+);
+
+pub(crate) struct GreptimeCaches {
+    pub(super) component_snapshots: moka::future::Cache<(), Arc<ComponentSnapshotTuple>>,
+    pub(super) overview: moka::future::Cache<(i64, i64), Arc<super::metrics::MetricOverview>>,
+    pub(super) services_health: moka::future::Cache<(), Arc<Vec<super::metrics::ServiceHealthRow>>>,
+    pub(super) timeseries_short: moka::future::Cache<String, Arc<super::metrics::MetricSeries>>,
+    pub(super) timeseries_long: moka::future::Cache<String, Arc<super::metrics::MetricSeries>>,
+    pub(crate) topology:
+        moka::future::Cache<(i64, i64), Arc<crate::topology::TopologyGraph>>,
+}
+
+impl std::fmt::Debug for GreptimeCaches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GreptimeCaches").finish_non_exhaustive()
+    }
+}
+
+impl GreptimeCaches {
+    fn new() -> Self {
+        Self {
+            component_snapshots: moka::future::Cache::builder()
+                .max_capacity(4)
+                .time_to_live(Duration::from_secs(5))
+                .build(),
+            overview: moka::future::Cache::builder()
+                .max_capacity(64)
+                .time_to_live(Duration::from_secs(5))
+                .build(),
+            services_health: moka::future::Cache::builder()
+                .max_capacity(4)
+                .time_to_live(Duration::from_secs(5))
+                .build(),
+            timeseries_short: moka::future::Cache::builder()
+                .max_capacity(512)
+                .time_to_live(Duration::from_secs(5))
+                .build(),
+            timeseries_long: moka::future::Cache::builder()
+                .max_capacity(512)
+                .time_to_live(Duration::from_secs(15))
+                .build(),
+            topology: moka::future::Cache::builder()
+                .max_capacity(64)
+                .time_to_live(Duration::from_secs(45))
+                .build(),
+        }
+    }
+}
 #[derive(Debug, Deserialize)]
 struct GreptimeDBSqlResponse {
     output: Option<Vec<GreptimeDBOutput>>,
@@ -29,13 +86,13 @@ struct GreptimeDBColumn {
 pub struct GreptimeDBClient {
     pub(super) http_url: String,
     pub(super) database: String,
-    pub(super) traces_database: String,
     pub(super) user: String,
     pub(super) password: String,
     pub(super) client: Client,
     pub query_timeout_secs: u64,
     pub(super) service_targets: Vec<crate::greptimedb::ServiceMetricTarget>,
     pub(super) container_scope: super::metrics::ContainerScope,
+    pub(crate) caches: Arc<GreptimeCaches>,
 }
 impl GreptimeDBClient {
     /// # Errors
@@ -63,13 +120,13 @@ impl GreptimeDBClient {
         Ok(Self {
             http_url: config.http_url.trim_end_matches('/').to_string(),
             database: config.database.clone(),
-            traces_database: config.traces_database.clone(),
             user,
             password,
             client,
             query_timeout_secs: config.query_timeout_secs,
             service_targets,
             container_scope: super::metrics::ContainerScope::from_config(config),
+            caches: Arc::new(GreptimeCaches::new()),
         })
     }
     async fn execute_query_columns_rows(
@@ -153,21 +210,6 @@ impl GreptimeDBClient {
             .await?;
         Ok(zip_rows(&columns, rows))
     }
-    /// 在 trace 库（`traces_database`）上执行 SQL。
-    ///
-    /// # Errors
-    ///
-    /// 网络、HTTP 状态或响应解析失败时返回错误。
-    pub async fn execute_trace_query_rows(
-        &self,
-        sql: &str,
-        error_context: &str,
-    ) -> Result<Vec<HashMap<String, serde_json::Value>>> {
-        let (columns, rows) = self
-            .execute_query_columns_rows(&self.traces_database, sql, error_context)
-            .await?;
-        Ok(zip_rows(&columns, rows))
-    }
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -199,7 +241,7 @@ impl GreptimeDBClient {
         .await
         {
             Ok(result) => result,
-            Err(_) => Err(AnalyticsError::GreptimeDB(format!(
+            Err(_) => Err(AnalyticsError::QueryTimeout(format!(
                 "{} query timed out after {} seconds / \
                  {} 查询在 {} 秒后超时",
                 operation_name, self.query_timeout_secs, operation_name, self.query_timeout_secs

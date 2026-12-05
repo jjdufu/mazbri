@@ -13,11 +13,10 @@ pub(crate) const FENCE_SINGLE_QUEUE_SQL: &str = "UPDATE usage_charge_queue \
      SET status = 'completed', processed_at = NOW() \
      WHERE id = $1 AND status = 'processing' AND lease_seq = $2";
 
-pub(crate) const FENCE_BATCH_QUEUE_SQL: &str = r"UPDATE usage_charge_queue q
-   SET status = 'completed', processed_at = NOW()
-   FROM UNNEST($1::uuid[], $2::bigint[]) AS u(id, seq)
+pub(crate) const FENCE_BATCH_QUEUE_SQL: &str = r"SELECT q.id
+   FROM usage_charge_queue q, UNNEST($1::uuid[], $2::bigint[]) AS u(id, seq)
    WHERE q.id = u.id AND q.status = 'processing' AND q.lease_seq = u.seq
-   RETURNING q.id";
+   FOR UPDATE OF q";
 
 pub(crate) const MARK_SINGLE_USAGE_CHARGED_SQL: &str = "UPDATE usage_records \
      SET charge_status = 'charged', charged_at = NOW() \
@@ -927,7 +926,7 @@ async fn insert_batch_charge_rows(
 async fn fence_and_mark_batch_usage_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     items: &[FencedChargeItem],
-) -> Result<Vec<(Uuid, i64, Decimal, Uuid)>, CoreError> {
+) -> Result<(Vec<Uuid>, Vec<(Uuid, i64, Decimal, Uuid)>), CoreError> {
     let req_queue_ids: Vec<Uuid> = items.iter().map(|i| i.queue_id).collect();
     let req_lease_seqs: Vec<i64> = items.iter().map(|i| i.lease_seq).collect();
     let fenced_ids: Vec<Uuid> = sqlx::query_scalar(FENCE_BATCH_QUEUE_SQL)
@@ -936,9 +935,9 @@ async fn fence_and_mark_batch_usage_in_tx(
         .fetch_all(&mut **tx)
         .await
         .map_err(PgBillingRepository::map_error)?;
-    let fenced_set: HashSet<Uuid> = fenced_ids.into_iter().collect();
+    let fenced_set: HashSet<Uuid> = fenced_ids.iter().copied().collect();
     if fenced_set.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
 
     let mut active_queue_ids = Vec::with_capacity(fenced_set.len());
@@ -966,18 +965,46 @@ async fn fence_and_mark_batch_usage_in_tx(
         }
     }
 
-    Ok(filter_fenced_chargeable_items(
-        items,
-        &fenced_set,
-        &newly_charged_usage,
+    Ok((
+        fenced_ids,
+        filter_fenced_chargeable_items(items, &fenced_set, &newly_charged_usage),
     ))
 }
 
+async fn complete_fenced_queue_rows_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    fenced_ids: &[Uuid],
+    tx_by_queue_id: &HashMap<Uuid, Uuid>,
+) -> Result<(), CoreError> {
+    if fenced_ids.is_empty() {
+        return Ok(());
+    }
+    let tx_ids: Vec<Option<Uuid>> = fenced_ids
+        .iter()
+        .map(|qid| tx_by_queue_id.get(qid).copied())
+        .collect();
+    sqlx::query(
+        r"UPDATE usage_charge_queue q
+           SET status = 'completed',
+               processed_at = NOW(),
+               transaction_id = COALESCE(u.tx, q.transaction_id)
+           FROM UNNEST($1::uuid[], $2::uuid[]) AS u(id, tx)
+           WHERE q.id = u.id",
+    )
+    .bind(fenced_ids)
+    .bind(&tx_ids)
+    .execute(&mut **tx)
+    .await
+    .map_err(PgBillingRepository::map_error)?;
+    Ok(())
+}
+
 /// One-tenant batch charge in a single PG transaction:
-/// 1. Atomically fences `usage_charge_queue` with `WHERE id = $id AND status = 'processing' AND lease_seq = $seq`.
+/// 1. Locks & fences `usage_charge_queue` with `SELECT ... FOR UPDATE` (0 heap tuple writes).
 /// 2. Transitions `usage_records` (`AND charge_status != 'charged'`) for fenced items and reads `event_id`.
 /// 3. Sums and debits `tenant_accounts` ONLY for rows that won both fences.
-/// 4. Writes `transactions` + `ledger_entries` (non-null `interaction_event_id`) and sets `transaction_id`.
+/// 4. Writes `transactions` + `ledger_entries` and performs a single `UNNEST` `UPDATE usage_charge_queue`
+///    marking all fenced rows `completed` with `transaction_id` at transaction end.
 pub(crate) async fn deduct_and_record_batch(
     repo: &PgBillingRepository,
     tenant_id: Uuid,
@@ -1002,9 +1029,11 @@ pub(crate) async fn deduct_and_record_batch(
         .await
         .map_err(PgBillingRepository::map_error)?;
 
-    let chargeable = fence_and_mark_batch_usage_in_tx(&mut tx, items).await?;
+    let (fenced_ids, chargeable) = fence_and_mark_batch_usage_in_tx(&mut tx, items).await?;
     let total: Decimal = chargeable.iter().map(|(_, _, a, _)| *a).sum();
     if total <= Decimal::ZERO {
+        let empty_tx = HashMap::new();
+        complete_fenced_queue_rows_in_tx(&mut tx, &fenced_ids, &empty_tx).await?;
         let bal = current_balance_in_tx(&mut tx, tenant_id).await?;
         tx.commit().await.map_err(PgBillingRepository::map_error)?;
         return Ok(DeductAndRecordResult {
@@ -1032,19 +1061,11 @@ pub(crate) async fn deduct_and_record_batch(
     let tx_ids =
         insert_batch_charge_rows(&mut tx, tenant_id, account_id, &plan, &event_ids).await?;
 
-    let charged_qids: Vec<Uuid> = plan.iter().map(|p| p.queue_id).collect();
-    let charged_tx_ids: Vec<Option<Uuid>> = plan.iter().map(|p| p.transaction_id).collect();
-    sqlx::query(
-        r"UPDATE usage_charge_queue q
-           SET transaction_id = COALESCE(u.tx, q.transaction_id)
-           FROM UNNEST($1::uuid[], $2::uuid[]) AS u(id, tx)
-           WHERE q.id = u.id",
-    )
-    .bind(&charged_qids)
-    .bind(&charged_tx_ids)
-    .execute(&mut *tx)
-    .await
-    .map_err(PgBillingRepository::map_error)?;
+    let tx_by_queue_id: HashMap<Uuid, Uuid> = plan
+        .iter()
+        .filter_map(|p| p.transaction_id.map(|tid| (p.queue_id, tid)))
+        .collect();
+    complete_fenced_queue_rows_in_tx(&mut tx, &fenced_ids, &tx_by_queue_id).await?;
 
     tx.commit().await.map_err(PgBillingRepository::map_error)?;
     Ok(DeductAndRecordResult {

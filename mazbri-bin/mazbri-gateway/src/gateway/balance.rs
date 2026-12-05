@@ -315,51 +315,33 @@ async fn check_available_balance(
                     return Ok::<(bool, &'static str), String>((true, src));
                 }
                 // L1/L2 says insufficient: if last L3 authoritative fetch was > 1s ago,
-                // perform a singleflight L3 recheck before returning 402.
+                // perform a detached singleflight L3 recheck before returning 402.
                 if !cache.should_recheck_l3(tenant_id) {
                     return Ok((false, src));
                 }
-                let gate = cache.acquire_l3_recheck_gate(tenant_id);
-                let recheck_result = {
-                    let _guard = gate.lock().await;
-                    if !cache.should_recheck_l3(tenant_id)
-                        && let Some((fresh_avail, _)) = cache.get_available(tenant_id).await
-                    {
-                        Ok((fresh_avail >= required, "l3"))
-                    } else {
-                        match billing_state.billing_service.get_balance(tenant_id).await {
-                            Ok(balance) => {
-                                cache.put_available(tenant_id, balance.available).await;
-                                Ok((balance.available >= required, "l3"))
-                            }
-                            Err(error) => Err(error.to_string()),
-                        }
-                    }
-                };
-                cache.release_l3_recheck_gate(tenant_id);
-                return recheck_result;
+                let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
+                return cache
+                    .fetch_l3_singleflight(tenant_id, move || async move {
+                        billing_service
+                            .get_balance(tenant_id)
+                            .await
+                            .map(|b| b.available)
+                            .map_err(|e| e.to_string())
+                    })
+                    .await
+                    .map(|available| (available >= required, "l3"));
             }
-            let gate = cache.acquire_l3_recheck_gate(tenant_id);
-            let miss_result = {
-                let _guard = gate.lock().await;
-                if let Some((fresh_avail, source)) = cache.get_available(tenant_id).await {
-                    let src = match source {
-                        crate::balance_cache::BalanceCacheSource::L1 => "l1",
-                        crate::balance_cache::BalanceCacheSource::L2 => "l2",
-                    };
-                    Ok((fresh_avail >= required, src))
-                } else {
-                    match billing_state.billing_service.get_balance(tenant_id).await {
-                        Ok(balance) => {
-                            cache.put_available(tenant_id, balance.available).await;
-                            Ok((balance.available >= required, "l3"))
-                        }
-                        Err(error) => Err(error.to_string()),
-                    }
-                }
-            };
-            cache.release_l3_recheck_gate(tenant_id);
-            miss_result
+            let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
+            cache
+                .fetch_l3_singleflight(tenant_id, move || async move {
+                    billing_service
+                        .get_balance(tenant_id)
+                        .await
+                        .map(|b| b.available)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .map(|available| (available >= required, "l3"))
         } else {
             billing_state
                 .billing_service

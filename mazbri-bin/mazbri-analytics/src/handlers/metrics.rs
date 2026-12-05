@@ -42,7 +42,7 @@ pub async fn get_metrics_overview(
         Ok(overview) => (StatusCode::OK, Json(overview)).into_response(),
         Err(e) => {
             error!("指标概览查询失败: {}", e);
-            query_failed()
+            query_failed_for(&e)
         }
     }
 }
@@ -82,7 +82,7 @@ pub async fn get_metric_timeseries(
                     .into_response();
             }
             error!("指标时序查询失败: {}", e);
-            query_failed()
+            query_failed_for(&e)
         }
     }
 }
@@ -112,7 +112,17 @@ fn greptimedb_unavailable() -> Response {
     )
         .into_response()
 }
-fn query_failed() -> Response {
+fn query_failed_for(e: &mazbri_analytics::error::AnalyticsError) -> Response {
+    if matches!(e, mazbri_analytics::error::AnalyticsError::QueryTimeout(_)) {
+        return (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(HandlerError {
+                error: "query_timeout".to_string(),
+                message: "查询超时，请缩小时间范围后重试".to_string(),
+            }),
+        )
+            .into_response();
+    }
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(HandlerError {
@@ -130,7 +140,7 @@ pub async fn get_services_health(State(state): State<AppState>) -> Response {
         Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
         Err(e) => {
             error!("服务健康矩阵查询失败: {}", e);
-            query_failed()
+            query_failed_for(&e)
         }
     }
 }

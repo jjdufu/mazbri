@@ -1208,19 +1208,24 @@ fn new_error_codes_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
         start: p.start,
         end: p.end,
     };
-    let win = window_clause(w, "timestamp", binds);
+    let (table, ts_col) = if w.end - w.start <= 86_400 {
+        ("req_agg_1m", "ts_1m")
+    } else {
+        ("req_agg_1h", "ts_1h")
+    };
+    let win = window_clause(w, ts_col, binds);
     let filters = filter_clause(&p.filters, binds);
     let prior = QueryWindow {
         start: w.start - 604_800,
         end: w.start,
     };
-    let prior_win = window_clause(prior, "timestamp", binds);
+    let prior_win = window_clause(prior, "ts_1h", binds);
     format!(
-        "SELECT error_code, count() AS count FROM request_logs FINAL \
-         WHERE event_target = 'gateway' AND {win} AND error_code != ''{filters} \
+        "SELECT error_code, countMerge(c) AS count FROM {table} \
+         WHERE {win} AND error_code != ''{filters} \
          AND error_code NOT IN ( \
-           SELECT DISTINCT error_code FROM request_logs FINAL \
-           WHERE event_target = 'gateway' AND error_code != '' \
+           SELECT DISTINCT error_code FROM req_agg_1h \
+           WHERE error_code != '' \
            AND {prior_win} \
          ) GROUP BY error_code ORDER BY count DESC LIMIT 100"
     )
@@ -1549,7 +1554,24 @@ impl ClickHouseClient {
             OlapQuery::SecurityEvents(_) => {
                 OlapRows::SecurityEvents(self.fetch_bound(&sql).await?)
             }
-            OlapQuery::ProductRank(_) => OlapRows::ProductRank(self.fetch_bound(&sql).await?),
+            OlapQuery::ProductRank(p) => {
+                let b_start = (p.start / 15) * 15;
+                let b_end = (p.end / 15) * 15;
+                let key = format!(
+                    "product_rank:{b_start}:{b_end}:{:?}:{:?}",
+                    p.metric, p.limit
+                );
+                let cached = self
+                    .caches
+                    .product_rank
+                    .try_get_with(key, async {
+                        let rows: Vec<ProductRankRow> = self.fetch_bound(&sql).await?;
+                        Ok::<_, AnalyticsError>(std::sync::Arc::new(rows))
+                    })
+                    .await
+                    .map_err(|e| AnalyticsError::ClickHouse(e.to_string()))?;
+                OlapRows::ProductRank((*cached).clone())
+            }
             OlapQuery::TenantOverview(_) => OlapRows::TenantOverview(self.fetch_bound(&sql).await?),
             OlapQuery::TenantErrors(_) => OlapRows::TenantErrors(self.fetch_bound(&sql).await?),
             OlapQuery::ResponseCacheHit(_) => {

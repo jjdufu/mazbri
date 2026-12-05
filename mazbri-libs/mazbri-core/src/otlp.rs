@@ -57,6 +57,7 @@ pub struct OtlpExportOptions<'a> {
     pub endpoint: &'a str,
     pub service_name: &'a str,
     pub sample_ratio: f64,
+    pub trust_remote_sampled: bool,
     pub batch: OtlpBatchOptions,
 }
 
@@ -213,7 +214,10 @@ pub fn build_otlp_tracer(options: OtlpExportOptions<'_>) -> Result<(Tracer, Otlp
         .with_resource(resource);
     let provider = if options.service_name == "mazbri-gateway" {
         provider_builder
-            .with_sampler(IngressParentBasedSampler::new(root_sampler))
+            .with_sampler(IngressParentBasedSampler::new(
+                root_sampler,
+                options.trust_remote_sampled,
+            ))
             .build()
     } else {
         provider_builder
@@ -236,11 +240,15 @@ pub fn build_otlp_tracer(options: OtlpExportOptions<'_>) -> Result<(Tracer, Otlp
 #[derive(Debug, Clone)]
 struct IngressParentBasedSampler {
     root: Sampler,
+    trust_remote_sampled: bool,
 }
 
 impl IngressParentBasedSampler {
-    const fn new(root: Sampler) -> Self {
-        Self { root }
+    const fn new(root: Sampler, trust_remote_sampled: bool) -> Self {
+        Self {
+            root,
+            trust_remote_sampled,
+        }
     }
 }
 
@@ -259,14 +267,14 @@ impl ShouldSample for IngressParentBasedSampler {
             let parent_sc = parent_span.span_context();
             if parent_sc.is_valid() {
                 if parent_sc.is_remote() {
-                    if parent_sc.is_sampled() {
+                    if self.trust_remote_sampled && parent_sc.is_sampled() {
                         return SamplingResult {
                             decision: SamplingDecision::RecordAndSample,
                             attributes: Vec::new(),
                             trace_state: parent_sc.trace_state().clone(),
                         };
                     }
-                    // Remote parent not sampled (`-00`): re-decide using gateway's root sampler.
+                    // Remote parent: re-decide using gateway's root sampler unless trust_remote_sampled is enabled.
                     return self.root.should_sample(
                         parent_context,
                         trace_id,
@@ -610,7 +618,7 @@ mod tests {
     fn ingress_sampler_resamples_remote_unsampled_but_obeys_local_unsampled() {
         use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceState};
 
-        let sampler = IngressParentBasedSampler::new(Sampler::AlwaysOn);
+        let sampler = IngressParentBasedSampler::new(Sampler::AlwaysOn, false);
         let trace_id = TraceId::from_hex("70bb9919f6b955c28f65a7fb75531f7c").unwrap();
         let span_id = SpanId::from_hex("6f66fd7d41a06520").unwrap();
 

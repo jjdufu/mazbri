@@ -24,13 +24,14 @@ import { useT } from "@/locales";
 import type { TraceSearchQuery, TraceSummary } from "@/types/api/traces";
 import type { ListFilter, ResourceFilterCatalog } from "@/types/list-query";
 import { formatDateTime } from "@/utils/format";
+import { HttpError } from "@/utils/http/error";
 import type { TimeRangeValue } from "@/utils/ops/time-range";
 import { buildTraceRoute } from "@/utils/ops/trace-link";
 import { showErrorToast } from "@/utils/ui/message-guard";
 import { StructuredFilterBar } from "../shared/StructuredFilterBar";
 import { toLocationHref } from "../shared/opsHelpers";
 
-const MAX_SEARCH_SECONDS = 7 * 86400;
+const MAX_SEARCH_SECONDS = 3 * 86400;
 
 export interface TrafficTracesPanelProps {
   timeRange: TimeRangeValue;
@@ -88,6 +89,7 @@ export function TrafficTracesPanel({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [catalogServices, setCatalogServices] = useState<string[]>([]);
 
   const seqRef = useRef(0);
@@ -213,6 +215,7 @@ export function TrafficTracesPanel({
         if (seq !== seqRef.current) return;
         setTraces(res.traces ?? []);
         setTotal(res.total ?? 0);
+        setHasMore(Boolean(res.has_more));
         setPage(res.page ?? opts.reqPage);
         setPageSize(res.page_size ?? opts.reqPageSize);
         setResolvedFromLogs(res.resolved_from_logs ?? null);
@@ -238,8 +241,14 @@ export function TrafficTracesPanel({
           },
           { replace: true },
         );
-      } catch {
-        if (seq === seqRef.current) showErrorToast(t("ops.traces.loadFailed"));
+      } catch (error: unknown) {
+        if (seq === seqRef.current) {
+          if (error instanceof HttpError && error.code === 504) {
+            showErrorToast(t("ops.traces.queryTimeout"));
+          } else {
+            showErrorToast(t("ops.traces.loadFailed"));
+          }
+        }
       } finally {
         if (seq === seqRef.current) setLoading(false);
       }
@@ -494,7 +503,11 @@ export function TrafficTracesPanel({
         height={220}
         extra={
           <span className="font-mono-tech">
-            {t("ops.traces.scatter.summary", { count: total })}
+            {hasMore
+              ? t("ops.traces.scatter.summaryMore", {
+                  count: Math.max(total - 1, traces.length),
+                })
+              : t("ops.traces.scatter.summary", { count: total })}
             {resolvedFromLogs !== null
               ? ` · ${t("ops.traces.resolved", { count: resolvedFromLogs })}`
               : ""}
@@ -518,6 +531,7 @@ export function TrafficTracesPanel({
         page={page}
         pageSize={pageSize}
         total={total}
+        hasMore={hasMore}
         onPageChange={(nextPage) => {
           setPage(nextPage);
           void runSearch({

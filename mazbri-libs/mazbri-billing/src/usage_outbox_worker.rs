@@ -84,7 +84,7 @@ impl TaskState {
 struct UsageOutboxItem {
     id: i64,
     event_id: Uuid,
-    request_id: Uuid,
+    request_id: String,
     tenant_id: Uuid,
     account_id: Option<Uuid>,
     product_id: Option<String>,
@@ -307,7 +307,7 @@ async fn process_batch(
     }
     let batch_len = items.len();
     let started = Instant::now();
-    let concurrency = config.max_concurrency.max(1);
+    let _ = (config.max_concurrency, charge_queue);
     let batch_span = tracing::info_span!(parent: None, "billing.outbox_batch", batch = batch_len);
     mazbri_core::trace_spans::add_links(
         &batch_span,
@@ -316,38 +316,12 @@ async fn process_batch(
     let linked_trace_ids = mazbri_core::trace_spans::linked_trace_ids(
         items.iter().filter_map(|item| item.trace_parent.as_deref()),
     );
-    let results: Vec<_> = stream::iter(items)
-        .map(|item| {
-            let db = db.clone();
-            let billing_service = billing_service.clone();
-            let charge_queue = charge_queue.clone();
-            async move {
-                let item_id = item.id;
-                let lease_seq = item.lease_seq;
-                let result = process_one(&db, &billing_service, &charge_queue, item).await;
-                (item_id, lease_seq, result)
-            }
-        })
-        .buffer_unordered(concurrency)
-        .collect()
+    let (ok_count, fail_count) = process_batch_items(db, billing_service, items, config)
         .instrument(batch_span)
-        .await;
-
-    let mut ok_ids = Vec::new();
-    let mut fail_count = 0usize;
-    for (item_id, lease_seq, result) in results {
-        match result {
-            Ok(()) => ok_ids.push(item_id),
-            Err(error) => {
-                fail_count += 1;
-                warn!(item_id, lease_seq, error = %error, "UsageOutbox item failed");
-                mark_failed(db, item_id, lease_seq, &error.to_string(), config).await?;
-            }
-        }
-    }
+        .await?;
     info!(
         batch = batch_len,
-        success = ok_ids.len(),
+        success = ok_count,
         failed = fail_count,
         elapsed_ms = u64::saturating_from(started.elapsed().as_millis()),
         linked_trace_ids,
@@ -364,103 +338,225 @@ async fn fetch_pending(db: &PgPool, limit: i32) -> Result<Vec<UsageOutboxItem>, 
     Ok(rows)
 }
 
-async fn process_one(
+async fn process_batch_items(
     db: &PgPool,
     billing_service: &Arc<BillingService>,
-    charge_queue: &ChargeQueue,
-    item: UsageOutboxItem,
-) -> Result<(), BillingError> {
-    if item.billable_amount < Decimal::ZERO {
-        return Err(BillingError::InvalidAmount(format!(
-            "Outbox billable_amount must be non-negative, got {}",
-            item.billable_amount
-        )));
-    }
-    let account_id = match item.account_id {
-        Some(account_id) => account_id,
-        None => billing_service
-            .try_get_account_id(item.tenant_id)
-            .await?
-            .ok_or(BillingError::AccountNotFound(item.tenant_id))?,
-    };
-    let mut tx = db.begin().await?;
-    // Step 1: Monotonic lease fence on usage_outbox inside the same transaction.
-    let fenced = sqlx::query(MARK_OUTBOX_PROCESSED_SQL)
-        .bind(item.id)
-        .bind(item.lease_seq)
-        .execute(&mut *tx)
-        .await?;
-    if fenced.rows_affected() == 0 {
-        tx.commit().await?;
-        debug!(
-            item_id = item.id,
-            event_id = %item.event_id,
-            request_id = %item.request_id,
-            lease_seq = item.lease_seq,
-            "usage_outbox row fenced out (stale lease_seq); skipping"
-        );
-        return Ok(());
-    }
-    // Step 2: Idempotently insert or fetch usage_records row by event_id in the same tx.
-    let units = item.billable_units.max(0);
-    let inserted_id: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO usage_records (
-            tenant_id, account_id, api_endpoint, http_method, response_status,
-            request_size, response_size, billing_service_duration_ms,
-            unit_price, billable_amount, billable_units,
-            product_id, billing_code, event_id
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-        ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING
-        RETURNING id",
-    )
-    .bind(item.tenant_id)
-    .bind(account_id)
-    .bind(&item.api_endpoint)
-    .bind(&item.http_method)
-    .bind(item.response_status)
-    .bind(item.request_size)
-    .bind(item.response_size)
-    .bind(item.billing_service_duration_ms)
-    .bind(item.unit_price)
-    .bind(item.billable_amount)
-    .bind(units)
-    .bind(&item.product_id)
-    .bind(item.billing_code)
-    .bind(item.event_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    items: Vec<UsageOutboxItem>,
+    config: &QueueConfig,
+) -> Result<(usize, usize), BillingError> {
+    use std::collections::{HashMap, HashSet};
 
-    let usage_record_id = match inserted_id {
-        Some(id) => id,
-        None => {
-            sqlx::query_scalar::<_, i64>("SELECT id FROM usage_records WHERE event_id = $1")
-                .bind(item.event_id)
-                .fetch_one(&mut *tx)
-                .await?
+    let mut ready: Vec<(UsageOutboxItem, Uuid)> = Vec::with_capacity(items.len());
+    let mut fail_count = 0usize;
+
+    for item in items {
+        if item.billable_amount < Decimal::ZERO {
+            fail_count += 1;
+            let err = format!(
+                "Outbox billable_amount must be non-negative, got {}",
+                item.billable_amount
+            );
+            warn!(item_id = item.id, lease_seq = item.lease_seq, error = %err, "UsageOutbox item failed");
+            mark_failed(db, item.id, item.lease_seq, &err, config).await?;
+            continue;
         }
-    };
-
-    // Step 3: Enqueue charge in the same transaction when billable_amount > 0.
-    if item.billable_amount > Decimal::ZERO {
-        let _ = RecordUsageOutcome::Queued {
-            usage_record_id,
-            queue_id: charge_queue
-                .enqueue_in_tx(
-                    &mut tx,
-                    crate::queue::ChargeEnqueue {
-                        tenant_id: item.tenant_id,
-                        account_id,
-                        usage_record_id,
-                        amount: item.billable_amount,
-                        payload: None,
-                        trace_parent: item.trace_parent.as_deref(),
-                    },
-                )
-                .await?,
+        let account_res = match item.account_id {
+            Some(account_id) => Ok(account_id),
+            None => billing_service
+                .try_get_account_id(item.tenant_id)
+                .await
+                .and_then(|opt| opt.ok_or(BillingError::AccountNotFound(item.tenant_id))),
         };
+        match account_res {
+            Ok(account_id) => ready.push((item, account_id)),
+            Err(error) => {
+                fail_count += 1;
+                warn!(item_id = item.id, lease_seq = item.lease_seq, error = %error, "UsageOutbox item failed");
+                mark_failed(db, item.id, item.lease_seq, &error.to_string(), config).await?;
+            }
+        }
     }
-    tx.commit().await?;
-    Ok(())
+
+    if ready.is_empty() {
+        return Ok((0, fail_count));
+    }
+
+    let tx_res: Result<usize, BillingError> = async {
+        let mut tx = db.begin().await?;
+
+        // Step 1: Batch lease-fence usage_outbox rows inside the transaction.
+        let outbox_ids: Vec<i64> = ready.iter().map(|(i, _)| i.id).collect();
+        let lease_seqs: Vec<i64> = ready.iter().map(|(i, _)| i.lease_seq).collect();
+        let fenced_ids: Vec<i64> = sqlx::query_scalar(
+            r"UPDATE usage_outbox o
+              SET status = 'processed', processed_at = NOW(), error_message = NULL
+              FROM UNNEST($1::bigint[], $2::bigint[]) AS u(id, seq)
+              WHERE o.id = u.id AND o.status = 'processing' AND o.lease_seq = u.seq
+              RETURNING o.id",
+        )
+        .bind(&outbox_ids)
+        .bind(&lease_seqs)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let fenced_set: HashSet<i64> = fenced_ids.into_iter().collect();
+        let fenced_items: Vec<&(UsageOutboxItem, Uuid)> = ready
+            .iter()
+            .filter(|(i, _)| fenced_set.contains(&i.id))
+            .collect();
+        if fenced_items.is_empty() {
+            tx.commit().await?;
+            return Ok(ready.len());
+        }
+
+        // Step 2: Pre-generate charge_queue_id and batch-insert usage_records in one UNNEST.
+        let n = fenced_items.len();
+        let mut tenant_ids = Vec::with_capacity(n);
+        let mut account_ids = Vec::with_capacity(n);
+        let mut api_endpoints = Vec::with_capacity(n);
+        let mut http_methods = Vec::with_capacity(n);
+        let mut response_statuses = Vec::with_capacity(n);
+        let mut request_sizes = Vec::with_capacity(n);
+        let mut response_sizes = Vec::with_capacity(n);
+        let mut durations = Vec::with_capacity(n);
+        let mut unit_prices = Vec::with_capacity(n);
+        let mut billable_amounts = Vec::with_capacity(n);
+        let mut billable_units = Vec::with_capacity(n);
+        let mut product_ids = Vec::with_capacity(n);
+        let mut billing_codes = Vec::with_capacity(n);
+        let mut event_ids = Vec::with_capacity(n);
+        let mut request_ids = Vec::with_capacity(n);
+        let mut charge_statuses: Vec<&'static str> = Vec::with_capacity(n);
+        let mut charge_queue_ids: Vec<Option<Uuid>> = Vec::with_capacity(n);
+
+        for (item, account_id) in &fenced_items {
+            let need_charge = item.billable_amount > Decimal::ZERO;
+            let qid = need_charge.then(Uuid::now_v7);
+            tenant_ids.push(item.tenant_id);
+            account_ids.push(*account_id);
+            api_endpoints.push(item.api_endpoint.as_str());
+            http_methods.push(item.http_method.as_str());
+            response_statuses.push(item.response_status);
+            request_sizes.push(item.request_size);
+            response_sizes.push(item.response_size);
+            durations.push(item.billing_service_duration_ms);
+            unit_prices.push(item.unit_price);
+            billable_amounts.push(item.billable_amount);
+            billable_units.push(item.billable_units.max(0));
+            product_ids.push(item.product_id.as_deref());
+            billing_codes.push(item.billing_code);
+            event_ids.push(item.event_id);
+            request_ids.push(item.request_id.as_str());
+            charge_statuses.push(if need_charge { "queued" } else { "pending" });
+            charge_queue_ids.push(qid);
+        }
+
+        let inserted_rows: Vec<(i64, Uuid, Option<Uuid>)> = sqlx::query_as(
+            r"INSERT INTO usage_records (
+                tenant_id, account_id, api_endpoint, http_method, response_status,
+                request_size, response_size, billing_service_duration_ms,
+                unit_price, billable_amount, billable_units,
+                product_id, billing_code, event_id, request_id,
+                charge_status, charge_queue_id
+            )
+            SELECT * FROM UNNEST(
+                $1::uuid[], $2::uuid[], $3::varchar[], $4::varchar[], $5::int4[],
+                $6::bigint[], $7::bigint[], $8::int4[],
+                $9::numeric[], $10::numeric[], $11::bigint[],
+                $12::varchar[], $13::int2[], $14::uuid[], $15::varchar[],
+                $16::varchar[], $17::uuid[]
+            )
+            ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING
+            RETURNING id, event_id, charge_queue_id",
+        )
+        .bind(&tenant_ids)
+        .bind(&account_ids)
+        .bind(&api_endpoints)
+        .bind(&http_methods)
+        .bind(&response_statuses)
+        .bind(&request_sizes)
+        .bind(&response_sizes)
+        .bind(&durations)
+        .bind(&unit_prices)
+        .bind(&billable_amounts)
+        .bind(&billable_units)
+        .bind(&product_ids)
+        .bind(&billing_codes)
+        .bind(&event_ids)
+        .bind(&request_ids)
+        .bind(&charge_statuses)
+        .bind(&charge_queue_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let mut inserted_map: HashMap<Uuid, (i64, Option<Uuid>)> =
+            HashMap::with_capacity(inserted_rows.len());
+        for (rid, ev_id, qid) in inserted_rows {
+            inserted_map.insert(ev_id, (rid, qid));
+        }
+
+        // Step 3: Batch-insert usage_charge_queue rows for newly inserted billable records.
+        let mut q_ids = Vec::new();
+        let mut q_tenants = Vec::new();
+        let mut q_accounts = Vec::new();
+        let mut q_rids = Vec::new();
+        let mut q_amounts = Vec::new();
+        let mut q_traces: Vec<Option<&str>> = Vec::new();
+
+        for (item, account_id) in &fenced_items {
+            if item.billable_amount <= Decimal::ZERO {
+                continue;
+            }
+            if let Some(&(rid, Some(qid))) = inserted_map.get(&item.event_id) {
+                q_ids.push(qid);
+                q_tenants.push(item.tenant_id);
+                q_accounts.push(*account_id);
+                q_rids.push(rid);
+                q_amounts.push(item.billable_amount);
+                q_traces.push(item.trace_parent.as_deref());
+            }
+        }
+
+        if !q_ids.is_empty() {
+            sqlx::query(
+                r"INSERT INTO usage_charge_queue (
+                    id, tenant_id, account_id, usage_record_id, amount,
+                    status, trace_parent
+                )
+                SELECT u.id, u.tenant_id, u.account_id, u.usage_record_id, u.amount,
+                       'pending', u.trace_parent
+                FROM UNNEST(
+                    $1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[], $5::numeric[], $6::varchar[]
+                ) AS u(id, tenant_id, account_id, usage_record_id, amount, trace_parent)
+                ON CONFLICT (usage_record_id) DO NOTHING",
+            )
+            .bind(&q_ids)
+            .bind(&q_tenants)
+            .bind(&q_accounts)
+            .bind(&q_rids)
+            .bind(&q_amounts)
+            .bind(&q_traces)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(ready.len())
+    }
+    .await;
+
+    match tx_res {
+        Ok(ok_count) => Ok((ok_count, fail_count)),
+        Err(error) => {
+            warn!(batch = ready.len(), error = %error, "UsageOutbox batch transaction failed; marking items failed");
+            let err_str = error.to_string();
+            for (item, _) in &ready {
+                fail_count += 1;
+                mark_failed(db, item.id, item.lease_seq, &err_str, config).await?;
+            }
+            Ok((0, fail_count))
+        }
+    }
 }
 
 async fn mark_failed(

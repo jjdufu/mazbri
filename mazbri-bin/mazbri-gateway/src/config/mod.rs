@@ -122,6 +122,34 @@ fn default_token_rate_limit_burst() -> u64 {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct StageLogConfig {
+    /// 每 N 条正常阶段日志输出 1 条；设为 `0` 时仅输出慢请求与错误阶段日志（推荐高并发压测/生产）。
+    #[serde(default = "default_stage_sample_every_n")]
+    pub sample_every_n: u64,
+    /// 超过该耗时（微秒）的阶段始终输出（默认 10_000 µs = 10 ms）。
+    #[serde(default = "default_stage_slow_us")]
+    pub slow_stage_us: u64,
+}
+
+fn default_stage_sample_every_n() -> u64 {
+    crate::gateway::stage_log::DEFAULT_SAMPLE_N
+}
+
+fn default_stage_slow_us() -> u64 {
+    crate::gateway::stage_log::DEFAULT_SLOW_STAGE_US
+}
+
+impl Default for StageLogConfig {
+    fn default() -> Self {
+        Self {
+            sample_every_n: default_stage_sample_every_n(),
+            slow_stage_us: default_stage_slow_us(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GatewayConfig {
     pub server: GatewayServerConfig,
     pub database: mazbri_core::DatabaseConfig,
@@ -159,6 +187,12 @@ pub struct GatewayConfig {
     /// Outbound SSRF policy applied to tenant callback deliveries.
     #[serde(default)]
     pub ssrf: mazbri_core::net::ssrf::SsrfConfig,
+    /// Interaction event persistence mode (`off` | `errors_only` | `all`). Default: `off`.
+    #[serde(default)]
+    pub interaction_store: crate::interaction_store::InteractionStoreConfig,
+    /// 阶段日志采样配置（默认每 20 条打 1 条、慢于 10ms 全量；设 sample_every_n = 0 可仅保留慢/错阶段）。
+    #[serde(default)]
+    pub stage_log: StageLogConfig,
 }
 impl ServiceConfig for GatewayConfig {
     fn admin_health(&self) -> Option<mazbri_core::config::AdminHealthEndpoint<'_>> {

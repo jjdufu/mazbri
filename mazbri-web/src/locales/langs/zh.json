@@ -4959,6 +4959,7 @@
     },
     "traces": {
       "loadFailed": "链路加载失败",
+      "queryTimeout": "查询超时，请缩小时间范围",
       "invalidId": "追踪 ID 必须是 32 位十六进制",
       "empty": "该时间窗内没有匹配的链路",
       "notSearched": "请选择时间范围并检索",
@@ -4981,11 +4982,12 @@
       "scatter": {
         "title": "耗时分布",
         "summary": "共 {count} 条",
+        "summaryMore": "共 {count}+ 条",
         "currentPageSubtitle": "当前页链路耗时分布",
         "ok": "正常",
         "error": "含错误"
       },
-      "expiredTooltip": "链路明细已超过 7 天保留期，可复制 Trace ID 检索归档日志",
+      "expiredTooltip": "链路明细已超过 3 天保留期，可复制 Trace ID 检索归档日志",
       "columns": {
         "traceId": "追踪 ID",
         "requestId": "请求流水号",
@@ -5074,8 +5076,10 @@
         "loadFailed": "计费流水加载失败"
       },
       "fallback": {
+        "expiredBadge": "OTel 链路已超保留期",
+        "stageFallbackTitle": "调用阶段耗时",
         "title": "未找到该追踪链路",
-        "description": "链路已过期或未采样"
+        "description": "链路不存在或已超过 3 天保留期"
       },
       "sampleTitle": "错误样例",
       "sampleHint": "点击上方错误码加载样例，点击 trace_id 打开链路",

@@ -431,6 +431,7 @@ async fn insert_usage_audit_events(
     let mut tenant_ids = Vec::new();
     let mut gateway_ids = Vec::new();
     let mut policy_versions = Vec::new();
+    let mut scopes = Vec::new();
     let mut scope_keys = Vec::new();
     let mut product_ids = Vec::new();
     let mut api_endpoints = Vec::new();
@@ -451,19 +452,29 @@ async fn insert_usage_audit_events(
             parsed_ip,
             delta.policy_version,
         );
-        let reason = if delta.degraded {
-            delta
-                .degrade_reason
-                .clone()
-                .unwrap_or_else(|| "degraded".to_string())
-        } else {
-            "usage_delta".to_string()
+        let raw_reason = delta
+            .degrade_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let scope = match raw_reason {
+            Some("client_ip_qps") => "ip",
+            Some("api_qps") => "api",
+            Some("bandwidth" | "bandwidth_observe") => "bandwidth",
+            Some("global_qps") => "global",
+            _ => "tenant",
+        };
+        let reason = match raw_reason {
+            Some(r) => r.to_string(),
+            None if delta.denied_count > 0 => "rate_limited".to_string(),
+            None => "degraded".to_string(),
         };
         let total = delta.allowed_count.saturating_add(delta.denied_count);
 
         tenant_ids.push(*tenant_id);
         gateway_ids.push(delta.gateway_id.clone());
         policy_versions.push(delta.policy_version);
+        scopes.push(scope.to_string());
         scope_keys.push(dimension_key);
         product_ids.push(delta.product_id.clone());
         api_endpoints.push(delta.api_endpoint.clone());
@@ -486,7 +497,7 @@ async fn insert_usage_audit_events(
             degraded, current_count, limit_value, retry_after_ms
         )
         SELECT
-            u.tenant_id, u.gateway_id, NULL, u.policy_version, 'tenant', u.scope_key,
+            u.tenant_id, u.gateway_id, NULL, u.policy_version, u.scope, u.scope_key,
             u.product_id, u.api_endpoint, u.client_ip, u.allowed, u.reason, true,
             u.degraded, u.total_count, u.total_count, 0
         FROM UNNEST(
@@ -496,13 +507,14 @@ async fn insert_usage_audit_events(
             $4::text[],
             $5::text[],
             $6::text[],
-            $7::inet[],
-            $8::bool[],
-            $9::text[],
-            $10::bool[],
-            $11::bigint[]
+            $7::text[],
+            $8::inet[],
+            $9::bool[],
+            $10::text[],
+            $11::bool[],
+            $12::bigint[]
         ) AS u(
-            tenant_id, gateway_id, policy_version, scope_key,
+            tenant_id, gateway_id, policy_version, scope, scope_key,
             product_id, api_endpoint, client_ip, allowed,
             reason, degraded, total_count
         )
@@ -511,6 +523,7 @@ async fn insert_usage_audit_events(
     .bind(&tenant_ids)
     .bind(&gateway_ids)
     .bind(&policy_versions)
+    .bind(&scopes)
     .bind(&scope_keys)
     .bind(&product_ids)
     .bind(&api_endpoints)
@@ -655,8 +668,8 @@ impl RateLimitService for RateLimitTarpcService {
             }
         };
         let persisted = async {
-            insert_usage_deltas(&mut tx, &validated_deltas).await?;
-            upsert_global_counters(&mut tx, &validated_deltas).await?;
+            // Stop writing unread observation tables (rate_limit_usage_deltas, rate_limit_global_counters);
+            // keep deriving anomaly/denied audit events into rate_limit_events.
             if self.audit_enabled {
                 insert_usage_audit_events(&mut tx, &validated_deltas).await?;
             }

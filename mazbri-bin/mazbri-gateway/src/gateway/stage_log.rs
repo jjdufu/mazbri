@@ -2,19 +2,31 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// 默认每 N 条 info 阶段日志打 1 条（失败/慢请求仍全量）。
-const DEFAULT_SAMPLE_N: u64 = 20;
-const SLOW_STAGE_US: u64 = 10_000;
+/// 默认每 N 条 info 阶段日志打 1 条（失败/慢请求仍全量）；0 表示仅打慢请求/错误。
+pub const DEFAULT_SAMPLE_N: u64 = 20;
+pub const DEFAULT_SLOW_STAGE_US: u64 = 10_000;
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+static STAGE_SAMPLE_N: AtomicU64 = AtomicU64::new(DEFAULT_SAMPLE_N);
+static STAGE_SLOW_US: AtomicU64 = AtomicU64::new(DEFAULT_SLOW_STAGE_US);
+
+/// 启动时按 `[stage_log]` 配置更新采样间隔与慢阶段阈值。
+pub fn configure(sample_every_n: u64, slow_stage_us: u64) {
+    STAGE_SAMPLE_N.store(sample_every_n, Ordering::Relaxed);
+    STAGE_SLOW_US.store(slow_stage_us, Ordering::Relaxed);
+}
 
 #[inline]
 pub fn should_log_stage_info(stage_us: u64) -> bool {
-    if stage_us >= SLOW_STAGE_US {
+    if stage_us >= STAGE_SLOW_US.load(Ordering::Relaxed) {
         return true;
     }
+    let sample_n = STAGE_SAMPLE_N.load(Ordering::Relaxed);
+    if sample_n == 0 {
+        return false;
+    }
     let n = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    n.is_multiple_of(DEFAULT_SAMPLE_N)
+    n.is_multiple_of(sample_n)
 }
 
 /// 平台摘要、余额拒绝等始终打。

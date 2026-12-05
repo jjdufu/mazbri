@@ -62,7 +62,7 @@ pub struct UsageRecord {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UsageOutboxEvent {
     pub event_id: Uuid,
-    pub request_id: Uuid,
+    pub request_id: String,
     pub tenant_id: Uuid,
     pub account_id: Option<Uuid>,
     pub product_id: Option<String>,

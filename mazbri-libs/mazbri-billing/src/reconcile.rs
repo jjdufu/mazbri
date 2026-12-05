@@ -534,7 +534,7 @@ fn rebuild_event(r: &AccessRow) -> Option<UsageOutboxEvent> {
     }
     Some(UsageOutboxEvent {
         event_id: Uuid::parse_str(&r.event_id).ok()?,
-        request_id: Uuid::parse_str(&r.request_id).unwrap_or_else(|_| Uuid::nil()),
+        request_id: r.request_id.clone(),
         tenant_id: Uuid::parse_str(&r.tenant_id).ok()?,
         account_id: None,
         product_id: Some(r.product_id.clone()),
@@ -597,7 +597,7 @@ mod tests {
             e.billing_result.amount,
             Decimal::from_str("0.001").expect("dec")
         );
-        assert_eq!(e.request_id, Uuid::nil());
+        assert_eq!(e.request_id, "x");
         assert!(e.account_id.is_none());
     }
 

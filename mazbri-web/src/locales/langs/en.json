@@ -4959,6 +4959,7 @@
     },
     "traces": {
       "loadFailed": "Failed to load traces",
+      "queryTimeout": "Query timed out; narrow the time range",
       "invalidId": "trace_id must be 32 hex characters",
       "empty": "No matching traces in this window",
       "notSearched": "Pick a time range and search",
@@ -4981,11 +4982,12 @@
       "scatter": {
         "title": "Duration distribution",
         "summary": "{count} traces",
+        "summaryMore": "{count}+ traces",
         "currentPageSubtitle": "Current page trace duration distribution",
         "ok": "OK",
         "error": "With errors"
       },
-      "expiredTooltip": "Trace details have exceeded the 7-day retention period; copy the Trace ID to search archived logs",
+      "expiredTooltip": "Trace details have exceeded the 3-day retention period; copy the Trace ID to search archived logs",
       "columns": {
         "traceId": "Trace ID",
         "requestId": "Request ID",
@@ -5074,8 +5076,10 @@
         "loadFailed": "Failed to load billing rows"
       },
       "fallback": {
+        "expiredBadge": "OTel trace expired",
+        "stageFallbackTitle": "Call stage timings",
         "title": "Trace not found",
-        "description": "Trace expired or not sampled"
+        "description": "Trace not found or exceeded the 3-day retention period"
       },
       "sampleTitle": "Error samples",
       "sampleHint": "Click an error code above to load samples, click a trace_id to open it",

@@ -1,4 +1,4 @@
-//! Trace 检索、详情与服务依赖接口（数据在 `GreptimeDB` trace 库，`request_id` / 租户 / 产品先经 CH 解析）。
+//! Trace 检索、详情与服务依赖接口（数据统一存储在 `ClickHouse` `mazbri_logs.otel_traces`）。
 use super::request::{
     RequestLogQueryRequest, bad_request, build_query_params, parse_request_filters,
 };
@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
-use mazbri_analytics::greptimedb::traces::{
+use mazbri_analytics::clickhouse::traces::{
     DEFAULT_SEARCH_PAGE_SIZE, MAX_SEARCH_PAGE_SIZE, TraceSearchFilter, TraceSummary,
     validate_service_name, validate_trace_id,
 };
@@ -18,16 +18,14 @@ use mazbri_analytics::greptimedb::{EventTarget, validate_like_param};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-/// trace 保留期（秒），也是检索窗口最大跨度。
-const TRACE_RETENTION_SECS: i64 = 7 * 86_400;
+/// trace 保留期（秒），也是检索窗口最大跨度（ClickHouse `otel_traces` 保留 3 天）。
+const TRACE_RETENTION_SECS: i64 = 3 * 86_400;
 /// 默认检索窗口（秒）。
 const DEFAULT_WINDOW_SECS: i64 = 3_600;
 /// 依赖图最大窗口（秒）。
 const MAX_DEPENDENCY_WINDOW_SECS: i64 = 86_400;
 /// CH 解析 `trace_id` 时最多取的请求行数。
 const MAX_RESOLVED_REQUESTS: u32 = 5_000;
-/// 详情查询窗口超出 trace 开始时间的余量（秒）。
-const DETAIL_SLACK_SECS: i64 = 60;
 
 fn invalid(error: &str, message: impl Into<String>) -> HandlerError {
     HandlerError {
@@ -36,24 +34,23 @@ fn invalid(error: &str, message: impl Into<String>) -> HandlerError {
     }
 }
 
-fn failed(context: &str, e: &impl std::fmt::Display) -> Response {
+fn failed(context: &str, e: &mazbri_analytics::error::AnalyticsError) -> Response {
     warn!("{context}: {e}");
+    if matches!(e, mazbri_analytics::error::AnalyticsError::QueryTimeout(_)) {
+        return (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(HandlerError {
+                error: "query_timeout".to_string(),
+                message: "查询超时，请缩小时间范围后重试".to_string(),
+            }),
+        )
+            .into_response();
+    }
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(HandlerError {
             error: "query_failed".to_string(),
             message: "查询失败".to_string(),
-        }),
-    )
-        .into_response()
-}
-
-fn unavailable() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(HandlerError {
-            error: "greptimedb_unavailable".to_string(),
-            message: "GreptimeDB 未配置".to_string(),
         }),
     )
         .into_response()
@@ -123,6 +120,7 @@ pub struct TraceSearchResponse {
     pub start: i64,
     pub end: i64,
     pub total: u64,
+    pub has_more: bool,
     pub page: u32,
     pub page_size: u32,
     /// 条件经 `request_logs` 解析出的候选 trace 数（未经 CH 解析时为 `None`）。
@@ -136,7 +134,7 @@ fn validate_like(field: &str, v: &str) -> Result<String, HandlerError> {
         .map_err(|e| invalid("invalid_param", format!("{field}: {e}")))
 }
 
-/// 校验检索参数，返回 `GreptimeDB` 过滤条件与（若需）CH 解析请求。
+/// 校验检索参数，返回 `ClickHouse` 过滤条件与（若需）`request_logs` 解析请求。
 fn parse_search(
     q: &TraceSearchQuery,
 ) -> Result<(TraceSearchFilter, Option<RequestLogQueryRequest>), HandlerError> {
@@ -204,9 +202,6 @@ pub async fn search_traces(
     State(state): State<AppState>,
     Query(q): Query<TraceSearchQuery>,
 ) -> Response {
-    let Some(client) = state.greptimedb_client.as_ref() else {
-        return unavailable();
-    };
     let (mut filter, lookup) = match parse_search(&q) {
         Ok(parsed) => parsed,
         Err(e) => return bad_request(e),
@@ -239,11 +234,12 @@ pub async fn search_traces(
         resolved_from_logs = Some(ids.len());
         filter.trace_ids = Some(ids);
     }
-    match client.search_traces(&filter).await {
+    match state.clickhouse_client.search_traces(&filter).await {
         Ok(page) => Json(TraceSearchResponse {
             start: filter.start,
             end: filter.end,
             total: page.total,
+            has_more: page.has_more,
             page: page.page,
             page_size: page.page_size,
             resolved_from_logs,
@@ -254,9 +250,10 @@ pub async fn search_traces(
     }
 }
 
-/// `GET /api/v1/traces/{trace_id}` 参数：可选的 trace 开始时间提示（Unix 秒）。
+/// `GET /api/v1/traces/{trace_id}` 参数：可选的时间提示（由索引表自动定位精确分区）。
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 pub struct TraceDetailQuery {
     #[serde(default)]
     pub start: Option<i64>,
@@ -275,29 +272,13 @@ pub struct TraceNotFound {
 pub async fn get_trace(
     State(state): State<AppState>,
     Path(trace_id): Path<String>,
-    Query(q): Query<TraceDetailQuery>,
+    Query(_q): Query<TraceDetailQuery>,
 ) -> Response {
-    let Some(client) = state.greptimedb_client.as_ref() else {
-        return unavailable();
-    };
     let trace_id = match validate_trace_id(&trace_id) {
         Ok(id) => id,
         Err(e) => return bad_request(invalid("invalid_trace_id", e)),
     };
-    let now = Utc::now().timestamp();
-    let (start, end) = match window(
-        q.start.map(|s| s - DETAIL_SLACK_SECS),
-        Some(
-            q.end
-                .map_or(now + DETAIL_SLACK_SECS, |e| e + DETAIL_SLACK_SECS),
-        ),
-        TRACE_RETENTION_SECS,
-        TRACE_RETENTION_SECS + 2 * DETAIL_SLACK_SECS,
-    ) {
-        Ok(w) => w,
-        Err(e) => return bad_request(e),
-    };
-    match client.trace_detail(&trace_id, start, end).await {
+    match state.clickhouse_client.trace_detail(&trace_id).await {
         Ok(Some(detail)) => Json(detail).into_response(),
         Ok(None) => (
             StatusCode::NOT_FOUND,
@@ -322,15 +303,11 @@ pub struct DependencyQuery {
     pub end: Option<i64>,
 }
 
-
 /// `GET /api/v1/traces/services`
 pub async fn list_trace_services(
     State(state): State<AppState>,
     Query(q): Query<DependencyQuery>,
 ) -> Response {
-    let Some(client) = state.greptimedb_client.as_ref() else {
-        return unavailable();
-    };
     let (start, end) = match window(
         q.start,
         q.end,
@@ -340,7 +317,7 @@ pub async fn list_trace_services(
         Ok(w) => w,
         Err(e) => return bad_request(e),
     };
-    match client.list_trace_services(start, end).await {
+    match state.clickhouse_client.list_trace_services(start, end).await {
         Ok(services) => Json(services).into_response(),
         Err(e) => failed("trace 服务列表查询失败", &e),
     }
@@ -351,9 +328,6 @@ pub async fn trace_dependencies(
     State(state): State<AppState>,
     Query(q): Query<DependencyQuery>,
 ) -> Response {
-    let Some(client) = state.greptimedb_client.as_ref() else {
-        return unavailable();
-    };
     let (start, end) = match window(
         q.start,
         q.end,
@@ -363,7 +337,7 @@ pub async fn trace_dependencies(
         Ok(w) => w,
         Err(e) => return bad_request(e),
     };
-    match client.trace_dependencies(start, end).await {
+    match state.clickhouse_client.trace_dependencies(start, end).await {
         Ok(graph) => Json(graph).into_response(),
         Err(e) => failed("服务依赖查询失败", &e),
     }

@@ -2,7 +2,6 @@ mod client;
 mod components;
 mod metrics;
 mod sanitization;
-pub mod traces;
 mod types;
 pub use client::GreptimeDBClient;
 pub use components::{
