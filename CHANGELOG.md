@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.6](https://github.com/jjdufu/mazbri/compare/v0.7.5...v0.7.6) (2026-12-05)
+
+
+### Features
+
+* **ops,gateway,billing,web:** 落地 OTel 链路迁入 ClickHouse、1000+ QPS 高并发全链路扩容与稳定性治理 ([037ec93](https://github.com/jjdufu/mazbri/commit/037ec93ed36bb4e4956802122912184631d618c8))
+
+
+### Bug Fixes
+
+* **ci:** 修复 mazbri-libs 锁文件、严格 clippy 告警与同步更新相关单元测试 ([3abd7c3](https://github.com/jjdufu/mazbri/commit/3abd7c30aac2a7229f0889547e087980f46986e5))
+
 ## [0.7.5](https://github.com/jjdufu/mazbri/compare/v0.7.4...v0.7.5) (2026-12-04)
 
 
