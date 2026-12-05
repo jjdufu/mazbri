@@ -13,6 +13,7 @@ fn assert_port_available(addr: SocketAddr, label: &str) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("Failed to reserve {label} at {addr} before startup: {e}"))
 }
 
+#[allow(clippy::too_many_lines)]
 #[tokio::main]
 async fn main() -> Result<()> {
     run_toml_config_service::<BillingServiceConfig, _, _>(|ctx| async move {

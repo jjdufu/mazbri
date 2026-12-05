@@ -1872,7 +1872,6 @@ mod tests {
             format!(r#"{{"template":"error_matrix","params":{{{}}}}}"#, win(H1)),
             format!(r#"{{"template":"error_attribution","params":{{{}}}}}"#, win(H1)),
             format!(r#"{{"template":"response_flags","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"new_error_codes","params":{{{}}}}}"#, win(H1)),
             format!(r#"{{"template":"call_histogram","params":{{{}}}}}"#, win(H1)),
             format!(r#"{{"template":"supplier_sla","params":{{{}}}}}"#, win(H1)),
             format!(r#"{{"template":"billing_funnel_ch","params":{{{}}}}}"#, win(H1)),

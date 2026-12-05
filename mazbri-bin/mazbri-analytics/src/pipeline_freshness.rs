@@ -37,7 +37,7 @@ pub fn register_pipeline_freshness_metrics() -> Result<(), prometheus::Error> {
     register_collector_once(&REGISTRY, Box::new(PIPELINE_FRESHNESS_SECONDS.clone()))
 }
 
-/// ClickHouse 关键表（按时间列 `timestamp` 探测）。
+/// `ClickHouse` 关键表（按时间列 `timestamp` 探测）。
 const CH_TABLES: &[&str] = &["request_logs", "otel_traces"];
 
 /// Greptime 关键表：（库, 表, 时间列）。指标表选所有服务恒有的进程指标，不依赖业务流量。

@@ -287,9 +287,10 @@ mod tests {
     #[test]
     fn request_ids_are_validated() {
         assert!(parse_request_ids("").is_err());
-        assert!(parse_request_ids("x").is_err());
-        let ok = parse_request_ids("23222057-38d7-48ed-be6c-22e7eefa9add, ").expect("valid");
-        assert_eq!(ok.len(), 1);
+        assert!(parse_request_ids(&"x".repeat(129)).is_err());
+        let ok = parse_request_ids("23222057-38d7-48ed-be6c-22e7eefa9add, req-custom-1, ")
+            .expect("valid");
+        assert_eq!(ok.len(), 2);
         let many = vec!["23222057-38d7-48ed-be6c-22e7eefa9add"; MAX_BILLING_REQUESTS + 1].join(",");
         assert!(parse_request_ids(&many).is_err());
     }

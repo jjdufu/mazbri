@@ -445,12 +445,6 @@ impl GreptimeDBClient {
         Ok((readings, instances))
     }
 
-    /// 拉取中间件探针读数（[`MIDDLEWARE_CATALOG`] 引用的全部指标）。
-    pub(super) async fn load_probe_readings(&self) -> Result<ProbeReadings> {
-        let (readings, _) = self.load_probe_readings_with_instances().await?;
-        Ok(readings)
-    }
-
     /// 拉取 cAdvisor 容器读数（按 [`ContainerScope`] 隔离当前平台项目/命名空间）。
     pub(super) async fn load_container_readings(&self) -> Result<ContainerReadings> {
         let sum = |inner: String| format!("sum by ({CONTAINER_BY}) ({inner})");

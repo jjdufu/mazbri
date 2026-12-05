@@ -597,7 +597,7 @@ impl DailyRollingWriter {
     fn open_active_file(&mut self, today: String) -> io::Result<()> {
         let path = self.log_dir.join(format!("{}.log", self.service_name));
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let size = file.metadata().map_or(0, |m| m.len());
         self.current_file = Some(BufWriter::with_capacity(LOG_BUF_WRITER_CAPACITY, file));
         self.current_date = today;
         self.current_size = size;

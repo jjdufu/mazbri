@@ -693,6 +693,7 @@ mod tests {
             endpoint: &endpoint,
             service_name: "otlp-smoke",
             sample_ratio: 1.0,
+            trust_remote_sampled: false,
             batch: OtlpBatchOptions {
                 max_queue_size: 64,
                 max_export_batch_size: 64,

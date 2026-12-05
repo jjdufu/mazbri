@@ -1,9 +1,8 @@
 use crate::error::BillingError;
 use crate::queue::ChargeQueue;
 use crate::service::BillingService;
-use crate::types::{QueueConfig, RecordUsageOutcome};
+use crate::types::QueueConfig;
 use chrono::{Duration as ChronoDuration, Utc};
-use futures::stream::{self, StreamExt};
 use mazbri_core::num::SaturatingFrom;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
@@ -39,12 +38,6 @@ RETURNING
     o.billable_units, o.billable_amount, o.billing_code, o.trace_parent,
     o.lease_seq
 ";
-
-/// Marks one outbox row processed with monotonic `lease_seq` fencing; runs in the same
-/// transaction as `usage_records` upsert and `usage_charge_queue` enqueue.
-const MARK_OUTBOX_PROCESSED_SQL: &str = "UPDATE usage_outbox SET status = 'processed', \
-     processed_at = NOW(), error_message = NULL \
-     WHERE id = $1 AND status = 'processing' AND lease_seq = $2";
 
 const MARK_OUTBOX_FAILED_LOCK_SQL: &str = "SELECT retry_count FROM usage_outbox \
      WHERE id = $1 AND status = 'processing' AND lease_seq = $2 FOR UPDATE";
@@ -338,6 +331,7 @@ async fn fetch_pending(db: &PgPool, limit: i32) -> Result<Vec<UsageOutboxItem>, 
     Ok(rows)
 }
 
+#[allow(clippy::too_many_lines)]
 async fn process_batch_items(
     db: &PgPool,
     billing_service: &Arc<BillingService>,
@@ -499,7 +493,7 @@ async fn process_batch_items(
         let mut q_ids = Vec::new();
         let mut q_tenants = Vec::new();
         let mut q_accounts = Vec::new();
-        let mut q_rids = Vec::new();
+        let mut queue_record_ids = Vec::new();
         let mut q_amounts = Vec::new();
         let mut q_traces: Vec<Option<&str>> = Vec::new();
 
@@ -511,7 +505,7 @@ async fn process_batch_items(
                 q_ids.push(qid);
                 q_tenants.push(item.tenant_id);
                 q_accounts.push(*account_id);
-                q_rids.push(rid);
+                queue_record_ids.push(rid);
                 q_amounts.push(item.billable_amount);
                 q_traces.push(item.trace_parent.as_deref());
             }
@@ -533,7 +527,7 @@ async fn process_batch_items(
             .bind(&q_ids)
             .bind(&q_tenants)
             .bind(&q_accounts)
-            .bind(&q_rids)
+            .bind(&queue_record_ids)
             .bind(&q_amounts)
             .bind(&q_traces)
             .execute(&mut *tx)
@@ -621,18 +615,13 @@ impl Clone for UsageOutboxWorker {
 mod outbox_sql_tests {
     use super::{
         CLAIM_PENDING_OUTBOX_SQL, MARK_OUTBOX_DEAD_LETTER_SQL, MARK_OUTBOX_FAILED_LOCK_SQL,
-        MARK_OUTBOX_PROCESSED_SQL, MARK_OUTBOX_RETRY_SQL,
+        MARK_OUTBOX_RETRY_SQL,
     };
 
     #[test]
     fn outbox_sql_enforces_monotonic_lease_seq_fence() {
         assert!(CLAIM_PENDING_OUTBOX_SQL.contains("lease_seq = o.lease_seq + 1"));
         assert!(CLAIM_PENDING_OUTBOX_SQL.contains("o.lease_seq"));
-        assert!(MARK_OUTBOX_PROCESSED_SQL.contains("status = 'processed'"));
-        assert!(
-            MARK_OUTBOX_PROCESSED_SQL
-                .contains("WHERE id = $1 AND status = 'processing' AND lease_seq = $2")
-        );
         assert!(
             MARK_OUTBOX_FAILED_LOCK_SQL
                 .contains("WHERE id = $1 AND status = 'processing' AND lease_seq = $2")

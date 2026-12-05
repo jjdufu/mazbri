@@ -1252,6 +1252,75 @@ fn map_cache_err(e: impl std::fmt::Display) -> AnalyticsError {
 impl ClickHouseClient {
     /// trace 检索（默认走入口 span 两阶段快路径；带跨子 span 过滤时走全窗聚合）。
     ///
+    async fn search_traces_fast_path(
+        &self,
+        filter: &TraceSearchFilter,
+        page: u32,
+        page_size: u32,
+    ) -> Result<TraceSearchPage> {
+        let offset = u64::from(page - 1) * u64::from(page_size);
+        let fetch_limit = u64::from(page_size) + 1;
+        let stage1 = build_fast_stage1_bound(filter, fetch_limit, offset);
+        let candidate_rows = self
+            .execute_bound_query::<Stage1Row>(&stage1.sql, &stage1.binds)
+            .await?;
+        if candidate_rows.is_empty() {
+            return Ok(TraceSearchPage {
+                total: offset,
+                has_more: false,
+                page,
+                page_size,
+                traces: Vec::new(),
+            });
+        }
+        let page_size_usize = usize::try_from(page_size).unwrap_or(MAX_SEARCH_PAGE_SIZE as usize);
+        let has_more = candidate_rows.len() > page_size_usize;
+        let mut ids: Vec<String> = Vec::with_capacity(page_size_usize);
+        for row in candidate_rows.into_iter().take(page_size_usize) {
+            if !row.trace_id.is_empty() && !ids.contains(&row.trace_id) {
+                ids.push(row.trace_id);
+            }
+        }
+        if ids.is_empty() {
+            return Ok(TraceSearchPage {
+                total: offset,
+                has_more: false,
+                page,
+                page_size,
+                traces: Vec::new(),
+            });
+        }
+        let stats_q = build_stage2_stats_bound(&ids, filter.start, filter.end);
+        let skeleton_q = build_skeleton_bound(&ids, filter.start, filter.end);
+        let (stat_rows, skeleton_rows) = tokio::try_join!(
+            self.execute_bound_query::<TraceAggRow>(&stats_q.sql, &stats_q.binds),
+            self.execute_bound_query::<SkeletonRow>(&skeleton_q.sql, &skeleton_q.binds),
+        )?;
+        let mut summaries = summaries_from_rows(&stat_rows, &pick_roots(&skeleton_rows));
+        let order_map: HashMap<&str, usize> = ids
+            .iter()
+            .enumerate()
+            .map(|(idx, id)| (id.as_str(), idx))
+            .collect();
+        summaries.sort_by_key(|s| {
+            order_map
+                .get(s.trace_id.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+        let count_u64 = u64::try_from(summaries.len()).unwrap_or(0);
+        let total = offset + count_u64 + u64::from(has_more);
+        Ok(TraceSearchPage {
+            total,
+            has_more,
+            page,
+            page_size,
+            traces: summaries,
+        })
+    }
+
+    /// 按过滤条件分页查询 `ClickHouse` `otel_traces` 链路摘要。
+    ///
     /// # Errors
     ///
     /// `ClickHouse` 查询失败或超时时返回错误。
@@ -1275,65 +1344,7 @@ impl ClickHouseClient {
             && (filter.service.is_none() || filter.service.as_deref() == Some("mazbri-gateway"));
 
         if can_fast_path {
-            let offset = u64::from(page - 1) * u64::from(page_size);
-            let fetch_limit = u64::from(page_size) + 1;
-            let stage1 = build_fast_stage1_bound(filter, fetch_limit, offset);
-            let candidate_rows = self
-                .execute_bound_query::<Stage1Row>(&stage1.sql, &stage1.binds)
-                .await?;
-            if candidate_rows.is_empty() {
-                return Ok(TraceSearchPage {
-                    total: offset,
-                    has_more: false,
-                    page,
-                    page_size,
-                    traces: Vec::new(),
-                });
-            }
-            let page_size_usize = usize::try_from(page_size).unwrap_or(MAX_SEARCH_PAGE_SIZE as usize);
-            let has_more = candidate_rows.len() > page_size_usize;
-            let mut ids: Vec<String> = Vec::with_capacity(page_size_usize);
-            for row in candidate_rows.into_iter().take(page_size_usize) {
-                if !row.trace_id.is_empty() && !ids.contains(&row.trace_id) {
-                    ids.push(row.trace_id);
-                }
-            }
-            if ids.is_empty() {
-                return Ok(TraceSearchPage {
-                    total: offset,
-                    has_more: false,
-                    page,
-                    page_size,
-                    traces: Vec::new(),
-                });
-            }
-            let stats_q = build_stage2_stats_bound(&ids, filter.start, filter.end);
-            let skeleton_q = build_skeleton_bound(&ids, filter.start, filter.end);
-            let (stat_rows, skeleton_rows) = tokio::try_join!(
-                self.execute_bound_query::<TraceAggRow>(&stats_q.sql, &stats_q.binds),
-                self.execute_bound_query::<SkeletonRow>(&skeleton_q.sql, &skeleton_q.binds),
-            )?;
-            let mut summaries = summaries_from_rows(&stat_rows, &pick_roots(&skeleton_rows));
-            let order_map: HashMap<&str, usize> = ids
-                .iter()
-                .enumerate()
-                .map(|(idx, id)| (id.as_str(), idx))
-                .collect();
-            summaries.sort_by_key(|s| {
-                order_map
-                    .get(s.trace_id.as_str())
-                    .copied()
-                    .unwrap_or(usize::MAX)
-            });
-            let count_u64 = u64::try_from(summaries.len()).unwrap_or(0);
-            let total = offset + count_u64 + u64::from(has_more);
-            return Ok(TraceSearchPage {
-                total,
-                has_more,
-                page,
-                page_size,
-                traces: summaries,
-            });
+            return self.search_traces_fast_path(filter, page, page_size).await;
         }
 
         let count_q = build_search_count_bound(filter);

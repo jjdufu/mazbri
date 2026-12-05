@@ -607,6 +607,7 @@ async fn load_offset(db: &PgPool, topic: &str, partition: i32) -> Option<i64> {
 }
 
 /// Insert the batch into `usage_outbox` and advance the stored offset in ONE transaction.
+#[allow(clippy::too_many_lines)]
 async fn store_batch(
     db: &PgPool,
     topic: &str,

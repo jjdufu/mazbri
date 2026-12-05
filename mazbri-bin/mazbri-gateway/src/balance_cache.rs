@@ -392,6 +392,10 @@ impl BalancePrecheckCache {
     ///
     /// 避免调用方 `tokio::time::timeout` 中断 `sqlx` 正在建立的 PG 连接导致连接池永远空池 + `TIME_WAIT` 雪崩：
     /// 调用方超时后可立即 fail-open 返回，后台任务继续把连接放回池并回填 L1/L2，后续请求立刻命中缓存。
+    ///
+    /// # Errors
+    ///
+    /// 当 L3 回源返回错误、超过 5s 硬上限或 singleflight 通道意外关闭时返回错误描述。
     pub async fn fetch_l3_singleflight<F, Fut>(
         &self,
         tenant_id: Uuid,

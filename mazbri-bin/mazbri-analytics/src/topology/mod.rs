@@ -527,7 +527,7 @@ pub async fn query_topology(
         .caches
         .topology
         .try_get_with(key, async {
-            let graph = build_topology(gt, clickhouse.as_ref(), start, end).await?;
+            let graph = Box::pin(build_topology(gt, clickhouse.as_ref(), start, end)).await?;
             Ok::<_, String>(Arc::new(graph))
         })
         .await

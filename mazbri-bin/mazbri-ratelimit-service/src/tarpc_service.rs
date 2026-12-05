@@ -198,294 +198,90 @@ fn format_dimension_key(
     key
 }
 
-struct UsageDeltaUnnestBatch {
-    gateway_ids: Vec<String>,
+struct AuditEventBatch {
     tenant_ids: Vec<Uuid>,
+    gateway_ids: Vec<String>,
     policy_versions: Vec<i64>,
+    scopes: Vec<String>,
+    scope_keys: Vec<String>,
     product_ids: Vec<String>,
     api_endpoints: Vec<String>,
     client_ips: Vec<Option<IpNetwork>>,
-    window_starts: Vec<chrono::DateTime<Utc>>,
-    window_secs: Vec<i32>,
-    allowed_counts: Vec<i64>,
-    denied_counts: Vec<i64>,
-    bytes_in: Vec<i64>,
-    bytes_out: Vec<i64>,
-    snapshot_ages_ms: Vec<i64>,
+    allowed_flags: Vec<bool>,
+    reasons: Vec<String>,
     degraded_flags: Vec<bool>,
-    degrade_reasons: Vec<Option<String>>,
+    counts: Vec<i64>,
 }
 
-impl UsageDeltaUnnestBatch {
-    /// Number of SQL bind parameters used by the `UNNEST` statement (constant 15, independent of row count).
-    const SQL_BIND_PARAM_COUNT: usize = 15;
-
+impl AuditEventBatch {
     fn from_validated(validated_deltas: &[ValidatedDelta<'_>]) -> Self {
-        let len = validated_deltas.len();
         let mut batch = Self {
-            gateway_ids: Vec::with_capacity(len),
-            tenant_ids: Vec::with_capacity(len),
-            policy_versions: Vec::with_capacity(len),
-            product_ids: Vec::with_capacity(len),
-            api_endpoints: Vec::with_capacity(len),
-            client_ips: Vec::with_capacity(len),
-            window_starts: Vec::with_capacity(len),
-            window_secs: Vec::with_capacity(len),
-            allowed_counts: Vec::with_capacity(len),
-            denied_counts: Vec::with_capacity(len),
-            bytes_in: Vec::with_capacity(len),
-            bytes_out: Vec::with_capacity(len),
-            snapshot_ages_ms: Vec::with_capacity(len),
-            degraded_flags: Vec::with_capacity(len),
-            degrade_reasons: Vec::with_capacity(len),
+            tenant_ids: Vec::new(),
+            gateway_ids: Vec::new(),
+            policy_versions: Vec::new(),
+            scopes: Vec::new(),
+            scope_keys: Vec::new(),
+            product_ids: Vec::new(),
+            api_endpoints: Vec::new(),
+            client_ips: Vec::new(),
+            allowed_flags: Vec::new(),
+            reasons: Vec::new(),
+            degraded_flags: Vec::new(),
+            counts: Vec::new(),
         };
-        for (delta, tenant_id, window_start) in validated_deltas {
-            batch.gateway_ids.push(delta.gateway_id.clone());
+        for (delta, tenant_id, _window_start) in validated_deltas {
+            if !(delta.degraded || delta.denied_count > 0) {
+                continue;
+            }
+            let parsed_ip = parse_client_ip_inet(delta.client_ip.as_deref());
+            let dimension_key = format_dimension_key(
+                &delta.product_id,
+                &delta.api_endpoint,
+                parsed_ip,
+                delta.policy_version,
+            );
+            let raw_reason = delta
+                .degrade_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let scope = match raw_reason {
+                Some("client_ip_qps") => "ip",
+                Some("api_qps") => "api",
+                Some("bandwidth" | "bandwidth_observe") => "bandwidth",
+                Some("global_qps") => "global",
+                _ => "tenant",
+            };
+            let reason = match raw_reason {
+                Some(r) => r.to_string(),
+                None if delta.denied_count > 0 => "rate_limited".to_string(),
+                None => "degraded".to_string(),
+            };
             batch.tenant_ids.push(*tenant_id);
+            batch.gateway_ids.push(delta.gateway_id.clone());
             batch.policy_versions.push(delta.policy_version);
+            batch.scopes.push(scope.to_string());
+            batch.scope_keys.push(dimension_key);
             batch.product_ids.push(delta.product_id.clone());
             batch.api_endpoints.push(delta.api_endpoint.clone());
-            batch
-                .client_ips
-                .push(parse_client_ip_inet(delta.client_ip.as_deref()));
-            batch.window_starts.push(*window_start);
-            batch.window_secs.push(delta.window_secs);
-            batch.allowed_counts.push(delta.allowed_count);
-            batch.denied_counts.push(delta.denied_count);
-            batch.bytes_in.push(delta.bytes_in);
-            batch.bytes_out.push(delta.bytes_out);
-            batch.snapshot_ages_ms.push(delta.snapshot_age_ms);
+            batch.client_ips.push(parsed_ip);
+            batch.allowed_flags.push(delta.denied_count == 0);
+            batch.reasons.push(reason);
             batch.degraded_flags.push(delta.degraded);
-            batch.degrade_reasons.push(delta.degrade_reason.clone());
+            batch
+                .counts
+                .push(delta.allowed_count.saturating_add(delta.denied_count));
         }
         batch
     }
-}
-
-async fn insert_usage_deltas(
-    conn: &mut sqlx::PgConnection,
-    validated_deltas: &[ValidatedDelta<'_>],
-) -> Result<(), sqlx::Error> {
-    if validated_deltas.is_empty() {
-        return Ok(());
-    }
-    const {
-        assert!(UsageDeltaUnnestBatch::SQL_BIND_PARAM_COUNT < 65_535);
-    }
-    let batch = UsageDeltaUnnestBatch::from_validated(validated_deltas);
-    sqlx::query(
-        r"
-        INSERT INTO rate_limit_usage_deltas (
-            gateway_id, tenant_id, policy_version, product_id, api_endpoint, client_ip,
-            window_start, window_secs, allowed_count, denied_count, bytes_in, bytes_out,
-            snapshot_age_ms, degraded, degrade_reason
-        )
-        SELECT * FROM UNNEST(
-            $1::text[],
-            $2::uuid[],
-            $3::bigint[],
-            $4::text[],
-            $5::text[],
-            $6::inet[],
-            $7::timestamptz[],
-            $8::int4[],
-            $9::bigint[],
-            $10::bigint[],
-            $11::bigint[],
-            $12::bigint[],
-            $13::bigint[],
-            $14::bool[],
-            $15::text[]
-        )
-        ",
-    )
-    .bind(&batch.gateway_ids)
-    .bind(&batch.tenant_ids)
-    .bind(&batch.policy_versions)
-    .bind(&batch.product_ids)
-    .bind(&batch.api_endpoints)
-    .bind(&batch.client_ips)
-    .bind(&batch.window_starts)
-    .bind(&batch.window_secs)
-    .bind(&batch.allowed_counts)
-    .bind(&batch.denied_counts)
-    .bind(&batch.bytes_in)
-    .bind(&batch.bytes_out)
-    .bind(&batch.snapshot_ages_ms)
-    .bind(&batch.degraded_flags)
-    .bind(&batch.degrade_reasons)
-    .execute(&mut *conn)
-    .await?;
-
-    Ok(())
-}
-
-async fn upsert_global_counters(
-    conn: &mut sqlx::PgConnection,
-    validated_deltas: &[ValidatedDelta<'_>],
-) -> Result<(), sqlx::Error> {
-    let mut aggregated_counters: HashMap<CounterKey, AggregatedCounter> = HashMap::new();
-    for (delta, tenant_id, window_start) in validated_deltas {
-        let parsed_ip = parse_client_ip_inet(delta.client_ip.as_deref());
-        let dimension_key = format_dimension_key(
-            &delta.product_id,
-            &delta.api_endpoint,
-            parsed_ip,
-            delta.policy_version,
-        );
-        let key = (*tenant_id, dimension_key, *window_start, delta.window_secs);
-        let entry = aggregated_counters.entry(key).or_insert(AggregatedCounter {
-            policy_version: delta.policy_version,
-            allowed_count: 0,
-            denied_count: 0,
-            bytes_in: 0,
-            bytes_out: 0,
-        });
-        entry.policy_version = entry.policy_version.max(delta.policy_version);
-        entry.allowed_count += delta.allowed_count;
-        entry.denied_count += delta.denied_count;
-        entry.bytes_in += delta.bytes_in;
-        entry.bytes_out += delta.bytes_out;
-    }
-
-    if aggregated_counters.is_empty() {
-        return Ok(());
-    }
-
-    let len = aggregated_counters.len();
-    let mut tenant_ids = Vec::with_capacity(len);
-    let mut policy_versions = Vec::with_capacity(len);
-    let mut dimension_keys = Vec::with_capacity(len);
-    let mut window_starts = Vec::with_capacity(len);
-    let mut window_secs = Vec::with_capacity(len);
-    let mut allowed_counts = Vec::with_capacity(len);
-    let mut denied_counts = Vec::with_capacity(len);
-    let mut bytes_in = Vec::with_capacity(len);
-    let mut bytes_out = Vec::with_capacity(len);
-
-    for (key, value) in aggregated_counters {
-        tenant_ids.push(key.0);
-        policy_versions.push(value.policy_version);
-        dimension_keys.push(key.1);
-        window_starts.push(key.2);
-        window_secs.push(key.3);
-        allowed_counts.push(value.allowed_count);
-        denied_counts.push(value.denied_count);
-        bytes_in.push(value.bytes_in);
-        bytes_out.push(value.bytes_out);
-    }
-
-    sqlx::query(
-        r"
-        INSERT INTO rate_limit_global_counters (
-            tenant_id, policy_version, dimension_key, window_start, window_secs,
-            allowed_count, denied_count, bytes_in, bytes_out, gateway_count
-        )
-        SELECT
-            u.tenant_id, u.policy_version, u.dimension_key, u.window_start, u.window_secs,
-            u.allowed_count, u.denied_count, u.bytes_in, u.bytes_out, 1
-        FROM UNNEST(
-            $1::uuid[],
-            $2::bigint[],
-            $3::text[],
-            $4::timestamptz[],
-            $5::int4[],
-            $6::bigint[],
-            $7::bigint[],
-            $8::bigint[],
-            $9::bigint[]
-        ) AS u(
-            tenant_id, policy_version, dimension_key, window_start, window_secs,
-            allowed_count, denied_count, bytes_in, bytes_out
-        )
-        ON CONFLICT (tenant_id, dimension_key, window_start, window_secs)
-        DO UPDATE SET
-            policy_version = EXCLUDED.policy_version,
-            allowed_count = rate_limit_global_counters.allowed_count + EXCLUDED.allowed_count,
-            denied_count = rate_limit_global_counters.denied_count + EXCLUDED.denied_count,
-            bytes_in = rate_limit_global_counters.bytes_in + EXCLUDED.bytes_in,
-            bytes_out = rate_limit_global_counters.bytes_out + EXCLUDED.bytes_out,
-            gateway_count = GREATEST(rate_limit_global_counters.gateway_count, EXCLUDED.gateway_count),
-            updated_at = NOW()
-        ",
-    )
-    .bind(&tenant_ids)
-    .bind(&policy_versions)
-    .bind(&dimension_keys)
-    .bind(&window_starts)
-    .bind(&window_secs)
-    .bind(&allowed_counts)
-    .bind(&denied_counts)
-    .bind(&bytes_in)
-    .bind(&bytes_out)
-    .execute(&mut *conn)
-    .await?;
-
-    Ok(())
 }
 
 async fn insert_usage_audit_events(
     conn: &mut sqlx::PgConnection,
     validated_deltas: &[ValidatedDelta<'_>],
 ) -> Result<(), sqlx::Error> {
-    let mut tenant_ids = Vec::new();
-    let mut gateway_ids = Vec::new();
-    let mut policy_versions = Vec::new();
-    let mut scopes = Vec::new();
-    let mut scope_keys = Vec::new();
-    let mut product_ids = Vec::new();
-    let mut api_endpoints = Vec::new();
-    let mut client_ips = Vec::new();
-    let mut allowed_flags = Vec::new();
-    let mut reasons = Vec::new();
-    let mut degraded_flags = Vec::new();
-    let mut counts = Vec::new();
-
-    for (delta, tenant_id, _window_start) in validated_deltas {
-        if !(delta.degraded || delta.denied_count > 0) {
-            continue;
-        }
-        let parsed_ip = parse_client_ip_inet(delta.client_ip.as_deref());
-        let dimension_key = format_dimension_key(
-            &delta.product_id,
-            &delta.api_endpoint,
-            parsed_ip,
-            delta.policy_version,
-        );
-        let raw_reason = delta
-            .degrade_reason
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let scope = match raw_reason {
-            Some("client_ip_qps") => "ip",
-            Some("api_qps") => "api",
-            Some("bandwidth" | "bandwidth_observe") => "bandwidth",
-            Some("global_qps") => "global",
-            _ => "tenant",
-        };
-        let reason = match raw_reason {
-            Some(r) => r.to_string(),
-            None if delta.denied_count > 0 => "rate_limited".to_string(),
-            None => "degraded".to_string(),
-        };
-        let total = delta.allowed_count.saturating_add(delta.denied_count);
-
-        tenant_ids.push(*tenant_id);
-        gateway_ids.push(delta.gateway_id.clone());
-        policy_versions.push(delta.policy_version);
-        scopes.push(scope.to_string());
-        scope_keys.push(dimension_key);
-        product_ids.push(delta.product_id.clone());
-        api_endpoints.push(delta.api_endpoint.clone());
-        client_ips.push(parsed_ip);
-        allowed_flags.push(delta.denied_count == 0);
-        reasons.push(reason);
-        degraded_flags.push(delta.degraded);
-        counts.push(total);
-    }
-
-    if tenant_ids.is_empty() {
+    let batch = AuditEventBatch::from_validated(validated_deltas);
+    if batch.tenant_ids.is_empty() {
         return Ok(());
     }
 
@@ -501,18 +297,8 @@ async fn insert_usage_audit_events(
             u.product_id, u.api_endpoint, u.client_ip, u.allowed, u.reason, true,
             u.degraded, u.total_count, u.total_count, 0
         FROM UNNEST(
-            $1::uuid[],
-            $2::text[],
-            $3::bigint[],
-            $4::text[],
-            $5::text[],
-            $6::text[],
-            $7::text[],
-            $8::inet[],
-            $9::bool[],
-            $10::text[],
-            $11::bool[],
-            $12::bigint[]
+            $1::uuid[], $2::text[], $3::bigint[], $4::text[], $5::text[], $6::text[],
+            $7::text[], $8::inet[], $9::bool[], $10::text[], $11::bool[], $12::bigint[]
         ) AS u(
             tenant_id, gateway_id, policy_version, scope, scope_key,
             product_id, api_endpoint, client_ip, allowed,
@@ -520,31 +306,22 @@ async fn insert_usage_audit_events(
         )
         ",
     )
-    .bind(&tenant_ids)
-    .bind(&gateway_ids)
-    .bind(&policy_versions)
-    .bind(&scopes)
-    .bind(&scope_keys)
-    .bind(&product_ids)
-    .bind(&api_endpoints)
-    .bind(&client_ips)
-    .bind(&allowed_flags)
-    .bind(&reasons)
-    .bind(&degraded_flags)
-    .bind(&counts)
+    .bind(&batch.tenant_ids)
+    .bind(&batch.gateway_ids)
+    .bind(&batch.policy_versions)
+    .bind(&batch.scopes)
+    .bind(&batch.scope_keys)
+    .bind(&batch.product_ids)
+    .bind(&batch.api_endpoints)
+    .bind(&batch.client_ips)
+    .bind(&batch.allowed_flags)
+    .bind(&batch.reasons)
+    .bind(&batch.degraded_flags)
+    .bind(&batch.counts)
     .execute(&mut *conn)
     .await?;
 
     Ok(())
-}
-
-type CounterKey = (Uuid, String, chrono::DateTime<Utc>, i32);
-struct AggregatedCounter {
-    policy_version: i64,
-    allowed_count: i64,
-    denied_count: i64,
-    bytes_in: i64,
-    bytes_out: i64,
 }
 impl RateLimitTarpcService {
     #[must_use]
@@ -919,22 +696,14 @@ mod tests {
         let validated = validate_usage_deltas(&deltas).expect("validate 6000 deltas");
         assert_eq!(validated.len(), 6_000);
 
-        let batch = UsageDeltaUnnestBatch::from_validated(&validated);
-        assert_eq!(batch.tenant_ids.len(), 6_000);
-        assert_eq!(batch.gateway_ids.len(), 6_000);
-        assert_eq!(batch.client_ips.len(), 6_000);
-        const {
-            assert!(UsageDeltaUnnestBatch::SQL_BIND_PARAM_COUNT < 65_535);
-        }
+        let batch = AuditEventBatch::from_validated(&validated);
+        assert_eq!(batch.tenant_ids.len(), 3_000);
+        assert_eq!(batch.gateway_ids.len(), 3_000);
+        assert_eq!(batch.client_ips.len(), 3_000);
         assert_eq!(batch.client_ips[0], None);
         assert_eq!(
             batch.client_ips[1],
-            Some("198.51.100.12/32".parse().expect("v4"))
-        );
-        assert_eq!(
-            batch.client_ips[2],
             Some("192.0.2.9/32".parse().expect("mapped v4"))
         );
-        assert_eq!(batch.client_ips[3], None);
     }
 }

@@ -497,8 +497,8 @@ impl GreptimeDBClient {
             &self.service_targets,
             &apps,
             &versions,
-            &probes,
-            &containers,
+            probes,
+            containers,
         ))
     }
 
@@ -655,14 +655,14 @@ impl GreptimeDBClient {
             &self.service_targets,
             &apps,
             &versions,
-            &probes,
-            &containers,
+            probes,
+            containers,
         );
 
         let mut middleware_insts = build_middleware_instances(
             &components,
-            &probe_instances,
-            &containers,
+            probe_instances,
+            containers,
             &self.http_url,
         );
 

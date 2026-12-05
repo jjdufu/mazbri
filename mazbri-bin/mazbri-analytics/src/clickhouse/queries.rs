@@ -547,11 +547,6 @@ pub const fn build_active_products_sql_for_span(span_secs: i64) -> &'static str 
     }
 }
 
-#[must_use]
-pub const fn build_active_products_sql() -> &'static str {
-    build_active_products_sql_for_span(3600)
-}
-
 /// 按整点小时（UTC）分桶的上游用量聚合 SQL（左闭右开 `[start_unix, end_unix)` + 原生 `.bind(...)`）。
 pub fn build_upstream_hourly_usage_bound(
     start_unix: i64,
@@ -598,8 +593,7 @@ pub fn build_upstream_hourly_usage_bound(
 #[cfg(test)]
 mod upstream_usage_sql_tests {
     use super::{
-        BoundValue, build_active_products_sql, build_upstream_hourly_usage_bound,
-        build_upstream_usage_summary_bound,
+        BoundValue, build_upstream_hourly_usage_bound, build_upstream_usage_summary_bound,
     };
     use chrono::DateTime;
 
@@ -655,13 +649,16 @@ mod upstream_usage_sql_tests {
     }
 
     #[test]
-    fn active_products_sql_has_final_no_topn_limit_and_half_open_window() {
-        let sql = squash(build_active_products_sql());
-        assert!(sql.contains("SELECT DISTINCT toString(product_id) AS product_id FROM request_logs FINAL"));
-        assert!(sql.contains("event_target = 'gateway'"));
-        assert!(sql.contains("timestamp >= toDateTime(?, 'UTC')"));
-        assert!(sql.contains("timestamp < toDateTime(?, 'UTC')"));
-        assert!(!sql.to_uppercase().contains("LIMIT"));
+    fn active_products_sql_uses_preagg_no_topn_limit_and_window() {
+        let short_sql = squash(super::build_active_products_sql_for_span(3600));
+        assert!(short_sql.contains("SELECT DISTINCT toString(product_id) AS product_id FROM req_agg_1m"));
+        assert!(short_sql.contains("ts_1m >= toStartOfMinute(toDateTime(?, 'UTC'))"));
+        assert!(!short_sql.to_uppercase().contains("LIMIT"));
+
+        let long_sql = squash(super::build_active_products_sql_for_span(100_000));
+        assert!(long_sql.contains("SELECT DISTINCT toString(product_id) AS product_id FROM req_agg_1h"));
+        assert!(long_sql.contains("ts_1h >= toStartOfHour(toDateTime(?, 'UTC'))"));
+        assert!(!long_sql.to_uppercase().contains("LIMIT"));
     }
 }
 

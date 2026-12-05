@@ -99,6 +99,7 @@ pub struct BandwidthPrepaid {
     pub bandwidth_enabled: bool,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct TransferRecord {
     pub tenant_id: Uuid,
@@ -715,6 +716,7 @@ impl LocalRateLimitEngine {
     }
 
     /// Post-response: settle bandwidth bucket (in+out shared) and emit bytes-only usage delta (U3).
+    #[allow(clippy::needless_pass_by_value)]
     pub fn record_transfer(&self, rec: TransferRecord) {
         if rec.bandwidth_enabled {
             let snapshot = self.snapshots.get(rec.tenant_id);
@@ -1158,9 +1160,14 @@ mod tests {
 
         let drained = eng.flush_usage_buffer();
         let total_allowed: i64 = drained.iter().map(|r| r.delta.allowed_count).sum();
+        let total_denied: i64 = drained.iter().map(|r| r.delta.denied_count).sum();
         assert_eq!(
-            total_allowed, 6,
-            "stage 2 must never double-count allowed_count"
+            total_allowed, 0,
+            "normal allowed requests skip PG observation buffer"
+        );
+        assert_eq!(
+            total_denied, 1,
+            "stage 2 must record exactly the single api_qps denial"
         );
     }
 
