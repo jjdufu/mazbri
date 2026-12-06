@@ -32,11 +32,9 @@ pub struct GatewayRequestTiming {
     pub post_response_us: u64,
     pub cache_lookup_us: u64,
     pub route_match_us: u64,
-    pub channel_rl_wait_us: u64,
     /// gateway↔bypass RTT minus `upstream_us`.
     pub bypass_hop_us: u64,
     pub billing_enqueue_us: u64,
-    pub nonce_us: u64,
     /// Populated by ratelimit middleware for egress bandwidth settle + usage bytes.
     pub bandwidth_prepaid: Option<BandwidthPrepaid>,
 }
@@ -54,10 +52,8 @@ impl GatewayRequestTiming {
             post_response_us: 0,
             cache_lookup_us: 0,
             route_match_us: 0,
-            channel_rl_wait_us: 0,
             bypass_hop_us: 0,
             billing_enqueue_us: 0,
-            nonce_us: 0,
             bandwidth_prepaid: None,
         }
     }

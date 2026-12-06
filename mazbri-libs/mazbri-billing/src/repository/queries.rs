@@ -63,6 +63,24 @@ pub(crate) const USAGE_BREAKDOWN_GROUPS_SQL: &str = "SELECT
  GROUP BY api_endpoint
  ORDER BY cost DESC";
 
+/// 从事件 `UUID` 提取确定性的事件发生 UTC 时间（UUIDv7 精确到毫秒；非时序测试 UUID 归一至当日 UTC 零点，保障重试幂等）。
+#[must_use]
+pub(crate) fn deterministic_recorded_at(event_id: Uuid) -> DateTime<Utc> {
+    if let Some(ts) = event_id.get_timestamp() {
+        let (secs, nanos) = ts.to_unix();
+        if let Ok(secs_i64) = i64::try_from(secs)
+            && let Some(dt) = DateTime::from_timestamp(secs_i64, nanos)
+        {
+            return dt;
+        }
+    }
+    Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .expect("valid utc midnight")
+        .and_utc()
+}
+
 #[async_trait]
 impl BillingRepository for PgBillingRepository {
     async fn get_account_id(&self, tenant_id: Uuid) -> Result<Option<Uuid>, CoreError> {
@@ -88,14 +106,15 @@ impl BillingRepository for PgBillingRepository {
             ))
         })?;
         if let Some(event_id) = record.event_id {
+            let recorded_at = deterministic_recorded_at(event_id);
             let inserted: Option<i64> = sqlx::query_scalar(
                 "INSERT INTO usage_records (
                     tenant_id, account_id, api_endpoint, http_method, response_status,
                     request_size, response_size, billing_service_duration_ms,
                     unit_price, billable_amount, billable_units,
-                    product_id, billing_code, event_id
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-                ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING
+                    product_id, billing_code, event_id, recorded_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                ON CONFLICT (event_id, recorded_at) WHERE event_id IS NOT NULL DO NOTHING
                 RETURNING id",
             )
             .bind(record.tenant_id)
@@ -112,18 +131,21 @@ impl BillingRepository for PgBillingRepository {
             .bind(&record.product_id)
             .bind(record.billing_code)
             .bind(event_id)
+            .bind(recorded_at)
             .fetch_optional(&*self.pool)
             .await
             .map_err(Self::map_error)?;
             if let Some(id) = inserted {
                 return Ok(id);
             }
-            let existing_id: i64 =
-                sqlx::query_scalar("SELECT id FROM usage_records WHERE event_id = $1")
-                    .bind(event_id)
-                    .fetch_one(&*self.pool)
-                    .await
-                    .map_err(Self::map_error)?;
+            let existing_id: i64 = sqlx::query_scalar(
+                "SELECT id FROM usage_records WHERE event_id = $1 AND recorded_at = $2",
+            )
+            .bind(event_id)
+            .bind(recorded_at)
+            .fetch_one(&*self.pool)
+            .await
+            .map_err(Self::map_error)?;
             return Ok(existing_id);
         }
         let row = sqlx::query(

@@ -206,7 +206,12 @@ pub async fn admin_refresh_token(
         user.username, user.role
     );
     let expires_in = new_token.exp.saturating_sub(new_token.iat).max(1);
-    Ok(serde_json::json!({ "token" : new_token.token, "expires_in" : expires_in }))
+    let refresh_expires_in = sxp.saturating_sub(issued_at).max(1);
+    Ok(serde_json::json!({
+        "token": new_token.token,
+        "expires_in": expires_in,
+        "refresh_expires_in": refresh_expires_in
+    }))
 }
 
 /// 刷新前再次确认刷新令牌未被吊销（中间件已查过一次，这里防止绕过中间件的调用方）。

@@ -1,6 +1,5 @@
 use super::execution::{ProxyBody, UpstreamRouteMetadata};
 use super::serializer::{proxy_body_encoding, proxy_body_to_json_value};
-use super::stage_log::stage_log;
 use crate::router::AppState;
 use axum::http::HeaderMap;
 use mazbri_billing::BillingService;
@@ -424,7 +423,6 @@ pub(crate) struct PostResponseTaskArgs {
     pub(crate) upstream_route: Option<UpstreamRouteMetadata>,
     pub(crate) usage_event: Option<UsageOutboxEvent>,
     pub(crate) usage_event_produced: bool,
-    pub(crate) stage_ctx: super::stage_log::StageCtx,
 }
 
 /// Counts a running post-response task; decremented on drop (also on panic).
@@ -481,26 +479,15 @@ async fn run_post_response_work(
         args.usage_event_produced,
         args.reserved_amount,
     );
-    let ((), billing_record_us) = tokio::join!(callback_task, billing_task);
+    let ((), _billing_record_us) = tokio::join!(callback_task, billing_task);
     let post_elapsed = started_at.elapsed();
-    let post_response_us = mazbri_core::num::micros_u64(post_elapsed);
-    let stage_ids = super::stage_log::stage_span("post_response", post_elapsed)
+    let route = args.upstream_route.as_ref();
+    super::stage_log::stage_span("post_response", post_elapsed)
         .product(&args.req.product_id)
+        .request_id(&args.request_id)
+        .attempt_order(route.map_or(0, |r| r.attempt_order))
+        .upstream_mode(route.map_or("", |r| r.upstream_mode.as_str()))
         .record_with_parent(parent);
-    stage_log!(
-        info,
-        "gateway.postpath",
-        &args.stage_ctx,
-        &stage_ids,
-        "post_response",
-        post_response_us,
-        method = %args.req.method,
-        path = %args.req.path,
-        post_response_us,
-        billing_record_us,
-        upstream_route = ?args.upstream_route.as_ref().map(|route| (&route.supplier_code, &route.channel_code, &route.upstream_url)),
-        message = "Gateway post-response work completed",
-    );
 }
 
 pub(crate) fn spawn_post_response_tasks(state: &AppState, mut args: PostResponseTaskArgs) {

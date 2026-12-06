@@ -1,6 +1,6 @@
-//! 经营看板金额 SSOT：日收入/成本物化视图、租户窗内消费切片、账户余额只读与 MV 刷新。
+//! 经营看板金额 SSOT：日收入/成本增量汇总表、租户窗内消费切片与账户余额只读。
 //!
-//! - `revenue` / `tenant_spend`：同源自 `usage_records.billable_amount`（经 `mv_daily_revenue_cost`）
+//! - `revenue` / `tenant_spend`：同源自 `usage_records.billable_amount`（经 `daily_revenue_cost`）
 //! - `cost`：来自 `upstream_hourly_settlements`；`has_cost=false` 表示未接入，禁止按 0 成本算满毛利
 //! - `cost_status`：`ok` | `unavailable` | `partial`；`unavailable` 时 `margin*` 为 null，`partial` 照常返回已核算毛利并由前端附徽标提示
 
@@ -10,7 +10,7 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 use uuid::Uuid;
 
 fn db_err(context: &'static str) -> impl FnOnce(sqlx::Error) -> BillingError {
@@ -118,33 +118,93 @@ pub struct ReconcileCalendarDay {
     pub status: String,
 }
 
-/// 刷新日收入/成本物化视图（CONCURRENTLY，需唯一索引）。
+/// 按 UTC 日期闭区间 `[start_day, end_day]` 增量同步收入与上游成本至 `daily_revenue_cost`。
 ///
 /// # Errors
 ///
 /// 数据库执行失败时返回 [`BillingError::Database`]。
-pub async fn refresh_daily_revenue_cost(pool: &PgPool) -> Result<(), BillingError> {
-    sqlx::query("REFRESH MATERIALIZED VIEW CONCURRENTLY mv_daily_revenue_cost")
-        .execute(pool)
-        .await
-        .map_err(db_err("refresh mv_daily_revenue_cost"))?;
-    info!("refreshed mv_daily_revenue_cost");
-    Ok(())
-}
+pub async fn sync_daily_revenue_cost_window(
+    pool: &PgPool,
+    start_day: NaiveDate,
+    end_day: NaiveDate,
+) -> Result<(), BillingError> {
+    if start_day > end_day {
+        return Ok(());
+    }
+    let start_ts = start_day.and_time(chrono::NaiveTime::MIN).and_utc();
+    let end_exclusive_day = end_day.succ_opt().unwrap_or(end_day);
+    let end_ts = end_exclusive_day
+        .and_time(chrono::NaiveTime::MIN)
+        .and_utc();
 
-/// 后台每小时刷新一次。
-pub fn spawn_mv_refresh(pool: std::sync::Arc<PgPool>) {
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        ticker.tick().await;
-        loop {
-            if let Err(e) = refresh_daily_revenue_cost(pool.as_ref()).await {
-                warn!(error = %e, "mv_daily_revenue_cost refresh failed");
-            }
-            ticker.tick().await;
-        }
-    });
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(db_err("begin sync_daily_revenue_cost_window"))?;
+
+    sqlx::query("DELETE FROM daily_revenue_cost WHERE day >= $1 AND day <= $2")
+        .bind(start_day)
+        .bind(end_day)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err("delete daily_revenue_cost window"))?;
+
+    sqlx::query(
+        "INSERT INTO daily_revenue_cost \
+            (day, tenant_id, product_id, supplier_code, revenue, cost, has_cost, updated_at) \
+         SELECT \
+            day, \
+            tenant_id, \
+            product_id, \
+            supplier_code, \
+            COALESCE(SUM(revenue), 0)::numeric(18, 6) AS revenue, \
+            COALESCE(SUM(cost), 0)::numeric(18, 6) AS cost, \
+            BOOL_OR(has_cost) AS has_cost, \
+            NOW() \
+         FROM ( \
+            SELECT \
+                (recorded_at AT TIME ZONE 'UTC')::date AS day, \
+                tenant_id, \
+                COALESCE(product_id, '')::varchar(100) AS product_id, \
+                ''::varchar(100) AS supplier_code, \
+                SUM(billable_amount)::numeric(18, 6) AS revenue, \
+                0::numeric(18, 6) AS cost, \
+                false AS has_cost \
+            FROM usage_records \
+            WHERE recorded_at >= $1 AND recorded_at < $2 \
+              AND charge_status = 'charged' AND billable_amount > 0 \
+            GROUP BY 1, 2, 3, 4 \
+            UNION ALL \
+            SELECT \
+                (window_start AT TIME ZONE 'UTC')::date AS day, \
+                '00000000-0000-0000-0000-000000000000'::uuid AS tenant_id, \
+                ''::varchar(100) AS product_id, \
+                supplier_code, \
+                0::numeric(18, 6) AS revenue, \
+                SUM(settlement_amount)::numeric(18, 6) AS cost, \
+                true AS has_cost \
+            FROM upstream_hourly_settlements \
+            WHERE window_start >= $1 AND window_start < $2 \
+            GROUP BY 1, 2, 3, 4 \
+         ) src \
+         GROUP BY day, tenant_id, product_id, supplier_code \
+         ON CONFLICT (day, tenant_id, product_id, supplier_code) DO UPDATE \
+         SET revenue = EXCLUDED.revenue, \
+             cost = EXCLUDED.cost, \
+             has_cost = EXCLUDED.has_cost, \
+             updated_at = NOW()",
+    )
+    .bind(start_ts)
+    .bind(end_ts)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err("upsert daily_revenue_cost window"))?;
+
+    tx.commit()
+        .await
+        .map_err(db_err("commit sync_daily_revenue_cost_window"))?;
+    info!(%start_day, %end_day, "synced daily_revenue_cost window");
+    Ok(())
 }
 
 fn dec(v: Decimal) -> String {
@@ -339,7 +399,7 @@ pub async fn finance_overview(pool: &PgPool, days: i64) -> Result<FinanceOvervie
                 COALESCE(SUM(revenue), 0)::numeric AS revenue, \
                 COALESCE(SUM(cost), 0)::numeric AS cost, \
                 COALESCE(BOOL_OR(has_cost), false) AS has_cost \
-         FROM mv_daily_revenue_cost \
+         FROM daily_revenue_cost \
          WHERE day >= $1 AND day <= $2 \
          GROUP BY day ORDER BY day",
     )
@@ -405,7 +465,7 @@ async fn rank_query(
          COALESCE(SUM(revenue), 0)::numeric AS revenue, \
          COALESCE(SUM(cost), 0)::numeric AS cost, \
          COALESCE(BOOL_OR(has_cost), false) AS has_cost \
-         FROM mv_daily_revenue_cost \
+         FROM daily_revenue_cost \
          WHERE day >= ",
     );
     builder.push_bind(since);
@@ -567,7 +627,7 @@ pub async fn finance_balances(
     let rows = sqlx::query(
         "WITH spend AS ( \
             SELECT tenant_id, COALESCE(SUM(revenue), 0)::numeric / 7 AS avg_daily \
-            FROM mv_daily_revenue_cost \
+            FROM daily_revenue_cost \
             WHERE day >= $1 AND tenant_id <> $3::uuid \
             GROUP BY tenant_id \
          ), recharge AS ( \
@@ -658,7 +718,7 @@ pub async fn tenant_spend(
         "SELECT COALESCE(SUM(revenue), 0)::numeric AS revenue, \
                 COALESCE(SUM(cost), 0)::numeric AS cost, \
                 COALESCE(BOOL_OR(has_cost), false) AS has_cost \
-         FROM mv_daily_revenue_cost \
+         FROM daily_revenue_cost \
          WHERE tenant_id = $1 AND day >= $2 AND day <= $3",
     )
     .bind(tenant_id)

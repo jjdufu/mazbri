@@ -14,7 +14,7 @@ use mazbri_upstream_contracts::mgmt_probe::{ProbeInvokeRequest, ProbeInvokeRespo
 use mazbri_upstream_contracts::shared as upstream_proto;
 use mazbri_upstream_runtime::{
     DescriptorPool, ExecuteMode, ExecuteOptions, InvokeInput, PipelineKeys, RuntimeEngine,
-    RuntimeOptions, SsrfChecker, StageResult, StageTiming, decode_grpc_descriptor_pool,
+    RuntimeOptions, SsrfChecker, StageResult, decode_grpc_descriptor_pool,
     pipeline_keys_from_credentials,
 };
 use moka::sync::Cache;
@@ -323,7 +323,6 @@ impl MazbriBypassServiceImpl {
 
 struct OnceOutcome {
     response: upstream_proto::InvokeResponse,
-    stage_timings: Vec<StageTiming>,
     trace_stages: Vec<StageResult>,
     response_headers: BTreeMap<String, String>,
 }
@@ -385,10 +384,11 @@ impl MazbriBypassServiceImpl {
             "BypassHttpProxyService.Execute",
             otel.kind = "server",
             request_id = %req.request_id,
+            attempt_order = i64::from(req.attempt_order),
             channel_id = %req.channel_id
         );
         let trace_context = bypass_trace_context(&req, &span);
-        let (mut outcome, spec) = async {
+        let (outcome, spec) = async {
             match self.resolve_egress_spec(&req.egress_spec_hash, &req.egress_spec_json) {
                 Ok(spec) => {
                     let out = self.execute_once(&req, &spec, mode, options).await;
@@ -410,7 +410,6 @@ impl MazbriBypassServiceImpl {
             trace_context,
             spec.as_deref(),
             &outcome.response,
-            std::mem::take(&mut outcome.stage_timings),
             duration_us,
         );
         self.enqueue_log_snapshot(snapshot);
@@ -440,7 +439,6 @@ impl MazbriBypassServiceImpl {
         trace_context: TraceContext,
         spec: Option<&ChannelEgressSpec>,
         response: &upstream_proto::InvokeResponse,
-        stage_timings: Vec<StageTiming>,
         duration_us: u64,
     ) -> BypassLogSnapshot {
         let request_bytes = req.payload_json.len() as u64;
@@ -458,7 +456,6 @@ impl MazbriBypassServiceImpl {
             attempt_order: req.attempt_order,
             request_bytes,
             response_bytes: response.payload_json.len() as u64,
-            spec_adapter: spec.map_or_default(|s| s.adapter.clone()),
             spec_method_upper: spec.map(|s| s.request.method.to_ascii_uppercase()),
             route_template: spec.map_or_default(|s| s.request.path.clone()),
             response_success: response.success,
@@ -466,7 +463,6 @@ impl MazbriBypassServiceImpl {
             biz_error_code: response.biz_error.as_ref().map(|b| b.code.clone()),
             upstream_meta: response.upstream_meta.clone(),
             retry_reasons: response.retry_reasons.clone(),
-            stage_timings,
             duration_us,
         }
     }
@@ -520,6 +516,8 @@ impl MazbriBypassServiceImpl {
         let mut result = {
             let span = tracing::info_span!(
                 "upstream.http",
+                request_id = %req.request_id,
+                attempt_order = i64::from(req.attempt_order),
                 channel_id = %req.channel_id,
                 adapter = %spec.adapter,
             );
@@ -527,7 +525,6 @@ impl MazbriBypassServiceImpl {
         };
         let duration = start_time.elapsed().as_secs_f64();
         let retries = InternalRetries::of(&result);
-        let mut stage_timings = std::mem::take(&mut result.stage_timings);
         let trace_stages = if collect_probe_meta {
             std::mem::take(&mut result.stages)
         } else {
@@ -543,26 +540,30 @@ impl MazbriBypassServiceImpl {
         } else {
             BTreeMap::new()
         };
-        let decode_start = Instant::now();
         let decode_span = tracing::info_span!(
             "response_decode",
+            request_id = %req.request_id,
+            attempt_order = i64::from(req.attempt_order),
             channel_id = %req.channel_id,
             adapter = %spec.adapter,
         );
         let response =
             decode_span.in_scope(|| finalize_invoke_response(result, &spec.adapter, duration));
         if !response.success {
+            let err_code = response.error.split(':').next().unwrap_or_default();
+            if !err_code.is_empty() {
+                mazbri_core::trace_spans::set_span_attr(
+                    &decode_span,
+                    "error_code",
+                    err_code.to_string(),
+                );
+            }
+            mazbri_core::trace_spans::set_span_attr(&decode_span, "error_stage", "response_decode");
             mazbri_core::trace_spans::set_span_error(&decode_span, response.error.clone());
         }
         drop(decode_span);
-        stage_timings.push(StageTiming {
-            name: "response_decode".into(),
-            us: mazbri_core::num::micros_u64(decode_start.elapsed()),
-            ok: response.success,
-        });
         OnceOutcome {
             response: retries.attach(response),
-            stage_timings,
             trace_stages,
             response_headers,
         }
@@ -573,7 +574,6 @@ impl OnceOutcome {
     fn error(error: String) -> Self {
         Self {
             response: invoke_error(error),
-            stage_timings: Vec::new(),
             trace_stages: Vec::new(),
             response_headers: BTreeMap::new(),
         }
@@ -845,7 +845,7 @@ fn classify_bypass_outcome(
     }
 }
 
-/// 异步访问与阶段日志的轻量快照：不克隆请求载荷、全量配置或响应大报文。
+/// 异步访问日志的轻量快照：不克隆请求载荷、全量配置或响应大报文。
 struct BypassLogSnapshot {
     service_name: Arc<str>,
     user_agent: Arc<str>,
@@ -860,7 +860,6 @@ struct BypassLogSnapshot {
     attempt_order: u32,
     request_bytes: u64,
     response_bytes: u64,
-    spec_adapter: String,
     spec_method_upper: Option<String>,
     route_template: String,
     response_success: bool,
@@ -868,42 +867,12 @@ struct BypassLogSnapshot {
     biz_error_code: Option<String>,
     upstream_meta: Option<upstream_proto::InvokeUpstreamMeta>,
     retry_reasons: Vec<String>,
-    stage_timings: Vec<StageTiming>,
     duration_us: u64,
 }
 
 impl BypassLogSnapshot {
     fn emit(&self) {
         self.emit_access();
-        self.emit_stages();
-    }
-
-    fn emit_stages(&self) {
-        let error_code_head = self.response_error.split(':').next().unwrap_or_default();
-        for stage in &self.stage_timings {
-            tracing::info!(
-                target: "bypass.stage",
-                service = %self.service_name,
-                stage_name = %stage.name,
-                stage_us = stage.us,
-                request_id = %self.trace_context.request_id,
-                trace_id = %self.trace_context.trace_id,
-                span_id = %self.trace_context.span_id,
-                tenant_id = %self.tenant_id,
-                tenant_code = %self.tenant_code,
-                product_id = %self.product_id,
-                supplier_id = %self.supplier_id,
-                supplier_code = %self.supplier_code,
-                channel_id = %self.channel_id,
-                channel_code = %self.channel_code,
-                attempt_order = self.attempt_order,
-                upstream_mode = %self.spec_adapter,
-                result = if stage.ok { "ok" } else { "error" },
-                error_stage = if stage.ok { "" } else { stage.name.as_str() },
-                error_code = if stage.ok { "" } else { error_code_head },
-                message = "Bypass stage completed"
-            );
-        }
     }
 
     fn emit_access(&self) {

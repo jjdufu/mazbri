@@ -422,6 +422,7 @@ async fn process_batch_items(
         let mut request_ids = Vec::with_capacity(n);
         let mut charge_statuses: Vec<&'static str> = Vec::with_capacity(n);
         let mut charge_queue_ids: Vec<Option<Uuid>> = Vec::with_capacity(n);
+        let mut recorded_ats: Vec<chrono::DateTime<chrono::Utc>> = Vec::with_capacity(n);
 
         for (item, account_id) in &fenced_items {
             let need_charge = item.billable_amount > Decimal::ZERO;
@@ -443,6 +444,9 @@ async fn process_batch_items(
             request_ids.push(item.request_id.as_str());
             charge_statuses.push(if need_charge { "queued" } else { "pending" });
             charge_queue_ids.push(qid);
+            recorded_ats.push(crate::repository::queries::deterministic_recorded_at(
+                item.event_id,
+            ));
         }
 
         let inserted_rows: Vec<(i64, Uuid, Option<Uuid>)> = sqlx::query_as(
@@ -451,16 +455,16 @@ async fn process_batch_items(
                 request_size, response_size, billing_service_duration_ms,
                 unit_price, billable_amount, billable_units,
                 product_id, billing_code, event_id, request_id,
-                charge_status, charge_queue_id
+                charge_status, charge_queue_id, recorded_at
             )
             SELECT * FROM UNNEST(
                 $1::uuid[], $2::uuid[], $3::varchar[], $4::varchar[], $5::int4[],
                 $6::bigint[], $7::bigint[], $8::int4[],
                 $9::numeric[], $10::numeric[], $11::bigint[],
                 $12::varchar[], $13::int2[], $14::uuid[], $15::varchar[],
-                $16::varchar[], $17::uuid[]
+                $16::varchar[], $17::uuid[], $18::timestamptz[]
             )
-            ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING
+            ON CONFLICT (event_id, recorded_at) WHERE event_id IS NOT NULL DO NOTHING
             RETURNING id, event_id, charge_queue_id",
         )
         .bind(&tenant_ids)
@@ -480,6 +484,7 @@ async fn process_batch_items(
         .bind(&request_ids)
         .bind(&charge_statuses)
         .bind(&charge_queue_ids)
+        .bind(&recorded_ats)
         .fetch_all(&mut *tx)
         .await?;
 

@@ -178,8 +178,8 @@ pub async fn send_reconciliation_alert_webhook(
 }
 
 /// 启动后台上游通道小时成本自动结算同步任务：
-/// - 启动时立即回填近 90 日整点窗口（覆盖经营分析最长 90 日周期）并刷新 `mv_daily_revenue_cost`；
-/// - 随后每 5 分钟增量幂等同步近 2 小时整点窗口并刷新物化视图。
+/// - 启动时立即回填近 90 日整点窗口（覆盖经营分析最长 90 日周期）并同步 `daily_revenue_cost`；
+/// - 随后每 5 分钟增量幂等同步近 2 小时上游结算及近 2 日收入成本汇总。
 pub fn spawn_upstream_cost_settlement_sync(
     billing_db: Arc<PgPool>,
     platform_db: Arc<PgPool>,
@@ -204,7 +204,7 @@ pub fn spawn_upstream_cost_settlement_sync(
                 Ok(buckets) => {
                     info!(
                         buckets,
-                        "initial upstream cost settlement sync & mv_daily_revenue_cost refresh completed"
+                        "initial upstream cost settlement & daily_revenue_cost sync completed"
                     );
                     startup_ok = true;
                     break;

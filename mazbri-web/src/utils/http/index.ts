@@ -113,6 +113,7 @@ export async function refreshAccessToken(): Promise<string | null> {
       | BaseResponse<{
           token?: string;
           expires_in?: number;
+          refresh_expires_in?: number;
           cookie_auth?: boolean;
         }>
       | unknown
@@ -120,17 +121,20 @@ export async function refreshAccessToken(): Promise<string | null> {
     const payload = unwrapResponsePayload<{
       token?: string;
       expires_in?: number;
+      refresh_expires_in?: number;
       cookie_auth?: boolean;
     }>(
       res.data as
         | BaseResponse<{
             token?: string;
             expires_in?: number;
+            refresh_expires_in?: number;
             cookie_auth?: boolean;
           }>
         | {
             token?: string;
             expires_in?: number;
+            refresh_expires_in?: number;
             cookie_auth?: boolean;
           },
     );
@@ -140,7 +144,12 @@ export async function refreshAccessToken(): Promise<string | null> {
       payload.token ||
       typeof payload.expires_in === "number"
     ) {
-      authStore.setToken(payload.token, payload.expires_in);
+      authStore.setToken(
+        payload.token,
+        payload.expires_in,
+        undefined,
+        payload.refresh_expires_in,
+      );
       authStore.setLoginStatus(true);
       return payload.token || "cookie";
     }

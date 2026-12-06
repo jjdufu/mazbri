@@ -631,7 +631,6 @@ fn spawn_billing_background_jobs(
         recon_ssrf,
         recon_webhook_client,
     );
-    mazbri_mgmt::services::finance_ops::spawn_mv_refresh(Arc::clone(billing_db));
     mazbri_mgmt::services::billing::spawn_upstream_cost_settlement_sync(
         Arc::clone(billing_db),
         Arc::clone(platform_db),

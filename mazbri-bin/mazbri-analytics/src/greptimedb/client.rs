@@ -36,19 +36,19 @@ impl GreptimeCaches {
         Self {
             component_snapshots: moka::future::Cache::builder()
                 .max_capacity(4)
-                .time_to_live(Duration::from_secs(5))
+                .time_to_live(Duration::from_secs(15))
                 .build(),
             overview: moka::future::Cache::builder()
                 .max_capacity(64)
-                .time_to_live(Duration::from_secs(5))
+                .time_to_live(Duration::from_secs(15))
                 .build(),
             services_health: moka::future::Cache::builder()
                 .max_capacity(4)
-                .time_to_live(Duration::from_secs(5))
+                .time_to_live(Duration::from_secs(15))
                 .build(),
             timeseries_short: moka::future::Cache::builder()
                 .max_capacity(512)
-                .time_to_live(Duration::from_secs(5))
+                .time_to_live(Duration::from_secs(15))
                 .build(),
             timeseries_long: moka::future::Cache::builder()
                 .max_capacity(512)

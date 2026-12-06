@@ -53,11 +53,12 @@ struct AgeRow {
     age: u64,
 }
 
-fn ch_table_sql(table: &str, lookback_secs: u64) -> String {
+fn ch_table_sql(table: &str) -> String {
+    debug_assert!(CH_TABLES.contains(&table), "unwhitelisted CH table: {table}");
     format!(
-        "SELECT count() AS cnt, \
-         toUInt64(least({LOOKBACK_SECS}, greatest(0, dateDiff('second', max(timestamp), now())))) AS age \
-         FROM {table} WHERE timestamp > now() - INTERVAL {lookback_secs} SECOND"
+        "SELECT toUInt64(count()) AS cnt, \
+         toUInt64(least({LOOKBACK_SECS}, greatest(0, dateDiff('second', max(max_ts), now())))) AS age \
+         FROM pipeline_watermarks WHERE table_name = '{table}'"
     )
 }
 
@@ -81,28 +82,14 @@ fn age_from_nanos(value: Option<&serde_json::Value>) -> f64 {
 }
 
 async fn ch_table_age(ch: &ClickHouseClient, table: &str) -> f64 {
-    let fast_sql = ch_table_sql(table, FAST_LOOKBACK_SECS);
-    match ch.execute_query::<AgeRow>(&fast_sql).await {
-        Ok(rows) => {
-            if let Some(row) = rows.first()
-                && row.cnt > 0
-            {
-                return u64_to_f64(row.age);
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, table, "pipeline freshness: clickhouse fast probe failed");
-            return u64_to_f64(LOOKBACK_SECS);
-        }
-    }
-    let full_sql = ch_table_sql(table, LOOKBACK_SECS);
-    match ch.execute_query::<AgeRow>(&full_sql).await {
+    let sql = ch_table_sql(table);
+    match ch.execute_query::<AgeRow>(&sql).await {
         Ok(rows) => rows
             .first()
             .filter(|r| r.cnt > 0)
             .map_or(u64_to_f64(LOOKBACK_SECS), |r| u64_to_f64(r.age)),
         Err(error) => {
-            tracing::warn!(%error, table, "pipeline freshness: clickhouse query failed");
+            tracing::warn!(%error, table, "pipeline freshness: clickhouse watermark query failed");
             u64_to_f64(LOOKBACK_SECS)
         }
     }
@@ -190,8 +177,8 @@ mod tests {
 
     #[test]
     fn sql_is_bounded() {
-        assert!(ch_table_sql("request_logs", LOOKBACK_SECS).contains("INTERVAL 86400 SECOND"));
-        assert!(ch_table_sql("otel_traces", FAST_LOOKBACK_SECS).contains("FROM otel_traces"));
+        assert!(ch_table_sql("request_logs").contains("FROM pipeline_watermarks WHERE table_name = 'request_logs'"));
+        assert!(ch_table_sql("otel_traces").contains("FROM pipeline_watermarks WHERE table_name = 'otel_traces'"));
         assert!(
             greptime_sql(
                 "mazbri_metrics",

@@ -555,11 +555,18 @@ impl RuntimeEngine {
     fn preflight(&self, input: &InvokeInput, trace: &mut Trace) -> Result<String, StageFail> {
         let span = tracing::info_span!(
             "egress_build",
+            request_id = %input.request_id,
             channel_id = %input.channel_id,
             adapter = %input.spec.adapter,
         );
         span.in_scope(|| self.preflight_inner(input, trace))
             .inspect_err(|fail| {
+                mazbri_core::trace_spans::set_span_attr(&span, "error_stage", "egress_build");
+                mazbri_core::trace_spans::set_span_attr(
+                    &span,
+                    "error_code",
+                    fail.err.code().to_string(),
+                );
                 mazbri_core::trace_spans::set_span_error(&span, fail.err.to_string());
             })
     }
@@ -663,13 +670,17 @@ impl RuntimeEngine {
         let auth_span = if trace.retry_round {
             tracing::info_span!(
                 "upstream_auth#retry",
+                request_id = %input.request_id,
                 channel_id = %input.channel_id,
+                adapter = %input.spec.adapter,
                 retry = true,
             )
         } else {
             tracing::info_span!(
                 "upstream_auth",
+                request_id = %input.request_id,
                 channel_id = %input.channel_id,
+                adapter = %input.spec.adapter,
             )
         };
         let res: Result<(Arc<reqwest::Client>, AppliedAuth), StageFail> = async {
@@ -792,6 +803,7 @@ fn build_wire_span(input: &InvokeInput, retry_round: bool) -> tracing::Span {
         tracing::info_span!(
             "upstream_wire#retry",
             otel.kind = "client",
+            request_id = %input.request_id,
             channel_id = %input.channel_id,
             adapter = %input.spec.adapter,
             retry = true,
@@ -800,6 +812,7 @@ fn build_wire_span(input: &InvokeInput, retry_round: bool) -> tracing::Span {
         tracing::info_span!(
             "upstream_wire",
             otel.kind = "client",
+            request_id = %input.request_id,
             channel_id = %input.channel_id,
             adapter = %input.spec.adapter,
         )

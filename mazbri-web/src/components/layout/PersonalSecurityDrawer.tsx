@@ -128,8 +128,13 @@ export function PersonalSecurityDrawer() {
     (payload: MfaSessionRefresh | void) => {
       if (!payload) return;
       const expiresIn = readSessionExpiresIn(payload);
-      if (expiresIn != null) {
-        setToken(payload.token, expiresIn);
+      if (expiresIn != null || payload.refresh_expires_in != null) {
+        setToken(
+          payload.token,
+          expiresIn ?? undefined,
+          undefined,
+          payload.refresh_expires_in,
+        );
       }
     },
     [setToken],

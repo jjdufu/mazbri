@@ -458,10 +458,21 @@ pub fn json_with_session_cookies(
         return crate::response::ApiResponse::ok(data).into_response();
     }
 
+    let effective_refresh_max_age = body_refresh_max_age.or(refresh_max_age_secs).or_else(|| {
+        refresh
+            .as_ref()
+            .map(|_| DEFAULT_REFRESH_MAX_AGE_SECS)
+    });
+
     if let Some(obj) = data.as_object_mut() {
         obj.remove("token");
         obj.remove("refresh_token");
         obj.remove("refresh_max_age");
+        if let Some(max_age) = effective_refresh_max_age
+            && !obj.contains_key("refresh_expires_in")
+        {
+            obj.insert("refresh_expires_in".to_string(), serde_json::json!(max_age));
+        }
         obj.insert("cookie_auth".to_string(), serde_json::json!(true));
     }
 
@@ -474,9 +485,7 @@ pub fn json_with_session_cookies(
         );
     }
     if let Some(rt) = refresh {
-        let max_age = body_refresh_max_age
-            .or(refresh_max_age_secs)
-            .unwrap_or(DEFAULT_REFRESH_MAX_AGE_SECS);
+        let max_age = effective_refresh_max_age.unwrap_or(DEFAULT_REFRESH_MAX_AGE_SECS);
         append_set_cookie(
             headers,
             &format_set_cookie(REFRESH_COOKIE, &rt, max_age, false),

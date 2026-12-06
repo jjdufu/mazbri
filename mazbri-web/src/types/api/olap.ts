@@ -57,14 +57,6 @@ export interface BreakdownRow {
   post_response_p99: number;
 }
 
-export interface StageRow {
-  stage_name: string;
-  count: number;
-  p50: number;
-  p95: number;
-  p99: number;
-}
-
 export interface LatencyHeatRow {
   ts: number;
   le_ms: number;

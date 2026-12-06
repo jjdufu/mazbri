@@ -53,5 +53,4 @@ pub struct RequestLogEntry {
     pub client_request_id: String,
     pub upstream_request_id: String,
     pub log_file: String,
-    pub raw: String,
 }

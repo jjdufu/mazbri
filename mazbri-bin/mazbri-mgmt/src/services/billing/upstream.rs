@@ -169,7 +169,7 @@ async fn persist_hourly_settlement_buckets(
     Ok(())
 }
 
-/// 同步左闭右开整点窗口 `[window_start, window_end)` 内的上游通道小时成本至 `upstream_hourly_settlements` 并刷新 `mv_daily_revenue_cost`。
+/// 同步左闭右开整点窗口 `[window_start, window_end)` 内的上游通道小时成本至 `upstream_hourly_settlements` 并增量更新 `daily_revenue_cost`。
 ///
 /// # Errors
 ///
@@ -217,7 +217,15 @@ pub async fn sync_upstream_cost_settlements(
         built
     };
 
-    crate::services::finance_ops::refresh_daily_revenue_cost(billing_db).await?;
+    let today_utc = Utc::now().date_naive();
+    let start_day = from
+        .date_naive()
+        .min(today_utc - chrono::Duration::days(1));
+    let end_day = ((to - chrono::Duration::seconds(1)).max(from))
+        .date_naive()
+        .max(today_utc);
+    crate::services::finance_ops::sync_daily_revenue_cost_window(billing_db, start_day, end_day)
+        .await?;
     Ok(buckets.len())
 }
 
@@ -509,21 +517,16 @@ pub async fn generate_upstream_bill(
     let (channel_ids, channel_codes) = collect_channel_keys_from_rows(&rows);
     let pricing_map = load_channel_pricing_map(platform_db, &channel_ids, &channel_codes).await?;
 
-    if hour_aligned {
-        let buckets = aggregate_hourly_settlement_rows(&rows, &pricing_map);
-        persist_hourly_settlement_buckets(billing_db, &buckets).await?;
-        let _ = crate::services::finance_ops::refresh_daily_revenue_cost(billing_db).await;
-    } else {
-        let _ = sync_upstream_cost_settlements(
-            billing_db,
-            platform_db,
-            analytics_client,
-            period_start,
-            effective_end,
-            false,
-        )
-        .await;
-    }
+    sync_bill_period_settlements(
+        billing_db,
+        platform_db,
+        analytics_client,
+        (period_start, effective_end),
+        hour_aligned,
+        &rows,
+        &pricing_map,
+    )
+    .await?;
 
     let (drafts, total_data_bytes) = build_upstream_drafts_from_pricing(&rows, &pricing_map);
 
@@ -556,6 +559,41 @@ pub async fn generate_upstream_bill(
         &drafts,
     )
     .await
+}
+
+async fn sync_bill_period_settlements(
+    billing_db: &PgPool,
+    platform_db: &PgPool,
+    analytics_client: &AnalyticsHttpClient,
+    (period_start, effective_end): (DateTime<Utc>, DateTime<Utc>),
+    hour_aligned: bool,
+    rows: &[serde_json::Value],
+    pricing_map: &HashMap<String, ChannelPricingInfo>,
+) -> Result<(), BillingError> {
+    if hour_aligned {
+        let buckets = aggregate_hourly_settlement_rows(rows, pricing_map);
+        persist_hourly_settlement_buckets(billing_db, &buckets).await?;
+        let bill_start_day = period_start.date_naive();
+        let bill_end_day =
+            ((effective_end - chrono::Duration::seconds(1)).max(period_start)).date_naive();
+        let _ = crate::services::finance_ops::sync_daily_revenue_cost_window(
+            billing_db,
+            bill_start_day,
+            bill_end_day,
+        )
+        .await;
+    } else {
+        let _ = sync_upstream_cost_settlements(
+            billing_db,
+            platform_db,
+            analytics_client,
+            period_start,
+            effective_end,
+            false,
+        )
+        .await;
+    }
+    Ok(())
 }
 
 async fn persist_upstream_bill(

@@ -24,12 +24,21 @@ function RequireAuth() {
   const location = useLocation();
   const { t } = useT();
   const isLogin = useAuthStore((s) => s.isLogin);
+  const isRefreshExpired = useAuthStore((s) => s.isRefreshExpired);
+  const clearUserState = useAuthStore((s) => s.clearUserState);
   const userId = useAuthStore((s) => s.info.id);
   const userRole = useAuthStore((s) => s.info.role);
   const setUserInfo = useAuthStore((s) => s.setUserInfo);
   const logOut = useAuthStore((s) => s.logOut);
-  const needsHydration = isLogin && (!userId || !userRole);
+  const sessionExpired = isLogin && isRefreshExpired();
+  const needsHydration = isLogin && !sessionExpired && (!userId || !userRole);
   const [hydrating, setHydrating] = useState(needsHydration);
+
+  useEffect(() => {
+    if (sessionExpired) {
+      clearUserState();
+    }
+  }, [sessionExpired, clearUserState]);
 
   useEffect(() => {
     if (!needsHydration) {
@@ -53,7 +62,7 @@ function RequireAuth() {
     };
   }, [needsHydration, setUserInfo, logOut]);
 
-  if (!isLogin) {
+  if (!isLogin || sessionExpired) {
     const redirect = `${location.pathname}${location.search}`;
     const target =
       redirect && redirect !== "/" && !redirect.startsWith("/auth/login")

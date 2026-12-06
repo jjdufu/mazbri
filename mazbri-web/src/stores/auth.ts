@@ -31,14 +31,17 @@ export interface AuthState {
   isLoggingOut: boolean;
   info: AuthUserInfo;
   tokenExpiresAt: number;
+  refreshExpiresAt: number;
   setUserInfo: (newInfo: AdminUser) => void;
   setLoginStatus: (status: boolean) => void;
   setToken: (
     accessToken?: string,
     expiresIn?: number,
     refreshToken?: string,
+    refreshExpiresIn?: number,
   ) => void;
   isTokenExpired: () => boolean;
+  isRefreshExpired: () => boolean;
   clearUserState: () => void;
   logOut: (options?: { skipRemote?: boolean }) => Promise<void>;
 }
@@ -50,6 +53,7 @@ export const useAuthStore = create<AuthState>()(
       isLoggingOut: false,
       info: {},
       tokenExpiresAt: 0,
+      refreshExpiresAt: 0,
       setUserInfo: (newInfo: AdminUser) => {
         set({
           info: {
@@ -68,15 +72,29 @@ export const useAuthStore = create<AuthState>()(
         _accessToken?: string,
         expiresIn?: number,
         _refreshToken?: string,
+        refreshExpiresIn?: number,
       ) => {
-        if (expiresIn) {
-          set({ tokenExpiresAt: Math.floor(Date.now() / 1000) + expiresIn });
+        const nowSecs = Math.floor(Date.now() / 1000);
+        const next: Partial<AuthState> = {};
+        if (typeof expiresIn === "number" && expiresIn > 0) {
+          next.tokenExpiresAt = nowSecs + Math.floor(expiresIn);
+        }
+        if (typeof refreshExpiresIn === "number" && refreshExpiresIn > 0) {
+          next.refreshExpiresAt = nowSecs + Math.floor(refreshExpiresIn);
+        }
+        if (Object.keys(next).length > 0) {
+          set(next);
         }
       },
       isTokenExpired: () => {
         const expiresAt = get().tokenExpiresAt;
         if (!expiresAt) return false;
         return Math.floor(Date.now() / 1000) >= expiresAt - 60;
+      },
+      isRefreshExpired: () => {
+        const expiresAt = get().refreshExpiresAt;
+        if (!expiresAt || expiresAt <= 0) return false;
+        return Math.floor(Date.now() / 1000) >= expiresAt;
       },
       clearUserState: () => {
         const currentUserId = get().info.id;
@@ -94,6 +112,7 @@ export const useAuthStore = create<AuthState>()(
           info: {},
           isLogin: false,
           tokenExpiresAt: 0,
+          refreshExpiresAt: 0,
         });
         resetCanonicalServiceNamesCache();
         resetCaCertificateCache();
@@ -128,6 +147,7 @@ export const useAuthStore = create<AuthState>()(
         isLogin: state.isLogin,
         info: state.info,
         tokenExpiresAt: state.tokenExpiresAt,
+        refreshExpiresAt: state.refreshExpiresAt,
       }),
     },
   ),

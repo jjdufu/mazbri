@@ -6,6 +6,7 @@ export interface LoginRequest {
 export interface LoginResponse {
   token?: string;
   expires_in?: number;
+  refresh_expires_in?: number;
   refresh_token?: string;
 
   cookie_auth?: boolean;
@@ -64,6 +65,7 @@ export interface MfaSessionRefresh {
   expires_at?: string;
   remaining_secs?: number;
   expires_in?: number;
+  refresh_expires_in?: number;
   token?: string;
   cookie_auth?: boolean;
 }

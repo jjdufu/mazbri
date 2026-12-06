@@ -141,6 +141,28 @@ async fn main() -> Result<()> {
                             "Cleaned up terminal billing queue rows"
                         );
                     }
+                    match sqlx::query_scalar::<_, i32>(
+                        "SELECT mazbri_billing.maintain_usage_records_partitions(0, 3, $1)",
+                    )
+                    .bind(cleanup_cfg.usage_records_retention_days)
+                    .fetch_one(&*cleanup_db)
+                    .await
+                    {
+                        Ok(changed) if changed > 0 => {
+                            tracing::info!(
+                                changed,
+                                retention_days = cleanup_cfg.usage_records_retention_days,
+                                "Maintained usage_records daily partitions"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err,
+                                "usage_records partition maintenance failed"
+                            );
+                        }
+                    }
                 }
             });
         }

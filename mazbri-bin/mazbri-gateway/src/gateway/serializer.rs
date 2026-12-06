@@ -9,8 +9,6 @@ pub(crate) struct SerializedProxyResponse {
     pub(crate) status: u16,
     pub(crate) success: bool,
     pub(crate) response_bytes: u64,
-    pub(crate) body_kind: &'static str,
-    pub(crate) body_encoding: &'static str,
     pub(crate) content_type: Option<String>,
     pub(crate) bytes: Vec<u8>,
 }
@@ -43,7 +41,7 @@ pub(crate) fn serialize_proxy_response(
     content_type: Option<&str>,
 ) -> Result<SerializedProxyResponse, ProxyError> {
     let success = (200..300).contains(&status) && error.is_none();
-    let (body_kind, body_encoding, bytes) = if success {
+    let bytes = if success {
         serialize_success_response(status, request_id, body, content_type)?
     } else {
         serialize_error_response(status, request_id, error.unwrap_or("上游请求失败"))?
@@ -66,8 +64,6 @@ pub(crate) fn serialize_proxy_response(
         status,
         success,
         response_bytes,
-        body_kind,
-        body_encoding,
         content_type: effective_content_type,
         bytes,
     })
@@ -132,53 +128,42 @@ fn serialize_success_response(
     request_id: &str,
     body: &ProxyBody,
     content_type: Option<&str>,
-) -> Result<(&'static str, &'static str, Vec<u8>), ProxyError> {
+) -> Result<Vec<u8>, ProxyError> {
     match body {
-        ProxyBody::Empty => {
-            let bytes = encode_envelope(status, request_id, serde_json::Value::Null, None, None)?;
-            Ok(("empty", "empty", bytes))
-        }
-        ProxyBody::JsonValue(value) => {
-            let bytes = encode_envelope(status, request_id, value, None, None)?;
-            Ok(("json_value", "json", bytes))
-        }
+        ProxyBody::Empty => encode_envelope(status, request_id, serde_json::Value::Null, None, None),
+        ProxyBody::JsonValue(value) => encode_envelope(status, request_id, value, None, None),
         ProxyBody::JsonRawStr(raw) => {
-            let bytes = if let Ok(rv) = serde_json::from_str::<&RawValue>(raw) {
-                encode_envelope(status, request_id, rv, None, None)?
+            if let Ok(rv) = serde_json::from_str::<&RawValue>(raw) {
+                encode_envelope(status, request_id, rv, None, None)
             } else {
                 let fallback = serde_json::json!({
                     "raw": raw.as_ref(),
                     "body_encoding": "json_raw_invalid"
                 });
-                encode_envelope(status, request_id, &fallback, None, None)?
-            };
-            Ok(("json_raw", "json", bytes))
+                encode_envelope(status, request_id, &fallback, None, None)
+            }
         }
         ProxyBody::JsonRaw(raw) => {
-            let bytes = if let Ok(s) = std::str::from_utf8(raw)
+            if let Ok(s) = std::str::from_utf8(raw)
                 && let Ok(rv) = serde_json::from_str::<&RawValue>(s)
             {
-                encode_envelope(status, request_id, rv, None, None)?
+                encode_envelope(status, request_id, rv, None, None)
             } else {
                 let fallback = serde_json::json!({
                     "raw": String::from_utf8_lossy(raw),
                     "body_encoding": "json_raw_invalid"
                 });
-                encode_envelope(status, request_id, &fallback, None, None)?
-            };
-            Ok(("json_raw", "json", bytes))
+                encode_envelope(status, request_id, &fallback, None, None)
+            }
         }
         ProxyBody::Text(text) => {
             let ct = content_type.unwrap_or("text/plain; charset=utf-8");
-            let bytes = encode_envelope(status, request_id, text.as_str(), Some(ct), Some("text"))?;
-            Ok(("text", "text", bytes))
+            encode_envelope(status, request_id, text.as_str(), Some(ct), Some("text"))
         }
         ProxyBody::Binary(bin) => {
             let ct = content_type.unwrap_or("application/octet-stream");
             let encoded = STANDARD.encode(bin);
-            let bytes =
-                encode_envelope(status, request_id, encoded.as_str(), Some(ct), Some("base64"))?;
-            Ok(("binary", "base64", bytes))
+            encode_envelope(status, request_id, encoded.as_str(), Some(ct), Some("base64"))
         }
     }
 }
@@ -187,17 +172,16 @@ fn serialize_error_response(
     status: u16,
     request_id: &str,
     error: &str,
-) -> Result<(&'static str, &'static str, Vec<u8>), ProxyError> {
+) -> Result<Vec<u8>, ProxyError> {
     let envelope = ErrorEnvelope {
         success: false,
         error,
         status,
         request_id,
     };
-    let bytes = serde_json::to_vec(&envelope).map_err(|err| {
+    serde_json::to_vec(&envelope).map_err(|err| {
         ProxyError::InternalError(format!("failed to serialize proxy response: {err}"))
-    })?;
-    Ok(("empty", "json", bytes))
+    })
 }
 
 #[cfg(test)]
@@ -217,8 +201,6 @@ mod tests {
         )
         .unwrap();
         assert!(out.success);
-        assert_eq!(out.body_kind, "json_raw");
-        assert_eq!(out.body_encoding, "json");
         let text = String::from_utf8(out.bytes).unwrap();
         assert_eq!(
             text,

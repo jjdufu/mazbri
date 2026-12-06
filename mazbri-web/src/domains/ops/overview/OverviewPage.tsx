@@ -237,7 +237,16 @@ export function OverviewPage() {
 
       try {
         const [ovData, inv, qps, p99, alerts] = await Promise.all([
-          fetchMetricsOverview(win, ctrl.signal),
+          fetchMetricsOverview(win, ctrl.signal).catch((err: unknown) => {
+            if (mine === seqRef.current && !ctrl.signal.aborted) {
+              showErrorToast(
+                err instanceof Error
+                  ? err.message
+                  : t("ops.overview.loadFailed"),
+              );
+            }
+            return null;
+          }),
           shouldLoadStatic
             ? fetchPlatformInventory().catch(() => null)
             : Promise.resolve(undefined),

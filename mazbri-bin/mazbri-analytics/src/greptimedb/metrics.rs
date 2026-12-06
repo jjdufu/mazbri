@@ -391,7 +391,7 @@ impl GreptimeDBClient {
     /// 时间窗非法（[`OVERVIEW_MIN_SECS`]–[`OVERVIEW_MAX_SECS`] 之外）或底层查询失败时返回错误。
     pub async fn query_metrics_overview(&self, start: i64, end: i64) -> Result<MetricOverview> {
         let window = overview_window(start, end)?;
-        let cache_key = ((window.start / 5) * 5, (window.end / 5) * 5);
+        let cache_key = ((window.start / 15) * 15, (window.end / 15) * 15);
         let cached = self
             .caches
             .overview
@@ -502,45 +502,29 @@ impl GreptimeDBClient {
         ))
     }
 
-    /// 并行拉取流量 KPI 原始读数；`eval_at = None` 为当前时刻。
+    /// 并行拉取流量 KPI 原始读数（单轮 4 条 `PromQL` 合并求值）；`eval_at = None` 为当前时刻。
     async fn fetch_traffic(&self, w: u64, eval_at: Option<i64>) -> Result<RawTraffic> {
-        let qps_q = business_qps_query(w);
-        let success_q = business_success_rate_query(w);
-        let error_q = business_error_rate_query(ErrorClass::All, w);
-        let error_4xx_q = business_error_rate_query(ErrorClass::Client, w);
-        let error_5xx_q = business_error_rate_query(ErrorClass::Server, w);
-        let p50_q = business_latency_quantile_query(0.50, w);
-        let p95_q = business_latency_quantile_query(0.95, w);
-        let p99_q = business_latency_quantile_query(0.99, w);
+        let rates_q = format!("sum by (result, status) (rate(api_proxy_requests_total[{w}s]))");
+        let buckets_q =
+            format!("sum by (le) (rate(api_proxy_duration_seconds_bucket[{w}s]))");
         let ratelimit_q =
             format!(r#"sum(rate(gateway_ratelimit_decisions_total{{decision="deny"}}[{w}s]))"#);
         let sample_q = format!("sum(increase(api_proxy_requests_total[{w}s]))");
-        let (
-            qps,
-            success_rate,
-            error_rate,
-            error_rate_4xx,
-            error_rate_5xx,
-            p50,
-            p95,
-            p99,
-            sample_raw,
-            rate_limit_rejections_per_sec,
-        ) = Box::pin(async {
-            tokio::try_join!(
-                self.prometheus_instant_value_opt_at(&qps_q, eval_at),
-                self.prometheus_instant_value_opt_at(&success_q, eval_at),
-                self.prometheus_instant_value_opt_at(&error_q, eval_at),
-                self.prometheus_instant_value_opt_at(&error_4xx_q, eval_at),
-                self.prometheus_instant_value_opt_at(&error_5xx_q, eval_at),
-                self.prometheus_instant_value_opt_at(&p50_q, eval_at),
-                self.prometheus_instant_value_opt_at(&p95_q, eval_at),
-                self.prometheus_instant_value_opt_at(&p99_q, eval_at),
-                self.prometheus_instant_value_opt_at(&sample_q, eval_at),
-                self.prometheus_instant_value_at(&ratelimit_q, eval_at),
-            )
-        })
-        .await?;
+        let (rate_series, bucket_series, sample_raw, rate_limit_rejections_per_sec) =
+            Box::pin(async {
+                tokio::try_join!(
+                    self.query_instant_vector_at(&rates_q, eval_at),
+                    self.query_instant_vector_at(&buckets_q, eval_at),
+                    self.prometheus_instant_value_opt_at(&sample_q, eval_at),
+                    self.prometheus_instant_value_at(&ratelimit_q, eval_at),
+                )
+            })
+            .await?;
+        let (qps, success_rate, error_rate, error_rate_4xx, error_rate_5xx) =
+            summarize_request_rates(&rate_series);
+        let p50 = compute_histogram_quantile(0.50, &bucket_series);
+        let p95 = compute_histogram_quantile(0.95, &bucket_series);
+        let p99 = compute_histogram_quantile(0.99, &bucket_series);
         Ok(RawTraffic {
             qps,
             success_rate,
@@ -863,13 +847,29 @@ impl GreptimeDBClient {
         &self,
         query: &str,
     ) -> Result<Vec<(BTreeMap<String, String>, f64)>> {
+        self.query_instant_vector_at(query, None).await
+    }
+
+    /// 执行带可选求值时间 `eval_at`（Unix 秒）的 `PromQL` 即时向量查询。
+    ///
+    /// # Errors
+    ///
+    /// 网络失败、HTTP 非 2xx、响应无法解析或 Prometheus 返回错误状态时返回错误。
+    pub async fn query_instant_vector_at(
+        &self,
+        query: &str,
+        eval_at: Option<i64>,
+    ) -> Result<Vec<(BTreeMap<String, String>, f64)>> {
         self.with_query_timeout("prometheus_instant_vector", async {
-            let url = format!(
+            let mut url = format!(
                 "{}/v1/prometheus/api/v1/query?db={}&query={}",
                 self.http_url,
                 METRICS_DATABASE,
                 urlencoding::encode(query)
             );
+            if let Some(ts) = eval_at {
+                let _ = write!(url, "&time={ts}");
+            }
             let envelope = self
                 .client
                 .get(url)
@@ -2587,10 +2587,127 @@ fn business_error_rate_query(class: ErrorClass, window: u64) -> String {
     )
 }
 
-fn business_success_rate_query(window: u64) -> String {
-    format!(
-        r#"100 * sum(rate(api_proxy_requests_total{{result="ok"}}[{window}s])) / (sum(rate(api_proxy_requests_total[{window}s])) > 0)"#
+type RequestRateSummary = (
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+);
+
+fn summarize_request_rates(
+    series: &[(BTreeMap<String, String>, f64)],
+) -> RequestRateSummary {
+    if series.is_empty() {
+        return (None, None, None, None, None);
+    }
+    let mut total = 0.0;
+    let mut ok = 0.0;
+    let mut err = 0.0;
+    let mut err_4xx = 0.0;
+    let mut err_5xx = 0.0;
+    for (labels, val) in series {
+        if !val.is_finite() || *val < 0.0 {
+            continue;
+        }
+        total += *val;
+        if labels.get("result").map(String::as_str) == Some("ok") {
+            ok += *val;
+        } else {
+            err += *val;
+        }
+        if let Some(status) = labels.get("status").map(String::as_str)
+            && status.len() == 3
+        {
+            if status.starts_with('4') {
+                err_4xx += *val;
+            } else if status.starts_with('5') {
+                err_5xx += *val;
+            }
+        }
+    }
+    if total <= 0.0 {
+        return (Some(0.0), None, None, None, None);
+    }
+    (
+        Some(total),
+        Some(100.0 * ok / total),
+        Some(100.0 * err / total),
+        Some(100.0 * err_4xx / total),
+        Some(100.0 * err_5xx / total),
     )
+}
+
+/// 标准 Prometheus `histogram_quantile` 线性桶插值（输入 `sum by (le) (rate(*_bucket[w]))`，返回秒）。
+fn compute_histogram_quantile(
+    quantile: f64,
+    series: &[(BTreeMap<String, String>, f64)],
+) -> Option<f64> {
+    if !quantile.is_finite() || !(0.0..=1.0).contains(&quantile) {
+        return None;
+    }
+    let mut buckets: Vec<(f64, f64)> = series
+        .iter()
+        .filter_map(|(labels, val)| {
+            if !val.is_finite() || *val < 0.0 {
+                return None;
+            }
+            let le_raw = labels.get("le")?.trim();
+            let upper = if le_raw.eq_ignore_ascii_case("+inf") || le_raw.eq_ignore_ascii_case("inf")
+            {
+                f64::INFINITY
+            } else {
+                le_raw.parse::<f64>().ok()?
+            };
+            if upper.is_nan() {
+                return None;
+            }
+            Some((upper, *val))
+        })
+        .collect();
+    if buckets.len() < 2 {
+        return None;
+    }
+    buckets.sort_by(|a, b| a.0.total_cmp(&b.0));
+    buckets.dedup_by(|a, b| {
+        if a.0.total_cmp(&b.0).is_eq() {
+            b.1 += a.1;
+            true
+        } else {
+            false
+        }
+    });
+    if !buckets.last().is_some_and(|(u, _)| u.is_infinite()) || buckets.len() < 2 {
+        return None;
+    }
+    for i in 1..buckets.len() {
+        if buckets[i].1 < buckets[i - 1].1 {
+            buckets[i].1 = buckets[i - 1].1;
+        }
+    }
+    let observations = buckets.last()?.1;
+    if !observations.is_finite() || observations <= 0.0 {
+        return None;
+    }
+    let rank = quantile * observations;
+    let b = buckets
+        .iter()
+        .position(|&(_, c)| c >= rank)
+        .unwrap_or(buckets.len() - 1);
+    if b == buckets.len() - 1 {
+        return Some(buckets[buckets.len() - 2].0);
+    }
+    if b == 0 && buckets[0].0 <= 0.0 {
+        return Some(buckets[0].0);
+    }
+    let bucket_start = if b > 0 { buckets[b - 1].0 } else { 0.0 };
+    let bucket_end = buckets[b].0;
+    let prev_count = if b > 0 { buckets[b - 1].1 } else { 0.0 };
+    let count = buckets[b].1 - prev_count;
+    if count <= 0.0 {
+        return Some(bucket_end);
+    }
+    Some(bucket_start + (bucket_end - bucket_start) * ((rank - prev_count) / count))
 }
 
 fn business_latency_quantile_query(quantile: f64, window: u64) -> String {
@@ -3272,5 +3389,54 @@ mod tests {
         assert_eq!(cb.instances[0].node_ip.as_deref(), Some("10.0.0.11"));
         assert_eq!(cb.instances[2].status, ComponentStatus::Red);
         Ok(())
+    }
+
+    #[test]
+    fn merged_traffic_rates_and_histogram_quantiles_match_prometheus() {
+        let rate_series = vec![
+            (
+                BTreeMap::from([
+                    ("result".to_owned(), "ok".to_owned()),
+                    ("status".to_owned(), "200".to_owned()),
+                ]),
+                80.0,
+            ),
+            (
+                BTreeMap::from([
+                    ("result".to_owned(), "client_error".to_owned()),
+                    ("status".to_owned(), "429".to_owned()),
+                ]),
+                15.0,
+            ),
+            (
+                BTreeMap::from([
+                    ("result".to_owned(), "upstream_error".to_owned()),
+                    ("status".to_owned(), "502".to_owned()),
+                ]),
+                5.0,
+            ),
+        ];
+        let (qps, ok, err, e4, e5) = super::summarize_request_rates(&rate_series);
+        assert_eq!(qps, Some(100.0));
+        assert_eq!(ok, Some(80.0));
+        assert_eq!(err, Some(20.0));
+        assert_eq!(e4, Some(15.0));
+        assert_eq!(e5, Some(5.0));
+
+        let buckets = vec![
+            (BTreeMap::from([("le".to_owned(), "0.01".to_owned())]), 50.0),
+            (BTreeMap::from([("le".to_owned(), "0.1".to_owned())]), 95.0),
+            (BTreeMap::from([("le".to_owned(), "1.0".to_owned())]), 99.0),
+            (BTreeMap::from([("le".to_owned(), "+Inf".to_owned())]), 100.0),
+        ];
+        let p50 = super::compute_histogram_quantile(0.50, &buckets).expect("p50");
+        let p95 = super::compute_histogram_quantile(0.95, &buckets).expect("p95");
+        let p99 = super::compute_histogram_quantile(0.99, &buckets).expect("p99");
+        let p999 = super::compute_histogram_quantile(0.999, &buckets).expect("p999");
+        assert!((p50 - 0.01).abs() < 1e-9);
+        assert!((p95 - 0.1).abs() < 1e-9);
+        assert!((p99 - 1.0).abs() < 1e-9);
+        assert!((p999 - 1.0).abs() < 1e-9, "+Inf 桶回退最高有限上界");
+        assert!(super::compute_histogram_quantile(0.50, &[]).is_none());
     }
 }

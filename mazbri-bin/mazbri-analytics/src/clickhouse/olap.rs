@@ -19,7 +19,6 @@ pub enum OlapQuery {
     LatencyQuantiles(TrendParams),
     LatencyBreakdown(BreakdownParams),
     LatencyHeatmap(TrendParams),
-    StageQuantiles(StageParams),
     StatusHeatmap(TrendParams),
     BytesTrend(TrendParams),
     SlowRequests(SlowRequestsParams),
@@ -48,7 +47,7 @@ pub enum OlapQuery {
 }
 
 impl OlapQuery {
-    /// 模板是否返回金额（成本/计费）数据（编译期穷举全部 24 个模板，禁止 `_` 通配符）。
+    /// 模板是否返回金额（成本/计费）数据（编译期穷举全部 23 个模板，禁止 `_` 通配符）。
     #[must_use]
     pub fn is_money(&self) -> bool {
         match self {
@@ -58,7 +57,6 @@ impl OlapQuery {
             Self::LatencyQuantiles(_)
             | Self::LatencyBreakdown(_)
             | Self::LatencyHeatmap(_)
-            | Self::StageQuantiles(_)
             | Self::StatusHeatmap(_)
             | Self::BytesTrend(_)
             | Self::SlowRequests(_)
@@ -84,7 +82,6 @@ impl OlapQuery {
             Self::LatencyQuantiles(_) => "latency_quantiles",
             Self::LatencyBreakdown(_) => "latency_breakdown",
             Self::LatencyHeatmap(_) => "latency_heatmap",
-            Self::StageQuantiles(_) => "stage_quantiles",
             Self::StatusHeatmap(_) => "status_heatmap",
             Self::BytesTrend(_) => "bytes_trend",
             Self::SlowRequests(_) => "slow_requests",
@@ -365,15 +362,6 @@ pub struct TrendParams {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StageParams {
-    pub start: i64,
-    pub end: i64,
-    #[serde(default)]
-    pub product_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SlowRequestsParams {
     pub start: i64,
     pub end: i64,
@@ -561,15 +549,6 @@ pub struct LatencyRow {
 }
 
 #[derive(Debug, Clone, Serialize, clickhouse::Row, Deserialize)]
-pub struct StageRow {
-    pub stage_name: String,
-    pub count: u64,
-    pub p50: f64,
-    pub p95: f64,
-    pub p99: f64,
-}
-
-#[derive(Debug, Clone, Serialize, clickhouse::Row, Deserialize)]
 pub struct HeatmapRow {
     pub ts: u32,
     pub status_class: String,
@@ -744,7 +723,6 @@ pub enum OlapRows {
     Latency(Vec<LatencyRow>),
     Breakdown(Vec<BreakdownRow>),
     LatencyHeat(Vec<LatencyHeatRow>),
-    Stage(Vec<StageRow>),
     Heatmap(Vec<HeatmapRow>),
     Bytes(Vec<BytesRow>),
     Slow(Vec<SlowRow>),
@@ -838,7 +816,6 @@ impl OlapQuery {
                 reject_over_day(p.start, p.end, "latency_breakdown")?;
                 p.filters.validate()
             }
-            Self::StageQuantiles(p) => reject_over_day(p.start, p.end, "stage_quantiles"),
             Self::SlowRequests(p) => {
                 window_from_params(p.start, p.end)?;
                 p.filters.validate()
@@ -910,7 +887,6 @@ impl OlapQuery {
             | Self::BytesTrend(p)
             | Self::CostTrend(p) => rebase_pair(&mut p.start, &mut p.end, now),
             Self::LatencyBreakdown(p) => rebase_pair(&mut p.start, &mut p.end, now),
-            Self::StageQuantiles(p) => rebase_pair(&mut p.start, &mut p.end, now),
             Self::SlowRequests(p) => rebase_pair(&mut p.start, &mut p.end, now),
             Self::ErrorMatrix(p)
             | Self::ErrorAttribution(p)
@@ -945,7 +921,6 @@ impl OlapQuery {
             ),
             Self::LatencyBreakdown(p) => latency_breakdown_sql(p, &mut binds),
             Self::LatencyHeatmap(p) => latency_heatmap_sql(p, &mut binds),
-            Self::StageQuantiles(p) => stage_quantiles_sql(p, &mut binds),
             Self::StatusHeatmap(p) => {
                 trend_sql(p, &mut binds, "status_class, countMerge(c) AS count")
             }
@@ -1020,29 +995,6 @@ fn top_by_dim_sql(p: &TopByDimParams, binds: &mut Vec<String>) -> String {
         value = p.metric.expr(),
         table = src.table(),
         limit = clamp_limit(p.limit, 10),
-    )
-}
-
-fn stage_quantiles_sql(p: &StageParams, binds: &mut Vec<String>) -> String {
-    let w = QueryWindow {
-        start: p.start,
-        end: p.end,
-    };
-    let win = window_clause(w, "ts_1m", binds);
-    let product = p
-        .product_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map_or(String::new(), |v| {
-            binds.push(v.to_string());
-            " AND product_id = ?".to_string()
-        });
-    format!(
-        "SELECT stage_name, count, toFloat64(q[1]) / 1000.0 AS p50, toFloat64(q[2]) / 1000.0 AS p95, \
-         toFloat64(q[3]) / 1000.0 AS p99 FROM (SELECT stage_name, countMerge(c) AS count, \
-         quantilesTDigestMerge(0.5, 0.95, 0.99)(stage_q) AS q FROM stage_agg_1m \
-         WHERE {win}{product} GROUP BY stage_name) ORDER BY stage_name"
     )
 }
 
@@ -1536,7 +1488,6 @@ impl ClickHouseClient {
             OlapQuery::LatencyQuantiles(_) => OlapRows::Latency(self.fetch_bound(&sql).await?),
             OlapQuery::LatencyBreakdown(_) => OlapRows::Breakdown(self.fetch_bound(&sql).await?),
             OlapQuery::LatencyHeatmap(_) => OlapRows::LatencyHeat(self.fetch_bound(&sql).await?),
-            OlapQuery::StageQuantiles(_) => OlapRows::Stage(self.fetch_bound(&sql).await?),
             OlapQuery::StatusHeatmap(_) => OlapRows::Heatmap(self.fetch_bound(&sql).await?),
             OlapQuery::BytesTrend(_) => OlapRows::Bytes(self.fetch_bound(&sql).await?),
             OlapQuery::SlowRequests(_) => OlapRows::Slow(self.fetch_bound(&sql).await?),

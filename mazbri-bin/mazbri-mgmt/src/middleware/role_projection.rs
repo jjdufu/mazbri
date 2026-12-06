@@ -14,14 +14,13 @@ pub struct RoleDataProjection {
     is_biz: bool,
 }
 
-/// 全部 24 个 OLAP 查询模板（与 `mazbri-analytics::clickhouse::olap::OlapQuery` 一一对应，禁止通配符）。
+/// 全部 23 个 OLAP 查询模板（与 `mazbri-analytics::clickhouse::olap::OlapQuery` 一一对应，禁止通配符）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OlapTemplateKind {
     TopByDim,
     LatencyQuantiles,
     LatencyBreakdown,
     LatencyHeatmap,
-    StageQuantiles,
     StatusHeatmap,
     BytesTrend,
     SlowRequests,
@@ -49,7 +48,6 @@ impl OlapTemplateKind {
         Self::LatencyQuantiles,
         Self::LatencyBreakdown,
         Self::LatencyHeatmap,
-        Self::StageQuantiles,
         Self::StatusHeatmap,
         Self::BytesTrend,
         Self::SlowRequests,
@@ -78,7 +76,6 @@ impl OlapTemplateKind {
             Self::LatencyQuantiles => "latency_quantiles",
             Self::LatencyBreakdown => "latency_breakdown",
             Self::LatencyHeatmap => "latency_heatmap",
-            Self::StageQuantiles => "stage_quantiles",
             Self::StatusHeatmap => "status_heatmap",
             Self::BytesTrend => "bytes_trend",
             Self::SlowRequests => "slow_requests",
@@ -108,7 +105,6 @@ impl OlapTemplateKind {
             "latency_quantiles" => Some(Self::LatencyQuantiles),
             "latency_breakdown" => Some(Self::LatencyBreakdown),
             "latency_heatmap" => Some(Self::LatencyHeatmap),
-            "stage_quantiles" => Some(Self::StageQuantiles),
             "status_heatmap" => Some(Self::StatusHeatmap),
             "bytes_trend" => Some(Self::BytesTrend),
             "slow_requests" => Some(Self::SlowRequests),
@@ -170,7 +166,7 @@ impl RoleDataProjection {
         !self.is_biz
     }
 
-    /// 编译期穷举判定 24 个 OLAP 模板所需的最低角色（禁止 `_` 通配符）。
+    /// 编译期穷举判定 23 个 OLAP 模板所需的最低角色（禁止 `_` 通配符）。
     #[must_use]
     pub fn olap_requirement(kind: OlapTemplateKind, metric: Option<&str>) -> OlapAccessRequirement {
         match kind {
@@ -190,7 +186,6 @@ impl RoleDataProjection {
             OlapTemplateKind::LatencyQuantiles
             | OlapTemplateKind::LatencyBreakdown
             | OlapTemplateKind::LatencyHeatmap
-            | OlapTemplateKind::StageQuantiles
             | OlapTemplateKind::StatusHeatmap
             | OlapTemplateKind::BytesTrend
             | OlapTemplateKind::SlowRequests
@@ -264,7 +259,6 @@ impl RoleDataProjection {
             | OlapTemplateKind::LatencyQuantiles
             | OlapTemplateKind::LatencyBreakdown
             | OlapTemplateKind::LatencyHeatmap
-            | OlapTemplateKind::StageQuantiles
             | OlapTemplateKind::StatusHeatmap
             | OlapTemplateKind::BytesTrend
             | OlapTemplateKind::SlowRequests
@@ -359,7 +353,7 @@ impl RoleDataProjection {
         }
     }
 
-    /// `GET /stats/calls/customer` 与 `/stats/calls/upstream`：`R_VIEWER` 脱敏 `detail.raw` 与 `api_key_id`。
+    /// `GET /stats/calls/customer` 与 `/stats/calls/upstream`：`R_VIEWER` 脱敏敏感头、正文与 `api_key_id`。
     pub fn project_call_monitor_item(
         self,
         item: &mut crate::services::analytics::CallMonitorItem,
@@ -371,7 +365,7 @@ impl RoleDataProjection {
         redact_call_detail(&mut item.detail);
     }
 
-    /// `GET /stats/calls/stages`：`R_VIEWER` 脱敏 `calls` 与 `stages` 中的 `raw` 和 `api_key_id`。
+    /// `GET /stats/calls/stages`：`R_VIEWER` 脱敏 `calls` 与 `stages` 中的敏感头、正文和 `api_key_id`。
     pub fn project_call_stages(self, body: &mut Value) {
         if !self.is_viewer() {
             return;
@@ -515,7 +509,6 @@ fn redact_call_detail(val: &mut Value) {
     let Some(obj) = val.as_object_mut() else {
         return;
     };
-    obj.remove("raw");
     if obj.contains_key("api_key_id") {
         obj.insert("api_key_id".to_string(), Value::String(String::new()));
     }
@@ -738,7 +731,7 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(analytics_templates.len(), 24);
+        assert_eq!(analytics_templates.len(), 23);
         let mgmt_templates: BTreeSet<String> = OlapTemplateKind::ALL
             .iter()
             .map(|k| k.as_str().to_string())

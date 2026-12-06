@@ -570,14 +570,15 @@ async fn upsert_usage_record_for_charge_in_tx(
     has_async_queue: bool,
 ) -> Result<UpsertedUsageRow, CoreError> {
     let amount = record.billing_result.amount;
+    let recorded_at = super::queries::deterministic_recorded_at(event_id);
     let inserted_id: Option<i64> = sqlx::query_scalar(
         "INSERT INTO usage_records (
             tenant_id, account_id, api_endpoint, http_method, response_status,
             request_size, response_size, billing_service_duration_ms,
             unit_price, billable_amount, billable_units,
-            product_id, billing_code, event_id
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-        ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING
+            product_id, billing_code, event_id, recorded_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        ON CONFLICT (event_id, recorded_at) WHERE event_id IS NOT NULL DO NOTHING
         RETURNING id",
     )
     .bind(record.tenant_id)
@@ -594,6 +595,7 @@ async fn upsert_usage_record_for_charge_in_tx(
     .bind(&record.product_id)
     .bind(record.billing_code)
     .bind(event_id)
+    .bind(recorded_at)
     .fetch_optional(&mut **tx)
     .await
     .map_err(PgBillingRepository::map_error)?;
@@ -605,10 +607,11 @@ async fn upsert_usage_record_for_charge_in_tx(
     let existing = sqlx::query(
         "SELECT id, charge_status, charge_queue_id, billable_amount
          FROM usage_records
-         WHERE event_id = $1
+         WHERE event_id = $1 AND recorded_at = $2
          FOR UPDATE",
     )
     .bind(event_id)
+    .bind(recorded_at)
     .fetch_one(&mut **tx)
     .await
     .map_err(PgBillingRepository::map_error)?;
@@ -855,72 +858,69 @@ pub(crate) fn filter_fenced_chargeable_items(
     out
 }
 
-/// Set-based INSERT of `transactions` + `ledger_entries` rows for planned charges.
+/// Set-based INSERT of 1 batch-level `transactions` row + per-event `ledger_entries` rows.
 async fn insert_batch_charge_rows(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     account_id: Uuid,
     charged: &[PlannedCharge],
     event_ids: &[Uuid],
-) -> Result<Vec<Uuid>, CoreError> {
-    let tx_ids: Vec<Uuid> = charged.iter().filter_map(|p| p.transaction_id).collect();
-    let amounts: Vec<Decimal> = charged.iter().map(|p| p.amount).collect();
-    let befores: Vec<Decimal> = charged.iter().map(|p| p.balance_before).collect();
-    let afters: Vec<Decimal> = charged.iter().map(|p| p.balance_after).collect();
-    let ref_ids: Vec<String> = charged
+) -> Result<Option<Uuid>, CoreError> {
+    let active: Vec<(&PlannedCharge, Uuid)> = charged
         .iter()
-        .map(|p| p.usage_record_id.to_string())
+        .zip(event_ids.iter().copied())
+        .filter(|(p, _)| p.transaction_id.is_some())
         .collect();
-    let tx_descs: Vec<String> = charged
-        .iter()
-        .map(|p| format!("Usage charge for record {}", p.usage_record_id))
-        .collect();
-    let ledger_descs: Vec<String> = charged
-        .iter()
-        .map(|p| format!("Usage record {}", p.usage_record_id))
-        .collect();
+    let Some((first, _)) = active.first() else {
+        return Ok(None);
+    };
+    let last = active.last().expect("non-empty active").0;
+    let batch_tx_id = first.transaction_id.expect("filtered Some");
+    let total_amount: Decimal = active.iter().map(|(p, _)| p.amount).sum();
+    let batch_desc = format!("Batch charge ({} items)", active.len());
+    let batch_ref_id = first.usage_record_id.to_string();
 
-    if !tx_ids.is_empty() {
-        sqlx::query(
-            r"INSERT INTO transactions
-               (id, tenant_id, account_id, transaction_type, amount,
-                balance_before, balance_after, reference_type, reference_id,
-                description, status)
-               SELECT u.id, $2, $3, 'charge', u.amount, u.bb, u.ba, 'usage', u.rid, u.descr, 'completed'
-               FROM UNNEST($1::uuid[], $4::numeric[], $5::numeric[], $6::numeric[], $7::text[], $8::text[])
-                    AS u(id, amount, bb, ba, rid, descr)",
-        )
-        .bind(&tx_ids)
-        .bind(tenant_id)
-        .bind(account_id)
-        .bind(&amounts)
-        .bind(&befores)
-        .bind(&afters)
-        .bind(&ref_ids)
-        .bind(&tx_descs)
-        .execute(&mut **tx)
-        .await
-        .map_err(PgBillingRepository::map_error)?;
+    sqlx::query(
+        r"INSERT INTO transactions
+           (id, tenant_id, account_id, transaction_type, amount,
+            balance_before, balance_after, reference_type, reference_id,
+            description, status)
+           VALUES ($1, $2, $3, 'charge', $4, $5, $6, 'usage_batch', $7, $8, 'completed')",
+    )
+    .bind(batch_tx_id)
+    .bind(tenant_id)
+    .bind(account_id)
+    .bind(total_amount)
+    .bind(first.balance_before)
+    .bind(last.balance_after)
+    .bind(&batch_ref_id)
+    .bind(&batch_desc)
+    .execute(&mut **tx)
+    .await
+    .map_err(PgBillingRepository::map_error)?;
 
-        sqlx::query(
-            r"INSERT INTO mazbri_billing.ledger_entries
-               (tenant_id, interaction_event_id, entry_type, amount, direction, balance_before, balance_after, description)
-               SELECT $1, u.ev, 'CHARGE', u.amount, 'DEBIT', u.bb, u.ba, u.descr
-               FROM UNNEST($2::uuid[], $3::numeric[], $4::numeric[], $5::numeric[], $6::text[])
-                    AS u(ev, amount, bb, ba, descr)",
-        )
-        .bind(tenant_id)
-        .bind(event_ids)
-        .bind(&amounts)
-        .bind(&befores)
-        .bind(&afters)
-        .bind(&ledger_descs)
-        .execute(&mut **tx)
-        .await
-        .map_err(PgBillingRepository::map_error)?;
-    }
+    let active_events: Vec<Uuid> = active.iter().map(|(_, ev)| *ev).collect();
+    let amounts: Vec<Decimal> = active.iter().map(|(p, _)| p.amount).collect();
+    let befores: Vec<Decimal> = active.iter().map(|(p, _)| p.balance_before).collect();
+    let afters: Vec<Decimal> = active.iter().map(|(p, _)| p.balance_after).collect();
 
-    Ok(tx_ids)
+    sqlx::query(
+        r"INSERT INTO mazbri_billing.ledger_entries
+           (tenant_id, interaction_event_id, entry_type, amount, direction, balance_before, balance_after, description)
+           SELECT $1, u.ev, 'CHARGE', u.amount, 'DEBIT', u.bb, u.ba, NULL
+           FROM UNNEST($2::uuid[], $3::numeric[], $4::numeric[], $5::numeric[])
+                AS u(ev, amount, bb, ba)",
+    )
+    .bind(tenant_id)
+    .bind(&active_events)
+    .bind(&amounts)
+    .bind(&befores)
+    .bind(&afters)
+    .execute(&mut **tx)
+    .await
+    .map_err(PgBillingRepository::map_error)?;
+
+    Ok(Some(batch_tx_id))
 }
 
 async fn fence_and_mark_batch_usage_in_tx(
@@ -1058,18 +1058,22 @@ pub(crate) async fn deduct_and_record_batch(
         )));
     }
 
-    let tx_ids =
+    let batch_tx_id =
         insert_batch_charge_rows(&mut tx, tenant_id, account_id, &plan, &event_ids).await?;
 
-    let tx_by_queue_id: HashMap<Uuid, Uuid> = plan
-        .iter()
-        .filter_map(|p| p.transaction_id.map(|tid| (p.queue_id, tid)))
-        .collect();
+    let tx_by_queue_id: HashMap<Uuid, Uuid> = match batch_tx_id {
+        Some(tid) => plan
+            .iter()
+            .filter(|p| p.transaction_id.is_some())
+            .map(|p| (p.queue_id, tid))
+            .collect(),
+        None => HashMap::new(),
+    };
     complete_fenced_queue_rows_in_tx(&mut tx, &fenced_ids, &tx_by_queue_id).await?;
 
     tx.commit().await.map_err(PgBillingRepository::map_error)?;
     Ok(DeductAndRecordResult {
-        transaction_id: tx_ids.last().copied().unwrap_or_else(Uuid::nil),
+        transaction_id: batch_tx_id.unwrap_or_else(Uuid::nil),
         balance_before: balance_before_batch,
         balance_after: balance_after_final,
         charged_items: plan.len(),

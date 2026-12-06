@@ -322,8 +322,6 @@ impl IdempotencyManager {
                         status: existing.http_status,
                         success: (200..300).contains(&existing.http_status),
                         response_bytes,
-                        body_kind: "idempotent_replay",
-                        body_encoding: "json",
                         content_type: existing.content_type,
                         bytes: plain_bytes,
                     },

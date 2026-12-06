@@ -109,7 +109,9 @@ const DETAIL_COPYABLE_KEYS = new Set([
 
 const DETAIL_EXPORT_EXCLUDED_KEYS = new Set([
   "service",
+  "host",
   "instance_id",
+  "log_file",
   "upstream_host",
   "upstream_status_code",
   "level",
@@ -161,34 +163,18 @@ function hasTimestampFilter(list: readonly ListFilter[]): boolean {
   return list.some((f) => f.field === "timestamp");
 }
 
-function extractRawFields(
+function buildDetailPayload(
   detail: Record<string, unknown> | null | undefined,
 ): Record<string, unknown> {
   if (!detail || typeof detail !== "object" || Array.isArray(detail)) {
     return {};
   }
-  const raw = detail.raw;
-  if (typeof raw === "string" && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      const fields = parsed.fields;
-      if (fields && typeof fields === "object" && !Array.isArray(fields)) {
-        return fields as Record<string, unknown>;
-      }
-    } catch {
-      return {};
-    }
-  }
-  return {};
-}
-
-function buildDetailPayload(
-  detail: Record<string, unknown> | null | undefined,
-): Record<string, unknown> {
-  const rawFields = extractRawFields(detail);
   const filtered = Object.fromEntries(
-    Object.entries(rawFields).filter(
-      ([key]) => !DETAIL_EXPORT_EXCLUDED_KEYS.has(key),
+    Object.entries(detail).filter(
+      ([key, value]) =>
+        !DETAIL_EXPORT_EXCLUDED_KEYS.has(key) &&
+        value !== undefined &&
+        value !== "",
     ),
   );
   return sanitizeSensitiveValue(filtered) as Record<string, unknown>;

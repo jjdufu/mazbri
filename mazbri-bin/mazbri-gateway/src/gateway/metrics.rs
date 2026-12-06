@@ -373,27 +373,17 @@ pub fn register_proxy_metrics() -> Result<(), prometheus::Error> {
     Ok(())
 }
 
-/// Record a client disconnect and emit stage log (reuse gateway.stage, no new `log_route`).
+/// Record a client disconnect metric.
 pub fn record_client_disconnect(
     phase: &str,
     reason: &str,
-    peer: Option<&str>,
-    request_id: Option<&str>,
-    error: Option<&str>,
+    _peer: Option<&str>,
+    _request_id: Option<&str>,
+    _error: Option<&str>,
 ) {
     GATEWAY_HTTP_CLIENT_DISCONNECT_TOTAL
         .with_label_values(&[phase, reason])
         .inc();
-    tracing::warn!(
-        target: "gateway.stage",
-        event = "client_disconnect",
-        phase = phase,
-        reason = reason,
-        peer = peer.unwrap_or(""),
-        request_id = request_id.unwrap_or(""),
-        error = error.unwrap_or(""),
-        message = "Client disconnected before HTTP message completed"
-    );
 }
 pub(crate) struct ConnectionGuard;
 impl ConnectionGuard {

@@ -71,6 +71,9 @@ pub struct CleanupConfig {
     /// 每批 `DELETE` 上限，默认 5000。
     #[serde(default = "default_cleanup_batch_size")]
     pub batch_size: i64,
+    /// `usage_records` 按日分区保留天数（默认 95 天，覆盖最长 90 日账期与经营看板）。
+    #[serde(default = "default_usage_records_retention_days")]
+    pub usage_records_retention_days: i32,
 }
 
 impl Default for CleanupConfig {
@@ -81,6 +84,7 @@ impl Default for CleanupConfig {
             outbox_retention_secs: default_queue_retention_secs(),
             charge_queue_retention_secs: default_queue_retention_secs(),
             batch_size: default_cleanup_batch_size(),
+            usage_records_retention_days: default_usage_records_retention_days(),
         }
     }
 }
@@ -99,6 +103,9 @@ impl CleanupConfig {
         if self.batch_size < 100 {
             anyhow::bail!("cleanup.batch_size must be >= 100");
         }
+        if self.usage_records_retention_days < 1 {
+            anyhow::bail!("cleanup.usage_records_retention_days must be >= 1");
+        }
         Ok(())
     }
 }
@@ -114,6 +121,9 @@ fn default_queue_retention_secs() -> u64 {
 }
 fn default_cleanup_batch_size() -> i64 {
     5000
+}
+fn default_usage_records_retention_days() -> i32 {
+    95
 }
 
 #[derive(Debug, Clone, Deserialize)]

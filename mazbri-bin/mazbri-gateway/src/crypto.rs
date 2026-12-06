@@ -160,7 +160,6 @@ struct TenantCryptoSnapshotRow {
 /// Per-stage durations in milliseconds.
 pub struct TenantCryptoTiming {
     pub transport_profile: u64,
-    pub envelope: u64,
     pub preflight: u64,
     pub nonce: u64,
     pub tenant_key: u64,

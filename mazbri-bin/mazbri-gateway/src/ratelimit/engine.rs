@@ -128,11 +128,8 @@ pub enum LocalRateLimitDecision {
         quota: Option<QuotaState>,
     },
     Deny {
-        policy_version: i64,
         retry_after_ms: u64,
         reason: String,
-        snapshot_age_ms: u64,
-        degraded: bool,
         /// 租户请求配额（仅租户 QPS 拒绝时有值，`remaining=0`）。
         quota: Option<QuotaState>,
     },
@@ -378,11 +375,8 @@ impl LocalRateLimitEngine {
         );
         Self::record_decision("deny", degraded, reason, meta.started_at);
         LocalRateLimitDecision::Deny {
-            policy_version: meta.policy_version,
             retry_after_ms,
             reason: reason.to_string(),
-            snapshot_age_ms: meta.snapshot_age_ms,
-            degraded,
             quota: None,
         }
     }
@@ -704,11 +698,8 @@ impl LocalRateLimitEngine {
                 });
                 Self::record_decision("deny", degraded, "api_qps", started_at);
                 Some(LocalRateLimitDecision::Deny {
-                    policy_version: snapshot.version,
                     retry_after_ms,
                     reason: "api_qps".to_string(),
-                    snapshot_age_ms,
-                    degraded,
                     quota: None,
                 })
             }

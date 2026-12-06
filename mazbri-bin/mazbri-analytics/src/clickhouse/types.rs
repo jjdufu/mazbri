@@ -10,12 +10,11 @@ use serde::Deserialize;
 
 /// `DateTime64(9)` → unix epoch nanoseconds.
 #[inline]
-fn datetime64_ns_to_utc(ns: i64) -> DateTime<Utc> {
+#[must_use]
+pub fn datetime64_ns_to_utc(ns: i64) -> DateTime<Utc> {
     let secs = ns.div_euclid(1_000_000_000);
     let nanos = u32::saturating_from(ns.rem_euclid(1_000_000_000));
-    Utc.timestamp_opt(secs, nanos)
-        .single()
-        .unwrap_or_else(|| Utc.timestamp_opt(0, 0).single().expect("epoch"))
+    DateTime::from_timestamp(secs, nanos).unwrap_or(DateTime::UNIX_EPOCH)
 }
 
 /// `DateTime` → unix epoch seconds (u32 in `RowBinary`).
@@ -77,7 +76,6 @@ pub struct RequestLogRow {
     pub client_request_id: String,
     pub upstream_request_id: String,
     pub log_file: String,
-    pub raw: String,
 }
 
 impl From<RequestLogRow> for RequestLogEntry {
@@ -131,7 +129,6 @@ impl From<RequestLogRow> for RequestLogEntry {
             client_request_id: row.client_request_id,
             upstream_request_id: row.upstream_request_id,
             log_file: row.log_file,
-            raw: row.raw,
         }
     }
 }
@@ -250,22 +247,25 @@ pub struct CallHistogramRow {
     pub p95_duration_us: f64,
 }
 
-/// `request_stage_logs` 阶段行。
+/// `otel_traces_trace_id_ts` 批量时间窗定位行。
 #[derive(Debug, Clone, clickhouse::Row, Deserialize)]
-pub struct StageLogRow {
-    /// DateTime64(9) nanoseconds
-    pub timestamp: i64,
-    pub service: String,
-    pub event_target: String,
-    pub request_id: String,
-    pub attempt_order: u32,
-    pub stage_name: String,
-    pub stage_us: u64,
-    pub status_code: u16,
-    pub error_code: String,
-    pub error_stage: String,
-    pub upstream_mode: String,
-    pub result: String,
+pub struct TraceStageBoundsRow {
+    pub cnt: u64,
+    pub min_s: i64,
+    pub max_s: i64,
+}
+
+/// `otel_traces` 阶段 Span 行。
+#[derive(Debug, Clone, clickhouse::Row, Deserialize)]
+pub struct TraceStageSpanRow {
+    pub trace_id: String,
+    pub service_name: String,
+    pub span_name: String,
+    pub status_code: String,
+    pub status_message: String,
+    pub start_ns: i64,
+    pub duration_ns: i64,
+    pub span_attributes: Vec<(String, String)>,
 }
 
 /// 对外的阶段耗时记录。
@@ -283,23 +283,4 @@ pub struct StageLogEntry {
     pub error_stage: String,
     pub upstream_mode: String,
     pub result: String,
-}
-
-impl From<StageLogRow> for StageLogEntry {
-    fn from(row: StageLogRow) -> Self {
-        Self {
-            timestamp: datetime64_ns_to_utc(row.timestamp),
-            service: row.service,
-            target: row.event_target,
-            request_id: row.request_id,
-            attempt_order: row.attempt_order,
-            stage_name: row.stage_name,
-            stage_us: row.stage_us,
-            status_code: row.status_code,
-            error_code: row.error_code,
-            error_stage: row.error_stage,
-            upstream_mode: row.upstream_mode,
-            result: row.result,
-        }
-    }
 }

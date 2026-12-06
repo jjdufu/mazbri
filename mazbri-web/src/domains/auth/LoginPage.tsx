@@ -218,6 +218,7 @@ export function LoginPage() {
         response.token || undefined,
         response.expires_in,
         response.refresh_token || undefined,
+        response.refresh_expires_in,
       );
       setLoginStatus(true);
       setUserInfo(response.user);

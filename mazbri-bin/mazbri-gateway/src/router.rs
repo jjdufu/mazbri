@@ -804,12 +804,6 @@ async fn concurrency_limit_middleware(
         permit
     } else {
         GATEWAY_OVERLOAD_REJECT_TOTAL.inc();
-        tracing::warn!(
-            target: "gateway.stage",
-            event = "overload_reject",
-            path = %req.uri().path(),
-            message = "Request rejected: max_connections reached"
-        );
         return ProxyError::ServiceUnavailable(
             "Service temporarily overloaded; retry later".to_string(),
         )
@@ -868,15 +862,6 @@ async fn normalize_limit_errors_middleware(req: Request<Body>, next: Next) -> Re
         }
     }
     let (code, message) = crate::gateway::response::status_error_code(status);
-    tracing::warn!(
-        target: "gateway.stage",
-        event = "empty_error_body_normalized",
-        status = status.as_u16(),
-        error_code = code,
-        request_id = request_id.as_deref().unwrap_or(""),
-        original_body_len = bytes.len(),
-        message = "Replaced empty/non-JSON error body with gateway envelope"
-    );
     let mut replaced =
         crate::gateway::response::gateway_error_response(status, code, message, request_id);
     carry_trace_headers(&parts.headers, replaced.headers_mut());
@@ -900,7 +885,6 @@ fn handle_panic(err: Box<dyn std::any::Any + Send + 'static>) -> Response {
             .map_or_else(|| "unknown panic".to_string(), |s| (*s).to_string()),
     };
     tracing::error!(
-        target: "gateway.stage",
         event = "panic",
         panic = %detail,
         message = "Request handler panicked; returning 500 JSON"

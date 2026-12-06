@@ -15,7 +15,6 @@ use axum::{
 use chrono::{DateTime, Duration, Utc};
 use mazbri_analytics::clickhouse::types::StageLogEntry;
 use mazbri_analytics::greptimedb::validate_like_param;
-use mazbri_core::num::SaturatingFrom;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -219,24 +218,21 @@ pub async fn request_stages(
         Ok(key) => key,
         Err(error) => return bad_request(error),
     };
-    let req = lookup_request(request_id, trace_id);
+    let req = lookup_request(request_id.clone(), trace_id);
     let params = build_query_params(&req, Vec::new(), (None, None, None, None));
     let calls = match state.clickhouse_client.query_request_logs(&params).await {
         Ok(result) => result.logs,
         Err(e) => return query_failed("查询调用记录失败", &e),
     };
-    let mut request_ids: Vec<String> = calls.iter().map(|c| c.request_id.clone()).collect();
-    request_ids.sort_unstable();
-    request_ids.dedup();
-    request_ids.truncate(usize::saturating_from(MAX_TRACE_REQUESTS));
-    match state.clickhouse_client.request_stages(&request_ids).await {
-        Ok(stages) => Json(StageLookupResponse {
-            calls: calls.into_iter().map(RequestLogItem::from).collect(),
-            stages,
-        })
-        .into_response(),
-        Err(e) => query_failed("查询阶段耗时失败", &e),
-    }
+    let stages = state
+        .clickhouse_client
+        .request_stages(&calls, request_id.as_deref())
+        .await;
+    Json(StageLookupResponse {
+        calls: calls.into_iter().map(RequestLogItem::from).collect(),
+        stages,
+    })
+    .into_response()
 }
 
 #[cfg(test)]

@@ -18,12 +18,11 @@ use super::rejection_log::{AccessLogged, RejectionSlot};
 use super::state::GatewayHttpPath;
 use super::response::ProxyError;
 use super::serializer::{SerializedProxyResponse, serialize_proxy_response};
-use super::stage_log::{StageCtx, stage_log};
 use super::state::GatewayRequestTiming;
 use super::validation::{GatewayRequest, GatewayRequestPayload, sanitize_input};
 use crate::auth::ActualRequestBytes;
 use crate::auth::claims::MazbriClaims;
-use crate::crypto::{TenantCryptoProfile, TenantCryptoTiming};
+use crate::crypto::TenantCryptoProfile;
 use crate::ratelimit::{LocalRateLimitDecision, LocalRateLimitInput, TransferRecord};
 use crate::router::AppState;
 use axum::{
@@ -74,14 +73,8 @@ struct HandlerCtx<'a> {
 
 /// 幂等检查结果：重放已完成明文封装或持有 60s 租约继续处理。
 enum IdempotencyStage {
-    Replay {
-        us: u64,
-        replayed: ReplayedIdempotencyResponse,
-    },
-    Proceed {
-        us: u64,
-        guard: Option<IdempotencyInFlightGuard>,
-    },
+    Replay(ReplayedIdempotencyResponse),
+    Proceed(Option<IdempotencyInFlightGuard>),
 }
 
 /// 缓存命中或上游执行得到的响应。
@@ -143,6 +136,7 @@ pub async fn unified_gateway_handler(
 
     let prepare_span = tracing::info_span!(
         "request_prepare",
+        request_id = %request_id,
         tenant_code = %claims.tenant_code,
         product_id = tracing::field::Empty,
     );
@@ -317,11 +311,9 @@ async fn run_request_prepare_stage(
     args: PrepareStageArgs<'_>,
 ) -> Result<Result<PreparedRequestOutcome, Response>, ProxyError> {
     let tenant_validation_started_at = Instant::now();
-    let tid_started = Instant::now();
     let tenant_uuid = validate_claims_tenant(args.claims, args.request_id)?;
-    let tenant_id_validation_us = mazbri_core::num::micros_u64(tid_started.elapsed());
 
-    let (req, crypto_profile, request_was_encrypted, request_validate_us) =
+    let (req, crypto_profile, request_was_encrypted) =
         decrypt_and_validate_payload(DecryptPayloadArgs {
             state: args.state,
             claims: args.claims,
@@ -365,16 +357,10 @@ async fn run_request_prepare_stage(
         }
     };
     match idempotency_stage(&ctx, tenant_uuid).await? {
-        IdempotencyStage::Replay { us, replayed } => {
+        IdempotencyStage::Replay(replayed) => {
             balance_guard.release_now();
-            record_prepare_timing(
-                prepare_span,
-                &ctx,
-                request_was_encrypted,
-                tenant_validation_started_at,
-                [tenant_id_validation_us, request_validate_us, us],
-                args.timing,
-            );
+            args.timing.tenant_validation_us =
+                mazbri_core::num::micros_u64(tenant_validation_started_at.elapsed());
             Ok(Ok(PreparedRequestOutcome::Replay {
                 req,
                 tenant_uuid,
@@ -382,15 +368,9 @@ async fn run_request_prepare_stage(
                 replayed,
             }))
         }
-        IdempotencyStage::Proceed { us, guard } => {
-            record_prepare_timing(
-                prepare_span,
-                &ctx,
-                request_was_encrypted,
-                tenant_validation_started_at,
-                [tenant_id_validation_us, request_validate_us, us],
-                args.timing,
-            );
+        IdempotencyStage::Proceed(guard) => {
+            args.timing.tenant_validation_us =
+                mazbri_core::num::micros_u64(tenant_validation_started_at.elapsed());
             Ok(Ok(PreparedRequestOutcome::Proceed {
                 req,
                 tenant_uuid,
@@ -415,9 +395,10 @@ struct DecryptPayloadArgs<'a> {
 
 async fn decrypt_and_validate_payload(
     args: DecryptPayloadArgs<'_>,
-) -> Result<(GatewayRequest, TenantCryptoProfile, bool, u64), ProxyError> {
+) -> Result<(GatewayRequest, TenantCryptoProfile, bool), ProxyError> {
     let transport_span = tracing::info_span!(
         "transport",
+        request_id = %args.request_id,
         tenant_code = %args.claims.tenant_code,
         product_id = tracing::field::Empty,
     );
@@ -432,7 +413,7 @@ async fn decrypt_and_validate_payload(
         )
         .instrument(transport_span.clone())
         .await;
-    let (req, crypto_profile, request_was_encrypted, crypto_timing) = match decrypted {
+    let (req, crypto_profile, request_was_encrypted, _crypto_timing) = match decrypted {
         Ok(tuple) => tuple,
         Err(err) => {
             super::stage_log::mark_stage_span_failed(&transport_span, "transport");
@@ -443,41 +424,9 @@ async fn decrypt_and_validate_payload(
     if request_was_encrypted && let Some(slot) = args.rejection_slot {
         slot.update_inner_request(req.product_id.clone(), req.method.clone(), req.path.clone());
     }
-    let ctx = HandlerCtx {
-        state: args.state,
-        claims: args.claims,
-        req: &req,
-        request_id: args.request_id,
-    };
-    log_transport_stage(&transport_span, &ctx, request_was_encrypted, &crypto_timing);
     drop(transport_span);
-    let request_validate_started_at = Instant::now();
     req.validate()?;
-    let request_validate_us = mazbri_core::num::micros_u64(request_validate_started_at.elapsed());
-    Ok((req, crypto_profile, request_was_encrypted, request_validate_us))
-}
-
-fn record_prepare_timing(
-    prepare_span: &tracing::Span,
-    ctx: &HandlerCtx<'_>,
-    request_was_encrypted: bool,
-    started_at: Instant,
-    stage_us: [u64; 3],
-    timing: &mut GatewayRequestTiming,
-) {
-    let elapsed = started_at.elapsed();
-    timing.tenant_validation_us = mazbri_core::num::micros_u64(elapsed);
-    log_request_prepare(
-        prepare_span,
-        ctx,
-        request_was_encrypted,
-        [
-            stage_us[0],
-            stage_us[1],
-            stage_us[2],
-            timing.tenant_validation_us,
-        ],
-    );
+    Ok((req, crypto_profile, request_was_encrypted))
 }
 
 fn check_post_decrypt_api_ratelimit(
@@ -491,12 +440,10 @@ fn check_post_decrypt_api_ratelimit(
         return None;
     }
     let Some(LocalRateLimitDecision::Deny {
-        policy_version,
         retry_after_ms,
         reason,
-        snapshot_age_ms,
-        degraded,
         quota,
+        ..
     }) = ctx
         .state
         .proxy_state
@@ -511,28 +458,13 @@ fn check_post_decrypt_api_ratelimit(
     else {
         return None;
     };
-    let stage_ids = super::stage_log::stage_span("ratelimit_inner", Duration::ZERO)
+    super::stage_log::stage_span("ratelimit_inner", Duration::ZERO)
         .product(&ctx.req.product_id)
         .tenant(&ctx.claims.tenant_code)
+        .request_id(ctx.request_id)
+        .error_code("RATE_LIMIT_EXCEEDED")
         .failed()
         .record();
-    stage_log!(
-        warn,
-        "gateway.stage",
-        &StageCtx::new(&ctx.request_id, ctx.claims, &ctx.req.product_id),
-        &stage_ids,
-        "ratelimit",
-        0_u64,
-        api_endpoint = %ctx.req.path,
-        policy_version,
-        retry_after_ms,
-        reason = %reason,
-        snapshot_age_ms,
-        degraded,
-        source = "local_post_decrypt",
-        decision = "deny",
-        message = "Gateway post-decrypt API rate limit rejected encrypted request",
-    );
     Some(crate::auth::middleware::rate_limit_error_response(
         i32::saturating_from((retry_after_ms / 1000).max(1)),
         &reason,
@@ -553,12 +485,12 @@ async fn resolve_product_and_reserve_balance(
             Ok(Ok((gate.detail, guard)))
         }
         None if ctx.state.billing_state.is_some() => {
-            let stage_ctx = StageCtx::new(&ctx.request_id, ctx.claims, &ctx.req.product_id);
             match enforce_product_and_balance_gate(
                 ctx.state,
                 tenant_uuid,
                 &ctx.req.product_id,
-                stage_ctx,
+                ctx.request_id,
+                &ctx.claims.tenant_code,
                 timing,
             )
             .await
@@ -705,6 +637,7 @@ async fn run_route_match_stage(
     let started_at = Instant::now();
     let route_span = tracing::info_span!(
         "route_match",
+        request_id = %ctx.request_id,
         product_id = %ctx.req.product_id,
         tenant_code = %ctx.claims.tenant_code,
     );
@@ -725,9 +658,12 @@ async fn run_upstream_stage(
 ) -> Result<FetchedResponse, ProxyError> {
     let upstream_span = tracing::info_span!(
         "upstream",
+        request_id = %ctx.request_id,
         product_id = %ctx.req.product_id,
         tenant_code = %ctx.claims.tenant_code,
         mode = tracing::field::Empty,
+        attempt_order = tracing::field::Empty,
+        "http.status_code" = tracing::field::Empty,
         upstream_wire_us = tracing::field::Empty,
     );
     let res = fetch_response(
@@ -742,7 +678,7 @@ async fn run_upstream_stage(
     .await;
     match res {
         Ok(fetched) => {
-            record_fetched_timing(&upstream_span, ctx, &fetched, timing);
+            record_fetched_timing(&upstream_span, &fetched, timing);
             drop(upstream_span);
             Ok(fetched)
         }
@@ -928,7 +864,6 @@ fn emit_replay_access_log(ctx: &HandlerCtx<'_>, args: &ReplayResponseArgs<'_>) {
 
 fn record_fetched_timing(
     upstream_span: &tracing::Span,
-    ctx: &HandlerCtx<'_>,
     fetched: &FetchedResponse,
     timing: &mut GatewayRequestTiming,
 ) {
@@ -952,84 +887,18 @@ fn record_fetched_timing(
         Duration::ZERO
     };
     timing.bypass_hop_us = mazbri_core::num::micros_u64(hop_duration);
-    log_upstream_stage(upstream_span, ctx, timing.upstream_us, fetched);
-}
-
-fn log_request_prepare(
-    prepare_span: &tracing::Span,
-    ctx: &HandlerCtx<'_>,
-    request_was_encrypted: bool,
-    stage_us: [u64; 4],
-) {
-    let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
-    let [
-        tenant_id_validation_us,
-        request_validate_us,
-        idempotency_us,
-        tenant_validation_us,
-    ] = stage_us;
-    let stage_ids = super::stage_log::span_ids_of(prepare_span);
-    stage_log!(
-        info,
-        "gateway.stage",
-        &StageCtx::new(&request_id, claims, &req.product_id),
-        &stage_ids,
-        "request_prepare",
-        tenant_validation_us,
-        method = %req.method,
-        path = %req.path,
-        encrypted_request = request_was_encrypted,
-        tenant_id_validation_us,
-        request_validate_us,
-        idempotency_us,
-        tenant_validation_us,
-        message = "Gateway request preparation stage completed",
-    );
-}
-
-fn log_upstream_stage(
-    upstream_span: &tracing::Span,
-    ctx: &HandlerCtx<'_>,
-    upstream_us: u64,
-    fetched: &FetchedResponse,
-) {
-    let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
     let route = fetched.upstream_route.as_ref();
     let status = fetched.response.status;
-    let error_class = classify_error_class(status, (200..300).contains(&status), "");
-    let result = if fetched.from_cache {
-        "cache"
-    } else if fetched.from_cbpro_fallback {
-        "cbpro_fallback"
-    } else {
-        "live"
-    };
     upstream_span.record("mode", route.map_or("", |r| r.upstream_mode.as_str()));
+    upstream_span.record("attempt_order", i64::from(route.map_or(0, |r| r.attempt_order)));
+    upstream_span.record("http.status_code", i64::from(status));
     upstream_span.record(
         "upstream_wire_us",
-        i64::try_from(upstream_us).unwrap_or(i64::MAX),
+        i64::try_from(timing.upstream_us).unwrap_or(i64::MAX),
     );
     if !(200..300).contains(&status) {
         super::stage_log::mark_stage_span_failed(upstream_span, "upstream");
     }
-    let stage_ids = super::stage_log::span_ids_of(upstream_span);
-    stage_log!(
-        info,
-        "gateway.stage",
-        &StageCtx::new(&request_id, claims, &req.product_id).route(route),
-        &stage_ids,
-        "upstream",
-        upstream_us,
-        method = %req.method,
-        path = %req.path,
-        upstream_service_time_us = upstream_us,
-        from_cache = fetched.from_cache,
-        upstream_mode = %route.map_or("", |r| r.upstream_mode.as_str()),
-        contract_id = %route.map_or("", |r| r.contract_id.as_str()),
-        error_class = %error_class,
-        result,
-        message = "Gateway upstream stage completed",
-    );
 }
 
 fn build_response(
@@ -1061,73 +930,17 @@ fn validate_claims_tenant(claims: &MazbriClaims, request_id: &str) -> Result<Uui
     })
 }
 
-fn log_transport_stage(
-    transport_span: &tracing::Span,
-    ctx: &HandlerCtx<'_>,
-    request_was_encrypted: bool,
-    crypto_timing: &TenantCryptoTiming,
-) {
-    let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
-    let stage_ids = super::stage_log::span_ids_of(transport_span);
-    if request_was_encrypted {
-        stage_log!(
-            info,
-            "gateway.stage",
-            &StageCtx::new(&request_id, claims, &req.product_id),
-            &stage_ids,
-            "transport",
-            crypto_timing.transport_total,
-            method = %req.method,
-            path = %req.path,
-            encrypted_request = true,
-            transport_profile_us = crypto_timing.transport_profile,
-            transport_total_us = crypto_timing.transport_total,
-            crypto_total_us = crypto_timing.transport_total,
-            crypto_profile_us = crypto_timing.transport_profile,
-            crypto_envelope_us = crypto_timing.envelope,
-            crypto_preflight_us = crypto_timing.preflight,
-            crypto_nonce_us = crypto_timing.nonce,
-            crypto_tenant_key_us = crypto_timing.tenant_key,
-            crypto_tenant_key_db_us = crypto_timing.tenant_key_db,
-            crypto_tenant_key_root_material_us = crypto_timing.tenant_key_root_material,
-            crypto_tenant_key_local_us = crypto_timing.tenant_key_local,
-            crypto_signature_us = crypto_timing.signature,
-            crypto_decrypt_us = crypto_timing.decrypt,
-            crypto_parse_us = crypto_timing.parse,
-            message = "Gateway transport stage completed",
-        );
-    } else {
-        stage_log!(
-            info,
-            "gateway.stage",
-            &StageCtx::new(&request_id, claims, &req.product_id),
-            &stage_ids,
-            "transport",
-            crypto_timing.transport_total,
-            method = %req.method,
-            path = %req.path,
-            encrypted_request = false,
-            transport_profile_us = crypto_timing.transport_profile,
-            transport_total_us = crypto_timing.transport_total,
-            message = "Gateway transport stage completed",
-        );
-    }
-}
-
 async fn idempotency_stage(
     ctx: &HandlerCtx<'_>,
     tenant_uuid: Uuid,
 ) -> Result<IdempotencyStage, ProxyError> {
     let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
     let Some(fingerprint) = req.fingerprint.as_deref().filter(|fp| !fp.trim().is_empty()) else {
-        return Ok(IdempotencyStage::Proceed {
-            us: 0,
-            guard: None,
-        });
+        return Ok(IdempotencyStage::Proceed(None));
     };
-    let idempotency_started_at = Instant::now();
     let idem_span = tracing::info_span!(
         "idempotency",
+        request_id = %request_id,
         product_id = %req.product_id,
         tenant_code = %claims.tenant_code,
     );
@@ -1145,49 +958,10 @@ async fn idempotency_stage(
             return Err(err);
         }
     };
-    let idempotency_elapsed = idempotency_started_at.elapsed();
-    let idempotency_us = mazbri_core::num::micros_u64(idempotency_elapsed);
-    let stage_ids = super::stage_log::span_ids_of(&idem_span);
     drop(idem_span);
     match outcome {
-        IdempotencyCheckOutcome::Replay(replayed) => {
-            stage_log!(
-                info,
-                "gateway.stage",
-                &StageCtx::new(&request_id, claims, &req.product_id),
-                &stage_ids,
-                "idempotency",
-                idempotency_us,
-                method = %req.method,
-                path = %req.path,
-                fingerprint = %fingerprint,
-                replay = true,
-                message = "Gateway idempotency replay of completed fingerprint",
-            );
-            Ok(IdempotencyStage::Replay {
-                us: idempotency_us,
-                replayed,
-            })
-        }
-        IdempotencyCheckOutcome::Acquired(guard) => {
-            stage_log!(
-                info,
-                "gateway.stage",
-                &StageCtx::new(&request_id, claims, &req.product_id),
-                &stage_ids,
-                "idempotency",
-                idempotency_us,
-                method = %req.method,
-                path = %req.path,
-                fingerprint = %fingerprint,
-                acquired = true,
-                message = "Gateway idempotency stage completed",
-            );
-            Ok(IdempotencyStage::Proceed {
-                us: idempotency_us,
-                guard: Some(guard),
-            })
-        }
+        IdempotencyCheckOutcome::Replay(replayed) => Ok(IdempotencyStage::Replay(replayed)),
+        IdempotencyCheckOutcome::Acquired(guard) => Ok(IdempotencyStage::Proceed(Some(guard))),
     }
 }
 
@@ -1201,6 +975,7 @@ async fn resolve_product_detail(
     let product_detail_lookup_started_at = Instant::now();
     let prod_span = tracing::info_span!(
         "product_detail_lookup",
+        request_id = %request_id,
         product_id = %req.product_id,
         tenant_code = %claims.tenant_code,
     );
@@ -1224,22 +999,13 @@ async fn resolve_product_detail(
     let product_detail_lookup_elapsed = product_detail_lookup_started_at.elapsed();
     timing.product_detail_lookup_us = mazbri_core::num::micros_u64(product_detail_lookup_elapsed);
     if tenant_product_detail.is_none() {
-        super::stage_log::mark_stage_span_failed(&prod_span, "product_detail_lookup");
+        super::stage_log::mark_stage_span_failed_with_code(
+            &prod_span,
+            "product_detail_lookup",
+            PRODUCT_ACCESS_DENIED,
+        );
     }
-    let stage_ids = super::stage_log::span_ids_of(&prod_span);
     drop(prod_span);
-    stage_log!(
-        info,
-        "gateway.stage",
-        &StageCtx::new(&request_id, claims, &req.product_id),
-        &stage_ids,
-        "product_detail_lookup",
-        timing.product_detail_lookup_us,
-        method = %req.method,
-        path = %req.path,
-        product_detail_lookup_us = timing.product_detail_lookup_us,
-        message = "Gateway product detail lookup stage completed",
-    );
     tenant_product_detail.ok_or_else(|| {
         warn!(
             "[{}] Tenant [{}] attempted to access unauthorized or disabled product: {}",
@@ -1261,10 +1027,11 @@ async fn fetch_response(
 ) -> Result<FetchedResponse, ProxyError> {
     let (state, request_id, claims, req) = (ctx.state, ctx.request_id, ctx.claims, ctx.req);
     let fetch_started = Instant::now();
-    let (cache_hit, cache_lookup_elapsed, cache_stage_ids) = if cache_allowed {
+    let (cache_hit, cache_lookup_elapsed) = if cache_allowed {
         let cache_lookup_started = Instant::now();
         let cache_span = tracing::info_span!(
             "response_cache",
+            request_id = %request_id,
             product_id = %req.product_id,
             tenant_code = %claims.tenant_code,
             hit = tracing::field::Empty,
@@ -1279,27 +1046,15 @@ async fn fetch_response(
         .instrument(cache_span.clone())
         .await;
         cache_span.record("hit", hit.is_some());
-        let ids = super::stage_log::span_ids_of(&cache_span);
         drop(cache_span);
-        (hit, cache_lookup_started.elapsed(), ids)
+        (hit, cache_lookup_started.elapsed())
     } else {
-        (None, Duration::ZERO, super::stage_log::StageSpanIds::default())
+        (None, Duration::ZERO)
     };
     let cache_lookup_us = mazbri_core::num::micros_u64(cache_lookup_elapsed);
     if let Some(cached) = cache_hit {
         let matched_route =
             super::execution::match_primary_route_metadata(&state.proxy_state, claims, req);
-        stage_log!(
-            info,
-            "gateway.stage",
-            &StageCtx::new(&request_id, claims, &req.product_id).route(matched_route.as_ref()),
-            &cache_stage_ids,
-            "response_cache",
-            cache_lookup_us,
-            path = %req.path,
-            cache_key = %cache_key,
-            message = "Gateway response cache hit",
-        );
         let fetch_wall_duration = fetch_started.elapsed();
         return Ok(FetchedResponse {
             response: cached.into_upstream(),
@@ -1389,9 +1144,9 @@ fn serialize_stage(
     response_error: Option<&str>,
 ) -> Result<SerializedProxyResponse, ProxyError> {
     let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
-    let response_serialize_started_at = Instant::now();
     let ser_span = tracing::info_span!(
         "response_serialize",
+        request_id = %request_id,
         product_id = %req.product_id,
         tenant_code = %claims.tenant_code,
     );
@@ -1410,25 +1165,7 @@ fn serialize_stage(
             return Err(err);
         }
     };
-    let response_serialize_elapsed = response_serialize_started_at.elapsed();
-    let response_serialize_us = mazbri_core::num::micros_u64(response_serialize_elapsed);
-    let stage_ids = super::stage_log::span_ids_of(&ser_span);
     drop(ser_span);
-    stage_log!(
-        info,
-        "gateway.stage",
-        &StageCtx::new(&request_id, claims, &req.product_id),
-        &stage_ids,
-        "response_serialize",
-        response_serialize_us,
-        method = %req.method,
-        path = %req.path,
-        response_body_kind = serialized_response.body_kind,
-        response_body_encoding = serialized_response.body_encoding,
-        payload_bytes_len = response.body_bytes_len,
-        encoded_bytes_len = serialized_response.response_bytes,
-        message = "Gateway response serialization stage completed",
-    );
     Ok(serialized_response)
 }
 
@@ -1476,9 +1213,9 @@ async fn encrypt_stage(
         return Ok(None);
     }
     let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
-    let response_encrypt_started_at = Instant::now();
     let enc_span = tracing::info_span!(
         "response_encrypt",
+        request_id = %request_id,
         product_id = %req.product_id,
         tenant_code = %claims.tenant_code,
     );
@@ -1496,22 +1233,7 @@ async fn encrypt_stage(
             return Err(err);
         }
     };
-    let response_encrypt_elapsed = response_encrypt_started_at.elapsed();
-    let response_encrypt_us = mazbri_core::num::micros_u64(response_encrypt_elapsed);
-    let stage_ids = super::stage_log::span_ids_of(&enc_span);
     drop(enc_span);
-    stage_log!(
-        info,
-        "gateway.stage",
-        &StageCtx::new(&request_id, claims, &req.product_id),
-        &stage_ids,
-        "response_encrypt",
-        response_encrypt_us,
-        method = %req.method,
-        path = %req.path,
-        response_encrypt_us,
-        message = "Gateway response encryption stage completed",
-    );
     Ok(Some(encrypted))
 }
 
@@ -1524,8 +1246,6 @@ fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'_>) {
         prepare_usage_event(ctx, done, service_total_ms);
     done.timing.billing_enqueue_us =
         mazbri_core::num::micros_u64(billing_enqueue_started.elapsed());
-    let stage_ctx = StageCtx::new(&ctx.request_id, ctx.claims, &req.product_id)
-        .route(fetched.upstream_route.as_ref());
     spawn_post_response_tasks(
         ctx.state,
         PostResponseTaskArgs {
@@ -1549,7 +1269,6 @@ fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'_>) {
             upstream_route: fetched.upstream_route.clone(),
             usage_event,
             usage_event_produced,
-            stage_ctx: stage_ctx.clone(),
         },
     );
     let timing = &*done.timing;
@@ -1579,31 +1298,6 @@ fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'_>) {
         Duration::from_micros(internal_us),
         Duration::from_micros(upstream_service_time_us),
     );
-    let stage_ids = super::stage_log::current_stage_span_ids();
-    if super::stage_log::always_log_stage() {
-        stage_log!(
-            info,
-            "gateway.stage",
-            &stage_ctx,
-            &stage_ids,
-            "platform_summary",
-            duration_us,
-            duration_us,
-            platform_local_us = internal_us,
-            upstream_wait_us = upstream_service_time_us,
-            dependency_wait_us,
-            balance_check_us = timing.balance_check_us,
-            ratelimit_us = timing.ratelimit_us,
-            product_detail_lookup_us = timing.product_detail_lookup_us,
-            cache_lookup_us = timing.cache_lookup_us,
-            route_match_us = timing.route_match_us,
-            channel_rl_wait_us = timing.channel_rl_wait_us,
-            bypass_hop_us = timing.bypass_hop_us,
-            billing_enqueue_us = timing.billing_enqueue_us,
-            nonce_us = timing.nonce_us,
-            message = "Gateway platform timing summary (upstream_wait_us = pure wire; platform_local_us = duration_us - upstream_wait_us)",
-        );
-    }
     emit_gateway_access_log(
         ctx,
         done,

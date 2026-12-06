@@ -250,7 +250,7 @@ pub fn build_request_log_conditions(params: &RequestLogQueryParams) -> Result<Ve
 const REQUEST_LOG_SELECT_COLS: &str = "timestamp, `service`, host, instance_id, event_target, message, request_id, trace_id, span_id, parent_span_id, \
          tenant_id, tenant_code, product_id, supplier_id, supplier_code, channel_id, channel_code, attempt_order, method, protocol, host_header, path, route_template, \
          status_code, duration_us, upstream_host, upstream_status_code, upstream_service_time_us, dependency_wait_us, internal_us, post_response_us, request_bytes, response_bytes, client_ip, xff, user_agent, cache_hit, fallback_used, retry_count, error_code, error_stage, response_flags, \
-         error_source, retry_reasons, api_key_id, client_request_id, upstream_request_id, log_file, raw";
+         error_source, retry_reasons, api_key_id, client_request_id, upstream_request_id, log_file";
 
 #[must_use]
 pub fn build_request_logs_count_sql(where_clause: &BoundCond) -> BoundCond {
@@ -357,23 +357,65 @@ pub fn build_request_logs_histogram_sql(where_clause: &BoundCond, bucket_seconds
     }
 }
 
-/// 指定请求的阶段耗时行（`request_stage_logs` 为 `ReplacingMergeTree`，读加 `FINAL` 并参数绑定）。
-pub fn build_request_stages_sql(request_ids: &[String]) -> Result<BoundCond> {
-    if request_ids.is_empty() {
-        return Err(SanitizationError("request_ids cannot be empty".to_string()).into());
+/// 批量定位一组 `trace_id` 在 `otel_traces_trace_id_ts` 中的起止时间窗。
+pub fn build_trace_stage_bounds_sql(trace_ids: &[String]) -> Result<BoundCond> {
+    if trace_ids.is_empty() {
+        return Err(SanitizationError("trace_ids cannot be empty".to_string()).into());
     }
-    let mut binds = Vec::with_capacity(request_ids.len());
-    for id in request_ids {
-        let clean = validate_bound_scalar("request_id", id)?;
-        binds.push(BoundValue::Str(clean.to_string()));
+    let mut binds = Vec::with_capacity(trace_ids.len());
+    for id in trace_ids {
+        let clean = crate::clickhouse::traces::validate_trace_id(id)
+            .map_err(SanitizationError)?;
+        binds.push(BoundValue::Str(clean));
     }
     let placeholders = vec!["?"; binds.len()].join(", ");
     Ok(BoundCond {
         sql: format!(
-            "SELECT timestamp, `service`, event_target, request_id, attempt_order, stage_name, stage_us, \
-             status_code, error_code, error_stage, toString(upstream_mode) AS upstream_mode, toString(result) AS result \
-             FROM request_stage_logs FINAL WHERE request_id IN ({placeholders}) \
-             ORDER BY request_id, timestamp, attempt_order LIMIT {MAX_STAGE_ROWS}"
+            "SELECT toUInt64(count()) AS cnt, \
+                    toInt64(toUnixTimestamp(min(start))) AS min_s, \
+                    toInt64(toUnixTimestamp(max(end))) AS max_s \
+             FROM otel_traces_trace_id_ts \
+             WHERE trace_id IN ({placeholders})"
+        ),
+        binds,
+    })
+}
+
+/// 按 `trace_id` 与分区裁剪窗口读取网关及 Bypass 阶段 Span。
+pub fn build_request_stages_sql(
+    trace_ids: &[String],
+    min_s: i64,
+    max_s: i64,
+) -> Result<BoundCond> {
+    if trace_ids.is_empty() {
+        return Err(SanitizationError("trace_ids cannot be empty".to_string()).into());
+    }
+    let mut binds = Vec::with_capacity(trace_ids.len() + 2);
+    for id in trace_ids {
+        let clean = crate::clickhouse::traces::validate_trace_id(id)
+            .map_err(SanitizationError)?;
+        binds.push(BoundValue::Str(clean));
+    }
+    let placeholders = vec!["?"; binds.len()].join(", ");
+    binds.push(BoundValue::I64(min_s));
+    binds.push(BoundValue::I64(max_s));
+    Ok(BoundCond {
+        sql: format!(
+            "SELECT trace_id, service_name, span_name, status_code, status_message, \
+                    toUnixTimestamp64Nano(timestamp) AS start_ns, duration_ns, span_attributes \
+             FROM otel_traces \
+             WHERE trace_id IN ({placeholders}) \
+               AND timestamp >= toDateTime(?, 'UTC') AND timestamp <= toDateTime(?, 'UTC') \
+               AND service_name IN ('mazbri-gateway', 'mazbri-bypass') \
+               AND span_name IN ( \
+                   'auth', 'ratelimit', 'ratelimit_inner', 'balance_check', 'idempotency', \
+                   'transport', 'request_prepare', 'product_detail_lookup', 'route_match', \
+                   'response_cache', 'upstream', 'egress_build', 'egress_build#retry', \
+                   'upstream_auth', 'upstream_auth#retry', 'upstream_wire', 'upstream_wire#retry', \
+                   'response_decode', 'response_serialize', 'response_encrypt', 'post_response' \
+               ) \
+             ORDER BY timestamp ASC \
+             LIMIT {MAX_STAGE_ROWS}"
         ),
         binds,
     })
@@ -475,7 +517,17 @@ pub fn build_aggregation_by_time_sql(time_expr: &str, where_clause: &BoundCond) 
     }
 }
 
-/// Upstream (supplier-side) usage summary (`request_logs FINAL`, `[start, end)` UTC, `.bind(...)`).
+/// 超过 7 天且起止对齐 UTC 整点时，上游历史用量读取 `upstream_agg_1h` 预聚合表。
+const UPSTREAM_HOURLY_ROLLUP_MIN_SECS: i64 = 7 * 86_400;
+
+#[must_use]
+fn use_upstream_hourly_rollup(start_unix: i64, end_unix: i64) -> bool {
+    end_unix.saturating_sub(start_unix) > UPSTREAM_HOURLY_ROLLUP_MIN_SECS
+        && start_unix.rem_euclid(3_600) == 0
+        && end_unix.rem_euclid(3_600) == 0
+}
+
+/// Upstream (supplier-side) usage summary (`[start, end)` UTC, `.bind(...)`).
 pub fn build_upstream_usage_summary_bound(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
@@ -484,15 +536,29 @@ pub fn build_upstream_usage_summary_bound(
     supplier_id: Option<&str>,
     channel_id: Option<&str>,
 ) -> Result<BoundCond> {
-    let mut conds = vec![
-        "event_target = 'bypass'",
-        "timestamp >= toDateTime64(?, 9, 'UTC')",
-        "timestamp < toDateTime64(?, 9, 'UTC')",
-    ];
-    let mut binds = vec![
-        BoundValue::Str(format_utc_ns(&start)),
-        BoundValue::Str(format_utc_ns(&end)),
-    ];
+    let rollup = start.timestamp_subsec_nanos() == 0
+        && end.timestamp_subsec_nanos() == 0
+        && use_upstream_hourly_rollup(start.timestamp(), end.timestamp());
+    let mut conds = if rollup {
+        vec!["ts_1h >= toDateTime(?, 'UTC')", "ts_1h < toDateTime(?, 'UTC')"]
+    } else {
+        vec![
+            "event_target = 'bypass'",
+            "timestamp >= toDateTime64(?, 9, 'UTC')",
+            "timestamp < toDateTime64(?, 9, 'UTC')",
+        ]
+    };
+    let mut binds = if rollup {
+        vec![
+            BoundValue::I64(start.timestamp()),
+            BoundValue::I64(end.timestamp()),
+        ]
+    } else {
+        vec![
+            BoundValue::Str(format_utc_ns(&start)),
+            BoundValue::Str(format_utc_ns(&end)),
+        ]
+    };
     let mut push_opt = |col: &'static str, raw: Option<&str>| -> Result<()> {
         if let Some(v) = raw.map(str::trim).filter(|s| !s.is_empty()) {
             let clean = validate_bound_scalar(col, v)?;
@@ -512,8 +578,22 @@ pub fn build_upstream_usage_summary_bound(
     push_opt("supplier_id", supplier_id)?;
     push_opt("channel_id", channel_id)?;
     let where_clause = conds.join(" AND ");
-    Ok(BoundCond {
-        sql: format!(
+    let sql = if rollup {
+        format!(
+            "SELECT \
+                supplier_id, toString(supplier_code) AS supplier_code, \
+                channel_id, toString(channel_code) AS channel_code, \
+                toUInt64(sum(total_calls)) AS total_calls, \
+                toUInt64(sum(success_calls)) AS success_calls, \
+                toUInt64(sum(failed_calls)) AS failed_calls, \
+                toUInt64(sum(total_payload_bytes)) AS total_payload_bytes, \
+                toUInt64(intDiv(sum(total_duration_us), 1000)) AS total_latency_ms \
+             FROM upstream_agg_1h \
+             WHERE {where_clause} \
+             GROUP BY supplier_id, supplier_code, channel_id, channel_code"
+        )
+    } else {
+        format!(
             "SELECT \
                 supplier_id, supplier_code, channel_id, channel_code, \
                 toUInt64(count()) AS total_calls, \
@@ -524,9 +604,9 @@ pub fn build_upstream_usage_summary_bound(
              FROM request_logs FINAL \
              WHERE {where_clause} \
              GROUP BY supplier_id, supplier_code, channel_id, channel_code"
-        ),
-        binds,
-    })
+        )
+    };
+    Ok(BoundCond { sql, binds })
 }
 
 /// 窗口 `[start, end)`（Unix 秒，UTC）内全量有调用去重 `product_id` 集合（走预聚合表 `req_agg_1m` / `req_agg_1h`）。
@@ -554,11 +634,16 @@ pub fn build_upstream_hourly_usage_bound(
     supplier_id: Option<&str>,
     channel_id: Option<&str>,
 ) -> Result<BoundCond> {
-    let mut conds = vec![
-        "event_target = 'bypass'",
-        "timestamp >= toDateTime(?, 'UTC')",
-        "timestamp < toDateTime(?, 'UTC')",
-    ];
+    let rollup = use_upstream_hourly_rollup(start_unix, end_unix);
+    let mut conds = if rollup {
+        vec!["ts_1h >= toDateTime(?, 'UTC')", "ts_1h < toDateTime(?, 'UTC')"]
+    } else {
+        vec![
+            "event_target = 'bypass'",
+            "timestamp >= toDateTime(?, 'UTC')",
+            "timestamp < toDateTime(?, 'UTC')",
+        ]
+    };
     let mut binds = vec![BoundValue::I64(start_unix), BoundValue::I64(end_unix)];
     if let Some(si) = supplier_id.map(str::trim).filter(|s| !s.is_empty()) {
         let validated = validate_uuid_param(si)?;
@@ -571,8 +656,24 @@ pub fn build_upstream_hourly_usage_bound(
         binds.push(BoundValue::Str(validated.to_string()));
     }
     let where_clause = conds.join(" AND ");
-    Ok(BoundCond {
-        sql: format!(
+    let sql = if rollup {
+        format!(
+            "SELECT \
+                toUnixTimestamp(ts_1h) AS window_start_unix, \
+                supplier_id, toString(supplier_code) AS supplier_code, \
+                channel_id, toString(channel_code) AS channel_code, \
+                toUInt64(sum(total_calls)) AS total_calls, \
+                toUInt64(sum(success_calls)) AS success_calls, \
+                toUInt64(sum(failed_calls)) AS failed_calls, \
+                toUInt64(sum(total_payload_bytes)) AS total_payload_bytes, \
+                toUInt64(intDiv(sum(total_duration_us), 1000)) AS total_latency_ms \
+             FROM upstream_agg_1h \
+             WHERE {where_clause} \
+             GROUP BY window_start_unix, supplier_id, supplier_code, channel_id, channel_code \
+             ORDER BY window_start_unix ASC"
+        )
+    } else {
+        format!(
             "SELECT \
                 toUnixTimestamp(toStartOfHour(timestamp, 'UTC')) AS window_start_unix, \
                 supplier_id, supplier_code, channel_id, channel_code, \
@@ -585,9 +686,9 @@ pub fn build_upstream_hourly_usage_bound(
              WHERE {where_clause} \
              GROUP BY window_start_unix, supplier_id, supplier_code, channel_id, channel_code \
              ORDER BY window_start_unix ASC"
-        ),
-        binds,
-    })
+        )
+    };
+    Ok(BoundCond { sql, binds })
 }
 
 #[cfg(test)]
@@ -660,13 +761,31 @@ mod upstream_usage_sql_tests {
         assert!(long_sql.contains("ts_1h >= toStartOfHour(toDateTime(?, 'UTC'))"));
         assert!(!long_sql.to_uppercase().contains("LIMIT"));
     }
+
+    #[test]
+    fn long_aligned_upstream_usage_routes_to_hourly_rollup() {
+        let start = 1_700_006_400_i64;
+        let end = start + 30 * 86_400;
+        let hourly = build_upstream_hourly_usage_bound(start, end, None, None).expect("hourly");
+        assert!(squash(&hourly.sql).contains("FROM upstream_agg_1h"));
+        let summary = build_upstream_usage_summary_bound(
+            DateTime::from_timestamp(start, 0).expect("s"),
+            DateTime::from_timestamp(end, 0).expect("e"),
+            Some("sup1"),
+            None,
+            None,
+            None,
+        )
+        .expect("summary");
+        assert!(squash(&summary.sql).contains("FROM upstream_agg_1h"));
+    }
 }
 
 #[cfg(test)]
 mod call_search_sql_tests {
     use super::{
         BoundCond, BoundValue, MAX_STAGE_ROWS, build_request_logs_histogram_sql,
-        build_request_stages_sql,
+        build_request_stages_sql, build_trace_stage_bounds_sql,
     };
 
     #[test]
@@ -701,20 +820,27 @@ mod call_search_sql_tests {
     }
 
     #[test]
-    fn stages_sql_binds_ids_and_reads_final() {
-        let ids = vec!["a-1".to_string(), "b-2?x='1'\\".to_string()];
-        let bound = build_request_stages_sql(&ids).expect("stages");
-        assert!(bound.sql.contains("FROM request_stage_logs FINAL WHERE request_id IN (?, ?)"));
+    fn stages_sql_binds_trace_ids_and_prunes_window() {
+        let tid1 = "0123456789abcdef0123456789abcdef".to_string();
+        let tid2 = "fedcba9876543210fedcba9876543210".to_string();
+        let ids = vec![tid1.clone(), tid2.clone()];
+        let bounds = build_trace_stage_bounds_sql(&ids).expect("bounds");
+        assert!(bounds.sql.contains("FROM otel_traces_trace_id_ts"));
+        let bound = build_request_stages_sql(&ids, 1_700_000_000, 1_700_000_060).expect("stages");
+        assert!(bound.sql.contains("FROM otel_traces"));
+        assert!(bound.sql.contains("WHERE trace_id IN (?, ?)"));
         assert!(bound.sql.contains(&format!("LIMIT {MAX_STAGE_ROWS}")));
         assert_eq!(
             bound.binds,
             vec![
-                BoundValue::Str("a-1".to_string()),
-                BoundValue::Str("b-2?x='1'\\".to_string()),
+                BoundValue::Str(tid1),
+                BoundValue::Str(tid2),
+                BoundValue::I64(1_700_000_000),
+                BoundValue::I64(1_700_000_060),
             ]
         );
-        assert!(build_request_stages_sql(&[]).is_err());
-        assert!(build_request_stages_sql(&["bad\0id".to_string()]).is_err());
+        assert!(build_request_stages_sql(&[], 0, 1).is_err());
+        assert!(build_request_stages_sql(&["bad_trace".to_string()], 0, 1).is_err());
     }
 }
 

@@ -235,7 +235,6 @@ pub struct RequestLogItem {
     pub client_request_id: String,
     pub upstream_request_id: String,
     pub log_file: String,
-    pub raw: String,
 }
 impl From<RequestLogEntry> for RequestLogItem {
     fn from(entry: RequestLogEntry) -> Self {
@@ -288,7 +287,6 @@ impl From<RequestLogEntry> for RequestLogItem {
             client_request_id: entry.client_request_id,
             upstream_request_id: entry.upstream_request_id,
             log_file: entry.log_file,
-            raw: entry.raw,
         }
     }
 }

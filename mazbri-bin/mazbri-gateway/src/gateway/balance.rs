@@ -2,7 +2,6 @@ use super::handler::PRODUCT_ACCESS_DENIED;
 use super::metrics::BALANCE_PRECHECK_TOTAL;
 use super::post_response::build_billing_calculator;
 use super::response::{ProxyError, gateway_error_response};
-use super::stage_log::{StageCtx, stage_log};
 use super::state::GatewayRequestTiming;
 use crate::balance_cache::SharedBalancePrecheckCache;
 use crate::router::AppState;
@@ -155,20 +154,12 @@ async fn skip_check(
     next.run(request).await
 }
 
-struct StageTimes {
-    stage: StageCtx,
-    stage_start: Instant,
-    product_detail_lookup_us: u64,
-    check_balance_started_at: Instant,
-}
-
 fn reject_insufficient(
     bal_span: &tracing::Span,
     tenant_id: Uuid,
     product_id: &str,
     estimated_cost: Decimal,
     cache_source: &'static str,
-    times: &StageTimes,
 ) {
     BALANCE_PRECHECK_TOTAL
         .with_label_values(&[cache_source, "insufficient"])
@@ -179,22 +170,10 @@ fn reject_insufficient(
         estimated_cost = %estimated_cost,
         "Balance check rejected request due to insufficient balance"
     );
-    let bal_elapsed = times.stage_start.elapsed();
-    let bal_us = mazbri_core::num::micros_u64(bal_elapsed);
-    super::stage_log::mark_stage_span_failed(bal_span, "balance_check");
-    let stage_ids = super::stage_log::span_ids_of(bal_span);
-    stage_log!(
-        warn,
-        "gateway.stage",
-        &times.stage,
-        &stage_ids,
+    super::stage_log::mark_stage_span_failed_with_code(
+        bal_span,
         "balance_check",
-        bal_us,
-        product_detail_lookup_us = times.product_detail_lookup_us,
-        check_balance_us = mazbri_core::num::micros_u64(times.check_balance_started_at.elapsed()),
-        allowed = false,
-        cache_source,
-        message = "Gateway balance check stage rejected request",
+        "INSUFFICIENT_BALANCE",
     );
 }
 
@@ -204,7 +183,6 @@ fn log_infra_failure(
     product_id: &str,
     error: &str,
     fail_open: bool,
-    times: &StageTimes,
 ) {
     let cache_source = "l3";
     BALANCE_PRECHECK_TOTAL
@@ -217,22 +195,10 @@ fn log_infra_failure(
         fail_open,
         "Balance check infra failure (timeout/pool/billing)"
     );
-    let bal_elapsed = times.stage_start.elapsed();
-    let bal_us = mazbri_core::num::micros_u64(bal_elapsed);
-    super::stage_log::mark_stage_span_failed(bal_span, "balance_check");
-    let stage_ids = super::stage_log::span_ids_of(bal_span);
-    stage_log!(
-        warn,
-        "gateway.stage",
-        &times.stage,
-        &stage_ids,
+    super::stage_log::mark_stage_span_failed_with_code(
+        bal_span,
         "balance_check",
-        bal_us,
-        product_detail_lookup_us = times.product_detail_lookup_us,
-        check_balance_us = mazbri_core::num::micros_u64(times.check_balance_started_at.elapsed()),
-        allowed = fail_open,
-        cache_source,
-        message = "Gateway balance check stage failed",
+        "SERVICE_UNAVAILABLE",
     );
 }
 
@@ -240,27 +206,6 @@ fn estimate_cost(product_detail: &TenantProductDetail) -> Decimal {
     build_billing_calculator(Some(product_detail))
         .calculate_call()
         .amount
-}
-
-fn log_allowed(bal_span: &tracing::Span, cache_source: &'static str, times: &StageTimes) {
-    let bal_elapsed = times.stage_start.elapsed();
-    let bal_us = mazbri_core::num::micros_u64(bal_elapsed);
-    let stage_ids = super::stage_log::span_ids_of(bal_span);
-    if super::stage_log::should_log_stage_info(bal_us) {
-        stage_log!(
-            info,
-            "gateway.stage",
-            &times.stage,
-            &stage_ids,
-            "balance_check",
-            bal_us,
-            product_detail_lookup_us = times.product_detail_lookup_us,
-            check_balance_us = mazbri_core::num::micros_u64(times.check_balance_started_at.elapsed()),
-            allowed = true,
-            cache_source,
-            message = "Gateway balance check stage completed",
-        );
-    }
 }
 
 async fn lookup_product_detail(
@@ -363,20 +308,23 @@ pub(crate) async fn enforce_product_and_balance_gate(
     state: &AppState,
     tenant_id: Uuid,
     product_id: &str,
-    stage_ctx: StageCtx,
+    request_id: &str,
+    tenant_code: &str,
     timing: &mut GatewayRequestTiming,
 ) -> Result<(TenantProductDetail, BalanceReservationGuard), BalanceRejection> {
     let bal_span = tracing::info_span!(
         "balance_check",
+        request_id = %request_id,
         product_id = %product_id,
-        tenant_code = %stage_ctx.tenant_code,
+        tenant_code = %tenant_code,
     );
     enforce_product_and_balance_gate_inner(
         &bal_span,
         state,
         tenant_id,
         product_id,
-        stage_ctx,
+        request_id,
+        tenant_code,
         timing,
     )
     .instrument(bal_span.clone())
@@ -388,15 +336,17 @@ async fn enforce_product_and_balance_gate_inner(
     state: &AppState,
     tenant_id: Uuid,
     product_id: &str,
-    stage_ctx: StageCtx,
+    request_id: &str,
+    tenant_code: &str,
     timing: &mut GatewayRequestTiming,
 ) -> Result<(TenantProductDetail, BalanceReservationGuard), BalanceRejection> {
     let stage_start = Instant::now();
     let product_detail_lookup_started_at = Instant::now();
     let prod_span = tracing::info_span!(
         "product_detail_lookup",
+        request_id = %request_id,
         product_id = %product_id,
-        tenant_code = %stage_ctx.tenant_code,
+        tenant_code = %tenant_code,
     );
     let product_detail = match lookup_product_detail(state, tenant_id, product_id)
         .instrument(prod_span.clone())
@@ -414,8 +364,7 @@ async fn enforce_product_and_balance_gate_inner(
         }
     };
     let product_detail_lookup_elapsed = product_detail_lookup_started_at.elapsed();
-    let product_detail_lookup_us = mazbri_core::num::micros_u64(product_detail_lookup_elapsed);
-    timing.product_detail_lookup_us = product_detail_lookup_us;
+    timing.product_detail_lookup_us = mazbri_core::num::micros_u64(product_detail_lookup_elapsed);
 
     let Some(billing_state) = state.billing_state.as_ref() else {
         timing.balance_check_us = mazbri_core::num::micros_u64(stage_start.elapsed());
@@ -423,7 +372,6 @@ async fn enforce_product_and_balance_gate_inner(
     };
 
     let estimated_cost = estimate_cost(&product_detail);
-    let check_balance_started_at = Instant::now();
     let required = crate::balance_cache::required_available(estimated_cost);
     let timeout_ms = state.balance_check_timeout_ms.max(50);
     let fail_open = state.balance_check_fail_open;
@@ -438,12 +386,6 @@ async fn enforce_product_and_balance_gate_inner(
     )
     .await;
 
-    let times = StageTimes {
-        stage: stage_ctx,
-        stage_start,
-        product_detail_lookup_us,
-        check_balance_started_at,
-    };
     match decision {
         Ok((true, cache_source)) => {
             BALANCE_PRECHECK_TOTAL
@@ -458,7 +400,6 @@ async fn enforce_product_and_balance_gate_inner(
                 estimated_cost,
             );
             timing.balance_check_us = mazbri_core::num::micros_u64(stage_start.elapsed());
-            log_allowed(bal_span, cache_source, &times);
             Ok((product_detail, guard))
         }
         Ok((false, cache_source)) => {
@@ -468,12 +409,11 @@ async fn enforce_product_and_balance_gate_inner(
                 product_id,
                 estimated_cost,
                 cache_source,
-                &times,
             );
             Err(BalanceRejection::Insufficient)
         }
         Err(error) => {
-            log_infra_failure(bal_span, tenant_id, product_id, &error, fail_open, &times);
+            log_infra_failure(bal_span, tenant_id, product_id, &error, fail_open);
             if fail_open {
                 BALANCE_PRECHECK_TOTAL
                     .with_label_values(&["l3", "fail_open"])
@@ -515,17 +455,17 @@ pub async fn balance_check_middleware(
     };
     let request_id =
         mazbri_core::current_request_trace().map_or_default(|trace| trace.request_id.to_string());
-    let stage_ctx = StageCtx::from_extensions(
-        request.extensions(),
-        &request_id,
-        &tenant_context.tenant_id,
-        Some(product_id.as_str()),
-    );
+    let tenant_code = request
+        .extensions()
+        .get::< crate::auth::claims::MazbriClaims>()
+        .map_or("", |claims| claims.tenant_code.as_str())
+        .to_string();
     let (product_detail, guard) = enforce_product_and_balance_gate(
         &state,
         tenant_context.tenant_id,
         &product_id,
-        stage_ctx,
+        &request_id,
+        &tenant_code,
         &mut timing,
     )
     .await?;

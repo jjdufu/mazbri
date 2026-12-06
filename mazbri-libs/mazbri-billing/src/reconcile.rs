@@ -384,7 +384,7 @@ impl ReconcileJob {
     ) -> Result<(), String> {
         let table = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
         let sql = format!(
-            "SELECT event_id, request_id, tenant_id, product_id, method, path, status_code, request_bytes, response_bytes, duration_ms, price, billing_code \
+            "SELECT event_id, request_id, tenant_id, product_id, method, path, status_code, request_bytes, response_bytes, intDiv(duration_us, 1000) AS duration_ms, price, billing_code \
              FROM {table} FINAL WHERE service = 'mazbri-gateway' AND billable = 1 AND event_id != '' \
              AND timestamp >= toDateTime64('{s}', 9, 'UTC') AND timestamp < toDateTime64('{e}', 9, 'UTC') FORMAT JSONEachRow",
             s = ch_ts(s),
