@@ -152,12 +152,61 @@ pub fn record_charge_failure(reason: ChargeFailureReason) {
         .inc();
 }
 
+/// 优先从 `UUIDv7` `event_id` 提取事件产生时间，非时序 UUID 回退到传入的 `fallback`（如 Kafka record timestamp / outbox `created_at`）。
+#[must_use]
+pub fn event_enqueued_at(
+    event_id: uuid::Uuid,
+    fallback: chrono::DateTime<chrono::Utc>,
+) -> chrono::DateTime<chrono::Utc> {
+    if let Some(ts) = event_id.get_timestamp() {
+        let (secs, nanos) = ts.to_unix();
+        if let Ok(secs_i64) = i64::try_from(secs)
+            && let Some(dt) = chrono::DateTime::from_timestamp(secs_i64, nanos)
+        {
+            return dt;
+        }
+    }
+    fallback
+}
+
 /// 入账完成时记录 `now - enqueued_at`；时钟回拨得到的负值按 0 记。
 pub fn record_charge_lag(enqueued_at: chrono::DateTime<chrono::Utc>) {
     let lag_ms = (chrono::Utc::now() - enqueued_at).num_milliseconds().max(0);
     BILLING_CHARGE_LAG_SECONDS
         .with_label_values(&["" as &str; 0])
         .observe(mazbri_core::num::i64_to_f64(lag_ms) / 1000.0);
+}
+
+/// 优先按 `UUIDv7` `event_id` 时间戳记录入账延迟，非 `UUIDv7` 回退至 `fallback`。
+pub fn record_charge_lag_for_event(event_id: uuid::Uuid, fallback: chrono::DateTime<chrono::Utc>) {
+    record_charge_lag(event_enqueued_at(event_id, fallback));
+}
+
+pub(crate) const DIRECT_CHARGE_SPAN_LINK_CHUNK: usize = 128;
+
+/// 将大批次请求的 W3C `traceparent` 按 `<= 128` 条分片挂载到 `billing.direct_charge_batch`
+/// Span Links（主 span 挂首片，其余每片挂子 span），确保单批 500 条请求 100% 可反查。
+pub(crate) fn attach_chunked_direct_charge_links(
+    batch_span: &tracing::Span,
+    traceparents: &[&str],
+    batch_len: usize,
+) {
+    let mut chunks = traceparents.chunks(DIRECT_CHARGE_SPAN_LINK_CHUNK);
+    if let Some(first) = chunks.next() {
+        mazbri_core::trace_spans::add_links(batch_span, first.iter().copied());
+    }
+    let total_chunks = traceparents.len().div_ceil(DIRECT_CHARGE_SPAN_LINK_CHUNK);
+    for (idx, chunk) in chunks.enumerate() {
+        let link_span = tracing::info_span!(
+            parent: batch_span,
+            "billing.direct_charge_batch",
+            batch = batch_len,
+            link_chunk = idx + 1,
+            link_chunks = total_chunks
+        );
+        mazbri_core::trace_spans::add_links(&link_span, chunk.iter().copied());
+        let _entered = link_span.enter();
+    }
 }
 
 pub struct DeductionRecorder {

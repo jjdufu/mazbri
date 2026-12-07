@@ -32,13 +32,30 @@ export function fetchTrace(
 }
 
 
+export interface TraceBillingQueryOptions {
+  tenantIds?: string[];
+  start?: number;
+  end?: number;
+}
+
 export function fetchTraceBilling(
   requestIds: string[],
   signal?: AbortSignal,
+  options?: TraceBillingQueryOptions,
 ) {
+  const params: Record<string, string | number> = {
+    request_ids: requestIds.join(","),
+  };
+  if (options?.tenantIds && options.tenantIds.length > 0) {
+    params.tenant_ids = options.tenantIds.join(",");
+  }
+  if (options?.start !== undefined && options?.end !== undefined) {
+    params.start = options.start;
+    params.end = options.end;
+  }
   return request.get<TraceBillingRow[]>({
     url: `${BASE_PATH}/billing`,
-    params: { request_ids: requestIds.join(",") },
+    params,
     signal,
     showErrorMessage: false,
   });

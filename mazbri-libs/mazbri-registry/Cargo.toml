@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 mazbri-core = { workspace = true }
+mazbri-tls = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

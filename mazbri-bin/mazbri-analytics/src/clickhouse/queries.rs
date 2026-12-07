@@ -1,9 +1,11 @@
-use crate::call_semantics::{SQL_COUNT_FAILURES, SQL_COUNT_SUCCESSES, SQL_IS_FAILURE};
 use crate::error::Result;
 use crate::greptimedb::SanitizationError;
-use crate::greptimedb::{RequestLogAggregationParams, RequestLogQueryParams, validate_numeric_param, validate_uuid_param};
-use crate::list_query::{BoundCond, BoundValue, escape_like};
+use crate::greptimedb::{
+    RequestLogAggregationParams, RequestLogQueryParams, validate_numeric_param, validate_uuid_param,
+};
 use chrono::{DateTime, Utc};
+use mazbri_core::call_semantics::{SQL_COUNT_FAILURES, SQL_COUNT_SUCCESSES, SQL_IS_FAILURE};
+use mazbri_core::list_query::{BoundCond, BoundValue, escape_like};
 use mazbri_core::num::SaturatingFrom;
 
 const MAX_PARAM_BYTES: usize = 512;
@@ -156,6 +158,34 @@ fn push_like_cond(conditions: &mut Vec<BoundCond>, col: &str, opt: Option<&str>)
     Ok(())
 }
 
+fn push_search_keyword_cond(conditions: &mut Vec<BoundCond>, q: &str) -> Result<()> {
+    const SEARCH_COLS: [&str; 11] = [
+        "request_id",
+        "trace_id",
+        "tenant_id",
+        "tenant_code",
+        "product_id",
+        "supplier_code",
+        "channel_code",
+        "path",
+        "client_ip",
+        "upstream_host",
+        "error_code",
+    ];
+    let raw = validate_bound_scalar("q", q)?;
+    let pattern = format!("%{}%", escape_like(raw));
+    let or_sql = SEARCH_COLS
+        .iter()
+        .map(|c| format!("{c} LIKE ?"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let binds = (0..SEARCH_COLS.len())
+        .map(|_| BoundValue::Str(pattern.clone()))
+        .collect();
+    conditions.push(BoundCond::with_binds(format!("({or_sql})"), binds));
+    Ok(())
+}
+
 /// Non-scope predicates (time `[start, end)`, `q`, structured filters, ids, …).
 pub fn build_request_log_filter_conditions(
     params: &RequestLogQueryParams,
@@ -180,33 +210,10 @@ pub fn build_request_log_filter_conditions(
         conditions.push(BoundCond::plain(SQL_IS_FAILURE));
     }
     if let Some(ref q) = params.q {
-        let raw = validate_bound_scalar("q", q)?;
-        let pattern = format!("%{}%", escape_like(raw));
-        let cols = [
-            "request_id",
-            "trace_id",
-            "tenant_id",
-            "tenant_code",
-            "product_id",
-            "supplier_code",
-            "channel_code",
-            "path",
-            "client_ip",
-            "upstream_host",
-            "error_code",
-        ];
-        let or_sql = cols
-            .iter()
-            .map(|c| format!("{c} LIKE ?"))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        let binds = (0..cols.len())
-            .map(|_| BoundValue::Str(pattern.clone()))
-            .collect();
-        conditions.push(BoundCond::with_binds(format!("({or_sql})"), binds));
+        push_search_keyword_cond(&mut conditions, q)?;
     }
     for filter in &params.filters {
-        let cond = crate::list_query::compile_filter_condition(filter)
+        let cond = mazbri_core::list_query::compile_filter_condition(filter)
             .map_err(|e| SanitizationError(format!("{}: {}", e.code, e.message)))?;
         conditions.push(cond);
     }
@@ -214,15 +221,39 @@ pub fn build_request_log_filter_conditions(
     push_eq_cond(&mut conditions, "trace_id", params.trace_id.as_deref())?;
     push_like_cond(&mut conditions, "path", params.path.as_deref())?;
     push_uuid_cond(&mut conditions, "tenant_id", params.tenant_id.as_deref())?;
-    push_eq_cond(&mut conditions, "tenant_code", params.tenant_code.as_deref())?;
+    push_eq_cond(
+        &mut conditions,
+        "tenant_code",
+        params.tenant_code.as_deref(),
+    )?;
     push_eq_cond(&mut conditions, "product_id", params.product_id.as_deref())?;
-    push_uuid_cond(&mut conditions, "supplier_id", params.supplier_id.as_deref())?;
+    push_uuid_cond(
+        &mut conditions,
+        "supplier_id",
+        params.supplier_id.as_deref(),
+    )?;
     push_uuid_cond(&mut conditions, "channel_id", params.channel_id.as_deref())?;
-    push_eq_cond(&mut conditions, "supplier_code", params.supplier_code.as_deref())?;
-    push_eq_cond(&mut conditions, "channel_code", params.channel_code.as_deref())?;
-    push_like_cond(&mut conditions, "route_template", params.route_template.as_deref())?;
+    push_eq_cond(
+        &mut conditions,
+        "supplier_code",
+        params.supplier_code.as_deref(),
+    )?;
+    push_eq_cond(
+        &mut conditions,
+        "channel_code",
+        params.channel_code.as_deref(),
+    )?;
+    push_like_cond(
+        &mut conditions,
+        "route_template",
+        params.route_template.as_deref(),
+    )?;
     push_eq_cond(&mut conditions, "client_ip", params.client_ip.as_deref())?;
-    push_eq_cond(&mut conditions, "upstream_host", params.upstream_host.as_deref())?;
+    push_eq_cond(
+        &mut conditions,
+        "upstream_host",
+        params.upstream_host.as_deref(),
+    )?;
     if let Some(upstream_status_code) = params.upstream_status_code {
         conditions.push(BoundCond::with_binds(
             "upstream_status_code = ?",
@@ -230,8 +261,16 @@ pub fn build_request_log_filter_conditions(
         ));
     }
     push_eq_cond(&mut conditions, "error_code", params.error_code.as_deref())?;
-    push_eq_cond(&mut conditions, "error_stage", params.error_stage.as_deref())?;
-    push_eq_cond(&mut conditions, "response_flags", params.response_flags.as_deref())?;
+    push_eq_cond(
+        &mut conditions,
+        "error_stage",
+        params.error_stage.as_deref(),
+    )?;
+    push_eq_cond(
+        &mut conditions,
+        "response_flags",
+        params.response_flags.as_deref(),
+    )?;
     if let Some(status_code) = params.status_code {
         conditions.push(BoundCond::with_binds(
             "status_code = ?",
@@ -337,7 +376,10 @@ pub fn build_request_logs_latest_universe_data_sql(
 
 /// 调用量与错误随时间分布：与明细列表共用同一组过滤条件，保证框选区间计数一致。
 #[must_use]
-pub fn build_request_logs_histogram_sql(where_clause: &BoundCond, bucket_seconds: u32) -> BoundCond {
+pub fn build_request_logs_histogram_sql(
+    where_clause: &BoundCond,
+    bucket_seconds: u32,
+) -> BoundCond {
     let ts_bucket = if bucket_seconds >= 86_400 {
         format!("toStartOfInterval(timestamp, INTERVAL {bucket_seconds} SECOND, 'Asia/Shanghai')")
     } else {
@@ -364,8 +406,7 @@ pub fn build_trace_stage_bounds_sql(trace_ids: &[String]) -> Result<BoundCond> {
     }
     let mut binds = Vec::with_capacity(trace_ids.len());
     for id in trace_ids {
-        let clean = crate::clickhouse::traces::validate_trace_id(id)
-            .map_err(SanitizationError)?;
+        let clean = crate::clickhouse::traces::validate_trace_id(id).map_err(SanitizationError)?;
         binds.push(BoundValue::Str(clean));
     }
     let placeholders = vec!["?"; binds.len()].join(", ");
@@ -382,18 +423,13 @@ pub fn build_trace_stage_bounds_sql(trace_ids: &[String]) -> Result<BoundCond> {
 }
 
 /// 按 `trace_id` 与分区裁剪窗口读取网关及 Bypass 阶段 Span。
-pub fn build_request_stages_sql(
-    trace_ids: &[String],
-    min_s: i64,
-    max_s: i64,
-) -> Result<BoundCond> {
+pub fn build_request_stages_sql(trace_ids: &[String], min_s: i64, max_s: i64) -> Result<BoundCond> {
     if trace_ids.is_empty() {
         return Err(SanitizationError("trace_ids cannot be empty".to_string()).into());
     }
     let mut binds = Vec::with_capacity(trace_ids.len() + 2);
     for id in trace_ids {
-        let clean = crate::clickhouse::traces::validate_trace_id(id)
-            .map_err(SanitizationError)?;
+        let clean = crate::clickhouse::traces::validate_trace_id(id).map_err(SanitizationError)?;
         binds.push(BoundValue::Str(clean));
     }
     let placeholders = vec!["?"; binds.len()].join(", ");
@@ -424,7 +460,9 @@ pub fn build_request_stages_sql(
 /// 单次阶段查询返回的最大行数。
 pub const MAX_STAGE_ROWS: usize = 2_000;
 
-pub fn build_aggregation_conditions(params: &RequestLogAggregationParams) -> Result<Vec<BoundCond>> {
+pub fn build_aggregation_conditions(
+    params: &RequestLogAggregationParams,
+) -> Result<Vec<BoundCond>> {
     let mut conditions: Vec<BoundCond> = vec![
         BoundCond::with_binds(
             "timestamp >= toDateTime64(?, 9, 'UTC')",
@@ -540,7 +578,10 @@ pub fn build_upstream_usage_summary_bound(
         && end.timestamp_subsec_nanos() == 0
         && use_upstream_hourly_rollup(start.timestamp(), end.timestamp());
     let mut conds = if rollup {
-        vec!["ts_1h >= toDateTime(?, 'UTC')", "ts_1h < toDateTime(?, 'UTC')"]
+        vec![
+            "ts_1h >= toDateTime(?, 'UTC')",
+            "ts_1h < toDateTime(?, 'UTC')",
+        ]
     } else {
         vec![
             "event_target = 'bypass'",
@@ -636,7 +677,10 @@ pub fn build_upstream_hourly_usage_bound(
 ) -> Result<BoundCond> {
     let rollup = use_upstream_hourly_rollup(start_unix, end_unix);
     let mut conds = if rollup {
-        vec!["ts_1h >= toDateTime(?, 'UTC')", "ts_1h < toDateTime(?, 'UTC')"]
+        vec![
+            "ts_1h >= toDateTime(?, 'UTC')",
+            "ts_1h < toDateTime(?, 'UTC')",
+        ]
     } else {
         vec![
             "event_target = 'bypass'",
@@ -736,9 +780,9 @@ mod upstream_usage_sql_tests {
         )
         .expect("bound");
         let sql = squash(&bound.sql);
-        assert!(sql.contains(
-            "toUnixTimestamp(toStartOfHour(timestamp, 'UTC')) AS window_start_unix"
-        ));
+        assert!(
+            sql.contains("toUnixTimestamp(toStartOfHour(timestamp, 'UTC')) AS window_start_unix")
+        );
         assert!(sql.contains(
             "FROM request_logs FINAL WHERE event_target = 'bypass' \
              AND timestamp >= toDateTime(?, 'UTC') \
@@ -752,12 +796,17 @@ mod upstream_usage_sql_tests {
     #[test]
     fn active_products_sql_uses_preagg_no_topn_limit_and_window() {
         let short_sql = squash(super::build_active_products_sql_for_span(3600));
-        assert!(short_sql.contains("SELECT DISTINCT toString(product_id) AS product_id FROM req_agg_1m"));
+        assert!(
+            short_sql
+                .contains("SELECT DISTINCT toString(product_id) AS product_id FROM req_agg_1m")
+        );
         assert!(short_sql.contains("ts_1m >= toStartOfMinute(toDateTime(?, 'UTC'))"));
         assert!(!short_sql.to_uppercase().contains("LIMIT"));
 
         let long_sql = squash(super::build_active_products_sql_for_span(100_000));
-        assert!(long_sql.contains("SELECT DISTINCT toString(product_id) AS product_id FROM req_agg_1h"));
+        assert!(
+            long_sql.contains("SELECT DISTINCT toString(product_id) AS product_id FROM req_agg_1h")
+        );
         assert!(long_sql.contains("ts_1h >= toStartOfHour(toDateTime(?, 'UTC'))"));
         assert!(!long_sql.to_uppercase().contains("LIMIT"));
     }

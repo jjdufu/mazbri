@@ -16,11 +16,11 @@ path = "src/main.rs"
 
 [dependencies]
 mazbri-core = { workspace = true }
+mazbri-callback = { workspace = true }
 mazbri-auth = { workspace = true }
 mazbri-billing = { workspace = true }
 mazbri-service = { workspace = true }
 mazbri-product = { workspace = true }
-mazbri-cache = { workspace = true }
 mazbri-i18n = { workspace = true }
 mazbri-admin = { workspace = true }
 mazbri-upstream-runtime = { workspace = true }

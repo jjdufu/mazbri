@@ -1,13 +1,7 @@
-import React, { lazy, type ReactNode } from "react";
-import { Navigate, type RouteObject } from "react-router";
-import { useAuthStore } from "@/stores/auth";
-import type { AdminRole } from "@/types/api";
-import {
-  ROLES_ADMIN,
-  ROLES_ALL,
-  ROLES_BIZ,
-  canAccessRoles,
-} from "@/utils/ops/roles";
+import { lazy } from "react";
+import type { RouteObject } from "react-router";
+import { RequireRoles } from "@/components/layout/RequireRoles";
+import { ROLES_ADMIN, ROLES_ALL, ROLES_BIZ } from "@/utils/ops/roles";
 
 const OverviewPage = lazy(() =>
   import("./overview/OverviewPage").then((m) => ({ default: m.OverviewPage })),
@@ -30,67 +24,53 @@ const PipelinePage = lazy(() =>
   import("./runtime/PipelinePage").then((m) => ({ default: m.PipelinePage })),
 );
 
-function RequireOpsRole({
-  allowedRoles,
-  children,
-}: {
-  allowedRoles: readonly AdminRole[];
-  children: ReactNode;
-}) {
-  const role = useAuthStore((s) => s.info.role);
-  if (!canAccessRoles(role, allowedRoles)) {
-    return <Navigate to="/403" replace />;
-  }
-  return <>{children}</>;
-}
-
 export const opsRoutes: RouteObject[] = [
   {
     path: "/dashboard",
     element: (
-      <RequireOpsRole allowedRoles={ROLES_ALL}>
+      <RequireRoles allow={ROLES_ALL}>
         <OverviewPage />
-      </RequireOpsRole>
+      </RequireRoles>
     ),
   },
   {
     path: "/ops/traffic",
     element: (
-      <RequireOpsRole allowedRoles={ROLES_ALL}>
+      <RequireRoles allow={ROLES_ALL}>
         <TrafficPage />
-      </RequireOpsRole>
+      </RequireRoles>
     ),
   },
   {
     path: "/ops/traces/:traceId",
     element: (
-      <RequireOpsRole allowedRoles={ROLES_ADMIN}>
+      <RequireRoles allow={ROLES_ADMIN}>
         <TraceDetailPage />
-      </RequireOpsRole>
+      </RequireRoles>
     ),
   },
   {
     path: "/ops/alerts",
     element: (
-      <RequireOpsRole allowedRoles={ROLES_ALL}>
+      <RequireRoles allow={ROLES_ALL}>
         <AlertsPage />
-      </RequireOpsRole>
+      </RequireRoles>
     ),
   },
   {
     path: "/ops/infra",
     element: (
-      <RequireOpsRole allowedRoles={ROLES_ALL}>
+      <RequireRoles allow={ROLES_ALL}>
         <InfraPage />
-      </RequireOpsRole>
+      </RequireRoles>
     ),
   },
   {
     path: "/ops/pipeline",
     element: (
-      <RequireOpsRole allowedRoles={ROLES_BIZ}>
+      <RequireRoles allow={ROLES_BIZ}>
         <PipelinePage />
-      </RequireOpsRole>
+      </RequireRoles>
     ),
   },
 ];

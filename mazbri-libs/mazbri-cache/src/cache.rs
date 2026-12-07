@@ -1,12 +1,12 @@
 use super::metrics::{CACHE_ENTRIES, CACHE_MEMORY_BYTES, EvictionRecorder};
 use chrono::{DateTime, Utc};
-use lru::LruCache;
 use mazbri_core::num::SaturatingFrom;
+use moka::notification::RemovalCause;
+use moka::sync::Cache as MokaCache;
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
-use tokio::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheEntry {
     pub value: Vec<u8>,
@@ -14,6 +14,7 @@ pub struct CacheEntry {
     pub expires_at: DateTime<Utc>,
     pub metadata: serde_json::Value,
 }
+
 impl CacheEntry {
     #[must_use]
     pub fn new(value: Vec<u8>, ttl: u64, metadata: serde_json::Value) -> Self {
@@ -25,11 +26,13 @@ impl CacheEntry {
             metadata,
         }
     }
+
     #[must_use]
     pub fn is_expired(&self) -> bool {
         Utc::now() > self.expires_at
     }
 }
+
 #[async_trait::async_trait]
 pub trait Cache: Send + Sync {
     async fn get(
@@ -58,48 +61,70 @@ pub trait Cache: Send + Sync {
         entries: Vec<(String, Vec<u8>, std::time::Duration)>,
     ) -> Result<(), mazbri_core::CoreError>;
 }
+
 #[derive(Clone)]
 pub struct MemoryCache {
-    data: Arc<RwLock<LruCache<String, CacheEntry>>>,
-    /// 当前驻留条目的 value 字节总和；只在持有写锁时修改。
-    bytes: Arc<AtomicI64>,
+    data: MokaCache<String, Arc<CacheEntry>>,
     max_entry_size: u64,
+    hits: Arc<AtomicU64>,
+    misses: Arc<AtomicU64>,
+    evictions: Arc<AtomicU64>,
 }
-fn entry_bytes(entry: &CacheEntry) -> i64 {
-    i64::saturating_from(entry.value.len())
-}
+
 impl MemoryCache {
-    /// # Panics
-    ///
-    /// 内部不变量被破坏时 panic（正常输入不会触发）。
     #[must_use]
-    pub fn new(max_entries: usize, max_entry_size: u64) -> Self {
-        let capacity = NonZeroUsize::new(max_entries).unwrap_or_else(|| {
+    pub fn new(max_capacity_bytes: u64, max_entry_size: u64) -> Self {
+        let capacity = if max_capacity_bytes == 0 {
             tracing::warn!(
-                max_entries,
-                "max_entries must be > 0, falling back to default capacity of 100"
+                max_capacity_bytes,
+                "max_capacity_bytes must be > 0, falling back to default 64 MiB"
             );
-            NonZeroUsize::new(100).expect("100 is non-zero")
-        });
+            64 * 1024 * 1024
+        } else {
+            max_capacity_bytes
+        };
+        let evictions = Arc::new(AtomicU64::new(0));
+        let evictions_for_listener = Arc::clone(&evictions);
+        let data = MokaCache::builder()
+            .max_capacity(capacity)
+            .weigher(|_key: &String, entry: &Arc<CacheEntry>| {
+                u32::try_from(entry.value.len()).unwrap_or(u32::MAX).max(1)
+            })
+            .support_invalidation_closures()
+            .eviction_listener(move |_key, _value, cause| match cause {
+                RemovalCause::Size => {
+                    evictions_for_listener.fetch_add(1, Ordering::Relaxed);
+                    EvictionRecorder::new("size").record();
+                }
+                RemovalCause::Expired => {
+                    evictions_for_listener.fetch_add(1, Ordering::Relaxed);
+                    EvictionRecorder::new("expired").record();
+                }
+                RemovalCause::Explicit | RemovalCause::Replaced => {}
+            })
+            .build();
         Self {
-            data: Arc::new(RwLock::new(LruCache::new(capacity))),
-            bytes: Arc::new(AtomicI64::new(0)),
+            data,
             max_entry_size,
+            hits: Arc::new(AtomicU64::new(0)),
+            misses: Arc::new(AtomicU64::new(0)),
+            evictions,
         }
     }
-    /// 按真实驻留状态发布 `cache_entries` / `cache_memory_bytes`（调用方持有写锁）。
-    fn publish(&self, cache: &LruCache<String, CacheEntry>, delta_bytes: i64) {
-        let total = self.bytes.fetch_add(delta_bytes, Ordering::Relaxed) + delta_bytes;
-        CACHE_ENTRIES.set(i64::saturating_from(cache.len()));
-        CACHE_MEMORY_BYTES.set(total);
+
+    fn publish_gauges(&self) {
+        CACHE_ENTRIES.set(i64::saturating_from(self.data.entry_count()));
+        CACHE_MEMORY_BYTES.set(i64::saturating_from(self.data.weighted_size()));
     }
+
     fn make_key(tenant_id: &str, key: &str) -> String {
         format!("{tenant_id}:{key}")
     }
+
     /// # Errors
     ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn insert(
+    /// 单条缓存值超过 `max_entry_size` 限制时返回校验错误。
+    pub fn insert(
         &self,
         tenant_id: &str,
         key: &str,
@@ -113,71 +138,80 @@ impl MemoryCache {
             )));
         }
         let cache_key = Self::make_key(tenant_id, key);
-        let mut delta = entry_bytes(&entry);
-        let mut cache = self.data.write().await;
-        // push 返回被替换的同 key 旧值或被挤出的最久未用条目；只有后者是 LRU 驱逐。
-        if let Some((old_key, old_entry)) = cache.push(cache_key.clone(), entry) {
-            delta -= entry_bytes(&old_entry);
-            if old_key != cache_key {
-                EvictionRecorder::new("lru").record();
-            }
+        self.data.insert(cache_key, Arc::new(entry));
+        self.publish_gauges();
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn get(&self, tenant_id: &str, key: &str) -> Option<Arc<CacheEntry>> {
+        let cache_key = Self::make_key(tenant_id, key);
+        let found = self.data.get(&cache_key);
+        if found.is_some() {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
         }
-        self.publish(&cache, delta);
-        Ok(())
+        found
     }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn get(
-        &self,
-        tenant_id: &str,
-        key: &str,
-    ) -> Result<Option<CacheEntry>, mazbri_core::CoreError> {
+
+    #[must_use]
+    pub fn remove(&self, tenant_id: &str, key: &str) -> Option<Arc<CacheEntry>> {
         let cache_key = Self::make_key(tenant_id, key);
-        let mut cache = self.data.write().await;
-        Ok(cache.get(&cache_key).cloned())
+        let removed = self.data.remove(&cache_key);
+        self.publish_gauges();
+        removed
     }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn remove(&self, tenant_id: &str, key: &str) -> Result<(), mazbri_core::CoreError> {
-        let cache_key = Self::make_key(tenant_id, key);
-        let mut cache = self.data.write().await;
-        let delta = cache.pop(&cache_key).map_or(0, |old| -entry_bytes(&old));
-        self.publish(&cache, delta);
-        Ok(())
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn clear_tenant(&self, tenant_id: &str) -> Result<(), mazbri_core::CoreError> {
+
+    pub fn clear_tenant(&self, tenant_id: &str) {
         let prefix = format!("{tenant_id}:");
-        let mut cache = self.data.write().await;
-        let keys_to_remove: Vec<String> = cache
-            .iter()
-            .filter(|(k, _)| k.starts_with(&prefix))
-            .map(|(k, _)| k.clone())
-            .collect();
-        let mut delta = 0;
-        for key in keys_to_remove {
-            if let Some(old) = cache.pop(&key) {
-                delta -= entry_bytes(&old);
-            }
-        }
-        self.publish(&cache, delta);
-        Ok(())
+        let _ = self
+            .data
+            .invalidate_entries_if(move |k, _| k.starts_with(&prefix));
+        self.data.run_pending_tasks();
+        self.publish_gauges();
     }
-    pub async fn clear_all(&self) {
-        let mut cache = self.data.write().await;
-        cache.clear();
-        self.bytes.store(0, Ordering::Relaxed);
+
+    pub fn clear_all(&self) {
+        self.data.invalidate_all();
+        self.data.run_pending_tasks();
         CACHE_ENTRIES.set(0);
         CACHE_MEMORY_BYTES.set(0);
     }
-    pub async fn len(&self) -> usize {
-        self.data.read().await.len()
+
+    #[must_use]
+    pub fn entry_count(&self) -> u64 {
+        self.data.entry_count()
     }
-    pub async fn is_empty(&self) -> bool {
-        self.data.read().await.is_empty()
+
+    #[must_use]
+    pub fn weighted_size(&self) -> u64 {
+        self.data.weighted_size()
+    }
+
+    #[must_use]
+    pub fn hit_count(&self) -> u64 {
+        self.hits.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub fn miss_count(&self) -> u64 {
+        self.misses.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub fn eviction_count(&self) -> u64 {
+        self.evictions.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.data.run_pending_tasks();
+        usize::try_from(self.data.entry_count()).unwrap_or(usize::MAX)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }

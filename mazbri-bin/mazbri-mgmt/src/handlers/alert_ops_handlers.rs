@@ -3,9 +3,7 @@ use super::AppState;
 use crate::audit::{AuditAction, AuditResourceType, create_audit_log, extract_client_ip};
 use crate::middleware::auth::{AdminClaims, extract_user_id};
 use crate::response::ApiResponse;
-use crate::services::alert_ops::{
-    self as svc, AlertOpsError, InhibitInput, SilenceInput,
-};
+use crate::services::alert_ops::{self as svc, AlertOpsError, InhibitInput, SilenceInput};
 use axum::{
     Extension, Json,
     extract::{ConnectInfo, Path, State},
@@ -53,7 +51,13 @@ fn write_context(
     })
 }
 
-fn audit(state: &AppState, ctx: &WriteContext, action: AuditAction, id: Uuid, details: serde_json::Value) {
+fn audit(
+    state: &AppState,
+    ctx: &WriteContext,
+    action: AuditAction,
+    id: Uuid,
+    details: serde_json::Value,
+) {
     state.audit.log(create_audit_log(
         ctx.operator_id,
         action,
@@ -130,7 +134,13 @@ pub async fn delete_silence(
     };
     match svc::delete_silence(&state.admin_db, id).await {
         Ok(()) => {
-            audit(&state, &ctx, AuditAction::AlertSilenceDelete, id, serde_json::json!({}));
+            audit(
+                &state,
+                &ctx,
+                AuditAction::AlertSilenceDelete,
+                id,
+                serde_json::json!({}),
+            );
             ApiResponse::ok(serde_json::json!({"id": id})).into_response()
         }
         Err(e) => e.into_response(),
@@ -239,7 +249,13 @@ pub async fn delete_inhibit(
     };
     match svc::delete_inhibit(&state.admin_db, id).await {
         Ok(()) => {
-            audit(&state, &ctx, AuditAction::AlertInhibitDelete, id, serde_json::json!({}));
+            audit(
+                &state,
+                &ctx,
+                AuditAction::AlertInhibitDelete,
+                id,
+                serde_json::json!({}),
+            );
             ApiResponse::ok(serde_json::json!({"id": id})).into_response()
         }
         Err(e) => e.into_response(),

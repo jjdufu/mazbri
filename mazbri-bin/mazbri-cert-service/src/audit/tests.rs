@@ -41,7 +41,7 @@ async fn broken() -> Response {
 }
 
 fn signer() -> ActorSigner {
-    ActorSigner::from_seed(&[3u8; 32], ISSUER_MGMT)
+    ActorSigner::hmac_v2("test-master", ISSUER_MGMT)
 }
 
 fn admin_table() -> Arc<TokenTable> {
@@ -56,11 +56,7 @@ fn harness(mode: ActorMode) -> (Router, Arc<MemoryStore>, AuditWriterHandle) {
     harness_with(
         mode,
         admin_table(),
-        Some(ActorVerifier::new(
-            AUDIENCE_CERT,
-            signer().ed25519_verifying_key(),
-            &[],
-        )),
+        Some(ActorVerifier::new(AUDIENCE_CERT, &["test-master"])),
     )
 }
 
@@ -309,7 +305,7 @@ async fn strict_service_renew_without_actor_is_system_not_rejected() {
     let (app, store, handle) = harness_with(
         ActorMode::Strict,
         service_table(),
-        Some(ActorVerifier::new(AUDIENCE_CERT, None, &["example-master"])),
+        Some(ActorVerifier::new(AUDIENCE_CERT, &["example-master"])),
     );
     let renew = Request::builder()
         .method("POST")
@@ -333,7 +329,7 @@ async fn strict_unknown_caller_still_rejected_on_mgmt_only() {
     let (app, _, _) = harness_with(
         ActorMode::Strict,
         service_table(),
-        Some(ActorVerifier::new(AUDIENCE_CERT, None, &["example-master"])),
+        Some(ActorVerifier::new(AUDIENCE_CERT, &["example-master"])),
     );
     let revoke = Request::builder()
         .method("POST")
@@ -345,8 +341,8 @@ async fn strict_unknown_caller_still_rejected_on_mgmt_only() {
 }
 
 #[tokio::test]
-async fn strict_rejects_invalid_and_treats_v1_without_key_as_absent() {
-    let verifier = ActorVerifier::new(AUDIENCE_CERT, None, &["example-master"]);
+async fn strict_accepts_v2_and_rejects_malformed_or_legacy_v1() {
+    let verifier = ActorVerifier::new(AUDIENCE_CERT, &["example-master"]);
     let (app, _, _) = harness_with(ActorMode::Strict, service_table(), Some(verifier));
     let v2 = ActorSigner::hmac_v2("example-master", ISSUER_MGMT).sign(
         AUDIENCE_CERT,
@@ -365,36 +361,23 @@ async fn strict_rejects_invalid_and_treats_v1_without_key_as_absent() {
         .body(Body::empty())
         .expect("req");
     assert_eq!(call(&app, bad).await, StatusCode::UNAUTHORIZED);
-    // 未配置 v1 公钥：v1 声明无法验证，等同缺少声明。非 mgmt-only 路由（/verify）放行，
-    // 声明内容不被信任；mgmt-only 路由（/issue、/revoke）仍要求有效声明。
-    let v1_verify = signer().sign(AUDIENCE_CERT, &admin(), "POST", "/verify");
-    let legacy_shared = Request::builder()
-        .method("POST")
-        .uri("/verify")
-        .header(header::AUTHORIZATION, "Bearer svc")
-        .header("x-test-valid", "1")
-        .header(ACTOR_HEADER, v1_verify)
-        .body(Body::empty())
-        .expect("req");
-    assert_eq!(call(&app, legacy_shared).await, StatusCode::OK);
-    let v1_issue = signer().sign(AUDIENCE_CERT, &admin(), "POST", "/issue");
-    let legacy_issue = Request::builder()
-        .method("POST")
-        .uri("/issue")
-        .header(header::AUTHORIZATION, "Bearer svc")
-        .header(ACTOR_HEADER, v1_issue)
-        .body(Body::empty())
-        .expect("req");
-    assert_eq!(call(&app, legacy_issue).await, StatusCode::UNAUTHORIZED);
-    let v1 = signer().sign(AUDIENCE_CERT, &admin(), "POST", "/revoke/c-4");
-    let legacy = Request::builder()
-        .method("POST")
-        .uri("/revoke/c-4")
-        .header(header::AUTHORIZATION, "Bearer svc")
-        .header(ACTOR_HEADER, v1)
-        .body(Body::empty())
-        .expect("req");
-    assert_eq!(call(&app, legacy).await, StatusCode::UNAUTHORIZED);
+    // 已下线的 v1. 声明一律视为畸形声明并拒绝。
+    let legacy_v1 = format!("v1.e30.{}", "A".repeat(86));
+    for (uri, extra_hdr) in [("/verify", true), ("/issue", false), ("/revoke/c-4", false)] {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::AUTHORIZATION, "Bearer svc")
+            .header(ACTOR_HEADER, &legacy_v1);
+        if extra_hdr {
+            req = req.header("x-test-valid", "1");
+        }
+        assert_eq!(
+            call(&app, req.body(Body::empty()).expect("req")).await,
+            StatusCode::UNAUTHORIZED,
+            "{uri}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -402,7 +385,7 @@ async fn strict_requires_claim_for_service_revoke_but_not_own_renew() {
     let (app, store, handle) = harness_with(
         ActorMode::Strict,
         service_table(),
-        Some(ActorVerifier::new(AUDIENCE_CERT, None, &["example-master"])),
+        Some(ActorVerifier::new(AUDIENCE_CERT, &["example-master"])),
     );
     let revoke = Request::builder()
         .method("POST")

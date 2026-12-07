@@ -59,23 +59,76 @@ macro_rules! run_tarpc_server {
 }
 #[macro_export]
 macro_rules! _serve_tarpc_listener {
-    ($stream:expr, $service:expr, $semaphore:expr, $serve_fn:expr) => {
-        { $stream .filter_map(| r | async move { match r { Ok(channel) => {
-        tracing::info!("tarpc server accepted transport channel"); Some(channel) }
-        Err(error) => { tracing::warn!(error = % error,
-        "tarpc server dropped failed transport"); None } } }).map(move | channel | { let
-        service = $service .clone(); let semaphore = $semaphore .clone(); let serve_fn =
-        $serve_fn .clone(); async move { let permit = match semaphore.acquire_owned().
-        await { Ok(p) => p, Err(e) => {
-        tracing::warn!("Semaphore closed, dropping connection: {}", e); return; } };
-        tracing::info!("tarpc server spawning channel task"); let response_stream =
-        serve_fn(service, channel); tokio::spawn(async move { let _permit = permit;
-        tracing::info!("tarpc server response stream started"); response_stream
-        .for_each(| response | async move {
-        tokio::spawn($crate::panic_policy::recoverable(response)); }). await;
-        tracing::info!("tarpc server response stream completed"); }); } }).for_each(| fut
-        | async move { fut. await; }). await }
-    };
+    ($stream:expr, $service:expr, $semaphore:expr, $serve_fn:expr) => {{
+        const MAX_INFLIGHT_PER_CONNECTION: usize = 256;
+        const MAX_INFLIGHT_GLOBAL: usize = 2048;
+        let global_inflight =
+            std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_INFLIGHT_GLOBAL));
+        $stream
+            .filter_map(|r| async move {
+                match r {
+                    Ok(channel) => {
+                        tracing::info!("tarpc server accepted transport channel");
+                        Some(channel)
+                    }
+                    Err(error) => {
+                        tracing::warn!(error = %error, "tarpc server dropped failed transport");
+                        None
+                    }
+                }
+            })
+            .map(move |channel| {
+                let service = $service.clone();
+                let semaphore = $semaphore.clone();
+                let serve_fn = $serve_fn.clone();
+                let global_inflight = std::sync::Arc::clone(&global_inflight);
+                async move {
+                    let permit = match semaphore.acquire_owned().await {
+                        Ok(p) => p,
+                        Err(e) => {
+                            tracing::warn!("Semaphore closed, dropping connection: {}", e);
+                            return;
+                        }
+                    };
+                    tracing::info!("tarpc server spawning channel task");
+                    let response_stream = serve_fn(service, channel);
+                    let conn_inflight = std::sync::Arc::new(tokio::sync::Semaphore::new(
+                        MAX_INFLIGHT_PER_CONNECTION,
+                    ));
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        tracing::info!("tarpc server response stream started");
+                        response_stream
+                            .for_each(|response| {
+                                let conn_inflight = std::sync::Arc::clone(&conn_inflight);
+                                let global_inflight = std::sync::Arc::clone(&global_inflight);
+                                async move {
+                                    let Ok(conn_permit) = conn_inflight.acquire_owned().await
+                                    else {
+                                        return;
+                                    };
+                                    let Ok(global_permit) = global_inflight.acquire_owned().await
+                                    else {
+                                        return;
+                                    };
+                                    let response = async move {
+                                        let _conn_permit = conn_permit;
+                                        let _global_permit = global_permit;
+                                        response.await
+                                    };
+                                    tokio::spawn($crate::panic_policy::recoverable(response));
+                                }
+                            })
+                            .await;
+                        tracing::info!("tarpc server response stream completed");
+                    });
+                }
+            })
+            .for_each(|fut| async move {
+                fut.await;
+            })
+            .await
+    }};
 }
 #[cfg(test)]
 mod tests {

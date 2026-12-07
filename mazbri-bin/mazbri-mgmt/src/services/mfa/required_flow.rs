@@ -75,7 +75,10 @@ pub async fn required_setup(params: RequiredSetupParams<'_>) -> axum::response::
         &claims.sub,
         user_id,
         &state.role,
-        state.auth_epoch,
+        crate::middleware::admin_token::SessionEpochs {
+            auth_epoch: state.auth_epoch,
+            revoked_epoch: state.revoked_epoch,
+        },
         &stage_binding,
         params.jwt_secret,
     ) else {
@@ -173,6 +176,51 @@ async fn load_required_enable_state(
     Ok((state, encrypted_secret))
 }
 
+async fn reload_and_verify_required_enable_session(
+    pool: &PgPool,
+    user_id: uuid::Uuid,
+    expected_epochs: crate::middleware::admin_token::SessionEpochs,
+) -> Result<crate::repositories::admin::AdminSessionStateRow, Box<axum::response::Response>> {
+    let session_state =
+        match crate::repositories::admin::get_admin_session_state(pool, user_id).await {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                crate::audit::set_failure_reason("session_stale");
+                crate::audit::mark_security_event();
+                return Err(Box::new(ApiResponse::err(
+                    StatusCode::UNAUTHORIZED,
+                    mazbri_i18n::mfa::invalid_temp_token(),
+                )));
+            }
+            Err(error) => {
+                error!("Database error rechecking account after required MFA enable: {error}");
+                return Err(Box::new(ApiResponse::err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    mazbri_i18n::mfa::database_error(),
+                )));
+            }
+        };
+    let now_dt = chrono::Utc::now();
+    let locked = session_state.role != crate::middleware::auth::ROLE_SUPER_ADMIN
+        && session_state
+            .locked_until
+            .is_some_and(|until| until > now_dt);
+    if !session_state.is_active
+        || locked
+        || session_state.force_password_reset
+        || session_state.auth_epoch != expected_epochs.auth_epoch
+        || session_state.revoked_epoch != expected_epochs.revoked_epoch
+    {
+        crate::audit::set_failure_reason("session_stale");
+        crate::audit::mark_security_event();
+        return Err(Box::new(ApiResponse::err(
+            StatusCode::UNAUTHORIZED,
+            mazbri_i18n::mfa::invalid_temp_token(),
+        )));
+    }
+    Ok(session_state)
+}
+
 pub async fn required_enable(params: RequiredEnableParams<'_>) -> axum::response::Response {
     let pool = params.pool;
     let (claims, user_id) = match authenticate_stage_token(
@@ -211,51 +259,19 @@ pub async fn required_enable(params: RequiredEnableParams<'_>) -> axum::response
     let issued_at = chrono::Utc::now().timestamp();
     let changed_at =
         chrono::DateTime::from_timestamp(issued_at, 0).unwrap_or_else(chrono::Utc::now);
-    let new_epoch =
+    let new_epochs =
         match write_required_enable(params.redis, pool, consumed, user_id, step_at, changed_at)
             .await
         {
-            Ok(epoch) => epoch,
+            Ok(epochs) => epochs,
             Err(response) => return *response,
         };
     crate::middleware::auth::invalidate_admin_subject_state(params.redis, user_id).await;
-    let session_state = match crate::repositories::admin::get_admin_session_state(pool, user_id)
-        .await
-    {
-        Ok(Some(row)) => row,
-        Ok(None) => {
-            crate::audit::set_failure_reason("session_stale");
-            crate::audit::mark_security_event();
-            return ApiResponse::err(
-                StatusCode::UNAUTHORIZED,
-                mazbri_i18n::mfa::invalid_temp_token(),
-            );
-        }
-        Err(error) => {
-            error!("Database error rechecking account after required MFA enable: {error}");
-            return ApiResponse::err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
-            );
-        }
-    };
-    let now_dt = chrono::Utc::now();
-    let locked = session_state.role != crate::middleware::auth::ROLE_SUPER_ADMIN
-        && session_state
-            .locked_until
-            .is_some_and(|until| until > now_dt);
-    if !session_state.is_active
-        || locked
-        || session_state.force_password_reset
-        || session_state.auth_epoch != new_epoch
-    {
-        crate::audit::set_failure_reason("session_stale");
-        crate::audit::mark_security_event();
-        return ApiResponse::err(
-            StatusCode::UNAUTHORIZED,
-            mazbri_i18n::mfa::invalid_temp_token(),
-        );
-    }
+    let session_state =
+        match reload_and_verify_required_enable_session(pool, user_id, new_epochs).await {
+            Ok(row) => row,
+            Err(response) => return *response,
+        };
     let _ = state.role;
     finish_required_enable(FinishRequiredEnable {
         params: &params,
@@ -264,7 +280,10 @@ pub async fn required_enable(params: RequiredEnableParams<'_>) -> axum::response
         user_id,
         username: session_state.username,
         role: session_state.role,
-        auth_epoch: session_state.auth_epoch,
+        epochs: crate::middleware::admin_token::SessionEpochs {
+            auth_epoch: session_state.auth_epoch,
+            revoked_epoch: session_state.revoked_epoch,
+        },
         created_at: state.created_at,
         issued_at,
     })
@@ -278,7 +297,7 @@ struct FinishRequiredEnable<'a> {
     user_id: uuid::Uuid,
     username: String,
     role: String,
-    auth_epoch: i64,
+    epochs: crate::middleware::admin_token::SessionEpochs,
     created_at: chrono::DateTime<chrono::Utc>,
     issued_at: i64,
 }
@@ -296,13 +315,14 @@ async fn finish_required_enable(args: FinishRequiredEnable<'_>) -> axum::respons
     let session_claims = crate::middleware::auth::AdminClaims {
         sub: args.username.clone(),
         role: args.role.clone(),
-        auth_epoch: args.auth_epoch,
+        auth_epoch: args.epochs.auth_epoch,
+        revoked_epoch: args.epochs.revoked_epoch,
         ..args.claims.clone()
     };
     let resigned = match resign_bound_session(
         args.pool,
         &session_claims,
-        args.auth_epoch,
+        args.epochs,
         args.params.jwt_secret,
         args.params.jwt_expiration_secs,
         sxp,

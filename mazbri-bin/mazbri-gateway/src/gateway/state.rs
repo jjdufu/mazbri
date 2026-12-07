@@ -98,6 +98,8 @@ pub struct ProxyState {
     pub channel_ratelimiter: Arc<ChannelRateLimitEngine>,
     pub crypto_state: TenantCryptoState,
     pub services_config: crate::config::ServicesConfig,
+    pub fallback_store_semaphore: Arc<tokio::sync::Semaphore>,
+    pub cache_populate_semaphore: Arc<tokio::sync::Semaphore>,
 }
 impl ProxyState {
     /// # Errors
@@ -114,13 +116,14 @@ impl ProxyState {
             .time_to_live(std::time::Duration::from_secs(3))
             .build();
         let redis = init.redis;
-        let idempotency = super::idempotency::IdempotencyManager::new(redis.clone());
         let crypto_state = TenantCryptoState::new(
             init.db.clone(),
             redis.clone(),
             init.cert_service_url,
             init.cert_service_token,
         )?;
+        let idempotency =
+            super::idempotency::IdempotencyManager::new(redis.clone(), crypto_state.clone());
         let (cbpro_observation_tx, cbpro_observation_rx) = if init.cbpro_ext_client.is_some() {
             let (tx, rx) = tokio::sync::mpsc::channel(1024);
             (Some(tx), Some(rx))
@@ -150,6 +153,8 @@ impl ProxyState {
             channel_ratelimiter,
             crypto_state,
             services_config: init.services_config,
+            fallback_store_semaphore: Arc::new(tokio::sync::Semaphore::new(64)),
+            cache_populate_semaphore: Arc::new(tokio::sync::Semaphore::new(64)),
         };
         spawn_l1_invalidation_listener(&state);
         if let Err(error) = state.crypto_state.warm_start().await {

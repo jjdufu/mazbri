@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { saveAs } from "file-saver";
 import { Loader2 } from "lucide-react";
 import { exportConfigs, fetchServiceList } from "@/api/config-center";
 import { FormField, FormModal } from "@/components/ui";
 import { useT } from "@/locales";
+import { downloadBinary } from "@/utils/archive";
 import { formatDisplayDateYmd } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { logger } from "@/utils/sys/logger";
@@ -81,7 +81,7 @@ export function ExportConfigModal({
       const suffix =
         selected.length > 0 ? `-${selected.slice(0, 2).join("-")}` : "-all";
       const filename = `configs${suffix}-${timestamp}.zip`;
-      saveAs(blob, filename);
+      downloadBinary(filename, blob, blob.type || "application/zip");
       showSuccessToast(t("configCenter.exportDialog.messages.exportSuccess"));
       onClose();
       onSuccess();

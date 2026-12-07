@@ -250,8 +250,8 @@ mod tests {
     use crate::types::{ExecuteMode, ExecuteOptions, InvokeInput};
     use mazbri_core::channel_egress::{ADAPTER_JOB_POLL, ChannelEgressSpec, JobPollSpec};
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -345,7 +345,7 @@ mod tests {
         let mut input = invoke_input(payload, spec);
         Arc::make_mut(&mut input.spec).base_url = base.clone();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let ssrf = SsrfChecker::with_allow_private(true);
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
         let auth = auth_empty();
         let pipeline_keys = crate::crypto_pipeline::PipelineKeys::empty();
         let registry = mazbri_crypto::AlgorithmRegistry::global();

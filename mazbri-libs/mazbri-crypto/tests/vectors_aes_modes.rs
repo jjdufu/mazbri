@@ -1,8 +1,8 @@
 //! AES-CBC / CTR / CFB 向量（NIST SP 800-38A）与 `require_mac_for`。
 
 use mazbri_crypto::{
-    decrypt_cfb, encrypt_cfb, require_mac_for, AlgorithmId, AlgorithmRegistry, BlockCipher,
-    CfbParams, KeyPurpose, KeyRef, SymmetricAlgorithm,
+    AlgorithmId, AlgorithmRegistry, BlockCipher, CfbParams, KeyPurpose, KeyRef, SymmetricAlgorithm,
+    decrypt_cfb, encrypt_cfb, require_mac_for,
 };
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -132,9 +132,7 @@ fn aes256_modes_roundtrip() {
     let pt = unhex("6bc1bee22e409f96e93d7e117393172a");
     let registry = AlgorithmRegistry::default_registry();
 
-    let cbc = registry
-        .block_cipher(AlgorithmId::Aes256Cbc)
-        .expect("cbc");
+    let cbc = registry.block_cipher(AlgorithmId::Aes256Cbc).expect("cbc");
     let ct = cbc.encrypt(&data_key(&key), &iv, &pt).expect("enc");
     assert_eq!(
         ct,
@@ -142,16 +140,12 @@ fn aes256_modes_roundtrip() {
     );
     assert_eq!(cbc.decrypt(&data_key(&key), &iv, &ct).expect("dec"), pt);
 
-    let ctr = registry
-        .block_cipher(AlgorithmId::Aes256Ctr)
-        .expect("ctr");
+    let ctr = registry.block_cipher(AlgorithmId::Aes256Ctr).expect("ctr");
     let ct = ctr.encrypt(&data_key(&key), &ctr_iv, &pt).expect("enc");
     assert_eq!(ct, unhex("601ec313775789a5b7a7f504bbf3d228"));
     assert_eq!(ctr.decrypt(&data_key(&key), &ctr_iv, &ct).expect("dec"), pt);
 
-    let cfb = registry
-        .block_cipher(AlgorithmId::Aes256Cfb)
-        .expect("cfb");
+    let cfb = registry.block_cipher(AlgorithmId::Aes256Cfb).expect("cfb");
     let ct = cfb.encrypt(&data_key(&key), &iv, &pt).expect("enc");
     assert_eq!(ct, unhex("dc7e84bfda79164b7ecd8486985d3860"));
     assert_eq!(cfb.decrypt(&data_key(&key), &iv, &ct).expect("dec"), pt);

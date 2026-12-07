@@ -45,7 +45,11 @@ import {
   CALL_MONITOR_UNIVERSE_SIZE,
   callMonitorCatalogFor,
 } from "@/list-catalog";
-import { useT } from "@/locales";
+import { $t, useT } from "@/locales";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import type {
   CallHistogramQuery,
   CallHistogramResponse,
@@ -290,8 +294,8 @@ export function CallMonitorPanel({
 
   const lastBrushRef = useRef<TimeRangeValue | null>(null);
   const autoOpenedSeedRef = useRef(false);
-  const logSeqRef = useRef(0);
-  const histSeqRef = useRef(0);
+  const logReq = useAbortableRequest();
+  const histReq = useAbortableRequest();
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -398,8 +402,8 @@ export function CallMonitorPanel({
       reqQ: string,
       reqFilters: readonly ListFilter[],
     ) => {
-      const logSeq = ++logSeqRef.current;
-      const histSeq = ++histSeqRef.current;
+      const logHandle = logReq.begin();
+      const histHandle = histReq.begin();
 
       setLoading(true);
       setHistogramLoading(true);
@@ -407,24 +411,26 @@ export function CallMonitorPanel({
       const histPromise = fetchCallHistogram(
         mode,
         buildHistogramQuery(reqQ, reqFilters),
+        histHandle.signal,
       )
         .then((res) => {
-          if (histSeq !== histSeqRef.current) return;
+          if (!histHandle.isCurrent()) return;
           setHistogram(res);
         })
-        .catch(() => {
-          if (histSeq !== histSeqRef.current) return;
-          showErrorToast(t("ops.calls.histogram.loadFailed"));
+        .catch((error) => {
+          if (!histHandle.isCurrent() || isRequestCancelled(error)) return;
+          showErrorToast($t("ops.calls.histogram.loadFailed"));
         })
         .finally(() => {
-          if (histSeq === histSeqRef.current) setHistogramLoading(false);
+          if (histHandle.isCurrent()) setHistogramLoading(false);
         });
 
       const logsPromise = fetchLogs(
         buildQuery(reqPage, reqPageSize, reqQ, reqFilters),
+        logHandle.signal,
       )
         .then(async (response) => {
-          if (logSeq !== logSeqRef.current) return;
+          if (!logHandle.isCurrent()) return;
           const rows = response.data || [];
           const respTotal = response.total || 0;
           const respTotalPages =
@@ -440,8 +446,9 @@ export function CallMonitorPanel({
             setPage(safePage);
             const retry = await fetchLogs(
               buildQuery(safePage, reqPageSize, reqQ, reqFilters),
+              logHandle.signal,
             );
-            if (logSeq !== logSeqRef.current) return;
+            if (!logHandle.isCurrent()) return;
             setTableData(retry.data || []);
             setTotal(retry.total || 0);
             setTotalPages(
@@ -473,17 +480,17 @@ export function CallMonitorPanel({
             setCurrentDetail(rows[0]!);
           }
         })
-        .catch(() => {
-          if (logSeq !== logSeqRef.current) return;
-          showErrorToast(t("common.table.fetchFailed"));
+        .catch((error) => {
+          if (!logHandle.isCurrent() || isRequestCancelled(error)) return;
+          showErrorToast($t("common.table.fetchFailed"));
         })
         .finally(() => {
-          if (logSeq === logSeqRef.current) setLoading(false);
+          if (logHandle.isCurrent()) setLoading(false);
         });
 
       await Promise.all([histPromise, logsPromise]);
     },
-    [mode, buildHistogramQuery, buildQuery, fetchLogs, initialSeedFilters, t],
+    [mode, buildHistogramQuery, buildQuery, fetchLogs, initialSeedFilters, logReq, histReq],
   );
 
   useEffect(() => {

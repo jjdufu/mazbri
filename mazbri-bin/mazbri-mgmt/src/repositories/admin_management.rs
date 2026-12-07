@@ -180,9 +180,9 @@ pub async fn find_by_id(pool: &PgPool, id: uuid::Uuid) -> Result<Option<AdminRow
         admin_columns!(),
         " FROM admin_users WHERE id = $1"
     ))
-        .bind(id)
-        .fetch_optional(pool)
-        .await
+    .bind(id)
+    .fetch_optional(pool)
+    .await
 }
 /// # Errors
 ///
@@ -274,6 +274,7 @@ pub struct AdminUpdate<'a> {
     pub mfa_required: Option<bool>,
     pub force_password_reset: Option<bool>,
     pub bump_epoch: bool,
+    pub bump_revoked_epoch: bool,
 }
 
 /// # Errors
@@ -288,11 +289,15 @@ pub async fn update_admin(pool: &PgPool, update: AdminUpdate<'_>) -> Result<Admi
         mfa_required,
         force_password_reset,
         bump_epoch,
+        bump_revoked_epoch,
     } = update;
     let mut builder: QueryBuilder<_> =
         QueryBuilder::new("UPDATE admin_users SET updated_at = NOW()");
     if bump_epoch {
         builder.push(", auth_epoch = auth_epoch + 1");
+    }
+    if bump_revoked_epoch {
+        builder.push(", revoked_epoch = revoked_epoch + 1");
     }
     if let Some(v) = display_name {
         builder.push(", display_name = ");
@@ -340,7 +345,7 @@ pub async fn update_password(
     force_password_reset: Option<bool>,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar::<_, bool>(
-        "UPDATE admin_users SET password_hash = $1, password_changed_at = NOW(), force_password_reset = COALESCE($3, force_password_reset), auth_epoch = auth_epoch + 1, updated_at = NOW() WHERE id = $2 RETURNING force_password_reset",
+        "UPDATE admin_users SET password_hash = $1, password_changed_at = NOW(), force_password_reset = COALESCE($3, force_password_reset), auth_epoch = auth_epoch + 1, revoked_epoch = revoked_epoch + 1, updated_at = NOW() WHERE id = $2 RETURNING force_password_reset",
     )
     .bind(password_hash)
     .bind(id)
@@ -357,7 +362,7 @@ pub async fn update_status(
     is_active: bool,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE admin_users SET is_active = $1, auth_epoch = CASE WHEN is_active IS DISTINCT FROM $1 THEN auth_epoch + 1 ELSE auth_epoch END, updated_at = NOW() WHERE id = $2",
+        "UPDATE admin_users SET is_active = $1, auth_epoch = CASE WHEN is_active IS DISTINCT FROM $1 THEN auth_epoch + 1 ELSE auth_epoch END, revoked_epoch = CASE WHEN is_active IS DISTINCT FROM $1 THEN revoked_epoch + 1 ELSE revoked_epoch END, updated_at = NOW() WHERE id = $2",
     )
         .bind(is_active)
         .bind(id)
@@ -380,6 +385,7 @@ pub async fn reset_mfa(pool: &PgPool, id: uuid::Uuid) -> Result<(), sqlx::Error>
             mfa_changed_at = NOW(),
             mfa_backup_codes_version = mfa_backup_codes_version + 1,
             auth_epoch = auth_epoch + 1,
+            revoked_epoch = revoked_epoch + 1,
             mfa_attempts = 0,
             mfa_locked_until = NULL,
             updated_at = NOW()

@@ -174,16 +174,77 @@ pub async fn configure_auto_renewal_proxy(
     if let Err(error) = require_license_issuance(&state).await {
         return error.into_response();
     }
+    let (parts, body) = request.into_parts();
+    let body_bytes = match read_proxy_body(body).await {
+        Ok(bytes) => bytes,
+        Err(response) => return (*response).into_response(),
+    };
+    if serde_json::from_slice::<serde_json::Value>(&body_bytes).is_err() {
+        return ApiError::validation("请求体不是合法 JSON".to_string()).into_response();
+    }
     let config = get_cert_proxy_config(&state);
-    proxy_request(
+    match lookup_certificate(&state.cert_http_client, &config, id).await {
+        CertificateLookup::Present => {}
+        CertificateLookup::Missing => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                axum::Json(serde_json::json!({
+                    "success": false,
+                    "error": "certificate not found",
+                })),
+            )
+                .into_response();
+        }
+        CertificateLookup::Unavailable => {
+            return (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(serde_json::json!({
+                    "success": false,
+                    "error": "证书服务不可用",
+                })),
+            )
+                .into_response();
+        }
+    }
+    if let Err(response) = crate::handlers::mfa_guard::require_category(
+        &state,
+        &claims,
+        crate::services::mfa::Category::Certificate,
+    )
+    .await
+    {
+        return (*response).into_response();
+    }
+    let client_ip = extract_client_ip(&parts.headers, Some(addr));
+    let audit_details = enrich_audit_details(
+        parse_json_body(&body_bytes),
+        client_ip.as_deref(),
+        |details| {
+            details.insert("certificate_id".to_string(), json!(id));
+        },
+    );
+    let response = proxy_request(
         &state.cert_http_client,
         &config,
-        request,
+        Request::from_parts(parts, axum::body::Body::from(body_bytes)),
         &format!("/certificates/{id}/auto-renewal"),
         Method::PUT,
         Some(addr),
     )
-    .await
+    .await;
+    if response.status().is_success()
+        && let Ok(audit_user_id) = extract_user_id(&claims)
+    {
+        state.audit.log(create_audit_log(
+            audit_user_id,
+            AuditAction::CertificateAutoRenewalUpdate,
+            AuditResourceType::Certificate,
+            Some(id.to_string()),
+            Some(audit_details),
+            client_ip,
+        ));
+    }
+    response
 }
 proxy_handler_with_audit! {
     name = renew_certificate_proxy, method = Method::POST, path = "/renew/{}", path_param

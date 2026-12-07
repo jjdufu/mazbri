@@ -11,8 +11,12 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tarpc::context::Context;
 use uuid::Uuid;
+
+const TENANT_CACHE_MAX_CAPACITY: u64 = 10_000;
+const TENANT_CACHE_TTL_SECS: u64 = 20;
 
 fn auth_error_to_rpc(err: &AuthError) -> RpcError {
     match err {
@@ -46,6 +50,7 @@ fn db_error_to_rpc(msg: &str) -> RpcError {
 pub struct AuthTarpcService {
     platform_db: Arc<PgPool>,
     auth_service: Arc<AuthServiceInner>,
+    tenant_cache: moka::sync::Cache<Uuid, TenantContext>,
 }
 
 impl AuthTarpcService {
@@ -63,10 +68,19 @@ impl AuthTarpcService {
             Arc::clone(&platform_db),
             config,
         ));
+        let tenant_cache = moka::sync::Cache::builder()
+            .max_capacity(TENANT_CACHE_MAX_CAPACITY)
+            .time_to_live(Duration::from_secs(TENANT_CACHE_TTL_SECS))
+            .build();
         Self {
             platform_db,
             auth_service,
+            tenant_cache,
         }
+    }
+
+    pub fn invalidate_all_tenant_cache(&self) {
+        self.tenant_cache.invalidate_all();
     }
 
     pub fn ip_whitelist(&self) -> Arc<mazbri_auth::IpWhitelist> {
@@ -77,12 +91,26 @@ impl AuthTarpcService {
         Arc::clone(self.auth_service.api_key_validator())
     }
 
-    async fn get_tenant_context_from_db(
+    async fn get_tenant_context_cached(
         &self,
         tenant_id: &str,
     ) -> Result<Option<TenantContext>, String> {
         let uuid = Uuid::parse_str(tenant_id)
             .map_err(|e| format!("Invalid tenant ID format '{tenant_id}': {e}"))?;
+        if let Some(ctx) = self.tenant_cache.get(&uuid) {
+            return Ok(Some(ctx));
+        }
+        let ctx = self.get_tenant_context_from_db(uuid).await?;
+        if let Some(ref found) = ctx {
+            self.tenant_cache.insert(uuid, found.clone());
+        }
+        Ok(ctx)
+    }
+
+    async fn get_tenant_context_from_db(
+        &self,
+        uuid: Uuid,
+    ) -> Result<Option<TenantContext>, String> {
         let row = sqlx::query(
             "SELECT id, name, enabled, created_at
              FROM tenants WHERE id = $1",
@@ -115,7 +143,7 @@ impl AuthTarpcService {
         client_ip: Option<IpAddr>,
     ) -> Result<TenantContext, RpcError> {
         let tenant_id_str = tenant_uuid.to_string();
-        let ctx = match self.get_tenant_context_from_db(&tenant_id_str).await {
+        let ctx = match self.get_tenant_context_cached(&tenant_id_str).await {
             Ok(Some(ctx)) => ctx,
             Ok(None) => {
                 return Err(RpcError::NotFound {
@@ -231,7 +259,7 @@ impl AuthService for AuthTarpcService {
         _context: Context,
         req: GetTenantInfoRequest,
     ) -> GetTenantInfoResponse {
-        match self.get_tenant_context_from_db(&req.tenant_id).await {
+        match self.get_tenant_context_cached(&req.tenant_id).await {
             Ok(Some(ctx)) => GetTenantInfoResponse {
                 tenant: Some(ctx),
                 quota: None,
@@ -261,7 +289,7 @@ impl AuthService for AuthTarpcService {
         let recorder = KeyValidationRecorder::new("api_key");
         let _timer = recorder.start_timer();
         let started_at = std::time::Instant::now();
-        tracing::info!(
+        tracing::debug!(
             api_key_prefix = %req.api_key.split('_').nth(1).unwrap_or("invalid"),
             "Auth tarpc validate_api_key request received"
         );
@@ -291,7 +319,7 @@ impl AuthService for AuthTarpcService {
                         error: Some(rpc_err),
                     };
                 }
-                tracing::info!(
+                tracing::debug!(
                     tenant_id = %key_auth.tenant_id,
                     api_key_prefix = %key_auth.api_key_prefix,
                     elapsed_ms = started_at.elapsed().as_millis(),
@@ -341,5 +369,131 @@ impl AuthService for AuthTarpcService {
             service: "auth-service".to_string(),
             timestamp: Utc::now().timestamp(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_service() -> AuthTarpcService {
+        let db =
+            PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool");
+        let cfg = mazbri_auth::AuthServiceConfig {
+            enable_ip_whitelist: false,
+            ..mazbri_auth::AuthServiceConfig::default()
+        };
+        AuthTarpcService::new(Arc::new(db), cfg)
+    }
+
+    #[test]
+    fn auth_error_to_rpc_folds_credentials_and_preserves_backpressure() {
+        assert!(matches!(
+            auth_error_to_rpc(&AuthError::ApiKeyNotFound("p1".into())),
+            RpcError::Unauthorized { .. }
+        ));
+        assert!(matches!(
+            auth_error_to_rpc(&AuthError::ApiKeyDisabled("p1".into())),
+            RpcError::Unauthorized { .. }
+        ));
+        assert!(matches!(
+            auth_error_to_rpc(&AuthError::ApiKeyExpired("p1".into())),
+            RpcError::Unauthorized { .. }
+        ));
+        assert!(matches!(
+            auth_error_to_rpc(&AuthError::TenantSuspended("t1".into())),
+            RpcError::Forbidden { .. }
+        ));
+        assert!(matches!(
+            auth_error_to_rpc(&AuthError::IpNotWhitelisted("1.2.3.4".into())),
+            RpcError::Forbidden { .. }
+        ));
+        assert!(matches!(
+            auth_error_to_rpc(&AuthError::Core(
+                mazbri_core::CoreError::service_unavailable("auth-argon2-verifier")
+            )),
+            RpcError::ServiceUnavailable { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn tenant_cache_hit_and_invalidation_and_invalid_ip_rejection() {
+        let svc = test_service();
+        let tenant_uuid = Uuid::new_v4();
+        let tenant_id = tenant_uuid.to_string();
+        svc.tenant_cache.insert(
+            tenant_uuid,
+            TenantContext {
+                tenant_id: tenant_id.clone(),
+                tenant_name: "Acme".into(),
+                enabled: true,
+                metadata: HashMap::new(),
+                created_at: 1_700_000_000,
+            },
+        );
+
+        let info = svc
+            .clone()
+            .get_tenant_info(
+                tarpc::context::current(),
+                GetTenantInfoRequest {
+                    tenant_id: tenant_id.clone(),
+                },
+            )
+            .await;
+        assert_eq!(
+            info.tenant.as_ref().map(|t| t.tenant_name.as_str()),
+            Some("Acme")
+        );
+
+        // Invalid IP in validate_token is rejected immediately before DB/Argon2.
+        let bad_ip = svc
+            .clone()
+            .validate_token(
+                tarpc::context::current(),
+                ValidateTokenRequest {
+                    jwt_token: String::new(),
+                    api_key: "mazbri_pref_secret".into(),
+                    client_ip: "not-an-ip".into(),
+                },
+            )
+            .await;
+        assert!(!bad_ip.valid);
+        assert!(matches!(bad_ip.error, Some(RpcError::Forbidden { .. })));
+
+        // Cached API key + cached enabled tenant succeeds without hitting DB.
+        let api_key = "mazbri_live01_secretval";
+        svc.api_key_validator().cache_validation(
+            api_key,
+            mazbri_auth::ApiKeyAuth {
+                credential_id: Uuid::new_v4(),
+                tenant_id: tenant_uuid,
+                api_key_prefix: "live01".into(),
+                scopes: vec!["api:read".into()],
+            },
+            Duration::from_secs(60),
+        );
+        let ok = svc
+            .clone()
+            .validate_api_key(
+                tarpc::context::current(),
+                ValidateApiKeyRequest {
+                    api_key: api_key.into(),
+                    client_ip: None,
+                },
+            )
+            .await;
+        assert!(ok.valid);
+        assert_eq!(ok.tenant_id, tenant_id);
+
+        // Tenant cache invalidation clears cached entry immediately.
+        svc.invalidate_all_tenant_cache();
+        svc.tenant_cache.run_pending_tasks();
+        assert!(svc.tenant_cache.get(&tenant_uuid).is_none());
+
+        let health = svc.clone().health(tarpc::context::current()).await;
+        assert_eq!(health.status, "ok");
+        assert_eq!(health.service, "auth-service");
+        svc.api_key_validator().shutdown().await;
     }
 }

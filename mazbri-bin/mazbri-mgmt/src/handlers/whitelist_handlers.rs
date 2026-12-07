@@ -12,21 +12,21 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use tracing::info;
+use tracing::{error, info};
 pub async fn get_whitelist(
     State(state): State<AppState>,
     Path(code): Path<String>,
 ) -> axum::response::Response {
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     match crate::repositories::whitelist::fetch_entries(&state.db, tenant_id).await {
         Ok(entries) => ApiResponse::ok(serde_json::json!({ "entries" : entries })).into_response(),
-        Err(e) => ApiResponse::err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to get whitelist: {e}"),
-        ),
+        Err(e) => {
+            error!(error = %e, tenant_id = %tenant_id, "Failed to get whitelist");
+            ApiError::internal(format!("Failed to get whitelist: {e}")).into_response()
+        }
     }
 }
 pub async fn add_to_whitelist(
@@ -47,7 +47,7 @@ pub async fn add_to_whitelist(
     };
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     if !crate::repositories::whitelist::tenant_exists(&state.db, tenant_id).await {
         return ApiResponse::err(StatusCode::NOT_FOUND, format!("Tenant not found: {code}"));
@@ -95,7 +95,7 @@ pub async fn remove_from_whitelist(
     };
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     match svc::remove_entry(&state.db, tenant_id, &ip).await {
         Ok(ip_str) => {
@@ -119,7 +119,8 @@ pub async fn remove_from_whitelist(
         Err(svc::RemoveError::NotFound(msg)) => ApiResponse::err(StatusCode::NOT_FOUND, msg),
         Err(svc::RemoveError::InvalidFormat(msg)) => ApiResponse::err(StatusCode::BAD_REQUEST, msg),
         Err(svc::RemoveError::Database(msg)) => {
-            ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, msg)
+            error!(error = %msg, tenant_id = %tenant_id, "Failed to remove whitelist entry");
+            ApiError::internal(msg).into_response()
         }
     }
 }

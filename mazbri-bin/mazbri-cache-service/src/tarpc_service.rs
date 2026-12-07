@@ -219,20 +219,24 @@ impl CacheService for CacheTarpcService {
             }
         }
     }
-    async fn get_stats(self, _context: Context, req: GetStatsRequest) -> GetStatsResponse {
+    fn get_stats(
+        self,
+        _context: Context,
+        req: GetStatsRequest,
+    ) -> impl std::future::Future<Output = GetStatsResponse> {
         let stats = if req.tenant_id.is_empty() {
-            self.ttl_manager.get_global_stats().await
+            self.ttl_manager.get_global_stats()
         } else {
-            self.ttl_manager.get_stats(&req.tenant_id).await
+            self.ttl_manager.get_stats(&req.tenant_id)
         };
-        match stats {
+        std::future::ready(match stats {
             Ok(cache_stats) => {
                 let rpc_stats = CacheStats {
                     total_entries: i64::saturating_from(cache_stats.total_entries),
                     total_size_bytes: i64::saturating_from(cache_stats.total_size),
-                    hit_count: 0,
-                    miss_count: 0,
-                    hit_rate: 0.0,
+                    hit_count: i64::saturating_from(cache_stats.hit_count),
+                    miss_count: i64::saturating_from(cache_stats.miss_count),
+                    hit_rate: cache_stats.hit_rate(),
                     eviction_count: i64::saturating_from(cache_stats.expired_entries),
                 };
                 GetStatsResponse {
@@ -247,7 +251,7 @@ impl CacheService for CacheTarpcService {
                     error: Some(rpc_err),
                 }
             }
-        }
+        })
     }
     fn health(self, _context: Context) -> impl std::future::Future<Output = HealthResponse> {
         std::future::ready(HealthResponse {
@@ -255,5 +259,78 @@ impl CacheService for CacheTarpcService {
             service: "cache-service".to_string(),
             timestamp: Utc::now().timestamp(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mazbri_cache::{CacheConfig, CacheEntry, CacheService as LibCacheService};
+
+    fn test_tarpc_service() -> (CacheTarpcService, Arc<RedisCache>) {
+        let redis =
+            mazbri_core::redis::RedisClient::unconnected("redis://127.0.0.1:1").expect("redis url");
+        let db =
+            PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool");
+        let lib_svc = LibCacheService::new(Arc::new(db), CacheConfig::default(), redis);
+        let cache = Arc::clone(lib_svc.cache());
+        let ttl = Arc::clone(lib_svc.ttl_manager());
+        (CacheTarpcService::new(Arc::clone(&cache), ttl, None), cache)
+    }
+
+    #[tokio::test]
+    async fn get_stats_is_o1_without_redis_scan_and_rejects_wildcard_tenant() {
+        let (svc, cache) = test_tarpc_service();
+        cache
+            .memory_cache()
+            .insert(
+                "tenant-stats",
+                "k1",
+                CacheEntry::new(vec![1u8; 64], 60, serde_json::json!({})),
+            )
+            .expect("insert L1");
+
+        // Global stats succeed immediately without any Redis connection.
+        let global = svc
+            .clone()
+            .get_stats(
+                tarpc::context::current(),
+                GetStatsRequest {
+                    tenant_id: String::new(),
+                },
+            )
+            .await;
+        assert!(global.error.is_none());
+        assert!(global.stats.is_some());
+
+        // Per-tenant stats succeed in O(1) without Redis SCAN.
+        let scoped = svc
+            .clone()
+            .get_stats(
+                tarpc::context::current(),
+                GetStatsRequest {
+                    tenant_id: "tenant-stats".into(),
+                },
+            )
+            .await;
+        assert!(scoped.error.is_none());
+        assert!(scoped.stats.is_some());
+
+        // Wildcard tenant_id must fail validation.
+        let bad = svc
+            .clone()
+            .get_stats(
+                tarpc::context::current(),
+                GetStatsRequest {
+                    tenant_id: "tenant-*".into(),
+                },
+            )
+            .await;
+        assert!(bad.stats.is_none());
+        assert!(bad.error.is_some());
+
+        let health = svc.health(tarpc::context::current()).await;
+        assert_eq!(health.status, "ok");
+        assert_eq!(health.service, "cache-service");
     }
 }

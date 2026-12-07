@@ -103,7 +103,12 @@ fn evaluate_jsonpath(
             match body_json(response) {
                 Some(json) => match extract_by_path(&json, path) {
                     Some(v) => pass_with(name, exp, Some(v)),
-                    None => fail_with(name, &format!("path {path} not found"), exp, Some(serde_json::Value::Null)),
+                    None => fail_with(
+                        name,
+                        &format!("path {path} not found"),
+                        exp,
+                        Some(serde_json::Value::Null),
+                    ),
                 },
                 None => fail_with(name, "body is not JSON", exp, None),
             }
@@ -120,12 +125,9 @@ fn evaluate_jsonpath(
             match body_json(response) {
                 Some(json) => match extract_by_path(&json, path) {
                     Some(v) if &v == expected => pass_with(name, exp, Some(v)),
-                    Some(v) => fail_with(
-                        name,
-                        &format!("got {v}, expected {expected}"),
-                        exp,
-                        Some(v),
-                    ),
+                    Some(v) => {
+                        fail_with(name, &format!("got {v}, expected {expected}"), exp, Some(v))
+                    }
                     None => fail_with(
                         name,
                         &format!("path {path} not found"),
@@ -230,13 +232,20 @@ fn evaluate_one(
             if latency_ms <= *value {
                 pass_with(name, exp, act)
             } else {
-                fail_with(name, &format!("latency {latency_ms}ms > {value}ms"), exp, act)
+                fail_with(
+                    name,
+                    &format!("latency {latency_ms}ms > {value}ms"),
+                    exp,
+                    act,
+                )
             }
         }
         Assertion::JsonpathExists { .. }
         | Assertion::JsonpathEquals { .. }
         | Assertion::JsonpathMatches { .. } => evaluate_jsonpath(assertion, response),
-        Assertion::BodyContains { value, name } => evaluate_body_contains(value, name.as_ref(), response),
+        Assertion::BodyContains { value, name } => {
+            evaluate_body_contains(value, name.as_ref(), response)
+        }
         Assertion::BodyNotContains { value, name } => {
             evaluate_body_not_contains(value, name.as_ref(), response)
         }

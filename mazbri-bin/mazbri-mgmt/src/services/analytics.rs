@@ -1,5 +1,4 @@
 use crate::analytics_client::AnalyticsHttpClient;
-use crate::handlers::types::AnalyticsParams;
 use crate::repositories::analytics as repo;
 use crate::response::ApiResponse;
 use axum::http::StatusCode;
@@ -7,77 +6,8 @@ use axum::response::IntoResponse;
 use mazbri_core::num::SaturatingFrom;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
-use tracing::info;
 /// 浏览深度上限（与 analytics `MAX_TOTAL_RESULTS` 一致）。
 const MAX_BROWSE_TOTAL: u64 = mazbri_core::limits::MAX_TOTAL_RESULTS;
-const USAGE_ANALYTICS_SQL_HOUR: &str = "SELECT DATE_TRUNC('hour', recorded_at) AS period, COUNT(*) AS total_requests, \
-     COUNT(DISTINCT api_endpoint) AS unique_endpoints, \
-     SUM(billable_units) AS total_units, SUM(billable_amount) AS total_amount, \
-     AVG(billing_service_duration_ms) AS avg_billing_service_duration_ms, MIN(billing_service_duration_ms) AS min_billing_service_duration_ms, \
-     MAX(billing_service_duration_ms) AS max_billing_service_duration_ms, SUM(request_size + response_size) AS total_bytes \
-     FROM usage_records WHERE tenant_id = ";
-const USAGE_ANALYTICS_SQL_DAY: &str = "SELECT DATE_TRUNC('day', recorded_at) AS period, COUNT(*) AS total_requests, \
-     COUNT(DISTINCT api_endpoint) AS unique_endpoints, \
-     SUM(billable_units) AS total_units, SUM(billable_amount) AS total_amount, \
-     AVG(billing_service_duration_ms) AS avg_billing_service_duration_ms, MIN(billing_service_duration_ms) AS min_billing_service_duration_ms, \
-     MAX(billing_service_duration_ms) AS max_billing_service_duration_ms, SUM(request_size + response_size) AS total_bytes \
-     FROM usage_records WHERE tenant_id = ";
-const USAGE_ANALYTICS_SQL_WEEK: &str = "SELECT DATE_TRUNC('week', recorded_at) AS period, COUNT(*) AS total_requests, \
-     COUNT(DISTINCT api_endpoint) AS unique_endpoints, \
-     SUM(billable_units) AS total_units, SUM(billable_amount) AS total_amount, \
-     AVG(billing_service_duration_ms) AS avg_billing_service_duration_ms, MIN(billing_service_duration_ms) AS min_billing_service_duration_ms, \
-     MAX(billing_service_duration_ms) AS max_billing_service_duration_ms, SUM(request_size + response_size) AS total_bytes \
-     FROM usage_records WHERE tenant_id = ";
-const USAGE_ANALYTICS_SQL_MONTH: &str = "SELECT DATE_TRUNC('month', recorded_at) AS period, COUNT(*) AS total_requests, \
-     COUNT(DISTINCT api_endpoint) AS unique_endpoints, \
-     SUM(billable_units) AS total_units, SUM(billable_amount) AS total_amount, \
-     AVG(billing_service_duration_ms) AS avg_billing_service_duration_ms, MIN(billing_service_duration_ms) AS min_billing_service_duration_ms, \
-     MAX(billing_service_duration_ms) AS max_billing_service_duration_ms, SUM(request_size + response_size) AS total_bytes \
-     FROM usage_records WHERE tenant_id = ";
-const RATELIMIT_ANALYTICS_SQL_HOUR: &str = "SELECT DATE_TRUNC('hour', created_at) AS period, \
-     COUNT(*) AS total_checks, \
-     COUNT(*) FILTER (WHERE allowed = true) AS allowed_count, \
-     COUNT(*) FILTER (WHERE allowed = false) AS denied_count, \
-     COUNT(DISTINCT scope) AS unique_scopes, \
-     COUNT(DISTINCT reason) AS unique_counter_types \
-     FROM rate_limit_events WHERE tenant_id = ";
-const RATELIMIT_ANALYTICS_SQL_DAY: &str = "SELECT DATE_TRUNC('day', created_at) AS period, \
-     COUNT(*) AS total_checks, \
-     COUNT(*) FILTER (WHERE allowed = true) AS allowed_count, \
-     COUNT(*) FILTER (WHERE allowed = false) AS denied_count, \
-     COUNT(DISTINCT scope) AS unique_scopes, \
-     COUNT(DISTINCT reason) AS unique_counter_types \
-     FROM rate_limit_events WHERE tenant_id = ";
-const RATELIMIT_ANALYTICS_SQL_WEEK: &str = "SELECT DATE_TRUNC('week', created_at) AS period, \
-     COUNT(*) AS total_checks, \
-     COUNT(*) FILTER (WHERE allowed = true) AS allowed_count, \
-     COUNT(*) FILTER (WHERE allowed = false) AS denied_count, \
-     COUNT(DISTINCT scope) AS unique_scopes, \
-     COUNT(DISTINCT reason) AS unique_counter_types \
-     FROM rate_limit_events WHERE tenant_id = ";
-const RATELIMIT_ANALYTICS_SQL_MONTH: &str = "SELECT DATE_TRUNC('month', created_at) AS period, \
-     COUNT(*) AS total_checks, \
-     COUNT(*) FILTER (WHERE allowed = true) AS allowed_count, \
-     COUNT(*) FILTER (WHERE allowed = false) AS denied_count, \
-     COUNT(DISTINCT scope) AS unique_scopes, \
-     COUNT(DISTINCT reason) AS unique_counter_types \
-     FROM rate_limit_events WHERE tenant_id = ";
-fn select_usage_sql_template(group_by: Option<&str>) -> &'static str {
-    match group_by {
-        Some("hour") => USAGE_ANALYTICS_SQL_HOUR,
-        Some("week") => USAGE_ANALYTICS_SQL_WEEK,
-        Some("month") => USAGE_ANALYTICS_SQL_MONTH,
-        _ => USAGE_ANALYTICS_SQL_DAY,
-    }
-}
-fn select_ratelimit_sql_template(group_by: Option<&str>) -> &'static str {
-    match group_by {
-        Some("hour") => RATELIMIT_ANALYTICS_SQL_HOUR,
-        Some("week") => RATELIMIT_ANALYTICS_SQL_WEEK,
-        Some("month") => RATELIMIT_ANALYTICS_SQL_MONTH,
-        _ => RATELIMIT_ANALYTICS_SQL_DAY,
-    }
-}
 /// `GET /stats/ops/inventory`：平台规模（不随时间窗变化）。
 pub async fn get_platform_inventory(db: &PgPool) -> axum::response::Response {
     match repo::platform_inventory(db).await {
@@ -91,239 +21,6 @@ pub async fn get_platform_inventory(db: &PgPool) -> axum::response::Response {
             ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, "平台规模查询失败")
         }
     }
-}
-pub async fn get_usage_analytics(
-    db: &PgPool,
-    billing_db: &PgPool,
-    id_or_code: &str,
-    claims: &crate::middleware::auth::AdminClaims,
-    params: &AnalyticsParams,
-) -> axum::response::Response {
-    info!("Fetching usage analytics for tenant: {}", id_or_code);
-    let tenant_id = match crate::services::tenant::resolve_tenant_id(db, id_or_code).await {
-        Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
-    };
-    match repo::tenant_exists(db, tenant_id).await {
-        Ok(0) => {
-            return ApiResponse::err(
-                StatusCode::NOT_FOUND,
-                format!("Tenant not found: {id_or_code}"),
-            );
-        }
-        Err(e) => {
-            tracing::error!(
-                tenant_id = % id_or_code, error = % e, "Tenant existence check failed"
-            );
-            return ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, "无法验证租户信息");
-        }
-        _ => {}
-    }
-    let sql_template = select_usage_sql_template(params.group_by.as_deref());
-    let mut analytics_builder = repo::build_usage_analytics_query(
-        sql_template,
-        tenant_id,
-        params.start_time,
-        params.end_time,
-    );
-    let analytics = match analytics_builder.build().fetch_all(billing_db).await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|row: sqlx::postgres::PgRow| {
-                serde_json::json!(
-                    { "period" : row.get::< sqlx::types::chrono::DateTime <
-                    sqlx::types::chrono::Utc >, _ > ("period"), "total_requests" :
-                    row.get::< i64, _ > ("total_requests"), "unique_endpoints" : row
-                    .get::< i64, _ > ("unique_endpoints"), "total_units" : row.get::<
-                    i64, _ > ("total_units"), "total_amount" : row.get::<
-                    rust_decimal::Decimal, _ > ("total_amount"), "avg_billing_service_duration_ms" :
-                    row.get::< Option < f64 >, _ > ("avg_billing_service_duration_ms"),
-                    "min_billing_service_duration_ms" : row.get::< Option < i32 >, _ >
-                    ("min_billing_service_duration_ms"), "max_billing_service_duration_ms" : row.get::< Option < i32
-                    >, _ > ("max_billing_service_duration_ms"), "total_bytes" : row.get::< i64, _ >
-                    ("total_bytes"), }
-                )
-            })
-            .collect::<Vec<_>>(),
-        Err(e) => {
-            tracing::error!(tenant_id = %tenant_id, error = %e, "租户用量统计查询失败");
-            return ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, "租户用量统计查询失败");
-        }
-    };
-    let mut top_endpoints_builder =
-        repo::build_top_endpoints_query(tenant_id, params.start_time, params.end_time);
-    let top_endpoints = match top_endpoints_builder.build().fetch_all(billing_db).await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|row: sqlx::postgres::PgRow| {
-                serde_json::json!(
-                    { "endpoint" : row.get::< String, _ > ("api_endpoint"), "method"
-                    : row.get::< String, _ > ("http_method"), "request_count" : row
-                    .get::< i64, _ > ("request_count"), "avg_billing_service_duration_ms" : row
-                    .get::< Option < f64 >, _ > ("avg_billing_service_duration_ms"), "total_cost" :
-                    row.get::< rust_decimal::Decimal, _ > ("total_cost"), }
-                )
-            })
-            .collect::<Vec<_>>(),
-        Err(_) => Vec::new(),
-    };
-    let mut status_builder =
-        repo::build_status_distribution_query(tenant_id, params.start_time, params.end_time);
-    let status_distribution = match status_builder.build().fetch_all(billing_db).await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|row: sqlx::postgres::PgRow| {
-                serde_json::json!(
-                    { "status" : row.get::< i32, _ > ("response_status"), "count" :
-                    row.get::< i64, _ > ("count"), }
-                )
-            })
-            .collect::<Vec<_>>(),
-        Err(_) => Vec::new(),
-    };
-    let mut analytics = analytics;
-    let mut top_endpoints = top_endpoints;
-    crate::middleware::role_projection::RoleDataProjection::for_claims(claims)
-        .project_tenant_usage_analytics(&mut analytics, &mut top_endpoints);
-    ApiResponse::ok(serde_json::json!(
-        { "time_range" : { "start" : params.start_time, "end" : params.end_time
-        }, "group_by" : params.group_by.clone().unwrap_or_else(|| "day"
-        .to_string()), "analytics" : analytics, "top_endpoints" : top_endpoints,
-        "status_distribution" : status_distribution, }
-    ))
-    .into_response()
-}
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RateLimitAnalyticsParams {
-    pub start_time: Option<i64>,
-    pub end_time: Option<i64>,
-    pub group_by: Option<String>,
-}
-/// 拒绝原因 / 范围分布 / 拒绝最多的 API（查询失败时为空列表）。
-async fn fetch_ratelimit_breakdowns(
-    ratelimit_db: &PgPool,
-    tenant_id: uuid::Uuid,
-    params: &RateLimitAnalyticsParams,
-) -> (
-    Vec<serde_json::Value>,
-    Vec<serde_json::Value>,
-    Vec<serde_json::Value>,
-) {
-    let mut denial_builder =
-        repo::build_denial_reasons_query(tenant_id, params.start_time, params.end_time);
-    let denial_reasons = match denial_builder.build().fetch_all(ratelimit_db).await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|row: sqlx::postgres::PgRow| {
-                serde_json::json!(
-                    { "reason" : row.get::< Option < String >, _ > ("reason"),
-                    "count" : row.get::< i64, _ > ("count"), "percentage" : row
-                    .get::< Option < f64 >, _ > ("percentage"), }
-                )
-            })
-            .collect::<Vec<_>>(),
-        Err(_) => Vec::new(),
-    };
-    let mut scope_builder =
-        repo::build_scope_breakdown_query(tenant_id, params.start_time, params.end_time);
-    let scope_breakdown = match scope_builder.build().fetch_all(ratelimit_db).await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|row: sqlx::postgres::PgRow| {
-                serde_json::json!(
-                    { "scope" : row.get::< String, _ > ("scope"), "counter_type" :
-                    row.get::< String, _ > ("counter_type"), "total_checks" : row
-                    .get::< i64, _ > ("total_checks"), "allowed_count" : row.get::<
-                    i64, _ > ("allowed_count"), "denied_count" : row.get::< i64, _ >
-                    ("denied_count"), }
-                )
-            })
-            .collect::<Vec<_>>(),
-        Err(_) => Vec::new(),
-    };
-    let mut top_denied_builder =
-        repo::build_top_denied_apis_query(tenant_id, params.start_time, params.end_time);
-    let top_denied_apis = match top_denied_builder.build().fetch_all(ratelimit_db).await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|row: sqlx::postgres::PgRow| {
-                serde_json::json!(
-                    { "api_endpoint" : row.get::< String, _ > ("api_endpoint"),
-                    "total_checks" : row.get::< i64, _ > ("total_checks"),
-                    "denied_count" : row.get::< i64, _ > ("denied_count"),
-                    "denial_rate" : row.get::< f64, _ > ("denial_rate"), }
-                )
-            })
-            .collect::<Vec<_>>(),
-        Err(_) => Vec::new(),
-    };
-    (denial_reasons, scope_breakdown, top_denied_apis)
-}
-
-pub async fn get_ratelimit_analytics(
-    db: &PgPool,
-    ratelimit_db: &PgPool,
-    id_or_code: &str,
-    params: &RateLimitAnalyticsParams,
-) -> axum::response::Response {
-    info!("Fetching rate limit analytics for tenant: {}", id_or_code);
-    let tenant_id = match crate::services::tenant::resolve_tenant_id(db, id_or_code).await {
-        Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
-    };
-    match repo::tenant_exists(db, tenant_id).await {
-        Ok(0) => {
-            return ApiResponse::err(
-                StatusCode::NOT_FOUND,
-                format!("Tenant not found: {id_or_code}"),
-            );
-        }
-        Err(e) => {
-            tracing::error!(
-                tenant_id = % id_or_code, error = % e, "Tenant existence check failed"
-            );
-            return ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, "无法验证租户信息");
-        }
-        _ => {}
-    }
-    let sql_template = select_ratelimit_sql_template(params.group_by.as_deref());
-    let mut analytics_builder = repo::build_ratelimit_analytics_query(
-        sql_template,
-        tenant_id,
-        params.start_time,
-        params.end_time,
-    );
-    let analytics = match analytics_builder.build().fetch_all(ratelimit_db).await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|row: sqlx::postgres::PgRow| {
-                serde_json::json!(
-                    { "period" : row.get::< sqlx::types::chrono::DateTime <
-                    sqlx::types::chrono::Utc >, _ > ("period"), "total_checks" : row
-                    .get::< i64, _ > ("total_checks"), "allowed_count" : row.get::<
-                    i64, _ > ("allowed_count"), "denied_count" : row.get::< i64, _ >
-                    ("denied_count"), "unique_scopes" : row.get::< i64, _ >
-                    ("unique_scopes"), "unique_counter_types" : row.get::< i64, _ >
-                    ("unique_counter_types"), }
-                )
-            })
-            .collect::<Vec<_>>(),
-        Err(e) => {
-            tracing::error!(tenant_id = %tenant_id, error = %e, "租户限流统计查询失败");
-            return ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, "租户限流统计查询失败");
-        }
-    };
-    let (denial_reasons, scope_breakdown, top_denied_apis) =
-        fetch_ratelimit_breakdowns(ratelimit_db, tenant_id, params).await;
-    ApiResponse::ok(serde_json::json!(
-        { "time_range" : { "start" : params.start_time, "end" : params.end_time
-        }, "group_by" : params.group_by.clone().unwrap_or_else(|| "day"
-        .to_string()), "analytics" : analytics, "denial_reasons" :
-        denial_reasons, "scope_breakdown" : scope_breakdown, "top_denied_apis" :
-        top_denied_apis, }
-    ))
-    .into_response()
 }
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -585,10 +282,16 @@ async fn build_call_monitor_query(
     let end_time = if drop_time { None } else { params.end_time };
     let tenant_id = resolve_tenant_filter(db, params.tenant_name.as_deref())
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            tracing::error!(error = %e, "resolve_tenant_filter failed");
+            "内部服务器错误".to_string()
+        })?;
     let product_id = resolve_product_filter(db, params.channel_code.as_deref())
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            tracing::error!(error = %e, "resolve_product_filter failed");
+            "内部服务器错误".to_string()
+        })?;
     let mut request_params = call_monitor_scope_filters(kind);
     push_opt_param(&mut request_params, "request_id", serial_no);
     push_opt_param(&mut request_params, "trace_id", trace_id);
@@ -997,10 +700,14 @@ fn string_field(row: &serde_json::Value, key: &str) -> String {
         .to_string()
 }
 fn u64_field(row: &serde_json::Value, key: &str) -> u64 {
-    row.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0)
+    row.get(key)
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
 }
 fn bool_field(row: &serde_json::Value, key: &str) -> bool {
-    row.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false)
+    row.get(key)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
 }
 fn normalize_serial_no(raw: &str) -> String {
     let trimmed = raw.trim();

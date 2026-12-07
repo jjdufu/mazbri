@@ -215,14 +215,16 @@ pub fn load_key_from_env(name: &str) -> Result<Vec<u8>, TenantKeyError> {
 /// 解码后长度不是 32 字节时返回错误。
 pub fn decode_configured_key(value: &str) -> Result<Vec<u8>, TenantKeyError> {
     let trimmed = value.trim();
-    let decoded = if let Ok(bytes) = STANDARD.decode(trimmed) {
+    let decoded = if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        hex::decode(trimmed).map_err(|_| TenantKeyError::InvalidKeyLength)?
+    } else if let Ok(bytes) = STANDARD.decode(trimmed) {
         bytes
     } else if let Ok(bytes) = URL_SAFE_NO_PAD.decode(trimmed) {
         bytes
     } else if let Ok(bytes) = hex::decode(trimmed) {
         bytes
     } else {
-        trimmed.as_bytes().to_vec()
+        return Err(TenantKeyError::InvalidKeyLength);
     };
     if decoded.len() != TENANT_SECRET_KEY_BYTES {
         return Err(TenantKeyError::InvalidKeyLength);
@@ -282,12 +284,8 @@ pub fn wrap_new_tenant_key_with_registry(
         aad,
     );
     let tenant_secret_key_b64 = STANDARD.encode(tenant_key.as_slice());
-    let secret_key_digest = secret_key_digest(
-        registry,
-        integrity_key,
-        tenant_id,
-        tenant_key.as_slice(),
-    )?;
+    let secret_key_digest =
+        secret_key_digest(registry, integrity_key, tenant_id, tenant_key.as_slice())?;
     Ok(WrappedTenantKey {
         tenant_secret_key_b64,
         encrypted_secret_key: serialize_envelope(&envelope, registry)?,
@@ -542,5 +540,18 @@ mod tests {
         assert_eq!(meta["suite"], "suite/aes-256-gcm");
         assert_eq!(meta["dataAlg"], "aes-256-gcm");
         assert_eq!(meta["wrappingAlgorithm"], "aes-256-gcm");
+    }
+
+    #[test]
+    fn decode_configured_key_prefers_64_char_hex_and_rejects_raw_ascii() {
+        let raw = [0x42u8; 32];
+        let hex_key = hex::encode(raw);
+        assert_eq!(decode_configured_key(&hex_key).expect("hex"), raw);
+
+        let b64_key = STANDARD.encode(raw);
+        assert_eq!(decode_configured_key(&b64_key).expect("b64"), raw);
+
+        // 32-byte raw ASCII string that is neither valid base64 nor hex must be rejected.
+        assert!(decode_configured_key("!@#$%^&*()_+-=[]{}|;':\",./<>?~`1").is_err());
     }
 }

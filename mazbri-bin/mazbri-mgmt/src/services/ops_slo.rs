@@ -17,18 +17,6 @@ pub struct SloDefinition {
     pub enabled: bool,
 }
 
-#[derive(Debug, Serialize)]
-pub struct SloStatus {
-    pub name: String,
-    pub sli: Option<f64>,
-    pub error_budget_remaining: Option<f64>,
-    pub burn_page: Option<f64>,
-    pub burn_ticket: Option<f64>,
-    pub burn_1h: Option<f64>,
-    pub burn_5m: Option<f64>,
-    pub ts: Option<String>,
-}
-
 /// # Errors
 /// DB 失败。
 pub async fn list_definitions(pool: &PgPool) -> Result<serde_json::Value, String> {
@@ -57,17 +45,4 @@ pub async fn list_definitions(pool: &PgPool) -> Result<serde_json::Value, String
         });
     }
     Ok(json!({ "items": items }))
-}
-
-/// # Errors
-/// DB 失败。
-pub async fn list_status(pool: &PgPool) -> Result<serde_json::Value, String> {
-    // 状态以 PG 侧镜像表不可用时，退回定义列表 + 空指标；
-    // 实际时序在 Greptime，由 analytics 代理或前端直接读 overview。
-    // 这里用最近一次写入到 alert 无关的方式：读定义，状态字段留给 analytics HTTP。
-    let defs = list_definitions(pool).await?;
-    Ok(json!({
-        "definitions": defs.get("items").cloned().unwrap_or(json!([])),
-        "note": "时序见 Greptime slo_sli_5m / 指标 mazbri_slo_*；本接口返回定义清单"
-    }))
 }

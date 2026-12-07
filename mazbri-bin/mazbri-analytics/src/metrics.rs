@@ -69,7 +69,10 @@ pub static MAZBRI_SLO_EVAL_ERRORS_TOTAL: LazyLock<CounterVec> = LazyLock::new(||
 pub fn register_analytics_metrics() -> Result<(), PrometheusError> {
     register_collector_once(&REGISTRY, Box::new(ANALYTICS_LOG_INGESTION_TOTAL.clone()))?;
     register_collector_once(&REGISTRY, Box::new(MAZBRI_SLO_SLI.clone()))?;
-    register_collector_once(&REGISTRY, Box::new(MAZBRI_SLO_ERROR_BUDGET_REMAINING.clone()))?;
+    register_collector_once(
+        &REGISTRY,
+        Box::new(MAZBRI_SLO_ERROR_BUDGET_REMAINING.clone()),
+    )?;
     register_collector_once(&REGISTRY, Box::new(MAZBRI_SLO_BURN_PAGE.clone()))?;
     register_collector_once(&REGISTRY, Box::new(MAZBRI_SLO_BURN_TICKET.clone()))?;
     register_collector_once(&REGISTRY, Box::new(MAZBRI_SLO_EVAL_ERRORS_TOTAL.clone()))?;

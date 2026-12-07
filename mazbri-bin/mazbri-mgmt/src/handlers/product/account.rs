@@ -9,6 +9,7 @@ use axum::{
     Extension, Json,
     extract::{ConnectInfo, Path, State},
     http::{HeaderMap, StatusCode},
+    response::IntoResponse,
 };
 fn can_manage_account_finance(claims: &AdminClaims) -> bool {
     is_business_admin(claims)
@@ -19,11 +20,14 @@ pub async fn get_tenant_account(
     Path(code): Path<String>,
 ) -> axum::response::Response {
     if !can_manage_account_finance(&claims) {
-        return ApiResponse::err(StatusCode::FORBIDDEN, "只有超级管理员或管理员可以查看租户账户");
+        return ApiResponse::err(
+            StatusCode::FORBIDDEN,
+            "只有超级管理员或管理员可以查看租户账户",
+        );
     }
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     service::get_tenant_account(
         &state.db,
@@ -51,7 +55,7 @@ pub async fn recharge_tenant_account(
     }
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     let operator_id = match uuid::Uuid::parse_str(&claims.user_id) {
         Ok(uid) if !uid.is_nil() => uid,
@@ -90,7 +94,7 @@ pub async fn refund_tenant_account(
     }
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     let operator_id = match uuid::Uuid::parse_str(&claims.user_id) {
         Ok(uid) if !uid.is_nil() => uid,

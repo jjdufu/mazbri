@@ -5,7 +5,7 @@ import {
   invalidationFromApi,
   invalidationToApi,
   type InvalidationForm,
-} from "./authInvalidation";
+} from "@/utils/authInvalidation";
 
 export interface AuthJwtForm {
   algorithm: string;

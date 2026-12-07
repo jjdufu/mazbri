@@ -226,10 +226,9 @@ impl AlgorithmId {
     #[must_use]
     pub const fn kind(self) -> AlgorithmKind {
         match self {
-            Self::Aes256Gcm
-            | Self::Aes128Gcm
-            | Self::Aes192Gcm
-            | Self::Chacha20Poly1305 => AlgorithmKind::Aead,
+            Self::Aes256Gcm | Self::Aes128Gcm | Self::Aes192Gcm | Self::Chacha20Poly1305 => {
+                AlgorithmKind::Aead
+            }
 
             Self::Aes256Cbc
             | Self::Aes128Cbc
@@ -250,12 +249,9 @@ impl AlgorithmId {
             | Self::HmacSm3
             | Self::HmacMd5 => AlgorithmKind::Mac,
 
-            Self::Sha256
-            | Self::Sha384
-            | Self::Sha512
-            | Self::Sm3
-            | Self::Blake3
-            | Self::Md5 => AlgorithmKind::Digest,
+            Self::Sha256 | Self::Sha384 | Self::Sha512 | Self::Sm3 | Self::Blake3 | Self::Md5 => {
+                AlgorithmKind::Digest
+            }
 
             Self::RsaOaepSha256
             | Self::RsaPkcs1v15Encrypt
@@ -348,9 +344,7 @@ impl FromStr for AlgorithmId {
                 return Ok(*id);
             }
         }
-        Err(CryptoError::UnknownAlgorithmId {
-            raw: s.to_owned(),
-        })
+        Err(CryptoError::UnknownAlgorithmId { raw: s.to_owned() })
     }
 }
 

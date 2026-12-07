@@ -17,7 +17,7 @@ use tracing::{debug, error, info};
 pub struct NodeState {
     pub repo: Arc<NodeRegistryRepository>,
     pub config_repo: Arc<ConfigRepository>,
-    pub cert_repo: Arc<crate::db::CertificateRepository>,
+    pub revocation_cache: Arc<crate::db::RevocationCache>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,7 +67,7 @@ pub async fn register_node(
             error!(error = % e, "注册节点失败");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error" : "DATABASE_ERROR", "message" : e.to_string() })),
+                Json(json!({ "error" : "DATABASE_ERROR", "message" : "内部数据库错误" })),
             )
                 .into_response()
         }
@@ -104,11 +104,7 @@ pub async fn heartbeat(
             server_version = latest_version, "心跳检测到配置变更"
         );
     }
-    let revoked_serials_digest = state
-        .cert_repo
-        .list_revoked_serials_hex()
-        .await
-        .map_or_else(|_| String::new(), |(digest, _)| digest);
+    let revoked_serials_digest = state.revocation_cache.digest();
     let data = HeartbeatData {
         service_name: req.service_name,
         config_version: req.config_version,
@@ -142,7 +138,7 @@ pub async fn heartbeat(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(HeartbeatResponse {
                     success: false,
-                    error_message: e.to_string(),
+                    error_message: "Internal database error".to_string(),
                     config_changed: false,
                     latest_version: 0,
                     revoked_serials_digest: String::new(),
@@ -159,7 +155,7 @@ pub async fn list_nodes(State(state): State<NodeState>) -> Response {
             error!(error = % e, "列出节点失败");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error" : "DATABASE_ERROR", "message" : e.to_string() })),
+                Json(json!({ "error" : "DATABASE_ERROR", "message" : "内部数据库错误" })),
             )
                 .into_response()
         }
@@ -181,7 +177,7 @@ pub async fn discover_service(
             error!(error = % e, service = % service, "服务发现失败");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error" : "DATABASE_ERROR", "message" : e.to_string() })),
+                Json(json!({ "error" : "DATABASE_ERROR", "message" : "内部数据库错误" })),
             )
                 .into_response()
         }
@@ -310,10 +306,7 @@ mod tests {
             ),
             ("192.168.50.50", Some("http://192.168.50.51:9000/health")),
             ("192.168.50.50", Some("http://localhost:9000/health")),
-            (
-                "127.0.0.1",
-                Some("http://[::ffff:127.0.0.1]:9000/health"),
-            ),
+            ("127.0.0.1", Some("http://[::ffff:127.0.0.1]:9000/health")),
             ("192.168.50.50", Some("http://192.168.50.50:9000/metrics")),
             (
                 "192.168.50.50",

@@ -1,9 +1,16 @@
 use crate::http_config_client::HttpConfigClient;
+use crate::registry::connection::ConnectionManager;
 use crate::registry::pipeline::ConfigPipeline;
 use crate::registry::types::{ConfigPush, ServiceMetadata};
+use mazbri_tls::{CertClient, ManagedCertHandle};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
+
+pub(crate) struct RevocationSyncTarget {
+    pub cert_handle: ManagedCertHandle,
+    pub cert_client: Arc<CertClient>,
+}
 
 fn is_not_registered_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
@@ -68,16 +75,23 @@ async fn apply_heartbeat_config_change(
 async fn attempt_reregister(
     client: &HttpConfigClient,
     metadata: &parking_lot::RwLock<ServiceMetadata>,
+    connection_manager: &ConnectionManager,
 ) {
     let (reg_ip, reg_port, health_url, started_at) = {
         let m = metadata.read();
-        (m.ip.clone(), m.port, m.health_check_url.clone(), m.started_at)
+        (
+            m.ip.clone(),
+            m.port,
+            m.health_check_url.clone(),
+            m.started_at,
+        )
     };
     match client
         .register_node(reg_ip, reg_port, health_url, started_at)
         .await
     {
         Ok(reg) => {
+            connection_manager.on_ws_connected().await;
             info!(
                 node_id = %reg.id,
                 config_version = reg.config_version,
@@ -85,6 +99,7 @@ async fn attempt_reregister(
             );
         }
         Err(e) => {
+            connection_manager.on_disconnect().await;
             warn!(error = %e, "节点自动重注册失败");
         }
     }
@@ -96,6 +111,8 @@ pub(crate) fn spawn_heartbeat_task(
     metadata: Arc<parking_lot::RwLock<ServiceMetadata>>,
     pipeline: Arc<ConfigPipeline>,
     pipeline_mutex: Arc<Mutex<()>>,
+    connection_manager: Arc<ConnectionManager>,
+    revocation_sync: Option<Arc<RevocationSyncTarget>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(client.heartbeat_interval());
@@ -112,26 +129,45 @@ pub(crate) fn spawn_heartbeat_task(
                         (m.ip.clone(), m.port)
                     };
                     match client.send_heartbeat(&ip, port).await {
-                        Ok(resp) if resp.success && resp.config_changed => {
-                            apply_heartbeat_config_change(
-                                &client,
-                                &metadata,
-                                &pipeline,
-                                &pipeline_mutex,
-                                resp.latest_version,
-                            )
-                            .await;
-                        }
                         Ok(resp) if resp.success => {
-                            debug!("心跳已发送");
+                            connection_manager.on_ws_connected().await;
+                            if let Some(ref sync_target) = revocation_sync
+                                && !resp.revoked_serials_digest.is_empty()
+                                && let Err(e) = sync_target
+                                    .cert_handle
+                                    .sync_revoked_serials_if_digest_changed(
+                                        &sync_target.cert_client,
+                                        &resp.revoked_serials_digest,
+                                    )
+                                    .await
+                            {
+                                warn!(
+                                    error = %e,
+                                    "心跳触发的已吊销证书序列号同步失败"
+                                );
+                            }
+                            if resp.config_changed {
+                                apply_heartbeat_config_change(
+                                    &client,
+                                    &metadata,
+                                    &pipeline,
+                                    &pipeline_mutex,
+                                    resp.latest_version,
+                                )
+                                .await;
+                            } else {
+                                debug!("心跳已发送");
+                            }
                         }
                         Ok(resp) => {
+                            connection_manager.on_disconnect().await;
                             warn!(error = %resp.error_message, "心跳失败");
                             if is_not_registered_error(&resp.error_message) {
-                                attempt_reregister(&client, &metadata).await;
+                                attempt_reregister(&client, &metadata, &connection_manager).await;
                             }
                         }
                         Err(e) => {
+                            connection_manager.on_disconnect().await;
                             warn!(error = %e, "心跳请求失败");
                         }
                     }

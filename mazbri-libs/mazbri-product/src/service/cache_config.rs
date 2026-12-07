@@ -1,4 +1,6 @@
-use super::{ProductService, Result, TenantProductDetail, Uuid, debug, info, tenant_product_detail_from_row};
+use super::{
+    ProductService, Result, TenantProductDetail, Uuid, debug, info, tenant_product_detail_from_row,
+};
 
 impl ProductService {
     pub fn clear_cache(&self) {
@@ -64,7 +66,10 @@ impl ProductService {
         .bind(product_id)
         .fetch_optional(&self.db)
         .await?;
-        let mut detail = row.as_ref().map(tenant_product_detail_from_row);
+        let mut detail = row
+            .as_ref()
+            .map(tenant_product_detail_from_row)
+            .transpose()?;
         if let Some(ref mut d) = detail {
             self.apply_cache_enabled(tenant_id, d).await;
         }

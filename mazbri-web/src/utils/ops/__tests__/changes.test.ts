@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  CHANGE_COLUMN_DEFS,
   buildChangeAnnotations,
-  buildChangeDrawerFields,
   buildChangeTableColumns,
   changeAnnotationColor,
   changeFieldDisplay,

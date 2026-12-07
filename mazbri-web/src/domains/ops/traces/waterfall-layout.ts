@@ -321,3 +321,48 @@ export function createWaterfallProjector(
     breakZone: { left: prePct, width: FOLD_UPSTREAM_ZONE_PCT },
   };
 }
+
+export const WATERFALL_VIRTUALIZE_THRESHOLD = 300;
+export const WATERFALL_ROW_HEIGHT = 26;
+export const WATERFALL_VIEWPORT_HEIGHT = 600;
+export const WATERFALL_OVERSCAN = 20;
+
+export interface WaterfallVirtualWindow {
+  virtualized: boolean;
+  startIndex: number;
+  endIndex: number;
+  totalHeight: number;
+  offsetY: number;
+}
+
+export function computeWaterfallWindow(
+  totalRows: number,
+  scrollTop: number,
+  viewportHeight: number = WATERFALL_VIEWPORT_HEIGHT,
+): WaterfallVirtualWindow {
+  if (totalRows <= WATERFALL_VIRTUALIZE_THRESHOLD) {
+    return {
+      virtualized: false,
+      startIndex: 0,
+      endIndex: totalRows,
+      totalHeight: totalRows * WATERFALL_ROW_HEIGHT,
+      offsetY: 0,
+    };
+  }
+  const safeScrollTop = Math.max(0, scrollTop);
+  const safeViewport = Math.max(WATERFALL_ROW_HEIGHT, viewportHeight);
+  const firstVisible = Math.floor(safeScrollTop / WATERFALL_ROW_HEIGHT);
+  const visibleCount = Math.ceil(safeViewport / WATERFALL_ROW_HEIGHT);
+  const startIndex = Math.max(0, firstVisible - WATERFALL_OVERSCAN);
+  const endIndex = Math.min(
+    totalRows,
+    firstVisible + visibleCount + WATERFALL_OVERSCAN,
+  );
+  return {
+    virtualized: true,
+    startIndex,
+    endIndex,
+    totalHeight: totalRows * WATERFALL_ROW_HEIGHT,
+    offsetY: startIndex * WATERFALL_ROW_HEIGHT,
+  };
+}

@@ -84,6 +84,8 @@ pub const RULES: &[RouteRule] = &[
     rule("GET", "/audit-logs/{id}", Roles(ADMIN)),
     rule("PUT", "/auth/change-password", SelfService),
     rule("POST", "/auth/first-login-change-password", SelfService),
+    rule("POST", "/auth/lock", SelfService),
+    rule("GET", "/auth/lock-status", SelfService),
     rule("POST", "/auth/login", Public),
     rule("POST", "/auth/logout", SelfService),
     rule("GET", "/auth/me", SelfService),
@@ -99,6 +101,7 @@ pub const RULES: &[RouteRule] = &[
     rule("POST", "/auth/mfa/step-up", SelfService),
     rule("POST", "/auth/mfa/verify", Public),
     rule("POST", "/auth/refresh", SelfService),
+    rule("POST", "/auth/unlock", SelfService),
     rule("GET", "/authorizations", AnyRole),
     rule("GET", "/billing/accounts", Roles(BIZ)),
     rule("POST", "/billing/adjustment", Roles(BIZ)),
@@ -265,8 +268,6 @@ pub const RULES: &[RouteRule] = &[
     rule("POST", "/tenants/{code}/account/recharge", Roles(BIZ)),
     rule("POST", "/tenants/{code}/account/refund", Roles(BIZ)),
     rule("GET", "/tenants/{code}/account/transactions", Roles(BIZ)),
-    rule("GET", "/tenants/{code}/analytics", AnyRole),
-    rule("GET", "/tenants/{code}/analytics/ratelimit", AnyRole),
     rule("GET", "/tenants/{code}/api-keys", Roles(BIZ)),
     rule("POST", "/tenants/{code}/api-keys", Roles(BIZ)),
     rule(
@@ -378,11 +379,7 @@ pub const RULES: &[RouteRule] = &[
         "/upstream-connectors/suppliers/{supplier_id}/versions/{vid}/diff",
         AnyRole,
     ),
-    rule(
-        "POST",
-        "/upstream-connectors/transform-preview",
-        Roles(BIZ),
-    ),
+    rule("POST", "/upstream-connectors/transform-preview", Roles(BIZ)),
     rule("POST", "/upstreams/onboarding", Roles(BIZ)),
     rule("POST", "/upstreams/onboarding/dry-run", Roles(BIZ)),
 ];

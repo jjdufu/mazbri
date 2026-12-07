@@ -7,9 +7,6 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
-mazbri-core = { workspace = true }
-mazbri-auth = { workspace = true }
-
 sqlx = { workspace = true }
 
 serde = { workspace = true }

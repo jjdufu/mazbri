@@ -4,14 +4,14 @@ use mazbri_cert_service::auth::AuthState;
 use mazbri_cert_service::base_authorization;
 use mazbri_cert_service::config::CertAppConfig;
 use mazbri_cert_service::config_center::ConfigRepository;
-use mazbri_cert_service::db::CertificateRepository;
+use mazbri_cert_service::db::{CertificateRepository, RevocationCache};
 use mazbri_cert_service::handlers::certificate::common::update_certificate_inventory_metrics;
 use mazbri_cert_service::node_registry::NodeRegistryRepository;
 use mazbri_cert_service::san::{EnvSource, SanPolicy};
 use mazbri_cert_service::server;
 use mazbri_cert_service::token::TokenTable;
 use mazbri_core::ServiceName;
-use mazbri_core::config::{build_log_routes, load_toml};
+use mazbri_core::config::{ValidateConfig, build_log_routes, load_toml};
 use mazbri_core::crypto::tenant_key::RootProtectionMaterialBundle;
 use mazbri_core::init_tracing_with_routes;
 use mazbri_core::metrics::set_rpc_ready;
@@ -34,12 +34,18 @@ async fn sync_authorization_expiry(
     let _ = root_material_cache;
 }
 
-fn spawn_inventory_metrics(repo: Arc<CertificateRepository>) {
+fn spawn_inventory_metrics(
+    repo: Arc<CertificateRepository>,
+    revocation_cache: Arc<RevocationCache>,
+) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
             update_certificate_inventory_metrics(&repo).await;
+            if let Err(err) = revocation_cache.refresh(&repo).await {
+                tracing::warn!(error = %err, "定时刷新吊销序列号快照失败");
+            }
         }
     });
 }
@@ -114,13 +120,14 @@ fn load_cert_config() -> Result<CertAppConfig> {
         );
     }
     config.cert.key_password = None;
+    config.validate()?;
     Ok(config)
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     mazbri_core::metrics::init_service_metrics("mazbri-cert");
-    if let Some(code) = mazbri_cert_service::tool::maybe_run() {
+    if let Some(code) = mazbri_cert_service::tool::maybe_run().await {
         std::process::exit(code);
     }
     let config_dir = Path::new(".");
@@ -145,8 +152,12 @@ async fn main() -> Result<()> {
     }
     info!("已连接数据库");
     let repo = Arc::new(CertificateRepository::new(db.clone()));
+    let revocation_cache = Arc::new(RevocationCache::new());
+    if let Err(err) = revocation_cache.refresh(&repo).await {
+        tracing::warn!(error = %err, "启动加载吊销序列号快照失败");
+    }
     update_certificate_inventory_metrics(&repo).await;
-    spawn_inventory_metrics(repo.clone());
+    spawn_inventory_metrics(repo.clone(), revocation_cache.clone());
     if let Some(ref handle) = admin_handle {
         handle.set_ready(true);
         set_rpc_ready(&service_name, true);
@@ -184,6 +195,7 @@ async fn main() -> Result<()> {
         base_authorization,
         auth_state,
         repo,
+        revocation_cache,
         node_repo,
         config_repo,
         san_policy,

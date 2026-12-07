@@ -7,11 +7,63 @@ use crate::metrics::{
     MAZBRI_SLO_BURN_PAGE, MAZBRI_SLO_BURN_TICKET, MAZBRI_SLO_ERROR_BUDGET_REMAINING,
     MAZBRI_SLO_EVAL_ERRORS_TOTAL, MAZBRI_SLO_SLI,
 };
-use mazbri_core::sqlx::{self, PgPool, Row};
+use mazbri_core::sqlx::{self, PgPool, Postgres, Row, pool::PoolConnection};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// SLO 巡检轮次的 PG advisory lock 键（"mzbrslo1"，独立于告警评估锁 `0x6D7A_6272_616C_7274`）。
+pub const SLO_LOCK_KEY: i64 = 0x6D7A_6272_736C_6F31;
+
+/// 持有 SLO 巡检咨询锁的单条连接；异常提前丢弃时销毁物理连接，避免带锁归还连接池。
+struct SloLockSession {
+    conn: PoolConnection<Postgres>,
+    released: bool,
+}
+
+impl Drop for SloLockSession {
+    fn drop(&mut self) {
+        if !self.released {
+            self.conn.close_on_drop();
+        }
+    }
+}
+
+impl SloLockSession {
+    async fn try_acquire(pool: &PgPool) -> Result<Option<Self>, sqlx::Error> {
+        let mut conn = pool.acquire().await?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(SLO_LOCK_KEY)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !acquired {
+            drop(conn);
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            conn,
+            released: false,
+        }))
+    }
+
+    async fn release(mut self) {
+        let unlocked: Result<bool, sqlx::Error> =
+            sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+                .bind(SLO_LOCK_KEY)
+                .fetch_one(&mut *self.conn)
+                .await;
+        match unlocked {
+            Ok(true) => self.released = true,
+            Ok(false) => {
+                tracing::warn!(target: "slo", "SLO 咨询锁已不在本会话持有，关闭连接");
+            }
+            Err(error) => {
+                tracing::warn!(target: "slo", %error, "释放 SLO 咨询锁失败，关闭连接");
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,6 +100,7 @@ struct SloDef {
     query: String,
     objective: f64,
     window_days: i32,
+    enabled: bool,
 }
 
 /// 多窗口燃烧率快照。
@@ -191,12 +244,45 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
     }
 
     async fn tick(&mut self) -> Result<(), String> {
-        let defs = self.load_defs().await?;
-        if let Err(e) = self.cleanup_orphan_burn_alerts(&defs).await {
+        let Some(mut session) = SloLockSession::try_acquire(self.pool.as_ref())
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            tracing::debug!(target: "slo", "其他实例持有 SLO 咨询锁，本轮跳过");
+            return Ok(());
+        };
+        let result = self.tick_locked(&mut session).await;
+        session.release().await;
+        result
+    }
+
+    async fn tick_locked(&mut self, session: &mut SloLockSession) -> Result<(), String> {
+        let defs = Self::load_defs(session).await?;
+        if let Err(e) = self.cleanup_orphan_burn_alerts(session, &defs).await {
             tracing::warn!(target: "slo", error = %e, "清理孤儿 SLO 告警规则失败");
         }
         for def in defs {
-            if let Err(e) = self.eval_one(&def).await {
+            if !def.enabled {
+                if let Err(e) = Self::disable_burn_alerts(session, &def.name).await {
+                    tracing::warn!(
+                        target: "slo",
+                        slo = %def.name,
+                        error = %e,
+                        "停用 SLO 对应告警规则失败"
+                    );
+                }
+                continue;
+            }
+            if def.query_kind != "promql" {
+                tracing::info!(
+                    target: "slo",
+                    slo = %def.name,
+                    query_kind = %def.query_kind,
+                    "跳过非 PromQL SLO 定义"
+                );
+                continue;
+            }
+            if let Err(e) = self.eval_one(session, &def).await {
                 MAZBRI_SLO_EVAL_ERRORS_TOTAL
                     .with_label_values(&[def.name.as_str()])
                     .inc();
@@ -211,42 +297,61 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         Ok(())
     }
 
-    async fn cleanup_orphan_burn_alerts(&mut self, defs: &[SloDef]) -> Result<(), String> {
+    /// 仅当 `slo_definitions` 行物理删除时清理对应的 `"managed_by": "slo_runner"` 燃烧率规则；
+    /// 停用 SLO 保留规则与全部历史 `alert_events`，但会移除其 Prometheus 活跃指标标签。
+    async fn cleanup_orphan_burn_alerts(
+        &mut self,
+        session: &mut SloLockSession,
+        defs: &[SloDef],
+    ) -> Result<(), String> {
         let mut expected_rule_names = Vec::with_capacity(defs.len().saturating_mul(2));
-        let mut current_slos = HashSet::with_capacity(defs.len());
+        let mut current_enabled_slos = HashSet::with_capacity(defs.len());
         for def in defs {
             expected_rule_names.push(format!("SLO 快烧 {}", def.name));
             expected_rule_names.push(format!("SLO 慢烧 {}", def.name));
-            current_slos.insert(def.name.clone());
+            if def.enabled {
+                current_enabled_slos.insert(def.name.clone());
+            }
         }
-        sqlx::query(
-            "DELETE FROM alert_rules \
-             WHERE labels ->> 'category' = 'slo' \
-               AND NOT (labels ? 'seed') \
-               AND NOT (name = ANY($1))",
-        )
-        .bind(&expected_rule_names)
-        .execute(self.pool.as_ref())
-        .await
-        .map_err(|e| e.to_string())?;
+        sqlx::query(ORPHAN_BURN_ALERT_DELETE_SQL)
+            .bind(&expected_rule_names)
+            .execute(&mut *session.conn)
+            .await
+            .map_err(|e| e.to_string())?;
 
-        for stale in self.active_slos.difference(&current_slos) {
+        for stale in self.active_slos.difference(&current_enabled_slos) {
             let label = stale.as_str();
             let _ = MAZBRI_SLO_SLI.remove_label_values(&[label]);
             let _ = MAZBRI_SLO_ERROR_BUDGET_REMAINING.remove_label_values(&[label]);
             let _ = MAZBRI_SLO_BURN_PAGE.remove_label_values(&[label]);
             let _ = MAZBRI_SLO_BURN_TICKET.remove_label_values(&[label]);
         }
-        self.active_slos = current_slos;
+        self.active_slos = current_enabled_slos;
         Ok(())
     }
 
-    async fn load_defs(&self) -> Result<Vec<SloDef>, String> {
+    async fn disable_burn_alerts(
+        session: &mut SloLockSession,
+        slo_name: &str,
+    ) -> Result<(), String> {
+        let names = [
+            format!("SLO 快烧 {slo_name}"),
+            format!("SLO 慢烧 {slo_name}"),
+        ];
+        sqlx::query(DISABLE_BURN_ALERT_SQL)
+            .bind(&names[..])
+            .execute(&mut *session.conn)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    async fn load_defs(session: &mut SloLockSession) -> Result<Vec<SloDef>, String> {
         let rows = sqlx::query(
-            "SELECT id, name, query_kind, query, objective, window_days \
-             FROM slo_definitions WHERE enabled ORDER BY name",
+            "SELECT id, name, query_kind, query, objective, window_days, enabled \
+             FROM slo_definitions ORDER BY name",
         )
-        .fetch_all(self.pool.as_ref())
+        .fetch_all(&mut *session.conn)
         .await
         .map_err(|e| e.to_string())?;
         let mut out = Vec::with_capacity(rows.len());
@@ -258,15 +363,13 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
                 query: row.try_get("query").map_err(|e| e.to_string())?,
                 objective: row.try_get("objective").map_err(|e| e.to_string())?,
                 window_days: row.try_get("window_days").map_err(|e| e.to_string())?,
+                enabled: row.try_get("enabled").map_err(|e| e.to_string())?,
             });
         }
         Ok(out)
     }
 
-    async fn eval_one(&self, def: &SloDef) -> Result<(), String> {
-        if def.query_kind != "promql" {
-            return Err(format!("暂不支持 query_kind={}", def.query_kind));
-        }
+    async fn eval_one(&self, session: &mut SloLockSession, def: &SloDef) -> Result<(), String> {
         let base_query = rewrite_window(&def.query, "5m");
         let sample = self.instant_sli(&base_query).await?;
         let sli = sample_sli_value(sample);
@@ -305,7 +408,7 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
             ticket,
         })
         .await?;
-        self.ensure_burn_alerts(def).await?;
+        Self::ensure_burn_alerts(session, def).await?;
         tracing::info!(
             target: "slo",
             slo = %def.name,
@@ -430,33 +533,36 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         Ok(())
     }
 
-    async fn ensure_burn_alerts(&self, def: &SloDef) -> Result<(), String> {
+    async fn ensure_burn_alerts(session: &mut SloLockSession, def: &SloDef) -> Result<(), String> {
         let name_page = format!("SLO 快烧 {}", def.name);
         let name_ticket = format!("SLO 慢烧 {}", def.name);
         let slo_label = def.name.replace('\\', "\\\\").replace('"', "\\\"");
         let expr_page = format!(r#"mazbri_slo_burn_page{{slo="{slo_label}"}}"#);
         let expr_ticket = format!(r#"mazbri_slo_burn_ticket{{slo="{slo_label}"}}"#);
-        self.upsert_rule(&name_page, &expr_page, 0.5, "critical", "page")
-            .await?;
-        self.upsert_rule(&name_ticket, &expr_ticket, 0.5, "warning", "ticket")
-            .await?;
+        Self::upsert_rule(session, &name_page, &expr_page, 0.5, "critical", "page").await?;
+        Self::upsert_rule(
+            session,
+            &name_ticket,
+            &expr_ticket,
+            0.5,
+            "warning",
+            "ticket",
+        )
+        .await?;
         let _ = def.id;
         Ok(())
     }
 
     async fn upsert_rule(
-        &self,
+        session: &mut SloLockSession,
         name: &str,
         expr: &str,
         threshold: f64,
         severity: &str,
         kind_label: &str,
     ) -> Result<(), String> {
-        // 真实 SLO 燃烧规则禁止打 seed；演示种子仅显式 seed-mock 注入且带 seed 标签。
-        let labels = serde_json::json!({
-            "category": "slo",
-            "burn": kind_label
-        });
+        // 真实 SLO 燃烧规则打标 managed_by=slo_runner 且禁止打 seed。
+        let labels = burn_rule_labels(kind_label);
         let notify = serde_json::json!({"enabled": false, "emails": [], "webhooks": []});
         sqlx::query(
             "INSERT INTO alert_rules (name, kind, expr, threshold, op, for_seconds, severity, labels, notify, enabled) \
@@ -466,6 +572,7 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
                threshold = EXCLUDED.threshold, \
                severity = EXCLUDED.severity, \
                labels = EXCLUDED.labels, \
+               enabled = true, \
                updated_at = now()",
         )
         .bind(name)
@@ -474,11 +581,29 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         .bind(severity)
         .bind(labels)
         .bind(notify)
-        .execute(self.pool.as_ref())
+        .execute(&mut *session.conn)
         .await
         .map_err(|e| e.to_string())?;
         Ok(())
     }
+}
+
+const ORPHAN_BURN_ALERT_DELETE_SQL: &str = "DELETE FROM alert_rules \
+     WHERE labels ->> 'managed_by' = 'slo_runner' \
+       AND NOT (name = ANY($1))";
+
+const DISABLE_BURN_ALERT_SQL: &str = "UPDATE alert_rules \
+     SET enabled = false, updated_at = now() \
+     WHERE name = ANY($1) \
+       AND (labels ->> 'managed_by' = 'slo_runner' \
+            OR (labels ->> 'category' = 'slo' AND NOT (labels ? 'seed')))";
+
+fn burn_rule_labels(kind_label: &str) -> serde_json::Value {
+    serde_json::json!({
+        "category": "slo",
+        "burn": kind_label,
+        "managed_by": "slo_runner"
+    })
 }
 
 fn is_promql_duration(raw: &str) -> bool {
@@ -598,9 +723,7 @@ pub fn spawn(
     greptime: Option<Arc<GreptimeDBClient>>,
     pool: Arc<mazbri_core::sqlx::PgPool>,
 ) -> anyhow::Result<()> {
-    config
-        .validate()
-        .map_err(|e| anyhow::anyhow!("slo: {e}"))?;
+    config.validate().map_err(|e| anyhow::anyhow!("slo: {e}"))?;
     if !config.enabled {
         tracing::info!(target: "slo", "已禁用");
         return Ok(());
@@ -722,13 +845,15 @@ mod tests {
     }
 
     #[test]
-    fn slo_burn_rule_labels_have_no_seed() {
-        let labels = serde_json::json!({
-            "category": "slo",
-            "burn": "page"
-        });
+    fn slo_burn_rule_labels_and_lock_key_contract() {
+        let labels = burn_rule_labels("page");
         assert!(labels.get("seed").is_none());
         assert_eq!(labels["category"], "slo");
         assert_eq!(labels["burn"], "page");
+        assert_eq!(labels["managed_by"], "slo_runner");
+        assert_eq!(SLO_LOCK_KEY.to_be_bytes(), *b"mzbrslo1");
+        assert_ne!(SLO_LOCK_KEY, crate::alerting::store::EVALUATION_LOCK_KEY);
+        assert!(ORPHAN_BURN_ALERT_DELETE_SQL.contains("managed_by"));
+        assert!(DISABLE_BURN_ALERT_SQL.contains("enabled = false"));
     }
 }

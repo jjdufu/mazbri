@@ -91,6 +91,7 @@ mod tests {
             sid: uuid::Uuid::nil().to_string(),
             sxp: None,
             auth_epoch: 0,
+            revoked_epoch: 0,
         }
     }
 

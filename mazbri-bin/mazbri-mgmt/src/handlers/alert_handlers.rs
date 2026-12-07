@@ -265,11 +265,8 @@ pub async fn list_alert_events(
     Query(query): Query<EventListQuery>,
 ) -> Response {
     if query.include_seed && !is_admin(&claims) {
-        return ApiResponse::err(
-            StatusCode::FORBIDDEN,
-            "仅超级管理员可查看种子告警",
-        )
-        .into_response();
+        return ApiResponse::err(StatusCode::FORBIDDEN, "仅超级管理员可查看种子告警")
+            .into_response();
     }
     match svc::list_events(&state.admin_db, &query).await {
         Ok(page) => ApiResponse::ok(page).into_response(),

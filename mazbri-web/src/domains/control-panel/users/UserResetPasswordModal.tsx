@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Copy, RefreshCw } from "lucide-react";
 import { resetAdminPassword } from "@/api/admin";
-import { fetchPasswordPolicy } from "@/api/audit";
+import { fetchPasswordPolicy } from "@/api/settings";
 import {
   FormField,
   FormModal,

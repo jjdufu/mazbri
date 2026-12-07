@@ -457,9 +457,24 @@ mod tests {
         assert_category(
             &[
                 (certs, "issue_certificate_proxy"),
+                (certs, "configure_auto_renewal_proxy"),
                 (authorization, "import_license_proxy"),
             ],
             "Category::Certificate",
+        );
+        let auto_renew = handler_source(certs, "configure_auto_renewal_proxy");
+        let ar_json = auto_renew
+            .find("请求体不是合法 JSON")
+            .expect("auto-renewal json validation");
+        let ar_exists = auto_renew
+            .find("CertificateLookup::Present")
+            .expect("auto-renewal certificate existence check");
+        let ar_mfa = auto_renew
+            .find("require_category(")
+            .expect("auto-renewal mfa");
+        assert!(
+            ar_json < ar_exists && ar_exists < ar_mfa,
+            "auto-renewal must validate JSON and existence before MFA"
         );
         assert_eq!(certs.matches("require_mfa = \"certificate\"").count(), 2);
         let full = handler_source(certs, "get_full_certificate_proxy");
@@ -567,9 +582,7 @@ mod tests {
         let disable_role = disable
             .find("仅超级管理员可停用两步验证")
             .expect("disable role");
-        let disable_mfa = disable
-            .find("require_category(")
-            .expect("disable category");
+        let disable_mfa = disable.find("require_category(").expect("disable category");
         assert!(disable_role < disable_mfa);
         let backup_precheck = backup_codes
             .find("is_mfa_enabled")
@@ -634,7 +647,9 @@ mod tests {
                 (account, "recharge_tenant_account"),
                 (account, "refund_tenant_account"),
                 (billing, "delete_bill"),
+                (billing, "update_bill_status"),
                 (billing, "delete_reconciliation_discrepancy"),
+                (billing, "update_reconciliation_settings"),
                 (billing, "create_adjustment"),
                 (billing, "generate_bill"),
                 (billing, "create_bill_adjustment"),
@@ -642,11 +657,6 @@ mod tests {
                 (billing, "generate_bill_async"),
             ],
             "Category::Finance",
-        );
-        assert!(!handler_source(billing, "update_bill_status").contains("require_category("));
-        assert!(
-            !handler_source(billing, "update_reconciliation_settings")
-                .contains("require_category(")
         );
     }
 

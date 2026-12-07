@@ -3,6 +3,25 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::{PgPool, QueryBuilder, Row};
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct GlobalRouteVersionRow {
+    pub version: i64,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// 读取平台全局路由版本与最后更新时间。
+///
+/// # Errors
+///
+/// 底层数据库查询失败时返回错误。
+pub async fn get_global_route_version(pool: &PgPool) -> Result<GlobalRouteVersionRow, sqlx::Error> {
+    sqlx::query_as::<_, GlobalRouteVersionRow>(
+        "SELECT version, updated_at FROM route_sync_metadata WHERE key = 'global_route_version'",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct ChannelRow {
     pub id: uuid::Uuid,
     pub supplier_id: uuid::Uuid,
@@ -511,13 +530,13 @@ pub async fn insert_route_rule(
     input: RouteRuleInsert<'_>,
 ) -> Result<RouteRuleRow, sqlx::Error> {
     sqlx::query_as::<_, RouteRuleRow>(INSERT_ROUTE_RULE_SQL)
-    .bind(input.tenant_id)
-    .bind(input.product_id)
-    .bind(input.priority)
-    .bind(input.status)
-    .bind(input.metadata)
-    .fetch_one(pool)
-    .await
+        .bind(input.tenant_id)
+        .bind(input.product_id)
+        .bind(input.priority)
+        .bind(input.status)
+        .bind(input.metadata)
+        .fetch_one(pool)
+        .await
 }
 /// # Errors
 ///
@@ -573,9 +592,9 @@ pub async fn list_route_bindings(
     route_rule_id: uuid::Uuid,
 ) -> Result<Vec<RouteChannelBindingRow>, sqlx::Error> {
     sqlx::query_as::<_, RouteChannelBindingRow>(SELECT_ROUTE_BINDINGS_BY_RULE_SQL)
-    .bind(route_rule_id)
-    .fetch_all(pool)
-    .await
+        .bind(route_rule_id)
+        .fetch_all(pool)
+        .await
 }
 /// # Errors
 ///

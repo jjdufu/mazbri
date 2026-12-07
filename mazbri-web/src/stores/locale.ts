@@ -1,14 +1,11 @@
 import { create } from "zustand";
 import { LanguageEnum } from "@/enums/appEnum";
-import { StorageKeyManager } from "@/utils/storage/storage-key-manager";
 
 const LOCALE_STORAGE_KEY = "mazbri-locale";
+const LEGACY_USER_KEY_PATTERN = /^sys-v[^-]+-user$/;
 
 function isLanguageEnum(value: unknown): value is LanguageEnum {
-  return (
-    value === LanguageEnum.ZH ||
-    value === LanguageEnum.EN
-  );
+  return value === LanguageEnum.ZH || value === LanguageEnum.EN;
 }
 
 function readInitialLocale(): LanguageEnum {
@@ -20,8 +17,10 @@ function readInitialLocale(): LanguageEnum {
     if (isLanguageEnum(direct)) {
       return direct;
     }
-    const storageKey = new StorageKeyManager().getStorageKey("user");
-    const legacyRaw = localStorage.getItem(storageKey);
+    const legacyKey = Object.keys(localStorage).find((k) =>
+      LEGACY_USER_KEY_PATTERN.test(k),
+    );
+    const legacyRaw = legacyKey ? localStorage.getItem(legacyKey) : null;
     if (legacyRaw) {
       const parsed = JSON.parse(legacyRaw) as { language?: unknown };
       if (isLanguageEnum(parsed.language)) {
@@ -36,8 +35,10 @@ function readInitialLocale(): LanguageEnum {
 
 export interface LocaleState {
   locale: LanguageEnum;
+  dictVersion: number;
   setLocale: (locale: LanguageEnum) => void;
   toggleLocale: () => void;
+  bumpDictVersion: () => void;
 }
 
 const initialLocale = readInitialLocale();
@@ -48,6 +49,7 @@ if (typeof document !== "undefined") {
 
 export const useLocaleStore = create<LocaleState>((set, get) => ({
   locale: initialLocale,
+  dictVersion: 0,
   setLocale: (locale: LanguageEnum) => {
     if (!isLanguageEnum(locale)) return;
     if (typeof localStorage !== "undefined") {
@@ -58,7 +60,8 @@ export const useLocaleStore = create<LocaleState>((set, get) => ({
       }
     }
     if (typeof document !== "undefined") {
-      document.documentElement.lang = locale === LanguageEnum.EN ? "en" : "zh-CN";
+      document.documentElement.lang =
+        locale === LanguageEnum.EN ? "en" : "zh-CN";
     }
     set({ locale });
   },
@@ -66,5 +69,8 @@ export const useLocaleStore = create<LocaleState>((set, get) => ({
     const next =
       get().locale === LanguageEnum.ZH ? LanguageEnum.EN : LanguageEnum.ZH;
     get().setLocale(next);
+  },
+  bumpDictVersion: () => {
+    set((state) => ({ dictVersion: state.dictVersion + 1 }));
   },
 }));

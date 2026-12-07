@@ -428,7 +428,10 @@ pub async fn update_policy(
         )
         .await
         {
-            error!("Failed to update TOTP issuer in security policy transaction: {}", e);
+            error!(
+                "Failed to update TOTP issuer in security policy transaction: {}",
+                e
+            );
             return ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, "更新密码策略失败");
         }
         Some(trimmed)

@@ -115,6 +115,7 @@ pub async fn delete_tenant(
         auth_db: &state.auth_db,
         ratelimit_db: &state.ratelimit_db,
         cache_db: &state.cache_db,
+        billing_db: &state.billing_db,
         audit: &state.audit,
         id_or_code: &code,
         user_id,

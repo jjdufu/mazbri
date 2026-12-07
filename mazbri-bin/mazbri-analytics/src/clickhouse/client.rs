@@ -1,20 +1,18 @@
 use super::types::TotalRow;
 use crate::config::ClickHouseConfig;
 use crate::error::{AnalyticsError, Result};
-use crate::list_query::{BoundCond, BoundValue};
 use chrono::{DateTime, Utc};
 use clickhouse::Client;
+use mazbri_core::list_query::{BoundCond, BoundValue};
 use std::sync::Arc;
 use std::time::Duration;
 
 pub(super) struct ClickHouseCaches {
     pub(super) active_products: moka::future::Cache<(i64, i64), Arc<Vec<String>>>,
-    pub(super) product_rank:
-        moka::future::Cache<String, Arc<Vec<super::olap::ProductRankRow>>>,
+    pub(super) product_rank: moka::future::Cache<String, Arc<Vec<super::olap::ProductRankRow>>>,
     pub(super) trace_services:
         moka::future::Cache<(i64, i64), Arc<Vec<super::traces::TraceServiceCount>>>,
-    pub(super) trace_deps:
-        moka::future::Cache<(i64, i64), Arc<super::traces::DependencyGraph>>,
+    pub(super) trace_deps: moka::future::Cache<(i64, i64), Arc<super::traces::DependencyGraph>>,
 }
 
 impl ClickHouseCaches {
@@ -55,7 +53,10 @@ impl std::fmt::Debug for ClickHouseClient {
     }
 }
 
-pub(crate) fn bind_query(mut query: clickhouse::query::Query, binds: &[BoundValue]) -> clickhouse::query::Query {
+pub(crate) fn bind_query(
+    mut query: clickhouse::query::Query,
+    binds: &[BoundValue],
+) -> clickhouse::query::Query {
     for val in binds {
         query = match val {
             BoundValue::Str(s) => query.bind(s.as_str()),
@@ -215,18 +216,18 @@ impl ClickHouseClient {
                 let mut insert = self
                     .inner
                     .insert::<T>(table)
-                    .map_err(|e| AnalyticsError::ClickHouse(format!("ClickHouse insert init error: {e}")))?
+                    .map_err(|e| {
+                        AnalyticsError::ClickHouse(format!("ClickHouse insert init error: {e}"))
+                    })?
                     .with_timeouts(Some(timeout), Some(timeout));
                 for row in rows {
-                    insert
-                        .write(row)
-                        .await
-                        .map_err(|e| AnalyticsError::ClickHouse(format!("ClickHouse insert write error: {e}")))?;
+                    insert.write(row).await.map_err(|e| {
+                        AnalyticsError::ClickHouse(format!("ClickHouse insert write error: {e}"))
+                    })?;
                 }
-                insert
-                    .end()
-                    .await
-                    .map_err(|e| AnalyticsError::ClickHouse(format!("ClickHouse insert end error: {e}")))
+                insert.end().await.map_err(|e| {
+                    AnalyticsError::ClickHouse(format!("ClickHouse insert end error: {e}"))
+                })
             })
             .await;
         mazbri_core::metrics::observe_dep("ch", "insert", started, result.is_ok());
@@ -248,12 +249,7 @@ impl ClickHouseClient {
         operation_name: &str,
         future: impl std::future::Future<Output = Result<T>>,
     ) -> Result<T> {
-        match tokio::time::timeout(
-            Duration::from_secs(self.query_timeout_secs),
-            future,
-        )
-        .await
-        {
+        match tokio::time::timeout(Duration::from_secs(self.query_timeout_secs), future).await {
             Ok(result) => result,
             Err(_) => Err(AnalyticsError::QueryTimeout(format!(
                 "{} query timed out after {} seconds",
@@ -429,6 +425,38 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
+    fn sample_escaped_request_log_params() -> crate::greptimedb::RequestLogQueryParams {
+        crate::greptimedb::RequestLogQueryParams {
+            start_time: chrono::DateTime::from_timestamp(1_700_000_000, 0),
+            end_time: chrono::DateTime::from_timestamp(1_700_003_600, 0),
+            q: Some("/api/v1/pay?a=1&b=2&pct=50%\\quote'".to_string()),
+            request_id: None,
+            trace_id: None,
+            tenant_id: None,
+            tenant_code: None,
+            product_id: None,
+            supplier_id: None,
+            supplier_code: None,
+            channel_id: None,
+            channel_code: None,
+            path: Some("/v1/order?id=1\\2".to_string()),
+            route_template: None,
+            client_ip: None,
+            upstream_host: None,
+            upstream_status_code: None,
+            error_code: None,
+            error_stage: None,
+            response_flags: None,
+            status_code: None,
+            event_target: Some(crate::greptimedb::EventTarget::Gateway),
+            filters: Vec::new(),
+            latest_universe_limit: None,
+            errors_only: false,
+            limit: 20,
+            offset: 0,
+        }
+    }
+
     #[tokio::test]
     async fn bound_queries_escape_backslashes_and_question_marks_without_placeholder_errors() {
         let captured_queries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -484,35 +512,7 @@ mod tests {
         assert!(summary_rows.is_empty());
 
         // 2. Request log query with `?a=1&b=2`, `%`, `\`, `'` in `q`
-        let req_params = crate::greptimedb::RequestLogQueryParams {
-            start_time: chrono::DateTime::from_timestamp(1_700_000_000, 0),
-            end_time: chrono::DateTime::from_timestamp(1_700_003_600, 0),
-            q: Some("/api/v1/pay?a=1&b=2&pct=50%\\quote'".to_string()),
-            request_id: None,
-            trace_id: None,
-            tenant_id: None,
-            tenant_code: None,
-            product_id: None,
-            supplier_id: None,
-            supplier_code: None,
-            channel_id: None,
-            channel_code: None,
-            path: Some("/v1/order?id=1\\2".to_string()),
-            route_template: None,
-            client_ip: None,
-            upstream_host: None,
-            upstream_status_code: None,
-            error_code: None,
-            error_stage: None,
-            response_flags: None,
-            status_code: None,
-            event_target: Some(crate::greptimedb::EventTarget::Gateway),
-            filters: Vec::new(),
-            latest_universe_limit: None,
-            errors_only: false,
-            limit: 20,
-            offset: 0,
-        };
+        let req_params = sample_escaped_request_log_params();
         let res = client
             .query_request_logs(&req_params)
             .await
@@ -528,8 +528,11 @@ mod tests {
             "backslash must be escaped in SQL literal: {upstream_q}"
         );
         assert!(
-            upstream_q.contains("timestamp >= toDateTime64('2026-11-01 00:00:00.125000000', 9, 'UTC')")
-                && upstream_q.contains("timestamp < toDateTime64('2026-11-01 01:00:00.500000000', 9, 'UTC')"),
+            upstream_q
+                .contains("timestamp >= toDateTime64('2026-11-01 00:00:00.125000000', 9, 'UTC')")
+                && upstream_q.contains(
+                    "timestamp < toDateTime64('2026-11-01 01:00:00.500000000', 9, 'UTC')"
+                ),
             "upstream summary must use half-open UTC fractional window: {upstream_q}"
         );
         let search_q = &queries[1];

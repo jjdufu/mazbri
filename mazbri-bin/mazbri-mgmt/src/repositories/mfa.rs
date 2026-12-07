@@ -19,6 +19,7 @@ pub struct MfaRequiredSetupState {
     pub mfa_secret: Option<String>,
     pub role: String,
     pub auth_epoch: i64,
+    pub revoked_epoch: i64,
 }
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct MfaRequiredEnableState {
@@ -37,6 +38,7 @@ pub struct MfaVerifyState {
     pub mfa_attempts: i32,
     pub mfa_locked_until: Option<DateTime<Utc>>,
     pub auth_epoch: i64,
+    pub revoked_epoch: i64,
     pub created_at: DateTime<Utc>,
 }
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -51,6 +53,7 @@ pub struct MfaFailureUpdate {
     pub mfa_attempts: i32,
     pub mfa_locked_until: Option<DateTime<Utc>>,
     pub auth_epoch: i64,
+    pub revoked_epoch: i64,
 }
 
 /// # Errors
@@ -108,8 +111,8 @@ pub async fn mark_mfa_enabled(
     pool: &PgPool,
     user_id: uuid::Uuid,
     changed_at: DateTime<Utc>,
-) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar(
+) -> Result<Option<(i64, i64)>, sqlx::Error> {
+    sqlx::query_as(
         r"
         UPDATE admin_users
         SET mfa_enabled = true,
@@ -117,10 +120,11 @@ pub async fn mark_mfa_enabled(
             mfa_attempts = 0,
             mfa_locked_until = NULL,
             auth_epoch = auth_epoch + 1,
+            revoked_epoch = revoked_epoch + 1,
             updated_at = NOW()
         WHERE id = $1
           AND mfa_enabled = false
-        RETURNING auth_epoch
+        RETURNING auth_epoch, revoked_epoch
         ",
     )
     .bind(user_id)
@@ -129,7 +133,7 @@ pub async fn mark_mfa_enabled(
     .await
 }
 
-/// 启用 MFA。步长不晚于上次时返回 `Ok(None)`；成功返回新的 `auth_epoch`。
+/// 启用 MFA。步长不晚于上次时返回 `Ok(None)`；成功返回新的 `(auth_epoch, revoked_epoch)`。
 ///
 /// # Errors
 ///
@@ -139,8 +143,8 @@ pub async fn enable_mfa(
     user_id: uuid::Uuid,
     step_at: i64,
     changed_at: DateTime<Utc>,
-) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar(
+) -> Result<Option<(i64, i64)>, sqlx::Error> {
+    sqlx::query_as(
         r"
         UPDATE admin_users
         SET mfa_enabled = true,
@@ -149,10 +153,11 @@ pub async fn enable_mfa(
             mfa_attempts = 0,
             mfa_locked_until = NULL,
             auth_epoch = auth_epoch + 1,
+            revoked_epoch = revoked_epoch + 1,
             updated_at = NOW()
         WHERE id = $1
           AND (mfa_totp_last_step_at IS NULL OR mfa_totp_last_step_at < $3)
-        RETURNING auth_epoch
+        RETURNING auth_epoch, revoked_epoch
         ",
     )
     .bind(user_id)
@@ -190,8 +195,8 @@ pub async fn disable_mfa(
     pool: &PgPool,
     user_id: uuid::Uuid,
     changed_at: DateTime<Utc>,
-) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar(
+) -> Result<Option<(i64, i64)>, sqlx::Error> {
+    sqlx::query_as(
         r"
         UPDATE admin_users
         SET mfa_enabled = false,
@@ -201,11 +206,12 @@ pub async fn disable_mfa(
             mfa_changed_at = $2,
             mfa_backup_codes_version = mfa_backup_codes_version + 1,
             auth_epoch = auth_epoch + 1,
+            revoked_epoch = revoked_epoch + 1,
             mfa_attempts = 0,
             mfa_locked_until = NULL,
             updated_at = NOW()
         WHERE id = $1
-        RETURNING auth_epoch
+        RETURNING auth_epoch, revoked_epoch
         ",
     )
     .bind(user_id)
@@ -224,7 +230,7 @@ pub async fn get_mfa_verify_state(
     sqlx::query_as::<_, MfaVerifyState>(
         r"
         SELECT mfa_enabled, mfa_secret, mfa_backup_codes, mfa_backup_codes_version,
-               mfa_attempts, mfa_locked_until, auth_epoch, created_at
+               mfa_attempts, mfa_locked_until, auth_epoch, revoked_epoch, created_at
         FROM admin_users
         WHERE id = $1
     ",
@@ -234,7 +240,7 @@ pub async fn get_mfa_verify_state(
     .await
 }
 
-/// 原子增加失败次数。锁已过期时从 0 起算；触发锁定时同一条语句递增 `auth_epoch`。
+/// 原子增加失败次数。锁已过期时从 0 起算；触发锁定时同一条语句递增 `auth_epoch` 与 `revoked_epoch`。
 ///
 /// 调用方必须先确认当前未锁定。
 ///
@@ -269,10 +275,14 @@ pub async fn record_mfa_failure(
                 WHEN base.n + 1 >= $2 THEN u.auth_epoch + 1
                 ELSE u.auth_epoch
             END,
+            revoked_epoch = CASE
+                WHEN base.n + 1 >= $2 THEN u.revoked_epoch + 1
+                ELSE u.revoked_epoch
+            END,
             updated_at = NOW()
         FROM base
         WHERE u.id = base.id
-        RETURNING u.mfa_attempts, u.mfa_locked_until, u.auth_epoch
+        RETURNING u.mfa_attempts, u.mfa_locked_until, u.auth_epoch, u.revoked_epoch
         ",
     )
     .bind(user_id)
@@ -422,7 +432,7 @@ pub async fn get_mfa_required_setup_state(
 ) -> Result<Option<MfaRequiredSetupState>, sqlx::Error> {
     sqlx::query_as::<_, MfaRequiredSetupState>(
         r"
-        SELECT mfa_enabled, mfa_required, mfa_secret, role, auth_epoch
+        SELECT mfa_enabled, mfa_required, mfa_secret, role, auth_epoch, revoked_epoch
         FROM admin_users
         WHERE id = $1
     ",

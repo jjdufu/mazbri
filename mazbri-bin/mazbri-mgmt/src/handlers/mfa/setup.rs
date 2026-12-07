@@ -22,6 +22,7 @@ pub async fn mfa_setup(
     };
     svc::setup(svc::SetupParams {
         pool: &state.admin_db,
+        redis: &state.redis,
         password_policy_cache: &state.password_policy_cache,
         mfa_cache: &state.mfa_cache,
         mfa_settings_cache: &state.mfa_settings_cache,
@@ -30,6 +31,7 @@ pub async fn mfa_setup(
         user_id_str: &claims.user_id,
         user_role: &claims.role,
         username: &claims.sub,
+        sid: &claims.sid,
         current_password: &req.current_password,
         totp_issuer: req.totp_issuer.as_deref(),
         client_ip,

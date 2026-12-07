@@ -1,10 +1,9 @@
 use crate::auth::AuthState;
 use crate::base_authorization::BaseAuthorizationState;
 use crate::config_center::ConfigRepository;
-use crate::db::CertificateRepository;
+use crate::db::{CertificateRepository, RevocationCache};
 use crate::handlers::{
-    self, category::CategoryState, certificate::CertificateState, config::ConfigState,
-    health::HealthState, node::NodeState, tag::TagState,
+    self, certificate::CertificateState, config::ConfigState, health::HealthState, node::NodeState,
 };
 use crate::node_registry::NodeRegistryRepository;
 use axum::{
@@ -25,6 +24,7 @@ pub struct AppState {
     pub base_authorization: Arc<BaseAuthorizationState>,
     pub auth_state: Arc<AuthState>,
     pub repo: Arc<CertificateRepository>,
+    pub revocation_cache: Arc<RevocationCache>,
     pub node_repo: Arc<NodeRegistryRepository>,
     pub config_repo: Arc<ConfigRepository>,
     pub san_policy: Arc<crate::san::SanPolicy>,
@@ -57,9 +57,8 @@ impl AppState {
             return Ok(Some(bundle));
         }
         let cert_config = self.base_authorization.require_cert_config().await?;
-        let storage_password = zeroize::Zeroizing::new(
-            crate::root_package::read_storage_password(&cert_config)?,
-        );
+        let storage_password =
+            zeroize::Zeroizing::new(crate::root_package::read_storage_password(&cert_config)?);
         let bundle = crate::root_package::load_active_material_bundle(
             self.repo.get_pool(),
             &storage_password,
@@ -85,9 +84,8 @@ impl AppState {
             return Ok(Some(bundle));
         }
         let cert_config = self.base_authorization.require_cert_config().await?;
-        let storage_password = zeroize::Zeroizing::new(
-            crate::root_package::read_storage_password(&cert_config)?,
-        );
+        let storage_password =
+            zeroize::Zeroizing::new(crate::root_package::read_storage_password(&cert_config)?);
         let bundle = crate::root_package::load_active_material_bundle_for_decryption(
             self.repo.get_pool(),
             &storage_password,
@@ -109,9 +107,8 @@ impl AppState {
         issuance_allowed: bool,
     ) -> Result<RootProtectionKeyring, crate::error::CertError> {
         let cert_config = self.base_authorization.require_cert_config().await?;
-        let storage_password = zeroize::Zeroizing::new(
-            crate::root_package::read_storage_password(&cert_config)?,
-        );
+        let storage_password =
+            zeroize::Zeroizing::new(crate::root_package::read_storage_password(&cert_config)?);
         crate::root_package::load_material_keyring(
             self.repo.get_pool(),
             &storage_password,
@@ -168,7 +165,7 @@ pub fn create_app(state: AppState) -> Router {
     let node_state = NodeState {
         repo: state.node_repo.clone(),
         config_repo: state.config_repo.clone(),
-        cert_repo: state.repo.clone(),
+        revocation_cache: state.revocation_cache.clone(),
     };
     let node_routes = Router::new()
         .route("/nodes/register", post(handlers::node::register_node))
@@ -179,16 +176,13 @@ pub fn create_app(state: AppState) -> Router {
         .route_layer(auth_layer.clone());
     let cert_routes = cert_routes(&state);
     let config_routes = config_routes(&state);
-    let (tag_routes, category_routes) = tag_and_category_routes(&state);
     let router = Router::new()
         .merge(public_routes)
         .merge(base_authorization_admin_routes)
         .merge(cert_routes)
         .merge(root_package_routes)
         .merge(node_routes)
-        .merge(config_routes)
-        .merge(tag_routes)
-        .merge(category_routes);
+        .merge(config_routes);
     apply_http_layers(router, state.audit.clone()).with_state(state)
 }
 
@@ -235,9 +229,10 @@ where
 fn handle_panic(payload: Box<dyn Any + Send + 'static>) -> Response {
     let detail = match payload.downcast::<String>() {
         Ok(text) => *text,
-        Err(other) => other
-            .downcast_ref::<&'static str>()
-            .map_or_else(|| "<non-string panic payload>".to_string(), |s| (*s).to_string()),
+        Err(other) => other.downcast_ref::<&'static str>().map_or_else(
+            || "<non-string panic payload>".to_string(),
+            |s| (*s).to_string(),
+        ),
     };
     let detail_truncated = mazbri_core::panic_policy::truncate_on_char_boundary(
         &detail,
@@ -268,6 +263,7 @@ fn cert_routes(state: &AppState) -> Router<AppState> {
         repo: state.repo.clone(),
         base_authorization: state.base_authorization.clone(),
         san_policy: state.san_policy.clone(),
+        revocation_cache: state.revocation_cache.clone(),
     };
     Router::new()
         .route("/issue", post(handlers::certificate::issue_certificate))
@@ -338,26 +334,10 @@ fn config_routes(state: &AppState) -> Router<AppState> {
             delete(handlers::config::delete_config),
         )
         .route(
-            "/configs/batch/update",
-            post(handlers::config::batch_update_configs),
-        )
-        .route(
-            "/configs/{service}/tags",
-            post(handlers::config::add_config_tags),
-        )
-        .route(
-            "/configs/{service}/tags",
-            delete(handlers::config::remove_config_tags),
-        )
-        .route(
-            "/configs/{service}/category",
-            put(handlers::config::set_config_category),
-        )
-        .route(
             "/configs/{service}/rollback",
             post(handlers::config::rollback_config),
         )
-        .layer(license_write_layer);
+        .route_layer(license_write_layer);
     Router::new()
         .route("/configs/{service}", get(handlers::config::get_config))
         .route(
@@ -373,41 +353,6 @@ fn config_routes(state: &AppState) -> Router<AppState> {
         .merge(config_write_routes)
         .with_state(config_state)
         .route_layer(auth_layer)
-}
-
-fn tag_and_category_routes(state: &AppState) -> (Router<AppState>, Router<AppState>) {
-    let auth_layer =
-        middleware::from_fn_with_state(state.auth_state.clone(), crate::auth::auth_middleware);
-    let tag_state = TagState {
-        repo: state.config_repo.clone(),
-    };
-    let tag_routes = Router::new()
-        .route("/tags", get(handlers::tag::list_tags))
-        .route("/tags", post(handlers::tag::create_tag))
-        .route("/tags/{id}", get(handlers::tag::get_tag))
-        .route("/tags/{id}", put(handlers::tag::update_tag))
-        .route("/tags/{id}", delete(handlers::tag::delete_tag))
-        .with_state(tag_state)
-        .route_layer(auth_layer.clone());
-    let category_state = CategoryState {
-        repo: state.config_repo.clone(),
-    };
-    let category_routes = Router::new()
-        .route("/categories", get(handlers::category::list_categories))
-        .route("/categories", post(handlers::category::create_category))
-        .route(
-            "/categories/flat",
-            get(handlers::category::list_categories_flat),
-        )
-        .route("/categories/{id}", get(handlers::category::get_category))
-        .route("/categories/{id}", put(handlers::category::update_category))
-        .route(
-            "/categories/{id}",
-            delete(handlers::category::delete_category),
-        )
-        .with_state(category_state)
-        .route_layer(auth_layer);
-    (tag_routes, category_routes)
 }
 
 #[cfg(test)]

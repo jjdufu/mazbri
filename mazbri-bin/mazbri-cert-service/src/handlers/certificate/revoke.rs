@@ -40,6 +40,9 @@ async fn revoke_certificate_inner(
     }
     let actor_ip = actor_ip_str.and_then(|ip| ip.parse::<std::net::IpAddr>().ok());
     let record = state.repo.revoke_certificate(id).await?;
+    if let Err(err) = state.revocation_cache.refresh(&state.repo).await {
+        tracing::warn!(error = %err, cert_id = %record.id, "刷新吊销序列号快照失败");
+    }
     crate::audit::note_detail("subject", record.subject.clone());
     tracing::info!(
         subject = % record.subject, cert_id = % record.id, ip = ? actor_ip,

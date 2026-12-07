@@ -30,14 +30,32 @@ pub fn constant_time_eq(expected: &[u8], provided: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
+/// 内部查询端点鉴权模式：生产默认故障关闭（空令牌返回 503），仅显式 `--dev` 放行。
+#[derive(Clone)]
+pub enum InternalAuthMode {
+    Required(Arc<str>),
+    DevBypass,
+}
+
 async fn require_internal_token(
-    State(expected_token): State<Arc<str>>,
+    State(auth_mode): State<InternalAuthMode>,
     request: Request,
     next: Next,
 ) -> Response {
-    if expected_token.is_empty() {
-        return next.run(request).await;
-    }
+    let expected_token = match &auth_mode {
+        InternalAuthMode::DevBypass => return next.run(request).await,
+        InternalAuthMode::Required(token) if token.is_empty() => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(HandlerError {
+                    error: "auth_not_configured".to_string(),
+                    message: "内部鉴权令牌未配置，服务拒绝访问".to_string(),
+                }),
+            )
+                .into_response();
+        }
+        InternalAuthMode::Required(token) => token,
+    };
     let provided = request
         .headers()
         .get(INTERNAL_TOKEN_HEADER)
@@ -74,7 +92,7 @@ where
 }
 
 pub fn create_router(app_state: AppState) -> Router {
-    let token = Arc::clone(&app_state.internal_token);
+    let auth_mode = app_state.internal_auth.clone();
     let protected = Router::new()
         .route(
             "/api/v1/request/query",
@@ -114,10 +132,7 @@ pub fn create_router(app_state: AppState) -> Router {
             "/api/v1/metrics/services/health",
             axum::routing::get(get_services_health),
         )
-        .route(
-            "/api/v1/metrics/topology",
-            axum::routing::get(get_topology),
-        )
+        .route("/api/v1/metrics/topology", axum::routing::get(get_topology))
         .route("/api/v1/olap/query", axum::routing::post(olap_query))
         .route(
             "/api/v1/olap/active-products",
@@ -134,7 +149,7 @@ pub fn create_router(app_state: AppState) -> Router {
         )
         .route("/api/v1/traces/{trace_id}", axum::routing::get(get_trace))
         .route_layer(axum::middleware::from_fn_with_state(
-            token,
+            auth_mode,
             require_internal_token,
         ));
 
@@ -147,7 +162,8 @@ pub fn create_router(app_state: AppState) -> Router {
 #[cfg(test)]
 mod tests {
     use super::{
-        INTERNAL_TOKEN_HEADER, apply_resilience_layers, constant_time_eq, create_router,
+        INTERNAL_TOKEN_HEADER, InternalAuthMode, apply_resilience_layers, constant_time_eq,
+        create_router,
     };
     use crate::handlers::AppState;
     use axum::Router;
@@ -160,7 +176,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tower::ServiceExt;
 
-    fn test_state(token: &str) -> AppState {
+    const TEST_INTERNAL_TOKEN: &str = "s3cr3t-internal-token-0123456789abcdef";
+
+    fn test_state(auth: InternalAuthMode) -> AppState {
         let ch = ClickHouseClient::new(&ClickHouseConfig {
             database: "mazbri_logs".to_string(),
             http_url: "http://127.0.0.1:9".to_string(),
@@ -172,7 +190,7 @@ mod tests {
         AppState {
             greptimedb_client: None,
             clickhouse_client: Arc::new(ch),
-            internal_token: Arc::from(token),
+            internal_auth: auth,
         }
     }
 
@@ -245,7 +263,9 @@ mod tests {
 
     #[tokio::test]
     async fn internal_token_middleware_enforces_auth_except_health() {
-        let router = create_router(test_state("s3cr3t-internal-token"));
+        let router = create_router(test_state(InternalAuthMode::Required(Arc::from(
+            TEST_INTERNAL_TOKEN,
+        ))));
 
         // 1. /health requires no token and returns 200
         let health_resp = router
@@ -293,7 +313,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/slo/status")
-                    .header(INTERNAL_TOKEN_HEADER, "s3cr3t-internal-token")
+                    .header(INTERNAL_TOKEN_HEADER, TEST_INTERNAL_TOKEN)
                     .body(Body::empty())
                     .expect("req"),
             )
@@ -307,7 +327,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/metrics/timeseries?metric=qps&start=1000&end=3000&step=1")
-                    .header(INTERNAL_TOKEN_HEADER, "s3cr3t-internal-token")
+                    .header(INTERNAL_TOKEN_HEADER, TEST_INTERNAL_TOKEN)
                     .body(Body::empty())
                     .expect("req"),
             )
@@ -320,7 +340,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/metrics/timeseries?metric=qps&start=1000&end=1100&step=0")
-                    .header(INTERNAL_TOKEN_HEADER, "s3cr3t-internal-token")
+                    .header(INTERNAL_TOKEN_HEADER, TEST_INTERNAL_TOKEN)
                     .body(Body::empty())
                     .expect("req"),
             )
@@ -333,12 +353,39 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/request/query?filters=%5B%7B%22field%22%3A%22tenant_id%22%2C%22op%22%3A%22in%22%2C%22value%22%3A%5B%5D%7D%5D")
-                    .header(INTERNAL_TOKEN_HEADER, "s3cr3t-internal-token")
+                    .header(INTERNAL_TOKEN_HEADER, TEST_INTERNAL_TOKEN)
                     .body(Body::empty())
                     .expect("req"),
             )
             .await
             .expect("resp");
         assert_eq!(empty_in_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn empty_required_token_fails_closed_with_503_and_dev_bypass_allows() {
+        let closed_router = create_router(test_state(InternalAuthMode::Required(Arc::from(""))));
+        let resp = closed_router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/slo/status")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let dev_router = create_router(test_state(InternalAuthMode::DevBypass));
+        let dev_resp = dev_router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/slo/status")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(dev_resp.status(), StatusCode::OK);
     }
 }

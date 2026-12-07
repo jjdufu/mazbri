@@ -63,7 +63,7 @@ import {
   showSuccessToast,
   showWarningToast,
 } from "@/utils/ui/message-guard";
-import { summarizeRateLimitConflict } from "../helpers/conflict-summary";
+import { summarizeRateLimitConflict } from "@/utils/conflictSummary";
 import { commandTypeLabel, formatTime } from "../helpers/rate-limit-helpers";
 
 export interface RateLimitAndCacheTabProps {

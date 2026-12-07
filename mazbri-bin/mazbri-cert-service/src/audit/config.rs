@@ -44,9 +44,6 @@ impl ActorMode {
 pub struct CertAuditConfig {
     #[serde(default)]
     pub actor_mode: ActorMode,
-    /// 已废弃。配置了就加载 v1 Ed25519 公钥；v2 HMAC 由主令牌派生，不依赖此文件。
-    #[serde(default)]
-    pub actor_verify_key_file: Option<String>,
     /// 落库失败时的兜底 JSONL；缺省 `<tracing.log_dir>/cert-audit-fallback.jsonl`。
     #[serde(default)]
     pub fallback_file: Option<String>,
@@ -68,7 +65,6 @@ impl Default for CertAuditConfig {
     fn default() -> Self {
         Self {
             actor_mode: ActorMode::default(),
-            actor_verify_key_file: None,
             fallback_file: None,
             queue_capacity: default_queue_capacity(),
             batch_size: default_batch_size(),
@@ -80,18 +76,9 @@ impl Default for CertAuditConfig {
 }
 
 impl CertAuditConfig {
-    /// 去掉空白后的公钥路径。
-    #[must_use]
-    pub fn verify_key_file(&self) -> Option<&str> {
-        self.actor_verify_key_file
-            .as_deref()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-    }
-
     /// # Errors
     ///
-    /// 参数越界时返回错误。严格模式不再要求 v1 公钥文件。
+    /// 参数越界时返回错误。
     pub fn validate(&self) -> anyhow::Result<()> {
         if self.queue_capacity == 0 {
             anyhow::bail!("audit.queue_capacity must be greater than 0");
@@ -120,15 +107,15 @@ mod tests {
     }
 
     #[test]
-    fn strict_does_not_require_verify_key() {
+    fn strict_rejects_deprecated_verify_key_and_unknown_fields() {
         let config: CertAuditConfig = toml::from_str("actor_mode = \"strict\"").expect("strict");
         assert!(config.validate().is_ok());
-        let config: CertAuditConfig = toml::from_str(
-            "actor_mode = \"strict\"\nactor_verify_key_file = \"/etc/mazbri/keys/a.pem\"",
-        )
-        .expect("strict with key");
-        assert!(config.validate().is_ok());
-        assert_eq!(config.verify_key_file(), Some("/etc/mazbri/keys/a.pem"));
+        assert!(
+            toml::from_str::<CertAuditConfig>(
+                "actor_mode = \"strict\"\nactor_verify_key_file = \"/etc/mazbri/keys/a.pem\""
+            )
+            .is_err()
+        );
         assert!(toml::from_str::<CertAuditConfig>("actor_mode = \"off\"").is_err());
         assert!(toml::from_str::<CertAuditConfig>("unknown = 1").is_err());
     }

@@ -1,9 +1,10 @@
 use super::super::AppState;
-use super::super::types::{AdminLoginRequest, AdminLogoutRequest};
+use super::super::types::{AdminLoginRequest, AdminLogoutRequest, AdminUnlockRequest};
 use crate::error::ApiError;
 use crate::middleware::auth::{
     REFRESH_COOKIE, clear_session_cookies, cookie_value, json_with_session_cookies,
 };
+use crate::response::ApiResponse;
 use crate::services::admin;
 use axum::{
     Extension, Json,
@@ -87,4 +88,49 @@ pub async fn admin_logout(
     )
     .await?;
     Ok(clear_session_cookies(json_with_session_cookies(data, None)))
+}
+/// # Errors
+///
+/// 底层依赖失败时返回错误。
+pub async fn admin_lock_session(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    Extension(claims): Extension<crate::middleware::auth::AdminClaims>,
+    headers: axum::http::HeaderMap,
+) -> Result<ApiResponse<serde_json::Value>, ApiError> {
+    let client_ip = crate::audit::extract_client_ip(&headers, Some(addr));
+    let data = admin::admin_lock_session(&claims, &state.redis, &state.audit, client_ip).await?;
+    Ok(ApiResponse::ok(data))
+}
+/// # Errors
+///
+/// 密码校验失败或底层依赖失败时返回错误。
+pub async fn admin_unlock_session(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    Extension(claims): Extension<crate::middleware::auth::AdminClaims>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<AdminUnlockRequest>,
+) -> Result<ApiResponse<serde_json::Value>, ApiError> {
+    let client_ip = crate::audit::extract_client_ip(&headers, Some(addr));
+    let data = admin::admin_unlock_session(
+        &state.admin_db,
+        &state.redis,
+        &state.audit,
+        &claims,
+        &req.password,
+        client_ip,
+    )
+    .await?;
+    Ok(ApiResponse::ok(data))
+}
+/// # Errors
+///
+/// Redis 不可用时返回 503。
+pub async fn admin_lock_status(
+    State(state): State<AppState>,
+    Extension(claims): Extension<crate::middleware::auth::AdminClaims>,
+) -> Result<ApiResponse<serde_json::Value>, ApiError> {
+    let data = admin::admin_lock_status(&claims, &state.redis).await?;
+    Ok(ApiResponse::ok(data))
 }

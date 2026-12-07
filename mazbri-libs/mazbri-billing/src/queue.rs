@@ -34,12 +34,12 @@ FROM claimed
 WHERE q.id = claimed.id
 RETURNING q.id, q.tenant_id, q.account_id, q.usage_record_id, q.amount, q.payload,
           q.status::VARCHAR as status, q.lease_seq, q.retry_count, q.max_retries,
-          q.error_message, q.scheduled_at, q.transaction_id, q.created_at, q.trace_parent
+          q.error_message, q.scheduled_at, q.transaction_id, q.recorded_at, q.created_at, q.trace_parent
 ";
 const MARK_COMPLETED_FENCED_SQL: &str = r"UPDATE usage_charge_queue
    SET status = 'completed', transaction_id = $2, processed_at = $3
    WHERE id = $1 AND status = 'processing' AND lease_seq = $4";
-const MARK_FAILED_LOCK_FENCED_SQL: &str = r"SELECT tenant_id, account_id, amount, retry_count, max_retries
+const MARK_FAILED_LOCK_FENCED_SQL: &str = r"SELECT tenant_id, account_id, amount, retry_count, max_retries, recorded_at
    FROM usage_charge_queue
    WHERE id = $1 AND status = 'processing' AND lease_seq = $2
    FOR UPDATE";
@@ -53,6 +53,11 @@ const MARK_FAILED_DEAD_LETTER_FENCED_SQL: &str = r"UPDATE usage_charge_queue
 const MARK_USAGE_CHARGE_FAILED_SQL: &str = "UPDATE usage_records \
      SET charge_status = 'charge_failed' \
      WHERE charge_queue_id = $1 AND charge_status IS DISTINCT FROM 'charged'";
+const MARK_USAGE_CHARGE_FAILED_PRUNED_SQL: &str = "UPDATE usage_records r \
+     SET charge_status = 'charge_failed' \
+     WHERE r.charge_queue_id = $1 \
+       AND r.recorded_at >= $2 AND r.recorded_at <= $3 \
+       AND r.charge_status IS DISTINCT FROM 'charged'";
 
 /// 一条待入队的扣费。
 #[derive(Debug, Clone)]
@@ -276,13 +281,20 @@ impl ChargeQueue {
         error_message: &str,
     ) -> Result<bool, BillingError> {
         let mut tx = self.db.begin().await?;
-        let locked: Option<(Uuid, Uuid, Decimal, i32, i32)> =
-            sqlx::query_as(MARK_FAILED_LOCK_FENCED_SQL)
-                .bind(queue_id)
-                .bind(lease_seq)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let Some((tenant_id, account_id, amount, retry_count, max_retries)) = locked else {
+        let locked: Option<LockedFailedQueueRow> = sqlx::query_as(MARK_FAILED_LOCK_FENCED_SQL)
+            .bind(queue_id)
+            .bind(lease_seq)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(LockedFailedQueueRow {
+            tenant_id,
+            account_id,
+            amount,
+            retry_count,
+            max_retries,
+            recorded_at,
+        }) = locked
+        else {
             tx.commit().await?;
             debug!(
                 %queue_id,
@@ -308,10 +320,7 @@ impl ChargeQueue {
                 tx.commit().await?;
                 return Ok(false);
             }
-            sqlx::query(MARK_USAGE_CHARGE_FAILED_SQL)
-                .bind(queue_id)
-                .execute(&mut *tx)
-                .await?;
+            mark_usage_charge_failed_in_tx(&mut tx, queue_id, recorded_at).await?;
             tx.commit().await?;
             warn!(
                 "Charge queue item {} failed (attempt {}/{}, lease_seq={}), will retry at {}",
@@ -333,10 +342,7 @@ impl ChargeQueue {
                 tx.commit().await?;
                 return Ok(false);
             }
-            sqlx::query(MARK_USAGE_CHARGE_FAILED_SQL)
-                .bind(queue_id)
-                .execute(&mut *tx)
-                .await?;
+            mark_usage_charge_failed_in_tx(&mut tx, queue_id, recorded_at).await?;
             sqlx::query(
                 r"INSERT INTO charge_failures
                    (queue_id, tenant_id, account_id, amount, error_message, attempt_number)
@@ -360,12 +366,44 @@ impl ChargeQueue {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct LockedFailedQueueRow {
+    tenant_id: Uuid,
+    account_id: Uuid,
+    amount: Decimal,
+    retry_count: i32,
+    max_retries: i32,
+    recorded_at: Option<chrono::DateTime<Utc>>,
+}
+
+async fn mark_usage_charge_failed_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    queue_id: Uuid,
+    recorded_at: Option<chrono::DateTime<Utc>>,
+) -> Result<(), sqlx::Error> {
+    if let Some(ts) = recorded_at {
+        sqlx::query(MARK_USAGE_CHARGE_FAILED_PRUNED_SQL)
+            .bind(queue_id)
+            .bind(ts)
+            .bind(ts)
+            .execute(&mut **tx)
+            .await?;
+    } else {
+        sqlx::query(MARK_USAGE_CHARGE_FAILED_SQL)
+            .bind(queue_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod enqueue_sql_tests {
     use super::{
         CLAIM_PENDING_QUEUE_SQL, ENQUEUE_INSERT_SQL, ENQUEUE_MARK_QUEUED_SQL,
         MARK_COMPLETED_FENCED_SQL, MARK_FAILED_DEAD_LETTER_FENCED_SQL, MARK_FAILED_LOCK_FENCED_SQL,
-        MARK_FAILED_RETRY_FENCED_SQL, MARK_USAGE_CHARGE_FAILED_SQL,
+        MARK_FAILED_RETRY_FENCED_SQL, MARK_USAGE_CHARGE_FAILED_PRUNED_SQL,
+        MARK_USAGE_CHARGE_FAILED_SQL,
     };
 
     #[test]
@@ -403,5 +441,8 @@ mod enqueue_sql_tests {
                 .contains("WHERE id = $2 AND status = 'processing' AND lease_seq = $3")
         );
         assert!(MARK_USAGE_CHARGE_FAILED_SQL.contains("IS DISTINCT FROM 'charged'"));
+        assert!(MARK_USAGE_CHARGE_FAILED_PRUNED_SQL.contains("r.recorded_at >= $2"));
+        assert!(MARK_USAGE_CHARGE_FAILED_PRUNED_SQL.contains("r.recorded_at <= $3"));
+        assert!(!MARK_USAGE_CHARGE_FAILED_PRUNED_SQL.contains("IS NULL"));
     }
 }

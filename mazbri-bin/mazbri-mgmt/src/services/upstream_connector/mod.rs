@@ -31,15 +31,16 @@ mod versions;
 mod workbench_spec;
 
 pub use artifacts::*;
-pub use common::{
-    build_connector_runtime, canonical_origin, endpoints_have_tls_to_seal,
-    guard_channel_origin_pinning, guard_channel_tls_privilege, guard_draft_origin_pinning,
-    guard_endpoints_tls_privilege, guard_supplier_origin_pinning, guard_supplier_tls_privilege,
-    has_privileged_tls_material, reject_client_enc_in_channel_config,
-    reject_client_enc_in_endpoints, reject_client_enc_in_supplier_config,
-    reject_client_enc_in_workbench_env, supplier_config_has_secrets_to_seal,
-};
 pub(crate) use common::*;
+pub use common::{
+    DraftOriginPinningInput, ExpandedRunOriginInput, build_connector_runtime, canonical_origin,
+    endpoints_have_tls_to_seal, guard_channel_origin_pinning, guard_draft_origin_pinning,
+    guard_endpoints_tls_mutation, guard_expanded_run_origin_pinning, guard_privileged_tls_mutation,
+    guard_supplier_origin_pinning, has_privileged_tls_material,
+    reject_client_enc_in_channel_config, reject_client_enc_in_endpoints,
+    reject_client_enc_in_supplier_config, reject_client_enc_in_workbench_env,
+    supplier_config_has_secrets_to_seal,
+};
 pub use draft::*;
 pub use import::*;
 pub use publish::*;

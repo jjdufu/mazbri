@@ -144,7 +144,11 @@ async fn spawn(upstream: Arc<Upstream>) -> String {
 
 fn engine(options: RuntimeOptions) -> RuntimeEngine {
     let client = Arc::new(reqwest::Client::builder().no_proxy().build().unwrap());
-    RuntimeEngine::new(client, SsrfChecker::with_allow_private(true)).with_options(options)
+    RuntimeEngine::new(
+        client,
+        SsrfChecker::with_allow_private_and_loopback(true, true),
+    )
+    .with_options(options)
 }
 
 fn ticket_auth(base: &str) -> AuthSpec {

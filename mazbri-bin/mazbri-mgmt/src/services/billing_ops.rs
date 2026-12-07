@@ -9,9 +9,42 @@ pub use crate::handlers::types::{FailureQueueKind, OpsRange};
 use crate::repositories::billing_ops as repo;
 use crate::services::billing::BillingError;
 use chrono::{DateTime, Duration, Utc};
+use moka::Expiry;
+use moka::future::Cache;
 use serde::Serialize;
 use sqlx::PgPool;
+use std::sync::LazyLock;
+use std::time::{Duration as StdDuration, Instant};
 use tracing::error;
+
+#[must_use]
+const fn usage_records_cache_ttl(range: OpsRange) -> StdDuration {
+    match range {
+        OpsRange::M15 | OpsRange::H1 => StdDuration::from_secs(10),
+        OpsRange::H6 | OpsRange::H24 => StdDuration::from_secs(30),
+        OpsRange::D7 | OpsRange::D30 => StdDuration::from_secs(120),
+    }
+}
+
+struct UsageFunnelExpiry;
+
+impl Expiry<OpsRange, (i64, i64)> for UsageFunnelExpiry {
+    fn expire_after_create(
+        &self,
+        key: &OpsRange,
+        _value: &(i64, i64),
+        _created_at: Instant,
+    ) -> Option<StdDuration> {
+        Some(usage_records_cache_ttl(*key))
+    }
+}
+
+static USAGE_FUNNEL_CACHE: LazyLock<Cache<OpsRange, (i64, i64)>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(16)
+        .expire_after(UsageFunnelExpiry)
+        .build()
+});
 
 impl OpsRange {
     #[must_use]
@@ -110,10 +143,6 @@ fn db_err(context: &'static str) -> impl FnOnce(sqlx::Error) -> BillingError {
     }
 }
 
-fn total(rows: &[repo::StatusCount]) -> i64 {
-    rows.iter().map(|r| r.count).sum()
-}
-
 fn failed_statuses(rows: &[repo::StatusCount]) -> i64 {
     rows.iter()
         .filter(|r| r.status == "failed" || r.status == "dead_letter")
@@ -188,8 +217,7 @@ pub async fn billing_funnel_pg(
 ) -> Result<BillingFunnelPg, BillingError> {
     let end = Utc::now();
     let start = range.since(end);
-    let long_window = matches!(range, OpsRange::D7 | OpsRange::D30);
-    let (outbox, queue, ledger, failures, usage_totals) = tokio::try_join!(
+    let (outbox, queue, ledger, failures, usage_totals, unrecorded_outbox, unrecorded_queue) = tokio::try_join!(
         async {
             repo::outbox_by_status(pool, start)
                 .await
@@ -211,28 +239,29 @@ pub async fn billing_funnel_pg(
                 .map_err(db_err("charge_failures"))
         },
         async {
-            if long_window {
-                sqlx::query_as::<_, (i64, i64)>(
-                    "SELECT COUNT(*), COUNT(*) FILTER (WHERE billable_amount > 0) \
-                     FROM usage_records WHERE recorded_at >= $1",
-                )
-                .bind(start)
-                .fetch_one(pool)
+            USAGE_FUNNEL_CACHE
+                .try_get_with(range, async {
+                    repo::usage_records_funnel_counts(pool, start)
+                        .await
+                        .map_err(db_err("usage_records"))
+                })
                 .await
-                .map(Some)
-                .map_err(db_err("usage_records"))
-            } else {
-                Ok(None)
-            }
+                .map_err(|_| BillingError::Database)
+        },
+        async {
+            repo::unrecorded_inflight_outbox_count(pool, start)
+                .await
+                .map_err(db_err("usage_outbox_dedup"))
+        },
+        async {
+            repo::unrecorded_inflight_queue_count(pool, start)
+                .await
+                .map_err(db_err("usage_charge_queue_dedup"))
         },
     )?;
-    let (outbox_total, queue_total) = match usage_totals {
-        Some((recorded_total, billable_total)) => (
-            recorded_total.max(total(&outbox)),
-            billable_total.max(total(&queue)),
-        ),
-        None => (total(&outbox), total(&queue)),
-    };
+    let (recorded_total, billable_total) = usage_totals;
+    let outbox_total = recorded_total.saturating_add(unrecorded_outbox);
+    let queue_total = billable_total.saturating_add(unrecorded_queue);
     let stages = funnel_stages(
         outbox_total,
         queue_total,
@@ -425,7 +454,37 @@ mod tests {
             },
         ];
         assert_eq!(failed_statuses(&rows), 3);
-        assert_eq!(total(&rows), 13);
+    }
+
+    #[test]
+    fn usage_records_cache_ttl_tiers_and_dedup_sql_match_contract() {
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::M15),
+            StdDuration::from_secs(10)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::H1),
+            StdDuration::from_secs(10)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::H6),
+            StdDuration::from_secs(30)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::H24),
+            StdDuration::from_secs(30)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::D7),
+            StdDuration::from_secs(120)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::D30),
+            StdDuration::from_secs(120)
+        );
+        assert!(repo::UNRECORDED_INFLIGHT_OUTBOX_SQL.contains("INTERVAL '72 hours'"));
+        assert!(repo::UNRECORDED_INFLIGHT_OUTBOX_SQL.contains("r.event_id = o.event_id"));
+        assert!(repo::UNRECORDED_INFLIGHT_QUEUE_SQL.contains("r.id = q.usage_record_id"));
     }
 
     #[test]

@@ -471,7 +471,9 @@ mod tests {
             encode_cert_path_segment("global").expect("global"),
             "global"
         );
-        assert!(encode_cert_path_segment("..%2Fauthorizations%2Froot%2Fcurrent%2Fmaterials").is_err());
+        assert!(
+            encode_cert_path_segment("..%2Fauthorizations%2Froot%2Fcurrent%2Fmaterials").is_err()
+        );
         assert!(encode_cert_path_segment("..%2Fconfigs%2Fmazbri-gateway%3Fx").is_err());
         assert!(encode_cert_path_segment("mazbri-cert-service").is_err());
 

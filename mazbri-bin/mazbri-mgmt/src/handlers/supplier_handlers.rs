@@ -16,9 +16,12 @@ use axum::{
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn list_suppliers(
     State(state): State<AppState>,
+    Extension(claims): Extension<AdminClaims>,
     Query(params): Query<ListParams>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let data = svc::list_suppliers(&state.db, &params).await?;
+    let mut data = svc::list_suppliers(&state.db, &params).await?;
+    crate::middleware::role_projection::RoleDataProjection::for_claims(&claims)
+        .project_supplier_value(&mut data);
     Ok(ApiResponse::ok(data))
 }
 /// # Errors
@@ -67,9 +70,12 @@ pub async fn create_supplier(
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn get_supplier(
     State(state): State<AppState>,
+    Extension(claims): Extension<AdminClaims>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let data = svc::get_supplier(&state.db, &id).await?;
+    let mut data = svc::get_supplier(&state.db, &id).await?;
+    crate::middleware::role_projection::RoleDataProjection::for_claims(&claims)
+        .project_supplier_value(&mut data);
     Ok(ApiResponse::ok(data))
 }
 /// # Errors
@@ -134,9 +140,12 @@ pub async fn delete_supplier(
         &state.db,
         &state.audit,
         &id,
-        user_id,
-        &claims.sub,
-        client_ip,
+        svc::SupplierActorCtx {
+            user_id,
+            username: &claims.sub,
+            is_super_admin: is_admin(&claims),
+            client_ip,
+        },
     )
     .await?;
     Ok(ApiResponse::ok(data))

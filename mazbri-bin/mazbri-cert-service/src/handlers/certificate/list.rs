@@ -1,8 +1,7 @@
 use super::common::CertificateState;
 use crate::db::repository::CertListFilter;
 use crate::db::{
-    CertificateRecord, CertificateStatus, FullCertificateResponse,
-    PublicCertificateDetailResponse,
+    CertificateRecord, CertificateStatus, FullCertificateResponse, PublicCertificateDetailResponse,
 };
 use crate::error::CertError;
 use axum::{
@@ -158,7 +157,11 @@ pub async fn get_certificate(
     Path(id): Path<uuid::Uuid>,
 ) -> Response {
     match state.repo.get_by_id(id).await {
-        Ok(record) => (StatusCode::OK, Json(build_public_certificate_detail(record))).into_response(),
+        Ok(record) => (
+            StatusCode::OK,
+            Json(build_public_certificate_detail(record)),
+        )
+            .into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -171,14 +174,15 @@ pub async fn list_certificate_subjects(State(state): State<CertificateState>) ->
 }
 
 pub async fn list_revoked_serials(State(state): State<CertificateState>) -> Response {
-    match state.repo.list_revoked_serials_hex().await {
-        Ok((digest, serials)) => (
-            StatusCode::OK,
-            Json(mazbri_tls::RevokedSerialsResponse { digest, serials }),
-        )
-            .into_response(),
-        Err(e) => e.into_response(),
-    }
+    let snapshot = state.revocation_cache.load();
+    (
+        StatusCode::OK,
+        Json(mazbri_tls::RevokedSerialsResponse {
+            digest: snapshot.digest.clone(),
+            serials: snapshot.serials.clone(),
+        }),
+    )
+        .into_response()
 }
 pub async fn get_certificate_by_subject(
     State(state): State<CertificateState>,
@@ -299,6 +303,7 @@ mod tests {
             created_by_ip: None,
             renewal_count: 2,
             fingerprint: Some(vec![0x55; 32]),
+            serial_hex: Some("01".to_string()),
             created_at: now - Duration::days(5),
             updated_at: now,
         }
@@ -315,9 +320,14 @@ mod tests {
             json["cert_pem"],
             "-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----"
         );
-        let fp = json["fingerprint"].as_str().expect("hex string fingerprint");
+        let fp = json["fingerprint"]
+            .as_str()
+            .expect("hex string fingerprint");
         assert_eq!(fp.len(), 64);
-        assert!(fp.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(
+            fp.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
         assert_eq!(fp, "55".repeat(32));
         assert!(
             json.get("key_pem").is_none(),
@@ -390,8 +400,14 @@ mod tests {
             resolve_pagination(1, i64::MAX, None),
             Err(CertError::InvalidRequest(_))
         ));
-        assert_eq!(resolve_pagination(10, 0, None).expect("first page"), (10, 0, 1));
-        assert_eq!(resolve_pagination(10, 20, None).expect("third page"), (10, 20, 3));
+        assert_eq!(
+            resolve_pagination(10, 0, None).expect("first page"),
+            (10, 0, 1)
+        );
+        assert_eq!(
+            resolve_pagination(10, 20, None).expect("third page"),
+            (10, 20, 3)
+        );
         assert_eq!(
             resolve_pagination(200, 0, Some(2)).expect("page param"),
             (200, 200, 2)

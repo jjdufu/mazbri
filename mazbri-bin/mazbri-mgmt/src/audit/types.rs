@@ -143,6 +143,8 @@ audit_actions! {
     MfaRequiredEnable => "user.mfa_required_enable",
     MfaStepUp => "user.mfa_step_up",
     MfaStepUpEnd => "user.mfa_step_up_end",
+    SessionLock => "user.session_lock",
+    SessionUnlock => "user.session_unlock",
     UserTokenRefresh => "user.token_refresh",
     TenantCryptoKeyList => "tenant.crypto_key_list",
     TenantEnabledChange => "tenant.enabled_change",
@@ -266,7 +268,10 @@ const fn default_limit() -> u32 {
 impl AuditLogQuery {
     #[must_use]
     pub fn offset(&self) -> i64 {
-        i64::from(self.page.saturating_sub(1)) * i64::from(self.limit.min(MAX_PAGE_SIZE))
+        mazbri_core::validation::limits::pagination_offset_i64(
+            self.page,
+            self.limit.min(MAX_PAGE_SIZE),
+        )
     }
     #[must_use]
     pub fn effective_limit(&self) -> i64 {

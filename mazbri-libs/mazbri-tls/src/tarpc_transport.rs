@@ -235,9 +235,8 @@ mod tests {
             .expect("bind listener");
         let addr = listener.local_addr().expect("local addr");
 
-        let client = tokio::spawn(async move {
-            TcpStream::connect(addr).await.expect("client connect")
-        });
+        let client =
+            tokio::spawn(async move { TcpStream::connect(addr).await.expect("client connect") });
 
         let (tcp_stream, peer_addr) = listener.accept().await.expect("accept");
         crate::transport::enable_tcp_nodelay(&tcp_stream, peer_addr);
@@ -271,10 +270,8 @@ mod tests {
             .await
             .expect("bind");
         let addr = listener.listener.local_addr().expect("local addr");
-        let mut incoming = Box::pin(listener.listen(tarpc::tokio_serde::formats::Bincode::<
-            u64,
-            u64,
-        >::default));
+        let mut incoming =
+            Box::pin(listener.listen(tarpc::tokio_serde::formats::Bincode::<u64, u64>::default));
 
         let mut slow_clients = Vec::new();
         for _ in 0..4 {

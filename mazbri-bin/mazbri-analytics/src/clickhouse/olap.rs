@@ -3,8 +3,14 @@
 
 use super::client::ClickHouseClient;
 use crate::error::{AnalyticsError, Result};
-use crate::call_semantics::{SQL_COUNT_SUCCESSES, SQL_IS_FAILURE, SQL_NORM_ERROR_CODE};
+use mazbri_core::call_semantics::{SQL_COUNT_SUCCESSES, SQL_IS_FAILURE, SQL_NORM_ERROR_CODE};
 use serde::{Deserialize, Serialize};
+
+/// 直扫 `request_logs FINAL` 明细模板的进程级最大并发数（超载立即返 429）。
+pub const MAX_CONCURRENT_RAW_FINAL_QUERIES: usize = 8;
+
+static RAW_FINAL_SEMAPHORE: std::sync::LazyLock<tokio::sync::Semaphore> =
+    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_RAW_FINAL_QUERIES));
 
 /// 模板请求体：`{"template": "...", "params": {...}}`。
 #[derive(Debug, Clone, Deserialize)]
@@ -129,9 +135,7 @@ impl QueryWindow {
         }
         let duration = end - start;
         if duration < OLAP_MIN_SECS {
-            return Err(invalid(format!(
-                "时间窗过短：最少 {OLAP_MIN_SECS} 秒"
-            )));
+            return Err(invalid(format!("时间窗过短：最少 {OLAP_MIN_SECS} 秒")));
         }
         if duration > OLAP_MAX_SECS {
             return Err(invalid("时间窗过长：最多 31 天".into()));
@@ -277,9 +281,15 @@ impl Metric {
     fn expr(self) -> &'static str {
         match self {
             Self::Count => "toFloat64(countMerge(c))",
-            Self::P50 => "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[1]) / 1000.0",
-            Self::P95 => "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[2]) / 1000.0",
-            Self::P99 => "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[3]) / 1000.0",
+            Self::P50 => {
+                "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[1]) / 1000.0"
+            }
+            Self::P95 => {
+                "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[2]) / 1000.0"
+            }
+            Self::P99 => {
+                "toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[3]) / 1000.0"
+            }
             Self::RequestBytes => "toFloat64(sumMerge(request_bytes))",
             Self::ResponseBytes => "toFloat64(sumMerge(response_bytes))",
             Self::Cost => "toFloat64(sumMerge(cost))",
@@ -440,7 +450,6 @@ pub struct QuotaTopParams {
     pub limit: Option<u32>,
 }
 
-
 /// `security_top`：按 dim 聚合失败/请求。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -477,7 +486,6 @@ pub struct SecurityEventsParams {
     pub event_type: Option<String>,
 }
 
-
 /// `product_rank`：产品调用量/错误率/P95/成本排行。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -513,7 +521,6 @@ pub struct TenantScopedParams {
     #[serde(default)]
     pub limit: Option<u32>,
 }
-
 
 /// `ClickHouse` 行（含 count）；对外响应见 [`TopRow`]。
 #[derive(Debug, Clone, clickhouse::Row, Deserialize)]
@@ -808,16 +815,19 @@ impl OlapQuery {
                 p.filters.validate()
             }
             Self::LatencyQuantiles(p)
-            | Self::LatencyHeatmap(p)
             | Self::StatusHeatmap(p)
             | Self::BytesTrend(p)
             | Self::CostTrend(p) => validate_trend(p),
+            Self::LatencyHeatmap(p) => {
+                reject_over_day(p.start, p.end, "latency_heatmap")?;
+                validate_trend(p)
+            }
             Self::LatencyBreakdown(p) => {
                 reject_over_day(p.start, p.end, "latency_breakdown")?;
                 p.filters.validate()
             }
             Self::SlowRequests(p) => {
-                window_from_params(p.start, p.end)?;
+                reject_over_day(p.start, p.end, "slow_requests")?;
                 p.filters.validate()
             }
             Self::ErrorMatrix(p)
@@ -841,9 +851,7 @@ impl OlapQuery {
                 reject_over_day(p.start, p.end, "security_events")?;
                 if let Some(ref et) = p.event_type {
                     let et = et.trim();
-                    if !(et.is_empty()
-                        || matches!(et, "key_spike" | "new_ip" | "ip_fail_spike"))
-                    {
+                    if !(et.is_empty() || matches!(et, "key_spike" | "new_ip" | "ip_fail_spike")) {
                         return Err(invalid("event_type 无效".into()));
                     }
                 }
@@ -1367,6 +1375,18 @@ fn tenant_overview_sql(p: &TenantScopedParams, binds: &mut Vec<String>) -> Strin
         start: p.start,
         end: p.end,
     };
+    if w.duration_secs() > 86_400 {
+        let win = window_clause(w, "ts_1h", binds);
+        binds.push(p.tenant_code.trim().to_string());
+        return format!(
+            "SELECT tenant_code, toUInt64(countMerge(c)) AS calls, \
+             100 * toFloat64(countMergeIf(c, status_class IN ('2xx', '3xx') AND error_code = '')) / greatest(toFloat64(countMerge(c)), 1) AS success_rate, \
+             toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[2]) / 1000.0 AS p95_ms, \
+             toString(sumMerge(cost)) AS cost \
+             FROM req_agg_1h WHERE {win} AND tenant_code = ? \
+             GROUP BY tenant_code"
+        );
+    }
     let win = window_clause(w, "timestamp", binds);
     binds.push(p.tenant_code.trim().to_string());
     format!(
@@ -1384,9 +1404,20 @@ fn tenant_errors_sql(p: &TenantScopedParams, binds: &mut Vec<String>) -> String 
         start: p.start,
         end: p.end,
     };
+    let limit = clamp_limit(p.limit, 50);
+    if w.duration_secs() > 86_400 {
+        let win = window_clause(w, "ts_1h", binds);
+        binds.push(p.tenant_code.trim().to_string());
+        return format!(
+            "SELECT if(error_code = '', 'UNKNOWN', error_code) AS error_code, \
+             toUInt64(countMerge(c)) AS count \
+             FROM req_agg_1h WHERE {win} AND tenant_code = ? \
+             AND NOT (status_class IN ('2xx', '3xx') AND error_code = '') \
+             GROUP BY error_code ORDER BY count DESC LIMIT {limit}"
+        );
+    }
     let win = window_clause(w, "timestamp", binds);
     binds.push(p.tenant_code.trim().to_string());
-    let limit = clamp_limit(p.limit, 50);
     format!(
         "SELECT {SQL_NORM_ERROR_CODE} AS error_code, count() AS count \
          FROM request_logs FINAL WHERE event_target = 'gateway' AND {win} AND tenant_code = ? \
@@ -1469,6 +1500,15 @@ impl ClickHouseClient {
     pub async fn olap_query(&self, query: &OlapQuery) -> Result<OlapRows> {
         query.validate()?;
         let sql = query.sql();
+        let _raw_final_permit = if sql.text.contains("FROM request_logs FINAL") {
+            Some(RAW_FINAL_SEMAPHORE.try_acquire().map_err(|_| {
+                AnalyticsError::TooManyRequests(format!(
+                    "并发 request_logs FINAL 明细查询已达上限（{MAX_CONCURRENT_RAW_FINAL_QUERIES}）"
+                ))
+            })?)
+        } else {
+            None
+        };
         Ok(match query {
             OlapQuery::TopByDim(p) => {
                 let rows: Vec<TopRowCh> = self.fetch_bound(&sql).await?;
@@ -1502,9 +1542,7 @@ impl ClickHouseClient {
             OlapQuery::BillingFunnelCh(_) => OlapRows::FunnelCh(self.fetch_bound(&sql).await?),
             OlapQuery::QuotaTop(_) => OlapRows::QuotaTop(self.fetch_bound(&sql).await?),
             OlapQuery::SecurityTop(_) => OlapRows::SecurityTop(self.fetch_bound(&sql).await?),
-            OlapQuery::SecurityEvents(_) => {
-                OlapRows::SecurityEvents(self.fetch_bound(&sql).await?)
-            }
+            OlapQuery::SecurityEvents(_) => OlapRows::SecurityEvents(self.fetch_bound(&sql).await?),
             OlapQuery::ProductRank(p) => {
                 let b_start = (p.start / 15) * 15;
                 let b_end = (p.end / 15) * 15;
@@ -1673,7 +1711,10 @@ mod tests {
         assert!(!sql.contains("countMerge"));
         assert!(sql.contains("UNKNOWN"), "空失败码应规范为 UNKNOWN: {sql}");
         assert!(!sql.contains("(empty)"), "禁止 (empty) 标签: {sql}");
-        assert!(sql.contains("NOT ("), "须按 is_success SSOT 排除成功行: {sql}");
+        assert!(
+            sql.contains("NOT ("),
+            "须按 is_success SSOT 排除成功行: {sql}"
+        );
     }
 
     #[test]
@@ -1722,11 +1763,7 @@ mod tests {
         assert!(sql.text.contains("supplier_code = ?"));
         assert_eq!(
             sql.binds,
-            vec![
-                (END - D30).to_string(),
-                END.to_string(),
-                "s".to_string()
-            ]
+            vec![(END - D30).to_string(), END.to_string(), "s".to_string()]
         );
         Ok(())
     }
@@ -1815,29 +1852,62 @@ mod tests {
     #[test]
     fn all_raw_request_logs_olap_templates_enforce_final() {
         let raw_templates = [
-            format!(r#"{{"template":"latency_breakdown","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"latency_heatmap","params":{{{}}}}}"#, win(H1)),
+            format!(
+                r#"{{"template":"latency_breakdown","params":{{{}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"latency_heatmap","params":{{{}}}}}"#,
+                win(H1)
+            ),
             r#"{"template":"exemplar_traces","params":{"ts":1700000000}}"#.to_string(),
             format!(r#"{{"template":"slow_requests","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"slow_requests","params":{{{},"min_duration_us":200000}}}}"#, win(H1)),
+            format!(
+                r#"{{"template":"slow_requests","params":{{{},"min_duration_us":200000}}}}"#,
+                win(H1)
+            ),
             format!(r#"{{"template":"error_matrix","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"error_attribution","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"response_flags","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"call_histogram","params":{{{}}}}}"#, win(H1)),
+            format!(
+                r#"{{"template":"error_attribution","params":{{{}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"response_flags","params":{{{}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"call_histogram","params":{{{}}}}}"#,
+                win(H1)
+            ),
             format!(r#"{{"template":"supplier_sla","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"billing_funnel_ch","params":{{{}}}}}"#, win(H1)),
+            format!(
+                r#"{{"template":"billing_funnel_ch","params":{{{}}}}}"#,
+                win(H1)
+            ),
             format!(r#"{{"template":"quota_top","params":{{{}}}}}"#, win(H1)),
             format!(r#"{{"template":"product_rank","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"tenant_overview","params":{{"tenant_code":"acme",{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"tenant_errors","params":{{"tenant_code":"acme",{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"response_cache_hit","params":{{{}}}}}"#, win(H1)),
+            format!(
+                r#"{{"template":"tenant_overview","params":{{"tenant_code":"acme",{}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"tenant_errors","params":{{"tenant_code":"acme",{}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"response_cache_hit","params":{{{}}}}}"#,
+                win(H1)
+            ),
         ];
         for raw in raw_templates {
             let q = parse(&raw).expect(&raw);
             let text = q.sql().text;
             let total_refs = text.matches("FROM request_logs").count();
             let final_refs = text.matches("FROM request_logs FINAL").count();
-            assert!(total_refs >= 1, "expected request_logs ref in {raw}: {text}");
+            assert!(
+                total_refs >= 1,
+                "expected request_logs ref in {raw}: {text}"
+            );
             assert_eq!(
                 total_refs, final_refs,
                 "every FROM request_logs must carry FINAL in {raw}: {text}"
@@ -1892,5 +1962,49 @@ mod tests {
         assert!(q.validate().is_ok());
         assert!(q.sql().text.contains("cache_hit"));
         assert!(q.sql().text.contains("hit_ratio"));
+    }
+
+    #[test]
+    fn detail_templates_cap_at_24h_and_tenant_queries_use_hourly_rollup_over_24h() {
+        let heat_long = parse(&format!(
+            r#"{{"template":"latency_heatmap","params":{{{}}}}}"#,
+            win(D30)
+        ))
+        .expect("parses");
+        assert!(
+            heat_long.validate().is_err(),
+            "latency_heatmap 超过 24h 须拒绝"
+        );
+
+        let slow_long = parse(&format!(
+            r#"{{"template":"slow_requests","params":{{{}}}}}"#,
+            win(D30)
+        ))
+        .expect("parses");
+        assert!(
+            slow_long.validate().is_err(),
+            "slow_requests 超过 24h 须拒绝"
+        );
+
+        let overview_long = parse(&format!(
+            r#"{{"template":"tenant_overview","params":{{"tenant_code":"acme",{}}}}}"#,
+            win(7 * 86_400)
+        ))
+        .expect("parses");
+        assert!(overview_long.validate().is_ok());
+        let ov_sql = overview_long.sql().text;
+        assert!(ov_sql.contains("FROM req_agg_1h"), "{ov_sql}");
+        assert!(!ov_sql.contains("request_logs FINAL"), "{ov_sql}");
+
+        let errors_long = parse(&format!(
+            r#"{{"template":"tenant_errors","params":{{"tenant_code":"acme",{}}}}}"#,
+            win(7 * 86_400)
+        ))
+        .expect("parses");
+        assert!(errors_long.validate().is_ok());
+        let err_sql = errors_long.sql().text;
+        assert!(err_sql.contains("FROM req_agg_1h"), "{err_sql}");
+        assert!(!err_sql.contains("request_logs FINAL"), "{err_sql}");
+        assert!(err_sql.contains("UNKNOWN"), "{err_sql}");
     }
 }

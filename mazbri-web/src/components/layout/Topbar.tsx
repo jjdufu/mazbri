@@ -26,6 +26,7 @@ import { useLockScreenStore } from "@/stores/lockscreen";
 import { usePersonalSecurityStore } from "@/stores/personal-security";
 import { formatThemeTooltip, useThemeStore } from "@/stores/theme";
 import { ROLE_ADMIN, ROLE_FINANCE, ROLE_VIEWER } from "@/utils/ops/roles";
+import { showErrorToast } from "@/utils/ui/message-guard";
 
 export interface TopbarProps {
   pageTitle?: string;
@@ -47,7 +48,8 @@ export function Topbar({
   const logOut = useAuthStore((s) => s.logOut);
   const theme = useThemeStore((s) => s.theme);
   const toggleTheme = useThemeStore((s) => s.toggleTheme);
-  const openLockDialog = useLockScreenStore((s) => s.openLockDialog);
+  const lockSession = useLockScreenStore((s) => s.lock);
+  const locking = useLockScreenStore((s) => s.locking);
   const openSecurityDrawer = usePersonalSecurityStore((s) => s.openDrawer);
 
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -135,7 +137,12 @@ export function Topbar({
           <Tooltip content={t("topBar.user.lockScreen")} side="bottom">
             <IconButton
               size="md"
-              onClick={openLockDialog}
+              disabled={locking}
+              onClick={() => {
+                void lockSession().then((ok) => {
+                  if (!ok) showErrorToast(t("lockScreen.initFailed"));
+                });
+              }}
               aria-label={t("topBar.user.lockScreen")}
               data-testid="topbar-lock-btn"
             >

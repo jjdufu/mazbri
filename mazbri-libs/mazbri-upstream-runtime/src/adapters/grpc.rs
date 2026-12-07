@@ -98,7 +98,14 @@ async fn send_grpc_http(
     operation: &str,
     header_map: HeaderMap,
     frame: Vec<u8>,
-) -> Result<(crate::types::OutboundResponse, Option<String>, Option<String>), ExecuteError> {
+) -> Result<
+    (
+        crate::types::OutboundResponse,
+        Option<String>,
+        Option<String>,
+    ),
+    ExecuteError,
+> {
     let http_client = if url.starts_with("http://") {
         ctx.h2c_client
     } else {
@@ -364,7 +371,9 @@ mod tests {
 
     #[tokio::test]
     async fn grpc_h2c_blocks_private_host_when_ssrf_disallows_private() {
-        use prost_types::{DescriptorProto, FileDescriptorProto, MethodDescriptorProto, ServiceDescriptorProto};
+        use prost_types::{
+            DescriptorProto, FileDescriptorProto, MethodDescriptorProto, ServiceDescriptorProto,
+        };
         use std::time::Duration;
 
         let fds = FileDescriptorSet {

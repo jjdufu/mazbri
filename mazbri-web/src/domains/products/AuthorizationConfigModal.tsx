@@ -25,7 +25,7 @@ import { HttpError } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { logger } from "@/utils/sys/logger";
 import { showSuccessToast } from "@/utils/ui/message-guard";
-import { summarizeTenantProductConflict } from "./conflict-summary";
+import { summarizeTenantProductConflict } from "@/utils/conflictSummary";
 
 export interface AuthorizationConfigModalProps {
   open: boolean;

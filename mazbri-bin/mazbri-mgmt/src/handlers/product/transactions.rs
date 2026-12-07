@@ -7,6 +7,7 @@ use axum::{
     Extension,
     extract::{Path, Query, State},
     http::StatusCode,
+    response::IntoResponse,
 };
 pub async fn list_tenant_products(
     State(state): State<AppState>,
@@ -16,14 +17,16 @@ pub async fn list_tenant_products(
 ) -> axum::response::Response {
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
+    let projection = crate::middleware::role_projection::RoleDataProjection::for_claims(&claims);
     service::list_tenant_products(
         &state.product_service,
         tenant_id,
         &code,
         &params,
         is_business_admin(&claims),
+        projection,
     )
     .await
 }
@@ -34,11 +37,14 @@ pub async fn list_tenant_transactions(
     Query(query): Query<super::TransactionListQuery>,
 ) -> axum::response::Response {
     if !is_business_admin(&claims) {
-        return ApiResponse::err(StatusCode::FORBIDDEN, "只有超级管理员或管理员可以查看交易流水");
+        return ApiResponse::err(
+            StatusCode::FORBIDDEN,
+            "只有超级管理员或管理员可以查看交易流水",
+        );
     }
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     service::list_tenant_transactions(&state.db, &state.billing_db, tenant_id, &code, &query).await
 }

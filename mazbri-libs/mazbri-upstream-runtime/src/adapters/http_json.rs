@@ -121,9 +121,7 @@ fn build_request_body(
             skip_validate,
         )?;
         let mut wire = apply_parts(headers, query, &sealed)?;
-        if form_style
-            && let Some(BodyKind::Json(s)) = wire
-        {
+        if form_style && let Some(BodyKind::Json(s)) = wire {
             let v: Value = serde_json::from_str(&s)
                 .map_err(|e| ExecuteError::AdapterFailed(format!("crypto form from json: {e}")))?;
             wire = Some(BodyKind::Form(encode_form_object(&v)?));
@@ -168,7 +166,6 @@ pub(crate) fn outbound_body(
     };
     Ok(Some(BodyKind::Json(raw)))
 }
-
 
 /// Flatten a JSON object of scalars into query pairs (skip null; reject nest).
 fn append_payload_to_query(
@@ -234,7 +231,6 @@ fn form_pair(k: &str, v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test]
     fn get_payload_flattens_to_query_helper() {
@@ -335,7 +331,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let ssrf = crate::ssrf::SsrfChecker::with_allow_private(true);
+        let ssrf = crate::ssrf::SsrfChecker::with_allow_private_and_loopback(true, true);
         let client = Arc::new(reqwest::Client::builder().no_proxy().build().unwrap());
         let engine = crate::engine::RuntimeEngine::new(client, ssrf);
         let result = engine

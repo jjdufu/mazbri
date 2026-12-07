@@ -21,6 +21,7 @@ import {
   type RouteBinding,
   type RouteRule,
 } from "@/api/route-management";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { CsvImportModal } from "@/components/common/CsvImportModal";
 import { ExportDropdown } from "@/components/common/ExportDropdown";
 import {
@@ -33,7 +34,6 @@ import {
   DateRangePicker,
   FormField,
   FormModal,
-  Input,
   ListQueryBar,
   Modal,
   NumberInput,
@@ -48,7 +48,7 @@ import {
   RefreshButton,
 } from "@/components/ui";
 import { routesCatalog } from "@/list-catalog/common-resources";
-import { useT } from "@/locales";
+import { $t, useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { AuthorizationDetail, Product } from "@/types/api/product";
 import type { ListFilter } from "@/types/list-query";
@@ -59,6 +59,7 @@ import {
 } from "@/utils/format";
 import { getUserFacingErrorMessage } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import { fetchAllPages } from "@/utils/paginationFetch";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { isBizRole } from "@/utils/ops/roles";
 import {
@@ -341,22 +342,55 @@ export function ProductRoutesSection({
   );
 
   const loadChannels = useCallback(async () => {
-    const res = await fetchChannels({ page: 1, page_size: 100 });
-    setChannelRows(res.channels ?? []);
+    try {
+      const items = await fetchAllPages(async (pageNum, size) => {
+        const res = await fetchChannels({ page: pageNum, page_size: size });
+        return { items: res.channels ?? [], total: res.pagination?.total };
+      });
+      setChannelRows(items);
+    } catch (error) {
+      logger.error("Failed to fetch channels:", error);
+    }
   }, []);
 
   const loadReferenceData = useCallback(async () => {
-    const [productsRes, authRes] = await Promise.allSettled([
-      fetchProductList({ page: 1, page_size: 100 }),
-      fetchAuthorizations({ page: 1, page_size: 100 }),
-    ]);
-    if (productsRes.status === "fulfilled") {
-      setProductRows(productsRes.value.products ?? []);
+    try {
+      const products = await fetchAllPages(async (pageNum, size) => {
+        const res = await fetchProductList({ page: pageNum, page_size: size });
+        return { items: res.products ?? [], total: res.pagination?.total };
+      });
+      setProductRows(products);
+
+      const matchedProduct = initialProductId
+        ? products.find(
+            (p) => p.id === initialProductId || p.product_id === initialProductId,
+          )
+        : undefined;
+      const authFilters = matchedProduct
+        ? JSON.stringify([
+            {
+              field: "product_code",
+              op: "eq",
+              value: matchedProduct.product_id,
+            },
+          ])
+        : undefined;
+      const authItems = await fetchAllPages(async (pageNum, size) => {
+        const res = await fetchAuthorizations({
+          page: pageNum,
+          page_size: size,
+          filters: authFilters,
+        });
+        return {
+          items: res.authorizations ?? [],
+          total: res.pagination?.total,
+        };
+      });
+      setAuthorizations(authItems);
+    } catch (error) {
+      logger.error("Failed to fetch route reference data:", error);
     }
-    if (authRes.status === "fulfilled") {
-      setAuthorizations(authRes.value.authorizations ?? []);
-    }
-  }, []);
+  }, [initialProductId]);
 
   const loadData = useCallback(async () => {
     if (lockProductProp && !initialProductId) {
@@ -366,23 +400,19 @@ export function ProductRoutesSection({
     }
     setLoading(true);
     try {
-      const [routes] = await Promise.all([
-        fetchRouteRules({
-          page,
-          page_size: pageSize,
-          q: appliedQ || undefined,
-          filters: encodeFilters(listFilters).filters,
-          product_id: initialProductId || undefined,
-        }),
-        loadChannels(),
-        loadReferenceData(),
-      ]);
+      const routes = await fetchRouteRules({
+        page,
+        page_size: pageSize,
+        q: appliedQ || undefined,
+        filters: encodeFilters(listFilters).filters,
+        product_id: initialProductId || undefined,
+      });
       setTableData(routes.route_rules ?? []);
       setTotal(routes.pagination?.total ?? 0);
       setSelectedIds([]);
     } catch (error) {
       showErrorToast(
-        getUserFacingErrorMessage(error, t("routes.messages.fetchRoutesFailed")),
+        getUserFacingErrorMessage(error, $t("routes.messages.fetchRoutesFailed")),
       );
     } finally {
       setLoading(false);
@@ -394,14 +424,16 @@ export function ProductRoutesSection({
     pageSize,
     appliedQ,
     listFilters,
-    loadChannels,
-    loadReferenceData,
-    t,
   ]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    void loadChannels();
+    void loadReferenceData();
+  }, [loadChannels, loadReferenceData]);
 
   const refreshBindings = useCallback(
     async (ruleId: string) => {
@@ -622,22 +654,27 @@ export function ProductRoutesSection({
     }
     setDeleting(true);
     try {
-      for (const row of deletable) {
-        await deleteRouteRule(row.id);
+      const deletableIds = deletable.map((r) => r.id);
+      const { deleted, remaining } = await runSerialBatchDelete(
+        deletableIds,
+        deleteRouteRule,
+        (_id, error) => {
+          showErrorToast(
+            getUserFacingErrorMessage(
+              error,
+              t("routes.messages.deleteRouteFailed"),
+            ),
+          );
+        },
+      );
+      if (deleted.length > 0) {
+        if (remaining.length === 0) {
+          showSuccessToast(t("common.feedback.deleteSuccess"));
+        }
+        await loadData();
       }
-      showSuccessToast(t("common.feedback.deleteSuccess"));
+      setSelectedIds(remaining);
       setBatchDeleteIds(null);
-      setSelectedIds([]);
-      await loadData();
-    } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        showErrorToast(
-          getUserFacingErrorMessage(
-            error,
-            t("routes.messages.deleteRouteFailed"),
-          ),
-        );
-      }
     } finally {
       setDeleting(false);
     }

@@ -72,10 +72,3 @@ export function dryRunOnboarding(data: OnboardingRequest) {
     data,
   });
 }
-
-export function getGatewayRouteVersion() {
-  return request.get<RouteVersionInfo>({
-    url: `${API_BASE_PATH}/gateway/route-version`,
-    showErrorMessage: false,
-  });
-}

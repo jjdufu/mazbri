@@ -39,7 +39,7 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   HUB_NS: dex2all
@@ -580,6 +580,8 @@ jobs:
 
   notes:
     name: Release notes
+    permissions:
+      contents: write
     needs: [meta, gate, plan, image, retag]
     if: >-
       always() && !cancelled() && inputs.push && !inputs.rehearsal &&

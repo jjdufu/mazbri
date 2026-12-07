@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { createTwoFilesPatch } from "diff";
 import { html as diff2html } from "diff2html";
 import "diff2html/bundles/css/diff2html.min.css";

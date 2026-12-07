@@ -1,13 +1,14 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { AdminUser } from "@/types/api";
-import { StorageConfig } from "@/utils/storage/storage-config";
 import { resetCaCertificateCache } from "@/api/certificate";
 import { resetCanonicalServiceNamesCache } from "@/api/service-names";
 import { resetSystemSettingsCache } from "@/api/settings";
 import { useLockScreenStore } from "@/stores/lockscreen";
 import { usePersonalSecurityStore } from "@/stores/personal-security";
 import { useWatermarkStore } from "@/stores/watermark";
+
+const LAST_USER_ID_KEY = "sys-last-user-id";
 
 export type AuthUserInfo = Partial<AdminUser> & {
   userName?: string;
@@ -19,6 +20,9 @@ export type AuthUserInfo = Partial<AdminUser> & {
 type LogoutRedirectHandler = () => void;
 let logoutRedirectHandler: LogoutRedirectHandler | null = null;
 
+type WorkbenchResetHandler = () => void;
+let workbenchResetHandler: WorkbenchResetHandler | null = null;
+
 /** Stage 2 router registers the login redirect callback here to avoid circular imports. */
 export function registerAuthLogoutRedirect(
   handler: LogoutRedirectHandler | null,
@@ -26,21 +30,37 @@ export function registerAuthLogoutRedirect(
   logoutRedirectHandler = handler;
 }
 
+/** Registers workbench store reset callback without pulling workbench into initial bundle. */
+export function registerWorkbenchResetHandler(
+  handler: WorkbenchResetHandler | null,
+): void {
+  workbenchResetHandler = handler;
+}
+
+function resetWorkbenchIfLoaded(): void {
+  try {
+    workbenchResetHandler?.();
+  } catch {
+    // Ignore reset errors during teardown.
+  }
+}
+
 export interface AuthState {
   isLogin: boolean;
   isLoggingOut: boolean;
+  sessionVerified: boolean;
   info: AuthUserInfo;
   tokenExpiresAt: number;
   refreshExpiresAt: number;
   setUserInfo: (newInfo: AdminUser) => void;
   setLoginStatus: (status: boolean) => void;
+  setSessionVerified: (verified: boolean) => void;
   setToken: (
     accessToken?: string,
     expiresIn?: number,
     refreshToken?: string,
     refreshExpiresIn?: number,
   ) => void;
-  isTokenExpired: () => boolean;
   isRefreshExpired: () => boolean;
   clearUserState: () => void;
   logOut: (options?: { skipRemote?: boolean }) => Promise<void>;
@@ -51,10 +71,33 @@ export const useAuthStore = create<AuthState>()(
     (set, get) => ({
       isLogin: false,
       isLoggingOut: false,
+      sessionVerified: false,
       info: {},
       tokenExpiresAt: 0,
       refreshExpiresAt: 0,
       setUserInfo: (newInfo: AdminUser) => {
+        const prevUserId = get().info.id;
+        let lastStoredUserId: string | null = null;
+        if (typeof localStorage !== "undefined") {
+          try {
+            lastStoredUserId = localStorage.getItem(LAST_USER_ID_KEY);
+          } catch {
+            // Ignore storage errors in restricted contexts.
+          }
+        }
+        if (
+          (prevUserId && prevUserId !== newInfo.id) ||
+          (lastStoredUserId && lastStoredUserId !== String(newInfo.id))
+        ) {
+          resetWorkbenchIfLoaded();
+        }
+        if (newInfo.id && typeof localStorage !== "undefined") {
+          try {
+            localStorage.setItem(LAST_USER_ID_KEY, String(newInfo.id));
+          } catch {
+            // Ignore storage errors in restricted contexts.
+          }
+        }
         set({
           info: {
             ...newInfo,
@@ -67,6 +110,9 @@ export const useAuthStore = create<AuthState>()(
       },
       setLoginStatus: (status: boolean) => {
         set({ isLogin: status });
+      },
+      setSessionVerified: (verified: boolean) => {
+        set({ sessionVerified: verified });
       },
       setToken: (
         _accessToken?: string,
@@ -86,11 +132,6 @@ export const useAuthStore = create<AuthState>()(
           set(next);
         }
       },
-      isTokenExpired: () => {
-        const expiresAt = get().tokenExpiresAt;
-        if (!expiresAt) return false;
-        return Math.floor(Date.now() / 1000) >= expiresAt - 60;
-      },
       isRefreshExpired: () => {
         const expiresAt = get().refreshExpiresAt;
         if (!expiresAt || expiresAt <= 0) return false;
@@ -100,10 +141,7 @@ export const useAuthStore = create<AuthState>()(
         const currentUserId = get().info.id;
         if (currentUserId && typeof localStorage !== "undefined") {
           try {
-            localStorage.setItem(
-              StorageConfig.LAST_USER_ID_KEY,
-              String(currentUserId),
-            );
+            localStorage.setItem(LAST_USER_ID_KEY, String(currentUserId));
           } catch {
             // Ignore storage errors in restricted contexts.
           }
@@ -111,9 +149,11 @@ export const useAuthStore = create<AuthState>()(
         set({
           info: {},
           isLogin: false,
+          sessionVerified: false,
           tokenExpiresAt: 0,
           refreshExpiresAt: 0,
         });
+        resetWorkbenchIfLoaded();
         resetCanonicalServiceNamesCache();
         resetCaCertificateCache();
         resetSystemSettingsCache();

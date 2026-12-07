@@ -27,6 +27,7 @@ import { suppliersCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { ListFilter } from "@/types/list-query";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { EMPTY_PLACEHOLDER } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { encodeFilters } from "@/utils/list-query/serialize";
@@ -91,12 +92,15 @@ export function SupplierListTab({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetchSuppliers({
-        q: appliedQ || undefined,
-        filters: encodeFilters(listFilters).filters,
-        page,
-        page_size: pageSize,
-      });
+      const res = await fetchSuppliers(
+        {
+          q: appliedQ || undefined,
+          filters: encodeFilters(listFilters).filters,
+          page,
+          page_size: pageSize,
+        },
+        { showErrorMessage: true },
+      );
       setRows(res.suppliers ?? []);
       setTotal(res.pagination?.total ?? 0);
       setSelectedIds([]);
@@ -157,17 +161,19 @@ export function SupplierListTab({
     if (!batchDeleteIds || batchDeleteIds.length === 0 || deleting) return;
     setDeleting(true);
     try {
-      for (const id of batchDeleteIds) {
-        await deleteSupplier(id);
+      const { deleted, remaining } = await runSerialBatchDelete(
+        batchDeleteIds,
+        deleteSupplier,
+        (id, error) => logger.error(`Failed to delete supplier ${id}:`, error),
+      );
+      if (deleted.length > 0) {
+        if (remaining.length === 0) {
+          showSuccessToast(t("common.feedback.deleteSuccess"));
+        }
+        await loadData();
       }
-      showSuccessToast(t("common.feedback.deleteSuccess"));
+      setSelectedIds(remaining);
       setBatchDeleteIds(null);
-      setSelectedIds([]);
-      await loadData();
-    } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to batch delete suppliers:", error);
-      }
     } finally {
       setDeleting(false);
     }

@@ -4,6 +4,7 @@ import axios, {
   type InternalAxiosRequestConfig,
 } from "axios";
 import { useAuthStore } from "@/stores/auth";
+import { useLockScreenStore } from "@/stores/lockscreen";
 import { ApiStatus } from "./status";
 import {
   HttpError,
@@ -70,10 +71,16 @@ const defaultUnauthorizedRuntimeBoundary: UnauthorizedRuntimeBoundary = {
 let unauthorizedRuntimeBoundary: UnauthorizedRuntimeBoundary =
   defaultUnauthorizedRuntimeBoundary;
 
+const CSRF_HEADER_NAME = "X-Mazbri-Requested-With";
+const CSRF_HEADER_VALUE = "XMLHttpRequest";
+
 const refreshClient = axios.create({
   timeout: REQUEST_TIMEOUT,
   baseURL: VITE_API_URL,
   withCredentials: WITH_CREDENTIALS,
+  headers: {
+    [CSRF_HEADER_NAME]: CSRF_HEADER_VALUE,
+  },
   validateStatus: (status) => status >= 200 && status < 300,
   transformResponse: [
     (data, headers) => {
@@ -192,6 +199,20 @@ export interface ExtendedAxiosRequestConfig extends AxiosRequestConfig {
   _mfaRetry?: boolean;
 }
 
+export function isSessionLockedPayload(data: unknown): boolean {
+  if (!data || typeof data !== "object") return false;
+  const rec = data as Record<string, unknown>;
+  return rec.code === "SESSION_LOCKED" || rec.error === "session_locked";
+}
+
+export function isSessionLockedError(error: unknown): boolean {
+  return (
+    error instanceof HttpError &&
+    error.code === ApiStatus.forbidden &&
+    isSessionLockedPayload(error.data)
+  );
+}
+
 interface MfaAwareRequestConfig
   extends InternalAxiosRequestConfig, MfaInterceptConfig {
   _retry?: boolean;
@@ -258,6 +279,7 @@ const axiosInstance = axios.create({
 
 axiosInstance.interceptors.request.use(
   (request: InternalAxiosRequestConfig) => {
+    request.headers.set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE);
     if (
       request.data &&
       !(request.data instanceof FormData) &&
@@ -331,12 +353,12 @@ axiosInstance.interceptors.response.use(
     }
 
     if (canRefreshSession && originalRequest) {
+      originalRequest._retry = true;
       if (isRefreshing) {
         return new Promise<void>((resolve, reject) => {
           failedQueue.push({ resolve, reject });
         }).then(() => axiosInstance(originalRequest));
       }
-      originalRequest._retry = true;
       isRefreshing = true;
       let refreshed: string | null = null;
       try {
@@ -348,7 +370,15 @@ axiosInstance.interceptors.response.use(
         processQueue(null, true);
         return axiosInstance(originalRequest);
       }
-      processQueue(error, false);
+      const normalizedRefreshError = createBackendHttpError(
+        undefined,
+        ApiStatus.unauthorized,
+        {
+          displayMessage: $t("httpMsg.unauthorized"),
+          handledBySessionBoundary: true,
+        },
+      );
+      processQueue(normalizedRefreshError, false);
       handleUnauthorizedError();
     }
     if (
@@ -356,6 +386,21 @@ axiosInstance.interceptors.response.use(
       status === ApiStatus.unauthorized
     ) {
       return Promise.reject(handleError(error));
+    }
+    if (
+      status === ApiStatus.forbidden &&
+      isSessionLockedPayload(error.response?.data)
+    ) {
+      useLockScreenStore.getState().setLocked(true);
+      const lockedError = createBackendHttpError(
+        $t("lockScreen.sessionLocked"),
+        ApiStatus.forbidden,
+        {
+          data: error.response?.data,
+          handledBySessionBoundary: true,
+        },
+      );
+      return Promise.reject(lockedError);
     }
     const classified = classifyMfaError(error.response?.data);
     if (

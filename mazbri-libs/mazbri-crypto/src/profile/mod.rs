@@ -9,7 +9,8 @@ pub mod tenant_transport;
 pub mod upstream;
 
 pub use tenant_transport::{
-    TenantTransportProfile, TransportMode, DEFAULT_CLOCK_SKEW_SECS, DEFAULT_NONCE_TTL_SECS, PROFILE_VERSION_V1,
+    DEFAULT_CLOCK_SKEW_SECS, DEFAULT_NONCE_TTL_SECS, PROFILE_VERSION_V1, TenantTransportProfile,
+    TransportMode,
 };
 pub use upstream::{
     CanonKeyAffix, CanonStyle, CipherScope, CryptSpec, CryptoOrder, HexCase, IvSource, SignSpec,

@@ -45,14 +45,6 @@ export function rangeFromQuery(query: Record<string, QueryValue>): TimeRangeValu
   return { preset: preset as TimeRangePreset, start: Math.floor(start), end: Math.floor(end) };
 }
 
-/**
- * ElDatePicker (`value-format="x"`) model: epoch-millisecond numbers. Numeric strings
- * are parsed as date text by the picker and render in the wrong year.
- */
-export function pickerRangeOf(value: Pick<TimeRangeValue, "start" | "end">): [number, number] {
-  return [value.start * 1000, value.end * 1000];
-}
-
 export function sameRange(a: TimeRangeValue | null, b: TimeRangeValue | null): boolean {
   return !!a && !!b && a.preset === b.preset && a.start === b.start && a.end === b.end;
 }

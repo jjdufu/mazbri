@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import type { EChartsCoreOption } from "echarts/core";
 import { RotateCcw } from "lucide-react";
@@ -24,6 +24,7 @@ import { useT } from "@/locales";
 import type { TraceSearchQuery, TraceSummary } from "@/types/api/traces";
 import type { ListFilter, ResourceFilterCatalog } from "@/types/list-query";
 import { formatDateTime } from "@/utils/format";
+import { escapeHtml } from "@/utils/html";
 import { HttpError } from "@/utils/http/error";
 import type { TimeRangeValue } from "@/utils/ops/time-range";
 import { buildTraceRoute } from "@/utils/ops/trace-link";
@@ -322,7 +323,7 @@ export function TrafficTracesPanel({
             const series = rec.seriesIndex === 1 ? errorTraces : okTraces;
             const row = series[rec.dataIndex ?? -1];
             if (!row) return "";
-            return `${row.root_service} · ${row.root_span}<br/>${formatChartTooltipTime(row.start_ms)}<br/>${row.duration_ms.toFixed(1)} ms · ${row.span_count} ${t("ops.traces.columns.spans")}<br/>${row.trace_id}`;
+            return `${escapeHtml(row.root_service)} · ${escapeHtml(row.root_span)}<br/>${escapeHtml(formatChartTooltipTime(row.start_ms))}<br/>${row.duration_ms.toFixed(1)} ms · ${row.span_count} ${escapeHtml(t("ops.traces.columns.spans"))}<br/>${escapeHtml(row.trace_id)}`;
           },
         },
         legend: {

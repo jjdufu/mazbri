@@ -38,4 +38,6 @@ pub struct HeartbeatResponse {
     pub config_changed: bool,
     #[serde(default)]
     pub latest_version: i32,
+    #[serde(default)]
+    pub revoked_serials_digest: String,
 }

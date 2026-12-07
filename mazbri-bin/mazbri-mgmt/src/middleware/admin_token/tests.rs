@@ -20,6 +20,7 @@ fn subject() -> TokenSubject<'static> {
         user_id: "6b0f8c56-3c8e-4d7a-9d55-1d7c0d3f7a11",
         role: "R_ADMIN",
         auth_epoch: 0,
+        revoked_epoch: 0,
         binding: binding(),
     }
 }
@@ -44,6 +45,7 @@ fn claims_with(
         sid: binding().sid.clone(),
         sxp: Some(now + exp_offset),
         auth_epoch: 0,
+        revoked_epoch: 0,
     }
 }
 
@@ -309,9 +311,8 @@ fn rejection_reasons_are_stable_audit_codes() {
 
 #[test]
 fn every_rejection_reason_has_frontend_audit_label() {
-    const FRONTEND_LABELS: &str = include_str!(
-        "../../../../../mazbri-web/src/domains/control-panel/audit-logs/labels.ts"
-    );
+    const FRONTEND_LABELS: &str =
+        include_str!("../../../../../mazbri-web/src/domains/control-panel/audit-logs/labels.ts");
     let reasons = [
         TokenRejection::Invalid,
         TokenRejection::Expired,
@@ -337,6 +338,7 @@ fn issue_bound(kind: TokenKind, binding: &SessionBinding, issued_at: i64, ttl: i
             user_id: "6b0f8c56-3c8e-4d7a-9d55-1d7c0d3f7a11",
             role: "R_FINANCE",
             auth_epoch: 0,
+            revoked_epoch: 0,
             binding,
         },
         SECRET,

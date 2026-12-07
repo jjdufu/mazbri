@@ -194,9 +194,7 @@ pub struct TenantStatusAndWhitelistCache {
     cache: Cache<Uuid, Option<Arc<TenantSecuritySnapshot>>>,
 }
 
-fn decode_tenant_security_row(
-    row: &PgRow,
-) -> Result<(Uuid, Arc<TenantSecuritySnapshot>), String> {
+fn decode_tenant_security_row(row: &PgRow) -> Result<(Uuid, Arc<TenantSecuritySnapshot>), String> {
     let id: Uuid = row
         .try_get("id")
         .map_err(|err| format!("decode tenant id: {err}"))?;

@@ -1,10 +1,10 @@
 //! 步骤 24：SLO 状态（读 Greptime `slo_sli_5m`）。
 
 use super::health::AppState;
-use axum::{extract::State, response::IntoResponse, Json};
+use axum::{Json, extract::State, response::IntoResponse};
 use chrono::{DateTime, Utc};
 use mazbri_core::num::SaturatingFrom;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const SLO_STATUS_SQL: &str = r"
 SELECT slo, sli, error_budget_remaining, burn_1h, burn_5m, burn_page, burn_ticket, ts
@@ -149,7 +149,10 @@ mod tests {
         let v = json!(1_762_146_300_000_i64); // 2025-11-03 approx ms
         let out = greptime_ts_to_rfc3339(&v).expect("ms");
         assert!(!out.chars().all(|c| c.is_ascii_digit()), "{out}");
-        assert!(out.contains('T') || out.contains('+') || out.ends_with('Z'), "{out}");
+        assert!(
+            out.contains('T') || out.contains('+') || out.ends_with('Z'),
+            "{out}"
+        );
     }
 
     #[test]

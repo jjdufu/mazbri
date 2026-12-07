@@ -330,7 +330,12 @@ impl SupplierConfig {
     ) -> Result<Self, ConfigValidationError> {
         let kr = keyring.into_keyring();
         if let Some(ref mut auth) = self.auth_flow {
-            encrypt_credentials_map_with_owner(&mut auth.credentials, &*kr, "supplier", supplier_id)?;
+            encrypt_credentials_map_with_owner(
+                &mut auth.credentials,
+                &*kr,
+                "supplier",
+                supplier_id,
+            )?;
         }
         if let Some(ref mut tls) = self.tls {
             tls.encrypt_for_storage_with_owner(&*kr, "supplier", supplier_id)?;
@@ -350,7 +355,12 @@ impl SupplierConfig {
     ) -> Result<Self, ConfigValidationError> {
         let kr = keyring.into_keyring();
         if let Some(ref mut auth) = self.auth_flow {
-            decrypt_credentials_map_with_owner(&mut auth.credentials, &*kr, "supplier", supplier_id)?;
+            decrypt_credentials_map_with_owner(
+                &mut auth.credentials,
+                &*kr,
+                "supplier",
+                supplier_id,
+            )?;
         }
         if let Some(ref mut tls) = self.tls {
             tls.decrypt_for_runtime_with_owner(&*kr, "supplier", supplier_id)?;

@@ -336,7 +336,10 @@ mod tests {
     fn reusable_candidate_selection_skips_seeded_product_id_and_falls_back_to_next_seq() {
         let occupied = HashSet::from(["8000000001"]);
         let pool_only_occupied = [("8000000001", "available"), ("8000000002", "reserved")];
-        assert_eq!(select_reusable_product_id(&pool_only_occupied, &occupied), None);
+        assert_eq!(
+            select_reusable_product_id(&pool_only_occupied, &occupied),
+            None
+        );
         let allocated = next_product_id_from_max(Some(8_000_000_002)).expect("next sequence");
         assert_eq!(allocated, "8000000003");
 

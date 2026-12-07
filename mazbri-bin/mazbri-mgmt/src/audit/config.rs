@@ -45,9 +45,6 @@ pub struct AuditConfig {
     /// 优雅停机时等待队列排空的最长时间（秒）。
     #[serde(default = "default_shutdown_drain_secs")]
     pub shutdown_drain_secs: u64,
-    /// 已废弃。配置了只告警并忽略，v2 声明改由主令牌派生，不再读取该文件。
-    #[serde(default)]
-    pub actor_signing_key_file: Option<String>,
     /// 操作人声明有效期（秒），范围 [1, 60]。
     #[serde(default = "default_actor_token_ttl_secs")]
     pub actor_token_ttl_secs: i64,
@@ -63,7 +60,6 @@ impl Default for AuditConfig {
             fallback_file: None,
             settings_cache_ttl_secs: default_settings_cache_ttl_secs(),
             shutdown_drain_secs: default_shutdown_drain_secs(),
-            actor_signing_key_file: None,
             actor_token_ttl_secs: default_actor_token_ttl_secs(),
         }
     }

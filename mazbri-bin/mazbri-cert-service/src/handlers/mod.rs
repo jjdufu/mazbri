@@ -1,5 +1,4 @@
 pub mod ca;
-pub mod category;
 pub mod certificate;
 #[path = "config.rs"]
 pub mod config;
@@ -8,4 +7,3 @@ pub mod helpers;
 pub mod license;
 pub mod node;
 pub mod root_package;
-pub mod tag;

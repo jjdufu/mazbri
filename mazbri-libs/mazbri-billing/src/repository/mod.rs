@@ -27,11 +27,8 @@ pub trait BillingRepository: Send + Sync + std::fmt::Debug {
     async fn check_balance(&self, tenant_id: Uuid) -> Result<Option<AccountBalanceRow>, CoreError>;
     async fn deduct_balance(&self, tenant_id: Uuid, amount: Decimal) -> Result<Decimal, CoreError>;
     async fn get_balance(&self, tenant_id: Uuid) -> Result<Option<AccountBalanceRow>, CoreError>;
-    async fn get_bill(
-        &self,
-        tenant_id: Uuid,
-        bill_id: Uuid,
-    ) -> Result<Option<BillInfo>, CoreError>;
+    async fn get_bill(&self, tenant_id: Uuid, bill_id: Uuid)
+    -> Result<Option<BillInfo>, CoreError>;
     async fn list_bills(
         &self,
         tenant_id: Uuid,
@@ -67,11 +64,8 @@ pub trait BillingRepository: Send + Sync + std::fmt::Debug {
     async fn deduct_and_record(
         &self,
         tenant_id: Uuid,
-        amount: Decimal,
         account_id: Uuid,
-        usage_record_id: i64,
-        queue_id: Uuid,
-        lease_seq: i64,
+        item: FencedChargeItem,
     ) -> Result<DeductAndRecordResult, CoreError>;
     /// Batch charge for one tenant: fenced queue transition + single balance UPDATE for SUM(amount)
     /// over fenced uncharged items + per-item ledger entries.

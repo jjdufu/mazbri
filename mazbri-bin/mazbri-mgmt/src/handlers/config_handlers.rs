@@ -1,5 +1,6 @@
 use super::AppState;
 use crate::audit::{AuditAction, AuditResourceType, create_audit_log, extract_client_ip};
+use crate::error::ApiError;
 use crate::middleware::auth::{AdminClaims, can_manage_tenants};
 use crate::response::ApiResponse;
 use crate::services::config as svc;
@@ -10,18 +11,22 @@ use axum::{
     http::HeaderMap,
     response::IntoResponse,
 };
+use tracing::error;
 pub async fn get_ratelimit_config(
     State(state): State<AppState>,
     Path(code): Path<String>,
 ) -> axum::response::Response {
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     match svc::get_ratelimit_config(&state.db, &state.ratelimit_db, tenant_id).await {
         Ok(data) => ApiResponse::ok(data).into_response(),
         Err(e) if e.starts_with("Tenant not found") => ApiResponse::err(StatusCode::NOT_FOUND, e),
-        Err(e) => ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => {
+            error!(error = %e, "Config operation failed");
+            ApiError::internal(e).into_response()
+        }
     }
 }
 pub async fn update_ratelimit_config(
@@ -40,7 +45,7 @@ pub async fn update_ratelimit_config(
     };
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     match svc::update_ratelimit_config(&state.db, &state.ratelimit_db, tenant_id, &payload).await {
         Ok(data) => {
@@ -72,7 +77,8 @@ pub async fn update_ratelimit_config(
         Err(svc::ConfigUpdateError::Validation(e)) => ApiResponse::err(StatusCode::BAD_REQUEST, e),
         Err(svc::ConfigUpdateError::Conflict(e)) => ApiResponse::err(StatusCode::CONFLICT, e),
         Err(svc::ConfigUpdateError::Internal(e)) => {
-            ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, e)
+            error!(error = %e, "Config update failed");
+            ApiError::internal(e).into_response()
         }
     }
 }
@@ -81,7 +87,10 @@ pub async fn get_global_ratelimit_settings(
 ) -> axum::response::Response {
     match svc::get_global_ratelimit_settings(&state.db, &state.ratelimit_db).await {
         Ok(data) => ApiResponse::ok(data).into_response(),
-        Err(e) => ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => {
+            error!(error = %e, "Config operation failed");
+            ApiError::internal(e).into_response()
+        }
     }
 }
 pub async fn delete_ratelimit_config(
@@ -99,7 +108,7 @@ pub async fn delete_ratelimit_config(
     };
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     match svc::delete_ratelimit_config(&state.ratelimit_db, tenant_id).await {
         Ok(true) => {
@@ -119,7 +128,10 @@ pub async fn delete_ratelimit_config(
             StatusCode::NOT_FOUND,
             "No rate limit configuration found for this tenant",
         ),
-        Err(e) => ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => {
+            error!(error = %e, "Config operation failed");
+            ApiError::internal(e).into_response()
+        }
     }
 }
 pub async fn get_cache_config(
@@ -128,12 +140,15 @@ pub async fn get_cache_config(
 ) -> axum::response::Response {
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     match svc::get_cache_config(&state.db, &state.cache_db, tenant_id).await {
         Ok(data) => ApiResponse::ok(data).into_response(),
         Err(e) if e.starts_with("Tenant not found") => ApiResponse::err(StatusCode::NOT_FOUND, e),
-        Err(e) => ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => {
+            error!(error = %e, "Config operation failed");
+            ApiError::internal(e).into_response()
+        }
     }
 }
 pub async fn update_cache_config(
@@ -152,7 +167,7 @@ pub async fn update_cache_config(
     };
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     match svc::update_cache_config(&state.db, &state.cache_db, tenant_id, &payload).await {
         Ok(data) => {
@@ -183,7 +198,8 @@ pub async fn update_cache_config(
         Err(svc::ConfigUpdateError::Validation(e)) => ApiResponse::err(StatusCode::BAD_REQUEST, e),
         Err(svc::ConfigUpdateError::Conflict(e)) => ApiResponse::err(StatusCode::CONFLICT, e),
         Err(svc::ConfigUpdateError::Internal(e)) => {
-            ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, e)
+            error!(error = %e, "Config update failed");
+            ApiError::internal(e).into_response()
         }
     }
 }

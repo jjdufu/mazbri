@@ -107,10 +107,7 @@ const CONFIG_CACHE_IDLE: Duration = Duration::from_secs(600);
 /// bypass 返回给网关、要求带全量配置重发的错误前缀。
 const CONFIG_CACHE_MISS_PREFIX: &str = "CONFIG_CACHE_MISS";
 
-fn parse_cached_supplier_config(
-    hash: String,
-    json: &str,
-) -> Result<CachedSupplierConfig, String> {
+fn parse_cached_supplier_config(hash: String, json: &str) -> Result<CachedSupplierConfig, String> {
     let mut cfg: SupplierConfig = serde_json::from_str(json).map_err(|e| {
         UpstreamMetricsRecorder::record_config_cache("supplier", "invalid");
         format!("invalid supplier_config JSON: {e}")
@@ -250,7 +247,11 @@ impl MazbriBypassServiceImpl {
         Ok(None)
     }
 
-    fn resolve_egress_spec(&self, hash: &str, full: &str) -> Result<Arc<ChannelEgressSpec>, String> {
+    fn resolve_egress_spec(
+        &self,
+        hash: &str,
+        full: &str,
+    ) -> Result<Arc<ChannelEgressSpec>, String> {
         let hash = hash.trim();
         let full = full.trim();
         if !hash.is_empty() {
@@ -276,7 +277,9 @@ impl MazbriBypassServiceImpl {
             }
             return self
                 .egress_spec_cache
-                .try_get_with(computed.clone(), || parse_cached_egress_spec(computed, full))
+                .try_get_with(computed.clone(), || {
+                    parse_cached_egress_spec(computed, full)
+                })
                 .map(|c| c.spec)
                 .map_err(|e| e.as_ref().clone());
         }
@@ -284,7 +287,10 @@ impl MazbriBypassServiceImpl {
             return Err("SPEC_INVALID: missing egress_spec_json".into());
         }
         UpstreamMetricsRecorder::record_config_cache("egress", "miss");
-        Err("CONFIG_CACHE_MISS: egress spec hash not in bypass cache; resend egress_spec_json".into())
+        Err(
+            "CONFIG_CACHE_MISS: egress spec hash not in bypass cache; resend egress_spec_json"
+                .into(),
+        )
     }
 
     async fn load_artifact(&self, artifact_id: &str) -> Result<Option<CachedArtifact>, String> {
@@ -504,15 +510,8 @@ impl MazbriBypassServiceImpl {
             _ => None,
         };
         let collect_probe_meta = options.collect_trace;
-        let input = build_invoke_input(
-            req,
-            spec,
-            cached_supplier,
-            payload,
-            artifact,
-            mode,
-            options,
-        );
+        let input =
+            build_invoke_input(req, spec, cached_supplier, payload, artifact, mode, options);
         let mut result = {
             let span = tracing::info_span!(
                 "upstream.http",
@@ -936,8 +935,7 @@ impl BypassLogSnapshot {
                     .unwrap_or_default(),
                 protocol: outbound(|m| m.protocol.as_str()).unwrap_or_default(),
                 host_header: None,
-                path: outbound(|m| m.path.as_str())
-                    .unwrap_or_else(|| self.route_template.clone()),
+                path: outbound(|m| m.path.as_str()).unwrap_or_else(|| self.route_template.clone()),
                 route_template: self.route_template.clone(),
                 status_code,
                 request_bytes: self.request_bytes,

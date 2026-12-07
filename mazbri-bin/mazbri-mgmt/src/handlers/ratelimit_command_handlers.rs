@@ -56,7 +56,7 @@ pub async fn create_control_command(
     };
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     match svc::create_control_command(
         &state.db,
@@ -104,7 +104,7 @@ pub async fn list_control_commands(
     }
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     match svc::list_control_commands(&state.db, &state.ratelimit_db, tenant_id, query.limit).await {
         Ok(data) => ApiResponse::ok(serde_json::json!({
@@ -134,7 +134,7 @@ pub async fn cancel_control_command(
     };
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     let Ok(command_uuid) = Uuid::parse_str(&command_id) else {
         return ApiResponse::err(StatusCode::BAD_REQUEST, "Invalid command id format");

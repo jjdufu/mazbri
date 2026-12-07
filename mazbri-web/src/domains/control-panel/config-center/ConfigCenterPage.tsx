@@ -11,7 +11,6 @@ import { fetchCanonicalServiceNames } from "@/api/service-names";
 import {
   DEFAULT_PAGE_SIZE,
   AuthorizationTooltipButton,
-  Button,
   ConfirmDialog,
   DataTablePage,
   ListQueryBar,

@@ -207,12 +207,8 @@ pub fn verify_peer_san_acl(
     peer_certs: Option<&[CertificateDer<'_>]>,
 ) -> TlsResult<()> {
     let allowed: &[&str] = match service_identity.trim() {
-        "mazbri-auth"
-        | "mazbri-ratelimit"
-        | "mazbri-cache"
-        | "mazbri-bypass"
-        | "mazbri-cbpro-ext"
-        | "mazbri-billing" => &["mazbri-gateway"],
+        "mazbri-auth" | "mazbri-ratelimit" | "mazbri-cache" | "mazbri-bypass"
+        | "mazbri-cbpro-ext" | "mazbri-billing" => &["mazbri-gateway"],
         "mazbri-cbpro" => &["mazbri-gateway", "mazbri-cbpro-ext"],
         other => {
             return Err(TlsError::HandshakeFailed(format!(
@@ -298,8 +294,7 @@ impl TlsAcceptor {
     ///
     /// 句柄尚未加载有效证书或 CA 配置非法时返回错误。
     pub fn new_h2(handle: &ManagedCertHandle, config: &TlsConfig) -> TlsResult<Self> {
-        let server_config =
-            build_dynamic_server_config(handle, config, vec![b"h2".to_vec()])?;
+        let server_config = build_dynamic_server_config(handle, config, vec![b"h2".to_vec()])?;
         Ok(Self {
             inner: Arc::new(RustlsAcceptor::from(server_config)),
             service_identity: config.service_identity.clone(),
@@ -417,11 +412,7 @@ impl TlsConnector {
     /// # Errors
     ///
     /// 句柄无有效证书、CA 为空或域名非法时返回错误。
-    pub fn new_h2(
-        handle: &ManagedCertHandle,
-        config: &TlsConfig,
-        domain: &str,
-    ) -> TlsResult<Self> {
+    pub fn new_h2(handle: &ManagedCertHandle, config: &TlsConfig, domain: &str) -> TlsResult<Self> {
         let client_config = build_dynamic_client_config(handle, config, vec![b"h2".to_vec()])?;
         let server_name = ServerName::try_from(domain)
             .map_err(|e| TlsError::Config(format!("Invalid server name '{domain}': {e}")))?
@@ -447,11 +438,9 @@ impl TlsConnector {
         addr: SocketAddr,
         server_name: Option<&str>,
     ) -> TlsResult<ClientTlsStream<TcpStream>> {
+        const CONNECT_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
         debug!(addr = %addr, "Connecting to TLS server");
-        let tcp_stream = TcpStream::connect(addr)
-            .await
-            .map_err(|e| TlsError::HandshakeFailed(format!("TCP connect failed: {e}")))?;
-        enable_tcp_nodelay(&tcp_stream, addr);
         let domain = if let Some(server_name) = server_name {
             ServerName::try_from(server_name)
                 .map_err(|e| TlsError::Config(format!("Invalid server name '{server_name}': {e}")))?
@@ -459,10 +448,24 @@ impl TlsConnector {
         } else {
             self.domain.clone()
         };
-        self.inner
-            .connect(domain, tcp_stream)
+        let connect_and_handshake = async {
+            let tcp_stream = TcpStream::connect(addr)
+                .await
+                .map_err(|e| TlsError::HandshakeFailed(format!("TCP connect failed: {e}")))?;
+            enable_tcp_nodelay(&tcp_stream, addr);
+            self.inner
+                .connect(domain, tcp_stream)
+                .await
+                .map_err(|e| TlsError::HandshakeFailed(e.to_string()))
+        };
+        tokio::time::timeout(CONNECT_HANDSHAKE_TIMEOUT, connect_and_handshake)
             .await
-            .map_err(|e| TlsError::HandshakeFailed(e.to_string()))
+            .map_err(|_| {
+                TlsError::HandshakeFailed(format!(
+                    "TLS connect/handshake to {addr} timed out after {}s",
+                    CONNECT_HANDSHAKE_TIMEOUT.as_secs()
+                ))
+            })?
     }
 }
 
@@ -735,7 +738,8 @@ pub(crate) mod test_pki {
 
     impl TestCa {
         pub(crate) fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("mazbri-tls-test-{}", uuid::Uuid::now_v7()));
+            let dir =
+                std::env::temp_dir().join(format!("mazbri-tls-test-{}", uuid::Uuid::now_v7()));
             std::fs::create_dir_all(&dir).expect("mkdir");
             let ca_key = dir.join("ca.key.pem");
             let ca_cert = dir.join("ca.cert.pem");
@@ -983,8 +987,14 @@ mod tests {
         let srv_v2_serial = extract_serial(&srv_v2.cert_pem);
         let cli_v2_serial = extract_serial(&cli_v2.cert_pem);
         assert_ne!(srv_v1_serial, srv_v2_serial);
-        srv_handle.update_certificate(srv_v2).await.expect("swap srv");
-        cli_handle.update_certificate(cli_v2).await.expect("swap cli");
+        srv_handle
+            .update_certificate(srv_v2)
+            .await
+            .expect("swap srv");
+        cli_handle
+            .update_certificate(cli_v2)
+            .await
+            .expect("swap cli");
 
         let acc2 = acceptor.clone();
         let srv_task_2 = tokio::spawn(async move {

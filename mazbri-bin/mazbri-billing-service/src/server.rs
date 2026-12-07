@@ -2,7 +2,7 @@ use crate::config::WorkerConfig;
 use crate::tarpc_service::BillingTarpcService;
 use anyhow::Result;
 use mazbri_billing::{
-    BillingService, BillingServiceConfig, ChargeQueue, ChargeWorker, QueueConfig, UsageOutboxWorker,
+    BillingService, BillingServiceConfig, ChargeWorker, QueueConfig, UsageOutboxWorker,
 };
 use mazbri_rpc::billing::BillingService as BillingServiceTrait;
 use mazbri_tls::TlsAcceptor;
@@ -53,10 +53,6 @@ pub async fn serve(
         worker_node_id: node_id,
     }
     .sanitized();
-    let charge_queue = Arc::new(ChargeQueue::with_config(
-        (*db).clone(),
-        queue_config.clone(),
-    ));
     let worker = if worker_config.enabled {
         let worker =
             ChargeWorker::with_config((*db).clone(), billing_service.clone(), queue_config.clone());
@@ -66,7 +62,7 @@ pub async fn serve(
             max_concurrency = queue_config.max_concurrency,
             worker_loops = queue_config.worker_loops,
             idle_poll_ms = queue_config.idle_poll_ms,
-            "ChargeWorker started"
+            "ChargeWorker started (draining legacy usage_charge_queue)"
         );
         Some(worker)
     } else {
@@ -74,12 +70,7 @@ pub async fn serve(
         None
     };
     let usage_outbox_worker = if worker_config.enabled {
-        let worker = UsageOutboxWorker::with_config(
-            (*db).clone(),
-            billing_service.clone(),
-            (*charge_queue).clone(),
-            queue_config.clone(),
-        );
+        let worker = UsageOutboxWorker::with_config((*db).clone(), queue_config.clone());
         worker.start().await;
         info!(
             batch_size = queue_config.batch_size,
@@ -93,9 +84,8 @@ pub async fn serve(
         info!("UsageOutboxWorker disabled by configuration");
         None
     };
-    let (bg_shutdown_tx, bg_tasks) = spawn_durability_tasks(&durability, &db);
-    let rpc_charge_queue = worker_config.enabled.then_some(charge_queue);
-    let service = BillingTarpcService::new(service_name, billing_service, rpc_charge_queue);
+    let (bg_shutdown_tx, bg_tasks) = spawn_durability_tasks(&durability, &db)?;
+    let service = BillingTarpcService::new(service_name, billing_service);
     mazbri_service::run_tarpc_server!(
         addr,
         service,
@@ -125,10 +115,10 @@ pub async fn serve(
 fn spawn_durability_tasks(
     durability: &Durability,
     db: &Arc<PgPool>,
-) -> (
+) -> Result<(
     tokio::sync::watch::Sender<bool>,
     Vec<tokio::task::JoinHandle<()>>,
-) {
+)> {
     let (bg_shutdown_tx, bg_shutdown_rx) = tokio::sync::watch::channel(false);
     let mut bg_tasks = Vec::new();
     if durability.usage_events.redpanda_enabled() {
@@ -143,10 +133,9 @@ fn spawn_durability_tasks(
         info!("Usage event consumer disabled (usage_events.sink != redpanda)");
     }
     if durability.reconcile.enabled {
-        bg_tasks.push(
-            mazbri_billing::ReconcileJob::new(durability.reconcile.clone(), (**db).clone())
-                .spawn(bg_shutdown_rx.clone()),
-        );
+        let job = mazbri_billing::ReconcileJob::new(durability.reconcile.clone(), (**db).clone())
+            .map_err(|e| anyhow::anyhow!(e))?;
+        bg_tasks.push(job.spawn(bg_shutdown_rx.clone()));
     } else {
         info!("Billing reconcile job disabled");
     }
@@ -161,5 +150,5 @@ fn spawn_durability_tasks(
     } else {
         info!("Billing pipeline health job disabled");
     }
-    (bg_shutdown_tx, bg_tasks)
+    Ok((bg_shutdown_tx, bg_tasks))
 }

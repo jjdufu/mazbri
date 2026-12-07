@@ -107,10 +107,9 @@ async fn upsert_existing_config(
     request_context: &RequestContext,
 ) -> Response {
     if let Some(expected) = expected_hash {
-        let current_hash = existing
-            .content_hash
-            .clone()
-            .unwrap_or_else(|| crate::config_center::validator::compute_content_hash(&existing.content));
+        let current_hash = existing.content_hash.clone().unwrap_or_else(|| {
+            crate::config_center::validator::compute_content_hash(&existing.content)
+        });
         if expected != current_hash {
             return ConfigError::Conflict {
                 service_name: service.to_string(),
@@ -244,8 +243,14 @@ pub async fn upsert_config(
             .await
         }
         Err(ConfigError::NotFound { .. }) => {
-            upsert_new_config(&state, service, req, expected_hash.as_deref(), &request_context)
-                .await
+            upsert_new_config(
+                &state,
+                service,
+                req,
+                expected_hash.as_deref(),
+                &request_context,
+            )
+            .await
         }
         Err(e) => upsert_internal_error("config_upsert_lookup_failed", &request_context, &e),
     }
@@ -300,7 +305,9 @@ pub async fn delete_config(
             )
                 .into_response();
         }
-        Err(e) => return upsert_internal_error("config_delete_lookup_failed", &request_context, &e),
+        Err(e) => {
+            return upsert_internal_error("config_delete_lookup_failed", &request_context, &e);
+        }
     }
     match state.node_repo.has_online_node(&service).await {
         Ok(true) => {
@@ -371,9 +378,24 @@ mod tests {
 
     #[test]
     fn unchanged_update_predicate_checks_content_and_sensitivity() {
-        assert!(is_unchanged_config_update("port = 8080\n", false, "port = 8080\n", false));
-        assert!(!is_unchanged_config_update("port = 8080\n", false, "port = 9090\n", false));
-        assert!(!is_unchanged_config_update("port = 8080\n", false, "port = 8080\n", true));
+        assert!(is_unchanged_config_update(
+            "port = 8080\n",
+            false,
+            "port = 8080\n",
+            false
+        ));
+        assert!(!is_unchanged_config_update(
+            "port = 8080\n",
+            false,
+            "port = 9090\n",
+            false
+        ));
+        assert!(!is_unchanged_config_update(
+            "port = 8080\n",
+            false,
+            "port = 8080\n",
+            true
+        ));
     }
 
     #[tokio::test]

@@ -1,11 +1,12 @@
 use super::{
     ApiError, Arc, Assertion, AssertionResult, AuditAction, AuditLogRequest, AuditResourceType,
-    AuditService, DEFAULT_RUN_LIMIT, Duration, ExecuteMode, ExecuteOptions, HashMap, InvokeInput,
-    OutboundResponse, PgPool, RecentGateRun, RunDto, RunRequest, RuntimeEngine, SsrfChecker,
-    SupplierConfig, UPSTREAM_TYPE_TRANSPARENT, Uuid, build_workbench_spec_with_captures,
-    connector_metrics, endpoint_by_id, evaluate_assertions, evaluate_gate_items_for_row,
-    load_artifact_bytes, mask_config_credentials, materialize_snapshot_row,
-    parse_workbench_env_with_id, repo, ssrf, workbench_endpoint_key,
+    AuditService, DEFAULT_RUN_LIMIT, Duration, ExecuteMode, ExecuteOptions, ExpandedRunOriginInput,
+    HashMap, InvokeInput, OutboundResponse, PgPool, RecentGateRun, RunDto, RunRequest,
+    RuntimeEngine, SsrfChecker, SupplierConfig, UPSTREAM_TYPE_TRANSPARENT, Uuid, apply_env_str,
+    build_workbench_spec_with_captures, connector_metrics, draft_snapshot_reuses_stored_secrets,
+    endpoint_by_id, evaluate_assertions, evaluate_gate_items_for_row,
+    guard_expanded_run_origin_pinning, load_artifact_bytes, mask_config_credentials,
+    materialize_snapshot_row, parse_workbench_env_with_id, repo, ssrf, workbench_endpoint_key,
 };
 use crate::services::bypass_probe::{
     self, BypassProbeClient, PROBE_PATH_BYPASS_MGMT_PROBE, ProbeInvokeParams, ProbeOutcome,
@@ -80,27 +81,53 @@ pub struct RunDraftParams<'a> {
     pub max_body_bytes: usize,
 }
 
+pub(super) struct ResolvedRunRow {
+    pub(super) row: repo::DraftRow,
+    pub(super) existing: Option<repo::DraftRow>,
+    pub(super) reused_stored_secrets: bool,
+}
+
 pub(super) async fn resolve_run_row(
     pool: &PgPool,
     id: Option<Uuid>,
     req: &RunRequest,
     is_super_admin: bool,
-) -> Result<repo::DraftRow, ApiError> {
+) -> Result<ResolvedRunRow, ApiError> {
     if let Some(did) = id {
         let existing = repo::get_draft(pool, did)
             .await
             .map_err(|e| ApiError::internal(format!("get draft: {e}")))?
             .ok_or_else(|| ApiError::not_found("draft".into(), did.to_string()))?;
         if let Some(ref snap) = req.draft_snapshot {
-            return materialize_snapshot_row(snap, Some(&existing), is_super_admin);
+            let reused_stored_secrets = draft_snapshot_reuses_stored_secrets(
+                snap.config.as_ref(),
+                snap.endpoints.as_ref(),
+                &existing.config,
+                &existing.endpoints,
+            );
+            let row = materialize_snapshot_row(snap, Some(&existing), is_super_admin)?;
+            return Ok(ResolvedRunRow {
+                row,
+                existing: Some(existing),
+                reused_stored_secrets,
+            });
         }
-        return Ok(existing);
+        return Ok(ResolvedRunRow {
+            row: existing,
+            existing: None,
+            reused_stored_secrets: true,
+        });
     }
     let snap = req
         .draft_snapshot
         .as_ref()
         .ok_or_else(|| ApiError::validation("未保存草稿试调必须提供 draft_snapshot"))?;
-    materialize_snapshot_row(snap, None, is_super_admin)
+    let row = materialize_snapshot_row(snap, None, is_super_admin)?;
+    Ok(ResolvedRunRow {
+        row,
+        existing: None,
+        reused_stored_secrets: false,
+    })
 }
 
 /// # Errors
@@ -120,7 +147,8 @@ pub async fn run_draft(pool: &PgPool, params: RunDraftParams<'_>) -> Result<RunD
         default_timeout_ms,
         max_body_bytes,
     } = params;
-    let row = resolve_run_row(pool, id, &req, is_super_admin).await?;
+    let resolved = resolve_run_row(pool, id, &req, is_super_admin).await?;
+    let row = &resolved.row;
 
     // Microservice: connectivity / contract probe only (no HTTP auth/business pipeline).
     if row.upstream_type != UPSTREAM_TYPE_TRANSPARENT {
@@ -135,7 +163,7 @@ pub async fn run_draft(pool: &PgPool, params: RunDraftParams<'_>) -> Result<RunD
                 audit,
                 ssrf: engine.ssrf(),
                 draft_id: id,
-                row: &row,
+                row,
                 req: &req,
                 actor,
                 user_id,
@@ -154,7 +182,7 @@ pub async fn run_draft(pool: &PgPool, params: RunDraftParams<'_>) -> Result<RunD
                     audit,
                     engine,
                     id,
-                    row: &row,
+                    resolved: &resolved,
                     req: &req,
                     actor,
                     user_id,
@@ -173,7 +201,7 @@ pub async fn run_draft(pool: &PgPool, params: RunDraftParams<'_>) -> Result<RunD
                     bypass,
                     ssrf: engine.ssrf(),
                     id,
-                    row: &row,
+                    resolved: &resolved,
                     req: &req,
                     actor,
                     user_id,
@@ -552,13 +580,12 @@ fn run_response_preview(
         })
 }
 
-
 /// `auth_only` / `transform_preview`：mgmt 本地 `RuntimeEngine`；`probe_path` 为 `NULL`，永不进 gate。
 struct LocalNonGateParams<'a> {
     audit: &'a AuditService,
     engine: &'a RuntimeEngine,
     id: Option<Uuid>,
-    row: &'a repo::DraftRow,
+    resolved: &'a ResolvedRunRow,
     req: &'a RunRequest,
     actor: &'a str,
     user_id: Uuid,
@@ -617,7 +644,7 @@ async fn run_draft_local_non_gate(
         audit,
         engine,
         id,
-        row,
+        resolved,
         req,
         actor,
         user_id,
@@ -625,11 +652,12 @@ async fn run_draft_local_non_gate(
         default_timeout_ms,
         max_body_bytes,
     } = params;
+    let row = &resolved.row;
     let PreparedRun {
         input,
         endpoint_key,
         request_id,
-    } = prepare_run_input(pool, row, req, default_timeout_ms, max_body_bytes).await?;
+    } = prepare_run_input(pool, resolved, req, default_timeout_ms, max_body_bytes).await?;
 
     if req.mode == "auth_only" {
         validate_auth_only_ssrf(engine.ssrf(), &row.upstream_url, &input).await?;
@@ -695,7 +723,7 @@ struct BypassRunParams<'a> {
     bypass: &'a BypassProbeClient,
     ssrf: &'a SsrfChecker,
     id: Option<Uuid>,
-    row: &'a repo::DraftRow,
+    resolved: &'a ResolvedRunRow,
     req: &'a RunRequest,
     actor: &'a str,
     user_id: Uuid,
@@ -713,7 +741,7 @@ async fn run_draft_via_bypass(
         bypass,
         ssrf,
         id,
-        row,
+        resolved,
         req,
         actor,
         user_id,
@@ -721,9 +749,11 @@ async fn run_draft_via_bypass(
         default_timeout_ms,
         max_body_bytes,
     } = params;
+    let row = &resolved.row;
 
     let prepared =
-        prepare_bypass_probe_from_draft(pool, row, req, default_timeout_ms, max_body_bytes).await?;
+        prepare_bypass_probe_from_draft(pool, resolved, req, default_timeout_ms, max_body_bytes)
+            .await?;
 
     // 双重 SSRF：mgmt 预检 + bypass 进程内再拦。
     ssrf::validate_public_http_url(ssrf, &prepared.upstream_url_for_ssrf)
@@ -973,11 +1003,12 @@ struct PreparedBypassProbe {
 /// 草稿物化 egress + 密文 config JSON → bypass Invoke（密钥仅在 bypass 解密）。
 async fn prepare_bypass_probe_from_draft(
     pool: &PgPool,
-    row: &repo::DraftRow,
+    resolved: &ResolvedRunRow,
     req: &RunRequest,
     default_timeout_ms: u64,
     max_body_bytes: usize,
 ) -> Result<PreparedBypassProbe, ApiError> {
+    let row = &resolved.row;
     let env = parse_workbench_env_with_id(&row.workbench_env, req.env_id.as_deref());
     let mut cfg = SupplierConfig::parse_and_validate(&row.config)
         .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?;
@@ -1047,15 +1078,23 @@ async fn prepare_bypass_probe_from_draft(
     }
 
     let expanded_url = if built.spec.base_url.trim().is_empty() {
-        row.upstream_url.clone()
+        apply_env_str(&row.upstream_url, &env)
     } else {
         built.spec.base_url.clone()
     };
 
+    guard_expanded_run_origin_pinning(&ExpandedRunOriginInput {
+        row,
+        existing: resolved.existing.as_ref(),
+        reused_stored_secrets: resolved.reused_stored_secrets,
+        env_id: req.env_id.as_deref(),
+        endpoint_id: req.endpoint_id.as_deref(),
+        final_base_url: &expanded_url,
+        final_token_urls: &token_urls_for_ssrf,
+    })?;
+
     Ok(PreparedBypassProbe {
-        channel_id: endpoint_key
-            .clone()
-            .unwrap_or_else(|| row.id.to_string()),
+        channel_id: endpoint_key.clone().unwrap_or_else(|| row.id.to_string()),
         request_id: Uuid::new_v4().to_string(),
         timeout_ms,
         payload_json,
@@ -1079,19 +1118,61 @@ struct PreparedRun {
     request_id: String,
 }
 
+fn enforce_prepared_run_origin_pinning(
+    resolved: &ResolvedRunRow,
+    req: &RunRequest,
+    cfg: &SupplierConfig,
+    env: &HashMap<String, String>,
+    built_spec: &mazbri_core::ChannelEgressSpec,
+) -> Result<(), ApiError> {
+    let row = &resolved.row;
+    let final_base_url = if built_spec.base_url.trim().is_empty() {
+        apply_env_str(&row.upstream_url, env)
+    } else {
+        built_spec.base_url.clone()
+    };
+    let mut final_token_urls = Vec::new();
+    if let Some(tok) = cfg
+        .auth_flow
+        .as_ref()
+        .filter(|a| a.enabled)
+        .map(|a| apply_env_str(&a.token_url, env))
+        .filter(|s| !s.trim().is_empty())
+    {
+        final_token_urls.push(tok);
+    }
+    if let Some(ep_tok) = built_spec
+        .auth
+        .as_ref()
+        .and_then(|a| a.token_url.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !final_token_urls.iter().any(|u| u == ep_tok)
+    {
+        final_token_urls.push(ep_tok.to_string());
+    }
+    guard_expanded_run_origin_pinning(&ExpandedRunOriginInput {
+        row,
+        existing: resolved.existing.as_ref(),
+        reused_stored_secrets: resolved.reused_stored_secrets,
+        env_id: req.env_id.as_deref(),
+        endpoint_id: req.endpoint_id.as_deref(),
+        final_base_url: &final_base_url,
+        final_token_urls: &final_token_urls,
+    })
+}
+
 /// 从已保存草稿构建执行输入（D36：忽略请求体中的 spec/payload）。
 async fn prepare_run_input(
     pool: &PgPool,
-    row: &repo::DraftRow,
+    resolved: &ResolvedRunRow,
     req: &RunRequest,
     default_timeout_ms: u64,
     max_body_bytes: usize,
 ) -> Result<PreparedRun, ApiError> {
+    let row = &resolved.row;
     let mut cfg = SupplierConfig::parse_and_validate(&row.config)
         .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?;
-    cfg = cfg
-        .decrypt_credentials_for_runtime()
-        .map_err(|e| ApiError::internal(format!("decrypt credentials: {e}")))?;
 
     // Spec and payload come from the saved draft via the single builder (Tab fields + workbench_env + session captures).
     let env = parse_workbench_env_with_id(&row.workbench_env, req.env_id.as_deref());
@@ -1106,6 +1187,12 @@ async fn prepare_run_input(
         Some(&cfg),
         &row.upstream_url,
     )?;
+
+    enforce_prepared_run_origin_pinning(resolved, req, &cfg, &env, &built.spec)?;
+
+    cfg = cfg
+        .decrypt_credentials_for_runtime()
+        .map_err(|e| ApiError::internal(format!("decrypt credentials: {e}")))?;
     let payload = built.payload.clone();
     let payload_str = payload.to_string();
     if payload_str.len() > max_body_bytes {
@@ -1227,8 +1314,7 @@ fn parse_probe_host_port(upstream_url: &str) -> Result<(String, u16), String> {
         return Err("empty upstream_url".to_string());
     }
     if trimmed.contains("://") {
-        let parsed =
-            url::Url::parse(trimmed).map_err(|e| format!("invalid upstream_url: {e}"))?;
+        let parsed = url::Url::parse(trimmed).map_err(|e| format!("invalid upstream_url: {e}"))?;
         let raw_host = parsed
             .host_str()
             .ok_or_else(|| "missing host in upstream_url".to_string())?;
@@ -1284,7 +1370,9 @@ async fn probe_connectivity_stage(
         Err(parse_err) => (false, Some(format!("invalid probe target: {parse_err}"))),
         Ok((host, port)) => match ssrf.resolve_checked_socket_addrs(&host, port).await {
             Err(ssrf_err) => (false, Some(format!("SSRF_BLOCKED: {ssrf_err}"))),
-            Ok(addrs) if addrs.is_empty() => (false, Some("DNS resolved empty address list".into())),
+            Ok(addrs) if addrs.is_empty() => {
+                (false, Some("DNS resolved empty address list".into()))
+            }
             Ok(addrs) => {
                 let timeout = Duration::from_millis(default_timeout_ms.min(5_000));
                 if matches!(

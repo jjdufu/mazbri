@@ -443,7 +443,10 @@ impl AnalyticsHttpClient {
 
     /// 先读状态码，再解析 JSON：传输失败 → `Unavailable`；非 JSON → `BadResponse`；
     /// 非 2xx → `Upstream`。
-    async fn execute(&self, mut req: reqwest::RequestBuilder) -> AnalyticsResult<serde_json::Value> {
+    async fn execute(
+        &self,
+        mut req: reqwest::RequestBuilder,
+    ) -> AnalyticsResult<serde_json::Value> {
         if let Some(ref token) = self.internal_token {
             req = req.header(INTERNAL_TOKEN_HEADER, token.clone());
         }

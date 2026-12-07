@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { saveAs } from "file-saver";
 import { Plus, Search, Trash2, Upload } from "lucide-react";
+import { downloadBinary } from "@/utils/archive";
 import {
   deleteDraft,
   exportPostman,
@@ -25,6 +25,7 @@ import {
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { canWriteUpstreamConnector } from "@/utils/ops/roles";
@@ -126,17 +127,19 @@ export function ConnectorDraftsTab({
     if (!batchDeleteIds || batchDeleteIds.length === 0 || deleting) return;
     setDeleting(true);
     try {
-      for (const id of batchDeleteIds) {
-        await deleteDraft(id);
+      const { deleted, remaining } = await runSerialBatchDelete(
+        batchDeleteIds,
+        deleteDraft,
+        (id, error) => logger.error(`Failed to delete draft ${id}:`, error),
+      );
+      if (deleted.length > 0) {
+        if (remaining.length === 0) {
+          showSuccessToast(t("common.feedback.deleteSuccess"));
+        }
+        await loadData();
       }
-      showSuccessToast(t("common.feedback.deleteSuccess"));
+      setSelectedIds(remaining);
       setBatchDeleteIds(null);
-      setSelectedIds([]);
-      await loadData();
-    } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to batch delete drafts:", error);
-      }
     } finally {
       setDeleting(false);
     }
@@ -149,10 +152,21 @@ export function ConnectorDraftsTab({
       let draft: ConnectorDraft;
       if (importTab === "curl") {
         draft = await importCurl({ curl: importCurlText });
-      } else if (importTab === "postman") {
-        draft = await importPostman({ collection: JSON.parse(importJsonText) });
       } else {
-        draft = await importOpenApi({ document: JSON.parse(importJsonText) });
+        let parsedJson: unknown;
+        try {
+          parsedJson = JSON.parse(importJsonText);
+        } catch (parseErr) {
+          showErrorToast(
+            (parseErr as Error)?.message || t("common.feedback.unknownError"),
+          );
+          return;
+        }
+        if (importTab === "postman") {
+          draft = await importPostman({ collection: parsedJson });
+        } else {
+          draft = await importOpenApi({ document: parsedJson });
+        }
       }
       setImportOpen(false);
       showSuccessToast(t("upstreamConnector.imported"));
@@ -160,6 +174,7 @@ export function ConnectorDraftsTab({
         `/operations/upstream-supply/workbench?draftId=${encodeURIComponent(draft.id)}`,
       );
     } catch (e) {
+      if (isMfaStepUpCancelled(e)) return;
       showErrorToast(
         (e as Error)?.message || t("common.feedback.unknownError"),
       );
@@ -188,10 +203,11 @@ export function ConnectorDraftsTab({
     try {
       for (const row of targetRows) {
         const col = await exportPostman(row.id);
-        const blob = new Blob([JSON.stringify(col, null, 2)], {
-          type: "application/json",
-        });
-        saveAs(blob, `${row.name || "connector"}.postman.json`);
+        downloadBinary(
+          `${row.name || "connector"}.postman.json`,
+          JSON.stringify(col, null, 2),
+          "application/json",
+        );
       }
       showSuccessToast(t("common.feedback.exportSuccess"));
     } catch (error) {

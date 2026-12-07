@@ -301,7 +301,7 @@ pub async fn load_route_engine(pool: &PgPool) -> anyhow::Result<GatewayRouteEngi
         .iter()
         .map(map_route_source_row)
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
-    let (routes, tenant_overrides) = build_route_map(rows);
+    let (routes, tenant_overrides) = build_route_map(rows)?;
     Ok(GatewayRouteEngine::from_scoped_routes(
         routes,
         tenant_overrides,
@@ -331,12 +331,12 @@ fn map_route_source_row(row: &sqlx::postgres::PgRow) -> Result<RouteSourceRow, s
     })
 }
 
-fn build_route_map(
-    rows: Vec<RouteSourceRow>,
-) -> (
+type RouteMapPair = (
     HashMap<RouteKey, Vec<GatewayCandidateChannel>>,
     HashMap<String, HashSet<String>>,
-) {
+);
+
+fn build_route_map(rows: Vec<RouteSourceRow>) -> anyhow::Result<RouteMapPair> {
     let mut routes: HashMap<RouteKey, Vec<GatewayCandidateChannel>> = HashMap::new();
     let mut tenant_overrides: HashMap<String, HashSet<String>> = HashMap::new();
     for row in rows {
@@ -357,6 +357,7 @@ fn build_route_map(
             &row.supplier_config,
             &row.channel_config,
         );
+        let switch_condition = parse_switch_condition(&row.channel_id, row.switch_condition)?;
         routes.entry(key).or_default().push(CandidateChannel {
             channel_id: row.channel_id,
             channel_code: row.channel_code,
@@ -368,7 +369,7 @@ fn build_route_map(
             supplier_config: row.supplier_config,
             channel_config: row.channel_config,
             path_prefix: row.path_prefix,
-            switch_condition: parse_switch_condition(row.switch_condition),
+            switch_condition,
             order: u32::saturating_from(row.channel_order.max(0)),
             version_tag: row.version_tag,
             weight: row.weight.map(|w| u32::saturating_from(w.max(0))),
@@ -378,17 +379,17 @@ fn build_route_map(
             prepared,
         });
     }
-    (routes, tenant_overrides)
+    Ok((routes, tenant_overrides))
 }
 
-fn parse_switch_condition(value: Value) -> SwitchCondition {
-    serde_json::from_value(value).unwrap_or(SwitchCondition {
-        max_retries: 1,
-        timeout_ms: 3000,
-        switch_on_timeout: true,
-        switch_on_bad_gateway: true,
-        switch_on_internal_error: false,
-        switch_on_status_codes: Vec::new(),
+fn parse_switch_condition(channel_id: &str, value: Value) -> anyhow::Result<SwitchCondition> {
+    serde_json::from_value(value).map_err(|error| {
+        tracing::error!(
+            channel_id = %channel_id,
+            error = %error,
+            "Invalid switch_condition JSON in route_channel_bindings"
+        );
+        anyhow::anyhow!("invalid switch_condition for channel {channel_id}: {error}")
     })
 }
 

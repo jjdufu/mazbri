@@ -1,8 +1,8 @@
 //! Closed adapter set. Each adapter maps tenant JSON → upstream wire → tenant JSON.
 
+mod crypto_wire;
 mod graphql;
 pub(crate) mod grpc;
-mod crypto_wire;
 mod http_envelope;
 mod http_json;
 mod job_poll;
@@ -603,7 +603,7 @@ mod tests {
             let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
         });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let ssrf = SsrfChecker::with_allow_private(true);
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
         let input = invoke_input(request_id);
         let auth = auth_with(HashMap::new(), vec![]);
         let pipeline_keys = crate::crypto_pipeline::PipelineKeys::empty();

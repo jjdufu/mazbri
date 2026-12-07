@@ -46,7 +46,11 @@ impl ComponentStatus {
     }
 
     const fn worse(self, other: Self) -> Self {
-        if other.rank() < self.rank() { other } else { self }
+        if other.rank() < self.rank() {
+            other
+        } else {
+            self
+        }
     }
 }
 
@@ -82,18 +86,48 @@ pub enum Probe {
 
 /// 中间件 / 观测组件目录：`(容器 compose service 名, 中文显示名, 分组, 探针)`。
 pub const MIDDLEWARE_CATALOG: &[(&str, &str, ComponentGroup, Probe)] = &[
-    ("postgresql", "PostgreSQL 数据库", ComponentGroup::Middleware, Probe::Up(PG_UP)),
-    ("redis", "Redis 缓存", ComponentGroup::Middleware, Probe::Up(REDIS_UP)),
+    (
+        "postgresql",
+        "PostgreSQL 数据库",
+        ComponentGroup::Middleware,
+        Probe::Up(PG_UP),
+    ),
+    (
+        "redis",
+        "Redis 缓存",
+        ComponentGroup::Middleware,
+        Probe::Up(REDIS_UP),
+    ),
     (
         "clickhouse",
         "ClickHouse 日志库",
         ComponentGroup::Middleware,
         Probe::Present(CLICKHOUSE_DISK),
     ),
-    ("greptimedb", "GreptimeDB 指标库", ComponentGroup::Middleware, Probe::SelfQuery),
-    ("redpanda", "Redpanda 消息队列", ComponentGroup::Middleware, Probe::Redpanda),
-    ("vector", "Vector 采集管道", ComponentGroup::Observability, Probe::ContainerOnly),
-    ("cadvisor", "cAdvisor 容器采集", ComponentGroup::Observability, Probe::ContainerOnly),
+    (
+        "greptimedb",
+        "GreptimeDB 指标库",
+        ComponentGroup::Middleware,
+        Probe::SelfQuery,
+    ),
+    (
+        "redpanda",
+        "Redpanda 消息队列",
+        ComponentGroup::Middleware,
+        Probe::Redpanda,
+    ),
+    (
+        "vector",
+        "Vector 采集管道",
+        ComponentGroup::Observability,
+        Probe::ContainerOnly,
+    ),
+    (
+        "cadvisor",
+        "cAdvisor 容器采集",
+        ComponentGroup::Observability,
+        Probe::ContainerOnly,
+    ),
     (
         "postgres-exporter",
         "PostgreSQL 指标导出",
@@ -220,9 +254,10 @@ fn middleware_status(
             readings.get(REDPANDA_UNDER_REPLICATED),
         ) {
             (None, _) => absent(),
-            (Some(_), Some(u)) if *u > 0.0 => {
-                (ComponentStatus::Yellow, vec![ComponentReason::UnderReplicated])
-            }
+            (Some(_), Some(u)) if *u > 0.0 => (
+                ComponentStatus::Yellow,
+                vec![ComponentReason::UnderReplicated],
+            ),
             _ => (ComponentStatus::Green, Vec::new()),
         },
         Probe::SelfQuery => (ComponentStatus::Green, Vec::new()),
@@ -244,10 +279,18 @@ fn apply_container(
     key: &str,
     base: Option<(ComponentStatus, Vec<ComponentReason>)>,
     containers: &ContainerReadings,
-) -> (ComponentStatus, Vec<ComponentReason>, Option<bool>, Option<f64>) {
+) -> (
+    ComponentStatus,
+    Vec<ComponentReason>,
+    Option<bool>,
+    Option<f64>,
+) {
     if !containers.available {
         let (status, reasons) = base.unwrap_or_else(|| {
-            (ComponentStatus::Unknown, vec![ComponentReason::ContainerMetricsAbsent])
+            (
+                ComponentStatus::Unknown,
+                vec![ComponentReason::ContainerMetricsAbsent],
+            )
         });
         return (status, reasons, None, None);
     }
@@ -352,9 +395,12 @@ pub fn assemble_components(
 
 /// cAdvisor 序列 → 组件 key（compose service 优先，其次 k8s container 名）。
 fn container_key(labels: &BTreeMap<String, String>) -> Option<String> {
-    ["container_label_com_docker_compose_service", "container_label_io_kubernetes_container_name"]
-        .iter()
-        .find_map(|l| labels.get(*l).filter(|v| !v.is_empty()).cloned())
+    [
+        "container_label_com_docker_compose_service",
+        "container_label_io_kubernetes_container_name",
+    ]
+    .iter()
+    .find_map(|l| labels.get(*l).filter(|v| !v.is_empty()).cloned())
 }
 
 fn by_container(rows: Vec<(BTreeMap<String, String>, f64)>) -> BTreeMap<String, f64> {
@@ -383,7 +429,9 @@ fn by_container_max(rows: Vec<(BTreeMap<String, String>, f64)>) -> BTreeMap<Stri
     out
 }
 
-fn by_container_instances(rows: &[(BTreeMap<String, String>, f64)]) -> BTreeMap<String, Vec<String>> {
+fn by_container_instances(
+    rows: &[(BTreeMap<String, String>, f64)],
+) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (labels, _) in rows {
         let Some(key) = container_key(labels) else {
@@ -414,11 +462,7 @@ impl GreptimeDBClient {
             let mut insts: Vec<ProbeInstanceTuple> = Vec::new();
             for (labels, v) in rows {
                 max_val = Some(max_val.map_or(v, |cur| cur.max(v)));
-                if let Some(inst) = labels
-                    .get("instance")
-                    .filter(|s| !s.is_empty())
-                    .cloned()
-                {
+                if let Some(inst) = labels.get("instance").filter(|s| !s.is_empty()).cloned() {
                     let ep = labels.get("endpoint").filter(|s| !s.is_empty()).cloned();
                     insts.push((inst, ep, v));
                 }
@@ -512,28 +556,74 @@ mod tests {
 
     #[test]
     fn app_status_reasons() {
-        let (s, r) = app_status(AppProbe { health_ok: false, ready: Some(true), config_center: None, under_replicated: false });
+        let (s, r) = app_status(AppProbe {
+            health_ok: false,
+            ready: Some(true),
+            config_center: None,
+            under_replicated: false,
+        });
         assert_eq!(s, ComponentStatus::Red);
         assert_eq!(r, vec![ComponentReason::HealthCheckFailed]);
-        let (s, r) = app_status(AppProbe { health_ok: true, ready: None, config_center: Some(false), under_replicated: false });
+        let (s, r) = app_status(AppProbe {
+            health_ok: true,
+            ready: None,
+            config_center: Some(false),
+            under_replicated: false,
+        });
         assert_eq!(s, ComponentStatus::Yellow);
         assert_eq!(r, vec![ComponentReason::ConfigCenterDisconnected]);
-        let (s, r) = app_status(AppProbe { health_ok: true, ready: Some(true), config_center: Some(true), under_replicated: true });
+        let (s, r) = app_status(AppProbe {
+            health_ok: true,
+            ready: Some(true),
+            config_center: Some(true),
+            under_replicated: true,
+        });
         assert_eq!(s, ComponentStatus::Yellow);
         assert_eq!(r, vec![ComponentReason::UnderReplicated]);
-        let (s, _) = app_status(AppProbe { health_ok: true, ready: Some(true), config_center: Some(true), under_replicated: false });
+        let (s, _) = app_status(AppProbe {
+            health_ok: true,
+            ready: Some(true),
+            config_center: Some(true),
+            under_replicated: false,
+        });
         assert_eq!(s, ComponentStatus::Green);
     }
 
     #[test]
     fn assemble_groups_sorts_abnormal_first_without_duplicates() {
-        let targets = vec![target("mazbri-auth", "认证服务"), target("mazbri-gateway", "网关")];
+        let targets = vec![
+            target("mazbri-auth", "认证服务"),
+            target("mazbri-gateway", "网关"),
+        ];
         let apps = BTreeMap::from([
-            ("mazbri-auth".to_owned(), AppProbe { health_ok: true, ready: Some(true), config_center: Some(true), under_replicated: false }),
-            ("mazbri-gateway".to_owned(), AppProbe { health_ok: true, ready: Some(true), config_center: None, under_replicated: false }),
+            (
+                "mazbri-auth".to_owned(),
+                AppProbe {
+                    health_ok: true,
+                    ready: Some(true),
+                    config_center: Some(true),
+                    under_replicated: false,
+                },
+            ),
+            (
+                "mazbri-gateway".to_owned(),
+                AppProbe {
+                    health_ok: true,
+                    ready: Some(true),
+                    config_center: None,
+                    under_replicated: false,
+                },
+            ),
         ]);
         let probes = ProbeReadings::from([("pg_up", 1.0), ("redis_up", 0.0)]);
-        let mut c = containers(&["mazbri-auth", "mazbri-gateway", "postgresql", "redis", "vector", "mystery"]);
+        let mut c = containers(&[
+            "mazbri-auth",
+            "mazbri-gateway",
+            "postgresql",
+            "redis",
+            "vector",
+            "mystery",
+        ]);
         c.restarts.insert("mazbri-gateway".into(), 1.0);
         let list = assemble_components(&targets, &apps, &BTreeMap::new(), &probes, &c);
         // 唯一 key
@@ -555,13 +645,22 @@ mod tests {
         assert_eq!(mystery.group, ComponentGroup::Other);
         assert_eq!(mystery.status, ComponentStatus::Green);
         // 同状态内应用服务排在中间件之前
-        let greens: Vec<_> = list.iter().filter(|x| x.status == ComponentStatus::Green).collect();
+        let greens: Vec<_> = list
+            .iter()
+            .filter(|x| x.status == ComponentStatus::Green)
+            .collect();
         assert_eq!(greens[0].group, ComponentGroup::App);
     }
 
     #[test]
     fn no_cadvisor_marks_container_only_unknown() {
-        let list = assemble_components(&[], &BTreeMap::new(), &BTreeMap::new(), &ProbeReadings::new(), &ContainerReadings::default());
+        let list = assemble_components(
+            &[],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &ProbeReadings::new(),
+            &ContainerReadings::default(),
+        );
         let vector = list.iter().find(|x| x.key == "vector").expect("vector");
         assert_eq!(vector.status, ComponentStatus::Unknown);
         assert_eq!(vector.container_running, None);
@@ -572,8 +671,14 @@ mod tests {
     #[test]
     fn container_key_prefers_compose_service() {
         let labels = BTreeMap::from([
-            ("container_label_com_docker_compose_service".to_owned(), "redis".to_owned()),
-            ("container_label_io_kubernetes_container_name".to_owned(), "x".to_owned()),
+            (
+                "container_label_com_docker_compose_service".to_owned(),
+                "redis".to_owned(),
+            ),
+            (
+                "container_label_io_kubernetes_container_name".to_owned(),
+                "x".to_owned(),
+            ),
         ]);
         assert_eq!(container_key(&labels).as_deref(), Some("redis"));
     }

@@ -28,7 +28,9 @@ import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { Product, ProductIdReservation } from "@/types/api/product";
 import type { ListFilter } from "@/types/list-query";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
+import { parseBoolean } from "@/utils/parseBoolean";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { isBizRole } from "@/utils/ops/roles";
@@ -51,18 +53,6 @@ interface ProductExportRow extends Record<string, unknown> {
   name: string;
   enabled: boolean;
   created_at: string;
-}
-
-function parseBoolean(value?: string): boolean | undefined {
-  const normalized = value?.trim().toLowerCase();
-  if (!normalized) return undefined;
-  if (["true", "1", "yes", "y", "enabled", "on"].includes(normalized)) {
-    return true;
-  }
-  if (["false", "0", "no", "n", "disabled", "off"].includes(normalized)) {
-    return false;
-  }
-  return undefined;
 }
 
 export function ProductListTab({
@@ -198,17 +188,19 @@ export function ProductListTab({
     if (!batchDeleteIds || batchDeleteIds.length === 0 || deleting) return;
     setDeleting(true);
     try {
-      for (const productId of batchDeleteIds) {
-        await deleteProduct(productId);
+      const { deleted, remaining } = await runSerialBatchDelete(
+        batchDeleteIds,
+        deleteProduct,
+        (id, error) => logger.error(`Failed to delete product ${id}:`, error),
+      );
+      if (deleted.length > 0) {
+        if (remaining.length === 0) {
+          showSuccessToast(t("common.feedback.deleteSuccess"));
+        }
+        await loadData();
       }
-      showSuccessToast(t("common.feedback.deleteSuccess"));
+      setSelectedIds(remaining);
       setBatchDeleteIds(null);
-      setSelectedIds([]);
-      await loadData();
-    } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to batch delete products:", error);
-      }
     } finally {
       setDeleting(false);
     }

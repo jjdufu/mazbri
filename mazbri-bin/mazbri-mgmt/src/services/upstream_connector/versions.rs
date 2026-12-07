@@ -1,7 +1,7 @@
 use super::{
-    ApiError, AuditAction, AuditLogRequest, AuditResourceType, AuditService, LiveRunRequest, PgPool,
-    RollbackRequest, Row, RunDto, SupplierConfig, Uuid, connector_metrics, info, load_artifact_bytes,
-    mask_config_credentials, mask_endpoints_secrets, repo,
+    ApiError, AuditAction, AuditLogRequest, AuditResourceType, AuditService, LiveRunRequest,
+    PgPool, RollbackRequest, Row, RunDto, SupplierConfig, Uuid, connector_metrics, info,
+    load_artifact_bytes, mask_config_credentials, mask_endpoints_secrets, repo,
 };
 use crate::services::bypass_probe::{
     self, BypassProbeClient, PROBE_PATH_BYPASS_MGMT_PROBE, ProbeInvokeParams, ProbeOutcome,
@@ -100,7 +100,7 @@ async fn validate_rolled_back_supplier(
     upstream_url: &str,
     is_super_admin: bool,
 ) -> Result<(), ApiError> {
-    super::guard_supplier_tls_privilege(raw_snapshot, Some(old_cfg), is_super_admin)?;
+    super::guard_privileged_tls_mutation(Some(raw_snapshot), Some(old_cfg), is_super_admin)?;
     rolled_cfg
         .validate_upstream_url_for_type(upstream_url)
         .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?;
@@ -192,7 +192,7 @@ pub async fn rollback(
         ));
     }
 
-    super::guard_endpoints_tls_privilege(&ver.endpoints_snapshot, is_super_admin)?;
+    super::guard_endpoints_tls_mutation(Some(&ver.endpoints_snapshot), None, is_super_admin)?;
     let rolled_cfg = SupplierConfig::parse_and_validate(&ver.config_snapshot)
         .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?
         .normalize_disabled_sections();
@@ -202,13 +202,12 @@ pub async fn rollback(
         .await
         .map_err(|e| ApiError::internal(format!("begin rollback tx: {e}")))?;
 
-    let supplier_row: Option<(String, serde_json::Value)> = sqlx::query_as(
-        "SELECT upstream_url, config FROM suppliers WHERE id = $1 FOR UPDATE",
-    )
-    .bind(supplier_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| ApiError::internal(format!("lock supplier: {e}")))?;
+    let supplier_row: Option<(String, serde_json::Value)> =
+        sqlx::query_as("SELECT upstream_url, config FROM suppliers WHERE id = $1 FOR UPDATE")
+            .bind(supplier_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| ApiError::internal(format!("lock supplier: {e}")))?;
 
     let Some((upstream_url, old_cfg)) = supplier_row else {
         return Err(ApiError::not_found(

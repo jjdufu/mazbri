@@ -79,9 +79,8 @@ impl TenantKeyEnvelope {
         if self.format != TENANT_KEY_ENVELOPE_FORMAT {
             return Err(CryptoEnvelopeError::UnsupportedFormat);
         }
-        let id = parse_algorithm_id(&self.algorithm).map_err(|_| {
-            CryptoEnvelopeError::UnsupportedAlgorithm
-        })?;
+        let id = parse_algorithm_id(&self.algorithm)
+            .map_err(|_| CryptoEnvelopeError::UnsupportedAlgorithm)?;
         registry
             .aead(id)
             .map_err(|_| CryptoEnvelopeError::UnsupportedAlgorithm)?;
@@ -137,14 +136,7 @@ mod tests {
     #[test]
     fn rejects_uppercase_wrapping_alg() {
         let registry = AlgorithmRegistry::default_registry();
-        let envelope = TenantKeyEnvelope::new(
-            "env:KEY",
-            "AES-256-GCM",
-            "iv",
-            "ct",
-            "tag",
-            "aad",
-        );
+        let envelope = TenantKeyEnvelope::new("env:KEY", "AES-256-GCM", "iv", "ct", "tag", "aad");
         assert!(matches!(
             envelope.validate(&registry),
             Err(CryptoEnvelopeError::UnsupportedAlgorithm)

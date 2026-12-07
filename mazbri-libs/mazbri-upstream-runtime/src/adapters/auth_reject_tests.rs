@@ -250,7 +250,7 @@ async fn invoke_against(
     spec_mut.request.path = "/rpc".into();
     spec_mut.operation = Some("demo.op".into());
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let ssrf = SsrfChecker::with_allow_private(true);
+    let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
     let auth = AppliedAuth {
         headers: HashMap::new(),
         query: Vec::new(),

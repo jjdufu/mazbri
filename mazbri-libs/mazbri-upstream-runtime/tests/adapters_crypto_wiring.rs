@@ -4,19 +4,22 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
 use mazbri_core::channel_egress::{ADAPTER_HTTP_ENVELOPE, ADAPTER_SIGN_FORM};
-use mazbri_core::{BodyEncoding, ChannelEgressSpec, EgressRequestSpec, EgressResponseSpec, WRAP_METHOD_BIZ_CONTENT};
+use mazbri_core::{
+    BodyEncoding, ChannelEgressSpec, EgressRequestSpec, EgressResponseSpec, WRAP_METHOD_BIZ_CONTENT,
+};
 use mazbri_crypto::{
     AlgorithmId, AlgorithmRegistry, CanonStyle, CipherScope, CryptSpec, CryptoOrder, IvSource,
-    KeyPurpose, KeyRef, Mac, SignSpec, SlotLocation, SlotSpec, UpstreamCryptoProfile, WireEncodings,
+    KeyPurpose, KeyRef, Mac, SignSpec, SlotLocation, SlotSpec, UpstreamCryptoProfile,
+    WireEncodings,
 };
 use mazbri_upstream_runtime::slots::role;
 use mazbri_upstream_runtime::{
-    default_slots_json_cipher_sign_iv, pipeline_keys_from_credentials, seal_request, ExecuteMode,
-    ExecuteOptions, InvokeInput, PipelineContext, PipelineKeys, RuntimeEngine, SsrfChecker,
+    ExecuteMode, ExecuteOptions, InvokeInput, PipelineContext, PipelineKeys, RuntimeEngine,
+    SsrfChecker, default_slots_json_cipher_sign_iv, pipeline_keys_from_credentials, seal_request,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use base64::Engine as _;
 
 fn registry() -> AlgorithmRegistry {
     AlgorithmRegistry::default_registry()
@@ -81,17 +84,17 @@ fn engine() -> RuntimeEngine {
             .build()
             .unwrap(),
     );
-    RuntimeEngine::new(client, SsrfChecker::with_allow_private(true))
+    RuntimeEngine::new(
+        client,
+        SsrfChecker::with_allow_private_and_loopback(true, true),
+    )
 }
 
 #[test]
 fn credentials_inject_mac_and_data_keys() {
     let mut creds = HashMap::new();
     creds.insert("client_secret".into(), "bypass-secret".into());
-    creds.insert(
-        "crypto_data_key".into(),
-        hex::encode([0x11u8; 32]),
-    );
+    creds.insert("crypto_data_key".into(), hex::encode([0x11u8; 32]));
     let keys = pipeline_keys_from_credentials(&creds);
     assert_eq!(
         keys.mac.as_ref().unwrap().raw_bytes().unwrap(),
@@ -131,7 +134,7 @@ async fn http_envelope_aead_seal_via_pipeline() {
             ..Default::default()
         },
         response: Some(EgressResponseSpec {
-            unwrap: Some("$.v".into()),  // spawn_capture_server body: {"ok":true,"v":1}
+            unwrap: Some("$.v".into()), // spawn_capture_server body: {"ok":true,"v":1}
             ..Default::default()
         }),
         crypto: Some(profile),
@@ -165,7 +168,10 @@ async fn http_envelope_aead_seal_via_pipeline() {
     // 明文 hello 不应出现在密文 JSON body 中
     let body = http.split("\r\n\r\n").nth(1).unwrap_or("");
     assert!(!body.contains("hello"), "plaintext leaked: {body}");
-    assert!(body.contains("payload") || body.contains("iv"), "expected sealed slots: {body}");
+    assert!(
+        body.contains("payload") || body.contains("iv"),
+        "expected sealed slots: {body}"
+    );
 }
 
 #[tokio::test]
@@ -264,7 +270,9 @@ async fn sign_form_hmac_via_pipeline() {
         .join("&");
     let reg = registry();
     let mac = reg.mac(AlgorithmId::HmacSha256).unwrap();
-    let tag = mac.sign(keys.mac.as_ref().unwrap(), message.as_bytes()).unwrap();
+    let tag = mac
+        .sign(keys.mac.as_ref().unwrap(), message.as_bytes())
+        .unwrap();
     let expected = base64::engine::general_purpose::STANDARD.encode(&tag);
     assert_eq!(got_sign, expected, "HMAC mismatch over {message}");
 }

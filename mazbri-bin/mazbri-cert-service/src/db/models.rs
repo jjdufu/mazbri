@@ -18,6 +18,8 @@ pub struct CertificateRecord {
     pub renewal_count: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_hex: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

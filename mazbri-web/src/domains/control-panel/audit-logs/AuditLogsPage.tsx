@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ChevronDown,
-  ChevronUp,
   Download,
   RotateCcw,
 } from "lucide-react";
@@ -20,13 +18,16 @@ import {
   ListQueryBar,
   Popover,
   StatusBadge,
-  Tooltip,
   type DataTableColumn,
   type DateRangeValue,
   RefreshButton,
 } from "@/components/ui";
 import { auditLogsCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import type {
   AuditLog,
   AuditLogDetail,
@@ -53,7 +54,6 @@ import {
   mapAuditStatusBadgeCode,
 } from "./AuditDetailDrawer";
 import {
-  formatChainFlowCode,
   groupAuditLogsByRequestId,
   guardCsvFormula,
   statusLabelKey,
@@ -117,20 +117,26 @@ export function AuditLogsPage() {
     [page, pageSize, appliedQ, listFilters, dateRange, includeSelfAudit],
   );
 
+  const listReq = useAbortableRequest();
+  const detailReq = useAbortableRequest();
+
   const loadData = useCallback(async () => {
+    const { signal, isCurrent } = listReq.begin();
     setLoading(true);
     try {
-      const res = await fetchAuditLogList(buildQueryParams(true));
+      const res = await fetchAuditLogList(buildQueryParams(true), signal);
+      if (!isCurrent()) return;
       setRawLogs(res.logs ?? []);
       setTotal(res.total ?? 0);
       setSelectedIds([]);
       setExpandedRequestIds(new Set());
     } catch (error) {
+      if (isRequestCancelled(error)) return;
       logger.error("Failed to load audit logs:", error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [buildQueryParams]);
+  }, [listReq, buildQueryParams]);
 
   useEffect(() => {
     void loadData();
@@ -141,29 +147,25 @@ export function AuditLogsPage() {
     [rawLogs, expandedRequestIds],
   );
 
-  const toggleChainExpand = useCallback((requestId?: string | null) => {
-    const key = requestId?.trim();
-    if (!key) return;
-    setExpandedRequestIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
-  const handleOpenDetail = useCallback(async (row: AuditLog) => {
-    setDetailOpen(true);
-    setDetailLoading(true);
-    try {
-      const detail = await fetchAuditLogById(row.id);
-      setCurrentLog(detail);
-    } catch (error) {
-      logger.error("Failed to load audit log detail:", error);
-    } finally {
-      setDetailLoading(false);
-    }
-  }, []);
+  const handleOpenDetail = useCallback(
+    async (row: AuditLog) => {
+      const { signal, isCurrent } = detailReq.begin();
+      setDetailOpen(true);
+      setCurrentLog(null);
+      setDetailLoading(true);
+      try {
+        const detail = await fetchAuditLogById(row.id, signal);
+        if (!isCurrent()) return;
+        setCurrentLog(detail);
+      } catch (error) {
+        if (isRequestCancelled(error)) return;
+        logger.error("Failed to load audit log detail:", error);
+      } finally {
+        if (isCurrent()) setDetailLoading(false);
+      }
+    },
+    [detailReq],
+  );
 
   const relatedChainRecords = useMemo<AuditLog[]>(() => {
     const reqId = currentLog?.request_id?.trim();

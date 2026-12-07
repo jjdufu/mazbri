@@ -64,7 +64,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      # release-please PRs / RP merge onto main: keep prior skip behaviour.
+      # release-please PRs / RP merge onto main: keep prior skip behaviour,
+      # restricted strictly to github-actions[bot] so crafted commit messages cannot bypass CI.
       - name: Release-please short-circuit
         id: rp
         # head_ref 是 PR 分支名（不可信），经 env 传入，不直接展开进脚本。
@@ -72,21 +73,24 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
           WORKFLOW_NAME: ${{ github.workflow }}
+          ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
           skip=false
-          if [ "$EVENT_NAME" = "pull_request" ] && \
-             [[ "$HEAD_REF" == release-please--* ]]; then
-            skip=true
-          fi
-          if [ "$EVENT_NAME" = "push" ] && \
-             [ "$WORKFLOW_NAME" = "CI" ]; then
-            msg=$(git log -1 --pretty=%B)
-            if [[ "$msg" == chore\(main\):\ release* ]]; then
+          if [ "$ACTOR" = "github-actions[bot]" ]; then
+            if [ "$EVENT_NAME" = "pull_request" ] && \
+               [[ "$HEAD_REF" == release-please--* ]]; then
               skip=true
-            elif [[ "$msg" == Merge\ pull\ request\ \#* ]] && \
-                 [[ "$msg" == */release-please--branches--main* ]]; then
-              skip=true
+            fi
+            if [ "$EVENT_NAME" = "push" ] && \
+               [ "$WORKFLOW_NAME" = "CI" ]; then
+              msg=$(git log -1 --pretty=%B)
+              if [[ "$msg" == chore\(main\):\ release* ]]; then
+                skip=true
+              elif [[ "$msg" == Merge\ pull\ request\ \#* ]] && \
+                   [[ "$msg" == */release-please--branches--main* ]]; then
+                skip=true
+              fi
             fi
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
@@ -112,6 +116,8 @@ jobs:
             workflows:
               - '.github/workflows/**'
               - '.github/scripts/**'
+              - '.github/actionlint.yaml'
+              - 'deny.toml'
             lock:
               - '**/Cargo.lock'
             toolchain:
@@ -149,6 +155,8 @@ jobs:
             if git diff --name-only $diff_range | grep -E \
               -e '^\.github/workflows/' \
               -e '^\.github/scripts/' \
+              -e '^\.github/actionlint\.yaml$' \
+              -e '^deny\.toml$' \
               -e '^docker/' \
               -e '^mazbri-license\.pub$' \
               -e 'Cargo\.lock$' \
@@ -159,20 +167,25 @@ jobs:
           fi
 
           if [ -n "$pr" ] && [ "$force" = false ]; then
-            head_sha=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)
-            echo "Merged PR #$pr head=$head_sha"
-            # 只要该 head 上已有成功的本仓库 CI workflow run，即视为已闸过。
-            # （路径缩略的 PR 也会成功；若其未跑 libs，合 main 跳过等于少测。
-            #  单人开发约定：质量以功能 PR CI 为准，发版不再全量兜底。）
-            ok=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
-              --commit "$head_sha" --status success --limit 5 \
-              --json databaseId,conclusion,event \
-              --jq '[.[] | select(.conclusion=="success" and (.event=="pull_request" or .event=="push"))] | length')
-            if [ "${ok:-0}" -ge 1 ]; then
-              skip_heavy=true
-              echo "Skip heavy CI on main: PR #$pr already had successful CI for $head_sha"
+            pr_info=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefOid)
+            head_sha=$(jq -r '.headRefOid // empty' <<<"$pr_info")
+            base_sha=$(jq -r '.baseRefOid // empty' <<<"$pr_info")
+            parent1_sha=$(git rev-parse HEAD^1 2>/dev/null || true)
+            echo "Merged PR #$pr head=$head_sha base=$base_sha parent1=$parent1_sha"
+            if [ -z "$head_sha" ] || [ -z "$base_sha" ] || [ "$base_sha" != "$parent1_sha" ]; then
+              echo "PR baseRefOid ($base_sha) != HEAD^1 ($parent1_sha); running full CI"
             else
-              echo "No successful CI run found for $head_sha; running full CI"
+              # 只要该 head 上已有成功的本仓库 CI workflow run 且基线严格等于 HEAD^1，即视为已闸过。
+              ok=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+                --commit "$head_sha" --status success --limit 5 \
+                --json databaseId,conclusion,event \
+                --jq '[.[] | select(.conclusion=="success" and (.event=="pull_request" or .event=="push"))] | length')
+              if [ "${ok:-0}" -ge 1 ]; then
+                skip_heavy=true
+                echo "Skip heavy CI on main: PR #$pr already had successful CI for $head_sha on base $base_sha"
+              else
+                echo "No successful CI run found for $head_sha; running full CI"
+              fi
             fi
           else
             echo "Not a recognizable merged PR (or forced); running full CI"
@@ -287,6 +300,60 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "flags: EVENT=$EVENT WORKFLOW=$WORKFLOW SKIP_HEAVY_INPUT=${SKIP_HEAVY_INPUT:-} frontend=$run_frontend libs=$run_libs bin=$run_bin scope=$bin_scope skip_heavy=$skip_heavy"
 
+  lint-and-audit:
+    name: Format, workflow lint, and dependency audit
+    needs: changes
+    if: needs.changes.outputs.skip_heavy != 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install actionlint and cargo-deny
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: actionlint,cargo-deny
+
+      - name: Workflow lint (actionlint)
+        run: actionlint
+
+      # 工具链与组件只看仓库根 rust-toolchain.toml（channel + clippy/rustfmt）。
+      - name: Install Rust from rust-toolchain.toml
+        run: |
+          set -euo pipefail
+          rustup toolchain install --profile minimal
+          rustc -vV
+          cargo -V
+
+      - name: Rust format check (mazbri-libs & mazbri-bin)
+        run: |
+          set -euo pipefail
+          (cd mazbri-libs && cargo fmt --all -- --check)
+          (cd mazbri-bin && cargo fmt --all -- --check)
+
+      - name: Rust advisory audit (cargo-deny)
+        run: |
+          set -euo pipefail
+          (cd mazbri-libs && cargo deny --config ../deny.toml check advisories)
+          (cd mazbri-bin && cargo deny --config ../deny.toml check advisories)
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: mazbri-web/pnpm-lock.yaml
+
+      - name: Frontend dependency audit (pnpm audit)
+        working-directory: mazbri-web
+        run: pnpm audit --audit-level=high
+
   frontend:
     name: Frontend typecheck, build, test
     needs: changes
@@ -319,14 +386,8 @@ jobs:
       - name: Build (tsc + vite)
         run: pnpm build
 
-      - name: Unit tests (tsx)
-        run: |
-          set -euo pipefail
-          git ls-files '*.test.ts' | sed 's#^mazbri-web/##' | while read -r t; do
-            echo "::group::$t"
-            pnpm exec tsx "$t"
-            echo "::endgroup::"
-          done
+      - name: Unit tests (node:test + happy-dom)
+        run: pnpm test
 
       - name: Upload dist for mgmt embed
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -477,13 +538,14 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [changes, frontend, libs, bin, smoke, noop]
+    needs: [changes, lint-and-audit, frontend, libs, bin, smoke, noop]
     runs-on: ubuntu-26.04
     timeout-minutes: 1
     steps:
       - name: Evaluate job results
         env:
           CHANGES: ${{ needs.changes.result }}
+          LINT_AUDIT: ${{ needs.lint-and-audit.result }}
           FRONTEND: ${{ needs.frontend.result }}
           LIBS: ${{ needs.libs.result }}
           BIN: ${{ needs.bin.result }}
@@ -494,6 +556,7 @@ jobs:
           fail=0
           for name_and_result in \
             "changes:$CHANGES" \
+            "lint-and-audit:$LINT_AUDIT" \
             "frontend:$FRONTEND" \
             "libs:$LIBS" \
             "bin:$BIN" \

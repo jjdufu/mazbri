@@ -85,30 +85,75 @@ async fn main() -> Result<()> {
         )
         .with_options(runtime_opts);
 
-        let addr = runtime.ctx.config.server.socket_addr()?;
-        let cert_handle = runtime.ctx.cert_handle.clone();
-        let tls_config = runtime.ctx.tls_config.clone();
-        let max_connections = runtime.ctx.config.server.max_connections;
-        let grpc_future = server::serve(addr, grpc_service, cert_handle, tls_config, max_connections);
+        let server_future = run_bypass_servers(BypassServerArgs {
+            addr: runtime.ctx.config.server.socket_addr()?,
+            grpc_service,
+            probe_service,
+            cert_handle: runtime.ctx.cert_handle.clone(),
+            tls_config: runtime.ctx.tls_config.clone(),
+            max_connections: runtime.ctx.config.server.max_connections,
+            probe_cfg: runtime.ctx.config.mgmt_probe.clone(),
+            shutdown_token: runtime.shutdown_token(),
+        });
 
-        let probe_cfg = runtime.ctx.config.mgmt_probe.clone();
-        let server_future = async move {
-            if probe_cfg.enabled {
-                tokio::select! {
-                    r = grpc_future => r,
-                    r = mgmt_probe::serve(&probe_cfg, probe_service) => r,
-                }
-            } else {
-                tracing::info!("mgmt_probe disabled; only data-plane mTLS :{}", addr.port());
-                grpc_future.await
-            }
-        };
-
-        Ok(runtime.into_output(admin_state, server_future))
+        Ok(runtime.into_graceful_output(admin_state, server_future))
     })
     .await?;
     service::drain_pending_logs(std::time::Duration::from_secs(5)).await;
     Ok(())
+}
+
+struct BypassServerArgs {
+    addr: std::net::SocketAddr,
+    grpc_service: MazbriBypassServiceImpl,
+    probe_service: MazbriBypassServiceImpl,
+    cert_handle: mazbri_tls::ManagedCertHandle,
+    tls_config: mazbri_tls::TlsConfig,
+    max_connections: u32,
+    probe_cfg: crate::config::MgmtProbeConfig,
+    shutdown_token: mazbri_service::CancellationToken,
+}
+
+async fn run_bypass_servers(args: BypassServerArgs) -> Result<()> {
+    let grpc_shutdown = args.shutdown_token.clone();
+    let grpc_future = server::serve(
+        args.addr,
+        args.grpc_service,
+        args.cert_handle,
+        args.tls_config,
+        args.max_connections,
+        grpc_shutdown.clone(),
+    );
+    if args.probe_cfg.enabled {
+        let probe_shutdown = args.shutdown_token;
+        let (grpc_res, probe_res) = tokio::join!(
+            async {
+                let res = grpc_future.await;
+                if res.is_err() {
+                    grpc_shutdown.cancel();
+                }
+                res
+            },
+            async {
+                let res =
+                    mgmt_probe::serve(&args.probe_cfg, args.probe_service, probe_shutdown.clone())
+                        .await;
+                if res.is_err() {
+                    probe_shutdown.cancel();
+                }
+                res
+            },
+        );
+        grpc_res?;
+        probe_res?;
+        Ok(())
+    } else {
+        tracing::info!(
+            "mgmt_probe disabled; only data-plane mTLS :{}",
+            args.addr.port()
+        );
+        grpc_future.await
+    }
 }
 
 async fn refresh_bypass_root_keyring(
@@ -152,7 +197,8 @@ async fn warm_and_spawn_root_material_keyring(tls_config: &mazbri_tls::TlsConfig
         interval.tick().await;
         loop {
             interval.tick().await;
-            if let Err(err) = refresh_bypass_root_keyring(&cert_client, &cert_url, &cert_token).await
+            if let Err(err) =
+                refresh_bypass_root_keyring(&cert_client, &cert_url, &cert_token).await
             {
                 tracing::warn!(error = %err, "Periodic bypass root material keyring refresh failed");
             }

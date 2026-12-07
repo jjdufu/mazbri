@@ -2,7 +2,12 @@ use super::{
     AnalyticsHttpClient, BTreeMap, BillingError, DateTime, Decimal, HashMap, PgPool, Row,
     UpstreamBillItemDraft, UpstreamBillScope, UpstreamBillScopeKind, Utc, error, repo,
 };
-use chrono::Timelike;
+use chrono::{FixedOffset, Timelike};
+
+fn shanghai_date(dt: DateTime<Utc>) -> chrono::NaiveDate {
+    let tz = FixedOffset::east_opt(8 * 3600).expect("+08:00 offset");
+    dt.with_timezone(&tz).date_naive()
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ChannelPricingInfo {
@@ -217,13 +222,9 @@ pub async fn sync_upstream_cost_settlements(
         built
     };
 
-    let today_utc = Utc::now().date_naive();
-    let start_day = from
-        .date_naive()
-        .min(today_utc - chrono::Duration::days(1));
-    let end_day = ((to - chrono::Duration::seconds(1)).max(from))
-        .date_naive()
-        .max(today_utc);
+    let today_shanghai = shanghai_date(Utc::now());
+    let start_day = shanghai_date(from).min(today_shanghai - chrono::Duration::days(1));
+    let end_day = shanghai_date((to - chrono::Duration::seconds(1)).max(from)).max(today_shanghai);
     crate::services::finance_ops::sync_daily_revenue_cost_window(billing_db, start_day, end_day)
         .await?;
     Ok(buckets.len())
@@ -318,17 +319,19 @@ async fn upsert_upstream_bill_header(
     conn: &mut sqlx::PgConnection,
     h: &UpstreamBillHeader<'_>,
 ) -> Result<uuid::Uuid, BillingError> {
-    let existing_bill: Option<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT id FROM bills
+    let existing_bill: Option<(uuid::Uuid, String)> = sqlx::query_as(
+        "SELECT id, status FROM bills
          WHERE bill_kind = 'upstream'
            AND party_type = 'platform'
            AND billing_period_start = $1
            AND billing_period_end = $2
+           AND status != 'cancelled'
            AND (
                 ($3::uuid IS NOT NULL AND (party_id = $3 OR (party_id IS NULL AND party_code = $4)))
                 OR ($3::uuid IS NULL AND party_id IS NULL AND party_code = $4)
            )
-         LIMIT 1",
+         LIMIT 1
+         FOR UPDATE",
     )
     .bind(h.period_start)
     .bind(h.period_end)
@@ -341,77 +344,100 @@ async fn upsert_upstream_bill_header(
         BillingError::Database
     })?;
 
-    let bill_id = if let Some(bill_id) = existing_bill {
-        sqlx::query("DELETE FROM bill_items WHERE bill_id = $1")
-            .bind(bill_id)
-            .execute(&mut *conn)
-            .await
-            .map_err(|e| {
-                error!("Database error clearing upstream bill items: {}", e);
-                BillingError::Database
-            })?;
-        sqlx::query(
-            "UPDATE bills
-             SET party_id = $2,
-                 party_code = $3,
-                 party_name = $4,
-                 total_calls = $5,
-                 total_data_bytes = $6,
-                 base_amount = $7,
-                 discount_amount = 0,
-                 tax_amount = 0,
-                 total_amount = $8,
-                 updated_at = NOW()
-             WHERE id = $1",
-        )
+    if let Some((bill_id, ref status)) = existing_bill
+        && matches!(status.as_str(), "paid" | "processing" | "overdue")
+    {
+        return Err(BillingError::Conflict(format!(
+            "Upstream bill {bill_id} is in status '{status}' and cannot be regenerated"
+        )));
+    }
+
+    if let Some((bill_id, _)) = existing_bill {
+        reset_existing_upstream_bill_header(conn, bill_id, h).await?;
+        Ok(bill_id)
+    } else {
+        insert_new_upstream_bill_header(conn, h).await
+    }
+}
+
+async fn reset_existing_upstream_bill_header(
+    conn: &mut sqlx::PgConnection,
+    bill_id: uuid::Uuid,
+    h: &UpstreamBillHeader<'_>,
+) -> Result<(), BillingError> {
+    sqlx::query("DELETE FROM bill_items WHERE bill_id = $1")
         .bind(bill_id)
-        .bind(h.party_id)
-        .bind(h.party_code)
-        .bind(h.party_name)
-        .bind(h.total_calls)
-        .bind(h.total_data_bytes)
-        .bind(h.total_amount)
-        .bind(h.total_amount)
         .execute(&mut *conn)
         .await
         .map_err(|e| {
-            error!("Database error updating upstream bill: {}", e);
+            error!("Database error clearing upstream bill items: {}", e);
             BillingError::Database
         })?;
-        bill_id
-    } else {
-        sqlx::query_scalar(
-            "INSERT INTO bills (
-                bill_kind, party_type, party_id, party_code, party_name,
-                billing_period_start, billing_period_end,
-                total_calls, total_data_bytes,
-                base_amount, discount_amount, tax_amount, total_amount,
-                status
-            ) VALUES (
-                'upstream', 'platform', $1, $2, $3,
-                $4, $5,
-                $6, $7,
-                $8, 0, 0, $9,
-                'pending'
-            ) RETURNING id",
-        )
-        .bind(h.party_id)
-        .bind(h.party_code)
-        .bind(h.party_name)
-        .bind(h.period_start)
-        .bind(h.period_end)
-        .bind(h.total_calls)
-        .bind(h.total_data_bytes)
-        .bind(h.total_amount)
-        .bind(h.total_amount)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|e| {
-            error!("Database error inserting upstream bill: {}", e);
-            BillingError::Database
-        })?
-    };
-    Ok(bill_id)
+    sqlx::query(
+        "UPDATE bills
+         SET party_id = $2,
+             party_code = $3,
+             party_name = $4,
+             total_calls = $5,
+             total_data_bytes = $6,
+             base_amount = $7,
+             discount_amount = 0,
+             tax_amount = 0,
+             total_amount = $8,
+             updated_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(bill_id)
+    .bind(h.party_id)
+    .bind(h.party_code)
+    .bind(h.party_name)
+    .bind(h.total_calls)
+    .bind(h.total_data_bytes)
+    .bind(h.total_amount)
+    .bind(h.total_amount)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| {
+        error!("Database error updating upstream bill: {}", e);
+        BillingError::Database
+    })?;
+    Ok(())
+}
+
+async fn insert_new_upstream_bill_header(
+    conn: &mut sqlx::PgConnection,
+    h: &UpstreamBillHeader<'_>,
+) -> Result<uuid::Uuid, BillingError> {
+    sqlx::query_scalar(
+        "INSERT INTO bills (
+            bill_kind, party_type, party_id, party_code, party_name,
+            billing_period_start, billing_period_end,
+            total_calls, total_data_bytes,
+            base_amount, discount_amount, tax_amount, total_amount,
+            status
+        ) VALUES (
+            'upstream', 'platform', $1, $2, $3,
+            $4, $5,
+            $6, $7,
+            $8, 0, 0, $9,
+            'pending'
+        ) RETURNING id",
+    )
+    .bind(h.party_id)
+    .bind(h.party_code)
+    .bind(h.party_name)
+    .bind(h.period_start)
+    .bind(h.period_end)
+    .bind(h.total_calls)
+    .bind(h.total_data_bytes)
+    .bind(h.total_amount)
+    .bind(h.total_amount)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| {
+        error!("Database error inserting upstream bill: {}", e);
+        BillingError::Database
+    })
 }
 
 async fn insert_upstream_bill_items(
@@ -479,8 +505,7 @@ pub async fn generate_upstream_bill(
     };
 
     let effective_end = normalize_bill_exclusive_end(period_end);
-    let hour_aligned =
-        is_utc_hour_aligned(period_start) && is_utc_hour_aligned(effective_end);
+    let hour_aligned = is_utc_hour_aligned(period_start) && is_utc_hour_aligned(effective_end);
 
     let rows = if hour_aligned {
         let hourly_val = analytics_client
@@ -573,17 +598,17 @@ async fn sync_bill_period_settlements(
     if hour_aligned {
         let buckets = aggregate_hourly_settlement_rows(rows, pricing_map);
         persist_hourly_settlement_buckets(billing_db, &buckets).await?;
-        let bill_start_day = period_start.date_naive();
+        let bill_start_day = shanghai_date(period_start);
         let bill_end_day =
-            ((effective_end - chrono::Duration::seconds(1)).max(period_start)).date_naive();
-        let _ = crate::services::finance_ops::sync_daily_revenue_cost_window(
+            shanghai_date((effective_end - chrono::Duration::seconds(1)).max(period_start));
+        crate::services::finance_ops::sync_daily_revenue_cost_window(
             billing_db,
             bill_start_day,
             bill_end_day,
         )
-        .await;
+        .await?;
     } else {
-        let _ = sync_upstream_cost_settlements(
+        sync_upstream_cost_settlements(
             billing_db,
             platform_db,
             analytics_client,
@@ -591,7 +616,7 @@ async fn sync_bill_period_settlements(
             effective_end,
             false,
         )
-        .await;
+        .await?;
     }
     Ok(())
 }

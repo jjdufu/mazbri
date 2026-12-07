@@ -53,8 +53,11 @@ pub async fn get_history(
     let page = params.page.unwrap_or(1);
     let page_size = params.page_size.unwrap_or(20);
     let total = history_list.len();
-    let start = (page.saturating_sub(1) * page_size) as usize;
-    let end = (start + page_size as usize).min(total);
+    let start = usize::try_from(mazbri_core::validation::limits::pagination_offset(
+        page, page_size,
+    ))
+    .unwrap_or(usize::MAX);
+    let end = start.saturating_add(page_size as usize).min(total);
     let paged_history = if start < total {
         &history_list[start..end]
     } else {

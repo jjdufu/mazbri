@@ -1,3 +1,4 @@
+pub mod call_semantics;
 pub mod cert_token;
 pub mod channel_egress;
 mod circuit_breaker;
@@ -6,11 +7,11 @@ pub mod config;
 pub mod config_watch;
 pub mod crypto;
 mod db;
-mod distributed_circuit_breaker;
 mod error;
 pub mod http_upstream_config;
 pub mod interaction;
 pub mod json_path;
+pub mod list_query;
 pub mod log_writer_metrics;
 pub mod logging;
 pub mod metrics;
@@ -61,22 +62,21 @@ pub use config::{
 pub use crypto::supplier_secrets::{
     DEFAULT_SECRET_ALGORITHM, ENCRYPTED_PREFIX, KeyringRef, RootMaterialKeyring,
     SUPPLIER_SECRETS_HKDF_INFO, clear_root_material_keyring, decrypt_secret,
-    decrypt_secret_with_aad, encrypt_secret, encrypt_secret_with_aad, install_root_material_keyring,
-    is_encrypted_secret, supplier_secrets_key,
+    decrypt_secret_with_aad, encrypt_secret, encrypt_secret_with_aad,
+    install_root_material_keyring, is_encrypted_secret, supplier_secrets_key,
 };
 pub use db::{connect_listener, create_lazy_pool, create_pool};
-pub use distributed_circuit_breaker::DistributedCircuitBreaker;
 pub use error::{CoreError, ErrorResponse, Result, error_codes};
 pub use interaction::{Attempt, AttemptStatus, InteractionEvent};
 pub use log_writer_metrics::{LOGS_DROPPED_TOTAL, inc_logs_dropped, register_log_writer_metrics};
 pub use logging::{
     AccessBillingFields, AccessHttpFields, AccessLogEvent, AccessLogEventBuilder,
     AccessNetworkFields, AccessOutcomeFields, AccessRouteFields, AccessTimingFields,
-    AccessUpstreamMetaFields, CLIENT_REQUEST_ID_MAX_LEN, InboundRequestId, REQUEST_ID_MAX_LEN,
-    StandardLogEvent, TraceContext, current_request_trace, current_span_id, emit_access_log,
-    inbound_request_id, is_valid_request_id, log_level, normalize_upstream_host,
-    parse_trace_context, request_id_from_headers, request_id_or_new, classify_outcome, ErrorSource, OutcomeClass,
-    scope_request_trace,
+    AccessUpstreamMetaFields, CLIENT_REQUEST_ID_MAX_LEN, ErrorSource, InboundRequestId,
+    OutcomeClass, REQUEST_ID_MAX_LEN, StandardLogEvent, TraceContext, classify_outcome,
+    current_request_trace, current_span_id, emit_access_log, inbound_request_id,
+    is_valid_request_id, log_level, normalize_upstream_host, parse_trace_context,
+    request_id_from_headers, request_id_or_new, scope_request_trace,
 };
 pub use metrics::{
     ACTIVE_CONNECTIONS, CounterRecorder, DB_QUERY_TOTAL, DEP_CLIENT_DURATION_SECONDS,

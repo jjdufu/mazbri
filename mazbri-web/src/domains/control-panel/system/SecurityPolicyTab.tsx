@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useState } from "react";
 import { Loader2, ShieldCheck } from "lucide-react";
 import {
-  fetchPasswordPolicy,
   updatePasswordPolicy,
   type UpdatePasswordPolicyRequest,
 } from "@/api/audit";
+import { fetchPasswordPolicy } from "@/api/settings";
 import {
   InlineSwitch,
   NumberInput,

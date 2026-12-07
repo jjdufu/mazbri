@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Gauge,
@@ -26,7 +26,6 @@ import type {
   BillingFunnelPg,
   ChargeFailureRow,
   DeadLetterRow,
-  FunnelStage,
 } from "@/types/api/billing-ops";
 import type { MetricSeries } from "@/types/api/monitoring";
 import { getStatusLabel } from "@/utils/display-labels";

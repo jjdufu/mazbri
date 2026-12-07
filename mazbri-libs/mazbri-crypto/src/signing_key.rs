@@ -23,7 +23,9 @@ use crate::asym::{
 };
 use crate::id::{AlgorithmId, AlgorithmKind};
 use crate::material::{KeyPurpose, KeyRef};
-use crate::sm::{Sm2SignAlgorithm, parse_sm2_public, sm2_private_key_to_pem, sm2_public_key_to_pem};
+use crate::sm::{
+    Sm2SignAlgorithm, parse_sm2_public, sm2_private_key_to_pem, sm2_public_key_to_pem,
+};
 use crate::traits::{AsymSign, CryptoError};
 
 /// 生成 RSA 签名密钥的模长（位）。
@@ -113,7 +115,9 @@ pub fn validate_sign_public_key(id: AlgorithmId, public_text: &str) -> Result<()
             let bits = public.size() * 8;
             if bits < RSA_SIGN_MIN_BITS {
                 return Err(CryptoError::InvalidKey {
-                    reason: format!("RSA public key must be at least {RSA_SIGN_MIN_BITS} bits, got {bits}"),
+                    reason: format!(
+                        "RSA public key must be at least {RSA_SIGN_MIN_BITS} bits, got {bits}"
+                    ),
                 });
             }
             Ok(())
@@ -159,14 +163,20 @@ pub fn generate_sign_keypair(id: AlgorithmId) -> Result<SignKeyPair, CryptoError
             })?;
             let public = private.to_public_key();
             (
-                private.to_pkcs8_pem(LineEnding::LF).map_err(|_| pem_error("RSA private"))?,
-                public.to_public_key_pem(LineEnding::LF).map_err(|_| pem_error("RSA public"))?,
+                private
+                    .to_pkcs8_pem(LineEnding::LF)
+                    .map_err(|_| pem_error("RSA private"))?,
+                public
+                    .to_public_key_pem(LineEnding::LF)
+                    .map_err(|_| pem_error("RSA public"))?,
             )
         }
         AlgorithmId::EcdsaP256Sha256 => {
             let secret = p256::SecretKey::try_generate_from_rng(&mut SysRng).map_err(rng_error)?;
             (
-                secret.to_pkcs8_pem(LineEnding::LF).map_err(|_| pem_error("P-256 private"))?,
+                secret
+                    .to_pkcs8_pem(LineEnding::LF)
+                    .map_err(|_| pem_error("P-256 private"))?,
                 secret
                     .public_key()
                     .to_public_key_pem(LineEnding::LF)
@@ -176,7 +186,9 @@ pub fn generate_sign_keypair(id: AlgorithmId) -> Result<SignKeyPair, CryptoError
         AlgorithmId::EcdsaP384Sha384 => {
             let secret = p384::SecretKey::try_generate_from_rng(&mut SysRng).map_err(rng_error)?;
             (
-                secret.to_pkcs8_pem(LineEnding::LF).map_err(|_| pem_error("P-384 private"))?,
+                secret
+                    .to_pkcs8_pem(LineEnding::LF)
+                    .map_err(|_| pem_error("P-384 private"))?,
                 secret
                     .public_key()
                     .to_public_key_pem(LineEnding::LF)
@@ -199,20 +211,25 @@ pub fn generate_sign_keypair(id: AlgorithmId) -> Result<SignKeyPair, CryptoError
         }
         AlgorithmId::Sm2Sign => {
             let ctx = libsm::sm2::signature::SigCtx::new();
-            let (pk, sk) = ctx.new_keypair().map_err(|e| CryptoError::OperationFailed {
-                reason: format!("sm2 keygen: {e}"),
-            })?;
+            let (pk, sk) = ctx
+                .new_keypair()
+                .map_err(|e| CryptoError::OperationFailed {
+                    reason: format!("sm2 keygen: {e}"),
+                })?;
             let scalar = Zeroizing::new(ctx.serialize_seckey(&sk).map_err(|e| {
                 CryptoError::OperationFailed {
                     reason: format!("sm2 serialize private: {e}"),
                 }
             })?);
-            let point = ctx
-                .serialize_pubkey(&pk, false)
-                .map_err(|e| CryptoError::OperationFailed {
-                    reason: format!("sm2 serialize public: {e}"),
-                })?;
-            (sm2_private_key_to_pem(&scalar)?, sm2_public_key_to_pem(&point)?)
+            let point =
+                ctx.serialize_pubkey(&pk, false)
+                    .map_err(|e| CryptoError::OperationFailed {
+                        reason: format!("sm2 serialize public: {e}"),
+                    })?;
+            (
+                sm2_private_key_to_pem(&scalar)?,
+                sm2_public_key_to_pem(&point)?,
+            )
         }
         other => {
             return Err(CryptoError::Unsupported {

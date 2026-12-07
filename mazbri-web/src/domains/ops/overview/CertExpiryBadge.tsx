@@ -1,4 +1,3 @@
-import React from "react";
 import { useNavigate } from "react-router";
 import { ShieldAlert } from "lucide-react";
 import { Badge } from "@/components/ui";

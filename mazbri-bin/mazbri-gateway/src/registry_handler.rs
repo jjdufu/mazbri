@@ -1,8 +1,5 @@
 use async_trait::async_trait;
-use mazbri_registry::{
-    ConfigApplyResult, ConfigHandler, RegistryError, RegistryResult, ValidatedConfig,
-};
-use std::any::Any;
+use mazbri_registry::{ConfigApplyResult, ConfigHandler, RegistryResult, ValidatedConfig};
 use tracing::{info, warn};
 pub struct GatewayConfigHandler {
     service_name: String,
@@ -16,11 +13,6 @@ impl GatewayConfigHandler {
 }
 #[async_trait]
 impl ConfigHandler for GatewayConfigHandler {
-    fn parse_config(&self, content: &str) -> RegistryResult<Box<dyn Any + Send>> {
-        let config: serde_json::Value = serde_json::from_str(content)
-            .map_err(|e| RegistryError::ConfigInvalid(format!("配置解析失败: {e}")))?;
-        Ok(Box::new(config))
-    }
     async fn validate(&self, content: &str) -> RegistryResult<ValidatedConfig> {
         info!(
             service = % self.service_name, content_length = content.len(),
@@ -38,7 +30,7 @@ impl ConfigHandler for GatewayConfigHandler {
             "配置推送已接收（Gateway 不做热更新，需重启生效）"
         );
         Ok(ConfigApplyResult {
-            success: true,
+            success: false,
             version: config.version,
             message: Some("配置已记录，Gateway 需重启生效".to_string()),
         })
@@ -52,7 +44,7 @@ impl ConfigHandler for GatewayConfigHandler {
             "配置回滚请求已收到（Gateway 不做热更新）"
         );
         Ok(ConfigApplyResult {
-            success: true,
+            success: false,
             version: _previous_config.version,
             message: Some("Gateway 不支持热更新回滚".to_string()),
         })

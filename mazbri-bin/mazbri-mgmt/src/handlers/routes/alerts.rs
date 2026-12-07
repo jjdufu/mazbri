@@ -23,7 +23,10 @@ pub fn routes() -> Router<AppState> {
             "/alerts/silences",
             get(ops::list_silences).post(ops::create_silence),
         )
-        .route("/alerts/silences/{id}", axum::routing::delete(ops::delete_silence))
+        .route(
+            "/alerts/silences/{id}",
+            axum::routing::delete(ops::delete_silence),
+        )
         .route(
             "/alerts/inhibits",
             get(ops::list_inhibits).post(ops::create_inhibit),

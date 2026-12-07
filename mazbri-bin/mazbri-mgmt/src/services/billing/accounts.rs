@@ -93,7 +93,8 @@ pub async fn list_accounts(
         pool,
         tenant_id,
         status.as_deref(),
-        cursor.map(|c| c.created_at),
+        cursor.as_ref().map(|c| c.created_at),
+        cursor.as_ref().map(|c| c.id),
         db_limit,
     )
     .await

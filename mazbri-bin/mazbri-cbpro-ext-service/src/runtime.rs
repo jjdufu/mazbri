@@ -24,7 +24,13 @@ pub fn canonical_runtime_decision_key(
 ) -> String {
     let method_upper = method.trim().to_ascii_uppercase();
     let mut hasher = Sha256::new();
-    for segment in [tenant_id, product_id, method_upper.as_str(), path, raw_cache_key] {
+    for segment in [
+        tenant_id,
+        product_id,
+        method_upper.as_str(),
+        path,
+        raw_cache_key,
+    ] {
         hasher.update((segment.len() as u64).to_be_bytes());
         hasher.update(segment.as_bytes());
     }
@@ -48,7 +54,11 @@ pub fn bounded_validation_cache_key(raw_cache_key: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct RuntimeDecisionState {
     pub decision: RuntimeDecision,
+    pub hit_count: u64,
+    pub pending_hit_delta: u64,
     pub hit_count_since_validate: u64,
+    pub validate_every_hits: u64,
+    pub max_validate_interval_secs: u64,
     pub baseline_ema_ms: f64,
     pub last_hit_at_unix_ms: i64,
     pub last_validated_at_unix_ms: i64,
@@ -64,7 +74,11 @@ impl RuntimeDecisionState {
         decision.generated_at_unix_ms = now_unix_ms;
         Self {
             decision,
+            hit_count: 0,
+            pending_hit_delta: 0,
             hit_count_since_validate: 0,
+            validate_every_hits: 10,
+            max_validate_interval_secs: 300,
             baseline_ema_ms,
             last_hit_at_unix_ms: 0,
             last_validated_at_unix_ms: 0,
@@ -82,6 +96,8 @@ impl RuntimeDecisionState {
         if is_hit_event(event_type) {
             self.decision.hot_level = self.decision.hot_level.saturating_add(1).min(3);
             self.last_hit_at_unix_ms = now_unix_ms;
+            self.hit_count = self.hit_count.saturating_add(1);
+            self.pending_hit_delta = self.pending_hit_delta.saturating_add(1);
             self.hit_count_since_validate = self.hit_count_since_validate.saturating_add(1);
             if let Some(service_total_ms) = service_total_ms {
                 let service_total_ms = mazbri_core::num::u64_to_f64(service_total_ms.max(1));
@@ -96,7 +112,7 @@ impl RuntimeDecisionState {
                 self.decision.latency_p75_ms = baseline.saturating_add(baseline / 10);
                 self.decision.latency_p95_ms = baseline.saturating_add(baseline / 4);
             }
-            if self.hit_count_since_validate >= 10 {
+            if self.hit_count_since_validate >= self.validate_every_hits.max(1) {
                 validate_due = true;
             }
         }

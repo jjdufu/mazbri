@@ -131,7 +131,7 @@ pub async fn list_zero_call_products_page(
 ) -> Result<ZeroCallProductsPage, sqlx::Error> {
     let page = page.max(1);
     let page_size = page_size.clamp(1, 100);
-    let offset = i64::from(page - 1) * i64::from(page_size);
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(page, page_size);
     let limit = i64::from(page_size);
     let like_pattern = escape_ilike_pattern(q);
 

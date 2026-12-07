@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -8,6 +9,10 @@ pub struct RouteMatchContext {
     pub tenant_id: String,
     pub product_id: String,
     pub client_version: Option<String>,
+    /// Explicitly opt into deterministic per-tenant sticky channel selection (SHA-256).
+    /// Defaults to `false` (per-request full-resolution `u64` weighted sampling).
+    #[serde(default)]
+    pub sticky_tenant: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -221,9 +226,13 @@ impl<P> RouteEngine<P> {
             }
         }
 
-        let total_weight: u32 = channels.iter().map(|c| c.weight.unwrap_or(0)).sum();
+        let total_weight: u64 = channels
+            .iter()
+            .map(|c| u64::from(c.weight.unwrap_or(0)))
+            .sum();
         if total_weight > 0
-            && let Some(idx) = select_weighted_index(&channels, &ctx.tenant_id, total_weight)
+            && let Some(idx) =
+                select_weighted_index(&channels, &ctx.tenant_id, ctx.sticky_tenant, total_weight)
             && idx > 0
         {
             let vec = channels.to_mut();
@@ -241,7 +250,9 @@ impl<P> Default for RouteEngine<P> {
     }
 }
 
-fn freeze_sorted_channels<P>(mut channels: Vec<CandidateChannel<P>>) -> Arc<[Arc<CandidateChannel<P>>]> {
+fn freeze_sorted_channels<P>(
+    mut channels: Vec<CandidateChannel<P>>,
+) -> Arc<[Arc<CandidateChannel<P>>]> {
     channels.sort_by_key(|c| c.order);
     let boxed: Vec<Arc<CandidateChannel<P>>> = channels.into_iter().map(Arc::new).collect();
     Arc::from(boxed)
@@ -250,26 +261,27 @@ fn freeze_sorted_channels<P>(mut channels: Vec<CandidateChannel<P>>) -> Arc<[Arc
 fn select_weighted_index<P>(
     channels: &[Arc<CandidateChannel<P>>],
     tenant_id: &str,
-    total_weight: u32,
+    sticky_tenant: bool,
+    total_weight: u64,
 ) -> Option<usize> {
-    let roll = if tenant_id.is_empty() {
-        rand::random_range(0..100)
+    if total_weight == 0 {
+        return None;
+    }
+    let roll = if sticky_tenant && !tenant_id.is_empty() {
+        let digest = Sha256::digest(tenant_id.as_bytes());
+        let prefix = u64::from_be_bytes([
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+        ]);
+        prefix % total_weight
     } else {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        std::hash::Hash::hash(tenant_id, &mut hasher);
-        u32::try_from(std::hash::Hasher::finish(&hasher) % 100).unwrap_or(0)
+        rand::random_range(0..total_weight)
     };
-    let scaled_roll = if total_weight == 100 {
-        roll
-    } else {
-        (roll * total_weight) / 100
-    };
-    let mut cumulative = 0;
+    let mut cumulative: u64 = 0;
     for (idx, channel) in channels.iter().enumerate() {
-        let w = channel.weight.unwrap_or(0);
+        let w = u64::from(channel.weight.unwrap_or(0));
         if w > 0 {
             cumulative += w;
-            if scaled_roll < cumulative {
+            if roll < cumulative {
                 return Some(idx);
             }
         }
@@ -281,7 +293,12 @@ fn select_weighted_index<P>(
 mod tests {
     use super::*;
 
-    fn sample_channel(id: &str, order: u32, weight: Option<u32>, version_tag: Option<&str>) -> CandidateChannel<u32> {
+    fn sample_channel(
+        id: &str,
+        order: u32,
+        weight: Option<u32>,
+        version_tag: Option<&str>,
+    ) -> CandidateChannel<u32> {
         CandidateChannel {
             channel_id: id.into(),
             channel_code: id.into(),
@@ -320,6 +337,7 @@ mod tests {
                 tenant_id: "t1".into(),
                 product_id: "p1".into(),
                 client_version: None,
+                sticky_tenant: false,
             })
             .expect("matched");
         assert!(matches!(matched, Cow::Borrowed(_)));
@@ -345,6 +363,7 @@ mod tests {
                 tenant_id: "t1".into(),
                 product_id: "p1".into(),
                 client_version: Some("v2".into()),
+                sticky_tenant: false,
             })
             .expect("v2");
         assert_eq!(v2.len(), 2);
@@ -356,6 +375,7 @@ mod tests {
                 tenant_id: "t1".into(),
                 product_id: "p1".into(),
                 client_version: Some("v999".into()),
+                sticky_tenant: false,
             })
             .expect("fallback");
         assert!(matches!(fallback, Cow::Borrowed(_)));
@@ -373,5 +393,95 @@ mod tests {
         assert_eq!(parsed.mode, Some(RouteRateLimitMode::Queue));
         assert_eq!(parsed.max_wait_ms, Some(1500));
         assert_eq!(parsed.max_queue_depth, Some(32));
+    }
+
+    #[test]
+    fn weighted_sampling_hits_sub_one_percent_tail_and_handles_u32_max_weights() {
+        let mut map = HashMap::new();
+        map.insert(
+            "p_tail".to_string(),
+            vec![
+                sample_channel("heavy", 1, Some(999), None),
+                sample_channel("tail", 2, Some(1), None),
+            ],
+        );
+        map.insert(
+            "p_huge".to_string(),
+            vec![
+                sample_channel("big_a", 1, Some(u32::MAX), None),
+                sample_channel("big_b", 2, Some(u32::MAX), None),
+            ],
+        );
+        let engine = RouteEngine::with_routes(map);
+
+        let ctx_tail = RouteMatchContext {
+            tenant_id: "single-tenant".into(),
+            product_id: "p_tail".into(),
+            client_version: None,
+            sticky_tenant: false,
+        };
+        let mut tail_hits = 0usize;
+        for _ in 0..20_000 {
+            let matched = engine.match_route(&ctx_tail).expect("matched");
+            if matched[0].channel_id == "tail" {
+                tail_hits += 1;
+            }
+        }
+        assert!(
+            tail_hits > 0,
+            "sub-1% tail channel (weight 1/1000) must be reachable under u64 sampling"
+        );
+
+        let ctx_huge = RouteMatchContext {
+            tenant_id: "single-tenant".into(),
+            product_id: "p_huge".into(),
+            client_version: None,
+            sticky_tenant: false,
+        };
+        let mut seen_a = false;
+        let mut seen_b = false;
+        for _ in 0..200 {
+            let matched = engine.match_route(&ctx_huge).expect("huge matched");
+            if matched[0].channel_id == "big_a" {
+                seen_a = true;
+            } else if matched[0].channel_id == "big_b" {
+                seen_b = true;
+            }
+        }
+        assert!(
+            seen_a && seen_b,
+            "u32::MAX weighted channels must not overflow and must distribute a single tenant"
+        );
+    }
+
+    #[test]
+    fn sticky_tenant_uses_deterministic_sha256_selection() {
+        let mut map = HashMap::new();
+        map.insert(
+            "p_sticky".to_string(),
+            vec![
+                sample_channel("c1", 1, Some(50), None),
+                sample_channel("c2", 2, Some(50), None),
+            ],
+        );
+        let engine = RouteEngine::with_routes(map);
+        let ctx = RouteMatchContext {
+            tenant_id: "tenant-sticky-42".into(),
+            product_id: "p_sticky".into(),
+            client_version: None,
+            sticky_tenant: true,
+        };
+        let first = engine.match_route(&ctx).expect("first")[0]
+            .channel_id
+            .clone();
+        for _ in 0..50 {
+            let next = engine.match_route(&ctx).expect("next")[0]
+                .channel_id
+                .clone();
+            assert_eq!(
+                first, next,
+                "sticky tenant must consistently pick the same channel"
+            );
+        }
     }
 }

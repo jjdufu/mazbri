@@ -77,7 +77,7 @@ export default defineConfig(({ mode }) => {
     build: {
       target: "es2020",
       outDir: "dist",
-      chunkSizeWarningLimit: 1200,
+      chunkSizeWarningLimit: 650,
       rollupOptions: {
         output: {
           manualChunks(id) {

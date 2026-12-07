@@ -477,7 +477,9 @@ mod tests {
             .update()
             .await;
         assert_eq!(
-            RPC_READY.with_label_values(&["health-test-ready-bad"]).get(),
+            RPC_READY
+                .with_label_values(&["health-test-ready-bad"])
+                .get(),
             0
         );
     }

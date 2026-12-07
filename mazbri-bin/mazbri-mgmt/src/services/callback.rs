@@ -87,6 +87,126 @@ pub struct PaginatedDeliveries {
 pub const MAX_CALLBACK_RETRIES: i64 = 10;
 pub const MIN_BACKOFF_MULTIPLIER: f64 = 1.0;
 pub const MAX_BACKOFF_MULTIPLIER: f64 = 10.0;
+const MIN_CALLBACK_SECRET_LEN: usize = 16;
+const MAX_CALLBACK_SECRET_LEN: usize = 255;
+
+/// 校验回调订阅密钥明文：
+/// - 显式拒绝以 `"enc:"`（大小写无关）开头的输入，阻断外部回调 HMAC 预言机；
+/// - 拒绝控制字符；
+/// - 长度限定为 `16..=255` 字节。
+///
+/// # Errors
+///
+/// 密钥不符合长度或格式要求时返回 `400 Validation`。
+pub fn validate_callback_secret_key(raw: &str) -> Result<&str, ApiError> {
+    if raw
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"enc:"))
+    {
+        return Err(ApiError::validation(
+            "secret_key 不能以 'enc:' 前缀开头".to_string(),
+        ));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(ApiError::validation(
+            "secret_key 不能包含控制字符".to_string(),
+        ));
+    }
+    if !(MIN_CALLBACK_SECRET_LEN..=MAX_CALLBACK_SECRET_LEN).contains(&raw.len()) {
+        return Err(ApiError::validation(format!(
+            "secret_key 长度必须在 {MIN_CALLBACK_SECRET_LEN} 到 {MAX_CALLBACK_SECRET_LEN} 字节之间"
+        )));
+    }
+    Ok(raw)
+}
+
+fn encrypt_callback_secret(
+    sub_id: Uuid,
+    plaintext: &str,
+    keyring: &mazbri_core::crypto::supplier_secrets::RootMaterialKeyring,
+) -> Result<String, ApiError> {
+    mazbri_core::crypto::supplier_secrets::encrypt_secret_with_alg_and_aad(
+        plaintext,
+        keyring,
+        mazbri_core::crypto::AlgorithmId::Aes256Gcm,
+        mazbri_callback::CALLBACK_SECRET_AAD_OWNER_KIND,
+        &sub_id.to_string(),
+        mazbri_callback::CALLBACK_SECRET_AAD_FIELD_NAME,
+    )
+    .map_err(|e| ApiError::internal(format!("Failed to encrypt callback secret_key: {e}")))
+}
+
+/// 幂等回填存量明文 `callback_subscriptions.secret_key` 为绑定记录级 AAD 的 `enc:v3:` 密文。
+///
+/// # Errors
+///
+/// 数据库读写或密钥加密失败时返回错误。
+pub async fn backfill_plaintext_subscription_secrets(
+    pool: &PgPool,
+    keyring: &mazbri_core::crypto::supplier_secrets::RootMaterialKeyring,
+) -> Result<u64, ApiError> {
+    let mut migrated = 0_u64;
+    loop {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r"
+            SELECT id, secret_key
+            FROM mazbri_platform.callback_subscriptions
+            WHERE secret_key NOT LIKE 'enc:v3:%'
+            ORDER BY id ASC
+            LIMIT 500
+            ",
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(|e| {
+            ApiError::internal(format!("Failed to scan plaintext callback secrets: {e}"))
+        })?;
+
+        if rows.is_empty() {
+            break;
+        }
+        let batch_len = rows.len();
+        let mut updated_in_batch = 0_u64;
+        for (id, raw_secret) in rows {
+            if raw_secret
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"enc:"))
+            {
+                tracing::warn!(
+                    subscription_id = %id,
+                    "Skipping callback_subscriptions row with unknown legacy enc: prefix during backfill"
+                );
+                continue;
+            }
+            let encrypted = encrypt_callback_secret(id, &raw_secret, keyring)?;
+            let res = sqlx::query(
+                r"
+                UPDATE mazbri_platform.callback_subscriptions
+                SET secret_key = $2, updated_at = NOW()
+                WHERE id = $1 AND secret_key = $3
+                ",
+            )
+            .bind(id)
+            .bind(&encrypted)
+            .bind(&raw_secret)
+            .execute(pool)
+            .await
+            .map_err(|e| {
+                ApiError::internal(format!(
+                    "Failed to backfill encrypted secret for subscription {id}: {e}"
+                ))
+            })?;
+            updated_in_batch += res.rows_affected();
+        }
+        migrated += updated_in_batch;
+        if batch_len < 500 || updated_in_batch == 0 {
+            break;
+        }
+    }
+    Ok(migrated)
+}
 
 pub(crate) fn validate_retry_policy(
     raw: Option<serde_json::Value>,
@@ -164,7 +284,7 @@ pub async fn list_subscriptions(
 ) -> Result<PaginatedSubscriptions, ApiError> {
     let page = page.max(1);
     let page_size = page_size.clamp(1, 500);
-    let offset = i64::from((page - 1) * page_size);
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(page, page_size);
     let limit = i64::from(page_size);
     let pattern = q
         .map(str::trim)
@@ -234,9 +354,9 @@ pub async fn create_subscription(
     pool: &PgPool,
     audit: &AuditService,
     ssrf: &mazbri_upstream_runtime::SsrfChecker,
+    keyring: &mazbri_core::crypto::supplier_secrets::RootMaterialKeyring,
     req: CreateSubscriptionRequest,
     user_id: Uuid,
-    _username: &str,
     client_ip: Option<String>,
 ) -> Result<SubscriptionResponse, ApiError> {
     let trimmed_url = req.callback_url.trim();
@@ -247,17 +367,20 @@ pub async fn create_subscription(
             "callback_url 必须使用 http 或 https 协议".to_string(),
         ));
     }
+    let validated_secret = validate_callback_secret_key(&req.secret_key)?;
     crate::services::ssrf::validate_public_http_url(ssrf, trimmed_url)
         .await
         .map_err(ApiError::validation)?;
     let retry_policy = validate_retry_policy(req.retry_policy)?;
     let tenant_id = crate::services::tenant::resolve_tenant_id(pool, &req.tenant_code).await?;
     let product_id = resolve_product_id(pool, &req.product_code).await?;
+    let sub_id = Uuid::now_v7();
+    let encrypted_secret = encrypt_callback_secret(sub_id, validated_secret, keyring)?;
     let row = sqlx::query(
             r"
         WITH inserted AS (
-            INSERT INTO mazbri_platform.callback_subscriptions (tenant_id, product_id, callback_url, secret_key, retry_policy)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO mazbri_platform.callback_subscriptions (id, tenant_id, product_id, callback_url, secret_key, retry_policy)
+            VALUES ($1, $2, $3, $4, $5, $6)
             RETURNING id, tenant_id, product_id, callback_url, is_active
         )
         SELECT i.id, t.tenant_code, t.tenant_id, p.product_id as product_code, i.callback_url, i.is_active
@@ -266,10 +389,11 @@ pub async fn create_subscription(
         JOIN products p ON i.product_id = p.id
         ",
         )
+        .bind(sub_id)
         .bind(tenant_id)
         .bind(product_id)
         .bind(trimmed_url)
-        .bind(req.secret_key)
+        .bind(encrypted_secret)
         .bind(retry_policy)
         .fetch_one(pool)
         .await
@@ -405,7 +529,7 @@ pub async fn list_delivery_logs(
 ) -> Result<PaginatedDeliveries, ApiError> {
     let page = page.max(1);
     let page_size = page_size.clamp(1, 500);
-    let offset = i64::from((page - 1) * page_size);
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(page, page_size);
     let limit = i64::from(page_size);
     let pattern = q
         .map(str::trim)
@@ -549,6 +673,70 @@ mod tests {
                 "backoff_multiplier": 10.5
             })))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn validate_callback_secret_rejects_enc_prefix_control_chars_and_bad_lengths() {
+        assert!(validate_callback_secret_key("enc:v3:k1:aes-256-gcm:AAAA").is_err());
+        assert!(validate_callback_secret_key("ENC:v3:k1:aes-256-gcm:AAAA").is_err());
+        assert!(validate_callback_secret_key("EnC:something-long-enough-12345").is_err());
+        assert!(validate_callback_secret_key("short_15_bytes!").is_err());
+        assert!(validate_callback_secret_key(&"a".repeat(256)).is_err());
+        assert!(validate_callback_secret_key("valid-prefix-with\nnewline-123").is_err());
+        assert!(validate_callback_secret_key("valid-prefix-with\0null-12345").is_err());
+
+        let valid_16 = "0123456789abcdef";
+        assert_eq!(
+            validate_callback_secret_key(valid_16).expect("16B ok"),
+            valid_16
+        );
+        let valid_200 = "k".repeat(200);
+        assert_eq!(
+            validate_callback_secret_key(&valid_200).expect("200B ok"),
+            valid_200.as_str()
+        );
+    }
+
+    #[test]
+    fn encrypt_callback_secret_binds_subscription_id_aad_and_roundtrips_200_byte_secret() {
+        use mazbri_core::crypto::supplier_secrets::{
+            RootMaterialKeyring, decrypt_secret_with_aad, is_encrypted_secret,
+        };
+
+        let kr = RootMaterialKeyring::from_raw_keys(
+            Some("v1".into()),
+            true,
+            [("v1".into(), [0x77u8; 32])],
+        )
+        .expect("keyring");
+        let sub_id = Uuid::now_v7();
+        let secret = "S".repeat(200);
+        let ciphertext = encrypt_callback_secret(sub_id, &secret, &kr).expect("encrypt");
+        assert!(is_encrypted_secret(&ciphertext));
+        assert!(ciphertext.len() > 255);
+
+        let decrypted = decrypt_secret_with_aad(
+            &ciphertext,
+            &kr,
+            mazbri_callback::CALLBACK_SECRET_AAD_OWNER_KIND,
+            &sub_id.to_string(),
+            mazbri_callback::CALLBACK_SECRET_AAD_FIELD_NAME,
+        )
+        .expect("decrypt with matching sub_id");
+        assert_eq!(decrypted, secret);
+
+        let other_id = Uuid::now_v7();
+        assert!(
+            decrypt_secret_with_aad(
+                &ciphertext,
+                &kr,
+                mazbri_callback::CALLBACK_SECRET_AAD_OWNER_KIND,
+                &other_id.to_string(),
+                mazbri_callback::CALLBACK_SECRET_AAD_FIELD_NAME,
+            )
+            .is_err(),
+            "AAD must bind ciphertext to subscription id"
         );
     }
 }

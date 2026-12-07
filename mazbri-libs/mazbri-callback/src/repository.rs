@@ -29,6 +29,75 @@ pub struct CallbackDeliveryLog {
     pub last_error: Option<String>,
 }
 
+/// Claimed delivery task with prefetched subscription columns (single JOIN query, no N+1).
+#[derive(Debug, FromRow, Serialize, Deserialize)]
+pub struct ClaimedCallbackTask {
+    pub id: Uuid,
+    pub subscription_id: Uuid,
+    pub event_id: String,
+    pub payload: serde_json::Value,
+    pub status: String,
+    pub retry_count: i32,
+    pub next_retry_at: Option<DateTime<Utc>>,
+    pub locked_at: Option<DateTime<Utc>>,
+    pub lease_seq: i64,
+    pub last_response_code: Option<i32>,
+    pub last_error: Option<String>,
+    pub sub_tenant_id: Option<Uuid>,
+    pub sub_product_id: Option<Uuid>,
+    pub sub_callback_url: Option<String>,
+    pub sub_secret_key: Option<String>,
+    pub sub_retry_policy: Option<serde_json::Value>,
+    pub sub_is_active: Option<bool>,
+}
+
+impl ClaimedCallbackTask {
+    /// Extracts the prefetched active subscription, returning `None` if deleted or inactive.
+    #[must_use]
+    pub fn into_parts(self) -> (CallbackDeliveryLog, Option<CallbackSubscription>) {
+        let sub = match (
+            self.sub_tenant_id,
+            self.sub_product_id,
+            self.sub_callback_url,
+            self.sub_secret_key,
+            self.sub_retry_policy,
+            self.sub_is_active,
+        ) {
+            (
+                Some(tenant_id),
+                Some(product_id),
+                Some(callback_url),
+                Some(secret_key),
+                Some(retry_policy),
+                Some(true),
+            ) => Some(CallbackSubscription {
+                id: self.subscription_id,
+                tenant_id,
+                product_id,
+                callback_url,
+                secret_key,
+                retry_policy,
+                is_active: true,
+            }),
+            _ => None,
+        };
+        let log = CallbackDeliveryLog {
+            id: self.id,
+            subscription_id: self.subscription_id,
+            event_id: self.event_id,
+            payload: self.payload,
+            status: self.status,
+            retry_count: self.retry_count,
+            next_retry_at: self.next_retry_at,
+            locked_at: self.locked_at,
+            lease_seq: self.lease_seq,
+            last_response_code: self.last_response_code,
+            last_error: self.last_error,
+        };
+        (log, sub)
+    }
+}
+
 pub(crate) const FETCH_PENDING_TASKS_SQL: &str = r"
 WITH picked AS (
     SELECT id
@@ -38,16 +107,28 @@ WITH picked AS (
     ORDER BY COALESCE(next_retry_at, locked_at) ASC
     LIMIT $1
     FOR UPDATE SKIP LOCKED
+),
+claimed AS (
+    UPDATE mazbri_platform.callback_delivery_logs d
+    SET status = 'processing',
+        locked_at = NOW(),
+        lease_seq = d.lease_seq + 1,
+        updated_at = NOW()
+    FROM picked
+    WHERE d.id = picked.id
+    RETURNING d.id, d.subscription_id, d.event_id, d.payload, d.status, d.retry_count,
+              d.next_retry_at, d.locked_at, d.lease_seq, d.last_response_code, d.last_error
 )
-UPDATE mazbri_platform.callback_delivery_logs d
-SET status = 'processing',
-    locked_at = NOW(),
-    lease_seq = d.lease_seq + 1,
-    updated_at = NOW()
-FROM picked
-WHERE d.id = picked.id
-RETURNING d.id, d.subscription_id, d.event_id, d.payload, d.status, d.retry_count,
-          d.next_retry_at, d.locked_at, d.lease_seq, d.last_response_code, d.last_error
+SELECT c.id, c.subscription_id, c.event_id, c.payload, c.status, c.retry_count,
+       c.next_retry_at, c.locked_at, c.lease_seq, c.last_response_code, c.last_error,
+       s.tenant_id AS sub_tenant_id,
+       s.product_id AS sub_product_id,
+       s.callback_url AS sub_callback_url,
+       s.secret_key AS sub_secret_key,
+       s.retry_policy AS sub_retry_policy,
+       s.is_active AS sub_is_active
+FROM claimed c
+LEFT JOIN mazbri_platform.callback_subscriptions s ON s.id = c.subscription_id
 ";
 
 pub(crate) const UPDATE_DELIVERY_STATUS_FENCED_SQL: &str = r"
@@ -112,7 +193,8 @@ pub async fn enqueue_callback(
 }
 
 /// Claims due `'pending'` / `'retrying'` tasks as well as stale `'processing'` tasks
-/// whose lease (`locked_at`) expired over 5 minutes ago, incrementing `lease_seq`.
+/// whose lease (`locked_at`) expired over 5 minutes ago, incrementing `lease_seq`
+/// and prefetching subscriptions in the same query.
 ///
 /// # Errors
 ///
@@ -120,8 +202,8 @@ pub async fn enqueue_callback(
 pub async fn fetch_pending_tasks(
     pool: &PgPool,
     limit: i64,
-) -> sqlx::Result<Vec<CallbackDeliveryLog>> {
-    sqlx::query_as::<_, CallbackDeliveryLog>(FETCH_PENDING_TASKS_SQL)
+) -> sqlx::Result<Vec<ClaimedCallbackTask>> {
+    sqlx::query_as::<_, ClaimedCallbackTask>(FETCH_PENDING_TASKS_SQL)
         .bind(limit)
         .fetch_all(pool)
         .await
@@ -166,10 +248,13 @@ mod tests {
     use super::{FETCH_PENDING_TASKS_SQL, UPDATE_DELIVERY_STATUS_FENCED_SQL};
 
     #[test]
-    fn callback_queries_reclaim_stale_processing_and_fence_on_lease_seq() {
+    fn callback_queries_reclaim_stale_processing_prefetch_sub_and_fence_on_lease_seq() {
         assert!(FETCH_PENDING_TASKS_SQL.contains("status = 'processing'"));
         assert!(FETCH_PENDING_TASKS_SQL.contains("locked_at < NOW() - INTERVAL '5 minutes'"));
         assert!(FETCH_PENDING_TASKS_SQL.contains("lease_seq = d.lease_seq + 1"));
+        assert!(
+            FETCH_PENDING_TASKS_SQL.contains("LEFT JOIN mazbri_platform.callback_subscriptions")
+        );
         assert!(UPDATE_DELIVERY_STATUS_FENCED_SQL.contains("AND status = 'processing'"));
         assert!(UPDATE_DELIVERY_STATUS_FENCED_SQL.contains("AND lease_seq = $7"));
     }

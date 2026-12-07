@@ -156,10 +156,12 @@ pub(crate) struct UsageChargeContext<'a> {
 /// - `event_id` binds to the per-acquisition `idempotency_epoch_id` (when present) or `interaction_event_id`,
 ///   guaranteeing tenant + epoch uniqueness while still deduplicating outbox/Redpanda transport retries.
 /// - Only `200..=299` responses NOT served from `from_cbpro_fallback` are billable.
-pub(crate) fn build_usage_event(ctx: &UsageChargeContext<'_>) -> (UsageOutboxEvent, bool) {
+pub(crate) fn build_usage_event(
+    ctx: &UsageChargeContext<'_>,
+) -> Result<(UsageOutboxEvent, bool), String> {
     let billing_code = billing_code_for_status(ctx.status);
     let billable = billing_code.default_billable() && !ctx.from_cbpro_fallback;
-    let calculator = build_billing_calculator(ctx.product_detail);
+    let calculator = build_billing_calculator(ctx.product_detail)?;
     let calc_result = calculator.calculate_call();
     let event_id = ctx.idempotency_epoch_id.unwrap_or(ctx.interaction_event_id);
     let event = UsageOutboxEvent {
@@ -179,7 +181,7 @@ pub(crate) fn build_usage_event(ctx: &UsageChargeContext<'_>) -> (UsageOutboxEve
         trace_parent: mazbri_core::trace_propagation::current_span_context()
             .map(|span_context| mazbri_core::trace_spans::traceparent_of(&span_context)),
     };
-    (event, billable)
+    Ok((event, billable))
 }
 
 pub(crate) async fn record_usage_charge(
@@ -190,6 +192,12 @@ pub(crate) async fn record_usage_charge(
     reserved_amount: Decimal,
 ) -> u64 {
     let started_at = Instant::now();
+    if !state.usage_record_enabled {
+        if let Some(cache) = state.balance_cache.as_ref() {
+            cache.release(ctx.tenant_id, reserved_amount);
+        }
+        return mazbri_core::num::micros_u64(started_at.elapsed());
+    }
     let Some(billing_state) = state.billing_state.as_ref() else {
         if let Some(cache) = state.balance_cache.as_ref() {
             cache.release(ctx.tenant_id, reserved_amount);
@@ -198,7 +206,22 @@ pub(crate) async fn record_usage_charge(
     };
     let (usage_outbox_event, billable) = match prebuilt {
         Some(event) => (event, true),
-        None => build_usage_event(&ctx),
+        None => match build_usage_event(&ctx) {
+            Ok(pair) => pair,
+            Err(err) => {
+                error!(
+                    request_id = %ctx.request_id,
+                    tenant_id = %ctx.tenant_id,
+                    product_id = %ctx.req.product_id,
+                    error = %err,
+                    "Skipped usage charge due to invalid product unit_price"
+                );
+                if let Some(cache) = state.balance_cache.as_ref() {
+                    cache.release(ctx.tenant_id, reserved_amount);
+                }
+                return mazbri_core::num::micros_u64(started_at.elapsed());
+            }
+        },
     };
     if !billable {
         if let Some(cache) = state.balance_cache.as_ref() {
@@ -220,16 +243,6 @@ pub(crate) async fn record_usage_charge(
             if let Some(cache) = state.balance_cache.as_ref() {
                 cache.settle(ctx.tenant_id, reserved_amount, calc_result.amount);
             }
-        }
-        Delivery::AccountNotFound => {
-            if let Some(cache) = state.balance_cache.as_ref() {
-                cache.release(ctx.tenant_id, reserved_amount);
-            }
-            warn!(
-                tenant_id = %ctx.tenant_id,
-                product_id = %ctx.req.product_id,
-                "Skipping proxy usage charge because tenant account was not found"
-            );
         }
         Delivery::Transient(event, error) => {
             if let Some(cache) = state.balance_cache.as_ref() {
@@ -261,7 +274,6 @@ pub(crate) fn charge_backoff(attempt: u32) -> Duration {
 
 pub(crate) enum Delivery {
     Done,
-    AccountNotFound,
     Transient(Box<UsageOutboxEvent>, String),
 }
 
@@ -278,7 +290,10 @@ pub(crate) async fn deliver_usage_event(
         if event.account_id.is_none() {
             match service.try_get_account_id(event.tenant_id).await {
                 Ok(Some(account_id)) => event.account_id = Some(account_id),
-                Ok(None) => return Delivery::AccountNotFound,
+                Ok(None) => {
+                    // Keep event.account_id = None and persist to usage_outbox so newly
+                    // created accounts are never silently dropped.
+                }
                 Err(error) => {
                     last_error = format!("account lookup: {error}");
                     warn!(attempt, tenant_id = %event.tenant_id, error = %error, "Usage charge account lookup failed; retrying");
@@ -336,8 +351,10 @@ pub async fn drain_on_shutdown(timeout: Duration) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let (inflight, _) = outstanding_charges();
-    let remaining: Vec<(Uuid, (String, Decimal))> =
-        pending_lock().iter().map(|(k, v)| (*k, v.clone())).collect();
+    let remaining: Vec<(Uuid, (String, Decimal))> = pending_lock()
+        .iter()
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
     for (event_id, (request_id, amount)) in &remaining {
         error!(
             event_id = %event_id,
@@ -365,11 +382,6 @@ pub(crate) fn defer_usage_event(service: &Arc<BillingService>, event: UsageOutbo
                         Delivery::Done => {
                             pending_lock().remove(&event_key);
                             info!(event_id = %event_key, "Deferred usage charge delivered");
-                            break;
-                        }
-                        Delivery::AccountNotFound => {
-                            pending_lock().remove(&event_key);
-                            error!(event_id = %event_key, "Deferred usage charge dropped: tenant account not found");
                             break;
                         }
                         Delivery::Transient(back, err) => {
@@ -541,18 +553,54 @@ pub(crate) fn spawn_post_response_tasks(state: &AppState, mut args: PostResponse
 
 pub(crate) fn build_billing_calculator(
     product_detail: Option<&TenantProductDetail>,
-) -> BillingCalculator {
-    let default_rate = RateConfig::default();
-    let unit_price = product_detail
-        .and_then(|detail| detail.unit_price.parse::<Decimal>().ok())
-        .unwrap_or(default_rate.per_call_rate);
-    BillingCalculator::new(RateConfig {
+) -> Result<BillingCalculator, String> {
+    let Some(detail) = product_detail else {
+        error!("Missing tenant product detail when building billing calculator");
+        return Err("missing tenant product detail for unit_price calculation".to_string());
+    };
+    let raw_price = detail.unit_price.trim();
+    if raw_price.is_empty()
+        || raw_price != detail.unit_price
+        || raw_price.starts_with('-')
+        || raw_price.starts_with('+')
+    {
+        error!(
+            product_code = %detail.product_code,
+            unit_price = %detail.unit_price,
+            "Invalid tenant product unit_price format; refusing default fallback"
+        );
+        return Err(format!(
+            "invalid unit_price '{}' for product {}",
+            detail.unit_price, detail.product_code
+        ));
+    }
+    let unit_price = Decimal::from_str_exact(raw_price).map_err(|err| {
+        error!(
+            product_code = %detail.product_code,
+            unit_price = %detail.unit_price,
+            error = %err,
+            "Failed to parse tenant product unit_price; refusing default fallback"
+        );
+        format!(
+            "invalid unit_price '{}' for product {}: {err}",
+            detail.unit_price, detail.product_code
+        )
+    })?;
+    if unit_price.is_sign_negative() {
+        error!(
+            product_code = %detail.product_code,
+            unit_price = %detail.unit_price,
+            "Negative tenant product unit_price rejected"
+        );
+        return Err(format!(
+            "negative unit_price '{}' for product {}",
+            detail.unit_price, detail.product_code
+        ));
+    }
+    Ok(BillingCalculator::new(RateConfig {
         per_call_rate: unit_price,
-        tier_name: product_detail.map_or_else(
-            || "default".to_string(),
-            |detail| detail.product_code.clone(),
-        ),
-    })
+        tier_name: detail.product_code.clone(),
+    }))
 }
 
 #[must_use]
@@ -630,11 +678,32 @@ mod charge_retry_tests {
                 .unwrap();
         let interaction_id = Uuid::now_v7();
         let epoch_id = Uuid::now_v7();
+        let now = chrono::Utc::now();
+        let product_detail = mazbri_product::service::TenantProductDetail {
+            id: Uuid::now_v7(),
+            product_id: Uuid::now_v7(),
+            product_code: "8000000001".to_string(),
+            product_name: "Test Product".to_string(),
+            description: None,
+            timeout_secs: 30,
+            enabled: true,
+            cb_pro_enabled: false,
+            cb_failure_threshold: 5,
+            cb_success_threshold: 2,
+            cb_cooldown_secs: 60,
+            unit_price: "0.05".to_string(),
+            currency: "CNY".to_string(),
+            cb_pro_fallback: false,
+            response_cache: mazbri_product::model::TenantResponseCache::default(),
+            config: mazbri_product::model::TenantProductConfig::default(),
+            created_at: now,
+            updated_at: now,
+        };
 
         let (live_event, live_billable) = build_usage_event(&UsageChargeContext {
             request_id: &Uuid::now_v7().to_string(),
             tenant_id: Uuid::new_v4(),
-            product_detail: None,
+            product_detail: Some(&product_detail),
             req: &req,
             request_size: 128,
             status: 200,
@@ -643,14 +712,15 @@ mod charge_retry_tests {
             interaction_event_id: interaction_id,
             idempotency_epoch_id: Some(epoch_id),
             from_cbpro_fallback: false,
-        });
+        })
+        .expect("valid unit price");
         assert!(live_billable);
         assert_eq!(live_event.event_id, epoch_id);
 
         let (_, fallback_billable) = build_usage_event(&UsageChargeContext {
             request_id: &Uuid::now_v7().to_string(),
             tenant_id: Uuid::new_v4(),
-            product_detail: None,
+            product_detail: Some(&product_detail),
             req: &req,
             request_size: 128,
             status: 200,
@@ -659,10 +729,18 @@ mod charge_retry_tests {
             interaction_event_id: interaction_id,
             idempotency_epoch_id: None,
             from_cbpro_fallback: true,
-        });
+        })
+        .expect("valid unit price");
         assert!(
             !fallback_billable,
             "CBPro fallback responses must never be billed as live upstream calls"
+        );
+
+        let mut bad_detail = product_detail;
+        bad_detail.unit_price = "not-a-decimal".to_string();
+        assert!(
+            super::build_billing_calculator(Some(&bad_detail)).is_err(),
+            "corrupt unit_price must fail explicitly instead of defaulting to 0.001"
         );
     }
 }

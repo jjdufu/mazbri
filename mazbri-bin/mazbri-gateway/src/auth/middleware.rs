@@ -1,9 +1,9 @@
 use super::claims::MazbriClaims;
-use super::jwt_keys::JwtHs256Keyring;
+use super::jwt_keys::SharedJwtKeyring;
 use super::tenant_security::{ActualRequestBytes, TenantAccessError};
-use crate::gateway::{GatewayHttpPath, GatewayRequestTiming};
 use crate::gateway::metrics::GATEWAY_JWT_KID_TOTAL;
 use crate::gateway::validation::{GatewayRequest, GatewayRequestPayload, MAX_BODY_SIZE};
+use crate::gateway::{GatewayHttpPath, GatewayRequestTiming};
 use crate::ratelimit::{BandwidthPrepaid, LocalRateLimitDecision, LocalRateLimitInput};
 use crate::router::AppState;
 use axum::{
@@ -103,7 +103,7 @@ impl IntoResponse for JwtAuthError {
 
 #[derive(Clone)]
 pub struct AuthState {
-    pub keyring: JwtHs256Keyring,
+    pub keyring: SharedJwtKeyring,
 }
 
 #[derive(Debug, Clone)]
@@ -113,7 +113,7 @@ pub struct ProxyExecutionContext {
 
 impl AuthState {
     #[must_use]
-    pub fn new(keyring: JwtHs256Keyring) -> Self {
+    pub fn new(keyring: SharedJwtKeyring) -> Self {
         Self { keyring }
     }
 }
@@ -174,10 +174,15 @@ fn verify_bearer_jwt(
         record_jwt_kid("missing", "reject");
         reject_jwt(AuthFailureReason::Invalid)
     })?;
-    let decoding_key = state.auth_state.keyring.decoding_key(&kid).ok_or_else(|| {
-        record_jwt_kid(&kid, "unknown");
-        reject_jwt(AuthFailureReason::Signature)
-    })?;
+    let decoding_key = state
+        .auth_state
+        .keyring
+        .load()
+        .decoding_key(&kid)
+        .ok_or_else(|| {
+            record_jwt_kid("unknown", "unknown");
+            reject_jwt(AuthFailureReason::Signature)
+        })?;
     let mut validation = Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.set_issuer(&["mazbri.com"]);
     let claims = decode::<MazbriClaims>(token, &decoding_key, &validation)
@@ -373,18 +378,21 @@ fn prepare_gateway_invoke_extensions(
 }
 
 fn require_tenant_context(req: &Request) -> Result<TenantContext, MiddlewareRejection> {
-    req.extensions().get::<TenantContext>().cloned().ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(serde_json::json!({
-                "success": false,
-                "error": "未找到租户上下文",
-                "status": StatusCode::UNAUTHORIZED.as_u16(),
-            })),
-        )
-            .into_response()
-            .into()
-    })
+    req.extensions()
+        .get::<TenantContext>()
+        .cloned()
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({
+                    "success": false,
+                    "error": "未找到租户上下文",
+                    "status": StatusCode::UNAUTHORIZED.as_u16(),
+                })),
+            )
+                .into_response()
+                .into()
+        })
 }
 
 /// # Errors
@@ -434,17 +442,15 @@ pub async fn ratelimit_middleware(
     timing.ratelimit_us = mazbri_core::num::micros_u64(stage_start.elapsed());
     match decision {
         LocalRateLimitDecision::Allow {
-            policy_version,
-            snapshot_age_ms,
             degraded,
             prepaid_request_bytes,
             bandwidth_enabled,
             quota,
         } => {
+            if degraded {
+                mazbri_core::trace_spans::set_span_attr(&rl_span, "degraded", "true".to_string());
+            }
             let prepaid = BandwidthPrepaid {
-                policy_version,
-                snapshot_age_ms,
-                degraded,
                 prepaid_request_bytes,
                 bandwidth_enabled,
             };
@@ -642,7 +648,8 @@ fn parse_gateway_request_payload(body_bytes: &[u8]) -> Result<GatewayRequestPayl
         return Ok(GatewayRequestPayload::Encrypted(envelope));
     }
 
-    if let Ok(proxy_req) = serde_json::from_slice::<GatewayRequest>(body_bytes) {
+    if let Ok(mut proxy_req) = serde_json::from_slice::<GatewayRequest>(body_bytes) {
+        proxy_req.normalize();
         return Ok(GatewayRequestPayload::Plain(proxy_req));
     }
 

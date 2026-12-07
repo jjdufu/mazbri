@@ -124,6 +124,13 @@ pub struct IssuedToken {
     pub exp: i64,
 }
 
+/// 令牌双世代：权限/状态刷新代 `auth_epoch` 与安全吊销代 `revoked_epoch`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionEpochs {
+    pub auth_epoch: i64,
+    pub revoked_epoch: i64,
+}
+
 /// 令牌主体（不含任何密钥材料）。
 #[derive(Debug, Clone, Copy)]
 pub struct TokenSubject<'a> {
@@ -131,6 +138,7 @@ pub struct TokenSubject<'a> {
     pub user_id: &'a str,
     pub role: &'a str,
     pub auth_epoch: i64,
+    pub revoked_epoch: i64,
     pub binding: &'a SessionBinding,
 }
 
@@ -257,6 +265,7 @@ pub fn issue_at(
         sid: subject.binding.sid.clone(),
         sxp,
         auth_epoch: subject.auth_epoch,
+        revoked_epoch: subject.revoked_epoch,
     };
     let key = EncodingKey::from_secret(secret.as_bytes())
         .map_err(|e| format!("Failed to init {} JWT key: {e}", kind.as_str()))?;

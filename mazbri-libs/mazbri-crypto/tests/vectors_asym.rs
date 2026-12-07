@@ -4,9 +4,9 @@ use mazbri_crypto::{
     AlgorithmId, AlgorithmRegistry, AsymBox, AsymBoxAlgorithm, AsymSign, AsymSignAlgorithm,
     CryptoError, KeyPurpose, KeyRef,
 };
-use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
 use rand::TryRng;
 use rand::rngs::SysRng;
+use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
 
 fn rsa_keypair_pem() -> (String, String) {
     let private = rsa::PrivateKey::new(&mut SysRng, 2048).expect("rsa keygen");
@@ -57,9 +57,7 @@ fn rsa_pkcs1v15_sign_sha_variants() {
     ] {
         let sig = alg.sign(&signer, msg).expect("sign");
         alg.verify(&verifier, msg, &sig).expect("verify");
-        let err = alg
-            .verify(&verifier, b"nope", &sig)
-            .expect_err("tamper");
+        let err = alg.verify(&verifier, b"nope", &sig).expect_err("tamper");
         assert!(matches!(err, CryptoError::AuthenticationFailed));
     }
 }

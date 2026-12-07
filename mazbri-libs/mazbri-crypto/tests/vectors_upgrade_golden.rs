@@ -155,11 +155,8 @@ fn old_rsa_ciphertexts_still_decrypt() {
 }
 
 #[test]
-fn symmetric_and_aead_ciphertexts_match_pre_upgrade_golden() {
-    use mazbri_crypto::{
-        AeadAlgorithm, AeadSeal, BlockCipher, CfbParams, Sm4Algorithm, SymmetricAlgorithm,
-        decrypt_cfb, encrypt_cfb, sm,
-    };
+fn aead_ciphertexts_match_pre_upgrade_golden() {
+    use mazbri_crypto::{AeadAlgorithm, AeadSeal};
 
     let f = fixture();
     let aead_cases = f["aead"].as_array().expect("aead");
@@ -172,10 +169,26 @@ fn symmetric_and_aead_ciphertexts_match_pre_upgrade_golden() {
         let aad = b64(case, "aad_b64");
         let pt = b64(case, "plaintext_b64");
         let expected_ct = b64(case, "ciphertext_b64");
-        assert_eq!(alg.seal(&kr, &nonce, &aad, &pt).expect("seal"), expected_ct, "{alg_str}");
-        assert_eq!(alg.open(&kr, &nonce, &aad, &expected_ct).expect("open"), pt, "{alg_str}");
+        assert_eq!(
+            alg.seal(&kr, &nonce, &aad, &pt).expect("seal"),
+            expected_ct,
+            "{alg_str}"
+        );
+        assert_eq!(
+            alg.open(&kr, &nonce, &aad, &expected_ct).expect("open"),
+            pt,
+            "{alg_str}"
+        );
     }
+}
 
+#[test]
+fn symmetric_ciphertexts_match_pre_upgrade_golden() {
+    use mazbri_crypto::{
+        BlockCipher, CfbParams, Sm4Algorithm, SymmetricAlgorithm, decrypt_cfb, encrypt_cfb, sm,
+    };
+
+    let f = fixture();
     let sym_cases = f["symmetric"].as_array().expect("symmetric");
     assert_eq!(sym_cases.len(), 42);
     for case in sym_cases {
@@ -187,16 +200,47 @@ fn symmetric_and_aead_ciphertexts_match_pre_upgrade_golden() {
         let expected_ct = b64(case, "ciphertext_b64");
         let (encrypted, decrypted) = match alg_str {
             "aes-128-cfb8" => (
-                encrypt_cfb(SymmetricAlgorithm::Aes128Cfb, &kr, &iv, &pt, CfbParams::eight_bit()).unwrap(),
-                decrypt_cfb(SymmetricAlgorithm::Aes128Cfb, &kr, &iv, &expected_ct, CfbParams::eight_bit()).unwrap(),
+                encrypt_cfb(
+                    SymmetricAlgorithm::Aes128Cfb,
+                    &kr,
+                    &iv,
+                    &pt,
+                    CfbParams::eight_bit(),
+                )
+                .unwrap(),
+                decrypt_cfb(
+                    SymmetricAlgorithm::Aes128Cfb,
+                    &kr,
+                    &iv,
+                    &expected_ct,
+                    CfbParams::eight_bit(),
+                )
+                .unwrap(),
             ),
             "aes-256-cfb8" => (
-                encrypt_cfb(SymmetricAlgorithm::Aes256Cfb, &kr, &iv, &pt, CfbParams::eight_bit()).unwrap(),
-                decrypt_cfb(SymmetricAlgorithm::Aes256Cfb, &kr, &iv, &expected_ct, CfbParams::eight_bit()).unwrap(),
+                encrypt_cfb(
+                    SymmetricAlgorithm::Aes256Cfb,
+                    &kr,
+                    &iv,
+                    &pt,
+                    CfbParams::eight_bit(),
+                )
+                .unwrap(),
+                decrypt_cfb(
+                    SymmetricAlgorithm::Aes256Cfb,
+                    &kr,
+                    &iv,
+                    &expected_ct,
+                    CfbParams::eight_bit(),
+                )
+                .unwrap(),
             ),
             "sm4-cbc-pkcs7" | "sm4-ctr" => {
                 let alg = Sm4Algorithm::from_id(alg_str.parse().unwrap()).unwrap();
-                (alg.encrypt(&kr, &iv, &pt).unwrap(), alg.decrypt(&kr, &iv, &expected_ct).unwrap())
+                (
+                    alg.encrypt(&kr, &iv, &pt).unwrap(),
+                    alg.decrypt(&kr, &iv, &expected_ct).unwrap(),
+                )
             }
             "aes-128-ecb" => (
                 legacy_algs::aes128_ecb_encrypt(true, &kr, &pt).unwrap(),
@@ -216,10 +260,16 @@ fn symmetric_and_aead_ciphertexts_match_pre_upgrade_golden() {
             ),
             other => {
                 let alg = SymmetricAlgorithm::from_id(other.parse().unwrap()).unwrap();
-                (alg.encrypt(&kr, &iv, &pt).unwrap(), alg.decrypt(&kr, &iv, &expected_ct).unwrap())
+                (
+                    alg.encrypt(&kr, &iv, &pt).unwrap(),
+                    alg.decrypt(&kr, &iv, &expected_ct).unwrap(),
+                )
             }
         };
-        assert_eq!(encrypted, expected_ct, "{alg_str}/{case_name} encrypt mismatch");
+        assert_eq!(
+            encrypted, expected_ct,
+            "{alg_str}/{case_name} encrypt mismatch"
+        );
         assert_eq!(decrypted, pt, "{alg_str}/{case_name} decrypt mismatch");
     }
 }

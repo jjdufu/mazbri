@@ -1,12 +1,12 @@
 //! Legacy 门闩：未设 `allow_insecure` 时入口失败；设置后可运算。
 
 use mazbri_crypto::legacy_algs::{
-    aes128_ecb_decrypt, aes128_ecb_encrypt, aes256_ecb_decrypt, aes256_ecb_encrypt, des_cbc_decrypt,
-    des_cbc_encrypt, hmac_md5_sign, hmac_md5_verify, md5_hash, rsa_pkcs1v15_private_encrypt,
-    rsa_pkcs1v15_public_decrypt,
+    aes128_ecb_decrypt, aes128_ecb_encrypt, aes256_ecb_decrypt, aes256_ecb_encrypt,
+    des_cbc_decrypt, des_cbc_encrypt, hmac_md5_sign, hmac_md5_verify, md5_hash,
+    rsa_pkcs1v15_private_encrypt, rsa_pkcs1v15_public_decrypt,
 };
 use mazbri_crypto::{
-    sm4_ecb_decrypt, sm4_ecb_encrypt, AlgorithmId, CryptoError, KeyPurpose, KeyRef,
+    AlgorithmId, CryptoError, KeyPurpose, KeyRef, sm4_ecb_decrypt, sm4_ecb_encrypt,
 };
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -15,7 +15,10 @@ fn unhex(s: &str) -> Vec<u8> {
 
 #[test]
 fn legacy_denied_without_allow() {
-    let key16 = KeyRef::raw(KeyPurpose::DataEncryption, unhex("0123456789abcdeffedcba9876543210"));
+    let key16 = KeyRef::raw(
+        KeyPurpose::DataEncryption,
+        unhex("0123456789abcdeffedcba9876543210"),
+    );
     let err = aes128_ecb_encrypt(false, &key16, b"HelloSM4!").expect_err("deny");
     assert!(matches!(
         err,
@@ -43,7 +46,10 @@ fn legacy_denied_without_allow() {
 
 #[test]
 fn aes_ecb_openssl_vectors_when_allowed() {
-    let key16 = KeyRef::raw(KeyPurpose::DataEncryption, unhex("0123456789abcdeffedcba9876543210"));
+    let key16 = KeyRef::raw(
+        KeyPurpose::DataEncryption,
+        unhex("0123456789abcdeffedcba9876543210"),
+    );
     let key32 = KeyRef::raw(
         KeyPurpose::DataEncryption,
         unhex("0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210"),
@@ -61,7 +67,10 @@ fn aes_ecb_openssl_vectors_when_allowed() {
 
 #[test]
 fn sm4_ecb_and_des_cbc_when_allowed() {
-    let key16 = KeyRef::raw(KeyPurpose::DataEncryption, unhex("0123456789abcdeffedcba9876543210"));
+    let key16 = KeyRef::raw(
+        KeyPurpose::DataEncryption,
+        unhex("0123456789abcdeffedcba9876543210"),
+    );
     let pt = b"HelloSM4!";
     let c = sm4_ecb_encrypt(true, &key16, pt).expect("sm4ecb");
     assert_eq!(c, unhex("50763de677717cd8bf34e9f226143bd4"));
@@ -93,7 +102,10 @@ fn rsa_private_encrypt_roundtrip_when_allowed() {
     let public = private.to_public_key();
     let sk = KeyRef::pem(
         KeyPurpose::AsymBox,
-        private.to_pkcs8_pem(LineEnding::LF).expect("sk").to_string(),
+        private
+            .to_pkcs8_pem(LineEnding::LF)
+            .expect("sk")
+            .to_string(),
     );
     let pk = KeyRef::pem(
         KeyPurpose::AsymBox,

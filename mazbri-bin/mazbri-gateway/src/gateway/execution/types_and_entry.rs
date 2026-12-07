@@ -96,6 +96,7 @@ fn build_route_match_ctx(claims: &MazbriClaims, req: &GatewayRequest) -> RouteMa
         tenant_id: claims.tenant_id.clone(),
         product_id: req.product_id.clone(),
         client_version,
+        sticky_tenant: false,
     }
 }
 
@@ -334,6 +335,7 @@ pub(crate) async fn execute_gateway_request_with_event(
     claims: &MazbriClaims,
     request_id: &str,
     fallback_enabled: bool,
+    is_encrypted_tenant: bool,
     trace_context: &TraceContext,
 ) -> Result<ProxyExecutionOutcome, ProxyError> {
     let mut event = InteractionEvent::new(request_id, &claims.tenant_id, &req.product_id);
@@ -388,7 +390,14 @@ pub(crate) async fn execute_gateway_request_with_event(
                 event.mark_final("success");
                 enqueue_interaction_event(&state.db, event);
                 if fallback_enabled {
-                    spawn_store_fallback_snapshot(state, req, claims, request_id, &response);
+                    spawn_store_fallback_snapshot(
+                        state,
+                        req,
+                        claims,
+                        request_id,
+                        &response,
+                        is_encrypted_tenant,
+                    );
                 }
                 let result = classify_proxy_result(response.status, None);
                 GATEWAY_UPSTREAM_ATTEMPTS_TOTAL
@@ -421,6 +430,7 @@ pub(crate) async fn execute_gateway_request_with_event(
         claims,
         request_id,
         fallback_enabled,
+        is_encrypted_tenant,
         event,
         fallback_route: last_attempted_route.or(primary_route),
         last_channel_rate_limit,
@@ -435,6 +445,7 @@ struct ExhaustedContext<'a> {
     claims: &'a MazbriClaims,
     request_id: &'a str,
     fallback_enabled: bool,
+    is_encrypted_tenant: bool,
     event: InteractionEvent,
     fallback_route: Option<UpstreamRouteMetadata>,
     last_channel_rate_limit: Option<ChannelDenied>,
@@ -453,6 +464,7 @@ async fn finalize_exhausted(
             ctx.claims,
             ctx.request_id,
             "exhausted",
+            ctx.is_encrypted_tenant,
         )
         .await
     {

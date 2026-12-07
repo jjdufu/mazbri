@@ -1,6 +1,7 @@
 //! 步骤 22：变更时间线只读接口。
 
 use super::AppState;
+use crate::error::ApiError;
 use crate::response::ApiResponse;
 use crate::services::ops_changes as svc;
 use axum::{
@@ -42,10 +43,7 @@ pub async fn get_ops_changes(
         Ok(body) => ApiResponse::ok(body).into_response(),
         Err(e) => {
             tracing::error!(error = %e, "ops changes query failed");
-            ApiResponse::err(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                format!("变更时间线查询失败: {e}"),
-            )
+            ApiError::internal(format!("变更时间线查询失败: {e}")).into_response()
         }
     }
 }

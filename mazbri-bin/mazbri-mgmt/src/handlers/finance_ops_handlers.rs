@@ -87,8 +87,7 @@ pub async fn get_finance_ranks(
     State(state): State<AppState>,
     Query(query): Query<RanksQuery>,
 ) -> Result<axum::response::Response, BillingError> {
-    let result =
-        svc::finance_ranks(&state.billing_db, &state.db, query.days, query.limit).await?;
+    let result = svc::finance_ranks(&state.billing_db, &state.db, query.days, query.limit).await?;
     Ok(ApiResponse::ok(result).into_response())
 }
 
@@ -121,9 +120,10 @@ pub async fn get_tenant_spend(
         )
         .into_response());
     }
-    let tenant_id = crate::services::tenant::resolve_tenant_id(&state.db, &code)
-        .await
-        .map_err(|e| BillingError::Validation(e.to_string()))?;
+    let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
+        Ok(id) => id,
+        Err(error) => return Ok(error.into_response()),
+    };
     let (from, to) = resolve_spend_range(&query)?;
     let result = svc::tenant_spend(&state.billing_db, &state.db, tenant_id, from, to).await?;
     Ok(ApiResponse::ok(result).into_response())

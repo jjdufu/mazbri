@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Check,
   Code2,
@@ -22,7 +22,7 @@ import {
   Tooltip,
 } from "@/components/ui";
 import { CodeEditor, type CodeLanguage } from "@/components/ui/CodeEditor";
-import { extractRetryInfo } from "../engine/authInvalidation";
+import { extractRetryInfo } from "@/utils/authInvalidation";
 import { statusGroupClass, statusPhrase } from "../engine/hopp/statusPhrases";
 import {
   BYPASS_MGMT_PROBE_PATH,

@@ -15,6 +15,7 @@ import { useT } from "@/locales";
 import type { Tenant, TenantProduct } from "@/types/api/tenant";
 import { getUserFacingErrorMessage } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import { fetchAllPages } from "@/utils/paginationFetch";
 import { showErrorToast, showSuccessToast } from "@/utils/ui/message-guard";
 
 const SECRET_ALPHABET =
@@ -63,8 +64,11 @@ export function CreateCallbackModal({
 
   const loadTenants = useCallback(async () => {
     try {
-      const res = await fetchTenantList({ page: 1, page_size: 100 });
-      setTenants(res.tenants ?? []);
+      const items = await fetchAllPages(async (pageNum, size) => {
+        const res = await fetchTenantList({ page: pageNum, page_size: size });
+        return { items: res.tenants ?? [], total: res.pagination?.total };
+      });
+      setTenants(items);
     } catch {
       setTenants([]);
     }
@@ -95,11 +99,14 @@ export function CreateCallbackModal({
     if (!nextCode) return;
     setProductLoading(true);
     try {
-      const res = await fetchTenantProducts(nextCode, {
-        page: 1,
-        page_size: 100,
+      const items = await fetchAllPages(async (pageNum, size) => {
+        const res = await fetchTenantProducts(nextCode, {
+          page: pageNum,
+          page_size: size,
+        });
+        return { items: res.products ?? [], total: res.pagination?.total };
       });
-      setProducts(res.products ?? []);
+      setProducts(items);
     } catch {
       setProducts([]);
     } finally {

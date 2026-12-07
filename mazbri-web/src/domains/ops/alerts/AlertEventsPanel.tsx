@@ -1,5 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { BellOff, X } from "lucide-react";
 import {
   DEFAULT_PAGE_SIZE,
@@ -16,7 +20,6 @@ import {
   EmptyState,
   FormField,
   FormModal,
-  IconButton,
   Input,
   ListQueryBar,
   StatusBadge,
@@ -28,7 +31,6 @@ import {
 } from "@/components/ui";
 import { createAlertSilence, fetchAlertEvents } from "@/api/alerts";
 import { fetchOpsChanges, type ChangeEvent } from "@/api/opsChanges";
-import { LanguageEnum } from "@/enums/appEnum";
 import { alertEventsCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
 import type {
@@ -70,7 +72,7 @@ function eventStatusKey(status: string): string {
 }
 
 export function AlertEventsPanel() {
-  const { t, locale } = useT();
+  const { t } = useT();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { isAdmin, isBiz, isViewer } = useOpsRole();
@@ -97,7 +99,7 @@ export function AlertEventsPanel() {
   const [silenceSaving, setSilenceSaving] = useState(false);
 
   const eventIdFilter = searchParams.get("event_id")?.trim() ?? "";
-  const seqRef = useRef(0);
+  const listReq = useAbortableRequest();
 
   const statusFilter = useMemo<AlertStatus | "">(() => {
     const f = listFilters.find((item) => item.field === "status" && item.op === "eq");
@@ -125,48 +127,50 @@ export function AlertEventsPanel() {
     setPage(1);
   };
 
+  const ruleNameQuery = useMemo(() => {
+    const first = ruleNameFilters.find((item) => String(item.value ?? "").trim().length > 0);
+    return first ? String(first.value ?? "").trim() : "";
+  }, [ruleNameFilters]);
+
   const load = useCallback(async () => {
-    const mine = ++seqRef.current;
+    const { signal, isCurrent } = listReq.begin();
     setLoading(true);
     try {
-      const res = await fetchAlertEvents({
-        status: statusFilter || undefined,
-        severity: severityFilter || undefined,
-        event_id: eventIdFilter || undefined,
-        page,
-        page_size: pageSize,
-      });
-      if (mine !== seqRef.current) return;
+      const res = await fetchAlertEvents(
+        {
+          status: statusFilter || undefined,
+          severity: severityFilter || undefined,
+          event_id: eventIdFilter || undefined,
+          q: keyword.trim() || undefined,
+          rule_name: ruleNameQuery || undefined,
+          page,
+          page_size: pageSize,
+        },
+        signal,
+      );
+      if (!isCurrent()) return;
       setRows(res.data ?? []);
       setTotal(res.total ?? 0);
-    } catch {
+    } catch (error) {
+      if (isRequestCancelled(error)) return;
       // http layer handles errors
     } finally {
-      if (mine === seqRef.current) setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [statusFilter, severityFilter, eventIdFilter, page, pageSize]);
+  }, [
+    listReq,
+    statusFilter,
+    severityFilter,
+    eventIdFilter,
+    keyword,
+    ruleNameQuery,
+    page,
+    pageSize,
+  ]);
 
   useEffect(() => {
     void load();
   }, [load]);
-
-  const filteredRows = useMemo(() => {
-    const q = keyword.trim().toLowerCase();
-    return rows.filter((row) => {
-      for (const rf of ruleNameFilters) {
-        const needle = String(rf.value ?? "").toLowerCase();
-        if (rf.op === "eq" && row.rule_name.toLowerCase() !== needle) return false;
-        if (!row.rule_name.toLowerCase().includes(needle)) return false;
-      }
-      if (!q) return true;
-      const labelsText = formatAlertLabels(row.labels, "").toLowerCase();
-      return (
-        row.rule_name.toLowerCase().includes(q) ||
-        labelsText.includes(q) ||
-        row.fingerprint.toLowerCase().includes(q)
-      );
-    });
-  }, [rows, keyword, ruleNameFilters]);
 
   const openDetailDrawer = (row: AlertEvent) => {
     setSelected(row);
@@ -471,7 +475,7 @@ export function AlertEventsPanel() {
       <DataTablePage
         toolbarInHeader
         columns={columns}
-        data={filteredRows}
+        data={rows}
         getRowId={(r) => r.id}
         loading={loading}
         emptyText={t("ops.alerts.empty")}
@@ -487,7 +491,10 @@ export function AlertEventsPanel() {
           <div className="flex flex-wrap items-center gap-2">
             <ListQueryBar
               q={keyword}
-              onQChange={setKeyword}
+              onQChange={(next) => {
+                setKeyword(next);
+                setPage(1);
+              }}
               filters={listFilters}
               onFiltersChange={(next) => {
                 setListFilters(next);

@@ -6,15 +6,15 @@
 //! - Ed25519：[`KeyRef::Pem`] 或 [`KeyRef::Raw`]（32 字节种子 / 32 字节公钥）
 
 use ed25519_dalek::{Signature as Ed25519Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use p256::SecretKey as P256SecretKey;
 use p256::ecdsa::signature::{Signer as EcdsaSigner, Verifier as EcdsaVerifier};
 use p256::ecdsa::{
     Signature as P256Signature, SigningKey as P256SigningKey, VerifyingKey as P256VerifyingKey,
 };
-use p256::SecretKey as P256SecretKey;
+use p384::SecretKey as P384SecretKey;
 use p384::ecdsa::{
     Signature as P384Signature, SigningKey as P384SigningKey, VerifyingKey as P384VerifyingKey,
 };
-use p384::SecretKey as P384SecretKey;
 use rsa::pkcs1v15::{SigningKey as RsaSigningKey, VerifyingKey as RsaVerifyingKey};
 use rsa::sha2::{Sha256, Sha384, Sha512};
 use rsa::signature::{SignatureEncoding, Signer as RsaSigner, Verifier as RsaVerifier};
@@ -147,9 +147,7 @@ impl AsymBox for AsymBoxAlgorithm {
             Self::RsaOaepSha256 => public
                 .oaep_encrypt::<Sha256>(plaintext)
                 .map_err(|e| map_rsa(&e)),
-            Self::RsaPkcs1v15Encrypt => public
-                .pkcs1v15_encrypt(plaintext)
-                .map_err(|e| map_rsa(&e)),
+            Self::RsaPkcs1v15Encrypt => public.pkcs1v15_encrypt(plaintext).map_err(|e| map_rsa(&e)),
         }
     }
 
@@ -170,15 +168,19 @@ pub(crate) fn parse_p256_signing(key: &KeyRef) -> Result<P256SigningKey, CryptoE
     match key {
         KeyRef::Pem { pem, .. } => {
             use p256::pkcs8::DecodePrivateKey;
-            let secret = P256SecretKey::from_pkcs8_pem(pem).map_err(|_| CryptoError::InvalidKey {
-                reason: "failed to parse P-256 private PEM".to_owned(),
-            })?;
+            let secret =
+                P256SecretKey::from_pkcs8_pem(pem).map_err(|_| CryptoError::InvalidKey {
+                    reason: "failed to parse P-256 private PEM".to_owned(),
+                })?;
             Ok(P256SigningKey::from(secret))
         }
         KeyRef::Raw { bytes, .. } => {
             let slice = bytes.as_slice();
             let arr: [u8; 32] = slice.try_into().map_err(|_| CryptoError::InvalidKey {
-                reason: format!("P-256 raw private key must be 32 bytes, got {}", slice.len()),
+                reason: format!(
+                    "P-256 raw private key must be 32 bytes, got {}",
+                    slice.len()
+                ),
             })?;
             P256SigningKey::from_bytes((&arr).into()).map_err(|_| CryptoError::InvalidKey {
                 reason: "invalid P-256 raw private scalar".to_owned(),
@@ -199,7 +201,8 @@ pub(crate) fn parse_p256_verifying(key: &KeyRef) -> Result<P256VerifyingKey, Cry
             // 非法 SEC1 编码、不在曲线上或无穷远点都会失败。
             let public = p256::PublicKey::from_sec1_bytes(bytes.as_slice()).map_err(|_| {
                 CryptoError::InvalidKey {
-                    reason: "invalid P-256 SEC1 public key (bad encoding or not on curve)".to_owned(),
+                    reason: "invalid P-256 SEC1 public key (bad encoding or not on curve)"
+                        .to_owned(),
                 }
             })?;
             Ok(P256VerifyingKey::from(public))
@@ -211,16 +214,20 @@ pub(crate) fn parse_p384_signing(key: &KeyRef) -> Result<P384SigningKey, CryptoE
     match key {
         KeyRef::Pem { pem, .. } => {
             use p384::pkcs8::DecodePrivateKey;
-            let secret = P384SecretKey::from_pkcs8_pem(pem).map_err(|_| CryptoError::InvalidKey {
-                reason: "failed to parse P-384 private PEM".to_owned(),
-            })?;
+            let secret =
+                P384SecretKey::from_pkcs8_pem(pem).map_err(|_| CryptoError::InvalidKey {
+                    reason: "failed to parse P-384 private PEM".to_owned(),
+                })?;
             Ok(P384SigningKey::from(secret))
         }
         KeyRef::Raw { bytes, .. } => {
             let slice = bytes.as_slice();
             if slice.len() != 48 {
                 return Err(CryptoError::InvalidKey {
-                    reason: format!("P-384 raw private key must be 48 bytes, got {}", slice.len()),
+                    reason: format!(
+                        "P-384 raw private key must be 48 bytes, got {}",
+                        slice.len()
+                    ),
                 });
             }
             let mut arr = [0_u8; 48];
@@ -244,7 +251,8 @@ pub(crate) fn parse_p384_verifying(key: &KeyRef) -> Result<P384VerifyingKey, Cry
             // 非法 SEC1 编码、不在曲线上或无穷远点都会失败。
             let public = p384::PublicKey::from_sec1_bytes(bytes.as_slice()).map_err(|_| {
                 CryptoError::InvalidKey {
-                    reason: "invalid P-384 SEC1 public key (bad encoding or not on curve)".to_owned(),
+                    reason: "invalid P-384 SEC1 public key (bad encoding or not on curve)"
+                        .to_owned(),
                 }
             })?;
             Ok(P384VerifyingKey::from(public))
@@ -261,12 +269,16 @@ pub(crate) fn parse_ed25519_signing(key: &KeyRef) -> Result<SigningKey, CryptoEr
             })
         }
         KeyRef::Raw { bytes, .. } => {
-            let arr: [u8; 32] = bytes.as_slice().try_into().map_err(|_| CryptoError::InvalidKey {
-                reason: format!(
-                    "Ed25519 raw private seed must be 32 bytes, got {}",
-                    bytes.as_slice().len()
-                ),
-            })?;
+            let arr: [u8; 32] =
+                bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| CryptoError::InvalidKey {
+                        reason: format!(
+                            "Ed25519 raw private seed must be 32 bytes, got {}",
+                            bytes.as_slice().len()
+                        ),
+                    })?;
             Ok(SigningKey::from_bytes(&arr))
         }
     }
@@ -281,12 +293,16 @@ pub(crate) fn parse_ed25519_verifying(key: &KeyRef) -> Result<VerifyingKey, Cryp
             })
         }
         KeyRef::Raw { bytes, .. } => {
-            let arr: [u8; 32] = bytes.as_slice().try_into().map_err(|_| CryptoError::InvalidKey {
-                reason: format!(
-                    "Ed25519 raw public key must be 32 bytes, got {}",
-                    bytes.as_slice().len()
-                ),
-            })?;
+            let arr: [u8; 32] =
+                bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| CryptoError::InvalidKey {
+                        reason: format!(
+                            "Ed25519 raw public key must be 32 bytes, got {}",
+                            bytes.as_slice().len()
+                        ),
+                    })?;
             VerifyingKey::from_bytes(&arr).map_err(|_| CryptoError::InvalidKey {
                 reason: "invalid Ed25519 public key bytes".to_owned(),
             })

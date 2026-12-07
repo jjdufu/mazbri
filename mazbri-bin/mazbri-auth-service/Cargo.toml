@@ -36,6 +36,7 @@ tracing = { workspace = true }
 anyhow = { workspace = true }
 
 uuid = { workspace = true }
+moka = { workspace = true }
 
 [lints]
 workspace = true

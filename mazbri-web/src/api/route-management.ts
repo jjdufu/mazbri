@@ -132,16 +132,22 @@ export function deleteRouteRule(id: string) {
     url: `${API_BASE_PATH}/route-rules/${id}`,
   });
 }
-export async function fetchChannels(params?: {
-  page?: number;
-  page_size?: number;
-  q?: string;
+export async function fetchChannels(
+  params?: {
+    page?: number;
+    page_size?: number;
+    q?: string;
 
-  search?: string;
-  status?: string;
+    search?: string;
+    status?: string;
 
-  filters?: string;
-}) {
+    filters?: string;
+  },
+  options?: {
+    showErrorMessage?: boolean;
+    signal?: AbortSignal;
+  },
+) {
   const { search, q, ...rest } = params ?? {};
   return request.get<ChannelListResponse>({
     url: `${API_BASE_PATH}/channels`,
@@ -149,12 +155,14 @@ export async function fetchChannels(params?: {
       ...rest,
       q: q ?? search,
     },
-    showErrorMessage: false,
+    showErrorMessage: options?.showErrorMessage ?? false,
+    signal: options?.signal,
   });
 }
-export function fetchChannelById(id: string) {
+export function fetchChannelById(id: string, signal?: AbortSignal) {
   return request.get<Channel>({
     url: `${API_BASE_PATH}/channels/${id}`,
+    signal,
   });
 }
 export interface CreateChannelRequest {

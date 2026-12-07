@@ -719,17 +719,18 @@
   },
   "lockScreen": {
     "pwdError": "密码错误",
-    "initFailed": "锁屏初始化失败，请重试",
+    "initFailed": "锁屏失败",
+    "sessionLocked": "会话已锁定",
     "lock": {
-      "inputPlaceholder": "请输入锁屏密码",
+      "inputPlaceholder": "登录密码",
       "btnText": "锁定",
-      "passwordLabel": "锁屏密码"
+      "passwordLabel": "登录密码"
     },
     "unlock": {
-      "inputPlaceholder": "请输入解锁密码",
+      "inputPlaceholder": "登录密码",
       "btnText": "解锁",
       "backBtnText": "返回登录",
-      "passwordLabel": "解锁密码"
+      "passwordLabel": "登录密码"
     }
   },
   "greeting": {
@@ -1497,6 +1498,8 @@
       "userMfaRequiredEnable": "强制 MFA 启用",
       "userMfaStepUp": "MFA 提权",
       "userMfaStepUpEnd": "结束 MFA 提权",
+      "userSessionLock": "锁定会话",
+      "userSessionUnlock": "解锁会话",
       "userTokenRefresh": "刷新令牌",
       "tenantCryptoKeyList": "查看租户传输加密配置",
       "tenantEnabledChange": "启停租户",
@@ -1866,10 +1869,13 @@
       "mfaCodeReused": "验证码已使用",
       "mfaCheckUnavailable": "MFA 状态暂时无法确认",
       "mfaStepUpInvalidated": "提权窗口已失效",
+      "sessionLocked": "会话已锁定",
       "mfaFreshRequired": "需要重新验证 MFA",
       "mfaBackupRestoreFailed": "备用码恢复失败",
       "mfaInvalidRequest": "MFA 请求不合法",
       "sessionStale": "会话已过期，需要刷新",
+      "sessionRevoked": "会话已吊销",
+      "csrfHeaderRequired": "缺少跨站防护请求头",
       "insufficientPermissions": "角色权限不足",
       "routeNotAuthorized": "接口未登记访问策略（默认拒绝）",
       "passwordResetNotRequired": "不需要强制改密",

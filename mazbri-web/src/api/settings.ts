@@ -2,8 +2,6 @@ import request from "@/utils/http";
 import type {
   SystemSettings,
   UpdateSystemSettingsRequest,
-  UserSettings,
-  UpdateUserSettingsRequest,
   PasswordPolicy,
 } from "@/types/api";
 import { API_BASE_PATH, API_PATHS } from "@/config/api";
@@ -39,7 +37,6 @@ export function fetchSystemSettings(force = false): Promise<SystemSettings> {
     });
   return systemSettingsInflight;
 }
-export const getSystemSettings = fetchSystemSettings;
 export function updateSystemSettings(data: UpdateSystemSettingsRequest) {
   return request
     .put<SystemSettings>({
@@ -51,20 +48,8 @@ export function updateSystemSettings(data: UpdateSystemSettingsRequest) {
       return res;
     });
 }
-export function getUserSettings() {
-  return request.get<UserSettings>({
-    url: `${BASE_PATH}/user`,
-  });
-}
-export function updateUserSettings(data: UpdateUserSettingsRequest) {
-  return request.put<UserSettings>({
-    url: `${BASE_PATH}/user`,
-    params: data,
-  });
-}
 export function fetchPasswordPolicy() {
   return request.get<PasswordPolicy>({
     url: `${BASE_PATH}/password-policy`,
   });
 }
-export const getPasswordPolicy = fetchPasswordPolicy;

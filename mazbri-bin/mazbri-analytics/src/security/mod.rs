@@ -1,12 +1,66 @@
 //! 步骤 25：安全规则任务——Key 突增 / 新 IP / IP 失败突增，经冷却去重后单轮批量写入 `security_events`。
 
 use crate::clickhouse::ClickHouseClient;
-use crate::list_query::BoundValue;
 use chrono::Utc;
+use mazbri_core::call_semantics::SQL_IS_FAILURE;
+use mazbri_core::list_query::BoundValue;
+use mazbri_core::sqlx::{self, PgPool, Postgres, pool::PoolConnection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// 安全规则巡检的 PG advisory lock 键（"mzbrsec1"，独立于告警与 SLO 咨询锁）。
+pub const SECURITY_LOCK_KEY: i64 = 0x6D7A_6272_7365_6331;
+
+/// 持有安全巡检咨询锁的单条连接；未解锁即丢弃时关闭物理连接。
+struct SecurityLockSession {
+    conn: PoolConnection<Postgres>,
+    released: bool,
+}
+
+impl Drop for SecurityLockSession {
+    fn drop(&mut self) {
+        if !self.released {
+            self.conn.close_on_drop();
+        }
+    }
+}
+
+impl SecurityLockSession {
+    async fn try_acquire(pool: &PgPool) -> Result<Option<Self>, sqlx::Error> {
+        let mut conn = pool.acquire().await?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(SECURITY_LOCK_KEY)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !acquired {
+            drop(conn);
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            conn,
+            released: false,
+        }))
+    }
+
+    async fn release(mut self) {
+        let unlocked: Result<bool, sqlx::Error> =
+            sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+                .bind(SECURITY_LOCK_KEY)
+                .fetch_one(&mut *self.conn)
+                .await;
+        match unlocked {
+            Ok(true) => self.released = true,
+            Ok(false) => {
+                tracing::warn!(target: "security", "安全巡检咨询锁已不在本会话持有，关闭连接");
+            }
+            Err(error) => {
+                tracing::warn!(target: "security", %error, "释放安全巡检咨询锁失败，关闭连接");
+            }
+        }
+    }
+}
 
 /// 同一 `(kind, tenant_code, api_key_id, client_ip)` 安全事件内存冷却时长（15 分钟）。
 pub const COOLDOWN_TTL: Duration = Duration::from_mins(15);
@@ -201,11 +255,13 @@ WHERE h.ip = ''
 LIMIT 50
 ";
 
-const IP_FAIL_SPIKE_SQL: &str = r"
+fn ip_fail_spike_sql() -> String {
+    format!(
+        r"
 SELECT
     tenant_code AS tenant,
     client_ip AS ip,
-    countIf(status_code >= 400 OR error_code != '') AS fails,
+    countIf({SQL_IS_FAILURE}) AS fails,
     any(geo_country) AS geo_country,
     any(geo_city) AS geo_city,
     any(asn) AS asn
@@ -217,10 +273,13 @@ WHERE event_target = 'gateway'
 GROUP BY tenant, ip
 HAVING fails >= ?
 LIMIT 50
-";
+"
+    )
+}
 
 struct Runner {
     clickhouse: Arc<ClickHouseClient>,
+    admin_pool: Option<Arc<PgPool>>,
     key_spike_ratio: f64,
     ip_fail_threshold: u64,
     cooldown: CooldownCache,
@@ -228,6 +287,28 @@ struct Runner {
 
 impl Runner {
     async fn tick(&mut self) {
+        let lock_session = if let Some(ref pool) = self.admin_pool {
+            match SecurityLockSession::try_acquire(pool.as_ref()).await {
+                Ok(Some(session)) => Some(session),
+                Ok(None) => {
+                    tracing::debug!(target: "security", "其他实例持有安全巡检咨询锁，本轮跳过");
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(target: "security", %error, "获取安全巡检咨询锁失败，本轮跳过");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        self.tick_inner().await;
+        if let Some(session) = lock_session {
+            session.release().await;
+        }
+    }
+
+    async fn tick_inner(&mut self) {
         let now_instant = Instant::now();
         self.cooldown.prune(now_instant);
 
@@ -264,7 +345,9 @@ impl Runner {
                 draft.key_id.clone(),
                 draft.ip.clone(),
             );
-            if self.cooldown.is_cooling_down(&key, now_instant) || !seen_this_round.insert(key.clone()) {
+            if self.cooldown.is_cooling_down(&key, now_instant)
+                || !seen_this_round.insert(key.clone())
+            {
                 continue;
             }
             emitted_keys.push(key);
@@ -360,10 +443,11 @@ impl Runner {
     }
 
     async fn detect_ip_fail_spikes(&self) -> Result<Vec<EventDraft>, String> {
+        let sql = ip_fail_spike_sql();
         let binds = [BoundValue::U64(self.ip_fail_threshold)];
         let rows: Vec<IpFailRow> = self
             .clickhouse
-            .execute_bound_query(IP_FAIL_SPIKE_SQL, &binds)
+            .execute_bound_query(&sql, &binds)
             .await
             .map_err(|e| e.to_string())?;
         Ok(rows
@@ -396,7 +480,11 @@ impl Runner {
 /// # Errors
 ///
 /// 配置无效时返回错误。
-pub fn spawn(config: &SecurityConfig, clickhouse: Arc<ClickHouseClient>) -> anyhow::Result<()> {
+pub fn spawn(
+    config: &SecurityConfig,
+    clickhouse: Arc<ClickHouseClient>,
+    admin_pool: Option<Arc<PgPool>>,
+) -> anyhow::Result<()> {
     if !config.enabled {
         tracing::info!(target: "security", "安全规则任务已停用");
         return Ok(());
@@ -404,6 +492,7 @@ pub fn spawn(config: &SecurityConfig, clickhouse: Arc<ClickHouseClient>) -> anyh
     config.validate().map_err(anyhow::Error::msg)?;
     let runner = Runner {
         clickhouse,
+        admin_pool,
         key_spike_ratio: config.key_spike_ratio,
         ip_fail_threshold: config.ip_fail_threshold,
         cooldown: CooldownCache::new(COOLDOWN_TTL),
@@ -470,13 +559,17 @@ mod tests {
         assert!(KEY_SPIKE_SQL.contains("HAVING recent >= ?"));
 
         assert!(NEW_IP_SQL.contains("FROM security_agg_1h"));
-        assert!(NEW_IP_SQL.contains("window_start >= toStartOfHour(now(), 'UTC') - INTERVAL 7 DAY"));
+        assert!(
+            NEW_IP_SQL.contains("window_start >= toStartOfHour(now(), 'UTC') - INTERVAL 7 DAY")
+        );
         assert!(NEW_IP_SQL.contains("tenant_code != ''"));
         assert!(NEW_IP_SQL.contains("FROM request_logs FINAL"));
 
-        assert!(IP_FAIL_SPIKE_SQL.contains("FROM request_logs FINAL"));
-        assert!(IP_FAIL_SPIKE_SQL.contains("tenant_code != ''"));
-        assert!(IP_FAIL_SPIKE_SQL.contains("HAVING fails >= ?"));
+        let ip_fail_sql = ip_fail_spike_sql();
+        assert!(ip_fail_sql.contains("FROM request_logs FINAL"));
+        assert!(ip_fail_sql.contains("tenant_code != ''"));
+        assert!(ip_fail_sql.contains(SQL_IS_FAILURE));
+        assert!(ip_fail_sql.contains("HAVING fails >= ?"));
     }
 
     #[test]
@@ -495,5 +588,15 @@ mod tests {
         let v = serde_json::to_value(&row).expect("json");
         assert_eq!(v["type"], "new_ip");
         assert!(v.get("event_type").is_none());
+    }
+
+    #[test]
+    fn security_lock_key_is_distinct_from_alerting_and_slo() {
+        assert_eq!(SECURITY_LOCK_KEY.to_be_bytes(), *b"mzbrsec1");
+        assert_ne!(
+            SECURITY_LOCK_KEY,
+            crate::alerting::store::EVALUATION_LOCK_KEY
+        );
+        assert_ne!(SECURITY_LOCK_KEY, crate::slo::SLO_LOCK_KEY);
     }
 }

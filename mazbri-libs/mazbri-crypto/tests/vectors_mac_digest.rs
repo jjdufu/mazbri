@@ -1,8 +1,8 @@
 //! HMAC / SHA / BLAKE3 已知答案与注册表查询。
 
 use mazbri_crypto::{
-    require_mac_for, AlgorithmId, AlgorithmRegistry, CryptoError, Digest, DigestAlgorithm,
-    KeyPurpose, KeyRef, Mac, MacAlgorithm, SecurityClass,
+    AlgorithmId, AlgorithmRegistry, CryptoError, Digest, DigestAlgorithm, KeyPurpose, KeyRef, Mac,
+    MacAlgorithm, SecurityClass, require_mac_for,
 };
 
 fn unhex(s: &str) -> Vec<u8> {

@@ -68,10 +68,7 @@ impl StageSpan {
     }
 
     /// 以给定上下文为父节点记录（脱离请求 span 的异步任务用）。
-    pub fn record_with_parent(
-        self,
-        parent: &mazbri_core::trace_spans::OtelContext,
-    ) {
+    pub fn record_with_parent(self, parent: &mazbri_core::trace_spans::OtelContext) {
         let span = if self.failed {
             self.span
                 .attr("error_stage", self.stage)

@@ -5,6 +5,7 @@ use crate::config::{
     BillingReconciliationConfig, ReconAlertConfig, ReconScheduleConfig, ReconSourcesConfig,
 };
 use chrono::{DateTime, Utc};
+use mazbri_core::net::ssrf::SsrfChecker;
 use moka::future::Cache;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -74,8 +75,13 @@ impl BillingReconciliationRuntimeSettings {
         if self.default_scope_type.trim().is_empty() {
             return Err("default_scope_type must not be empty".to_string());
         }
+        crate::services::billing::parse_reconciliation_scope(
+            &self.default_scope_type,
+            &self.default_scope_id,
+        )
+        .map_err(|e| e.to_string())?;
         let url = self.alert.webhook_url.trim();
-        if self.alert.on_flagged && !url.is_empty() && url::Url::parse(url).is_err() {
+        if !url.is_empty() && url::Url::parse(url).is_err() {
             return Err("alert.webhook_url is not a valid URL".to_string());
         }
         Ok(())
@@ -161,6 +167,7 @@ impl BillingReconciliationSettingsCache {
     pub async fn save(
         &self,
         mut settings: BillingReconciliationRuntimeSettings,
+        ssrf_checker: &SsrfChecker,
     ) -> Result<BillingReconciliationRuntimeSettings, String> {
         // Preserve last_scheduled_run_at from DB (client cannot forge run history)
         // and preserve existing webhook_url when client submits unchanged masked placeholder.
@@ -168,6 +175,7 @@ impl BillingReconciliationSettingsCache {
         settings.last_scheduled_run_at = existing.last_scheduled_run_at;
         settings.schedule.interval_secs = settings.schedule.interval_secs.max(60);
         settings.default_scope_type = settings.default_scope_type.trim().to_string();
+        settings.default_scope_id = settings.default_scope_id.trim().to_string();
         let raw_webhook = settings.alert.webhook_url.trim().to_string();
         if crate::middleware::role_projection::is_masked_webhook_url(
             &raw_webhook,
@@ -178,6 +186,12 @@ impl BillingReconciliationSettingsCache {
             settings.alert.webhook_url = raw_webhook;
         }
         settings.validate()?;
+        if !settings.alert.webhook_url.is_empty() {
+            ssrf_checker
+                .validate_url(&settings.alert.webhook_url)
+                .await
+                .map_err(|e| format!("alert.webhook_url blocked by SSRF policy: {e}"))?;
+        }
 
         let value = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
         sqlx::query(
@@ -185,7 +199,15 @@ impl BillingReconciliationSettingsCache {
             INSERT INTO system_settings (key, value, description, category)
             VALUES ($1, $2, $3, $4)
             ON CONFLICT (key) DO UPDATE
-            SET value = $2, description = $3, category = $4, updated_at = NOW()
+            SET value = jsonb_set(
+                    $2,
+                    '{last_scheduled_run_at}',
+                    COALESCE(system_settings.value->'last_scheduled_run_at', 'null'::jsonb),
+                    true
+                ),
+                description = $3,
+                category = $4,
+                updated_at = NOW()
             ",
         )
         .bind(SETTINGS_KEY)
@@ -205,21 +227,30 @@ impl BillingReconciliationSettingsCache {
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn mark_scheduled_run(&self, at: DateTime<Utc>) -> Result<(), String> {
-        let mut settings = self.get().await;
-        settings.last_scheduled_run_at = Some(at);
-        let value = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
+        let mut initial =
+            BillingReconciliationRuntimeSettings::from_bootstrap(&self.bootstrap_defaults);
+        initial.last_scheduled_run_at = Some(at);
+        let initial_value = serde_json::to_value(&initial).map_err(|e| e.to_string())?;
+        let at_str = at.to_rfc3339();
         sqlx::query(
             r"
             INSERT INTO system_settings (key, value, description, category)
             VALUES ($1, $2, $3, $4)
             ON CONFLICT (key) DO UPDATE
-            SET value = $2, updated_at = NOW()
+            SET value = jsonb_set(
+                    COALESCE(system_settings.value, '{}'::jsonb),
+                    '{last_scheduled_run_at}',
+                    to_jsonb($5::text),
+                    true
+                ),
+                updated_at = NOW()
             ",
         )
         .bind(SETTINGS_KEY)
-        .bind(value)
+        .bind(initial_value)
         .bind("用量对账运行时配置（管理端可热更；bootstrap 仅默认值）")
         .bind(SETTINGS_CATEGORY)
+        .bind(at_str)
         .execute(self.admin_db.as_ref())
         .await
         .map_err(|e| format!("Failed to update last_scheduled_run_at: {e}"))?;

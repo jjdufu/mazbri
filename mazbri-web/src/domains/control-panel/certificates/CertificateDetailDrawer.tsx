@@ -118,6 +118,7 @@ export function CertificateDetailDrawer({
     validity_days: 365,
   });
   const [nextRenewalAt, setNextRenewalAt] = useState<string | null>(null);
+  const [autoRenewLoadError, setAutoRenewLoadError] = useState(false);
   const [savingAutoRenew, setSavingAutoRenew] = useState(false);
 
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
@@ -141,14 +142,18 @@ export function CertificateDetailDrawer({
         return;
       }
       setLoading(true);
+      setAutoRenewLoadError(false);
       try {
-        const [detail, autoCfg] = await Promise.all([
+        const [detail, autoCfgResult] = await Promise.all([
           fetchCertificateDetail(id),
-          getAutoRenewalConfig(id).catch(() => null),
+          getAutoRenewalConfig(id)
+            .then((cfg) => ({ ok: true as const, cfg }))
+            .catch(() => ({ ok: false as const, cfg: null })),
         ]);
         if (activeRequestIdRef.current !== reqId) return;
         setCert(detail);
-        if (autoCfg) {
+        if (autoCfgResult.ok && autoCfgResult.cfg) {
+          const autoCfg = autoCfgResult.cfg;
           const loaded = {
             enabled: autoCfg.enabled,
             threshold_days: autoCfg.threshold_days,
@@ -157,14 +162,9 @@ export function CertificateDetailDrawer({
           setAutoRenew(loaded);
           setAutoRenewBaseline(loaded);
           setNextRenewalAt(autoCfg.next_renewal_at);
+          setAutoRenewLoadError(false);
         } else {
-          const fallback = {
-            enabled: false,
-            threshold_days: 30,
-            validity_days: 365,
-          };
-          setAutoRenew(fallback);
-          setAutoRenewBaseline(fallback);
+          setAutoRenewLoadError(true);
           setNextRenewalAt(null);
         }
       } catch (error) {
@@ -268,7 +268,8 @@ export function CertificateDetailDrawer({
   };
 
   const handleSaveAutoRenewal = async () => {
-    if (!cert || authorizationDisabled || savingAutoRenew) return;
+    if (!cert || authorizationDisabled || autoRenewLoadError || savingAutoRenew)
+      return;
     if (
       autoRenew.enabled &&
       (autoRenew.threshold_days < 1 || autoRenew.threshold_days > 365)
@@ -614,7 +615,7 @@ export function CertificateDetailDrawer({
                   </Badge>
                   <Switch
                     checked={autoRenew.enabled}
-                    disabled={authorizationDisabled || isRevoked}
+                    disabled={authorizationDisabled || isRevoked || autoRenewLoadError}
                     onCheckedChange={(checked) =>
                       setAutoRenew((prev) => ({ ...prev, enabled: checked }))
                     }
@@ -623,6 +624,19 @@ export function CertificateDetailDrawer({
                 </div>
               }
             >
+              {autoRenewLoadError ? (
+                <div className="flex items-center justify-between gap-3 rounded-md border border-danger-border bg-danger-soft px-3 py-2 text-xs text-danger-fg">
+                  <span>{t("common.table.fetchFailed")}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => certId && void loadPublicData(certId)}
+                  >
+                    {t("common.refresh")}
+                  </Button>
+                </div>
+              ) : (
               <div className="space-y-2.5">
                 {autoRenew.enabled && (
                   <>
@@ -682,6 +696,7 @@ export function CertificateDetailDrawer({
                   </span>
                 </SettingRow>
               </div>
+              )}
             </DetailSection>
 
             {/* 3. Certificate PEM Files */}
@@ -835,6 +850,7 @@ export function CertificateDetailDrawer({
 
             {!authorizationDisabled &&
               !isRevoked &&
+              !autoRenewLoadError &&
               JSON.stringify(autoRenew) !==
                 JSON.stringify(autoRenewBaseline) && (
                 <StickySaveDock

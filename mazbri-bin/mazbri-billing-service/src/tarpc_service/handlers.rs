@@ -323,15 +323,18 @@ impl BillingServiceTrait for BillingTarpcService {
         };
         match self.billing_service.get_bill(tenant_id, bill_id).await {
             Ok(Some(bill_info)) => {
-                let items_res: Result<Vec<mazbri_rpc::billing::BillLineItem>, RpcError> =
-                    match self.billing_service.get_bill_items(tenant_id, bill_id).await {
-                        Ok(line_items) => line_items
-                            .iter()
-                            .enumerate()
-                            .map(|(i, item)| map_bill_line_item(i, item))
-                            .collect(),
-                        Err(e) => Err(billing_error_to_rpc(&e)),
-                    };
+                let items_res: Result<Vec<mazbri_rpc::billing::BillLineItem>, RpcError> = match self
+                    .billing_service
+                    .get_bill_items(tenant_id, bill_id)
+                    .await
+                {
+                    Ok(line_items) => line_items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| map_bill_line_item(i, item))
+                        .collect(),
+                    Err(e) => Err(billing_error_to_rpc(&e)),
+                };
                 match items_res.and_then(|items| map_bill_info_to_rpc(&bill_info, items)) {
                     Ok(bill) => GetBillResponse {
                         bill: Some(bill),
@@ -542,10 +545,7 @@ mod tests {
             micros_to_estimated_decimal(40).expect("40 micros = 0.000040 CNY"),
             Decimal::from_str("0.000040").expect("dec")
         );
-        assert_eq!(
-            micros_to_estimated_decimal(0).expect("zero"),
-            Decimal::ZERO
-        );
+        assert_eq!(micros_to_estimated_decimal(0).expect("zero"), Decimal::ZERO);
         assert!(micros_to_estimated_decimal(-1).is_err());
     }
 }

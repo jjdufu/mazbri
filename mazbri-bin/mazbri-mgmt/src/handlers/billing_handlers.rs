@@ -144,6 +144,9 @@ pub async fn update_bill_status(
         )
         .into_response());
     }
+    if let Err(response) = require_category(&state, &claims, Category::Finance).await {
+        return Ok(*response);
+    }
     let Ok(operator_id) = uuid::Uuid::parse_str(&claims.user_id) else {
         return Ok(ApiResponse::err(
             axum::http::StatusCode::BAD_REQUEST,
@@ -265,11 +268,8 @@ pub async fn create_adjustment(
         .into_response());
     };
     let client_ip = extract_client_ip(&headers, Some(addr));
-    let billing_service = mazbri_billing::BillingService::with_pgpool(
-        state.billing_db.clone(),
-        mazbri_billing::BillingServiceConfig::default(),
-    );
-    let transaction_id = billing_service
+    let transaction_id = state
+        .billing_service
         .create_adjustment(
             payload.tenant_id,
             payload.amount,
@@ -277,9 +277,21 @@ pub async fn create_adjustment(
             &payload.description,
         )
         .await
-        .map_err(|e| {
-            error!("Adjustment failed: {}", e);
-            svc::BillingError::Database
+        .map_err(|e| match e {
+            mazbri_billing::BillingError::AccountNotFound(id) => {
+                svc::BillingError::AccountNotFound(id)
+            }
+            mazbri_billing::BillingError::InsufficientBalance { .. } => {
+                svc::BillingError::InsufficientBalance(e.to_string())
+            }
+            mazbri_billing::BillingError::InvalidAmount(msg)
+            | mazbri_billing::BillingError::InvalidConfig(msg) => {
+                svc::BillingError::Validation(msg)
+            }
+            other => {
+                error!("Adjustment failed: {}", other);
+                svc::BillingError::Database
+            }
         })?;
     crate::services::billing::invalidate_tenant_balance_cache(&state.redis, payload.tenant_id)
         .await;
@@ -325,7 +337,7 @@ async fn generate_customer_bill(
         Err(error) => return Ok(Err(error.into_response())),
     };
     let bill_id =
-        svc::generate_bill(&state.billing_db, tenant_id, period_start, period_end).await?;
+        svc::generate_bill(&state.billing_service, tenant_id, period_start, period_end).await?;
     svc::snapshot_customer_bill_items(
         &state.billing_db,
         bill_id,
@@ -748,10 +760,13 @@ pub async fn update_reconciliation_settings(
         )
         .into_response());
     }
+    if let Err(response) = require_category(&state, &claims, Category::Finance).await {
+        return Ok(*response);
+    }
 
     let mut settings = state
         .billing_reconciliation_settings
-        .save(payload)
+        .save(payload, &state.ssrf_checker)
         .await
         .map_err(svc::BillingError::Validation)?;
     settings.alert.webhook_url = mask_webhook_url(&settings.alert.webhook_url);
@@ -967,18 +982,34 @@ pub async fn generate_bill_async(
         let scope_type = payload
             .upstream_scope_type
             .as_deref()
-            .map_or("supplier", str::trim);
-        let scope_id = payload
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("supplier")
+            .to_lowercase();
+        let scope_id = match payload
             .upstream_scope_id
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty())
-            .and_then(|v| Uuid::parse_str(v).ok());
+        {
+            Some(raw) => Some(Uuid::parse_str(raw).map_err(|_| {
+                svc::BillingError::Validation("upstream_scope_id must be a valid UUID".to_string())
+            })?),
+            None => None,
+        };
 
-        let scope = scope_id.map(|id| match scope_type {
-            "channel" => svc::UpstreamBillScope::channel(id),
-            _ => svc::UpstreamBillScope::supplier(id),
-        });
+        let scope = match scope_id {
+            Some(id) => match scope_type.as_str() {
+                "channel" => Some(svc::UpstreamBillScope::channel(id)),
+                "supplier" => Some(svc::UpstreamBillScope::supplier(id)),
+                _ => {
+                    return Err(svc::BillingError::Validation(
+                        "upstream_scope_type must be channel or supplier".to_string(),
+                    ));
+                }
+            },
+            None => None,
+        };
 
         let summary = svc::execute_upstream_billing_job(
             &state.billing_db,

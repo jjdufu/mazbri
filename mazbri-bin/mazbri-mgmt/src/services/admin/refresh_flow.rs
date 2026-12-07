@@ -11,7 +11,7 @@
 
 use crate::audit;
 use crate::error::ApiError;
-use crate::middleware::admin_token::{self, SessionBinding};
+use crate::middleware::admin_token::{self, SessionBinding, SessionEpochs};
 use crate::middleware::auth::AdminClaims;
 use crate::repositories::admin as repo;
 use crate::services::{PasswordPolicy, PasswordPolicyCache};
@@ -35,6 +35,10 @@ pub(crate) enum RefreshDenial {
     CredentialsChanged,
     /// 令牌签发后 MFA 状态发生变化（新绑定/重绑或再次完成验证）。
     MfaStateChanged,
+    /// 账号 MFA 已锁定，禁止刷新会话。
+    MfaLocked,
+    /// 安全吊销代变更（改密/禁用/MFA 重置或重绑/MFA 锁定/强制改密），禁止刷新。
+    SessionRevoked,
 }
 
 impl RefreshDenial {
@@ -47,6 +51,8 @@ impl RefreshDenial {
             Self::PasswordExpired => "password_expired",
             Self::CredentialsChanged => "credentials_changed",
             Self::MfaStateChanged => "mfa_state_changed",
+            Self::MfaLocked => "mfa_locked",
+            Self::SessionRevoked => "session_revoked",
         }
     }
 }
@@ -56,12 +62,13 @@ pub(crate) struct RefreshContext<'a> {
     pub password_policy: &'a PasswordPolicy,
     /// 刷新令牌签发时间（秒级 Unix 时间戳）。
     pub issued_at: i64,
+    /// 刷新令牌携带的安全吊销代。
+    pub claims_revoked_epoch: i64,
     pub now: DateTime<Utc>,
 }
 
 /// 按账号当前状态判定刷新令牌是否仍可使用。检查顺序与登录一致：
-/// 账号存在 → 启用 → 未锁定 → 无需改密 → 密码未过期，然后是刷新特有的
-/// "令牌签发后凭据/MFA 是否变化"。
+/// 账号存在 → 启用 → 未锁定 → MFA 未锁定 → 安全吊销代匹配 → 无需改密 → 密码未过期 → 凭据/MFA 未变化。
 pub(crate) fn evaluate_refresh_session<'u>(
     user: Option<&'u repo::AdminSessionStateRow>,
     ctx: &RefreshContext<'_>,
@@ -76,6 +83,12 @@ pub(crate) fn evaluate_refresh_session<'u>(
         && user.locked_until.is_some_and(|until| until > ctx.now)
     {
         return Err(RefreshDenial::AccountLocked);
+    }
+    if user.mfa_locked_until.is_some_and(|until| until > ctx.now) {
+        return Err(RefreshDenial::MfaLocked);
+    }
+    if user.revoked_epoch != ctx.claims_revoked_epoch {
+        return Err(RefreshDenial::SessionRevoked);
     }
     if user.force_password_reset {
         return Err(RefreshDenial::PasswordResetRequired);
@@ -149,6 +162,7 @@ pub async fn admin_refresh_token(
     let ctx = RefreshContext {
         password_policy: &password_policy,
         issued_at: claims.iat,
+        claims_revoked_epoch: claims.revoked_epoch,
         now: Utc::now(),
     };
     let user = match evaluate_refresh_session(user.as_ref(), &ctx) {
@@ -162,6 +176,7 @@ pub async fn admin_refresh_token(
             audit::set_failure_reason(denial.reason());
             audit::mark_security_event();
             crate::services::mfa::step_up::close_session(params.redis, &claims.sid).await;
+            let _ = crate::middleware::auth::unlock_session(params.redis, &claims.sid).await;
             return Err(ApiError::Unauthorized);
         }
     };
@@ -191,7 +206,10 @@ pub async fn admin_refresh_token(
         &user.username,
         &claims.user_id,
         &user.role,
-        user.auth_epoch,
+        SessionEpochs {
+            auth_epoch: user.auth_epoch,
+            revoked_epoch: user.revoked_epoch,
+        },
         &binding,
         params.jwt_secret,
         i64::saturating_from(jwt_expiration_secs),

@@ -1,15 +1,17 @@
-//! `mazbri-cert-service token derive`：从环境变量读主令牌，只写 stdout。
+//! `mazbri-cert-service` 轻量只读/工具子命令（`token derive`、`wait-deps`）。
 //!
 //! 不初始化 tracing，不读 bootstrap，不连数据库。镜像 ENTRYPOINT 会在前面注入
-//! `--bootstrap <PATH>`，这里跳过它再识别 `token`。
+//! `--bootstrap <PATH>`，这里跳过它再识别子命令。
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
+use std::time::Duration;
 
 use mazbri_core::cert_token::{
     DERIVED_CALLERS, MASTER_ENV, deployment_env_var, derive_service_token, resolve_derived_caller,
     validate_master,
 };
+use serde::Deserialize;
 
 const EXIT_MASTER: i32 = 1;
 const EXIT_USAGE: i32 = 2;
@@ -26,16 +28,176 @@ struct DeriveOpts {
     namespace: Option<String>,
 }
 
-/// 若 argv 在跳过 `--bootstrap` 之后以 `token` 开头，执行子命令并返回退出码。
+/// 若 argv 在跳过 `--bootstrap` 之后以 `token` 或 `wait-deps` 开头，执行子命令并返回退出码。
 /// 否则返回 `None`，由服务正常启动。
-#[must_use]
-pub fn maybe_run() -> Option<i32> {
+pub async fn maybe_run() -> Option<i32> {
     let args: Vec<OsString> = std::env::args_os().collect();
+    let rest = strip_bootstrap(&args);
+    if rest.first().and_then(|arg| arg.to_str()) == Some("wait-deps") {
+        let token = std::env::var(MASTER_ENV).ok();
+        let mut stderr = std::io::stderr().lock();
+        return Some(run_wait_deps(&rest[1..], token.as_deref(), &mut stderr).await);
+    }
     let master = std::env::var(MASTER_ENV).ok();
     let terminal = std::io::stdout().is_terminal();
     let mut stdout = std::io::stdout().lock();
     let mut stderr = std::io::stderr().lock();
     dispatch(&args, master.as_deref(), terminal, &mut stdout, &mut stderr)
+}
+
+#[derive(Debug, Deserialize)]
+struct NodeEntry {
+    service_name: String,
+    #[serde(default)]
+    health_check_url: Option<String>,
+}
+
+/// 从 `GET /nodes` JSON 响应中提取指定服务且协议为 `http://` 或 `https://` 的健康检查 URL。
+///
+/// # Errors
+///
+/// JSON 反序列化失败时返回错误。
+pub fn extract_service_health_urls(body: &str, service: &str) -> Result<Vec<String>, String> {
+    let nodes: Vec<NodeEntry> =
+        serde_json::from_str(body).map_err(|e| format!("解析 /nodes JSON 失败: {e}"))?;
+    let mut urls = Vec::new();
+    for node in nodes {
+        if node.service_name != service {
+            continue;
+        }
+        if let Some(url) = node.health_check_url {
+            let trimmed = url.trim();
+            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                urls.push(trimmed.to_string());
+            }
+        }
+    }
+    Ok(urls)
+}
+
+struct WaitDepsCheckOpts {
+    cert_url: String,
+    service: String,
+    timeout_secs: u64,
+}
+
+fn parse_wait_deps_check(args: &[OsString]) -> Result<WaitDepsCheckOpts, String> {
+    let mut cert_url = std::env::var("MAZBRI_CERT_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://mazbri-cert:8888".to_string());
+    let mut service: Option<String> = None;
+    let mut timeout_secs: u64 = 5;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let text = arg.to_str().ok_or_else(|| "参数不是 UTF-8".to_string())?;
+        match text {
+            "--cert-url" => cert_url = next_value(&mut iter, "--cert-url")?.trim().to_string(),
+            "--service" => service = Some(next_value(&mut iter, "--service")?.trim().to_string()),
+            "--timeout" => {
+                let raw = next_value(&mut iter, "--timeout")?;
+                timeout_secs = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("非法 --timeout: {raw}"))?
+                    .clamp(1, 60);
+            }
+            _ if let Some(val) = text.strip_prefix("--cert-url=") => {
+                cert_url = val.trim().to_string();
+            }
+            _ if let Some(val) = text.strip_prefix("--service=") => {
+                service = Some(val.trim().to_string());
+            }
+            _ if let Some(val) = text.strip_prefix("--timeout=") => {
+                timeout_secs = val
+                    .parse::<u64>()
+                    .map_err(|_| format!("非法 --timeout: {val}"))?
+                    .clamp(1, 60);
+            }
+            other => return Err(format!("未知参数: {other}")),
+        }
+    }
+    if !cert_url.starts_with("http://") && !cert_url.starts_with("https://") {
+        return Err(format!(
+            "--cert-url 必须以 http:// 或 https:// 开头: {cert_url}"
+        ));
+    }
+    let service = service
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少必需参数 --service".to_string())?;
+    Ok(WaitDepsCheckOpts {
+        cert_url: cert_url.trim_end_matches('/').to_string(),
+        service,
+        timeout_secs,
+    })
+}
+
+async fn run_wait_deps(args: &[OsString], token: Option<&str>, stderr: &mut dyn Write) -> i32 {
+    if args.first().and_then(|arg| arg.to_str()) != Some("check") {
+        let _ = writeln!(
+            stderr,
+            "用法: mazbri-cert-service wait-deps check --cert-url <URL> --service <NAME> [--timeout <SECS>]"
+        );
+        return EXIT_USAGE;
+    }
+    let opts = match parse_wait_deps_check(&args[1..]) {
+        Ok(opts) => opts,
+        Err(msg) => {
+            let _ = writeln!(stderr, "{msg}");
+            return EXIT_USAGE;
+        }
+    };
+    let Some(token) = token.map(str::trim).filter(|s| !s.is_empty()) else {
+        let _ = writeln!(stderr, "缺少必需的环境变量: {MASTER_ENV}");
+        return EXIT_USAGE;
+    };
+    match check_service_ready(&opts.cert_url, token, &opts.service, opts.timeout_secs).await {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(err) => {
+            let _ = writeln!(stderr, "{err}");
+            1
+        }
+    }
+}
+
+/// 查询 `<cert_url>/nodes`（兼容 `http://`/`https://`）并探测目标服务任一节点健康检查返回 200。
+///
+/// # Errors
+///
+/// HTTP 客户端初始化失败、请求失败或 `/nodes` JSON 无效时返回错误。
+pub async fn check_service_ready(
+    cert_url: &str,
+    token: &str,
+    service: &str,
+    timeout_secs: u64,
+) -> Result<bool, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs.clamp(1, 60)))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+    let nodes_url = format!("{}/nodes", cert_url.trim_end_matches('/'));
+    let resp = client
+        .get(&nodes_url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("请求 {nodes_url} 失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GET {nodes_url} 返回非 2xx: {}", resp.status()));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取 /nodes 响应体失败: {e}"))?;
+    let urls = extract_service_health_urls(&body, service)?;
+    for url in urls {
+        if let Ok(health_resp) = client.get(&url).send().await
+            && health_resp.status() == reqwest::StatusCode::OK
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 供测试注入参数和输出。`args` 含 argv0。
@@ -374,5 +536,61 @@ mod tests {
         assert!(stderr.contains("敏感"), "{stderr}");
         let stdout = String::from_utf8(stdout).expect("stdout");
         assert!(stdout.starts_with("MAZBRI_CERT_TOKEN_WAIT_DEPS="));
+    }
+
+    #[test]
+    fn wait_deps_parses_nodes_json_for_http_and_https_urls() {
+        let body = r#"[
+            {"service_name":"mazbri-auth","health_check_url":"http://10.0.0.1:9000/health"},
+            {"service_name":"mazbri-auth","health_check_url":"https://10.0.0.2:9000/ready"},
+            {"service_name":"mazbri-auth","health_check_url":"ftp://10.0.0.3/bad"},
+            {"service_name":"mazbri-auth","health_check_url":null},
+            {"service_name":"mazbri-bypass","health_check_url":"http://10.0.0.4:9000/health"}
+        ]"#;
+        let urls = extract_service_health_urls(body, "mazbri-auth").expect("parse");
+        assert_eq!(
+            urls,
+            vec![
+                "http://10.0.0.1:9000/health".to_string(),
+                "https://10.0.0.2:9000/ready".to_string(),
+            ]
+        );
+        assert!(extract_service_health_urls("not json", "mazbri-auth").is_err());
+    }
+
+    #[tokio::test]
+    async fn wait_deps_check_service_ready_probes_mock_cert_and_node() {
+        use axum::{Json, Router, http::StatusCode, routing::get};
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let health_url = format!("http://{addr}/health");
+        let app = Router::new()
+            .route(
+                "/nodes",
+                get(move || {
+                    let hu = health_url.clone();
+                    async move {
+                        Json(serde_json::json!([
+                            {"service_name": "mazbri-bypass", "health_check_url": hu}
+                        ]))
+                    }
+                }),
+            )
+            .route("/health", get(|| async { StatusCode::OK }));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let ok = check_service_ready(&format!("http://{addr}"), "tok", "mazbri-bypass", 3)
+            .await
+            .expect("check");
+        assert!(ok);
+        let missing = check_service_ready(&format!("http://{addr}"), "tok", "mazbri-auth", 3)
+            .await
+            .expect("check");
+        assert!(!missing);
+        server.abort();
     }
 }

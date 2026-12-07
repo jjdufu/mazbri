@@ -22,6 +22,10 @@ import { downloadCsv, generateCsv } from "@/utils/csv";
 import { getRoleLabel } from "@/utils/display-labels";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { isAdminRole } from "@/utils/ops/roles";
 import { logger } from "@/utils/sys/logger";
@@ -65,28 +69,35 @@ export function UsersPage() {
   const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null);
   const [batchDeleteIds, setBatchDeleteIds] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const listReq = useAbortableRequest();
 
   const loadData = useCallback(async () => {
+    const { signal, isCurrent } = listReq.begin();
     setLoading(true);
     try {
-      const res = await fetchAdminList({
-        page,
-        page_size: pageSize,
-        q: appliedQ || undefined,
-        filters:
-          listFilters.length > 0
-            ? encodeFilters(listFilters).filters
-            : undefined,
-      });
+      const res = await fetchAdminList(
+        {
+          page,
+          page_size: pageSize,
+          q: appliedQ || undefined,
+          filters:
+            listFilters.length > 0
+              ? encodeFilters(listFilters).filters
+              : undefined,
+        },
+        signal,
+      );
+      if (!isCurrent()) return;
       setRows(res.items ?? []);
       setTotal(res.total ?? 0);
       setSelectedIds([]);
     } catch (error) {
+      if (isRequestCancelled(error)) return;
       logger.error("Failed to fetch admin list:", error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [page, pageSize, appliedQ, listFilters]);
+  }, [listReq, page, pageSize, appliedQ, listFilters]);
 
   useEffect(() => {
     void loadData();

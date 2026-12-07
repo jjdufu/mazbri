@@ -81,7 +81,10 @@ fn expect_raw_key(key: &KeyRef, expected_len: usize) -> Result<&[u8], CryptoErro
 
 fn expect_nonce(nonce: &[u8]) -> Result<[u8; AEAD_NONCE_LEN], CryptoError> {
     nonce.try_into().map_err(|_| CryptoError::InvalidNonce {
-        reason: format!("AEAD nonce must be {AEAD_NONCE_LEN} bytes, got {}", nonce.len()),
+        reason: format!(
+            "AEAD nonce must be {AEAD_NONCE_LEN} bytes, got {}",
+            nonce.len()
+        ),
     })
 }
 
@@ -114,34 +117,25 @@ impl AeadSeal for AeadAlgorithm {
         };
         match self {
             Self::Aes128Gcm => {
-                let cipher = Aes128Gcm::new_from_slice(key_bytes).map_err(|_| {
-                    CryptoError::InvalidKey {
+                let cipher =
+                    Aes128Gcm::new_from_slice(key_bytes).map_err(|_| CryptoError::InvalidKey {
                         reason: "aes-128-gcm key init failed".to_owned(),
-                    }
-                })?;
-                cipher
-                    .encrypt(&nonce_ga, payload)
-                    .map_err(map_aead_encrypt)
+                    })?;
+                cipher.encrypt(&nonce_ga, payload).map_err(map_aead_encrypt)
             }
             Self::Aes192Gcm => {
-                let cipher = Aes192Gcm::new_from_slice(key_bytes).map_err(|_| {
-                    CryptoError::InvalidKey {
+                let cipher =
+                    Aes192Gcm::new_from_slice(key_bytes).map_err(|_| CryptoError::InvalidKey {
                         reason: "aes-192-gcm key init failed".to_owned(),
-                    }
-                })?;
-                cipher
-                    .encrypt(&nonce_ga, payload)
-                    .map_err(map_aead_encrypt)
+                    })?;
+                cipher.encrypt(&nonce_ga, payload).map_err(map_aead_encrypt)
             }
             Self::Aes256Gcm => {
-                let cipher = Aes256Gcm::new_from_slice(key_bytes).map_err(|_| {
-                    CryptoError::InvalidKey {
+                let cipher =
+                    Aes256Gcm::new_from_slice(key_bytes).map_err(|_| CryptoError::InvalidKey {
                         reason: "aes-256-gcm key init failed".to_owned(),
-                    }
-                })?;
-                cipher
-                    .encrypt(&nonce_ga, payload)
-                    .map_err(map_aead_encrypt)
+                    })?;
+                cipher.encrypt(&nonce_ga, payload).map_err(map_aead_encrypt)
             }
             Self::Chacha20Poly1305 => {
                 let cipher = ChaCha20Poly1305::new_from_slice(key_bytes).map_err(|_| {
@@ -149,14 +143,12 @@ impl AeadSeal for AeadAlgorithm {
                         reason: "chacha20-poly1305 key init failed".to_owned(),
                     }
                 })?;
-                cipher
-                    .encrypt(&nonce_ga, payload)
-                    .map_err(|e| {
-                        let _ = e;
-                        CryptoError::OperationFailed {
-                            reason: "AEAD encrypt failed".to_owned(),
-                        }
-                    })
+                cipher.encrypt(&nonce_ga, payload).map_err(|e| {
+                    let _ = e;
+                    CryptoError::OperationFailed {
+                        reason: "AEAD encrypt failed".to_owned(),
+                    }
+                })
             }
         }
     }
@@ -170,9 +162,7 @@ impl AeadSeal for AeadAlgorithm {
     ) -> Result<Vec<u8>, CryptoError> {
         if ciphertext.len() < AEAD_TAG_LEN {
             return Err(CryptoError::InvalidInput {
-                reason: format!(
-                    "ciphertext shorter than tag ({AEAD_TAG_LEN} bytes)"
-                ),
+                reason: format!("ciphertext shorter than tag ({AEAD_TAG_LEN} bytes)"),
             });
         }
         let key_bytes = expect_raw_key(key, self.key_len())?;
@@ -184,34 +174,25 @@ impl AeadSeal for AeadAlgorithm {
         };
         match self {
             Self::Aes128Gcm => {
-                let cipher = Aes128Gcm::new_from_slice(key_bytes).map_err(|_| {
-                    CryptoError::InvalidKey {
+                let cipher =
+                    Aes128Gcm::new_from_slice(key_bytes).map_err(|_| CryptoError::InvalidKey {
                         reason: "aes-128-gcm key init failed".to_owned(),
-                    }
-                })?;
-                cipher
-                    .decrypt(&nonce_ga, payload)
-                    .map_err(map_aead_decrypt)
+                    })?;
+                cipher.decrypt(&nonce_ga, payload).map_err(map_aead_decrypt)
             }
             Self::Aes192Gcm => {
-                let cipher = Aes192Gcm::new_from_slice(key_bytes).map_err(|_| {
-                    CryptoError::InvalidKey {
+                let cipher =
+                    Aes192Gcm::new_from_slice(key_bytes).map_err(|_| CryptoError::InvalidKey {
                         reason: "aes-192-gcm key init failed".to_owned(),
-                    }
-                })?;
-                cipher
-                    .decrypt(&nonce_ga, payload)
-                    .map_err(map_aead_decrypt)
+                    })?;
+                cipher.decrypt(&nonce_ga, payload).map_err(map_aead_decrypt)
             }
             Self::Aes256Gcm => {
-                let cipher = Aes256Gcm::new_from_slice(key_bytes).map_err(|_| {
-                    CryptoError::InvalidKey {
+                let cipher =
+                    Aes256Gcm::new_from_slice(key_bytes).map_err(|_| CryptoError::InvalidKey {
                         reason: "aes-256-gcm key init failed".to_owned(),
-                    }
-                })?;
-                cipher
-                    .decrypt(&nonce_ga, payload)
-                    .map_err(map_aead_decrypt)
+                    })?;
+                cipher.decrypt(&nonce_ga, payload).map_err(map_aead_decrypt)
             }
             Self::Chacha20Poly1305 => {
                 let cipher = ChaCha20Poly1305::new_from_slice(key_bytes).map_err(|_| {
@@ -219,12 +200,10 @@ impl AeadSeal for AeadAlgorithm {
                         reason: "chacha20-poly1305 key init failed".to_owned(),
                     }
                 })?;
-                cipher
-                    .decrypt(&nonce_ga, payload)
-                    .map_err(|e| {
-                        let _ = e;
-                        CryptoError::AuthenticationFailed
-                    })
+                cipher.decrypt(&nonce_ga, payload).map_err(|e| {
+                    let _ = e;
+                    CryptoError::AuthenticationFailed
+                })
             }
         }
     }

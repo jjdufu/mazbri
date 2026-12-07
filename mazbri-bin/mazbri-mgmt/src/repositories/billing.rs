@@ -239,12 +239,14 @@ pub async fn delete_bill(
     pool: &PgPool,
     bill_id: uuid::Uuid,
 ) -> Result<Option<uuid::Uuid>, sqlx::Error> {
-    sqlx::query_scalar::<_, uuid::Uuid>("DELETE FROM bills WHERE id = $1 RETURNING id")
-        .bind(bill_id)
-        .fetch_optional(pool)
-        .await
+    sqlx::query_scalar::<_, uuid::Uuid>(
+        "DELETE FROM bills WHERE id = $1 AND status IN ('pending', 'cancelled') RETURNING id",
+    )
+    .bind(bill_id)
+    .fetch_optional(pool)
+    .await
 }
-/// Returns true if a row was updated.
+/// Returns true if a row was updated (CAS on `expected_status`).
 ///
 /// # Errors
 ///
@@ -253,17 +255,19 @@ pub async fn update_bill_status(
     pool: &PgPool,
     bill_id: uuid::Uuid,
     status: &str,
+    expected_status: &str,
     paid_at: Option<DateTime<Utc>>,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "UPDATE bills
          SET status = $2,
-             paid_at = $3,
+             paid_at = $4,
              updated_at = NOW()
-         WHERE id = $1",
+         WHERE id = $1 AND status = $3",
     )
     .bind(bill_id)
     .bind(status)
+    .bind(expected_status)
     .bind(paid_at)
     .execute(pool)
     .await?;
@@ -358,19 +362,25 @@ pub async fn list_accounts(
     tenant_id: Option<uuid::Uuid>,
     status: Option<&str>,
     cursor_created_at: Option<DateTime<Utc>>,
+    cursor_id: Option<uuid::Uuid>,
     limit: i64,
 ) -> Result<Vec<AccountRow>, sqlx::Error> {
     sqlx::query_as(
-            "SELECT id, tenant_id, status, balance, credit_limit, available_balance, created_at, updated_at \
-         FROM tenant_accounts WHERE ($1::uuid IS NULL OR tenant_id = $1) AND ($2::text IS NULL OR status = $2) \
-         AND ($3::timestamptz IS NULL OR created_at < $3) ORDER BY created_at DESC LIMIT $4",
-        )
-        .bind(tenant_id)
-        .bind(status)
-        .bind(cursor_created_at)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
+        "SELECT id, tenant_id, status, balance, credit_limit, available_balance, created_at, updated_at \
+         FROM tenant_accounts \
+         WHERE ($1::uuid IS NULL OR tenant_id = $1) \
+           AND ($2::text IS NULL OR status = $2) \
+           AND ($3::timestamptz IS NULL OR (created_at, id) < ($3, $4)) \
+         ORDER BY created_at DESC, id DESC \
+         LIMIT $5",
+    )
+    .bind(tenant_id)
+    .bind(status)
+    .bind(cursor_created_at)
+    .bind(cursor_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -604,24 +614,26 @@ pub async fn list_billing_adjustments(
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn last_bill_generated_at(
-    pool: &PgPool,
-) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+pub async fn last_bill_generated_at(pool: &PgPool) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     sqlx::query_scalar("SELECT MAX(created_at) FROM bills")
         .fetch_one(pool)
         .await
 }
 
-/// 尚未被任何未取消账单账期覆盖的应计用量合计。
+/// 尚未被任何未取消账单账期覆盖的应计用量合计（限制近 2 个自然月分区下界）。
 ///
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn unbilled_usage_amount(pool: &PgPool) -> Result<Decimal, sqlx::Error> {
+pub async fn unbilled_usage_amount(
+    pool: &PgPool,
+    since: DateTime<Utc>,
+) -> Result<Decimal, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT COALESCE(SUM(ur.billable_amount), 0)::numeric
          FROM usage_records ur
-         WHERE ur.charge_status = 'charged'
+         WHERE ur.recorded_at >= $1
+           AND ur.charge_status = 'charged'
            AND ur.billable_amount > 0
            AND NOT EXISTS (
                SELECT 1 FROM bills b
@@ -632,6 +644,7 @@ pub async fn unbilled_usage_amount(pool: &PgPool) -> Result<Decimal, sqlx::Error
                  AND ur.recorded_at < b.billing_period_end
            )",
     )
+    .bind(since)
     .fetch_one(pool)
     .await
 }
@@ -679,45 +692,106 @@ pub async fn sum_usage_billable_amount_scoped(
     .await
 }
 
-/// Sum of `bill_items.total` for active customer bills overlapping `[day_start, day_end)`.
+/// Scoped sum of `ledger_entries.amount` (`entry_type = 'CHARGE'`) in `[day_start, day_end)`.
+/// When `product_id` is specified, joins `usage_records` on `interaction_event_id = event_id`
+/// with same-day `recorded_at` partition bounds to filter by `product_id`.
 ///
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn sum_bill_items_total_for_day(
-    pool: &PgPool,
-    day_start: DateTime<Utc>,
-    day_end: DateTime<Utc>,
-) -> Result<Decimal, sqlx::Error> {
-    sum_bill_items_total_for_day_scoped(pool, day_start, day_end, None).await
-}
-
-/// Scoped sum of `bill_items.total` for active customer bills overlapping `[day_start, day_end)`.
-///
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn sum_bill_items_total_for_day_scoped(
+pub async fn sum_ledger_charge_amount_scoped(
     pool: &PgPool,
     day_start: DateTime<Utc>,
     day_end: DateTime<Utc>,
     tenant_id: Option<uuid::Uuid>,
+    product_id: Option<&str>,
 ) -> Result<Decimal, sqlx::Error> {
-    sqlx::query_scalar(
+    if let Some(pid) = product_id {
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(le.amount), 0)::numeric
+             FROM ledger_entries le
+             INNER JOIN usage_records ur
+               ON ur.event_id = le.interaction_event_id
+              AND ur.recorded_at >= $1
+              AND ur.recorded_at < $2
+             WHERE le.entry_type = 'CHARGE'
+               AND le.created_at >= $1
+               AND le.created_at < $2
+               AND ($3::uuid IS NULL OR le.tenant_id = $3)
+               AND ur.product_id = $4",
+        )
+        .bind(day_start)
+        .bind(day_end)
+        .bind(tenant_id)
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+    } else {
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount), 0)::numeric
+             FROM ledger_entries
+             WHERE entry_type = 'CHARGE'
+               AND created_at >= $1
+               AND created_at < $2
+               AND ($3::uuid IS NULL OR tenant_id = $3)",
+        )
+        .bind(day_start)
+        .bind(day_end)
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+    }
+}
+
+/// Scoped sum of `bill_items.total` for active customer bills matching the exact complete billing
+/// period `[period_start, period_end)` (never compares single-day usage against a whole monthly bill).
+///
+/// # Errors
+///
+/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+pub async fn sum_bill_items_total_for_exact_period_scoped(
+    pool: &PgPool,
+    period_start: DateTime<Utc>,
+    period_end: DateTime<Utc>,
+    tenant_id: Option<uuid::Uuid>,
+    product_id: Option<&str>,
+) -> Result<Option<Decimal>, sqlx::Error> {
+    let has_exact_bill: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM bills b
+             WHERE b.bill_kind = 'customer'
+               AND b.status <> 'cancelled'
+               AND b.billing_period_start = $1
+               AND b.billing_period_end = $2
+               AND ($3::uuid IS NULL OR b.tenant_id = $3)
+         )",
+    )
+    .bind(period_start)
+    .bind(period_end)
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await?;
+    if !has_exact_bill {
+        return Ok(None);
+    }
+    let total: Decimal = sqlx::query_scalar(
         "SELECT COALESCE(SUM(bi.total), 0)::numeric
          FROM bill_items bi
          INNER JOIN bills b ON b.id = bi.bill_id
          WHERE b.bill_kind = 'customer'
            AND b.status <> 'cancelled'
-           AND b.billing_period_start < $2
-           AND b.billing_period_end > $1
-           AND ($3::uuid IS NULL OR b.tenant_id = $3)",
+           AND b.billing_period_start = $1
+           AND b.billing_period_end = $2
+           AND ($3::uuid IS NULL OR b.tenant_id = $3)
+           AND ($4::text IS NULL OR bi.metadata->>'product_id' = $4)",
     )
-    .bind(day_start)
-    .bind(day_end)
+    .bind(period_start)
+    .bind(period_end)
     .bind(tenant_id)
+    .bind(product_id)
     .fetch_one(pool)
-    .await
+    .await?;
+    Ok(Some(total))
 }
 
 /// Open (flagged/acknowledged) discrepancies overlapping [from, to] dates.

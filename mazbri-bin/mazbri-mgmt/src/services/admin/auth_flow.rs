@@ -1,8 +1,13 @@
 use crate::audit::{self, AuditAction, AuditService, user_audit};
 use crate::error::ApiError;
 use crate::handlers::types::{AdminLoginRequest, AdminLogoutRequest, AdminUser};
-use crate::middleware::admin_token::{self, SessionBinding, TokenKind, TokenSubject};
-use crate::middleware::auth::{AdminClaims, ROLE_SUPER_ADMIN, revoke_jti};
+use crate::middleware::admin_token::{
+    self, SessionBinding, SessionEpochs, TokenKind, TokenSubject,
+};
+use crate::middleware::auth::{
+    AdminClaims, ROLE_SUPER_ADMIN, invalidate_admin_subject_state, is_session_locked, lock_session,
+    revoke_jti, unlock_session,
+};
 use crate::repositories::admin as repo;
 use crate::services::{MfaSettings, MfaSettingsCache, PasswordPolicy, PasswordPolicyCache};
 use chrono::Utc;
@@ -10,6 +15,7 @@ use mazbri_core::num::SaturatingFrom;
 use mazbri_core::panic_policy::spawn_blocking_recoverable;
 use mazbri_core::redis::RedisClient;
 use sqlx::PgPool;
+use std::sync::OnceLock;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -142,13 +148,109 @@ async fn clear_user_ip_login_failures(
     }
 }
 
+fn cred_verify_sid_key(scope: &str, sid: &str) -> String {
+    format!("cred_fail:{scope}:sid:{sid}")
+}
+
+fn cred_verify_ip_key(scope: &str, ip: &str) -> String {
+    format!("cred_fail:{scope}:ip:{ip}")
+}
+
+/// 改密 / 首次改密 / MFA 绑定验密按 `sid`/IP Redis 失败节流（覆盖 `R_ADMIN`）。
+pub(crate) async fn check_credential_verify_rate_limit(
+    redis: &RedisClient,
+    scope: &str,
+    sid: &str,
+    client_ip: Option<&str>,
+) -> Result<(), ApiError> {
+    let mut keys = Vec::with_capacity(2);
+    if !sid.trim().is_empty() {
+        keys.push(cred_verify_sid_key(scope, sid.trim()));
+    }
+    if let Some(ip) = client_ip.map(str::trim).filter(|s| !s.is_empty()) {
+        keys.push(cred_verify_ip_key(scope, ip));
+    }
+    for key in keys {
+        let count = read_counter(redis, &key).await;
+        if count >= LOGIN_IP_MAX_FAILURES {
+            let retry_after = redis
+                .ttl(&key)
+                .await
+                .ok()
+                .and_then(|secs| (secs > 0).then(|| u64::saturating_from(secs)))
+                .unwrap_or(LOGIN_IP_WINDOW_SECS);
+            audit::set_failure_reason("rate_limited");
+            audit::mark_security_event();
+            return Err(ApiError::rate_limited(retry_after));
+        }
+    }
+    Ok(())
+}
+
+/// 记录改密 / MFA 绑定验密失败计数（所有角色含 `R_ADMIN` 均计入）。
+pub(crate) async fn record_credential_verify_failure(
+    redis: &RedisClient,
+    scope: &str,
+    sid: &str,
+    client_ip: Option<&str>,
+) {
+    let ttl_arg = LOGIN_IP_WINDOW_SECS.to_string();
+    let mut keys = Vec::with_capacity(2);
+    if !sid.trim().is_empty() {
+        keys.push(cred_verify_sid_key(scope, sid.trim()));
+    }
+    if let Some(ip) = client_ip.map(str::trim).filter(|s| !s.is_empty()) {
+        keys.push(cred_verify_ip_key(scope, ip));
+    }
+    for key in keys {
+        if let Err(error) = redis
+            .eval_i64(INCR_WITH_TTL_LUA, &[key], std::slice::from_ref(&ttl_arg))
+            .await
+        {
+            warn!("Failed to increment Redis credential verify failure counter: {error}");
+        }
+    }
+}
+
+/// 验密成功后清理按 `sid` 的失败计数。
+pub(crate) async fn clear_credential_verify_failures(redis: &RedisClient, scope: &str, sid: &str) {
+    if sid.trim().is_empty() {
+        return;
+    }
+    if let Err(error) = redis.del(&cred_verify_sid_key(scope, sid.trim())).await {
+        warn!("Failed to clear Redis credential verify failure counter: {error}");
+    }
+}
+
+/// 进程内惰性生成的真实 Argon2id 伪哈希，用于不存在/禁用/锁定账号的等时校验以防止账号枚举。
+fn dummy_login_password_hash() -> String {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY
+        .get_or_init(|| {
+            use argon2::{Argon2, PasswordHasher};
+            let params = mazbri_auth::argon2_params()
+                .unwrap_or_else(|_| argon2::Params::default());
+            let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+            argon2
+                .hash_password(b"mazbri-dummy-login-anti-enum-password")
+                .map_or_else(
+                    |_| "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
+                    |h| h.to_string(),
+                )
+        })
+        .clone()
+}
+
 /// 签发正式访问令牌（`token_type = "access"`）。
-#[expect(clippy::too_many_arguments, reason = "JWT issuance binds identity, epoch, session, and TTL")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "JWT issuance binds identity, epochs, session, and TTL"
+)]
 pub(crate) fn generate_admin_jwt(
     username: &str,
     user_id: &str,
     role: &str,
-    auth_epoch: i64,
+    epochs: SessionEpochs,
     binding: &SessionBinding,
     jwt_secret: &str,
     expiration_secs: i64,
@@ -164,7 +266,8 @@ pub(crate) fn generate_admin_jwt(
             username,
             user_id,
             role,
-            auth_epoch,
+            auth_epoch: epochs.auth_epoch,
+            revoked_epoch: epochs.revoked_epoch,
             binding,
         },
         jwt_secret,
@@ -176,7 +279,7 @@ pub(crate) fn issue_refresh_token(
     username: &str,
     user_id: &str,
     role: &str,
-    auth_epoch: i64,
+    epochs: SessionEpochs,
     binding: &SessionBinding,
     jwt_secret: &str,
     issued_at: i64,
@@ -194,7 +297,8 @@ pub(crate) fn issue_refresh_token(
             username,
             user_id,
             role,
-            auth_epoch,
+            auth_epoch: epochs.auth_epoch,
+            revoked_epoch: epochs.revoked_epoch,
             binding,
         },
         jwt_secret,
@@ -208,7 +312,7 @@ pub(crate) fn issue_stage_token(
     username: &str,
     user_id: uuid::Uuid,
     role: &str,
-    auth_epoch: i64,
+    epochs: SessionEpochs,
     binding: &SessionBinding,
     jwt_secret: &str,
 ) -> Result<String, ApiError> {
@@ -219,7 +323,8 @@ pub(crate) fn issue_stage_token(
             username,
             user_id: &user_id,
             role,
-            auth_epoch,
+            auth_epoch: epochs.auth_epoch,
+            revoked_epoch: epochs.revoked_epoch,
             binding,
         },
         jwt_secret,
@@ -285,6 +390,7 @@ async fn handle_failed_login(
         .locked_until
         .is_some_and(|locked_until| locked_until > Utc::now())
     {
+        invalidate_admin_subject_state(redis, user_id).await;
         warn!(
             "User {} locked after {} failed login attempts",
             username, updated.login_attempts
@@ -310,7 +416,10 @@ pub(crate) fn determine_mfa(
     let username = user_row.username.as_str();
     let role = user_row.role.as_str();
     let user_id = user_row.id;
-    let auth_epoch = user_row.auth_epoch;
+    let epochs = SessionEpochs {
+        auth_epoch: user_row.auth_epoch,
+        revoked_epoch: user_row.revoked_epoch,
+    };
     let totp_digits = mfa_settings.totp_digits;
     if user_row.mfa.mfa_enabled {
         if let Some(mfa_lock_until) = user_row.mfa_locked_until
@@ -327,7 +436,7 @@ pub(crate) fn determine_mfa(
             username,
             user_id,
             role,
-            auth_epoch,
+            epochs,
             binding,
             jwt_secret,
         )?;
@@ -345,7 +454,7 @@ pub(crate) fn determine_mfa(
             username,
             user_id,
             role,
-            auth_epoch,
+            epochs,
             binding,
             jwt_secret,
         )?;
@@ -368,7 +477,7 @@ struct GenerateLoginResponseParams<'a> {
     username: &'a str,
     user_id: uuid::Uuid,
     role: &'a str,
-    auth_epoch: i64,
+    epochs: SessionEpochs,
     created_at: &'a str,
     binding: &'a SessionBinding,
     jwt_secret: &'a str,
@@ -386,7 +495,7 @@ async fn generate_login_response(
         params.username,
         &params.user_id.to_string(),
         params.role,
-        params.auth_epoch,
+        params.epochs,
         params.binding,
         params.jwt_secret,
         i64::saturating_from(params.jwt_expiration_secs),
@@ -400,7 +509,7 @@ async fn generate_login_response(
         params.username,
         &params.user_id.to_string(),
         params.role,
-        params.auth_epoch,
+        params.epochs,
         params.binding,
         params.jwt_secret,
         issued_at,
@@ -445,11 +554,12 @@ async fn generate_login_response(
     ))
 }
 
-/// 按用户名加载可登录账户（不存在/禁用/锁定时返回错误）。
+/// 按用户名加载可登录账户；不存在、已禁用、已锁定账号统一执行真/伪 Argon2id + 同量级延迟并计入 IP 限流，统一返回无差异 401。
 async fn load_login_user(
     db: &PgPool,
     redis: &RedisClient,
     username: &str,
+    password: &str,
     username_norm: &str,
     client_ip: Option<&str>,
 ) -> Result<repo::AdminUserFullRow, ApiError> {
@@ -465,6 +575,7 @@ async fn load_login_user(
         }
     };
     let Some(user_row) = user_row else {
+        let _ = verify_login_password(password, dummy_login_password_hash()).await;
         record_login_ip_failure(redis, username_norm, client_ip).await;
         // 不存在的账号名可能是误输入的密码，落库前脱敏。
         audit::mask_attempted_username();
@@ -474,23 +585,36 @@ async fn load_login_user(
     };
     let username = &user_row.username;
     if !user_row.is_active {
+        let hash = user_row
+            .password_hash
+            .clone()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(dummy_login_password_hash);
+        let _ = verify_login_password(password, hash).await;
+        record_login_ip_failure(redis, username_norm, client_ip).await;
         warn!("Login attempt for disabled user: {}", username);
         audit::set_failure_reason("account_disabled");
-        return Err(ApiError::validation("账户已禁用".to_string()));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        return Err(ApiError::auth_failed(UNIFIED_LOGIN_AUTH_ERR_MSG));
     }
     if user_row.role != ROLE_SUPER_ADMIN
         && let Some(lock_until) = user_row.locked_until
         && lock_until > Utc::now()
     {
-        let remaining_seconds = (lock_until - Utc::now()).num_seconds();
+        let hash = user_row
+            .password_hash
+            .clone()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(dummy_login_password_hash);
+        let _ = verify_login_password(password, hash).await;
+        record_login_ip_failure(redis, username_norm, client_ip).await;
         warn!(
             "Login attempt for locked user: {}, locked until: {}",
             username, lock_until
         );
         audit::set_failure_reason("account_locked");
-        return Err(ApiError::validation(format!(
-            "账户已被临时锁定。请在 {remaining_seconds} 秒后重试。"
-        )));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        return Err(ApiError::auth_failed(UNIFIED_LOGIN_AUTH_ERR_MSG));
     }
     Ok(user_row)
 }
@@ -567,7 +691,10 @@ async fn check_post_password_stages(
             username,
             user_id,
             role,
-            user_row.auth_epoch,
+            SessionEpochs {
+                auth_epoch: user_row.auth_epoch,
+                revoked_epoch: user_row.revoked_epoch,
+            },
             binding,
             params.jwt_secret,
         )?;
@@ -596,8 +723,7 @@ async fn check_post_password_stages(
         error!("Failed to reset login failure count for user {username}: {e}");
     }
     let mfa_settings = params.mfa_settings_cache.get().await;
-    if let Some(mfa_response) =
-        determine_mfa(user_row, &mfa_settings, binding, params.jwt_secret)?
+    if let Some(mfa_response) = determine_mfa(user_row, &mfa_settings, binding, params.jwt_secret)?
     {
         let next_step = if mfa_response
             .get("mfa_setup_required")
@@ -637,12 +763,22 @@ pub async fn admin_login(params: AdminLoginParams<'_>) -> Result<serde_json::Val
     let username_norm = req.username.trim().to_ascii_lowercase();
     audit::set_attempted_username(&req.username);
     check_login_ip_rate_limit(redis, &username_norm, client_ip.as_deref()).await?;
-    let user_row =
-        load_login_user(db, redis, &req.username, &username_norm, client_ip.as_deref()).await?;
+    let user_row = load_login_user(
+        db,
+        redis,
+        &req.username,
+        &req.password,
+        &username_norm,
+        client_ip.as_deref(),
+    )
+    .await?;
     let user_id = user_row.id;
     let username = &user_row.username;
     let role = &user_row.role;
-    let auth_epoch = user_row.auth_epoch;
+    let epochs = SessionEpochs {
+        auth_epoch: user_row.auth_epoch,
+        revoked_epoch: user_row.revoked_epoch,
+    };
     let admin_password_hash = resolve_password_hash(&user_row)?;
     if !verify_login_password(&req.password, admin_password_hash).await? {
         let policy = params.password_policy_cache.get().await;
@@ -671,7 +807,7 @@ pub async fn admin_login(params: AdminLoginParams<'_>) -> Result<serde_json::Val
         username,
         user_id,
         role,
-        auth_epoch,
+        epochs,
         created_at: &created_at,
         binding: &binding,
         jwt_secret,
@@ -712,6 +848,9 @@ pub async fn admin_logout(
         }
     }
     crate::services::mfa::step_up::close_session(redis, &claims.sid).await;
+    if let Err(e) = unlock_session(redis, &claims.sid).await {
+        warn!("Failed to clear session lock on logout: {}", e);
+    }
     let user_id = Uuid::parse_str(&claims.user_id).unwrap_or(Uuid::nil());
     if let Err(e) = audit
         .log_critical(user_audit(
@@ -730,4 +869,130 @@ pub async fn admin_logout(
     }
     info!("Admin logout: {} (role: {})", claims.sub, claims.role);
     Ok(serde_json::json!({ "message": "已退出登录" }))
+}
+
+/// 锁定当前管理端会话（写入 Redis `sid` 锁态并立即关闭全部 MFA 二次提权窗口）。
+///
+/// # Errors
+///
+/// 会话标识无效或 Redis 不可用时返回错误。
+pub async fn admin_lock_session(
+    claims: &AdminClaims,
+    redis: &RedisClient,
+    audit: &AuditService,
+    client_ip: Option<String>,
+) -> Result<serde_json::Value, ApiError> {
+    if claims.sid.trim().is_empty() {
+        return Err(ApiError::Unauthorized);
+    }
+    let now = Utc::now().timestamp();
+    let ttl_secs = claims.sxp.unwrap_or(claims.exp).saturating_sub(now).max(60);
+    lock_session(redis, &claims.sid, ttl_secs)
+        .await
+        .map_err(|error| {
+            error!(
+                "Failed to set Redis session lock for {}: {}",
+                claims.sub, error
+            );
+            ApiError::Core(mazbri_core::CoreError::ServiceUnavailable {
+                service: "session lock store".to_string(),
+            })
+        })?;
+    crate::services::mfa::step_up::close_session(redis, &claims.sid).await;
+    let user_id = Uuid::parse_str(&claims.user_id).unwrap_or(Uuid::nil());
+    audit.log(user_audit(
+        user_id,
+        AuditAction::SessionLock,
+        Some(serde_json::json!({
+            "username": claims.sub,
+            "role": claims.role,
+            "step_up_closed": true,
+        })),
+        client_ip,
+    ));
+    Ok(serde_json::json!({ "locked": true }))
+}
+
+/// 校验当前账号登录密码并解除 Redis `sid` 会话锁态（覆盖 `R_ADMIN` 的按 `sid`/IP 失败节流）。
+///
+/// # Errors
+///
+/// 密码为空或错误返回 400；连续失败触发 429；Redis/数据库故障返回 503/500。
+pub async fn admin_unlock_session(
+    db: &PgPool,
+    redis: &RedisClient,
+    audit: &AuditService,
+    claims: &AdminClaims,
+    password: &str,
+    client_ip: Option<String>,
+) -> Result<serde_json::Value, ApiError> {
+    if claims.sid.trim().is_empty() {
+        return Err(ApiError::Unauthorized);
+    }
+    if password.trim().is_empty() {
+        return Err(ApiError::validation("请输入登录密码".to_string()));
+    }
+    check_credential_verify_rate_limit(redis, "unlock", &claims.sid, client_ip.as_deref()).await?;
+    let user_id = Uuid::parse_str(&claims.user_id).map_err(|_| ApiError::Unauthorized)?;
+    let user = repo::get_admin_user_by_id(db, user_id)
+        .await
+        .map_err(|e| {
+            error!("Database error during session unlock: {}", e);
+            ApiError::internal("解锁验证失败，请稍后重试".to_string())
+        })?
+        .ok_or(ApiError::Unauthorized)?;
+    if !user.is_active {
+        return Err(ApiError::Unauthorized);
+    }
+    let Some(password_hash) = user.password_hash.filter(|h| !h.is_empty()) else {
+        return Err(ApiError::internal("账号凭据配置异常".to_string()));
+    };
+    if !verify_login_password(password, password_hash).await? {
+        record_credential_verify_failure(redis, "unlock", &claims.sid, client_ip.as_deref()).await;
+        audit::set_failure_reason("invalid_password");
+        return Err(ApiError::validation("密码错误".to_string()));
+    }
+    clear_credential_verify_failures(redis, "unlock", &claims.sid).await;
+    unlock_session(redis, &claims.sid).await.map_err(|error| {
+        error!(
+            "Failed to clear Redis session lock for {}: {}",
+            claims.sub, error
+        );
+        ApiError::Core(mazbri_core::CoreError::ServiceUnavailable {
+            service: "session lock store".to_string(),
+        })
+    })?;
+    audit.log(user_audit(
+        user_id,
+        AuditAction::SessionUnlock,
+        Some(serde_json::json!({
+            "username": claims.sub,
+            "role": claims.role,
+        })),
+        client_ip,
+    ));
+    Ok(serde_json::json!({ "locked": false }))
+}
+
+/// 查询当前会话 `sid` 的服务端锁定状态。
+///
+/// # Errors
+///
+/// Redis 不可用时返回 503。
+pub async fn admin_lock_status(
+    claims: &AdminClaims,
+    redis: &RedisClient,
+) -> Result<serde_json::Value, ApiError> {
+    let locked = is_session_locked(redis, &claims.sid)
+        .await
+        .map_err(|error| {
+            error!(
+                "Failed to query Redis session lock for {}: {}",
+                claims.sub, error
+            );
+            ApiError::Core(mazbri_core::CoreError::ServiceUnavailable {
+                service: "session lock store".to_string(),
+            })
+        })?;
+    Ok(serde_json::json!({ "locked": locked }))
 }

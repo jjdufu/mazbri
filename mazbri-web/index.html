@@ -19,8 +19,15 @@
           if (typeof Storage === "undefined" || !window.localStorage) return;
           var theme =
             localStorage.getItem("mazbri-theme") ||
-            localStorage.getItem("sys-theme");
-          if (theme === "dark") {
+            localStorage.getItem("sys-theme") ||
+            "auto";
+          var isSystemDark =
+            window.matchMedia &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+          if (
+            theme === "dark" ||
+            ((theme === "auto" || theme === "system") && isSystemDark)
+          ) {
             document.documentElement.classList.add("dark");
           }
         } catch (e) {

@@ -124,7 +124,13 @@ fn outcome_from_json(
         ctx.pipeline_keys,
         ctx.registry,
     )?;
-    let payload = match ctx.input.spec.response.as_ref().and_then(|r| r.unwrap.as_deref()) {
+    let payload = match ctx
+        .input
+        .spec
+        .response
+        .as_ref()
+        .and_then(|r| r.unwrap.as_deref())
+    {
         Some(path) => mazbri_core::json_path::extract_by_path(&inner, path).unwrap_or(inner),
         None => inner,
     };
@@ -174,7 +180,13 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
 
     let biz = serde_json::to_string(&ctx.input.payload)
         .map_err(|e| ExecuteError::SpecInvalid(format!("biz_content: {e}")))?;
-    let meta = build_meta(app_id, operation, charset, version, resolve_sign_type(spec, profile));
+    let meta = build_meta(
+        app_id,
+        operation,
+        charset,
+        version,
+        resolve_sign_type(spec, profile),
+    );
 
     let mut profile = profile.clone();
     // SignOnly：biz 进 canon；加密订单：明文仅作 seal 输入，密文由 pipeline 写入槽位
@@ -189,11 +201,22 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
         ctx.pipeline_keys,
         ctx.registry,
         &canon_fields,
-        ctx.input.spec_validated && profile.slots == spec.crypto.as_ref().map_or(&[][..], |p| p.slots.as_slice()),
+        ctx.input.spec_validated
+            && profile.slots == spec.crypto.as_ref().map_or(&[][..], |p| p.slots.as_slice()),
     )?;
     let form = encode_merged_form(&meta, &sealed);
-    let hdrs: Vec<_> = sealed.slots.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let q: Vec<_> = sealed.slots.query.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let hdrs: Vec<_> = sealed
+        .slots
+        .headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let q: Vec<_> = sealed
+        .slots
+        .query
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
 
     let response = post_form(ctx, form, &hdrs, &q).await?;
     if ctx.is_reject_status(response.status) {

@@ -549,6 +549,7 @@ pub fn validate_transport_algorithms(
     if !envelope.encrypted {
         return Err(TransportCryptoError::UnsupportedAlgorithm);
     }
+    profile.validate(registry)?;
     let data_alg = parse_algorithm_id(&envelope.data_alg)?;
     let _ = registry.get(data_alg)?;
     assert_not_legacy_or_allowed(data_alg, profile.allow_insecure)?;
@@ -642,6 +643,7 @@ pub fn seal_envelope_deterministic(
             "mode=none cannot seal".to_owned(),
         ));
     }
+    profile.validate(registry)?;
     let (data_alg, mac_alg) = profile.effective_algs()?;
     let data_alg = data_alg
         .ok_or_else(|| TransportCryptoError::InvalidProfile("missing data_alg".to_owned()))?;
@@ -711,7 +713,13 @@ pub fn open_envelope(
         let mac_id = parse_algorithm_id(mac_raw)?;
         let mac_key = derive_transport_mac_key(master_key, tenant_id, direction)?;
         let payload = canonical_signature_payload(envelope, direction, tenant_id, http_path);
-        verify_payload_signature(cipher, mac_id, mac_key.as_slice(), &payload, &envelope.signature)?;
+        verify_payload_signature(
+            cipher,
+            mac_id,
+            mac_key.as_slice(),
+            &payload,
+            &envelope.signature,
+        )?;
     } else if !envelope.signature.is_empty() {
         return Err(TransportCryptoError::InvalidProfile(
             "signature present without mac_alg".to_owned(),

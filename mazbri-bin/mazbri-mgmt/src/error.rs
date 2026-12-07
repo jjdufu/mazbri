@@ -23,6 +23,9 @@ pub enum ApiError {
     /// 自定义扩展服务仍存在活跃心跳运行节点，禁止删除生效配置。
     #[error("该服务仍存在在线运行实例，禁止删除生效配置")]
     ConfigInUse,
+    /// 发布草稿时供应商编码已存在且与当前草稿关联供应商不匹配，禁止跨供应商覆盖。
+    #[error("供应商编码 '{0}' 已存在，请更换编码或从原供应商反开草稿后再发布")]
+    SupplierCodeExists(String),
     /// 发布草稿时通道编码已归属其他供应商，禁止跨供应商覆盖。
     #[error("通道编码 '{0}' 已归属其他供应商，禁止覆盖")]
     ChannelCodeOwnedByOtherSupplier(String),
@@ -32,6 +35,9 @@ pub enum ApiError {
     /// 配置中心乐观锁版本哈希冲突。
     #[error("{0}")]
     ConfigConflict(String),
+    /// 租户删除前置账务校验冲突（存在非零余额或未结账单）。
+    #[error("{0}")]
+    TenantConflict(String),
 }
 impl ApiError {
     pub fn internal(msg: impl Into<String>) -> Self {
@@ -66,9 +72,11 @@ impl ErrorResponse for ApiError {
             | ApiError::SuperAdminProtected => StatusCode::FORBIDDEN,
             ApiError::CoreServiceConfigProtected
             | ApiError::ConfigInUse
+            | ApiError::SupplierCodeExists(_)
             | ApiError::ChannelCodeOwnedByOtherSupplier(_)
             | ApiError::RouteConflict(_)
-            | ApiError::ConfigConflict(_) => StatusCode::CONFLICT,
+            | ApiError::ConfigConflict(_)
+            | ApiError::TenantConflict(_) => StatusCode::CONFLICT,
         }
     }
     fn error_code(&self) -> &'static str {
@@ -80,9 +88,11 @@ impl ErrorResponse for ApiError {
             ApiError::SuperAdminProtected => "super_admin_protected",
             ApiError::CoreServiceConfigProtected => "CORE_SERVICE_CONFIG_PROTECTED",
             ApiError::ConfigInUse => "CONFIG_IN_USE",
+            ApiError::SupplierCodeExists(_) => "SUPPLIER_CODE_EXISTS",
             ApiError::ChannelCodeOwnedByOtherSupplier(_) => "CHANNEL_CODE_OWNED_BY_OTHER_SUPPLIER",
             ApiError::RouteConflict(_) => "ROUTE_CONFLICT",
             ApiError::ConfigConflict(_) => "CONFIG_CONFLICT",
+            ApiError::TenantConflict(_) => "TENANT_CONFLICT",
         }
     }
     fn detail(&self) -> Option<String> {
@@ -98,13 +108,16 @@ impl ErrorResponse for ApiError {
             ApiError::CoreServiceConfigProtected => {
                 Some("平台核心配置受保护不可删除，请使用编辑配置或历史版本回滚".to_string())
             }
-            ApiError::ConfigInUse => {
-                Some("该服务仍存在在线运行实例，禁止删除生效配置".to_string())
-            }
+            ApiError::ConfigInUse => Some("该服务仍存在在线运行实例，禁止删除生效配置".to_string()),
+            ApiError::SupplierCodeExists(code) => Some(format!(
+                "供应商编码 '{code}' 已存在，请更换编码或从原供应商反开草稿后再发布"
+            )),
             ApiError::ChannelCodeOwnedByOtherSupplier(code) => Some(format!(
                 "通道编码 '{code}' 已归属其他供应商，请更换通道编码后再发布"
             )),
-            ApiError::RouteConflict(msg) | ApiError::ConfigConflict(msg) => Some(msg.clone()),
+            ApiError::RouteConflict(msg)
+            | ApiError::ConfigConflict(msg)
+            | ApiError::TenantConflict(msg) => Some(msg.clone()),
             _ => None,
         }
     }

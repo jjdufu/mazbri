@@ -20,8 +20,8 @@ use uuid::Uuid;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenewCertificateRequest {
-    #[serde(default = "default_validity_days")]
-    pub validity_days: i64,
+    #[serde(default)]
+    pub validity_days: Option<i64>,
 }
 fn default_validity_days() -> i64 {
     365
@@ -59,9 +59,9 @@ pub async fn renew_certificate(
 /// - 空 body（或只有空白）：不论有没有 Content-Type，都用默认有效期。客户端续期时通常不带 body。
 /// - 非空 body：Content-Type 必须是 JSON（`application/json` 或 `application/*+json`），
 ///   否则 415，与改造前 `Json` 提取器的行为一致；JSON 无效则 400。
-fn parse_renew_body(headers: &HeaderMap, body: &[u8]) -> Result<i64, Box<Response>> {
+fn parse_renew_body(headers: &HeaderMap, body: &[u8]) -> Result<Option<i64>, Box<Response>> {
     if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(default_validity_days());
+        return Ok(None);
     }
     if !is_json_content_type(headers) {
         return Err(Box::new(
@@ -113,9 +113,11 @@ async fn renew_certificate_inner(
     socket_addr: Option<SocketAddr>,
     scope: ScopeContext,
     id: Uuid,
-    validity_days: i64,
+    requested_validity_days: Option<i64>,
 ) -> Result<Response, CertError> {
-    let _ = validate_validity_days(validity_days, None)?;
+    if let Some(days) = requested_validity_days {
+        let _ = validate_validity_days(days, None)?;
+    }
     let existing = state.repo.get_by_id(id).await?;
     if !owner_visible(
         scope.owner_mode,
@@ -130,26 +132,41 @@ async fn renew_certificate_inner(
     if existing.revoked {
         return Err(CertError::AlreadyRevoked(id.to_string()));
     }
+    let auto_renewal = state.repo.get_auto_renewal_config(id).await?;
+    if scope.caller.is_service() && auto_renewal.as_ref().is_some_and(|cfg| !cfg.enabled) {
+        return Err(CertError::InvalidRequest(
+            "该证书已禁用自动续期，拒绝服务自主续签".into(),
+        ));
+    }
+    let effective_validity_days = requested_validity_days
+        .or_else(|| {
+            auto_renewal
+                .as_ref()
+                .map(|cfg| i64::from(cfg.validity_days))
+        })
+        .unwrap_or_else(default_validity_days);
+    let validity_delta = validate_validity_days(effective_validity_days, None)?;
     let dns_names = state.san_policy.sans_for_subject(&existing.subject)?;
     let ca_manager = state.base_authorization.require_issuance().await?;
     let now = Utc::now();
-    let base_time = if existing.expires_at > now {
-        existing.expires_at
-    } else {
-        now
-    };
-    let validity_delta =
-        validate_validity_days(validity_days, ca_manager.ca_remaining_days(base_time))?;
-    let expires_at = base_time
+    let desired_expires_at = now
         .checked_add_signed(validity_delta)
         .ok_or_else(|| CertError::InvalidRequest("证书过期时间溢出".into()))?;
+    let expires_at = if let Some(ca_expires_at) = ca_manager.ca_expires_at() {
+        if ca_expires_at <= now {
+            return Err(CertError::InvalidRequest("CA 证书已过期，无法续期".into()));
+        }
+        desired_expires_at.min(ca_expires_at)
+    } else {
+        desired_expires_at
+    };
     let (cert_pem, key_encrypted) =
         ca_manager.issue_certificate_until(&existing.subject, &dns_names, now, expires_at)?;
     let actor_ip =
         extract_client_ip(&headers, socket_addr).and_then(|ip| ip.parse::<std::net::IpAddr>().ok());
     let record = state
         .repo
-        .update_certificate(id, &cert_pem, &key_encrypted, expires_at, &dns_names)
+        .renew_certificate_tx(id, now, &cert_pem, &key_encrypted, expires_at, &dns_names)
         .await?;
     let key_pem = ca_manager.decrypt_key(&record.key_pem)?;
     crate::audit::note_detail("subject", record.subject.clone());
@@ -187,25 +204,25 @@ mod tests {
         headers
     }
 
-    fn status(result: Result<i64, Box<Response>>) -> Result<i64, StatusCode> {
+    fn status(result: Result<Option<i64>, Box<Response>>) -> Result<Option<i64>, StatusCode> {
         result.map_err(|response| response.status())
     }
 
     #[test]
     fn empty_body_uses_default_with_or_without_content_type() {
-        let default = default_validity_days();
-        assert_eq!(status(parse_renew_body(&headers(None), b"")), Ok(default));
-        assert_eq!(
-            status(parse_renew_body(&headers(None), b" \n")),
-            Ok(default)
-        );
+        assert_eq!(status(parse_renew_body(&headers(None), b"")), Ok(None));
+        assert_eq!(status(parse_renew_body(&headers(None), b" \n")), Ok(None));
         assert_eq!(
             status(parse_renew_body(&headers(Some("application/json")), b"")),
-            Ok(default)
+            Ok(None)
         );
         assert_eq!(
             status(parse_renew_body(&headers(Some("text/plain")), b"")),
-            Ok(default)
+            Ok(None)
+        );
+        assert_eq!(
+            status(parse_renew_body(&headers(Some("application/json")), b"{}")),
+            Ok(None)
         );
     }
 
@@ -222,21 +239,21 @@ mod tests {
         );
         assert_eq!(
             status(parse_renew_body(&headers(Some("application/json")), body)),
-            Ok(30)
+            Ok(Some(30))
         );
         assert_eq!(
             status(parse_renew_body(
                 &headers(Some("Application/JSON; charset=utf-8")),
                 body
             )),
-            Ok(30)
+            Ok(Some(30))
         );
         assert_eq!(
             status(parse_renew_body(
                 &headers(Some("application/merge-patch+json")),
                 body
             )),
-            Ok(30)
+            Ok(Some(30))
         );
         assert_eq!(
             status(parse_renew_body(

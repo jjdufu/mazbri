@@ -42,7 +42,8 @@ pub(crate) const BILL_ITEMS_FROM_USAGE_SQL: &str = "SELECT
  GROUP BY api_endpoint
  ORDER BY total_amount DESC, api_endpoint ASC";
 
-pub(crate) const USAGE_BREAKDOWN_TOTAL_SQL: &str = "SELECT COALESCE(SUM(billable_amount), 0) as total_cost
+pub(crate) const USAGE_BREAKDOWN_TOTAL_SQL: &str =
+    "SELECT COALESCE(SUM(billable_amount), 0) as total_cost
  FROM usage_records
  WHERE tenant_id = $1
    AND recorded_at >= to_timestamp($2)
@@ -392,22 +393,10 @@ impl BillingRepository for PgBillingRepository {
     async fn deduct_and_record(
         &self,
         tenant_id: Uuid,
-        amount: Decimal,
         account_id: Uuid,
-        usage_record_id: i64,
-        queue_id: Uuid,
-        lease_seq: i64,
+        item: FencedChargeItem,
     ) -> Result<DeductAndRecordResult, CoreError> {
-        transactions::deduct_and_record(
-            self,
-            tenant_id,
-            amount,
-            account_id,
-            usage_record_id,
-            queue_id,
-            lease_seq,
-        )
-        .await
+        transactions::deduct_and_record(self, tenant_id, account_id, item).await
     }
     async fn deduct_and_record_batch(
         &self,

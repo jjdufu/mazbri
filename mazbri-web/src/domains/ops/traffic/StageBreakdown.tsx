@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Badge, Button, CopyableText, Tooltip, cn } from "@/components/ui";
 import { fetchCallStages } from "@/api/call-monitor";

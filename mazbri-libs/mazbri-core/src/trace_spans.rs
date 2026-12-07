@@ -122,9 +122,12 @@ pub fn span_ids_of(span: &tracing::Span) -> Option<(String, String)> {
     let cx = span.context();
     let span_ref = cx.span();
     let span_context = span_ref.span_context();
-    span_context
-        .is_valid()
-        .then(|| (span_context.trace_id().to_string(), span_context.span_id().to_string()))
+    span_context.is_valid().then(|| {
+        (
+            span_context.trace_id().to_string(),
+            span_context.span_id().to_string(),
+        )
+    })
 }
 
 /// 提取当前激活 `tracing::Span` 关联的 `(trace_id, span_id)`。

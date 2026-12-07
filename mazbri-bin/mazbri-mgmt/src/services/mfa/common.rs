@@ -202,7 +202,7 @@ pub(super) async fn store_required_setup_secret(
     Ok(result.rows_affected() == 1)
 }
 
-/// 强制启用：同一条语句写启用、步长和 `auth_epoch`。0 行表示已启用、用户不在或步长未命中。
+/// 强制启用：同一条语句写启用、步长、`auth_epoch` 和 `revoked_epoch`。0 行表示已启用、用户不在或步长未命中。
 ///
 /// # Errors
 ///
@@ -212,8 +212,8 @@ pub(super) async fn commit_required_mfa_enable(
     user_id: uuid::Uuid,
     step_at: i64,
     changed_at: chrono::DateTime<chrono::Utc>,
-) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar(
+) -> Result<Option<(i64, i64)>, sqlx::Error> {
+    sqlx::query_as(
         r"
         UPDATE admin_users
         SET mfa_enabled = true,
@@ -222,11 +222,12 @@ pub(super) async fn commit_required_mfa_enable(
             mfa_attempts = 0,
             mfa_locked_until = NULL,
             auth_epoch = auth_epoch + 1,
+            revoked_epoch = revoked_epoch + 1,
             updated_at = NOW()
         WHERE id = $1
           AND mfa_enabled = false
           AND (mfa_totp_last_step_at IS NULL OR mfa_totp_last_step_at < $3)
-        RETURNING auth_epoch
+        RETURNING auth_epoch, revoked_epoch
         ",
     )
     .bind(user_id)
@@ -285,7 +286,7 @@ pub(super) struct ResignedSession {
 pub(super) async fn resign_bound_session(
     pool: &PgPool,
     claims: &AdminClaims,
-    auth_epoch: i64,
+    epochs: admin_token::SessionEpochs,
     jwt_secret: &str,
     access_ttl_fallback: u64,
     sxp: i64,
@@ -305,7 +306,7 @@ pub(super) async fn resign_bound_session(
         &claims.sub,
         &claims.user_id,
         &claims.role,
-        auth_epoch,
+        epochs,
         &binding,
         jwt_secret,
         i64::saturating_from(access_ttl),
@@ -322,7 +323,7 @@ pub(super) async fn resign_bound_session(
         &claims.sub,
         &claims.user_id,
         &claims.role,
-        auth_epoch,
+        epochs,
         &binding,
         jwt_secret,
         issued_at,
@@ -391,15 +392,18 @@ pub(super) fn reused_enable_response() -> axum::response::Response {
     )
 }
 
-/// 自愿启用：验码通过后，用同一条语句推进步长并写启用。
+/// 自愿启用：验码通过后，用同一条语句推进步长并写启用，返回 `(auth_epoch, revoked_epoch)`。
 pub(super) async fn commit_voluntary_enable(
     pool: &PgPool,
     user_id: uuid::Uuid,
     step_at: i64,
     changed_at: chrono::DateTime<chrono::Utc>,
-) -> Result<i64, Box<axum::response::Response>> {
+) -> Result<admin_token::SessionEpochs, Box<axum::response::Response>> {
     match repo::enable_mfa(pool, user_id, step_at, changed_at).await {
-        Ok(Some(epoch)) => Ok(epoch),
+        Ok(Some((auth_epoch, revoked_epoch))) => Ok(admin_token::SessionEpochs {
+            auth_epoch,
+            revoked_epoch,
+        }),
         Ok(None) => Err(Box::new(reused_enable_response())),
         Err(error) => {
             error!("Failed to enable MFA: {}", error);
@@ -557,7 +561,7 @@ pub(crate) async fn write_required_enable(
     user_id: uuid::Uuid,
     step_at: i64,
     changed_at: chrono::DateTime<chrono::Utc>,
-) -> Result<i64, Box<Response>> {
+) -> Result<admin_token::SessionEpochs, Box<Response>> {
     let mut conn = match pool.acquire().await {
         Ok(conn) => conn,
         Err(error) => {
@@ -576,9 +580,12 @@ pub(crate) async fn write_required_enable(
     let cas = commit_required_mfa_enable(&mut conn, user_id, step_at, changed_at).await;
     drop(conn);
     match cas {
-        Ok(Some(epoch)) => {
+        Ok(Some((auth_epoch, revoked_epoch))) => {
             consumed.retain();
-            Ok(epoch)
+            Ok(admin_token::SessionEpochs {
+                auth_epoch,
+                revoked_epoch,
+            })
         }
         Ok(None) => {
             consumed.retain();

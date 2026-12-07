@@ -12,8 +12,8 @@ use mazbri_crypto::AlgorithmRegistry;
 use crate::adapters::{
     AdapterCtx, AdapterOutcome, effective_invalidation, invoke_adapter, merge_request_headers,
 };
-use crate::crypto_pipeline::pipeline_keys_from_credentials;
 use crate::auth::{AppliedAuth, apply_auth, issued_token_key, token_cache_key};
+use crate::crypto_pipeline::pipeline_keys_from_credentials;
 use crate::mask::{mask_headers, redact_body_preview};
 use crate::observe::{
     NoopObserver, RetryKind, RetryLog, RetryOutcome, RuntimeEvent, RuntimeObserver,
@@ -228,7 +228,16 @@ fn build_h2c_client(ssrf: &SsrfChecker, defaults: &HttpClientDefaults) -> Arc<re
                 .redirect(reqwest::redirect::Policy::none()),
         )
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+        .unwrap_or_else(|_| {
+            ssrf.build_safe_http_client(defaults.connect_timeout, defaults.timeout)
+                .unwrap_or_else(|_| {
+                    mazbri_core::net::build_internal_http_client(
+                        defaults.timeout,
+                        defaults.connect_timeout,
+                    )
+                    .expect("fallback internal HTTP client")
+                })
+        });
     Arc::new(built)
 }
 
@@ -298,7 +307,12 @@ impl RuntimeEngine {
                 .danger_accept_invalid_certs(spec.insecure_skip_verify),
         );
 
-        if let Some(ca_pem) = spec.ca_cert.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ca_pem) = spec
+            .ca_cert
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let certs = reqwest::Certificate::from_pem_bundle(ca_pem.as_bytes()).map_err(|e| {
                 ExecuteError::SpecInvalid(format!("invalid upstream CA PEM certificate: {e}"))
             })?;
@@ -647,7 +661,9 @@ impl RuntimeEngine {
         let effective_tls = endpoint_tls.or(supplier_tls);
         let endpoint_declares_ticket = input.spec.auth.as_ref().is_some_and(|a| {
             a.token_url.as_deref().is_some_and(|s| !s.trim().is_empty())
-                || a.token_path.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || a.token_path
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
         });
         let auth_tls = if endpoint_declares_ticket {
             effective_tls
@@ -784,7 +800,10 @@ impl RuntimeEngine {
             retry_log,
             wire_clock: &trace.wire_clock,
         };
-        let outcome = match invoke_adapter(&ctx, kind).instrument(wire_span.clone()).await {
+        let outcome = match invoke_adapter(&ctx, kind)
+            .instrument(wire_span.clone())
+            .await
+        {
             Ok(o) => o,
             Err(e) => {
                 mazbri_core::trace_spans::set_span_error(&wire_span, e.to_string());
@@ -831,8 +850,7 @@ fn finish_wire_span(wire_span: &tracing::Span, outcome: &AdapterOutcome, auth_on
         "upstream_wire_us",
         i64::try_from(wire_us).unwrap_or(i64::MAX),
     );
-    if !auth_only
-        && (outcome.biz_error.is_some() || !(200..300).contains(&outcome.response.status))
+    if !auth_only && (outcome.biz_error.is_some() || !(200..300).contains(&outcome.response.status))
     {
         let msg = outcome.biz_error.as_ref().map_or_else(
             || format!("HTTP {}", outcome.response.status),
@@ -1270,8 +1288,11 @@ mod options_tests {
             ws_pool_idle_ttl: Duration::from_secs(7),
             ..RuntimeOptions::default()
         };
-        let engine = RuntimeEngine::new(client, SsrfChecker::with_allow_private(true))
-            .with_options(opts.clone());
+        let engine = RuntimeEngine::new(
+            client,
+            SsrfChecker::with_allow_private_and_loopback(true, true),
+        )
+        .with_options(opts.clone());
         assert_eq!(engine.options(), &opts);
         assert_eq!(engine.ws_pool().config().max_concurrent, 3);
         assert_eq!(engine.ws_pool().config().idle_ttl, Duration::from_secs(7));
@@ -1280,8 +1301,15 @@ mod options_tests {
     #[test]
     fn tls_client_cache_reuses_identical_fingerprint_and_rejects_bad_pem() {
         let base = Arc::new(reqwest::Client::new());
-        let engine = RuntimeEngine::new(base.clone(), SsrfChecker::with_allow_private(true))
-            .with_http_client_defaults("reqwest", Duration::from_secs(3), Duration::from_secs(10));
+        let engine = RuntimeEngine::new(
+            base.clone(),
+            SsrfChecker::with_allow_private_and_loopback(true, true),
+        )
+        .with_http_client_defaults(
+            "reqwest",
+            Duration::from_secs(3),
+            Duration::from_secs(10),
+        );
 
         let default_resolved = engine.resolve_http_client(None).unwrap();
         assert!(Arc::ptr_eq(&default_resolved, &base));
@@ -1297,7 +1325,9 @@ mod options_tests {
 
         let bad_ca = UpstreamTlsSpec {
             insecure_skip_verify: false,
-            ca_cert: Some("-----BEGIN CERTIFICATE-----\nNOT_BASE64\n-----END CERTIFICATE-----".into()),
+            ca_cert: Some(
+                "-----BEGIN CERTIFICATE-----\nNOT_BASE64\n-----END CERTIFICATE-----".into(),
+            ),
             ..UpstreamTlsSpec::default()
         };
         assert!(engine.resolve_http_client(Some(&bad_ca)).is_err());

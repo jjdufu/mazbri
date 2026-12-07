@@ -309,7 +309,7 @@ pub(super) fn bad_request(error: HandlerError) -> Response {
     (StatusCode::BAD_REQUEST, Json(error)).into_response()
 }
 
-fn list_query_error(e: mazbri_analytics::list_query::ListQueryError) -> HandlerError {
+fn list_query_error(e: mazbri_core::list_query::ListQueryError) -> HandlerError {
     HandlerError {
         error: e.code.to_string(),
         message: e.message,
@@ -319,11 +319,11 @@ fn list_query_error(e: mazbri_analytics::list_query::ListQueryError) -> HandlerE
 /// 解析 `filters` JSON 与扁平数值过滤参数，并校验。
 pub(super) fn parse_request_filters(
     req: &RequestLogQueryRequest,
-) -> Result<Vec<mazbri_analytics::list_query::ListFilter>, HandlerError> {
-    let mut filters = mazbri_analytics::list_query::parse_filters_json(req.filters.as_deref())
+) -> Result<Vec<mazbri_core::list_query::ListFilter>, HandlerError> {
+    let mut filters = mazbri_core::list_query::parse_filters_json(req.filters.as_deref())
         .map_err(list_query_error)?;
-    filters.extend(mazbri_analytics::list_query::collect_flat_numeric_filters(
-        &mazbri_analytics::list_query::FlatNumericFilters {
+    filters.extend(mazbri_core::list_query::collect_flat_numeric_filters(
+        &mazbri_core::list_query::FlatNumericFilters {
             duration_us_gt: req.duration_us_gt,
             duration_us_gte: req.duration_us_gte,
             duration_us_lt: req.duration_us_lt,
@@ -338,7 +338,7 @@ pub(super) fn parse_request_filters(
             upstream_service_time_us_gte: req.upstream_service_time_us_gte,
         },
     ));
-    mazbri_analytics::list_query::validate_filters(&filters).map_err(list_query_error)?;
+    mazbri_core::list_query::validate_call_monitor_filters(&filters).map_err(list_query_error)?;
     Ok(filters)
 }
 
@@ -367,9 +367,9 @@ fn resolve_time_window(
     query_mode: QueryMode,
     parsed_start: Option<DateTime<Utc>>,
     parsed_end: Option<DateTime<Utc>>,
-    filters: &[mazbri_analytics::list_query::ListFilter],
+    filters: &[mazbri_core::list_query::ListFilter],
 ) -> TimeWindow {
-    use mazbri_analytics::list_query::FilterOp;
+    use mazbri_core::list_query::FilterOp;
     match query_mode {
         QueryMode::Selective => (None, None, None, None),
         QueryMode::Latest => (
@@ -404,7 +404,7 @@ fn resolve_time_window(
 
 pub(super) fn build_query_params(
     req: &RequestLogQueryRequest,
-    filters: Vec<mazbri_analytics::list_query::ListFilter>,
+    filters: Vec<mazbri_core::list_query::ListFilter>,
     window: TimeWindow,
 ) -> RequestLogQueryParams {
     let (start_time, end_time, latest_universe_limit, _) = window;
@@ -518,7 +518,7 @@ pub async fn query_request_logs(
         });
     }
     let has_time_params = parsed_start.is_some() || parsed_end.is_some();
-    let has_timestamp_filters = mazbri_analytics::list_query::filters_have_timestamp(&filters);
+    let has_timestamp_filters = mazbri_core::list_query::filters_have_timestamp(&filters);
     let query_mode = if req.is_selective_lookup() {
         QueryMode::Selective
     } else if has_time_params || has_timestamp_filters {

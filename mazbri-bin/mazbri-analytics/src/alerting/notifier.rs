@@ -384,7 +384,10 @@ mod tests {
     #[test]
     fn notifier_bounds_concurrent_dispatches_to_16() {
         let notifier = Notifier::new(Duration::from_secs(3), None).expect("notifier");
-        assert_eq!(notifier.semaphore.available_permits(), MAX_CONCURRENT_NOTIFICATIONS);
+        assert_eq!(
+            notifier.semaphore.available_permits(),
+            MAX_CONCURRENT_NOTIFICATIONS
+        );
         assert_eq!(MAX_CONCURRENT_NOTIFICATIONS, 16);
     }
 

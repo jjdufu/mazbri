@@ -617,11 +617,10 @@ async fn rekey_ca_and_materials(
         .await?;
     }
 
-    let cert_rows = sqlx::query_as::<_, StoredCertKeyRow>(
-        "SELECT id, key_pem FROM certificates FOR UPDATE",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    let cert_rows =
+        sqlx::query_as::<_, StoredCertKeyRow>("SELECT id, key_pem FROM certificates FOR UPDATE")
+            .fetch_all(&mut **tx)
+            .await?;
     for cert in cert_rows {
         let reencrypted =
             CaManager::reencrypt_stored_key(&cert.key_pem, old_password, &assets.key_password)?;
@@ -654,10 +653,8 @@ async fn rewrap_and_append_root_materials(
     .fetch_all(&mut **tx)
     .await?;
     for row in existing_materials {
-        let old_plaintext = zeroize::Zeroizing::new(unwrap_root_material(
-            old_password,
-            &row.encrypted_secret,
-        )?);
+        let old_plaintext =
+            zeroize::Zeroizing::new(unwrap_root_material(old_password, &row.encrypted_secret)?);
         let check_digest = material_digest(
             row.package_id,
             &row.material_type,

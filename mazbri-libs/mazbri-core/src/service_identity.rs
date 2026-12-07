@@ -99,7 +99,9 @@ pub enum ServiceIdentityError {
     Empty,
     #[error("服务名 \"{0}\" 不在规范服务列表中（允许：{1}）")]
     NotCanonical(String, String),
-    #[error("自定义扩展配置服务名 \"{0}\" 格式不合法（须为 2~64 位小写字母、数字与单连字符，以小写字母开头且不能使用 mazbri- 保留前缀）")]
+    #[error(
+        "自定义扩展配置服务名 \"{0}\" 格式不合法（须为 2~64 位小写字母、数字与单连字符，以小写字母开头且不能使用 mazbri- 保留前缀）"
+    )]
     InvalidCustomConfigName(String),
 }
 

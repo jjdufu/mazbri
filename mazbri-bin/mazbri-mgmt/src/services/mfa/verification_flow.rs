@@ -88,22 +88,27 @@ pub async fn disable(params: DisableParams<'_>) -> axum::response::Response {
     }
     let changed_at =
         chrono::DateTime::from_timestamp(issued_at, 0).unwrap_or_else(chrono::Utc::now);
-    let Some(new_epoch) = (match repo::disable_mfa(pool, user_id, changed_at).await {
-        Ok(epoch) => epoch,
-        Err(_) => {
-            return ApiResponse::err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::failed_disable(),
-            );
-        }
-    }) else {
+    let Some((new_auth_epoch, new_revoked_epoch)) =
+        (match repo::disable_mfa(pool, user_id, changed_at).await {
+            Ok(epochs) => epochs,
+            Err(_) => {
+                return ApiResponse::err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    mazbri_i18n::mfa::failed_disable(),
+                );
+            }
+        })
+    else {
         return ApiResponse::err(StatusCode::NOT_FOUND, mazbri_i18n::mfa::user_not_found());
     };
     crate::middleware::auth::invalidate_admin_subject_state(redis, user_id).await;
     let resigned = match resign_bound_session(
         pool,
         claims,
-        new_epoch,
+        crate::middleware::admin_token::SessionEpochs {
+            auth_epoch: new_auth_epoch,
+            revoked_epoch: new_revoked_epoch,
+        },
         jwt_secret,
         access_ttl_fallback,
         sxp,
@@ -158,7 +163,7 @@ struct IssueVerifiedTokenParams<'a> {
     username: &'a str,
     user_id_str: &'a str,
     role: &'a str,
-    auth_epoch: i64,
+    epochs: crate::middleware::admin_token::SessionEpochs,
     sid: &'a str,
     jwt_expiration_secs: u64,
     refresh_token_expiration_secs: u64,
@@ -187,7 +192,7 @@ async fn issue_verified_token(
         params.username,
         params.user_id_str,
         params.role,
-        params.auth_epoch,
+        params.epochs,
         &binding,
         params.jwt_secret,
         i64::saturating_from(access_ttl),
@@ -204,7 +209,7 @@ async fn issue_verified_token(
         params.username,
         params.user_id_str,
         params.role,
-        params.auth_epoch,
+        params.epochs,
         &binding,
         params.jwt_secret,
         issued_at,
@@ -303,26 +308,25 @@ async fn recheck_session_state_before_issue(
     user_id: uuid::Uuid,
     expected_auth_epoch: i64,
 ) -> Result<crate::repositories::admin::AdminSessionStateRow, Box<axum::response::Response>> {
-    let session_state = match crate::repositories::admin::get_admin_session_state(pool, user_id)
-        .await
-    {
-        Ok(Some(row)) => row,
-        Ok(None) => {
-            crate::audit::set_failure_reason("session_stale");
-            crate::audit::mark_security_event();
-            return Err(Box::new(ApiResponse::err(
-                StatusCode::UNAUTHORIZED,
-                mazbri_i18n::mfa::invalid_temp_token(),
-            )));
-        }
-        Err(error) => {
-            error!("Database error rechecking account before MFA token issue: {error}");
-            return Err(Box::new(ApiResponse::err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
-            )));
-        }
-    };
+    let session_state =
+        match crate::repositories::admin::get_admin_session_state(pool, user_id).await {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                crate::audit::set_failure_reason("session_stale");
+                crate::audit::mark_security_event();
+                return Err(Box::new(ApiResponse::err(
+                    StatusCode::UNAUTHORIZED,
+                    mazbri_i18n::mfa::invalid_temp_token(),
+                )));
+            }
+            Err(error) => {
+                error!("Database error rechecking account before MFA token issue: {error}");
+                return Err(Box::new(ApiResponse::err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    mazbri_i18n::mfa::database_error(),
+                )));
+            }
+        };
     let now_dt = chrono::Utc::now();
     let locked = session_state.role != crate::middleware::auth::ROLE_SUPER_ADMIN
         && session_state
@@ -412,6 +416,7 @@ pub async fn verify(params: VerifyParams<'_>) -> axum::response::Response {
     let verified = match crate::services::mfa::second_factor::verify_second_factor(
         crate::services::mfa::second_factor::FactorInput {
             pool,
+            redis: params.redis,
             service: &mfa_service,
             user_id,
             totp_code,
@@ -440,15 +445,14 @@ pub async fn verify(params: VerifyParams<'_>) -> axum::response::Response {
         verified.method,
         crate::services::mfa::second_factor::FactorMethod::BackupCode
     );
-    let session_state = match recheck_session_state_before_issue(pool, user_id, verified.auth_epoch)
-        .await
-    {
-        Ok(row) => row,
-        Err(response) => {
-            consumed.retain();
-            return *response;
-        }
-    };
+    let session_state =
+        match recheck_session_state_before_issue(pool, user_id, verified.auth_epoch).await {
+            Ok(row) => row,
+            Err(response) => {
+                consumed.retain();
+                return *response;
+            }
+        };
     let response = finish_verified_login(FinishVerifiedLoginParams {
         pool,
         audit,
@@ -459,7 +463,10 @@ pub async fn verify(params: VerifyParams<'_>) -> axum::response::Response {
         username: &session_state.username,
         user_id_str,
         role: &session_state.role,
-        auth_epoch: session_state.auth_epoch,
+        epochs: crate::middleware::admin_token::SessionEpochs {
+            auth_epoch: session_state.auth_epoch,
+            revoked_epoch: session_state.revoked_epoch,
+        },
         sid: params.temp_claims.sid.as_str(),
         created_at: state.created_at,
         used_backup_code,
@@ -480,7 +487,7 @@ struct FinishVerifiedLoginParams<'a> {
     username: &'a str,
     user_id_str: &'a str,
     role: &'a str,
-    auth_epoch: i64,
+    epochs: crate::middleware::admin_token::SessionEpochs,
     sid: &'a str,
     created_at: chrono::DateTime<chrono::Utc>,
     used_backup_code: bool,
@@ -495,23 +502,23 @@ async fn finish_verified_login(params: FinishVerifiedLoginParams<'_>) -> axum::r
             username: params.username,
             user_id_str: params.user_id_str,
             role: params.role,
-            auth_epoch: params.auth_epoch,
+            epochs: params.epochs,
             sid: params.sid,
             jwt_expiration_secs: params.jwt_expiration_secs,
             refresh_token_expiration_secs: params.refresh_token_expiration_secs,
         })
         .await
-    {
-        Ok(issued) => issued,
-        Err(_response) => {
-            error!("failed to issue session after MFA verify");
-            crate::audit::set_failure_reason("mfa_verify_post_commit_failed");
-            return ApiResponse::err(
-                StatusCode::UNAUTHORIZED,
-                mazbri_i18n::mfa::invalid_temp_token(),
-            );
-        }
-    };
+        {
+            Ok(issued) => issued,
+            Err(_response) => {
+                error!("failed to issue session after MFA verify");
+                crate::audit::set_failure_reason("mfa_verify_post_commit_failed");
+                return ApiResponse::err(
+                    StatusCode::UNAUTHORIZED,
+                    mazbri_i18n::mfa::invalid_temp_token(),
+                );
+            }
+        };
     if let Err(error) = params
         .audit
         .log_critical(user_audit(

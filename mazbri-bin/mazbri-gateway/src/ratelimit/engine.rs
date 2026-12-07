@@ -1,7 +1,7 @@
 use super::commands::ControlCommandStore;
-use super::metrics::{GATEWAY_QUOTA_USAGE_RATIO, 
-    LOCAL_RATELIMIT_CHECK_DURATION_SECONDS, LOCAL_RATELIMIT_DECISIONS_TOTAL,
-    LOCAL_RATELIMIT_USAGE_FLUSH_TOTAL,
+use super::metrics::{
+    GATEWAY_QUOTA_USAGE_RATIO, LOCAL_RATELIMIT_CHECK_DURATION_SECONDS,
+    LOCAL_RATELIMIT_DECISIONS_TOTAL, LOCAL_RATELIMIT_USAGE_FLUSH_TOTAL,
 };
 use super::refresher;
 use super::snapshot::{
@@ -62,13 +62,23 @@ impl QuotaState {
     /// `RateLimit-Policy` 头的值，例：`"tenant";q=1000;w=1`。
     #[must_use]
     pub fn policy_header(&self) -> String {
-        format!("\"{}\";q={};w={}", Self::POLICY, self.limit, self.window_secs)
+        format!(
+            "\"{}\";q={};w={}",
+            Self::POLICY,
+            self.limit,
+            self.window_secs
+        )
     }
 
     /// `RateLimit` 头的值，例：`"tenant";r=998;t=1`。
     #[must_use]
     pub fn ratelimit_header(&self) -> String {
-        format!("\"{}\";r={};t={}", Self::POLICY, self.remaining, self.reset_secs)
+        format!(
+            "\"{}\";r={};t={}",
+            Self::POLICY,
+            self.remaining,
+            self.reset_secs
+        )
     }
 }
 
@@ -92,23 +102,13 @@ pub struct LocalRateLimitInput {
 /// Carried from ratelimit middleware to proxy completion for bandwidth settle + usage bytes.
 #[derive(Debug, Clone, Copy)]
 pub struct BandwidthPrepaid {
-    pub policy_version: i64,
-    pub snapshot_age_ms: u64,
-    pub degraded: bool,
     pub prepaid_request_bytes: u64,
     pub bandwidth_enabled: bool,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct TransferRecord {
     pub tenant_id: Uuid,
-    pub product_id: Option<String>,
-    pub api_endpoint: String,
-    pub client_ip: String,
-    pub policy_version: i64,
-    pub snapshot_age_ms: u64,
-    pub degraded: bool,
     pub bytes_in: u64,
     pub bytes_out: u64,
     pub prepaid_request_bytes: u64,
@@ -119,8 +119,6 @@ pub struct TransferRecord {
 #[derive(Debug, Clone)]
 pub enum LocalRateLimitDecision {
     Allow {
-        policy_version: i64,
-        snapshot_age_ms: u64,
         degraded: bool,
         prepaid_request_bytes: u64,
         bandwidth_enabled: bool,
@@ -298,7 +296,12 @@ impl LocalRateLimitEngine {
         result
     }
 
-    fn check_bucket(&self, key: String, spec: BucketSpec, now: Instant) -> Result<BucketQuota, u64> {
+    fn check_bucket(
+        &self,
+        key: String,
+        spec: BucketSpec,
+        now: Instant,
+    ) -> Result<BucketQuota, u64> {
         self.check_bucket_amount(key, spec, 1, now)
     }
 
@@ -432,8 +435,6 @@ impl LocalRateLimitEngine {
             );
             Self::record_decision("allow", degraded, "disabled", meta.started_at);
             return Err(LocalRateLimitDecision::Allow {
-                policy_version: meta.policy_version,
-                snapshot_age_ms: meta.snapshot_age_ms,
                 degraded,
                 prepaid_request_bytes: 0,
                 bandwidth_enabled: false,
@@ -452,6 +453,35 @@ impl LocalRateLimitEngine {
             return Err(self.deny(input, meta, true, "deny_all", 1000));
         }
         Ok(degraded)
+    }
+
+    fn observe_allow(
+        &self,
+        input: &LocalRateLimitInput,
+        snapshot: &TenantPolicySnapshot,
+        meta: DecisionMeta,
+        reason: &'static str,
+        quota: QuotaState,
+    ) -> LocalRateLimitDecision {
+        self.push_usage(
+            input,
+            UsagePush {
+                policy_version: meta.policy_version,
+                snapshot_age_ms: meta.snapshot_age_ms,
+                degraded: true,
+                allowed: true,
+                reason: Some(reason.to_string()),
+                bytes_in: meta.bytes_in,
+                bytes_out: 0,
+            },
+        );
+        Self::record_decision("allow", true, reason, meta.started_at);
+        LocalRateLimitDecision::Allow {
+            degraded: true,
+            prepaid_request_bytes: 0,
+            bandwidth_enabled: snapshot.bandwidth_enabled(),
+            quota: Some(quota),
+        }
     }
 
     /// Local engine: plan (tenant) → optional API override → IP.
@@ -485,6 +515,15 @@ impl LocalRateLimitEngine {
                     remaining: 0,
                     reset_secs: retry_after_ms.div_ceil(1000).max(1),
                 });
+                if Self::observe_only(snapshot) {
+                    return Err(self.observe_allow(
+                        input,
+                        snapshot,
+                        meta,
+                        "tenant_qps_observe",
+                        quota,
+                    ));
+                }
                 return Err(self
                     .deny(input, meta, degraded, "tenant_qps", retry_after_ms)
                     .with_quota(quota));
@@ -494,8 +533,8 @@ impl LocalRateLimitEngine {
         if input.product_id.is_some()
             && let Some(rule) = snapshot.api_rule(input.product_id.as_deref(), &input.api_endpoint)
         {
-            let api_qps = Self::scaled(rule.effective_qps(tenant_qps), multiplier);
-            let api_burst = Self::scaled(rule.effective_burst(tenant_burst), multiplier);
+            let api_qps = Self::scaled(rule.effective_qps(snapshot.tenant_qps), multiplier);
+            let api_burst = Self::scaled(rule.effective_burst(snapshot.tenant_burst), multiplier);
             let api_key = Self::bucket_key(
                 "api",
                 input.tenant_id,
@@ -510,6 +549,15 @@ impl LocalRateLimitEngine {
                 Self::build_spec(api_burst, api_qps),
                 Instant::now(),
             ) {
+                if Self::observe_only(snapshot) {
+                    return Err(self.observe_allow(
+                        input,
+                        snapshot,
+                        meta,
+                        "api_qps_observe",
+                        quota,
+                    ));
+                }
                 return Err(self.deny(input, meta, degraded, "api_qps", retry_after_ms));
             }
         }
@@ -522,6 +570,15 @@ impl LocalRateLimitEngine {
             ),
             Instant::now(),
         ) {
+            if Self::observe_only(snapshot) {
+                return Err(self.observe_allow(
+                    input,
+                    snapshot,
+                    meta,
+                    "client_ip_qps_observe",
+                    quota,
+                ));
+            }
             return Err(self.deny(input, meta, degraded, "client_ip_qps", retry_after_ms));
         }
         Ok(quota)
@@ -568,8 +625,6 @@ impl LocalRateLimitEngine {
         );
         Self::record_decision("allow", true, "bandwidth_observe", meta.started_at);
         Err(LocalRateLimitDecision::Allow {
-            policy_version: meta.policy_version,
-            snapshot_age_ms: meta.snapshot_age_ms,
             degraded: true,
             prepaid_request_bytes: 0,
             bandwidth_enabled: true,
@@ -601,7 +656,9 @@ impl LocalRateLimitEngine {
         let prepaid_request_bytes = match self.check_bandwidth(input, &snapshot, meta, degraded) {
             Ok(bytes) => bytes,
             // 带宽观察模式放行：请求配额照常回写；带宽拒绝不带请求配额。
-            Err(decision @ LocalRateLimitDecision::Allow { .. }) => return decision.with_quota(quota),
+            Err(decision @ LocalRateLimitDecision::Allow { .. }) => {
+                return decision.with_quota(quota);
+            }
             Err(decision) => return decision,
         };
         // Only buffer degraded windows; normal allowed requests do not write to PG observation tables.
@@ -621,8 +678,6 @@ impl LocalRateLimitEngine {
         }
         Self::record_decision("allow", degraded, "ok", meta.started_at);
         LocalRateLimitDecision::Allow {
-            policy_version: meta.policy_version,
-            snapshot_age_ms: meta.snapshot_age_ms,
             degraded,
             prepaid_request_bytes,
             bandwidth_enabled: snapshot.bandwidth_enabled(),
@@ -657,10 +712,8 @@ impl LocalRateLimitEngine {
             .quota_multiplier(input.tenant_id)
             .max(0.1)
             .clamp(0.1, 10.0);
-        let tenant_qps = Self::scaled(snapshot.tenant_qps, multiplier);
-        let tenant_burst = Self::scaled(snapshot.tenant_burst, multiplier);
-        let api_qps = Self::scaled(rule.effective_qps(tenant_qps), multiplier);
-        let api_burst = Self::scaled(rule.effective_burst(tenant_burst), multiplier);
+        let api_qps = Self::scaled(rule.effective_qps(snapshot.tenant_qps), multiplier);
+        let api_burst = Self::scaled(rule.effective_burst(snapshot.tenant_burst), multiplier);
         let api_key = Self::bucket_key(
             "api",
             input.tenant_id,
@@ -707,8 +760,7 @@ impl LocalRateLimitEngine {
     }
 
     /// Post-response: settle bandwidth bucket (in+out shared) and emit bytes-only usage delta (U3).
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn record_transfer(&self, rec: TransferRecord) {
+    pub fn record_transfer(&self, rec: &TransferRecord) {
         if rec.bandwidth_enabled {
             let snapshot = self.snapshots.get(rec.tenant_id);
             // Prefer live snapshot rate; fall back to prepaid flag if policy vanished mid-request.
@@ -842,12 +894,6 @@ impl LocalRateLimitEngine {
     pub fn update_snapshot_age_metric(&self) {
         super::metrics::LOCAL_RATELIMIT_SNAPSHOT_AGE_SECONDS
             .set(self.snapshots.seconds_since_last_sync());
-    }
-
-    /// 同步成功但服务端无快照：保留现有快照，只刷新同步时刻。
-    pub fn mark_snapshots_synced(&self) {
-        self.snapshots.mark_synced();
-        self.update_snapshot_age_metric();
     }
 
     pub fn replace_snapshots(&self, snapshots: Vec<TenantPolicySnapshot>) {
@@ -1025,9 +1071,18 @@ mod tests {
                 reset_secs: 1
             })
         );
-        assert_eq!(first.map(|q| q.policy_header()).as_deref(), Some("\"tenant\";q=2;w=2"));
-        assert_eq!(first.map(|q| q.ratelimit_header()).as_deref(), Some("\"tenant\";r=1;t=1"));
-        assert_eq!(eng.check(&input(tenant, 0)).quota().map(|q| q.remaining), Some(0));
+        assert_eq!(
+            first.map(|q| q.policy_header()).as_deref(),
+            Some("\"tenant\";q=2;w=2")
+        );
+        assert_eq!(
+            first.map(|q| q.ratelimit_header()).as_deref(),
+            Some("\"tenant\";r=1;t=1")
+        );
+        assert_eq!(
+            eng.check(&input(tenant, 0)).quota().map(|q| q.remaining),
+            Some(0)
+        );
         let denied = eng.check(&input(tenant, 0));
         assert!(matches!(denied, LocalRateLimitDecision::Deny { .. }));
         let quota = denied.quota().expect("tenant_qps deny carries quota");
@@ -1170,7 +1225,10 @@ mod tests {
         eng.replace_snapshots_for_test(Vec::new());
         match eng.check(&input(tenant, 0)) {
             LocalRateLimitDecision::Allow { degraded, .. } => {
-                assert!(!degraded, "fresh default policy must not be marked degraded");
+                assert!(
+                    !degraded,
+                    "fresh default policy must not be marked degraded"
+                );
             }
             LocalRateLimitDecision::Deny { reason, .. } => {
                 panic!("unexpected deny on default policy: {reason}");
@@ -1180,5 +1238,107 @@ mod tests {
             eng.flush_usage_buffer().is_empty(),
             "normal allowed request under healthy default policy must not flood rate_limit_events"
         );
+    }
+
+    #[test]
+    fn observe_only_allows_qps_exhaustion_as_degraded_and_avoids_double_multiplier() {
+        let eng = engine();
+        let tenant = Uuid::new_v4();
+        let mut api_limits = HashMap::new();
+        // Rule omits explicit qps/burst so it falls back to snapshot.tenant_qps/tenant_burst.
+        api_limits.insert(
+            "/v1/pay".to_string(),
+            ApiLimitRule {
+                qps: None,
+                burst: None,
+            },
+        );
+        eng.replace_snapshots_for_test(vec![TenantPolicySnapshot {
+            tenant_id: tenant,
+            version: 1,
+            enabled: true,
+            enforcement_mode: EnforcementMode::ObserveOnly,
+            stale_policy: StalePolicy::StaleAllow,
+            max_snapshot_age_secs: 300,
+            tenant_qps: 1,
+            tenant_burst: 1,
+            client_ip_qps: 1,
+            client_ip_burst: 1,
+            bandwidth_bps: 0,
+            api_limits: api_limits.clone(),
+            fetched_at: Instant::now(),
+        }]);
+        let inp = LocalRateLimitInput {
+            tenant_id: tenant,
+            product_id: Some("p1".to_string()),
+            api_endpoint: "/v1/pay".to_string(),
+            client_ip: "198.51.100.1".to_string(),
+            request_bytes: 0,
+        };
+        assert!(matches!(
+            eng.check(&inp),
+            LocalRateLimitDecision::Allow { .. }
+        ));
+        // Second immediate call exhausts bucket=1, but ObserveOnly must Allow with degraded=true!
+        match eng.check(&inp) {
+            LocalRateLimitDecision::Allow { degraded, .. } => {
+                assert!(
+                    degraded,
+                    "ObserveOnly bucket exhaustion must mark degraded=true"
+                );
+            }
+            LocalRateLimitDecision::Deny { reason, .. } => {
+                panic!("ObserveOnly must never return Deny: {reason}");
+            }
+        }
+
+        // Verify single-scaling (not multiplier^2) when fallback api_rule uses tenant defaults.
+        let tenant2 = Uuid::new_v4();
+        let eng2 = engine();
+        eng2.replace_snapshots_for_test(vec![TenantPolicySnapshot {
+            tenant_id: tenant2,
+            version: 1,
+            enabled: true,
+            enforcement_mode: EnforcementMode::LocalEnforced,
+            stale_policy: StalePolicy::StaleAllow,
+            max_snapshot_age_secs: 300,
+            tenant_qps: 10,
+            tenant_burst: 10,
+            client_ip_qps: 100,
+            client_ip_burst: 100,
+            bandwidth_bps: 0,
+            api_limits,
+            fetched_at: Instant::now(),
+        }]);
+        eng2.update_control_commands(&[mazbri_rpc::ratelimit::ControlCommand {
+            id: Uuid::now_v7().to_string(),
+            tenant_id: tenant2.to_string(),
+            policy_version: 1,
+            command_type: "quota_correction".to_string(),
+            command_payload: r#"{"quota_multiplier":0.5}"#.to_string(),
+            effective_at_unix: chrono::Utc::now().timestamp() - 5,
+            expires_at_unix: None,
+            created_by: None,
+            created_at_unix: chrono::Utc::now().timestamp() - 5,
+            acknowledged_by: "{}".to_string(),
+        }]);
+        let inp2 = LocalRateLimitInput {
+            tenant_id: tenant2,
+            product_id: Some("p1".to_string()),
+            api_endpoint: "/v1/pay".to_string(),
+            client_ip: "198.51.100.2".to_string(),
+            request_bytes: 0,
+        };
+        // 10 * 0.5 = 5 (NOT 10 * 0.5 * 0.5 = 2.5 -> 3!). First 5 must pass; 6th denies.
+        for i in 0..5 {
+            assert!(
+                matches!(eng2.check(&inp2), LocalRateLimitDecision::Allow { .. }),
+                "request {i} must pass under single-scaled burst=5"
+            );
+        }
+        assert!(matches!(
+            eng2.check(&inp2),
+            LocalRateLimitDecision::Deny { .. }
+        ));
     }
 }

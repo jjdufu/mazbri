@@ -60,27 +60,7 @@ pub struct EnabledInput {
     pub enabled: bool,
 }
 
-/// 事件列表查询参数。
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EventListQuery {
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default)]
-    pub severity: Option<String>,
-    #[serde(default)]
-    pub rule_id: Option<Uuid>,
-    #[serde(default)]
-    pub event_id: Option<Uuid>,
-    #[serde(default)]
-    pub page: Option<u32>,
-    #[serde(default)]
-    pub page_size: Option<u32>,
-    /// 默认 false：业务列表剔除 `labels.seed`（dev19-mock 等演示种子）。
-    /// 仅超级管理员诊断可在 handler 层置 true。
-    #[serde(default)]
-    pub include_seed: bool,
-}
+pub use crate::handlers::types::EventListQuery;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AlertRule {
@@ -220,10 +200,7 @@ pub fn validate_rule(mut input: AlertRuleInput) -> Result<AlertRuleInput, AlertE
             return bad("webhook 必须是 http(s) 地址且不超过 512 字节");
         }
     }
-    if input.notify.enabled
-        && input.notify.emails.is_empty()
-        && input.notify.webhooks.is_empty()
-    {
+    if input.notify.enabled && input.notify.emails.is_empty() && input.notify.webhooks.is_empty() {
         return bad("通知已打开时必须配置至少一个邮箱或 webhook");
     }
     Ok(input)
@@ -503,6 +480,19 @@ pub async fn list_events(
     }
     let page = query.page.unwrap_or(1).max(1);
     let page_size = query.page_size.unwrap_or(20).clamp(1, MAX_PAGE_SIZE);
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(page, page_size);
+    let rule_name_pattern = query
+        .rule_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(mazbri_core::config::contains_ilike_pattern);
+    let q_pattern = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(mazbri_core::config::contains_ilike_pattern);
     // include_seed=false 时剔除 labels 含 seed 键的演示/脏数据事件。
     macro_rules! event_filter {
         () => {
@@ -510,11 +500,17 @@ pub async fn list_events(
              AND ($2::text IS NULL OR e.severity = $2) \
              AND ($3::uuid IS NULL OR e.rule_id = $3) \
              AND ($4::uuid IS NULL OR e.id = $4) \
-             AND ($5::bool OR NOT (COALESCE(e.labels, '{}'::jsonb) ? 'seed'))"
+             AND ($5::bool OR NOT (COALESCE(e.labels, '{}'::jsonb) ? 'seed')) \
+             AND ($6::text IS NULL OR r.name ILIKE $6 ESCAPE '\\') \
+             AND ($7::text IS NULL OR ( \
+                 r.name ILIKE $7 ESCAPE '\\' \
+                 OR e.fingerprint ILIKE $7 ESCAPE '\\' \
+                 OR COALESCE(e.labels::text, '') ILIKE $7 ESCAPE '\\' \
+             ))"
         };
     }
     let total: i64 = sqlx::query(concat!(
-        "SELECT count(*) AS total FROM alert_events e WHERE ",
+        "SELECT count(*) AS total FROM alert_events e JOIN alert_rules r ON r.id = e.rule_id WHERE ",
         event_filter!()
     ))
     .bind(query.status.as_deref())
@@ -522,6 +518,8 @@ pub async fn list_events(
     .bind(query.rule_id)
     .bind(query.event_id)
     .bind(query.include_seed)
+    .bind(rule_name_pattern.as_deref())
+    .bind(q_pattern.as_deref())
     .fetch_one(pool)
     .await?
     .try_get("total")?;
@@ -530,15 +528,17 @@ pub async fn list_events(
         event_columns!(),
         " FROM alert_events e JOIN alert_rules r ON r.id = e.rule_id WHERE ",
         event_filter!(),
-        " ORDER BY e.started_at DESC, e.id LIMIT $6 OFFSET $7"
+        " ORDER BY e.started_at DESC, e.id LIMIT $8 OFFSET $9"
     ))
     .bind(query.status.as_deref())
     .bind(query.severity.as_deref())
     .bind(query.rule_id)
     .bind(query.event_id)
     .bind(query.include_seed)
+    .bind(rule_name_pattern.as_deref())
+    .bind(q_pattern.as_deref())
     .bind(i64::from(page_size))
-    .bind(i64::from(page - 1) * i64::from(page_size))
+    .bind(offset)
     .fetch_all(pool)
     .await?;
     Ok(PaginatedEvents {
@@ -687,8 +687,16 @@ mod tests {
             "severity": "info", "notify": {"slack": "x"}
         });
         assert!(serde_json::from_value::<AlertRuleInput>(raw).is_err());
-        let raw = serde_json::json!({"status": "firing", "q": "x"});
+        let raw = serde_json::json!({"status": "firing", "unknown_field": "x"});
         assert!(serde_json::from_value::<EventListQuery>(raw).is_err());
+        let valid: EventListQuery = serde_json::from_value(serde_json::json!({
+            "status": "firing",
+            "q": "timeout",
+            "rule_name": "熔断"
+        }))
+        .expect("q and rule_name accepted");
+        assert_eq!(valid.q.as_deref(), Some("timeout"));
+        assert_eq!(valid.rule_name.as_deref(), Some("熔断"));
     }
 
     #[test]

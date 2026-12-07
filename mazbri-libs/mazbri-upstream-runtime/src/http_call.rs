@@ -369,7 +369,7 @@ mod tests {
             let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
         });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let ssrf = SsrfChecker::with_allow_private(true);
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
         let url = format!("http://{addr}/");
         let call = HttpCall { url: &url, ..call };
         send_http_timed(&client, &ssrf, call, None).await.unwrap();
@@ -455,7 +455,7 @@ mod tests {
             let _ = tx.send(seen);
         });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let ssrf = SsrfChecker::with_allow_private(true);
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
         let url = format!("http://{addr}/");
         let clock = WireClock::new();
         let resp = send_http_with_digest_timed(
@@ -580,7 +580,11 @@ mod tests {
                 Some("api.supplier.example"),
                 "hijack={hijack}"
             );
-            assert_eq!(parsed.port_or_known_default(), Some(8443), "hijack={hijack}");
+            assert_eq!(
+                parsed.port_or_known_default(),
+                Some(8443),
+                "hijack={hijack}"
+            );
         }
         assert_eq!(join_url("", "http://evil.example/steal"), "");
     }

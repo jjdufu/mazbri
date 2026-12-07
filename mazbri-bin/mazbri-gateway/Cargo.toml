@@ -30,6 +30,7 @@ tower = { workspace = true, features = ["full", "discover", "load"] }
 tower-http = { workspace = true, features = ["limit", "catch-panic"] }
 http = { workspace = true }
 http-body = { workspace = true }
+hyper-util = { workspace = true }
 socket2 = { workspace = true }
 
 tokio = { workspace = true }
@@ -52,7 +53,6 @@ mazbri-product = { workspace = true }
 mazbri-routing = { workspace = true }
 mazbri-callback = { workspace = true }
 mazbri-auth = { workspace = true }
-mazbri-cache = { workspace = true }
 mazbri-billing = { workspace = true }
 sqlx = { workspace = true, features = ["chrono", "json", "rust_decimal", "ipnetwork"] }
 uuid = { workspace = true, features = ["v5"] }

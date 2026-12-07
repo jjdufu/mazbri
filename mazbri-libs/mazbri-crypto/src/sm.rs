@@ -11,7 +11,9 @@
 //! [`CryptoError::Unsupported`]。
 
 use cbc::{Decryptor as CbcDecryptor, Encryptor as CbcEncryptor};
-use cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyInit, KeyIvInit, StreamCipher, block_padding::Pkcs7};
+use cipher::{
+    BlockModeDecrypt, BlockModeEncrypt, KeyInit, KeyIvInit, StreamCipher, block_padding::Pkcs7,
+};
 use ctr::Ctr128BE;
 use digest::Digest as DigestTrait;
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac as HmacMac};
@@ -128,11 +130,12 @@ impl Mac for GmMacAlgorithm {
         let key_bytes = key.raw_bytes()?;
         match self {
             Self::HmacSm3 => {
-                let mut mac = <HmacSm3 as HmacKeyInit>::new_from_slice(key_bytes).map_err(|_| {
-                    CryptoError::InvalidKey {
-                        reason: "hmac-sm3 key init failed".to_owned(),
-                    }
-                })?;
+                let mut mac =
+                    <HmacSm3 as HmacKeyInit>::new_from_slice(key_bytes).map_err(|_| {
+                        CryptoError::InvalidKey {
+                            reason: "hmac-sm3 key init failed".to_owned(),
+                        }
+                    })?;
                 mac.update(message);
                 Ok(mac.finalize().into_bytes().to_vec())
             }
@@ -196,27 +199,28 @@ fn expect_sm4_key(key: &KeyRef) -> Result<&[u8], CryptoError> {
 fn expect_sm4_iv(iv: &[u8]) -> Result<&[u8], CryptoError> {
     if iv.len() != SM4_BLOCK_LEN {
         return Err(CryptoError::InvalidNonce {
-            reason: format!("SM4 IV/nonce must be {SM4_BLOCK_LEN} bytes, got {}", iv.len()),
+            reason: format!(
+                "SM4 IV/nonce must be {SM4_BLOCK_LEN} bytes, got {}",
+                iv.len()
+            ),
         });
     }
     Ok(iv)
 }
 
 fn encrypt_sm4_cbc(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let encryptor = CbcEncryptor::<Sm4>::new_from_slices(key, iv).map_err(|_| {
-        CryptoError::InvalidKey {
+    let encryptor =
+        CbcEncryptor::<Sm4>::new_from_slices(key, iv).map_err(|_| CryptoError::InvalidKey {
             reason: "sm4-cbc key/iv init failed".to_owned(),
-        }
-    })?;
+        })?;
     Ok(encryptor.encrypt_padded_vec::<Pkcs7>(plaintext))
 }
 
 fn decrypt_sm4_cbc(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let decryptor = CbcDecryptor::<Sm4>::new_from_slices(key, iv).map_err(|_| {
-        CryptoError::InvalidKey {
+    let decryptor =
+        CbcDecryptor::<Sm4>::new_from_slices(key, iv).map_err(|_| CryptoError::InvalidKey {
             reason: "sm4-cbc key/iv init failed".to_owned(),
-        }
-    })?;
+        })?;
     decryptor
         .decrypt_padded_vec::<Pkcs7>(ciphertext)
         .map_err(|_| CryptoError::InvalidInput {
@@ -226,22 +230,16 @@ fn decrypt_sm4_cbc(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, 
 
 fn apply_sm4_ctr(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let mut out = data.to_vec();
-    let mut cipher = Ctr128BE::<Sm4>::new_from_slices(key, iv).map_err(|_| {
-        CryptoError::InvalidKey {
+    let mut cipher =
+        Ctr128BE::<Sm4>::new_from_slices(key, iv).map_err(|_| CryptoError::InvalidKey {
             reason: "sm4-ctr key/iv init failed".to_owned(),
-        }
-    })?;
+        })?;
     cipher.apply_keystream(&mut out);
     Ok(out)
 }
 
 impl BlockCipher for Sm4Algorithm {
-    fn encrypt(
-        &self,
-        key: &KeyRef,
-        iv: &[u8],
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
+    fn encrypt(&self, key: &KeyRef, iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let key_bytes = expect_sm4_key(key)?;
         let iv = expect_sm4_iv(iv)?;
         match self {
@@ -250,12 +248,7 @@ impl BlockCipher for Sm4Algorithm {
         }
     }
 
-    fn decrypt(
-        &self,
-        key: &KeyRef,
-        iv: &[u8],
-        ciphertext: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
+    fn decrypt(&self, key: &KeyRef, iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let key_bytes = expect_sm4_key(key)?;
         let iv = expect_sm4_iv(iv)?;
         match self {
@@ -397,7 +390,9 @@ pub fn sm2_public_key_to_pem(point: &[u8]) -> Result<String, CryptoError> {
     let info = spki::SubjectPublicKeyInfoOwned {
         algorithm: spki::AlgorithmIdentifierOwned {
             oid: EC_PUBLIC_KEY_OID,
-            parameters: Some(der::Any::encode_from(&SM2_CURVE_OID).map_err(|_| sm2_pem_error("public"))?),
+            parameters: Some(
+                der::Any::encode_from(&SM2_CURVE_OID).map_err(|_| sm2_pem_error("public"))?,
+            ),
         },
         subject_public_key: der::asn1::BitString::from_bytes(point)
             .map_err(|_| sm2_pem_error("public"))?,
@@ -414,9 +409,11 @@ pub fn sm2_public_key_to_pem(point: &[u8]) -> Result<String, CryptoError> {
 pub fn sm2_private_key_to_pem(scalar: &[u8]) -> Result<zeroize::Zeroizing<String>, CryptoError> {
     use der::Encode;
     let ctx = SigCtx::new();
-    let sk = ctx.load_seckey(scalar).map_err(|e| CryptoError::InvalidKey {
-        reason: format!("invalid SM2 private key: {e}"),
-    })?;
+    let sk = ctx
+        .load_seckey(scalar)
+        .map_err(|e| CryptoError::InvalidKey {
+            reason: format!("invalid SM2 private key: {e}"),
+        })?;
     let pk = ctx.pk_from_sk(&sk).map_err(|e| CryptoError::InvalidKey {
         reason: format!("derive SM2 public from private: {e}"),
     })?;
@@ -452,13 +449,16 @@ pub(crate) fn parse_sm2_public(key: &KeyRef) -> Result<libsm::sm2::signature::Pu
         KeyRef::Raw { bytes, .. } => bytes.as_slice().to_vec(),
     };
     let ctx = SigCtx::new();
-    ctx.load_pubkey(&point).map_err(|e| CryptoError::InvalidKey {
-        reason: format!("invalid SM2 public key: {e}"),
-    })
+    ctx.load_pubkey(&point)
+        .map_err(|e| CryptoError::InvalidKey {
+            reason: format!("invalid SM2 public key: {e}"),
+        })
 }
 
 /// 解析 SM2 私钥：`KeyRef::Raw`（32 字节标量）或 `KeyRef::Pem`（PKCS#8）。
-pub(crate) fn parse_sm2_private(key: &KeyRef) -> Result<libsm::sm2::signature::Seckey, CryptoError> {
+pub(crate) fn parse_sm2_private(
+    key: &KeyRef,
+) -> Result<libsm::sm2::signature::Seckey, CryptoError> {
     let ctx = SigCtx::new();
     let load = |bytes: &[u8]| {
         ctx.load_seckey(bytes).map_err(|e| CryptoError::InvalidKey {
@@ -472,7 +472,11 @@ pub(crate) fn parse_sm2_private(key: &KeyRef) -> Result<libsm::sm2::signature::S
 }
 
 /// 将 `libsm` 原生 C1‖C2‖C3 转为目标顺序。
-fn rearrange_c1c2c3_to(mode: Sm2CipherMode, c1c2c3: &[u8], msg_len: usize) -> Result<Vec<u8>, CryptoError> {
+fn rearrange_c1c2c3_to(
+    mode: Sm2CipherMode,
+    c1c2c3: &[u8],
+    msg_len: usize,
+) -> Result<Vec<u8>, CryptoError> {
     // C1 uncompressed = 65 bytes; C3 = 32 bytes; C2 = msg_len
     if c1c2c3.len() != 65 + msg_len + 32 {
         return Err(CryptoError::InvalidInput {
@@ -499,7 +503,10 @@ fn rearrange_c1c2c3_to(mode: Sm2CipherMode, c1c2c3: &[u8], msg_len: usize) -> Re
 }
 
 /// 将目标顺序密文还原为 `libsm` 原生 C1‖C2‖C3。
-fn rearrange_to_c1c2c3(mode: Sm2CipherMode, cipher: &[u8]) -> Result<(Vec<u8>, usize), CryptoError> {
+fn rearrange_to_c1c2c3(
+    mode: Sm2CipherMode,
+    cipher: &[u8],
+) -> Result<(Vec<u8>, usize), CryptoError> {
     if cipher.len() < 65 + 32 {
         return Err(CryptoError::InvalidInput {
             reason: "SM2 ciphertext too short".to_owned(),
@@ -525,9 +532,11 @@ impl AsymBox for Sm2EncryptAlgorithm {
     fn seal(&self, recipient: &KeyRef, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let pk = parse_sm2_public(recipient)?;
         let ctx = EncryptCtx::new(plaintext.len(), pk);
-        let c1c2c3 = ctx.encrypt(plaintext).map_err(|e| CryptoError::OperationFailed {
-            reason: format!("sm2 encrypt: {e}"),
-        })?;
+        let c1c2c3 = ctx
+            .encrypt(plaintext)
+            .map_err(|e| CryptoError::OperationFailed {
+                reason: format!("sm2 encrypt: {e}"),
+            })?;
         rearrange_c1c2c3_to(self.mode, &c1c2c3, plaintext.len())
     }
 
@@ -535,9 +544,10 @@ impl AsymBox for Sm2EncryptAlgorithm {
         let sk = parse_sm2_private(recipient_private)?;
         let (c1c2c3, msg_len) = rearrange_to_c1c2c3(self.mode, ciphertext)?;
         let ctx = DecryptCtx::new(msg_len, sk);
-        ctx.decrypt(&c1c2c3).map_err(|e| CryptoError::OperationFailed {
-            reason: format!("sm2 decrypt: {e}"),
-        })
+        ctx.decrypt(&c1c2c3)
+            .map_err(|e| CryptoError::OperationFailed {
+                reason: format!("sm2 decrypt: {e}"),
+            })
     }
 }
 
@@ -593,11 +603,11 @@ impl AsymSign for Sm2SignAlgorithm {
         let pk = ctx.pk_from_sk(&sk).map_err(|e| CryptoError::InvalidKey {
             reason: format!("derive SM2 public from private: {e}"),
         })?;
-        let digest = ctx
-            .hash(&self.user_id, &pk, message)
-            .map_err(|e| CryptoError::OperationFailed {
-                reason: format!("sm2 hash: {e}"),
-            })?;
+        let digest =
+            ctx.hash(&self.user_id, &pk, message)
+                .map_err(|e| CryptoError::OperationFailed {
+                    reason: format!("sm2 hash: {e}"),
+                })?;
         let sig = ctx
             .sign_raw(&digest, &sk)
             .map_err(|e| CryptoError::OperationFailed {
@@ -617,11 +627,11 @@ impl AsymSign for Sm2SignAlgorithm {
         let sig = Sm2Signature::der_decode(signature).map_err(|e| CryptoError::InvalidInput {
             reason: format!("invalid SM2 DER signature: {e}"),
         })?;
-        let digest = ctx
-            .hash(&self.user_id, &pk, message)
-            .map_err(|e| CryptoError::OperationFailed {
-                reason: format!("sm2 hash: {e}"),
-            })?;
+        let digest =
+            ctx.hash(&self.user_id, &pk, message)
+                .map_err(|e| CryptoError::OperationFailed {
+                    reason: format!("sm2 hash: {e}"),
+                })?;
         let ok = ctx
             .verify_raw(&digest, &pk, &sig)
             .map_err(|e| CryptoError::OperationFailed {
@@ -702,4 +712,3 @@ pub fn warm_sm2() -> Duration {
     });
     started.elapsed()
 }
-

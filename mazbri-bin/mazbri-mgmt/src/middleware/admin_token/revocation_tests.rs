@@ -71,6 +71,7 @@ fn subject() -> TokenSubject<'static> {
         user_id: "00000000-0000-0000-0000-0000000000aa",
         role: "R_ADMIN",
         auth_epoch: 0,
+        revoked_epoch: 0,
         binding,
     }
 }
@@ -84,6 +85,7 @@ fn router(redis: Arc<RedisClient>) -> Router {
         jwt_secret: SECRET.to_string(),
         redis,
         admin_db: None,
+        password_policy_cache: None,
     });
     let api = Router::new()
         .route("/auth/me", get(echo))

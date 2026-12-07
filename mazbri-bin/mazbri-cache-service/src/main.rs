@@ -24,7 +24,11 @@ async fn main() -> Result<()> {
         let platform_watch = if let Some(ref platform_cfg) = runtime.ctx.config.platform_database {
             let pool = create_pool(platform_cfg, None).await?;
             tracing::info!("Connected to platform database for cache_l1_version watch");
-            Some((pool, platform_cfg.clone(), runtime.ctx.config.config_watch.clone()))
+            Some((
+                pool,
+                platform_cfg.clone(),
+                runtime.ctx.config.config_watch.clone(),
+            ))
         } else {
             None
         };

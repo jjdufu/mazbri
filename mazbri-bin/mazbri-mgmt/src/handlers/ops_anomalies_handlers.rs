@@ -1,6 +1,7 @@
 //! 运维异常事件与平台产品名录 API。
 
 use super::AppState;
+use crate::error::ApiError;
 use crate::response::ApiResponse;
 use crate::services::analytics_window::resolve_timeseries_window;
 use crate::services::ops_anomalies as svc;
@@ -46,10 +47,7 @@ pub async fn list_anomalies(
         Ok(body) => ApiResponse::ok(body).into_response(),
         Err(e) => {
             tracing::error!(error = %e, "list anomalies failed");
-            ApiResponse::err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("异常事件查询失败: {e}"),
-            )
+            ApiError::internal(format!("异常事件查询失败: {e}")).into_response()
         }
     }
 }
@@ -60,10 +58,7 @@ pub async fn list_product_names(State(state): State<AppState>) -> axum::response
         Ok(rows) => ApiResponse::ok(rows).into_response(),
         Err(e) => {
             tracing::error!(error = %e, "list product names failed");
-            ApiResponse::err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("产品名录查询失败: {e}"),
-            )
+            ApiError::internal(format!("产品名录查询失败: {e}")).into_response()
         }
     }
 }
@@ -124,10 +119,7 @@ pub async fn list_zero_call_products(
         Ok(page) => ApiResponse::ok(page).into_response(),
         Err(e) => {
             tracing::error!(error = %e, "list zero-call products failed");
-            ApiResponse::err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("零调用产品分页查询失败: {e}"),
-            )
+            ApiError::internal(format!("零调用产品分页查询失败: {e}")).into_response()
         }
     }
 }

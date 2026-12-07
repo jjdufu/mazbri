@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus, Search, X } from "lucide-react";
 import {
   DEFAULT_PAGE_SIZE,
@@ -96,6 +96,8 @@ export function AlertSilencesPanel() {
     setLoadingSilences(true);
     try {
       setSilences((await fetchAlertSilences()) || []);
+    } catch {
+      // http layer handles error display
     } finally {
       setLoadingSilences(false);
     }
@@ -105,6 +107,8 @@ export function AlertSilencesPanel() {
     setLoadingInhibits(true);
     try {
       setInhibits((await fetchAlertInhibits()) || []);
+    } catch {
+      // http layer handles error display
     } finally {
       setLoadingInhibits(false);
     }

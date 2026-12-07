@@ -50,6 +50,19 @@ pub async fn olap_query(State(state): State<AppState>, body: Bytes) -> Response 
             .into_response(),
         Err(e) => {
             error!(template = query.template_name(), error = %e, "OLAP 查询失败");
+            if matches!(
+                e,
+                mazbri_analytics::error::AnalyticsError::TooManyRequests(_)
+            ) {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(HandlerError {
+                        error: "too_many_requests".to_string(),
+                        message: "并发明细查询过多，请稍后重试".to_string(),
+                    }),
+                )
+                    .into_response();
+            }
             if matches!(e, mazbri_analytics::error::AnalyticsError::QueryTimeout(_)) {
                 return (
                     StatusCode::GATEWAY_TIMEOUT,
@@ -98,11 +111,9 @@ pub async fn get_active_products(
         .fetch_active_product_ids(window.start, window.end)
         .await
     {
-        Ok(product_ids) => (
-            StatusCode::OK,
-            Json(ActiveProductsResponse { product_ids }),
-        )
-            .into_response(),
+        Ok(product_ids) => {
+            (StatusCode::OK, Json(ActiveProductsResponse { product_ids })).into_response()
+        }
         Err(e) => {
             error!(error = %e, "查询活跃产品集合失败");
             if matches!(e, mazbri_analytics::error::AnalyticsError::QueryTimeout(_)) {

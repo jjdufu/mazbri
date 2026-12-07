@@ -161,8 +161,10 @@ impl UpdateCryptoProfileRequest {
 
         let mode = parse_transport_mode(&self.encryption_mode)?;
         let suite = normalized_optional_string(self.suite.as_ref()).map(str::to_owned);
-        let data_alg =
-            parse_optional_alg(normalized_optional_string(self.data_alg.as_ref()), "data_alg")?;
+        let data_alg = parse_optional_alg(
+            normalized_optional_string(self.data_alg.as_ref()),
+            "data_alg",
+        )?;
         let mac_alg =
             parse_optional_alg(normalized_optional_string(self.mac_alg.as_ref()), "mac_alg")?;
 
@@ -222,7 +224,8 @@ fn resolve_key_algorithms(
     profile: &repo::TenantCryptoProfileRow,
 ) -> Result<(String, String), ApiError> {
     if profile.encryption_mode == "none" {
-        let spec = resolve_suite(SUITE_AES_256_GCM).map_err(|error| map_crypto_validation(&error))?;
+        let spec =
+            resolve_suite(SUITE_AES_256_GCM).map_err(|error| map_crypto_validation(&error))?;
         let mac = spec
             .mac_alg
             .map_or(DEFAULT_COMPANION_MAC, AlgorithmId::as_str);
@@ -251,7 +254,9 @@ fn resolve_key_algorithms(
         })?
         .as_str()
         .to_owned();
-    let mac = mac.map_or(DEFAULT_COMPANION_MAC.to_owned(), |id| id.as_str().to_owned());
+    let mac = mac.map_or(DEFAULT_COMPANION_MAC.to_owned(), |id| {
+        id.as_str().to_owned()
+    });
     Ok((data, mac))
 }
 
@@ -307,9 +312,7 @@ pub async fn update_profile(
             .await
             .map_err(|error| ApiError::internal(format!("Failed to check crypto key: {error}")))?;
         if key.is_none() {
-            return Err(ApiError::validation(
-                "启用传输加密前请先生成租户加密密钥",
-            ));
+            return Err(ApiError::validation("启用传输加密前请先生成租户加密密钥"));
         }
     }
 
@@ -539,17 +542,18 @@ pub async fn export_crypto_data(
             value
         })
         .collect::<Vec<_>>();
-    for tenant_id in profiles.iter().map(|profile| profile.tenant_id) {
-        let _ = repo::log_key_event(
-            pool,
-            tenant_id,
-            None,
-            "export",
-            actor_id,
-            &serde_json::json!({ "mode": query.mode }),
-        )
-        .await;
-    }
+    let export_tenant_ids: Vec<uuid::Uuid> =
+        profiles.iter().map(|profile| profile.tenant_id).collect();
+    let export_key_ids: Vec<Option<uuid::Uuid>> = vec![None; export_tenant_ids.len()];
+    let _ = repo::log_key_events_batch(
+        pool,
+        &export_tenant_ids,
+        &export_key_ids,
+        "export",
+        actor_id,
+        &serde_json::json!({ "mode": query.mode }),
+    )
+    .await;
     let wrapping_key_ids = keys
         .iter()
         .map(|key| key.wrapping_key_id.clone())
@@ -588,46 +592,79 @@ pub async fn verify_crypto_keys(
     cert_service_token: &str,
     actor_id: uuid::Uuid,
 ) -> Result<serde_json::Value, ApiError> {
+    const VERIFY_BATCH_SIZE: i64 = 100;
     let protection =
         fetch_root_protection_keyring_cached(cert_client, cert_service_url, cert_service_token)
             .await?;
     let keyring_val = RootMaterialKeyring::from_protection_keyring(&protection)
         .map_err(|error| ApiError::internal(format!("Root material keyring error: {error}")))?;
     let keyring = install_root_material_keyring(keyring_val);
-    let keys = repo::list_all_keys(pool)
-        .await
-        .map_err(|error| ApiError::internal(format!("Failed to list crypto keys: {error}")))?;
+    let mut after_id: Option<uuid::Uuid> = None;
+    let mut checked = 0usize;
     let mut verified = 0usize;
     let mut failed = Vec::new();
-    for key in &keys {
-        let tenant_id = key.tenant_id.to_string();
-        let result = unwrap_and_verify_tenant_key_with_keyring(
-            &key.encrypted_secret_key,
-            &tenant_id,
-            &key.secret_key_digest,
-            &keyring,
-        );
-        match result {
-            Ok(_) => {
-                verified += 1;
-                let _ = repo::log_key_event(
-                    pool,
-                    key.tenant_id,
-                    Some(key.id),
-                    "verify",
-                    actor_id,
-                    &serde_json::json!({ "result": "ok" }),
-                )
-                .await;
-            }
-            Err(_) => failed.push(serde_json::json!({
-                "tenant_id": key.tenant_id,
-                "key_id": key.id,
-            })),
+    loop {
+        let batch = repo::list_keys_batch(pool, after_id, VERIFY_BATCH_SIZE)
+            .await
+            .map_err(|error| ApiError::internal(format!("Failed to list crypto keys: {error}")))?;
+        if batch.is_empty() {
+            break;
+        }
+        let batch_len = batch.len();
+        let next_cursor = batch.last().map(|row| row.id);
+        let keyring_for_batch = std::sync::Arc::clone(&keyring);
+        let (verified_pairs, batch_failed) =
+            mazbri_core::panic_policy::spawn_blocking_recoverable(move || {
+                let mut ok_pairs = Vec::with_capacity(batch.len());
+                let mut fail_rows = Vec::new();
+                for key in &batch {
+                    let tenant_id = key.tenant_id.to_string();
+                    match unwrap_and_verify_tenant_key_with_keyring(
+                        &key.encrypted_secret_key,
+                        &tenant_id,
+                        &key.secret_key_digest,
+                        &keyring_for_batch,
+                    ) {
+                        Ok(_) => ok_pairs.push((key.tenant_id, Some(key.id))),
+                        Err(_) => fail_rows.push(serde_json::json!({
+                            "tenant_id": key.tenant_id,
+                            "key_id": key.id,
+                        })),
+                    }
+                }
+                (ok_pairs, fail_rows)
+            })
+            .await
+            .map_err(|error| {
+                ApiError::internal(format!("Crypto verify worker join error: {error}"))
+            })?
+            .map_err(|panic| {
+                ApiError::internal(format!("Crypto verify worker panicked: {panic}"))
+            })?;
+
+        checked += batch_len;
+        verified += verified_pairs.len();
+        failed.extend(batch_failed);
+        if !verified_pairs.is_empty() {
+            let (tenant_ids, key_ids): (Vec<uuid::Uuid>, Vec<Option<uuid::Uuid>>) =
+                verified_pairs.into_iter().unzip();
+            let _ = repo::log_key_events_batch(
+                pool,
+                &tenant_ids,
+                &key_ids,
+                "verify",
+                actor_id,
+                &serde_json::json!({ "result": "ok" }),
+            )
+            .await;
+        }
+        after_id = next_cursor;
+        if i64::try_from(batch_len).unwrap_or(i64::MAX) < VERIFY_BATCH_SIZE {
+            break;
         }
     }
     Ok(serde_json::json!({
-        "checked": keys.len(),
+        "checked": checked,
         "verified": verified,
         "failed": failed
     }))

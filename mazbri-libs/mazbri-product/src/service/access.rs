@@ -1,57 +1,6 @@
-use super::{
-    Duration, PermissionEntry, ProductService, Result, Row, Uuid, debug, info,
-    tenant_product_detail_from_row,
-};
+use super::{ProductService, Result, Row, Uuid, debug, info, tenant_product_detail_from_row};
 
 impl ProductService {
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn check_tenant_access(&self, tenant_id: Uuid, product_id: &str) -> Result<bool> {
-        if let Ok(Some(entry)) = self.permission_cache.get(&tenant_id, product_id).await {
-            debug!("Permission cache hit for: {}:{}", tenant_id, product_id);
-            return Ok(entry.enabled);
-        }
-        let row = sqlx::query(
-            r"
-            SELECT tp.enabled
-            FROM tenant_products tp
-            JOIN products p ON tp.product_id = p.id
-            WHERE tp.tenant_id = $1 AND p.product_id = $2
-                AND p.enabled = true
-            ",
-        )
-        .bind(tenant_id)
-        .bind(product_id)
-        .fetch_optional(&self.db)
-        .await?;
-        let result = row.is_some_and(|r| r.get::<bool, _>("enabled"));
-        let entry = PermissionEntry { enabled: result };
-        let _ = self
-            .permission_cache
-            .set(
-                &tenant_id,
-                product_id,
-                entry,
-                Duration::from_secs(self.config.cache_ttl_secs),
-            )
-            .await;
-        debug!(
-            "Permission check: tenant {} -> product {} = {}",
-            tenant_id, product_id, result
-        );
-        Ok(result)
-    }
-    pub(crate) async fn invalidate_permission_cache(&self, tenant_id: Uuid, product_id: &str) {
-        let _ = self
-            .permission_cache
-            .invalidate(&tenant_id, product_id)
-            .await;
-        debug!(
-            "Invalidated permission cache for: {}:{}",
-            tenant_id, product_id
-        );
-    }
     pub(crate) fn tenant_product_detail_cache_key(tenant_id: Uuid, product_id: &str) -> String {
         format!("{tenant_id}|{product_id}")
     }
@@ -98,10 +47,9 @@ impl ProductService {
         .await?;
         let mut warmed = 0usize;
         for row in rows {
-            let mut detail = tenant_product_detail_from_row(&row);
+            let mut detail = tenant_product_detail_from_row(&row)?;
             let tenant_id: Uuid = row.get("tenant_id");
-            detail.response_cache.enabled =
-                self.cache_enabled_lookup.is_enabled(tenant_id).await;
+            detail.response_cache.enabled = self.cache_enabled_lookup.is_enabled(tenant_id).await;
             let product_code = detail.product_code.clone();
             let cache_key = Self::tenant_product_detail_cache_key(tenant_id, &product_code);
             self.tenant_product_detail_cache

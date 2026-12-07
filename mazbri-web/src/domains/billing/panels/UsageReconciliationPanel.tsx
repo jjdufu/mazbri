@@ -18,7 +18,14 @@ import {
   updateReconciliationSettings,
   type ReconciliationDiscrepancy,
   type ReconciliationSettings,
+  type UpdateReconciliationSettingsRequest,
 } from "@/api/billing";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
+import { $t } from "@/locales";
 import {
   fetchReconcileCalendar,
   type ReconcileCalendarDay,
@@ -182,6 +189,7 @@ export function UsageReconciliationPanel({
   const [settings, setSettings] =
     useState<ReconciliationSettings>(DEFAULT_SETTINGS);
   const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsLoadError, setSettingsLoadError] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [policySaving, setPolicySaving] = useState(false);
   const [policyEnabled, setPolicyEnabled] = useState(false);
@@ -242,47 +250,60 @@ export function UsageReconciliationPanel({
     [t],
   );
 
+  const calendarReq = useAbortableRequest();
+  const listReq = useAbortableRequest();
+
   const loadCalendar = useCallback(async () => {
     if (!canWrite) return;
+    const { signal, isCurrent } = calendarReq.begin();
     try {
-      const res = await fetchReconcileCalendar(calendarDays);
+      const res = await fetchReconcileCalendar(calendarDays, signal);
+      if (!isCurrent()) return;
       setCalendar(res ?? []);
     } catch (error) {
+      if (isRequestCancelled(error)) return;
       logger.error("Failed to load reconcile calendar:", error);
-      showErrorToast(t("ops.reconcile.loadFailed"));
+      showErrorToast($t("ops.reconcile.loadFailed"));
     }
-  }, [calendarDays, canWrite, t]);
+  }, [calendarDays, canWrite, calendarReq]);
 
   const loadData = useCallback(async () => {
+    const { signal, isCurrent } = listReq.begin();
     setLoading(true);
     try {
-      const res = await fetchReconciliationDiscrepancies({
-        filters:
-          listFilters.length > 0 ? JSON.stringify(listFilters) : undefined,
-        from: filterFrom || undefined,
-        to: filterTo || undefined,
-        q: appliedQ || undefined,
-        page,
-        page_size: pageSize,
-      });
+      const res = await fetchReconciliationDiscrepancies(
+        {
+          filters:
+            listFilters.length > 0 ? JSON.stringify(listFilters) : undefined,
+          from: filterFrom || undefined,
+          to: filterTo || undefined,
+          q: appliedQ || undefined,
+          page,
+          page_size: pageSize,
+        },
+        signal,
+      );
+      if (!isCurrent()) return;
       setItems(res.items ?? []);
       setTotal(res.total ?? 0);
       setSelectedIds([]);
     } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to load reconciliation discrepancies:", error);
-      }
+      if (isRequestCancelled(error)) return;
+      logger.error("Failed to load reconciliation discrepancies:", error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [listFilters, filterFrom, filterTo, appliedQ, page, pageSize]);
+  }, [listReq, listFilters, filterFrom, filterTo, appliedQ, page, pageSize]);
 
   const loadSettings = useCallback(async () => {
     setSettingsLoading(true);
+    setSettingsLoadError(false);
     try {
       const res = await fetchReconciliationSettings();
       setSettings(res);
+      setSettingsLoadError(false);
     } catch (error) {
+      setSettingsLoadError(true);
       logger.error("Failed to load reconciliation settings:", error);
     } finally {
       setSettingsLoading(false);
@@ -319,7 +340,7 @@ export function UsageReconciliationPanel({
   };
 
   const handleSavePolicy = async () => {
-    if (policySaving) return;
+    if (policySaving || settingsLoadError || settingsLoading) return;
     const nextErrors: {
       intervalHours?: string;
       thresholdPercent?: string;
@@ -346,10 +367,8 @@ export function UsageReconciliationPanel({
 
     setPolicySaving(true);
     try {
-      const payload: ReconciliationSettings = {
-        ...settings,
+      const payload: UpdateReconciliationSettingsRequest = {
         schedule: {
-          ...settings.schedule,
           enabled: policyEnabled,
           interval_secs: hoursToSeconds(policyIntervalHours),
           use_previous_day: policyUsePreviousDay,
@@ -359,10 +378,11 @@ export function UsageReconciliationPanel({
           webhook_url: policyWebhookUrl.trim(),
         },
         sources: {
-          ...settings.sources,
           include_amount_recon: policyIncludeAmount,
         },
         loss_ratio_threshold: percentToRatio(policyThresholdPercent),
+        default_scope_type: settings.default_scope_type,
+        default_scope_id: settings.default_scope_id,
         warn_on_open_discrepancies_before_bill: policyWarnBeforeBill,
       };
       const saved = await updateReconciliationSettings(payload);
@@ -444,21 +464,17 @@ export function UsageReconciliationPanel({
   const handleConfirmBatchDelete = async () => {
     if (!batchDeleteIds || batchDeleteIds.length === 0 || deleting) return;
     setDeleting(true);
-    let deletedCount = 0;
     try {
-      for (const id of batchDeleteIds) {
-        try {
-          await deleteReconciliationDiscrepancy(id);
-          deletedCount += 1;
-        } catch (error) {
-          if (isMfaStepUpCancelled(error)) break;
-          logger.error(`Failed to delete discrepancy ${id}:`, error);
-        }
-      }
-      if (deletedCount > 0) {
-        setSelectedIds([]);
+      const { deleted, remaining } = await runSerialBatchDelete(
+        batchDeleteIds,
+        deleteReconciliationDiscrepancy,
+        (id, error) =>
+          logger.error(`Failed to delete discrepancy ${id}:`, error),
+      );
+      if (deleted.length > 0) {
         await reloadAll();
       }
+      setSelectedIds(remaining);
       setBatchDeleteIds(null);
     } finally {
       setDeleting(false);
@@ -980,8 +996,23 @@ export function UsageReconciliationPanel({
         size="sm"
         submitLabel={t("common.save")}
         submitting={policySaving}
+        submitDisabled={settingsLoadError || settingsLoading}
         testId="reconcile-policy-modal"
       >
+        {settingsLoadError && (
+          <div className="flex items-center justify-between gap-3 rounded-md border border-danger-border bg-danger-soft px-3 py-2 text-xs text-danger-fg">
+            <span>{t("common.table.fetchFailed")}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              loading={settingsLoading}
+              onClick={() => void loadSettings()}
+            >
+              {t("common.refresh")}
+            </Button>
+          </div>
+        )}
         <div className="grid grid-cols-1 gap-x-6 gap-y-3.5 sm:grid-cols-2">
           <FormField
             label={t("billing.reconciliation.intervalHours")}

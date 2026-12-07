@@ -392,7 +392,10 @@ impl UpstreamCryptoProfile {
         if self.iv != IvSource::KeyDerive {
             return Ok(());
         }
-        for (label, spec_opt) in [("crypt", &self.crypt), ("response_crypt", &self.response_crypt)] {
+        for (label, spec_opt) in [
+            ("crypt", &self.crypt),
+            ("response_crypt", &self.response_crypt),
+        ] {
             let Some(spec) = spec_opt else {
                 continue;
             };
@@ -417,9 +420,12 @@ impl UpstreamCryptoProfile {
     }
 
     fn require_sign(&self, registry: &AlgorithmRegistry) -> Result<&SignSpec, CryptoError> {
-        let sign = self.sign.as_ref().ok_or_else(|| CryptoError::InvalidProfile {
-            reason: format!("order={:?} requires sign", self.order),
-        })?;
+        let sign = self
+            .sign
+            .as_ref()
+            .ok_or_else(|| CryptoError::InvalidProfile {
+                reason: format!("order={:?} requires sign", self.order),
+            })?;
         let meta = registry.get(sign.alg)?;
         match meta.kind {
             AlgorithmKind::Mac | AlgorithmKind::AsymSign => {}
@@ -447,9 +453,12 @@ impl UpstreamCryptoProfile {
         registry: &AlgorithmRegistry,
         field: &str,
     ) -> Result<&'a CryptSpec, CryptoError> {
-        let crypt = self.crypt.as_ref().ok_or_else(|| CryptoError::InvalidProfile {
-            reason: format!("order={:?} requires {field}", self.order),
-        })?;
+        let crypt = self
+            .crypt
+            .as_ref()
+            .ok_or_else(|| CryptoError::InvalidProfile {
+                reason: format!("order={:?} requires {field}", self.order),
+            })?;
         self.validate_crypt_spec(registry, crypt, field)?;
         Ok(crypt)
     }

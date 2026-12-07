@@ -48,10 +48,13 @@ pub fn material(style: CanonStyle, input: CanonInput<'_>) -> Result<Vec<u8>, Can
         (CanonStyle::Concat, CanonInput::Fields { pairs, sep }) => {
             Ok(concat(pairs.iter().map(|(_, v)| v.as_str()), sep))
         }
-        (CanonStyle::JwsStyle, CanonInput::Jws {
-            header_b64,
-            payload_b64,
-        }) => Ok(jws_style(header_b64, payload_b64)),
+        (
+            CanonStyle::JwsStyle,
+            CanonInput::Jws {
+                header_b64,
+                payload_b64,
+            },
+        ) => Ok(jws_style(header_b64, payload_b64)),
         (style, _) => Err(CanonError::StyleMismatch { style }),
     }
 }
@@ -82,7 +85,11 @@ pub fn concat<'a, I>(values: I, sep: &str) -> Vec<u8>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    values.into_iter().collect::<Vec<_>>().join(sep).into_bytes()
+    values
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(sep)
+        .into_bytes()
 }
 
 /// JWS 风格：`{header}.{payload}`。
@@ -93,7 +100,7 @@ pub fn jws_style(header_b64: &str, payload_b64: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{concat, jws_style, material, raw, sorted_kv, CanonError, CanonInput};
+    use super::{CanonError, CanonInput, concat, jws_style, material, raw, sorted_kv};
     use mazbri_crypto::CanonStyle;
 
     #[test]
@@ -121,10 +128,13 @@ mod tests {
         .expect("sorted");
         assert_eq!(got, b"x=1");
 
-        let err = material(CanonStyle::Raw, CanonInput::Fields {
-            pairs: &pairs,
-            sep: "&",
-        })
+        let err = material(
+            CanonStyle::Raw,
+            CanonInput::Fields {
+                pairs: &pairs,
+                sep: "&",
+            },
+        )
         .expect_err("mismatch");
         assert!(matches!(err, CanonError::StyleMismatch { .. }));
 

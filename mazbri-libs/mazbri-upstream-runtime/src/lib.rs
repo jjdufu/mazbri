@@ -32,18 +32,17 @@ mod types;
 mod ws_pool;
 
 pub use adapters::grpc::decode_grpc_descriptor_pool;
-pub use prost_reflect::DescriptorPool;
 pub use assert::{Assertion, AssertionResult, evaluate_assertions};
 pub use crypto_pipeline::{
-    default_slots_json_cipher_sign_iv, default_slots_sign_form, open_response,
-    parts_from_json_object, pipeline_keys_from_credentials, seal_request, PipelineContext,
-    PipelineError, PipelineKeys, RequestParts,
+    PipelineContext, PipelineError, PipelineKeys, RequestParts, default_slots_json_cipher_sign_iv,
+    default_slots_sign_form, open_response, parts_from_json_object, pipeline_keys_from_credentials,
+    seal_request,
 };
 pub use engine::{RuntimeEngine, RuntimeOptions, resolve_timeout};
-pub use ws_pool::{WsPool, WsPoolConfig};
-pub use retry_budget::{RetryBudget, RetryBudgets};
 pub use mask::{mask_headers, mask_secret, mask_string_map, redact_body_preview};
-pub use slots::{role as slot_role, SlotBags, SlotError};
+pub use prost_reflect::DescriptorPool;
+pub use retry_budget::{RetryBudget, RetryBudgets};
+pub use slots::{SlotBags, SlotError, role as slot_role};
 pub use ssrf::{
     SsrfChecker, SsrfConfig, SsrfError, SsrfSafeResolver, build_safe_http_client,
     extract_ssrf_error, is_always_blocked_ip, is_blocked_ip, safe_http_client_builder,
@@ -55,3 +54,4 @@ pub use types::{
     ExecuteMode, ExecuteOptions, InvokeInput, InvokeResult, OutboundResponse, RetryReason,
     RetrySkip, StageResult, StageSummary, StageTiming, UpstreamMeta, WireClock,
 };
+pub use ws_pool::{WsPool, WsPoolConfig};

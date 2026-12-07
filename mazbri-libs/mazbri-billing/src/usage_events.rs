@@ -19,8 +19,14 @@
 //! Partitioning: the record key is the `event_id` (random UUID), so events spread evenly
 //! over all partitions even for a single tenant. Per-tenant ordering is not needed: the
 //! outbox/charge pipeline is idempotent per event and serializes balance updates itself.
+use crate::metrics::{attach_chunked_direct_charge_links, record_charge_lag_for_event};
+use crate::repository::transactions::{
+    DirectChargeBatchOutcome, DirectChargeFallback, DirectChargeItem,
+    direct_charge_tenant_groups_in_tx,
+};
 use crate::service::UsageOutboxEvent;
 use chrono::Utc;
+use mazbri_core::num::SaturatingFrom;
 use rskafka::client::partition::{Compression, OffsetAt, PartitionClient, UnknownTopicHandling};
 use rskafka::client::{ClientBuilder, Credentials, SaslConfig};
 use rskafka::record::Record;
@@ -29,9 +35,9 @@ use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
-use tracing::{debug, error, info, warn};
+use tracing::{Instrument, debug, error, info, warn};
 
 /// `[usage_events]` (billing) / `[billing.usage_events]` (gateway).
 #[derive(Debug, Clone, Deserialize)]
@@ -48,8 +54,13 @@ pub struct UsageEventsConfig {
     pub username: String,
     pub password: String,
     pub produce_timeout_ms: u64,
+    pub fetch_min_bytes: i32,
     pub fetch_max_wait_ms: i32,
     pub fetch_max_bytes: i32,
+    /// Consumer max records per direct-charge transaction batch (default 500).
+    pub consume_batch_max: usize,
+    /// Consumer linger window before flushing a non-empty batch (ms, default 50).
+    pub consume_linger_ms: u64,
     /// Producer in-memory bounded queue capacity (response path enqueue).
     pub queue_capacity: usize,
     /// Producer side-channel capacity for events routed back to outbox on failure.
@@ -71,8 +82,11 @@ impl Default for UsageEventsConfig {
             username: String::new(),
             password: String::new(),
             produce_timeout_ms: 2000,
-            fetch_max_wait_ms: 200,
+            fetch_min_bytes: 65_536,
+            fetch_max_wait_ms: 50,
             fetch_max_bytes: 4 * 1024 * 1024,
+            consume_batch_max: 500,
+            consume_linger_ms: 50,
             queue_capacity: USAGE_EVENT_QUEUE_CAPACITY,
             failed_capacity: USAGE_EVENT_FAILED_CAPACITY,
             batch_max: USAGE_EVENT_BATCH_MAX,
@@ -228,7 +242,8 @@ async fn run_batch_flusher(
 ) {
     let partition_count = i32::try_from(partitions.len()).unwrap_or(1);
     // Per-partition pending events (preserve event for outbox fallback on produce failure).
-    let mut pending: Vec<Vec<UsageOutboxEvent>> = (0..partitions.len()).map(|_| Vec::new()).collect();
+    let mut pending: Vec<Vec<UsageOutboxEvent>> =
+        (0..partitions.len()).map(|_| Vec::new()).collect();
     let mut linger = None::<tokio::time::Instant>;
 
     loop {
@@ -254,8 +269,8 @@ async fn run_batch_flusher(
             break;
         };
 
-        let idx = partition_index_for_event(&event, partition_count)
-            .min(pending.len().saturating_sub(1));
+        let idx =
+            partition_index_for_event(&event, partition_count).min(pending.len().saturating_sub(1));
         pending[idx].push(event);
         if pending[idx].len() >= batch_max {
             let batch = std::mem::take(&mut pending[idx]);
@@ -313,16 +328,16 @@ async fn flush_partition(
     }
     let pc = &partitions[idx];
     let started = std::time::Instant::now();
-    let result = tokio::time::timeout(
-        timeout,
-        pc.produce(records, Compression::Lz4),
-    )
-    .await;
+    let result = tokio::time::timeout(timeout, pc.produce(records, Compression::Lz4)).await;
     let ok = matches!(&result, Ok(Ok(_)));
     mazbri_core::metrics::observe_dep("kafka", "produce", started, ok);
     match result {
         Ok(Ok(_)) => {
-            debug!(partition = idx, n = kept.len(), "usage event batch produced");
+            debug!(
+                partition = idx,
+                n = kept.len(),
+                "usage event batch produced"
+            );
         }
         Ok(Err(error)) => {
             warn!(partition = idx, n = kept.len(), error = %error, "usage event batch produce failed; routing to outbox");
@@ -501,6 +516,217 @@ const LOCK_FENCE_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE lockty
      AND granted AND pid = $1 AND objsubid = 1 \
      AND classid::bigint = ($2 >> 32) AND objid::bigint = ($2 & 4294967295))";
 
+const FALLBACK_OUTBOX_UPSERT_SQL: &str = r"INSERT INTO usage_outbox (
+    event_id, request_id, tenant_id, account_id, product_id,
+    api_endpoint, http_method, response_status, request_size,
+    response_size, billing_service_duration_ms, unit_price,
+    billable_units, billable_amount, billing_code, trace_parent,
+    error_message
+)
+SELECT * FROM UNNEST(
+    $1::uuid[], $2::varchar[], $3::uuid[], $4::uuid[], $5::varchar[],
+    $6::varchar[], $7::varchar[], $8::int4[], $9::bigint[],
+    $10::bigint[], $11::int4[], $12::numeric[],
+    $13::bigint[], $14::numeric[], $15::int2[], $16::varchar[],
+    $17::text[]
+)
+ON CONFLICT (event_id) DO UPDATE SET
+    status = 'pending',
+    retry_count = 0,
+    next_attempt_at = NOW(),
+    error_message = EXCLUDED.error_message,
+    updated_at = NOW()
+WHERE usage_outbox.status = 'dead_letter'";
+
+const CONSUMER_SHUTDOWN_FLUSH_BUDGET: Duration = Duration::from_secs(5);
+
+async fn resolve_initial_offset(
+    db: &PgPool,
+    pc: &PartitionClient,
+    topic: &str,
+    partition: i32,
+) -> Option<i64> {
+    match load_offset(db, topic, partition).await {
+        Ok(Some(o)) => Some(o),
+        Ok(None) => match pc.get_offset(OffsetAt::Earliest).await {
+            Ok(o) => Some(o),
+            Err(e) => {
+                warn!(partition, error = %e, "usage event get_offset(Earliest) failed; retry");
+                None
+            }
+        },
+        Err(e) => {
+            warn!(partition, error = %e, "usage event load_offset failed; retry");
+            None
+        }
+    }
+}
+
+async fn flush_record_chunks(
+    db: &PgPool,
+    topic: &str,
+    partition: i32,
+    locks: &PartitionLocks,
+    slot: usize,
+    batch_max: usize,
+    records: Vec<rskafka::record::RecordAndOffset>,
+) -> Option<i64> {
+    let key = locks.keys[slot];
+    let mut next_committed = None;
+    for chunk in records.chunks(batch_max) {
+        if !locks.is_owned(slot) {
+            warn!(
+                partition,
+                "usage event partition lock lost during flush; aborting batch"
+            );
+            return None;
+        }
+        let Some(last_offset) = chunk.last().map(|r| r.offset) else {
+            continue;
+        };
+        let next_offset = last_offset + 1;
+        let fence = (locks.pid.load(Ordering::Acquire), key);
+        match store_batch(db, topic, partition, chunk, next_offset, fence).await {
+            Ok(stats) => {
+                debug!(
+                    partition,
+                    n = chunk.len(),
+                    charged = stats.charged,
+                    fallbacks = stats.fallbacks,
+                    next = next_offset,
+                    "usage events direct-charge batch committed"
+                );
+                next_committed = Some(next_offset);
+            }
+            Err(e) => {
+                warn!(partition, error = %e, "usage event batch store failed; will refetch");
+                return None;
+            }
+        }
+    }
+    next_committed
+}
+
+async fn flush_or_reset_offset(
+    db: &PgPool,
+    topic: &str,
+    partition: i32,
+    locks: &PartitionLocks,
+    slot: usize,
+    batch_max: usize,
+    pending: Vec<rskafka::record::RecordAndOffset>,
+) -> Option<i64> {
+    let next = flush_record_chunks(db, topic, partition, locks, slot, batch_max, pending).await;
+    if next.is_none() {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    next
+}
+
+async fn flush_remaining_on_shutdown(
+    db: &PgPool,
+    topic: &str,
+    partition: i32,
+    locks: &PartitionLocks,
+    slot: usize,
+    batch_max: usize,
+    buf: Vec<rskafka::record::RecordAndOffset>,
+) {
+    if buf.is_empty() || !locks.is_owned(slot) {
+        return;
+    }
+    let n = buf.len();
+    match tokio::time::timeout(
+        CONSUMER_SHUTDOWN_FLUSH_BUDGET,
+        flush_record_chunks(db, topic, partition, locks, slot, batch_max, buf),
+    )
+    .await
+    {
+        Ok(Some(next_off)) => {
+            info!(
+                partition,
+                n,
+                next_offset = next_off,
+                "flushed buffered usage events on shutdown"
+            );
+        }
+        Ok(None) => {
+            warn!(
+                partition,
+                n, "buffered usage event flush failed on shutdown; will refetch on restart"
+            );
+        }
+        Err(_) => {
+            warn!(
+                partition,
+                n, "buffered usage event flush timed out on shutdown; will refetch on restart"
+            );
+        }
+    }
+}
+
+async fn handle_offset_out_of_range(pc: &PartitionClient, partition: i32, cur: i64) -> Option<i64> {
+    match pc.get_offset(OffsetAt::Earliest).await {
+        Ok(earliest) => {
+            warn!(
+                partition,
+                offset = cur,
+                earliest,
+                "offset out of range; resetting to earliest"
+            );
+            Some(earliest)
+        }
+        Err(e) => {
+            warn!(
+                partition,
+                offset = cur,
+                error = %e,
+                "offset out of range and get_offset(Earliest) failed; retry"
+            );
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            None
+        }
+    }
+}
+
+fn compute_fetch_wait_ms(
+    buf_empty: bool,
+    deadline: tokio::time::Instant,
+    max_wait_ms: i32,
+) -> Option<i32> {
+    if buf_empty {
+        return Some(max_wait_ms);
+    }
+    let remaining_ms = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .as_millis();
+    if remaining_ms == 0 {
+        return None;
+    }
+    Some(
+        i32::try_from(remaining_ms)
+            .unwrap_or(max_wait_ms)
+            .clamp(1, max_wait_ms),
+    )
+}
+
+fn reset_partition_buffer(
+    partition: i32,
+    offset: &mut Option<i64>,
+    buf: &mut Vec<rskafka::record::RecordAndOffset>,
+    batch_deadline: &mut Option<tokio::time::Instant>,
+) {
+    if offset.take().is_some() || !buf.is_empty() {
+        warn!(
+            partition,
+            buffered = buf.len(),
+            "usage event partition lock lost; clearing buffer"
+        );
+    }
+    buf.clear();
+    *batch_deadline = None;
+}
+
 async fn partition_loop(
     cfg: UsageEventsConfig,
     db: PgPool,
@@ -510,38 +736,56 @@ async fn partition_loop(
     slot: usize,
 ) {
     let partition = pc.partition();
-    let key = locks.keys[slot];
-    // None = not owned; offset is (re)loaded from PG every time ownership is (re)gained.
+    let max_bytes = cfg.fetch_max_bytes.max(1024);
+    let min_bytes = cfg.fetch_min_bytes.clamp(1, max_bytes - 1);
+    let max_wait_ms = cfg.fetch_max_wait_ms.max(10);
+    let batch_max = cfg.consume_batch_max.max(1);
+    let linger = Duration::from_millis(cfg.consume_linger_ms.max(1));
+
     let mut offset: Option<i64> = None;
+    let mut buf: Vec<rskafka::record::RecordAndOffset> = Vec::new();
+    let mut batch_deadline: Option<tokio::time::Instant> = None;
+
     while !*shutdown.borrow() {
         if !locks.is_owned(slot) {
-            if offset.take().is_some() {
-                warn!(partition, "usage event partition lock lost; pausing");
-            }
+            reset_partition_buffer(partition, &mut offset, &mut buf, &mut batch_deadline);
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_millis(200)) => {}
                 _ = shutdown.changed() => break,
             }
             continue;
         }
+
         let cur = if let Some(o) = offset {
             o
         } else {
-            let o = match load_offset(&db, &cfg.topic, partition).await {
-                Some(o) => o,
-                None => pc.get_offset(OffsetAt::Earliest).await.unwrap_or(0),
+            let Some(loaded) = resolve_initial_offset(&db, &pc, &cfg.topic, partition).await else {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
             };
             info!(
                 partition,
-                offset = o,
+                offset = loaded,
                 "usage event partition consumer running"
             );
-            offset = Some(o);
-            o
+            offset = Some(loaded);
+            loaded
         };
-        let fetch_started = std::time::Instant::now();
+
+        let deadline = *batch_deadline.get_or_insert_with(|| tokio::time::Instant::now() + linger);
+        let Some(wait_ms) = compute_fetch_wait_ms(buf.is_empty(), deadline, max_wait_ms) else {
+            let pending = std::mem::take(&mut buf);
+            batch_deadline = None;
+            offset =
+                flush_or_reset_offset(&db, &cfg.topic, partition, &locks, slot, batch_max, pending)
+                    .await;
+            continue;
+        };
+
+        let fetch_cur = buf.last().map_or(cur, |r| r.offset + 1);
+        let fetch_started = Instant::now();
         let fetched = tokio::select! {
-            r = pc.fetch_records(cur, 1..cfg.fetch_max_bytes.max(1024), cfg.fetch_max_wait_ms.max(10)) => r,
+            r = pc.fetch_records(fetch_cur, min_bytes..max_bytes, wait_ms) => r,
             _ = shutdown.changed() => break,
         };
         let (records, _hwm) = match fetched {
@@ -554,14 +798,9 @@ async fn partition_loop(
                 ..
             }) => {
                 mazbri_core::metrics::observe_dep("kafka", "consume", fetch_started, false);
-                let earliest = pc.get_offset(OffsetAt::Earliest).await.unwrap_or(0);
-                warn!(
-                    partition,
-                    offset = cur,
-                    earliest,
-                    "offset out of range; resetting to earliest"
-                );
-                offset = Some(earliest);
+                buf.clear();
+                batch_deadline = None;
+                offset = handle_offset_out_of_range(&pc, partition, cur).await;
                 continue;
             }
             Err(e) => {
@@ -571,80 +810,54 @@ async fn partition_loop(
                 continue;
             }
         };
-        let records: Vec<_> = records.into_iter().filter(|r| r.offset >= cur).collect();
-        let Some(last) = records.last().map(|r| r.offset) else {
+
+        if !locks.is_owned(slot) {
+            buf.clear();
+            batch_deadline = None;
+            offset = None;
             continue;
-        };
-        let fence = (locks.pid.load(Ordering::Acquire), key);
-        match store_batch(&db, &cfg.topic, partition, &records, last + 1, fence).await {
-            Ok(inserted) => {
-                debug!(
-                    partition,
-                    n = records.len(),
-                    inserted,
-                    next = last + 1,
-                    "usage events stored"
-                );
-                offset = Some(last + 1);
-            }
-            Err(e) => {
-                warn!(partition, error = %e, "usage event batch store failed; will refetch");
-                offset = None;
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
+        }
+
+        let new_records: Vec<_> = records
+            .into_iter()
+            .filter(|r| r.offset >= fetch_cur)
+            .collect();
+        let got_empty = new_records.is_empty();
+        buf.extend(new_records);
+        if buf.is_empty() {
+            batch_deadline = None;
+            continue;
+        }
+        if buf.len() >= batch_max || got_empty || tokio::time::Instant::now() >= deadline {
+            let pending = std::mem::take(&mut buf);
+            batch_deadline = None;
+            offset =
+                flush_or_reset_offset(&db, &cfg.topic, partition, &locks, slot, batch_max, pending)
+                    .await;
         }
     }
+
+    flush_remaining_on_shutdown(&db, &cfg.topic, partition, &locks, slot, batch_max, buf).await;
 }
 
-async fn load_offset(db: &PgPool, topic: &str, partition: i32) -> Option<i64> {
+async fn load_offset(db: &PgPool, topic: &str, partition: i32) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar(LOAD_OFFSET_SQL)
         .bind(topic)
         .bind(partition)
         .fetch_optional(db)
         .await
-        .ok()
-        .flatten()
 }
 
-/// Insert the batch into `usage_outbox` and advance the stored offset in ONE transaction.
-#[allow(clippy::too_many_lines)]
-async fn store_batch(
-    db: &PgPool,
-    topic: &str,
+struct StoreBatchStats {
+    charged: usize,
+    fallbacks: usize,
+}
+
+fn decode_direct_charge_items(
     partition: i32,
     records: &[rskafka::record::RecordAndOffset],
-    next_offset: i64,
-    (lock_pid, lock_key): (i32, i64),
-) -> Result<u64, String> {
-    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    let still_owner: bool = sqlx::query_scalar(LOCK_FENCE_SQL)
-        .bind(lock_pid)
-        .bind(lock_key)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    if !still_owner {
-        return Err(format!(
-            "partition lock {lock_key} no longer held by pid {lock_pid}; batch fenced"
-        ));
-    }
-    let mut event_ids = Vec::with_capacity(records.len());
-    let mut request_ids = Vec::with_capacity(records.len());
-    let mut tenant_ids = Vec::with_capacity(records.len());
-    let mut account_ids = Vec::with_capacity(records.len());
-    let mut product_ids = Vec::with_capacity(records.len());
-    let mut api_endpoints = Vec::with_capacity(records.len());
-    let mut http_methods = Vec::with_capacity(records.len());
-    let mut response_statuses = Vec::with_capacity(records.len());
-    let mut request_sizes = Vec::with_capacity(records.len());
-    let mut response_sizes = Vec::with_capacity(records.len());
-    let mut durations = Vec::with_capacity(records.len());
-    let mut unit_prices = Vec::with_capacity(records.len());
-    let mut billable_units = Vec::with_capacity(records.len());
-    let mut billable_amounts = Vec::with_capacity(records.len());
-    let mut billing_codes = Vec::with_capacity(records.len());
-    let mut trace_parents = Vec::with_capacity(records.len());
-
+) -> Vec<DirectChargeItem> {
+    let mut items = Vec::with_capacity(records.len());
     for r in records {
         let Some(value) = r.record.value.as_deref() else {
             continue;
@@ -664,42 +877,75 @@ async fn store_batch(
             error!(partition, offset = r.offset, event_id = %event.event_id, "billing units overflow skipped");
             continue;
         };
-        event_ids.push(event.event_id);
-        request_ids.push(event.request_id);
-        tenant_ids.push(event.tenant_id);
-        account_ids.push(event.account_id);
-        product_ids.push(event.product_id);
-        api_endpoints.push(event.api_endpoint);
-        http_methods.push(event.http_method);
-        response_statuses.push(i32::from(event.response_status));
-        request_sizes.push(event.request_size);
-        response_sizes.push(event.response_size);
-        durations.push(event.billing_service_duration_ms);
-        unit_prices.push(event.billing_result.unit_price);
-        billable_units.push(units);
-        billable_amounts.push(event.billing_result.amount);
-        billing_codes.push(event.billing_code);
-        trace_parents.push(event.trace_parent);
+        items.push(DirectChargeItem {
+            event_id: event.event_id,
+            request_id: event.request_id,
+            tenant_id: event.tenant_id,
+            product_id: event.product_id,
+            api_endpoint: event.api_endpoint,
+            http_method: event.http_method,
+            response_status: i32::from(event.response_status),
+            request_size: event.request_size,
+            response_size: event.response_size,
+            billing_service_duration_ms: event.billing_service_duration_ms,
+            unit_price: event.billing_result.unit_price,
+            billable_units: units,
+            billable_amount: event.billing_result.amount,
+            billing_code: event.billing_code,
+            trace_parent: event.trace_parent,
+            fallback_enqueued_at: r.record.timestamp,
+        });
+    }
+    items
+}
+
+async fn insert_fallback_outbox_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    fallbacks: &[DirectChargeFallback],
+) -> Result<(), String> {
+    if fallbacks.is_empty() {
+        return Ok(());
+    }
+    let n = fallbacks.len();
+    let mut event_ids = Vec::with_capacity(n);
+    let mut request_ids = Vec::with_capacity(n);
+    let mut tenant_ids = Vec::with_capacity(n);
+    let mut account_ids = Vec::with_capacity(n);
+    let mut product_ids = Vec::with_capacity(n);
+    let mut api_endpoints = Vec::with_capacity(n);
+    let mut http_methods = Vec::with_capacity(n);
+    let mut response_statuses = Vec::with_capacity(n);
+    let mut request_sizes = Vec::with_capacity(n);
+    let mut response_sizes = Vec::with_capacity(n);
+    let mut durations = Vec::with_capacity(n);
+    let mut unit_prices = Vec::with_capacity(n);
+    let mut billable_units = Vec::with_capacity(n);
+    let mut billable_amounts = Vec::with_capacity(n);
+    let mut billing_codes = Vec::with_capacity(n);
+    let mut trace_parents = Vec::with_capacity(n);
+    let mut error_messages = Vec::with_capacity(n);
+
+    for fb in fallbacks {
+        event_ids.push(fb.item.event_id);
+        request_ids.push(fb.item.request_id.as_str());
+        tenant_ids.push(fb.item.tenant_id);
+        account_ids.push(fb.reason.account_id());
+        product_ids.push(fb.item.product_id.as_deref());
+        api_endpoints.push(fb.item.api_endpoint.as_str());
+        http_methods.push(fb.item.http_method.as_str());
+        response_statuses.push(fb.item.response_status);
+        request_sizes.push(fb.item.request_size);
+        response_sizes.push(fb.item.response_size);
+        durations.push(fb.item.billing_service_duration_ms);
+        unit_prices.push(fb.item.unit_price);
+        billable_units.push(fb.item.billable_units);
+        billable_amounts.push(fb.item.billable_amount);
+        billing_codes.push(fb.item.billing_code);
+        trace_parents.push(fb.item.trace_parent.as_deref());
+        error_messages.push(fb.reason.error_message());
     }
 
-    let inserted = if event_ids.is_empty() {
-        0
-    } else {
-        sqlx::query(
-            r"INSERT INTO usage_outbox (
-                event_id, request_id, tenant_id, account_id, product_id,
-                api_endpoint, http_method, response_status, request_size,
-                response_size, billing_service_duration_ms, unit_price,
-                billable_units, billable_amount, billing_code, trace_parent
-            )
-            SELECT * FROM UNNEST(
-                $1::uuid[], $2::varchar[], $3::uuid[], $4::uuid[], $5::varchar[],
-                $6::varchar[], $7::varchar[], $8::int4[], $9::bigint[],
-                $10::bigint[], $11::int4[], $12::numeric[],
-                $13::bigint[], $14::numeric[], $15::int2[], $16::varchar[]
-            )
-            ON CONFLICT (event_id) DO NOTHING",
-        )
+    sqlx::query(FALLBACK_OUTBOX_UPSERT_SQL)
         .bind(&event_ids)
         .bind(&request_ids)
         .bind(&tenant_ids)
@@ -716,20 +962,95 @@ async fn store_batch(
         .bind(&billable_amounts)
         .bind(&billing_codes)
         .bind(&trace_parents)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?
-        .rows_affected()
-    };
-    sqlx::query(STORE_OFFSET_SQL)
-        .bind(topic)
-        .bind(partition)
-        .bind(next_offset)
-        .execute(&mut *tx)
+        .bind(&error_messages)
+        .execute(&mut **tx)
         .await
         .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(inserted)
+    Ok(())
+}
+
+/// Direct-charge the batch in ONE transaction (falling back failed/insufficient groups to
+/// `usage_outbox`) and advance the stored offset atomically under the partition lock fence.
+async fn store_batch(
+    db: &PgPool,
+    topic: &str,
+    partition: i32,
+    records: &[rskafka::record::RecordAndOffset],
+    next_offset: i64,
+    (lock_pid, lock_key): (i32, i64),
+) -> Result<StoreBatchStats, String> {
+    let started = Instant::now();
+    let items = decode_direct_charge_items(partition, records);
+    let batch_len = items.len();
+    let batch_span = tracing::info_span!(
+        parent: None,
+        "billing.direct_charge_batch",
+        partition,
+        batch = batch_len
+    );
+    let traceparents: Vec<&str> = items
+        .iter()
+        .filter_map(|item| item.trace_parent.as_deref())
+        .collect();
+    attach_chunked_direct_charge_links(&batch_span, &traceparents, batch_len);
+    let debug_trace_ids = tracing::enabled!(tracing::Level::DEBUG)
+        .then(|| mazbri_core::trace_spans::linked_trace_ids(traceparents.iter().copied()));
+
+    let outcome = async {
+        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+        let still_owner: bool = sqlx::query_scalar(LOCK_FENCE_SQL)
+            .bind(lock_pid)
+            .bind(lock_key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !still_owner {
+            return Err(format!(
+                "partition lock {lock_key} no longer held by pid {lock_pid}; batch fenced"
+            ));
+        }
+
+        let charge_outcome = if items.is_empty() {
+            DirectChargeBatchOutcome::default()
+        } else {
+            direct_charge_tenant_groups_in_tx(&mut tx, &items)
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        insert_fallback_outbox_in_tx(&mut tx, &charge_outcome.fallbacks).await?;
+        sqlx::query(STORE_OFFSET_SQL)
+            .bind(topic)
+            .bind(partition)
+            .bind(next_offset)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok::<_, String>(charge_outcome)
+    }
+    .instrument(batch_span)
+    .await?;
+
+    let mut charged = 0usize;
+    for row in &outcome.processed {
+        if row.newly_charged {
+            charged += 1;
+            record_charge_lag_for_event(row.event_id, row.fallback_enqueued_at);
+        }
+    }
+    let fallbacks = outcome.fallbacks.len();
+    if let Some(linked_trace_ids) = debug_trace_ids {
+        debug!(
+            partition,
+            batch = batch_len,
+            charged,
+            fallbacks,
+            elapsed_ms = u64::saturating_from(started.elapsed().as_millis()),
+            linked_trace_ids,
+            "direct charge batch linked traces"
+        );
+    }
+    Ok(StoreBatchStats { charged, fallbacks })
 }
 
 #[cfg(test)]
@@ -793,6 +1114,11 @@ mod tests {
         assert_eq!(c.batch_max, USAGE_EVENT_BATCH_MAX);
         assert_eq!(c.linger_ms, USAGE_EVENT_LINGER_MS);
         assert_eq!(c.queue_capacity, USAGE_EVENT_QUEUE_CAPACITY);
+        assert_eq!(c.fetch_min_bytes, 65_536);
+        assert_eq!(c.fetch_max_wait_ms, 50);
+        assert_eq!(c.consume_batch_max, 500);
+        assert_eq!(c.consume_linger_ms, 50);
+        assert!(FALLBACK_OUTBOX_UPSERT_SQL.contains("WHERE usage_outbox.status = 'dead_letter'"));
     }
 
     #[tokio::test]
@@ -802,7 +1128,9 @@ mod tests {
         let e1 = sample_event();
         let e2 = sample_event();
         assert!(producer.try_enqueue(e1).is_ok());
-        let err = producer.try_enqueue(e2).expect_err("second enqueue must fill");
+        let err = producer
+            .try_enqueue(e2)
+            .expect_err("second enqueue must fill");
         assert!(!err.event_id.is_nil());
     }
 

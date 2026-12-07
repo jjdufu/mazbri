@@ -1,0 +1,42 @@
+# Cargo supply-chain advisory gate (shared by mazbri-libs & mazbri-bin).
+# Fails CI on any new RustSec vulnerability or unsoundness advisory while
+# tracking audited transitive baseline entries pending lockfile refresh.
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+unmaintained = "workspace"
+yanked = "warn"
+ignore = [
+    # Unmaintained crates with no drop-in replacement yet (rustls-pemfile, bincode, chrono).
+    "RUSTSEC-2025-0134",
+    "RUSTSEC-2025-0141",
+    "RUSTSEC-2026-0543",
+    # Transitive advisories present in the current locked dependency baseline
+    # (crossbeam-epoch, lru, h2, rustls, webpki, tokio, pulldown-cmark, lettre,
+    # url, curve25519-dalek, serde_json). Review and prune when refreshing Cargo.lock.
+    "RUSTSEC-2026-0204",
+    "RUSTSEC-2026-0253",
+    "RUSTSEC-2026-0258",
+    "RUSTSEC-2026-0285",
+    "RUSTSEC-2026-0346",
+    "RUSTSEC-2026-0348",
+    "RUSTSEC-2026-0349",
+    "RUSTSEC-2026-0381",
+    "RUSTSEC-2026-0382",
+    "RUSTSEC-2026-0383",
+    "RUSTSEC-2026-0386",
+    "RUSTSEC-2026-0414",
+    "RUSTSEC-2026-0433",
+    "RUSTSEC-2026-0560",
+    "RUSTSEC-2026-0561",
+    "RUSTSEC-2026-0562",
+    "RUSTSEC-2026-0563",
+    "RUSTSEC-2026-0564",
+    "RUSTSEC-2026-0565",
+    "RUSTSEC-2026-0592",
+    "RUSTSEC-2026-0620",
+    "RUSTSEC-2026-0649",
+    "RUSTSEC-2026-0650",
+]

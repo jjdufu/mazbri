@@ -1,6 +1,7 @@
 use crate::http_config_client::{HttpConfigClient, HttpConfigClientError};
 use crate::registry::connection::ConnectionManager;
 use crate::registry::error::{RegistryError, RegistryResult};
+use crate::registry::heartbeat::RevocationSyncTarget;
 use crate::registry::pipeline::ConfigPipeline;
 use crate::registry::traits::{ConfigHandler, ServiceRegistry};
 use crate::registry::types::{
@@ -25,6 +26,7 @@ pub struct ConfigCenterRegistry {
     shutdown_token: CancellationToken,
     heartbeat_handle: tokio::sync::RwLock<Option<tokio::task::JoinHandle<()>>>,
     pipeline_mutex: Arc<Mutex<()>>,
+    revocation_sync: Option<Arc<RevocationSyncTarget>>,
 }
 impl ConfigCenterRegistry {
     pub fn new(
@@ -43,8 +45,23 @@ impl ConfigCenterRegistry {
             shutdown_token: CancellationToken::new(),
             heartbeat_handle: tokio::sync::RwLock::new(None),
             pipeline_mutex: Arc::new(Mutex::new(())),
+            revocation_sync: None,
         }
     }
+
+    #[must_use]
+    pub fn with_revocation_sync(
+        mut self,
+        cert_handle: mazbri_tls::ManagedCertHandle,
+        cert_client: Arc<mazbri_tls::CertClient>,
+    ) -> Self {
+        self.revocation_sync = Some(Arc::new(RevocationSyncTarget {
+            cert_handle,
+            cert_client,
+        }));
+        self
+    }
+
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -55,6 +72,8 @@ impl ConfigCenterRegistry {
             self.metadata.clone(),
             self.pipeline.clone(),
             self.pipeline_mutex.clone(),
+            self.connection_manager.clone(),
+            self.revocation_sync.clone(),
         );
         let mut handle_lock = self.heartbeat_handle.write().await;
         *handle_lock = Some(handle);
@@ -79,7 +98,7 @@ impl ConfigCenterRegistry {
 #[async_trait]
 impl ServiceRegistry for ConfigCenterRegistry {
     async fn register(&self, metadata: &ServiceMetadata) -> RegistryResult<()> {
-        let resp = self
+        let resp = match self
             .http_client
             .register_node(
                 metadata.ip.clone(),
@@ -88,7 +107,16 @@ impl ServiceRegistry for ConfigCenterRegistry {
                 metadata.started_at,
             )
             .await
-            .map_err(Self::map_http_error)?;
+        {
+            Ok(resp) => {
+                self.connection_manager.on_ws_connected().await;
+                resp
+            }
+            Err(err) => {
+                self.connection_manager.on_disconnect().await;
+                return Err(Self::map_http_error(err));
+            }
+        };
         {
             let mut meta = self.metadata.write();
             *meta = metadata.clone();
@@ -108,11 +136,20 @@ impl ServiceRegistry for ConfigCenterRegistry {
         port: u16,
         _config_version: i32,
     ) -> RegistryResult<RegistryHeartbeatResponse> {
-        let resp = self
-            .http_client
-            .send_heartbeat(ip, port)
-            .await
-            .map_err(Self::map_http_error)?;
+        let resp = match self.http_client.send_heartbeat(ip, port).await {
+            Ok(resp) => {
+                if resp.success {
+                    self.connection_manager.on_ws_connected().await;
+                } else {
+                    self.connection_manager.on_disconnect().await;
+                }
+                resp
+            }
+            Err(err) => {
+                self.connection_manager.on_disconnect().await;
+                return Err(Self::map_http_error(err));
+            }
+        };
         Ok(RegistryHeartbeatResponse {
             success: resp.success,
             error_message: resp.error_message,

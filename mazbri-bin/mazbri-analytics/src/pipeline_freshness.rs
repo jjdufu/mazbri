@@ -54,7 +54,10 @@ struct AgeRow {
 }
 
 fn ch_table_sql(table: &str) -> String {
-    debug_assert!(CH_TABLES.contains(&table), "unwhitelisted CH table: {table}");
+    debug_assert!(
+        CH_TABLES.contains(&table),
+        "unwhitelisted CH table: {table}"
+    );
     format!(
         "SELECT toUInt64(count()) AS cnt, \
          toUInt64(least({LOOKBACK_SECS}, greatest(0, dateDiff('second', max(max_ts), now())))) AS age \
@@ -177,8 +180,14 @@ mod tests {
 
     #[test]
     fn sql_is_bounded() {
-        assert!(ch_table_sql("request_logs").contains("FROM pipeline_watermarks WHERE table_name = 'request_logs'"));
-        assert!(ch_table_sql("otel_traces").contains("FROM pipeline_watermarks WHERE table_name = 'otel_traces'"));
+        assert!(
+            ch_table_sql("request_logs")
+                .contains("FROM pipeline_watermarks WHERE table_name = 'request_logs'")
+        );
+        assert!(
+            ch_table_sql("otel_traces")
+                .contains("FROM pipeline_watermarks WHERE table_name = 'otel_traces'")
+        );
         assert!(
             greptime_sql(
                 "mazbri_metrics",

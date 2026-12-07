@@ -64,8 +64,10 @@ toml_edit = { workspace = true }
 subtle = { workspace = true }
 
 parking_lot = { workspace = true }
+arc-swap = { workspace = true }
 
 prometheus = { workspace = true }
+reqwest = { workspace = true }
 
 [dev-dependencies]
 mazbri-audit = { workspace = true, features = ["testing"] }

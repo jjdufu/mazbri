@@ -35,11 +35,12 @@ subtle = "2.6"
 
 prometheus = { workspace = true }
 
-moka = { workspace = true, features = ["future"] }
+moka = { workspace = true }
 
 tokio-util = { workspace = true }
 
 dashmap = { workspace = true }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true

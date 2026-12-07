@@ -11,11 +11,10 @@
 //! 不提供；请用套件 `suite/gm-sm4-hmac-sm3`。
 
 use mazbri_crypto::{
-    parse_algorithm_id, suite_data_alg, suite_mac_alg, AsymBox, AsymSign, BlockCipher, Digest,
-    GmDigestAlgorithm, GmMacAlgorithm, KeyPurpose, KeyRef, Mac, MacAlgorithm, Sm2CipherMode,
-    Sm2EncryptAlgorithm, Sm2SignAlgorithm, Sm4Algorithm, AlgorithmId, AlgorithmRegistry,
-    warm_sm2,
-    CryptoError, SUITE_GM_SM4_HMAC_SM3, SM2_DEFAULT_USER_ID,
+    AlgorithmId, AlgorithmRegistry, AsymBox, AsymSign, BlockCipher, CryptoError, Digest,
+    GmDigestAlgorithm, GmMacAlgorithm, KeyPurpose, KeyRef, Mac, MacAlgorithm, SM2_DEFAULT_USER_ID,
+    SUITE_GM_SM4_HMAC_SM3, Sm2CipherMode, Sm2EncryptAlgorithm, Sm2SignAlgorithm, Sm4Algorithm,
+    parse_algorithm_id, suite_data_alg, suite_mac_alg, warm_sm2,
 };
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -24,9 +23,7 @@ fn unhex(s: &str) -> Vec<u8> {
 
 #[test]
 fn sm3_abc_openssl() {
-    let digest = GmDigestAlgorithm::Sm3
-        .hash(b"abc")
-        .expect("sm3");
+    let digest = GmDigestAlgorithm::Sm3.hash(b"abc").expect("sm3");
     assert_eq!(
         digest,
         unhex("66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0")
@@ -180,4 +177,3 @@ fn warm_sm2_makes_subsequent_verify_sub_millisecond() {
         warm_elapsed.as_millis()
     );
 }
-

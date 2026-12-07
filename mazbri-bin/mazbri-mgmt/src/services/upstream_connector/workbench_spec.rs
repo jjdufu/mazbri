@@ -48,6 +48,28 @@ pub fn build_workbench_spec_with_captures(
     }
     let cfg_ref = cfg_owned.as_ref();
 
+    reject_captures_in_url_origin(&expanded_url_env, "upstream_url")?;
+    if let Some(base) = expanded_ep_env.get("base_url").and_then(Value::as_str) {
+        reject_captures_in_url_origin(base, "endpoint.base_url")?;
+    }
+    if let Some(up) = expanded_ep_env.get("upstream_url").and_then(Value::as_str) {
+        reject_captures_in_url_origin(up, "endpoint.upstream_url")?;
+    }
+    if let Some(tok) = expanded_ep_env
+        .get("auth")
+        .and_then(|a| a.get("token_url"))
+        .and_then(Value::as_str)
+    {
+        reject_captures_in_url_origin(tok, "endpoint.auth.token_url")?;
+    }
+    if let Some(tok) = cfg_ref
+        .and_then(|c| c.auth_flow.as_ref())
+        .filter(|a| a.enabled)
+        .map(|a| a.token_url.as_str())
+    {
+        reject_captures_in_url_origin(tok, "auth_flow.token_url")?;
+    }
+
     let pre_spec = assemble_spec(&expanded_ep_env, &expanded_url_env, cfg_ref)?;
     let pre_payload = payload_from_endpoint(&expanded_ep_env);
     let cred_keys = cred_keys_of(supplier_cfg);
@@ -64,12 +86,8 @@ pub fn build_workbench_spec_with_captures(
         let spec = assemble_spec(&expanded_ep, &expanded_url, cfg_ref)?;
         let payload = payload_from_endpoint(&expanded_ep);
         if FAIL_ON_UNRESOLVED_VARS {
-            let leftover = unresolved_idents_in(&leftover_scan_json(
-                &expanded_url,
-                cfg_ref,
-                &spec,
-                &payload,
-            ));
+            let leftover =
+                unresolved_idents_in(&leftover_scan_json(&expanded_url, cfg_ref, &spec, &payload));
             if !leftover.is_empty() {
                 return Err(ApiError::validation(format!(
                     "UNRESOLVED_VARS: {}",
@@ -85,8 +103,7 @@ pub fn build_workbench_spec_with_captures(
     }
 
     if FAIL_ON_UNRESOLVED_VARS {
-        let static_scan =
-            leftover_scan_json(&expanded_url_env, cfg_ref, &pre_spec, &Value::Null);
+        let static_scan = leftover_scan_json(&expanded_url_env, cfg_ref, &pre_spec, &Value::Null);
         let mut leftover = unresolved_idents_in(&static_scan);
         for ident in unresolved_idents_in(&pre_payload) {
             if !ident.starts_with("captures.") && !leftover.contains(&ident) {
@@ -190,26 +207,133 @@ pub(crate) fn parse_workbench_env_with_id(
     if let Some(global_items) = obj.get("global").and_then(Value::as_array) {
         append_kv_rows(global_items, &mut out);
     }
-    let active_id = env_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            obj.get("active_env_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    if let (Some(target_id), Some(envs)) = (
-        active_id,
-        obj.get("environments").and_then(Value::as_array),
-    ) && let Some(matched) = envs.iter().filter_map(Value::as_object).find(|e| {
-        e.get("id").and_then(Value::as_str) == Some(target_id)
-            || e.get("name").and_then(Value::as_str) == Some(target_id)
-    }) && let Some(vars) = matched.get("variables").and_then(Value::as_array)
+    let active_id = env_id.map(str::trim).filter(|s| !s.is_empty()).or_else(|| {
+        obj.get("active_env_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+    if let (Some(target_id), Some(envs)) =
+        (active_id, obj.get("environments").and_then(Value::as_array))
+        && let Some(matched) = envs.iter().filter_map(Value::as_object).find(|e| {
+            e.get("id").and_then(Value::as_str) == Some(target_id)
+                || e.get("name").and_then(Value::as_str) == Some(target_id)
+        })
+        && let Some(vars) = matched.get("variables").and_then(Value::as_array)
     {
         append_kv_rows(vars, &mut out);
     }
     out
+}
+
+/// 枚举工作台 `workbench_env` 下的全部有效环境变量表：`"global"` 与每个命名环境（合并 `global` + `variables`）。
+pub(crate) fn all_workbench_env_maps(value: &Value) -> Vec<(String, HashMap<String, String>)> {
+    let effective = if let Some([sole]) = value.as_array().map(Vec::as_slice)
+        && is_multi_env_obj(sole)
+    {
+        sole
+    } else {
+        value
+    };
+    if let Some(items) = effective.as_array() {
+        let mut map = HashMap::new();
+        append_kv_rows(items, &mut map);
+        return vec![("global".to_string(), map)];
+    }
+    let Some(obj) = effective.as_object() else {
+        return vec![("global".to_string(), HashMap::new())];
+    };
+    if !obj.contains_key("global") && !obj.contains_key("environments") {
+        return vec![("global".to_string(), HashMap::new())];
+    }
+    let mut global_map = HashMap::new();
+    if let Some(global_items) = obj.get("global").and_then(Value::as_array) {
+        append_kv_rows(global_items, &mut global_map);
+    }
+    let mut result = vec![("global".to_string(), global_map.clone())];
+    if let Some(envs) = obj.get("environments").and_then(Value::as_array) {
+        for (idx, item) in envs.iter().enumerate() {
+            let Some(env_obj) = item.as_object() else {
+                continue;
+            };
+            let key = env_obj
+                .get("id")
+                .or_else(|| env_obj.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| format!("env-{idx}"), str::to_string);
+            let mut merged = global_map.clone();
+            if let Some(vars) = env_obj.get("variables").and_then(Value::as_array) {
+                append_kv_rows(vars, &mut merged);
+            }
+            result.push((key, merged));
+        }
+    }
+    result
+}
+
+fn url_origin_prefix(raw_url: &str) -> (&str, Option<&str>) {
+    let trimmed = raw_url.trim();
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        (scheme, Some(authority))
+    } else {
+        let authority = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+        (authority, None)
+    }
+}
+
+fn contains_captures_template(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'{' && bytes[i + 1] == b'{' {
+            let mut j = i + 2;
+            while j < bytes.len() && is_ascii_ws(bytes[j]) {
+                j += 1;
+            }
+            let name_start = j;
+            while j < bytes.len() && is_ident_byte(bytes[j]) {
+                j += 1;
+            }
+            let name_end = j;
+            while j < bytes.len() && is_ascii_ws(bytes[j]) {
+                j += 1;
+            }
+            if name_end > name_start
+                && j + 1 < bytes.len()
+                && bytes[j] == b'}'
+                && bytes[j + 1] == b'}'
+            {
+                let ident = &segment[name_start..name_end];
+                if ident
+                    .get(..9)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("captures."))
+                {
+                    return true;
+                }
+                i = j + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 禁止 `{{captures.*}}` 出现在 URL 的 scheme / host / port 部分，防止响应提取变量动态改写源站。
+pub(crate) fn reject_captures_in_url_origin(
+    raw_url: &str,
+    field_name: &str,
+) -> Result<(), ApiError> {
+    let (first, second) = url_origin_prefix(raw_url);
+    if contains_captures_template(first) || second.is_some_and(contains_captures_template) {
+        return Err(ApiError::validation(format!(
+            "ORIGIN_PINNING_VIOLATION: {field_name} 的 scheme/host/port 禁止使用 {{{{captures.*}}}} 变量"
+        )));
+    }
+    Ok(())
 }
 
 /// `workbench_env` 写入校验：支持旧版 `KvRow` 数组或新版多命名环境对象。
@@ -283,7 +407,6 @@ pub(crate) fn strip_workbench_env_from_config(config: &mut Value) {
 pub const GATE_REASON_NOT_RUN: &str = "not_run";
 pub const GATE_REASON_SPEC_CHANGED: &str = "spec_changed";
 pub const GATE_REASON_UNRESOLVED: &str = "unresolved_vars";
-pub const GATE_REASON_SKIPPED: &str = "skipped";
 /// 端点组装 / `validate_egress_spec` 失败（缺适配器必填等），与「未试跑」区分。
 pub const GATE_REASON_SPEC_INVALID: &str = "spec_invalid";
 
@@ -323,7 +446,7 @@ pub fn evaluate_endpoint_gates(
     for (i, ep) in arr.iter().enumerate() {
         let fallback = format!("ep-{}", i + 1);
         let key = workbench_endpoint_key(ep, Some(&fallback)).unwrap_or_else(|| fallback.clone());
-        let gated = ep.get("gate").and_then(Value::as_bool).unwrap_or(true);
+        // 忽略客户端端点 JSON 的 `"gate": false`，无条件强制执行试跑门禁。
         let built = build_workbench_spec(ep, env, supplier_cfg, upstream_url);
         let (fingerprint, unresolved) = match &built {
             Ok(b) => (Some(b.fingerprint.clone()), false),
@@ -332,15 +455,6 @@ pub fn evaluate_endpoint_gates(
                 (None, u)
             }
         };
-        if !gated {
-            items.push(DraftGateItem {
-                endpoint_key: key,
-                fingerprint,
-                met: true,
-                reason: GATE_REASON_SKIPPED.to_string(),
-            });
-            continue;
-        }
         if unresolved {
             items.push(DraftGateItem {
                 endpoint_key: key,
@@ -697,7 +811,10 @@ fn assemble_spec(
     let spec = spec_json_from_endpoint(ep, upstream_url)?;
     let mut spec: ChannelEgressSpec = serde_json::from_value(spec)
         .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?;
-    spec.tls = spec.tls.take().and_then(mazbri_core::UpstreamTlsSpec::normalized);
+    spec.tls = spec
+        .tls
+        .take()
+        .and_then(mazbri_core::UpstreamTlsSpec::normalized);
     if let Some(cfg) = supplier {
         merge_auth_from_supplier(&mut spec, cfg);
     }
@@ -1337,8 +1454,9 @@ mod tests {
         ];
         let eval = evaluate_endpoint_gates(&endpoints, &env, None, "https://up.example", &recent);
         assert_eq!(eval.leftover, [] as [std::string::String; 0]);
-        assert_eq!(eval.items[0].reason, GATE_REASON_SKIPPED);
-        assert!(eval.items[0].met);
+        // 客户端 `"gate": false` 被忽略，仍必须满足试跑门禁
+        assert_eq!(eval.items[0].reason, GATE_REASON_NOT_RUN);
+        assert!(!eval.items[0].met);
         assert_eq!(eval.items[1].reason, GATE_REASON_NOT_RUN);
         assert!(!eval.items[1].met);
         assert!(eval.items[2].met);
@@ -1410,7 +1528,6 @@ mod tests {
         assert!(!eval.items[0].met);
         assert_eq!(eval.items[0].reason, GATE_REASON_SPEC_INVALID);
     }
-
 
     #[test]
     fn post_none_payload_is_null_and_encoding_none() {
@@ -1496,8 +1613,7 @@ mod tests {
                 "crypt": { "alg": "aes-256-gcm" }
             }
         });
-        let built =
-            build_workbench_spec(&ep, &empty_env(), None, "https://u.example").expect("ok");
+        let built = build_workbench_spec(&ep, &empty_env(), None, "https://u.example").expect("ok");
         let crypto = built.spec.crypto.expect("crypto present");
         let crypto_v = serde_json::to_value(&crypto).expect("ser");
         assert_eq!(crypto_v["order"], "aead_only");
@@ -1565,8 +1681,13 @@ mod tests {
             }),
             ..Default::default()
         };
-        let built = build_workbench_spec(&ep, &empty_env(), Some(&vault_only_cfg), "https://up.example")
-            .expect("vault-only session must not deadlock on session auth profile");
+        let built = build_workbench_spec(
+            &ep,
+            &empty_env(),
+            Some(&vault_only_cfg),
+            "https://up.example",
+        )
+        .expect("vault-only session must not deadlock on session auth profile");
         assert!(built.spec.auth.is_none());
 
         let skip_ep = serde_json::json!({
@@ -1585,8 +1706,13 @@ mod tests {
             }),
             ..Default::default()
         };
-        let skipped = build_workbench_spec(&skip_ep, &empty_env(), Some(&oauth_cfg), "https://up.example")
-            .expect("skip endpoint must bypass session oauth");
+        let skipped = build_workbench_spec(
+            &skip_ep,
+            &empty_env(),
+            Some(&oauth_cfg),
+            "https://up.example",
+        )
+        .expect("skip endpoint must bypass session oauth");
         assert_eq!(
             skipped.spec.auth.as_ref().map(|a| a.profile.as_str()),
             Some("skip")
@@ -1727,8 +1853,13 @@ mod tests {
         assert_eq!(run_built.payload["orderNo"], "ORD-999");
 
         // Gate evaluation (captures = None) allows {{captures.*}} in test body and keeps matching fingerprint.
-        let gate_built = build_workbench_spec(&ep_payload_capture, &empty_env(), None, "https://up.example")
-            .expect("static gate allows test body capture placeholder");
+        let gate_built = build_workbench_spec(
+            &ep_payload_capture,
+            &empty_env(),
+            None,
+            "https://up.example",
+        )
+        .expect("static gate allows test body capture placeholder");
         assert_eq!(gate_built.fingerprint, run_built.fingerprint);
 
         // Missing capture during run fails fast with UNRESOLVED_VARS.
@@ -1782,13 +1913,34 @@ mod tests {
     }
 
     #[test]
-    fn non_super_admin_cannot_enable_insecure_skip_verify() {
+    fn non_super_admin_cannot_mutate_privileged_tls() {
         let cfg = serde_json::json!({
             "tls": { "insecure_skip_verify": true }
         });
-        assert!(super::super::guard_supplier_tls_privilege(&cfg, None, false).is_err());
-        assert!(super::super::guard_supplier_tls_privilege(&cfg, None, true).is_ok());
-        assert!(super::super::guard_supplier_tls_privilege(&cfg, Some(&cfg), false).is_ok());
+        assert!(super::super::guard_privileged_tls_mutation(Some(&cfg), None, false).is_err());
+        assert!(super::super::guard_privileged_tls_mutation(Some(&cfg), None, true).is_ok());
+        assert!(
+            super::super::guard_privileged_tls_mutation(Some(&cfg), Some(&cfg), false).is_err()
+        );
+        assert!(super::super::guard_privileged_tls_mutation(None, Some(&cfg), false).is_err());
+
+        let ch_with_key = serde_json::json!({
+            "egress": { "tls": { "client_key": "enc:v3:1:aes-256-gcm:abc" } }
+        });
+        assert!(
+            super::super::guard_privileged_tls_mutation(None, Some(&ch_with_key), false).is_err()
+        );
+        assert!(
+            super::super::guard_privileged_tls_mutation(
+                Some(&serde_json::json!({})),
+                Some(&ch_with_key),
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            super::super::guard_privileged_tls_mutation(None, Some(&ch_with_key), true).is_ok()
+        );
 
         let eps = serde_json::json!([{
             "id": "ep-1",

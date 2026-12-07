@@ -109,24 +109,14 @@ pub trait BlockCipher: Send + Sync {
     /// # Errors
     ///
     /// 密钥/IV/填充非法或运算失败时返回 [`CryptoError`]。
-    fn encrypt(
-        &self,
-        key: &KeyRef,
-        iv: &[u8],
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, CryptoError>;
+    fn encrypt(&self, key: &KeyRef, iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError>;
 
     /// 解密。
     ///
     /// # Errors
     ///
     /// 密钥/IV/填充非法或运算失败时返回 [`CryptoError`]。
-    fn decrypt(
-        &self,
-        key: &KeyRef,
-        iv: &[u8],
-        ciphertext: &[u8],
-    ) -> Result<Vec<u8>, CryptoError>;
+    fn decrypt(&self, key: &KeyRef, iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError>;
 }
 
 /// 消息认证码。

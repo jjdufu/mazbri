@@ -117,6 +117,7 @@ export interface CallStageAccessRow {
   target: string;
   request_id: string;
   trace_id: string;
+  tenant_id?: string;
   tenant_code: string;
   supplier_code: string;
   channel_code: string;

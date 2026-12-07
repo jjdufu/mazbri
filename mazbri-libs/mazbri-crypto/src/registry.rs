@@ -10,7 +10,9 @@ use crate::digest::DigestAlgorithm;
 use crate::id::{AlgorithmId, AlgorithmKind};
 use crate::mac::MacAlgorithm;
 use crate::security::SecurityClass;
-use crate::sm::{GmDigestAlgorithm, GmMacAlgorithm, Sm2EncryptAlgorithm, Sm2SignAlgorithm, Sm4Algorithm};
+use crate::sm::{
+    GmDigestAlgorithm, GmMacAlgorithm, Sm2EncryptAlgorithm, Sm2SignAlgorithm, Sm4Algorithm,
+};
 use crate::symmetric::SymmetricAlgorithm;
 use crate::traits::CryptoError;
 

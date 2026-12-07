@@ -4,14 +4,15 @@ mod extractor;
 mod ip_whitelist;
 mod jwt_manager;
 mod metrics;
-mod permission_cache;
 pub use api_key::{ApiKeyAuth, ApiKeyValidator};
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use argon2::{Argon2, PasswordHash, PasswordVerifier};
 pub use error::{AuthError, AuthResult};
 pub use extractor::{CredentialType, TenantContext, TenantId};
 pub use ip_whitelist::{IpWhitelist, WhitelistResult};
 pub use jwt_manager::{JwtKeyError, JwtKeyManager, JwtKeyMaterial};
-pub use permission_cache::{PermissionCache, PermissionEntry};
+
+/// Dummy Argon2id PHC string aligned with real API-key cost (`m=19456, t=2, p=1`, ~19 MiB).
+pub(crate) const DUMMY_API_KEY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$dXBnMy1nb2xkZW4tc2FsdA$KimnAyS/e91roaggNYSQ+w2GytdjpDbz3nnmqCM3cR4";
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -36,13 +37,10 @@ pub fn constant_time_argon2_verify(
                 )))
             })
     } else {
-        // 哈希串无法解析时仍做一次同等代价的哈希 + 校验，避免按耗时区分“格式错误”和“口令错误”。
-        let Ok(dummy) = Argon2::default().hash_password(password) else {
-            return Err(AuthError::Core(mazbri_core::CoreError::Internal(
-                "Password verification failed".to_string(),
-            )));
-        };
-        let _ = Argon2::default().verify_password(password, &dummy);
+        // 哈希串无法解析时仍做一次同等代价的哑校验，避免按耗时区分“格式错误”和“口令错误”。
+        if let Ok(dummy) = PasswordHash::new(DUMMY_API_KEY_HASH) {
+            let _ = Argon2::default().verify_password(password, &dummy);
+        }
         Err(AuthError::Core(mazbri_core::CoreError::Internal(
             "Password verification failed".to_string(),
         )))

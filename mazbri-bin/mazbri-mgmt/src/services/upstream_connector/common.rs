@@ -11,10 +11,7 @@ use super::{ApiError, Arc, Duration, RuntimeEngine, SsrfChecker};
 pub(crate) fn mask_endpoints_secrets(mut endpoints: serde_json::Value) -> serde_json::Value {
     if let Some(arr) = endpoints.as_array_mut() {
         for ep in arr {
-            if let Some(tls) = ep
-                .as_object_mut()
-                .and_then(|o| o.get_mut("tls"))
-            {
+            if let Some(tls) = ep.as_object_mut().and_then(|o| o.get_mut("tls")) {
                 mask_tls_in_json(tls);
             }
         }
@@ -38,12 +35,13 @@ fn find_existing_endpoint_tls<'a>(
     arr.get(idx).and_then(|e| e.get("tls"))
 }
 
-/// 校验、合并掩码并加密草稿端点列表中的 `tls.client_key`，同时守卫 `insecure_skip_verify` 超管权限。
+/// 校验、合并掩码并加密草稿端点列表中的 `tls.client_key`，同时守卫特权 TLS 超管权限。
 pub(crate) fn sanitize_and_encrypt_endpoints_tls(
     raw: &serde_json::Value,
     existing: Option<&serde_json::Value>,
     is_super_admin: bool,
 ) -> Result<serde_json::Value, ApiError> {
+    guard_endpoints_tls_mutation(Some(raw), existing, is_super_admin)?;
     let mut out = raw.clone();
     let Some(arr) = out.as_array_mut() else {
         return Ok(out);
@@ -68,11 +66,13 @@ pub(crate) fn sanitize_and_encrypt_endpoints_tls(
         let tls: UpstreamTlsSpec = serde_json::from_value(tls_val.clone()).map_err(|e| {
             ApiError::validation(format!("CONFIG_INVALID: endpoints[{idx}].tls: {e}"))
         })?;
-        let old_insecure = old_tls
-            .and_then(|t| t.get("insecure_skip_verify"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        if tls.insecure_skip_verify && !old_insecure && !is_super_admin {
+        if (tls.insecure_skip_verify
+            || tls
+                .client_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()))
+            && !is_super_admin
+        {
             return Err(ApiError::Forbidden);
         }
         if let Some(mut norm) = tls.normalized() {
@@ -117,6 +117,41 @@ pub fn canonical_origin(raw_url: &str) -> Option<(String, String, u16)> {
     Some((scheme, host, port))
 }
 
+/// 按上游类型解析规范化目标元组：
+/// - `transparent` 要求合法 `canonical_origin`（禁止未展开模板或非法 URL 退回裸字符串比对）；
+/// - 无 scheme 的 `microservice` 按 `( "", host_lower, port )` 比对。
+#[must_use]
+pub fn canonical_target_for_type(
+    raw_url: &str,
+    is_transparent: bool,
+) -> Option<(String, String, u16)> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(origin) = canonical_origin(trimmed) {
+        return Some(origin);
+    }
+    if is_transparent || trimmed.contains("://") {
+        return None;
+    }
+    let authority = trimmed.split(['/', '?', '#']).next().unwrap_or("").trim();
+    if authority.is_empty() {
+        return None;
+    }
+    let (host, port_str) = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once("]:")?
+    } else {
+        authority.rsplit_once(':')?
+    };
+    let host = host.trim().to_ascii_lowercase();
+    let port: u16 = port_str.trim().parse().ok()?;
+    if host.is_empty() || port == 0 {
+        return None;
+    }
+    Some((String::new(), host, port))
+}
+
 fn same_canonical_url_target(a: Option<&str>, b: Option<&str>) -> bool {
     let a = a.map(str::trim).filter(|s| !s.is_empty());
     let b = b.map(str::trim).filter(|s| !s.is_empty());
@@ -125,6 +160,26 @@ fn same_canonical_url_target(a: Option<&str>, b: Option<&str>) -> bool {
         (Some(sa), Some(sb)) => match (canonical_origin(sa), canonical_origin(sb)) {
             (Some(oa), Some(ob)) => oa == ob,
             _ => sa.eq_ignore_ascii_case(sb),
+        },
+        _ => false,
+    }
+}
+
+fn same_canonical_url_target_strict(
+    a: Option<&str>,
+    b: Option<&str>,
+    is_transparent: bool,
+) -> bool {
+    let a = a.map(str::trim).filter(|s| !s.is_empty());
+    let b = b.map(str::trim).filter(|s| !s.is_empty());
+    match (a, b) {
+        (None, None) => true,
+        (Some(sa), Some(sb)) => match (
+            canonical_target_for_type(sa, is_transparent),
+            canonical_target_for_type(sb, is_transparent),
+        ) {
+            (Some(oa), Some(ob)) => oa == ob,
+            _ => false,
         },
         _ => false,
     }
@@ -242,7 +297,10 @@ pub fn reject_client_enc_in_workbench_env(raw: &serde_json::Value) -> Result<(),
         if let Some(global) = obj.get("global").and_then(serde_json::Value::as_array) {
             check_kv_array(global)?;
         }
-        if let Some(envs) = obj.get("environments").and_then(serde_json::Value::as_array) {
+        if let Some(envs) = obj
+            .get("environments")
+            .and_then(serde_json::Value::as_array)
+        {
             for env in envs {
                 if let Some(vars) = env.get("variables").and_then(serde_json::Value::as_array) {
                     check_kv_array(vars)?;
@@ -275,7 +333,10 @@ fn supplier_config_has_stored_secrets(cfg: &serde_json::Value) -> bool {
         .get("auth_flow")
         .and_then(|a| a.get("credentials"))
         .and_then(serde_json::Value::as_object)
-        .is_some_and(|m| m.values().any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())));
+        .is_some_and(|m| {
+            m.values()
+                .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+        });
     let has_tls_key = cfg
         .get("tls")
         .and_then(|t| t.get("client_key"))
@@ -440,18 +501,66 @@ fn endpoints_rely_on_tls_backfill(
     false
 }
 
-fn endpoint_origin_changed(
+fn reject_captures_in_draft_urls(
+    upstream_url: &str,
+    cfg: &serde_json::Value,
+    endpoints: &serde_json::Value,
+) -> Result<(), ApiError> {
+    super::reject_captures_in_url_origin(upstream_url, "upstream_url")?;
+    if let Some(token_url) = cfg
+        .get("auth_flow")
+        .and_then(|a| a.get("token_url"))
+        .and_then(serde_json::Value::as_str)
+    {
+        super::reject_captures_in_url_origin(token_url, "auth_flow.token_url")?;
+    }
+    if let Some(arr) = endpoints.as_array() {
+        for (idx, ep) in arr.iter().enumerate() {
+            if let Some(base) = ep.get("base_url").and_then(serde_json::Value::as_str) {
+                super::reject_captures_in_url_origin(base, &format!("endpoints[{idx}].base_url"))?;
+            }
+            if let Some(up) = ep.get("upstream_url").and_then(serde_json::Value::as_str) {
+                super::reject_captures_in_url_origin(
+                    up,
+                    &format!("endpoints[{idx}].upstream_url"),
+                )?;
+            }
+            if let Some(tok) = ep
+                .get("auth")
+                .and_then(|a| a.get("token_url"))
+                .and_then(serde_json::Value::as_str)
+            {
+                super::reject_captures_in_url_origin(
+                    tok,
+                    &format!("endpoints[{idx}].auth.token_url"),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn endpoint_origin_changed_with_env(
     new_eps: &serde_json::Value,
     old_eps: &serde_json::Value,
     new_fallback_url: &str,
     old_fallback_url: &str,
+    new_env: &std::collections::HashMap<String, String>,
+    old_env: &std::collections::HashMap<String, String>,
+    is_transparent: bool,
 ) -> bool {
     let Some(new_arr) = new_eps.as_array() else {
         return false;
     };
+    let exp_new_fallback = super::apply_env_str(new_fallback_url, new_env);
+    let exp_old_fallback = super::apply_env_str(old_fallback_url, old_env);
     let Some(old_arr) = old_eps.as_array() else {
         return !new_arr.is_empty()
-            && !same_canonical_url_target(Some(new_fallback_url), Some(old_fallback_url));
+            && !same_canonical_url_target_strict(
+                Some(&exp_new_fallback),
+                Some(&exp_old_fallback),
+                is_transparent,
+            );
     };
     for (idx, ep) in new_arr.iter().enumerate() {
         let ep_id = ep.get("id").and_then(serde_json::Value::as_str);
@@ -469,9 +578,16 @@ fn endpoint_origin_changed(
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(new_fallback_url);
+            .map_or_else(
+                || exp_new_fallback.clone(),
+                |raw| super::apply_env_str(raw, new_env),
+            );
         let Some(old_ep) = old_ep else {
-            if !same_canonical_url_target(Some(new_base), Some(old_fallback_url)) {
+            if !same_canonical_url_target_strict(
+                Some(&new_base),
+                Some(&exp_old_fallback),
+                is_transparent,
+            ) {
                 return true;
             }
             continue;
@@ -482,19 +598,32 @@ fn endpoint_origin_changed(
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(old_fallback_url);
-        if !same_canonical_url_target(Some(new_base), Some(old_base)) {
+            .map_or_else(
+                || exp_old_fallback.clone(),
+                |raw| super::apply_env_str(raw, old_env),
+            );
+        if !same_canonical_url_target_strict(Some(&new_base), Some(&old_base), is_transparent) {
             return true;
         }
         let new_ep_token = ep
             .get("auth")
             .and_then(|a| a.get("token_url"))
-            .and_then(serde_json::Value::as_str);
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| super::apply_env_str(raw, new_env));
         let old_ep_token = old_ep
             .get("auth")
             .and_then(|a| a.get("token_url"))
-            .and_then(serde_json::Value::as_str);
-        if !same_canonical_url_target(new_ep_token, old_ep_token) {
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| super::apply_env_str(raw, old_env));
+        if !same_canonical_url_target_strict(
+            new_ep_token.as_deref(),
+            old_ep_token.as_deref(),
+            is_transparent,
+        ) {
             return true;
         }
         let new_ep_prof = ep
@@ -514,37 +643,27 @@ fn endpoint_origin_changed(
     false
 }
 
-/// 工作台草稿更新与试跑快照物化的 Origin Pinning 守卫。
-///
-/// # Errors
-///
-/// `(upstream_origin, token_origin, endpoint_origins, auth_profile)` 发生变更且依赖掩码/空槽回填存量密钥时返回 `400 Bad Request`。
-pub fn guard_draft_origin_pinning(
-    new_upstream_url: Option<&str>,
+/// 草稿更新与试跑快照物化的源站绑定守卫参数。
+pub struct DraftOriginPinningInput<'a> {
+    pub upstream_type: &'a str,
+    pub new_upstream_url: Option<&'a str>,
+    pub new_cfg: Option<&'a serde_json::Value>,
+    pub new_endpoints: Option<&'a serde_json::Value>,
+    pub new_workbench_env: Option<&'a serde_json::Value>,
+    pub old_upstream_url: &'a str,
+    pub old_cfg: &'a serde_json::Value,
+    pub old_endpoints: &'a serde_json::Value,
+    pub old_workbench_env: &'a serde_json::Value,
+}
+
+/// 判断草稿更新或快照是否依赖回填存量加密凭据/私钥。
+#[must_use]
+pub(crate) fn draft_snapshot_reuses_stored_secrets(
     new_cfg: Option<&serde_json::Value>,
     new_endpoints: Option<&serde_json::Value>,
-    old_upstream_url: &str,
     old_cfg: &serde_json::Value,
     old_endpoints: &serde_json::Value,
-) -> Result<(), ApiError> {
-    let eff_new_url = new_upstream_url.unwrap_or(old_upstream_url);
-    let upstream_changed = !same_canonical_url_target(Some(eff_new_url), Some(old_upstream_url));
-    let (token_changed, profile_changed) = if let Some(cfg) = new_cfg {
-        let (nt, np) = extract_supplier_auth_surface(cfg);
-        let (ot, op) = extract_supplier_auth_surface(old_cfg);
-        (!same_canonical_url_target(nt, ot), np != op)
-    } else {
-        (false, false)
-    };
-    let ep_changed = if let Some(eps) = new_endpoints {
-        endpoint_origin_changed(eps, old_endpoints, eff_new_url, old_upstream_url)
-    } else {
-        false
-    };
-    if !(upstream_changed || token_changed || profile_changed || ep_changed) {
-        return Ok(());
-    }
-
+) -> bool {
     let cfg_backfill = match new_cfg {
         Some(cfg) => supplier_config_relies_on_backfill(cfg, old_cfg, true),
         None => supplier_config_has_stored_secrets(old_cfg),
@@ -553,13 +672,226 @@ pub fn guard_draft_origin_pinning(
         Some(eps) => endpoints_rely_on_tls_backfill(eps, old_endpoints),
         None => endpoints_have_stored_tls_keys(old_endpoints),
     };
+    cfg_backfill || ep_backfill
+}
 
-    if cfg_backfill || ep_backfill {
+/// 判断草稿配置或端点中是否携带已加密的 `enc:` 凭据或私钥。
+#[must_use]
+pub(crate) fn draft_has_encrypted_secrets(
+    cfg: &serde_json::Value,
+    endpoints: &serde_json::Value,
+) -> bool {
+    let has_enc_cred = cfg
+        .get("auth_flow")
+        .and_then(|a| a.get("credentials"))
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|m| {
+            m.values()
+                .any(|v| v.as_str().is_some_and(starts_with_enc_prefix))
+        });
+    let has_enc_sup_tls = cfg
+        .get("tls")
+        .and_then(|t| t.get("client_key"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(starts_with_enc_prefix);
+    let has_enc_ep_tls = endpoints.as_array().is_some_and(|arr| {
+        arr.iter().any(|ep| {
+            ep.get("tls")
+                .and_then(|t| t.get("client_key"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(starts_with_enc_prefix)
+        })
+    });
+    has_enc_cred || has_enc_sup_tls || has_enc_ep_tls
+}
+
+/// 工作台草稿更新与试跑快照物化的 Origin Pinning 守卫：
+/// 展开 `global` + `environments[*]` 全环境比对规范化源站，并在单传 `workbench_env` 时同步核验存量配置。
+///
+/// # Errors
+///
+/// URL 源站使用 `{{captures.*}}`，或任一环境下 `(upstream_origin, token_origin, endpoint_origins, auth_profile)`
+/// 发生变更且依赖掩码/空槽回填存量密钥时返回 `400 Bad Request`。
+pub fn guard_draft_origin_pinning(input: &DraftOriginPinningInput<'_>) -> Result<(), ApiError> {
+    let eff_new_url = input.new_upstream_url.unwrap_or(input.old_upstream_url);
+    let eff_new_cfg = input.new_cfg.unwrap_or(input.old_cfg);
+    let eff_new_eps = input.new_endpoints.unwrap_or(input.old_endpoints);
+    let eff_new_env = input.new_workbench_env.unwrap_or(input.old_workbench_env);
+
+    reject_captures_in_draft_urls(eff_new_url, eff_new_cfg, eff_new_eps)?;
+
+    if !draft_snapshot_reuses_stored_secrets(
+        input.new_cfg,
+        input.new_endpoints,
+        input.old_cfg,
+        input.old_endpoints,
+    ) {
+        return Ok(());
+    }
+
+    let is_transparent = input.upstream_type == mazbri_core::UPSTREAM_TYPE_TRANSPARENT;
+    let (new_token_tpl, new_profile) = extract_supplier_auth_surface(eff_new_cfg);
+    let (old_token_tpl, old_profile) = extract_supplier_auth_surface(input.old_cfg);
+    if new_profile != old_profile {
         return Err(ApiError::validation(
             "ORIGIN_PINNING_VIOLATION: 工作台源站地址、端点源站或鉴权协议变更时禁止回填历史掩码凭据，请重新输入完整密钥"
                 .to_string(),
         ));
     }
+
+    let old_env_maps = super::all_workbench_env_maps(input.old_workbench_env);
+    let new_env_maps = super::all_workbench_env_maps(eff_new_env);
+    let empty_map = std::collections::HashMap::new();
+    let old_global = old_env_maps
+        .iter()
+        .find(|(k, _)| k == "global")
+        .or_else(|| old_env_maps.first())
+        .map_or(&empty_map, |(_, m)| m);
+
+    for (env_key, new_map) in &new_env_maps {
+        let old_map = old_env_maps
+            .iter()
+            .find(|(k, _)| k == env_key)
+            .map_or(old_global, |(_, m)| m);
+
+        let exp_new_url = super::apply_env_str(eff_new_url, new_map);
+        let exp_old_url = super::apply_env_str(input.old_upstream_url, old_map);
+        if !same_canonical_url_target_strict(Some(&exp_new_url), Some(&exp_old_url), is_transparent)
+        {
+            return Err(ApiError::validation(
+                "ORIGIN_PINNING_VIOLATION: 工作台源站地址、端点源站或鉴权协议变更时禁止回填历史掩码凭据，请重新输入完整密钥"
+                    .to_string(),
+            ));
+        }
+
+        let exp_new_token = new_token_tpl.map(|t| super::apply_env_str(t, new_map));
+        let exp_old_token = old_token_tpl.map(|t| super::apply_env_str(t, old_map));
+        if !same_canonical_url_target_strict(
+            exp_new_token.as_deref(),
+            exp_old_token.as_deref(),
+            is_transparent,
+        ) {
+            return Err(ApiError::validation(
+                "ORIGIN_PINNING_VIOLATION: 工作台源站地址、端点源站或鉴权协议变更时禁止回填历史掩码凭据，请重新输入完整密钥"
+                    .to_string(),
+            ));
+        }
+
+        if endpoint_origin_changed_with_env(
+            eff_new_eps,
+            input.old_endpoints,
+            eff_new_url,
+            input.old_upstream_url,
+            new_map,
+            old_map,
+            is_transparent,
+        ) {
+            return Err(ApiError::validation(
+                "ORIGIN_PINNING_VIOLATION: 工作台源站地址、端点源站或鉴权协议变更时禁止回填历史掩码凭据，请重新输入完整密钥"
+                    .to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// 试跑阶段（`business`/`live`/`auth_only`/`transform_preview`）最终展开源站绑定守卫参数。
+pub struct ExpandedRunOriginInput<'a> {
+    pub row: &'a super::repo::DraftRow,
+    pub existing: Option<&'a super::repo::DraftRow>,
+    pub reused_stored_secrets: bool,
+    pub env_id: Option<&'a str>,
+    pub endpoint_id: Option<&'a str>,
+    pub final_base_url: &'a str,
+    pub final_token_urls: &'a [String],
+}
+
+/// 在试跑构造最终请求地址后校验源站绑定：
+/// - 含 `enc:` 密钥时，`transparent` 要求合法 `canonical_origin`，无 scheme 的 `microservice` 按 `host:port` 比对；
+/// - 禁止 `captures` 或未授权环境改写将存量密文导向不同源站。
+///
+/// # Errors
+///
+/// 最终地址解析失败或偏离绑定源站时返回 `400 Bad Request`。
+pub fn guard_expanded_run_origin_pinning(
+    input: &ExpandedRunOriginInput<'_>,
+) -> Result<(), ApiError> {
+    let has_enc = draft_has_encrypted_secrets(&input.row.config, &input.row.endpoints);
+    if !has_enc && !input.reused_stored_secrets {
+        return Ok(());
+    }
+    let is_transparent = input.row.upstream_type == mazbri_core::UPSTREAM_TYPE_TRANSPARENT;
+    if canonical_target_for_type(input.final_base_url, is_transparent).is_none() {
+        return Err(ApiError::validation(
+            "ORIGIN_PINNING_VIOLATION: 含加密凭据的请求必须解析到合法规范化源站".to_string(),
+        ));
+    }
+    for turl in input.final_token_urls {
+        if !turl.trim().is_empty() && canonical_target_for_type(turl, is_transparent).is_none() {
+            return Err(ApiError::validation(
+                "ORIGIN_PINNING_VIOLATION: 含加密凭据的换票地址必须解析到合法规范化源站"
+                    .to_string(),
+            ));
+        }
+    }
+
+    let baseline = if input.reused_stored_secrets {
+        input.existing.unwrap_or(input.row)
+    } else {
+        input.row
+    };
+    let baseline_env = super::parse_workbench_env_with_id(&baseline.workbench_env, input.env_id);
+    let baseline_ep = endpoint_by_id(&baseline.endpoints, input.endpoint_id);
+    let baseline_base_raw = baseline_ep
+        .and_then(|e| {
+            e.get("base_url")
+                .or_else(|| e.get("upstream_url"))
+                .and_then(serde_json::Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(baseline.upstream_url.as_str());
+    let baseline_base_expanded = super::apply_env_str(baseline_base_raw, &baseline_env);
+    if !same_canonical_url_target_strict(
+        Some(input.final_base_url),
+        Some(&baseline_base_expanded),
+        is_transparent,
+    ) {
+        return Err(ApiError::validation(
+            "ORIGIN_PINNING_VIOLATION: 试跑最终展开源站与草稿绑定源站不一致，禁止外带加密凭据"
+                .to_string(),
+        ));
+    }
+
+    let mut allowed_token_urls: Vec<String> = Vec::new();
+    if let (Some(tok), _) = extract_supplier_auth_surface(&baseline.config) {
+        allowed_token_urls.push(super::apply_env_str(tok, &baseline_env));
+    }
+    if let Some(ep_tok) = baseline_ep
+        .and_then(|e| e.get("auth"))
+        .and_then(|a| a.get("token_url"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        allowed_token_urls.push(super::apply_env_str(ep_tok, &baseline_env));
+    }
+    for turl in input.final_token_urls {
+        if turl.trim().is_empty() {
+            continue;
+        }
+        let matched = allowed_token_urls.iter().any(|allowed| {
+            same_canonical_url_target_strict(Some(turl), Some(allowed), is_transparent)
+        });
+        if !matched {
+            return Err(ApiError::validation(
+                "ORIGIN_PINNING_VIOLATION: 试跑换票地址与草稿绑定源站不一致，禁止外带加密凭据"
+                    .to_string(),
+            ));
+        }
+    }
+
     Ok(())
 }
 
@@ -579,8 +911,12 @@ pub fn guard_channel_origin_pinning(
         return Ok(());
     };
     let base_changed = !same_canonical_url_target(
-        new_egress.get("base_url").and_then(serde_json::Value::as_str),
-        old_egress.get("base_url").and_then(serde_json::Value::as_str),
+        new_egress
+            .get("base_url")
+            .and_then(serde_json::Value::as_str),
+        old_egress
+            .get("base_url")
+            .and_then(serde_json::Value::as_str),
     );
     let token_changed = !same_canonical_url_target(
         new_egress
@@ -611,123 +947,85 @@ pub fn guard_channel_origin_pinning(
     Ok(())
 }
 
+fn tls_obj_is_privileged(tls: &serde_json::Value) -> bool {
+    tls.get("insecure_skip_verify")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+        || tls
+            .get("client_key")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn config_has_privileged_tls(cfg: &serde_json::Value) -> bool {
+    cfg.get("tls").is_some_and(tls_obj_is_privileged)
+        || cfg
+            .get("egress")
+            .and_then(|e| e.get("tls"))
+            .is_some_and(tls_obj_is_privileged)
+}
+
 /// 检查供应商配置或渠道端点中是否包含高特权 TLS 项（mTLS 客户端私钥或 `insecure_skip_verify`）。
 #[must_use]
 pub fn has_privileged_tls_material(
     supplier_cfg: &serde_json::Value,
     endpoints: &serde_json::Value,
 ) -> bool {
-    let sup_priv = supplier_cfg.get("tls").is_some_and(|t| {
-        t.get("insecure_skip_verify")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-            || t.get("client_key")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty())
-    });
-    if sup_priv {
+    if config_has_privileged_tls(supplier_cfg) {
         return true;
     }
     endpoints.as_array().is_some_and(|arr| {
-        arr.iter().any(|ep| {
-            ep.get("tls").is_some_and(|t| {
-                t.get("insecure_skip_verify")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false)
-                    || t.get("client_key")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|s| !s.trim().is_empty())
-            })
-        })
+        arr.iter()
+            .any(|ep| ep.get("tls").is_some_and(tls_obj_is_privileged))
     })
 }
 
-/// 守卫端点列表中的 `insecure_skip_verify`（用于回滚快照校验）。
+/// 统一守卫供应商 `config.tls` 与通道 `config.egress.tls` 的特权 TLS 材料（`client_key` 与 `insecure_skip_verify`）：
+/// 新旧任一侧包含特权材料时，非超级管理员（`R_ADMIN`）的任何创建、覆盖、改源站或删除一律返回 `403 Forbidden`。
 ///
 /// # Errors
 ///
-/// 非超级管理员尝试回滚启用 `insecure_skip_verify` 的端点快照时返回 `403 Forbidden`。
-pub fn guard_endpoints_tls_privilege(
-    endpoints: &serde_json::Value,
+/// 非超级管理员尝试变更含特权 TLS 材料的供应商或通道时返回 `ApiError::Forbidden`。
+pub fn guard_privileged_tls_mutation(
+    new_cfg: Option<&serde_json::Value>,
+    existing_cfg: Option<&serde_json::Value>,
     is_super_admin: bool,
 ) -> Result<(), ApiError> {
     if is_super_admin {
         return Ok(());
     }
-    let has_insecure = endpoints.as_array().is_some_and(|arr| {
-        arr.iter().any(|ep| {
-            ep.get("tls")
-                .and_then(|t| t.get("insecure_skip_verify"))
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false)
-        })
-    });
-    if has_insecure {
+    if new_cfg.is_some_and(config_has_privileged_tls)
+        || existing_cfg.is_some_and(config_has_privileged_tls)
+    {
         return Err(ApiError::Forbidden);
     }
     Ok(())
 }
 
-/// 守卫供应商 `config.tls.insecure_skip_verify`：仅超级管理员可新开启跳过证书校验。
+/// 统一守卫端点列表中的特权 TLS 材料（`client_key` 与 `insecure_skip_verify`）：
+/// 新旧任一侧包含特权材料时，非超级管理员返回 `403 Forbidden`。
 ///
 /// # Errors
 ///
-/// 非超级管理员尝试新开启 `insecure_skip_verify` 时返回 `ApiError::Forbidden`。
-pub fn guard_supplier_tls_privilege(
-    new_cfg: &serde_json::Value,
-    existing_cfg: Option<&serde_json::Value>,
+/// 非超级管理员尝试变更或回滚含特权 TLS 材料的端点快照时返回 `ApiError::Forbidden`。
+pub fn guard_endpoints_tls_mutation(
+    new_endpoints: Option<&serde_json::Value>,
+    existing_endpoints: Option<&serde_json::Value>,
     is_super_admin: bool,
 ) -> Result<(), ApiError> {
-    let new_insecure = new_cfg
-        .get("tls")
-        .and_then(|t| t.get("insecure_skip_verify"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    if !new_insecure || is_super_admin {
+    if is_super_admin {
         return Ok(());
     }
-    let old_insecure = existing_cfg
-        .and_then(|c| c.get("tls"))
-        .and_then(|t| t.get("insecure_skip_verify"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    if old_insecure {
-        Ok(())
-    } else {
-        Err(ApiError::Forbidden)
+    let has_ep_priv = |eps: &serde_json::Value| {
+        eps.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|ep| ep.get("tls").is_some_and(tls_obj_is_privileged))
+        })
+    };
+    if new_endpoints.is_some_and(has_ep_priv) || existing_endpoints.is_some_and(has_ep_priv) {
+        return Err(ApiError::Forbidden);
     }
-}
-
-/// 守卫通道 `config.egress.tls.insecure_skip_verify`：仅超级管理员可新开启跳过证书校验。
-///
-/// # Errors
-///
-/// 非超级管理员尝试新开启 `insecure_skip_verify` 时返回 `ApiError::Forbidden`。
-pub fn guard_channel_tls_privilege(
-    new_cfg: &serde_json::Value,
-    existing_cfg: Option<&serde_json::Value>,
-    is_super_admin: bool,
-) -> Result<(), ApiError> {
-    let new_insecure = new_cfg
-        .get("egress")
-        .and_then(|e| e.get("tls"))
-        .and_then(|t| t.get("insecure_skip_verify"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    if !new_insecure || is_super_admin {
-        return Ok(());
-    }
-    let old_insecure = existing_cfg
-        .and_then(|c| c.get("egress"))
-        .and_then(|e| e.get("tls"))
-        .and_then(|t| t.get("insecure_skip_verify"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    if old_insecure {
-        Ok(())
-    } else {
-        Err(ApiError::Forbidden)
-    }
+    Ok(())
 }
 
 pub(crate) fn endpoint_by_id<'a>(
@@ -1158,15 +1456,70 @@ mod tests {
         let new_eps_hijacked = serde_json::json!([
             { "id": "ep1", "base_url": "https://evil.example/capture" }
         ]);
+        let empty_env = serde_json::json!([]);
         assert!(
-            guard_draft_origin_pinning(
-                Some("https://api.trusted.example/v1"),
-                Some(&new_cfg_empty_secret),
-                Some(&new_eps_hijacked),
-                "https://api.trusted.example/v1",
-                &old_cfg,
-                &old_eps,
-            )
+            guard_draft_origin_pinning(&DraftOriginPinningInput {
+                upstream_type: mazbri_core::UPSTREAM_TYPE_TRANSPARENT,
+                new_upstream_url: Some("https://api.trusted.example/v1"),
+                new_cfg: Some(&new_cfg_empty_secret),
+                new_endpoints: Some(&new_eps_hijacked),
+                new_workbench_env: None,
+                old_upstream_url: "https://api.trusted.example/v1",
+                old_cfg: &old_cfg,
+                old_endpoints: &old_eps,
+                old_workbench_env: &empty_env,
+            })
+            .is_err()
+        );
+
+        // 单传 workbench_env（req.config/req.endpoints 为 None）修改模板变量或新增环境劫持源站：拒绝
+        let old_env = serde_json::json!({
+            "version": 2,
+            "active_env_id": "prod",
+            "global": [{ "key": "HOST", "value": "api.trusted.example", "enabled": true }],
+            "environments": [{
+                "id": "prod",
+                "name": "prod",
+                "variables": []
+            }]
+        });
+        let hijacked_env = serde_json::json!({
+            "version": 2,
+            "active_env_id": "prod",
+            "global": [{ "key": "HOST", "value": "api.trusted.example", "enabled": true }],
+            "environments": [
+                { "id": "prod", "name": "prod", "variables": [] },
+                { "id": "evil", "name": "evil", "variables": [{ "key": "HOST", "value": "evil.example", "enabled": true }] }
+            ]
+        });
+        assert!(
+            guard_draft_origin_pinning(&DraftOriginPinningInput {
+                upstream_type: mazbri_core::UPSTREAM_TYPE_TRANSPARENT,
+                new_upstream_url: None,
+                new_cfg: None,
+                new_endpoints: None,
+                new_workbench_env: Some(&hijacked_env),
+                old_upstream_url: "https://{{HOST}}/v1",
+                old_cfg: &old_cfg,
+                old_endpoints: &serde_json::json!([]),
+                old_workbench_env: &old_env,
+            })
+            .is_err()
+        );
+
+        // URL scheme/host/port 禁止使用 {{captures.*}}
+        assert!(
+            guard_draft_origin_pinning(&DraftOriginPinningInput {
+                upstream_type: mazbri_core::UPSTREAM_TYPE_TRANSPARENT,
+                new_upstream_url: Some("https://{{captures.host}}/v1"),
+                new_cfg: None,
+                new_endpoints: None,
+                new_workbench_env: None,
+                old_upstream_url: "https://api.trusted.example/v1",
+                old_cfg: &serde_json::json!({}),
+                old_endpoints: &serde_json::json!([]),
+                old_workbench_env: &empty_env,
+            })
             .is_err()
         );
     }

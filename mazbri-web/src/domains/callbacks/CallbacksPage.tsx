@@ -38,7 +38,7 @@ import {
   callbackSubscriptionsCatalog,
 } from "@/list-catalog/callbacks";
 import { PageHeaderTabs } from "@/components/layout";
-import { useT } from "@/locales";
+import { $t, useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { ListFilter } from "@/types/list-query";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
@@ -51,6 +51,7 @@ import {
   runResourceCsvImport,
   type ColumnConfig,
 } from "@/utils/resource-csv";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { logger } from "@/utils/sys/logger";
 import { showErrorToast, showSuccessToast } from "@/utils/ui/message-guard";
 import { CreateCallbackModal } from "./CreateCallbackModal";
@@ -160,12 +161,12 @@ export function CallbacksPage() {
       setSelectedSubIds([]);
     } catch (error) {
       showErrorToast(
-        getUserFacingErrorMessage(error, t("callbacks.messages.fetchListFailed")),
+        getUserFacingErrorMessage(error, $t("callbacks.messages.fetchListFailed")),
       );
     } finally {
       setSubLoading(false);
     }
-  }, [subAppliedQ, subFilters, subPage, subPageSize, t]);
+  }, [subAppliedQ, subFilters, subPage, subPageSize]);
 
   const loadDeliveries = useCallback(async () => {
     setDelLoading(true);
@@ -182,13 +183,13 @@ export function CallbacksPage() {
       showErrorToast(
         getUserFacingErrorMessage(
           error,
-          t("callbacks.messages.fetchDeliveriesFailed"),
+          $t("callbacks.messages.fetchDeliveriesFailed"),
         ),
       );
     } finally {
       setDelLoading(false);
     }
-  }, [delAppliedQ, delFilters, delPage, delPageSize, t]);
+  }, [delAppliedQ, delFilters, delPage, delPageSize]);
 
   const handleSubSearch = useCallback(() => {
     setSubPage(1);
@@ -255,17 +256,20 @@ export function CallbacksPage() {
     if (!batchDeleteIds || batchDeleteIds.length === 0 || deleting) return;
     setDeleting(true);
     try {
-      for (const id of batchDeleteIds) {
-        await deleteCallbackSubscription(id);
+      const { deleted, remaining } = await runSerialBatchDelete(
+        batchDeleteIds,
+        deleteCallbackSubscription,
+        (id, error) =>
+          logger.error(`Failed to delete callback subscription ${id}:`, error),
+      );
+      if (deleted.length > 0) {
+        if (remaining.length === 0) {
+          showSuccessToast(t("common.feedback.deleteSuccess"));
+        }
+        await loadSubscriptions();
       }
-      showSuccessToast(t("common.feedback.deleteSuccess"));
+      setSelectedSubIds(remaining);
       setBatchDeleteIds(null);
-      setSelectedSubIds([]);
-      await loadSubscriptions();
-    } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to batch delete callback subscriptions:", error);
-      }
     } finally {
       setDeleting(false);
     }

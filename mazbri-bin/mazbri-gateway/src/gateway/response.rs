@@ -219,7 +219,6 @@ pub fn gateway_error_response_with_retry(
         (StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE, Some(secs)) => {
             Some(secs.max(1).to_string())
         }
-        (StatusCode::SERVICE_UNAVAILABLE, None) => Some("1".to_string()),
         _ => None,
     };
     if let Some(value) = retry_value

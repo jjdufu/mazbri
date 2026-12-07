@@ -237,11 +237,30 @@ pub mod limits {
     pub const MAX_BACKUP_CODES: usize = 20;
     pub const MAX_BATCH_SIZE: usize = 100;
     pub const MAX_PAGE_SIZE: u32 = 1000;
+    /// 列表分页 `OFFSET` 安全上限，防止深翻页拖垮数据库或整型溢出。
+    pub const MAX_OFFSET: u64 = 100_000;
+    /// `MAX_OFFSET` 的 `i64` 形式，供 PostgreSQL `OFFSET $n` 参数绑定使用。
+    pub const MAX_OFFSET_I64: i64 = 100_000;
     /// Offset browse depth / latest-universe size for heavy list APIs (call monitor).
     pub const MAX_TOTAL_RESULTS: u64 = 20_000;
     /// `MAX_TOTAL_RESULTS` 的 `usize` 形式（内存中结果集上限）。
     pub const MAX_TOTAL_RESULTS_USIZE: usize = 20_000;
     pub const MAX_AUDIT_PAGE_SIZE: u32 = 100;
+
+    /// 使用 `u64` 饱和运算计算 `(max(page, 1) - 1) * page_size` 并封顶于 [`MAX_OFFSET`]。
+    #[must_use]
+    pub fn pagination_offset(page: u32, page_size: u32) -> u64 {
+        let p = page.max(1);
+        u64::from(p - 1)
+            .saturating_mul(u64::from(page_size))
+            .min(MAX_OFFSET)
+    }
+
+    /// `i64` 形式的安全分页偏移（用于 PostgreSQL `OFFSET` 绑定）。
+    #[must_use]
+    pub fn pagination_offset_i64(page: u32, page_size: u32) -> i64 {
+        i64::try_from(pagination_offset(page, page_size)).unwrap_or(MAX_OFFSET_I64)
+    }
 }
 
 #[cfg(test)]
@@ -253,6 +272,21 @@ mod limit_tests {
         assert_eq!(
             u64::try_from(limits::MAX_TOTAL_RESULTS_USIZE).ok(),
             Some(limits::MAX_TOTAL_RESULTS)
+        );
+    }
+
+    #[test]
+    fn pagination_offset_saturates_and_caps_at_max_offset() {
+        assert_eq!(limits::pagination_offset(0, 20), 0);
+        assert_eq!(limits::pagination_offset(1, 20), 0);
+        assert_eq!(limits::pagination_offset(3, 50), 100);
+        assert_eq!(
+            limits::pagination_offset(u32::MAX, u32::MAX),
+            limits::MAX_OFFSET
+        );
+        assert_eq!(
+            limits::pagination_offset_i64(u32::MAX, 1000),
+            limits::MAX_OFFSET_I64
         );
     }
 }

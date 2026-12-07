@@ -1,10 +1,11 @@
 use super::{
-    ApiError, CreateDraftRequest, DraftDto, DraftGateItem, DraftSnapshot, GATE_TTL_HOURS, PgPool,
-    RecentGateRun, SupplierConfig, UpdateDraftRequest, Uuid, draft_to_dto,
+    ApiError, CreateDraftRequest, DraftDto, DraftGateItem, DraftOriginPinningInput, DraftSnapshot,
+    GATE_TTL_HOURS, PgPool, RecentGateRun, SupplierConfig, UpdateDraftRequest, Uuid, draft_to_dto,
     encode_workbench_env_for_db, evaluate_endpoint_gates, guard_draft_origin_pinning,
-    guard_supplier_tls_privilege, parse_workbench_env, reject_client_enc_in_endpoints,
-    reject_client_enc_in_supplier_config, reject_client_enc_in_workbench_env, repo,
-    sanitize_and_encrypt_endpoints_tls, strip_workbench_env_from_config, validate_workbench_env,
+    guard_endpoints_tls_mutation, guard_privileged_tls_mutation, parse_workbench_env,
+    reject_client_enc_in_endpoints, reject_client_enc_in_supplier_config,
+    reject_client_enc_in_workbench_env, repo, sanitize_and_encrypt_endpoints_tls,
+    strip_workbench_env_from_config, validate_workbench_env,
 };
 
 // ---------- Draft CRUD ----------
@@ -51,7 +52,7 @@ async fn create_draft_inner(
     if !allow_internal_enc {
         reject_client_enc_in_supplier_config(&config)?;
     }
-    guard_supplier_tls_privilege(&config, None, is_super_admin)?;
+    guard_privileged_tls_mutation(Some(&config), None, is_super_admin)?;
     let raw_endpoints = req.endpoints.unwrap_or_else(|| serde_json::json!([]));
     if !allow_internal_enc {
         reject_client_enc_in_endpoints(&raw_endpoints)?;
@@ -120,7 +121,7 @@ pub async fn list_drafts(
 ) -> Result<serde_json::Value, ApiError> {
     let page = page.unwrap_or(1).max(1);
     let page_size = page_size.unwrap_or(20).clamp(1, 100);
-    let offset = i64::from(page.saturating_sub(1)) * i64::from(page_size);
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(page, page_size);
     let search_pattern = q
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -181,14 +182,28 @@ pub async fn update_draft(
         .map_err(|e| ApiError::internal(format!("get draft: {e}")))?
         .ok_or_else(|| ApiError::not_found("draft".into(), id.to_string()))?;
 
-    guard_draft_origin_pinning(
-        req.upstream_url.as_deref(),
-        req.config.as_ref(),
+    guard_privileged_tls_mutation(req.config.as_ref(), Some(&existing.config), is_super_admin)?;
+    guard_endpoints_tls_mutation(
         req.endpoints.as_ref(),
-        &existing.upstream_url,
-        &existing.config,
-        &existing.endpoints,
+        Some(&existing.endpoints),
+        is_super_admin,
     )?;
+
+    let effective_upstream_type = req
+        .upstream_type
+        .as_deref()
+        .unwrap_or(existing.upstream_type.as_str());
+    guard_draft_origin_pinning(&DraftOriginPinningInput {
+        upstream_type: effective_upstream_type,
+        new_upstream_url: req.upstream_url.as_deref(),
+        new_cfg: req.config.as_ref(),
+        new_endpoints: req.endpoints.as_ref(),
+        new_workbench_env: req.workbench_env.as_ref(),
+        old_upstream_url: &existing.upstream_url,
+        old_cfg: &existing.config,
+        old_endpoints: &existing.endpoints,
+        old_workbench_env: &existing.workbench_env,
+    })?;
 
     let db_workbench_env = if let Some(env) = req.workbench_env.as_ref() {
         validate_workbench_env(env)?;
@@ -200,7 +215,7 @@ pub async fn update_draft(
     if let Some(ref raw) = req.config {
         let mut raw = raw.clone();
         strip_workbench_env_from_config(&mut raw);
-        guard_supplier_tls_privilege(&raw, Some(&existing.config), is_super_admin)?;
+        guard_privileged_tls_mutation(Some(&raw), Some(&existing.config), is_super_admin)?;
         config_opt = Some(config_json_for_draft(&raw, Some(&existing.config))?);
     }
     let endpoints_opt = match req.endpoints.as_ref() {
@@ -279,15 +294,28 @@ pub(super) fn materialize_snapshot_row(
     if let Some(ref env) = snap.workbench_env {
         reject_client_enc_in_workbench_env(env)?;
     }
+    guard_privileged_tls_mutation(
+        snap.config.as_ref(),
+        existing.map(|r| &r.config),
+        is_super_admin,
+    )?;
+    guard_endpoints_tls_mutation(
+        snap.endpoints.as_ref(),
+        existing.map(|r| &r.endpoints),
+        is_super_admin,
+    )?;
     if let Some(old_row) = existing {
-        guard_draft_origin_pinning(
-            Some(&snap.upstream_url),
-            snap.config.as_ref(),
-            snap.endpoints.as_ref(),
-            &old_row.upstream_url,
-            &old_row.config,
-            &old_row.endpoints,
-        )?;
+        guard_draft_origin_pinning(&DraftOriginPinningInput {
+            upstream_type: &snap.upstream_type,
+            new_upstream_url: Some(&snap.upstream_url),
+            new_cfg: snap.config.as_ref(),
+            new_endpoints: snap.endpoints.as_ref(),
+            new_workbench_env: snap.workbench_env.as_ref(),
+            old_upstream_url: &old_row.upstream_url,
+            old_cfg: &old_row.config,
+            old_endpoints: &old_row.endpoints,
+            old_workbench_env: &old_row.workbench_env,
+        })?;
     }
     let upstream_type = snap.upstream_type.clone();
     let mut config = snap
@@ -296,7 +324,7 @@ pub(super) fn materialize_snapshot_row(
         .or_else(|| existing.map(|r| r.config.clone()))
         .unwrap_or_else(|| serde_json::json!({}));
     strip_workbench_env_from_config(&mut config);
-    guard_supplier_tls_privilege(&config, existing.map(|r| &r.config), is_super_admin)?;
+    guard_privileged_tls_mutation(Some(&config), existing.map(|r| &r.config), is_super_admin)?;
     if let Some(obj) = config.as_object_mut() {
         obj.entry("upstream_type")
             .or_insert_with(|| serde_json::Value::String(upstream_type.clone()));
@@ -323,8 +351,7 @@ pub(super) fn materialize_snapshot_row(
     let now = chrono::Utc::now();
     Ok(repo::DraftRow {
         id: existing.map_or_else(Uuid::new_v4, |r| r.id),
-        draft_code: existing
-            .map_or_else(|| "ephemeral".to_string(), |r| r.draft_code.clone()),
+        draft_code: existing.map_or_else(|| "ephemeral".to_string(), |r| r.draft_code.clone()),
         name: snap
             .name
             .as_deref()
@@ -386,7 +413,13 @@ pub(super) async fn with_gate(pool: &PgPool, row: repo::DraftRow) -> Result<Draf
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn delete_draft(pool: &PgPool, id: Uuid) -> Result<(), ApiError> {
+pub async fn delete_draft(pool: &PgPool, id: Uuid, is_super_admin: bool) -> Result<(), ApiError> {
+    let existing = repo::get_draft(pool, id)
+        .await
+        .map_err(|e| ApiError::internal(format!("get draft: {e}")))?
+        .ok_or_else(|| ApiError::not_found("draft".into(), id.to_string()))?;
+    guard_privileged_tls_mutation(None, Some(&existing.config), is_super_admin)?;
+    guard_endpoints_tls_mutation(None, Some(&existing.endpoints), is_super_admin)?;
     let n = repo::delete_draft(pool, id)
         .await
         .map_err(|e| ApiError::internal(format!("delete draft: {e}")))?;

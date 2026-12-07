@@ -1,11 +1,13 @@
 mod config;
 mod server;
 mod tarpc_service;
-use crate::config::BillingServiceConfig;
+use crate::config::{BillingServiceConfig, CleanupConfig};
 use anyhow::Result;
 use mazbri_core::create_pool;
 use mazbri_service::{init_service_runtime, run_toml_config_service};
+use sqlx::PgPool;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 fn assert_port_available(addr: SocketAddr, label: &str) -> Result<()> {
     std::net::TcpListener::bind(addr)
@@ -13,7 +15,155 @@ fn assert_port_available(addr: SocketAddr, label: &str) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("Failed to reserve {label} at {addr} before startup: {e}"))
 }
 
-#[allow(clippy::too_many_lines)]
+async fn precreate_usage_partitions_on_startup(db: &PgPool) -> Result<()> {
+    let changed: i32 =
+        sqlx::query_scalar("SELECT mazbri_billing.maintain_usage_records_partitions(-3, 7, 95)")
+            .fetch_one(db)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "Startup usage_records partition maintenance (-3, 7, 95) failed: {e}"
+                )
+            })?;
+    tracing::info!(
+        changed,
+        "Pre-maintained usage_records daily partitions (-3..+7, retention=95) before spawning workers"
+    );
+    Ok(())
+}
+
+async fn drain_terminal_table_rows(
+    db: &PgPool,
+    sql: &'static str,
+    retention_secs: i64,
+    batch_limit: i64,
+) -> Result<u64, sqlx::Error> {
+    let batch_limit_u64 = u64::try_from(batch_limit).unwrap_or(5000);
+    let mut deleted: u64 = 0;
+    loop {
+        let done = sqlx::query(sql)
+            .bind(retention_secs)
+            .bind(batch_limit)
+            .execute(db)
+            .await?;
+        let n = done.rows_affected();
+        deleted += n;
+        if n < batch_limit_u64 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    Ok(deleted)
+}
+
+const DELETE_PROCESSED_OUTBOX_SQL: &str = r"
+    DELETE FROM mazbri_billing.usage_outbox
+    WHERE id IN (
+        SELECT id FROM mazbri_billing.usage_outbox
+        WHERE status = 'processed'
+          AND processed_at < NOW() - make_interval(secs => $1::double precision)
+        ORDER BY processed_at ASC
+        LIMIT $2 FOR UPDATE SKIP LOCKED
+    )
+";
+
+const DELETE_COMPLETED_CHARGE_QUEUE_SQL: &str = r"
+    DELETE FROM mazbri_billing.usage_charge_queue
+    WHERE id IN (
+        SELECT id FROM mazbri_billing.usage_charge_queue
+        WHERE status = 'completed'
+          AND processed_at < NOW() - make_interval(secs => $1::double precision)
+        ORDER BY processed_at ASC
+        LIMIT $2 FOR UPDATE SKIP LOCKED
+    )
+";
+
+fn spawn_terminal_queue_cleanup(cleanup_db: Arc<PgPool>, cleanup_cfg: &CleanupConfig) {
+    if !cleanup_cfg.enabled {
+        return;
+    }
+    let interval_secs = cleanup_cfg.interval_secs;
+    let outbox_retention_secs = cleanup_cfg.outbox_retention_secs;
+    let charge_queue_retention_secs = cleanup_cfg.charge_queue_retention_secs;
+    let batch_limit = cleanup_cfg.batch_size;
+    let usage_records_retention_days = cleanup_cfg.usage_records_retention_days;
+    tracing::info!(
+        interval_secs,
+        outbox_retention_secs,
+        charge_queue_retention_secs,
+        batch_size = batch_limit,
+        "Billing terminal queue cleanup task started"
+    );
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let outbox_ret = i64::try_from(outbox_retention_secs).unwrap_or(i64::MAX);
+        let queue_ret = i64::try_from(charge_queue_retention_secs).unwrap_or(i64::MAX);
+        loop {
+            interval.tick().await;
+            let outbox_deleted = match drain_terminal_table_rows(
+                &cleanup_db,
+                DELETE_PROCESSED_OUTBOX_SQL,
+                outbox_ret,
+                batch_limit,
+            )
+            .await
+            {
+                Ok(n) => n,
+                Err(err) => {
+                    tracing::warn!(error = %err, "usage_outbox cleanup batch failed");
+                    0
+                }
+            };
+            let queue_deleted = match drain_terminal_table_rows(
+                &cleanup_db,
+                DELETE_COMPLETED_CHARGE_QUEUE_SQL,
+                queue_ret,
+                batch_limit,
+            )
+            .await
+            {
+                Ok(n) => n,
+                Err(err) => {
+                    tracing::warn!(error = %err, "usage_charge_queue cleanup batch failed");
+                    0
+                }
+            };
+            if outbox_deleted > 0 || queue_deleted > 0 {
+                tracing::info!(
+                    outbox_deleted,
+                    queue_deleted,
+                    outbox_retention_secs,
+                    charge_queue_retention_secs,
+                    "Cleaned up terminal billing queue rows"
+                );
+            }
+            match sqlx::query_scalar::<_, i32>(
+                "SELECT mazbri_billing.maintain_usage_records_partitions(0, 7, $1)",
+            )
+            .bind(usage_records_retention_days)
+            .fetch_one(&*cleanup_db)
+            .await
+            {
+                Ok(changed) if changed > 0 => {
+                    tracing::info!(
+                        changed,
+                        retention_days = usage_records_retention_days,
+                        "Maintained usage_records daily partitions"
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "usage_records partition maintenance failed"
+                    );
+                }
+            }
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     run_toml_config_service::<BillingServiceConfig, _, _>(|ctx| async move {
@@ -32,6 +182,7 @@ async fn main() -> Result<()> {
             acquire = ?runtime.ctx.config.database.acquire_timeout(),
             "Connected to billing write database"
         );
+        precreate_usage_partitions_on_startup(&db).await?;
         let db_read = if let Some(ref read_cfg) = runtime.ctx.config.database_read {
             let pool = create_pool(read_cfg, None).await?;
             tracing::info!(
@@ -45,127 +196,7 @@ async fn main() -> Result<()> {
             db.clone()
         };
         let admin_state = runtime.start_admin(&runtime.ctx.config.admin, Some(db.clone()))?;
-        let cleanup_cfg = runtime.ctx.config.cleanup.clone();
-        if cleanup_cfg.enabled {
-            let cleanup_db = db.clone();
-            tracing::info!(
-                interval_secs = cleanup_cfg.interval_secs,
-                outbox_retention_secs = cleanup_cfg.outbox_retention_secs,
-                charge_queue_retention_secs = cleanup_cfg.charge_queue_retention_secs,
-                batch_size = cleanup_cfg.batch_size,
-                "Billing terminal queue cleanup task started"
-            );
-            tokio::spawn(async move {
-                let mut interval =
-                    tokio::time::interval(std::time::Duration::from_secs(cleanup_cfg.interval_secs));
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                let outbox_ret = i64::try_from(cleanup_cfg.outbox_retention_secs).unwrap_or(i64::MAX);
-                let queue_ret =
-                    i64::try_from(cleanup_cfg.charge_queue_retention_secs).unwrap_or(i64::MAX);
-                let batch_limit = cleanup_cfg.batch_size;
-                let batch_limit_u64 = u64::try_from(batch_limit).unwrap_or(5000);
-                loop {
-                    interval.tick().await;
-                    let mut outbox_deleted: u64 = 0;
-                    loop {
-                        let res = sqlx::query(
-                            r"
-                            DELETE FROM mazbri_billing.usage_outbox
-                            WHERE id IN (
-                                SELECT id FROM mazbri_billing.usage_outbox
-                                WHERE status = 'processed'
-                                  AND processed_at < NOW() - make_interval(secs => $1::double precision)
-                                ORDER BY processed_at ASC
-                                LIMIT $2 FOR UPDATE SKIP LOCKED
-                            )
-                            ",
-                        )
-                        .bind(outbox_ret)
-                        .bind(batch_limit)
-                        .execute(&*cleanup_db)
-                        .await;
-                        match res {
-                            Ok(done) => {
-                                let n = done.rows_affected();
-                                outbox_deleted += n;
-                                if n < batch_limit_u64 {
-                                    break;
-                                }
-                                tokio::task::yield_now().await;
-                            }
-                            Err(err) => {
-                                tracing::warn!(error = %err, "usage_outbox cleanup batch failed");
-                                break;
-                            }
-                        }
-                    }
-                    let mut queue_deleted: u64 = 0;
-                    loop {
-                        let res = sqlx::query(
-                            r"
-                            DELETE FROM mazbri_billing.usage_charge_queue
-                            WHERE id IN (
-                                SELECT id FROM mazbri_billing.usage_charge_queue
-                                WHERE status = 'completed'
-                                  AND processed_at < NOW() - make_interval(secs => $1::double precision)
-                                ORDER BY processed_at ASC
-                                LIMIT $2 FOR UPDATE SKIP LOCKED
-                            )
-                            ",
-                        )
-                        .bind(queue_ret)
-                        .bind(batch_limit)
-                        .execute(&*cleanup_db)
-                        .await;
-                        match res {
-                            Ok(done) => {
-                                let n = done.rows_affected();
-                                queue_deleted += n;
-                                if n < batch_limit_u64 {
-                                    break;
-                                }
-                                tokio::task::yield_now().await;
-                            }
-                            Err(err) => {
-                                tracing::warn!(error = %err, "usage_charge_queue cleanup batch failed");
-                                break;
-                            }
-                        }
-                    }
-                    if outbox_deleted > 0 || queue_deleted > 0 {
-                        tracing::info!(
-                            outbox_deleted,
-                            queue_deleted,
-                            outbox_retention_secs = cleanup_cfg.outbox_retention_secs,
-                            charge_queue_retention_secs = cleanup_cfg.charge_queue_retention_secs,
-                            "Cleaned up terminal billing queue rows"
-                        );
-                    }
-                    match sqlx::query_scalar::<_, i32>(
-                        "SELECT mazbri_billing.maintain_usage_records_partitions(0, 3, $1)",
-                    )
-                    .bind(cleanup_cfg.usage_records_retention_days)
-                    .fetch_one(&*cleanup_db)
-                    .await
-                    {
-                        Ok(changed) if changed > 0 => {
-                            tracing::info!(
-                                changed,
-                                retention_days = cleanup_cfg.usage_records_retention_days,
-                                "Maintained usage_records daily partitions"
-                            );
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            tracing::warn!(
-                                error = %err,
-                                "usage_records partition maintenance failed"
-                            );
-                        }
-                    }
-                }
-            });
-        }
+        spawn_terminal_queue_cleanup(db.clone(), &runtime.ctx.config.cleanup);
         mazbri_billing::register_billing_metrics()
             .map_err(|e| anyhow::anyhow!("Failed to register billing metrics: {e}"))?;
         tracing::info!("计费指标已注册");

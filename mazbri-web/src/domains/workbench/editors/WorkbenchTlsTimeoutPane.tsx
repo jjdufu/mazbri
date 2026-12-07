@@ -5,7 +5,6 @@ import {
   Badge,
   InlineSwitch,
   Input,
-  Switch,
   Textarea,
   Tooltip,
   cn,

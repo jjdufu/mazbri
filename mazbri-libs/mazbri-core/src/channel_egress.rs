@@ -790,10 +790,16 @@ impl UpstreamTlsSpec {
     ///
     /// PEM 格式缺失标准边界或客户端证书与私钥未成对提供时返回错误描述。
     pub fn validate(&self, prefix: &str) -> Result<(), String> {
-        if let Some(ca) = self.ca_cert.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        if let Some(ca) = self
+            .ca_cert
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             && !ca.contains("-----BEGIN CERTIFICATE-----")
         {
-            return Err(format!("{prefix}.ca_cert 必须是合法的 PEM 证书（含 -----BEGIN CERTIFICATE-----）"));
+            return Err(format!(
+                "{prefix}.ca_cert 必须是合法的 PEM 证书（含 -----BEGIN CERTIFICATE-----）"
+            ));
         }
         let cert = self
             .client_cert
@@ -845,13 +851,8 @@ impl UpstreamTlsSpec {
         if let Some(ref mut ck) = self.client_key {
             let trimmed = ck.trim();
             if !trimmed.is_empty() && !is_encrypted_secret(trimmed) {
-                *ck = encrypt_secret_with_aad(
-                    trimmed,
-                    &*kr,
-                    owner_kind,
-                    owner_id,
-                    "tls.client_key",
-                )?;
+                *ck =
+                    encrypt_secret_with_aad(trimmed, &*kr, owner_kind, owner_id, "tls.client_key")?;
             }
         }
         Ok(())
@@ -872,13 +873,8 @@ impl UpstreamTlsSpec {
         if let Some(ref mut ck) = self.client_key {
             let trimmed = ck.trim();
             if !trimmed.is_empty() {
-                *ck = decrypt_secret_with_aad(
-                    trimmed,
-                    &*kr,
-                    owner_kind,
-                    owner_id,
-                    "tls.client_key",
-                )?;
+                *ck =
+                    decrypt_secret_with_aad(trimmed, &*kr, owner_kind, owner_id, "tls.client_key")?;
             }
         }
         Ok(())
@@ -889,7 +885,10 @@ impl UpstreamTlsSpec {
     /// # Errors
     ///
     /// AEAD 加密失败时返回错误。
-    pub fn encrypt_for_storage<'a>(&mut self, keyring: impl KeyringRef<'a>) -> Result<(), SupplierSecretsError> {
+    pub fn encrypt_for_storage<'a>(
+        &mut self,
+        keyring: impl KeyringRef<'a>,
+    ) -> Result<(), SupplierSecretsError> {
         self.encrypt_for_storage_with_owner(keyring, "tls", "global")
     }
 
@@ -898,7 +897,10 @@ impl UpstreamTlsSpec {
     /// # Errors
     ///
     /// 密文格式非法或解密失败时返回错误。
-    pub fn decrypt_for_runtime<'a>(&mut self, keyring: impl KeyringRef<'a>) -> Result<(), SupplierSecretsError> {
+    pub fn decrypt_for_runtime<'a>(
+        &mut self,
+        keyring: impl KeyringRef<'a>,
+    ) -> Result<(), SupplierSecretsError> {
         self.decrypt_for_runtime_with_owner(keyring, "tls", "global")
     }
 
@@ -980,9 +982,7 @@ pub fn merge_channel_config_secrets(
     new_config: &mut serde_json::Value,
     old_config: &serde_json::Value,
 ) {
-    let old_tls = old_config
-        .get("egress")
-        .and_then(|e| e.get("tls"));
+    let old_tls = old_config.get("egress").and_then(|e| e.get("tls"));
     if let Some(new_tls) = new_config
         .as_object_mut()
         .and_then(|o| o.get_mut("egress"))
@@ -1394,9 +1394,10 @@ fn validate_grpc_options(spec: &ChannelEgressSpec) -> Result<(), ChannelEgressEr
 }
 
 fn validate_job_poll_options(spec: &ChannelEgressSpec) -> Result<(), ChannelEgressError> {
-    let jp = spec.job_poll.as_ref().ok_or_else(|| {
-        ChannelEgressError::new("egress.adapter=job_poll 需要 job_poll 对象")
-    })?;
+    let jp = spec
+        .job_poll
+        .as_ref()
+        .ok_or_else(|| ChannelEgressError::new("egress.adapter=job_poll 需要 job_poll 对象"))?;
     if jp.query_path.trim().is_empty() {
         return Err(ChannelEgressError::new("job_poll.query_path 不能为空"));
     }
@@ -1502,9 +1503,9 @@ fn validate_egress_crypto(
     let Some(profile) = crypto else {
         return Ok(());
     };
-    profile.validate(AlgorithmRegistry::global()).map_err(|e| {
-        ChannelEgressError::new(format!("egress.crypto 校验失败: {e}"))
-    })
+    profile
+        .validate(AlgorithmRegistry::global())
+        .map_err(|e| ChannelEgressError::new(format!("egress.crypto 校验失败: {e}")))
 }
 
 fn validate_outbound_url(raw: &str, field: &str) -> Result<(), ChannelEgressError> {
@@ -1810,7 +1811,9 @@ mod tests {
             "request": {"method": "POST", "path": "/", "body_encoding": "json"},
             "response": {"unwrap": "$.data"}
         });
-        let err = parse_and_validate_egress(&missing_wrap).unwrap_err().to_string();
+        let err = parse_and_validate_egress(&missing_wrap)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("request.wrap"), "{err}");
 
         let missing_unwrap = serde_json::json!({
@@ -1822,7 +1825,9 @@ mod tests {
                 "wrap": "method_biz_content"
             }
         });
-        let err = parse_and_validate_egress(&missing_unwrap).unwrap_err().to_string();
+        let err = parse_and_validate_egress(&missing_unwrap)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("response.unwrap"), "{err}");
 
         let ok = serde_json::json!({
@@ -2144,8 +2149,9 @@ mod tests {
             crypto.sign.as_ref().unwrap().alg,
             mazbri_crypto::AlgorithmId::HmacSm3
         );
-        let again = serde_json::from_value::<ChannelEgressSpec>(serde_json::to_value(&spec).unwrap())
-            .unwrap();
+        let again =
+            serde_json::from_value::<ChannelEgressSpec>(serde_json::to_value(&spec).unwrap())
+                .unwrap();
         assert_eq!(again.crypto, spec.crypto);
     }
 
@@ -2232,7 +2238,10 @@ mod tests {
         });
         let err = parse_and_validate_egress(&v).unwrap_err().to_string();
         assert!(err.contains("egress.crypto"), "{err}");
-        assert!(err.contains("must not set crypt") || err.contains("invalid profile"), "{err}");
+        assert!(
+            err.contains("must not set crypt") || err.contains("invalid profile"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -2281,7 +2290,9 @@ mod tests {
             "request": {"method": "GET", "path": "/health", "body_encoding": "none"},
             "tls": {"client_cert": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"}
         });
-        let err = parse_and_validate_egress(&missing_key).unwrap_err().to_string();
+        let err = parse_and_validate_egress(&missing_key)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("必须同时提供"), "{err}");
 
         let valid = serde_json::json!({

@@ -17,6 +17,8 @@ pub enum BillingError {
     AccountNotFound(uuid::Uuid),
     #[error("Bill not found: {0}")]
     BillNotFound(uuid::Uuid),
+    #[error("Billing conflict: {0}")]
+    Conflict(String),
     #[error("Invalid billing configuration: {0}")]
     InvalidConfig(String),
     #[error("Invalid amount: {0}")]
@@ -30,6 +32,7 @@ impl ErrorResponse for BillingError {
         core_error_response_match!(self, status_code, {
             Self::InsufficientBalance { .. } => StatusCode::PAYMENT_REQUIRED,
             Self::AccountNotFound(_) | Self::BillNotFound(_) => StatusCode::NOT_FOUND,
+            Self::Conflict(_) => StatusCode::CONFLICT,
             Self::InvalidConfig(_) | Self::InvalidAmount(_) => StatusCode::BAD_REQUEST,
             Self::CalculationError(_) => StatusCode::INTERNAL_SERVER_ERROR,
         })
@@ -39,6 +42,7 @@ impl ErrorResponse for BillingError {
             Self::InsufficientBalance { .. } => "INSUFFICIENT_BALANCE",
             Self::AccountNotFound(_) => "ACCOUNT_NOT_FOUND",
             Self::BillNotFound(_) => "BILL_NOT_FOUND",
+            Self::Conflict(_) => "BILLING_CONFLICT",
             Self::InvalidConfig(_) => "INVALID_CONFIG",
             Self::InvalidAmount(_) => "INVALID_AMOUNT",
             Self::CalculationError(_) => "CALCULATION_ERROR",
@@ -49,6 +53,7 @@ impl ErrorResponse for BillingError {
             Self::InsufficientBalance { .. } => "余额不足".to_string(),
             Self::AccountNotFound(_) => "账户未找到".to_string(),
             Self::BillNotFound(_) => "账单未找到".to_string(),
+            Self::Conflict(_) => "计费状态冲突".to_string(),
             Self::InvalidConfig(_) => "无效的计费配置".to_string(),
             Self::InvalidAmount(_) => "无效的金额".to_string(),
             Self::CalculationError(_) => "计费计算错误".to_string(),

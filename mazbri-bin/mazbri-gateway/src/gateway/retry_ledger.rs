@@ -35,12 +35,12 @@ impl RetryLedger {
 
     fn add_upstream_wire_us(&self, us: u64) {
         if us > 0 {
-            let _ = self
-                .0
-                .upstream_wire_us
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                    Some(cur.saturating_add(us))
-                });
+            let _ =
+                self.0
+                    .upstream_wire_us
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                        Some(cur.saturating_add(us))
+                    });
         }
     }
 

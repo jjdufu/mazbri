@@ -65,9 +65,7 @@ pub struct PoolKey {
 
 impl PartialEq for PoolKey {
     fn eq(&self, other: &Self) -> bool {
-        self.base_url == other.base_url
-            && self.path == other.path
-            && self.auth_fp == other.auth_fp
+        self.base_url == other.base_url && self.path == other.path && self.auth_fp == other.auth_fp
     }
 }
 
@@ -501,14 +499,10 @@ impl WsPool {
                 .await
                 .map_err(|e| ExecuteError::UpstreamTransport(format!("ws connect: {e}")))?;
             let _ = tcp.set_nodelay(true);
-            let (ws, _resp) = tokio_tungstenite::client_async_tls_with_config(
-                req,
-                tcp,
-                Some(ws_cfg),
-                connector,
-            )
-            .await
-            .map_err(|e| ExecuteError::UpstreamTransport(format!("ws connect: {e}")))?;
+            let (ws, _resp) =
+                tokio_tungstenite::client_async_tls_with_config(req, tcp, Some(ws_cfg), connector)
+                    .await
+                    .map_err(|e| ExecuteError::UpstreamTransport(format!("ws connect: {e}")))?;
             Ok(ws)
         };
         tokio::time::timeout(self.inner.cfg.handshake_timeout, handshake)
@@ -599,7 +593,16 @@ fn build_ws_rustls_config(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        return Ok(None);
+        let Some((chain, key)) = client_auth else {
+            return Ok(None);
+        };
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let cfg = versions_builder
+            .with_root_certificates(root_store)
+            .with_client_auth_cert(chain, key)
+            .map_err(|e| ExecuteError::SpecInvalid(format!("ws client mTLS auth: {e}")))?;
+        return Ok(Some(cfg));
     };
     let mut reader = Cursor::new(ca_pem.as_bytes());
     let certs = rustls_pemfile::certs(&mut reader)
@@ -644,8 +647,11 @@ async fn probe_alive(ws: &mut WsStream) -> Liveness {
         match ws.next().now_or_never() {
             None => return Liveness::Alive,
             Some(Some(Ok(Message::Ping(payload)))) => {
-                if ws.send(Message::Pong(payload)).await.is_err() {
-                    return Liveness::Dead;
+                match tokio::time::timeout(Duration::from_secs(2), ws.send(Message::Pong(payload)))
+                    .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) | Err(_) => return Liveness::Dead,
                 }
             }
             Some(Some(Ok(Message::Pong(_)))) => {}

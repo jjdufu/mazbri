@@ -1,6 +1,7 @@
 import { lazy } from "react";
 import type { RouteObject } from "react-router";
-import { AdminRouteGuard } from "./shared/AdminRouteGuard";
+import { RequireRoles } from "@/components/layout/RequireRoles";
+import { ROLES_ADMIN } from "@/utils/ops/roles";
 
 const UsersPage = lazy(() =>
   import("./users/UsersPage").then((m) => ({ default: m.UsersPage })),
@@ -30,41 +31,41 @@ export const controlPanelRoutes: RouteObject[] = [
   {
     path: "/control-panel/users",
     element: (
-      <AdminRouteGuard>
+      <RequireRoles allow={ROLES_ADMIN}>
         <UsersPage />
-      </AdminRouteGuard>
+      </RequireRoles>
     ),
   },
   {
     path: "/control-panel/certificates",
     element: (
-      <AdminRouteGuard>
+      <RequireRoles allow={ROLES_ADMIN}>
         <CertificatesPage />
-      </AdminRouteGuard>
+      </RequireRoles>
     ),
   },
   {
     path: "/control-panel/system",
     element: (
-      <AdminRouteGuard>
+      <RequireRoles allow={ROLES_ADMIN}>
         <SystemSettingsPage />
-      </AdminRouteGuard>
+      </RequireRoles>
     ),
   },
   {
     path: "/control-panel/audit-logs",
     element: (
-      <AdminRouteGuard>
+      <RequireRoles allow={ROLES_ADMIN}>
         <AuditLogsPage />
-      </AdminRouteGuard>
+      </RequireRoles>
     ),
   },
   {
     path: "/control-panel/config-center",
     element: (
-      <AdminRouteGuard>
+      <RequireRoles allow={ROLES_ADMIN}>
         <ConfigCenterPage />
-      </AdminRouteGuard>
+      </RequireRoles>
     ),
   },
 ];

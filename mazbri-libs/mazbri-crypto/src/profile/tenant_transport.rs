@@ -4,15 +4,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{AlgorithmId, AlgorithmKind};
 use crate::legacy::assert_not_legacy_or_allowed;
-use crate::registry::{require_mac_for, AlgorithmRegistry};
-use crate::suite::{resolve_suite, SuiteSpec};
+use crate::registry::{AlgorithmRegistry, require_mac_for};
+use crate::suite::{SuiteSpec, resolve_suite};
 use crate::traits::CryptoError;
 
 /// Profile schema 版本常量（供 `UpstreamCryptoProfile` 共用）。
 pub const PROFILE_VERSION_V1: u32 = 1;
 
-/// 默认 nonce TTL（秒）。
-pub const DEFAULT_NONCE_TTL_SECS: u32 = 300;
+/// 默认 nonce TTL（秒，>= 2 * `clock_skew_secs` + 60 消除未来时间戳重放窗）。
+pub const DEFAULT_NONCE_TTL_SECS: u32 = 660;
 
 /// 默认时钟偏移容忍（秒）。
 pub const DEFAULT_CLOCK_SKEW_SECS: u32 = 300;
@@ -56,7 +56,7 @@ pub struct TenantTransportProfile {
 }
 
 impl TenantTransportProfile {
-    /// 由命名套件构造加密侧默认 Profile（TTL/skew=300）。
+    /// 由命名套件构造加密侧默认 Profile（TTL=660, skew=300）。
     ///
     /// # Errors
     ///
@@ -101,7 +101,9 @@ impl TenantTransportProfile {
     /// # Errors
     ///
     /// 套件未知、字段冲突或加密模式缺少数据算法。
-    pub fn effective_algs(&self) -> Result<(Option<AlgorithmId>, Option<AlgorithmId>), CryptoError> {
+    pub fn effective_algs(
+        &self,
+    ) -> Result<(Option<AlgorithmId>, Option<AlgorithmId>), CryptoError> {
         let from_suite: Option<SuiteSpec> = match self.suite.as_deref() {
             Some(name) => Some(resolve_suite(name)?),
             None => None,
@@ -130,10 +132,7 @@ impl TenantTransportProfile {
                     }
                     None => {
                         return Err(CryptoError::InvalidProfile {
-                            reason: format!(
-                                "mac_alg {mac} set but suite {} has no mac",
-                                spec.name
-                            ),
+                            reason: format!("mac_alg {mac} set but suite {} has no mac", spec.name),
                         });
                     }
                     Some(_) => {}

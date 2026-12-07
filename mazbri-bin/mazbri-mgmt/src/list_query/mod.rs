@@ -6,22 +6,17 @@
 //! PostgreSQL lists: parse/validate then [`apply_pg_filters`] on a shared WHERE builder.
 
 mod catalog;
-mod error;
-mod parse;
 mod pg;
-mod types;
-mod validate;
 
 pub use catalog::{
-    FilterFieldDef, FilterValueType, ResourceFilterCatalog, admins_catalog, audit_logs_catalog,
-    authorizations_catalog, bills_catalog, call_monitor_catalog, callback_deliveries_catalog,
-    callback_subscriptions_catalog, certificates_catalog, channels_catalog, config_center_catalog,
-    products_catalog, reconciliation_catalog, routes_catalog, suppliers_catalog, tenants_catalog,
+    admins_catalog, audit_logs_catalog, authorizations_catalog, bills_catalog,
+    call_monitor_catalog, callback_deliveries_catalog, callback_subscriptions_catalog,
+    certificates_catalog, channels_catalog, config_center_catalog, products_catalog,
+    reconciliation_catalog, routes_catalog, suppliers_catalog, tenants_catalog,
 };
-pub use error::ListQueryError;
-pub use parse::{ParsedListQuery, parse_filters_json, parse_flat_filters};
+pub use mazbri_core::list_query::{
+    DEFAULT_MAX_FILTERS, FilterFieldDef, FilterOp, FilterValue, FilterValueType, ListFilter,
+    ListQuery, ListQueryError, ParsedListQuery, ResourceFilterCatalog, ValidatedFilter,
+    parse_filters_json, parse_flat_filters, validate_filters,
+};
 pub use pg::{apply_pg_filters, parse_and_validate_filters, parse_datetime_literal};
-pub use types::{FilterOp, FilterValue, ListFilter, ListQuery};
-pub use validate::{ValidatedFilter, validate_filters};
-
-pub const DEFAULT_MAX_FILTERS: usize = 16;

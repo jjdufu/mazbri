@@ -386,7 +386,18 @@ fn panic_hook(info: &PanicHookInfo<'_>) {
     }
 }
 
+const MAX_PANIC_FALLBACK_BYTES: u64 = 64 * 1024 * 1024;
+
 fn append_fallback(path: &PathBuf, record: &str) {
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.len().saturating_add(record.len() as u64) > MAX_PANIC_FALLBACK_BYTES
+        && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        && let Some(parent) = path.parent()
+    {
+        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");
+        let archived = parent.join(format!("{stem}.{stamp}.jsonl"));
+        let _ = std::fs::rename(path, archived);
+    }
     let result = OpenOptions::new()
         .create(true)
         .append(true)

@@ -19,10 +19,7 @@ impl TrustedProxyIpExtractor {
     /// Construct an extractor from pre-parsed [`IpNetwork`] entries.
     #[must_use]
     pub fn new(trusted_proxies: Vec<IpNetwork>) -> Self {
-        let normalized = trusted_proxies
-            .into_iter()
-            .map(canonical_network)
-            .collect();
+        let normalized = trusted_proxies.into_iter().map(canonical_network).collect();
         Self {
             trusted_proxies: normalized,
         }
@@ -79,8 +76,7 @@ impl TrustedProxyIpExtractor {
         headers: &HeaderMap,
         peer_addr: Option<SocketAddr>,
     ) -> bool {
-        let has_hdr =
-            headers.contains_key("x-forwarded-for") || headers.contains_key("x-real-ip");
+        let has_hdr = headers.contains_key("x-forwarded-for") || headers.contains_key("x-real-ip");
         if !has_hdr {
             return false;
         }
@@ -216,7 +212,10 @@ mod tests {
             Some(ip("203.0.113.9"))
         );
         assert!(extractor.has_untrusted_forwarded_header(&h, Some(peer("203.0.113.9"))));
-        assert_eq!(resolve_client_ip(&h, Some(peer("203.0.113.9"))), "203.0.113.9");
+        assert_eq!(
+            resolve_client_ip(&h, Some(peer("203.0.113.9"))),
+            "203.0.113.9"
+        );
         assert_eq!(resolve_client_ip(&h, None), "unknown");
     }
 

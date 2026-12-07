@@ -5,17 +5,17 @@
 //! `POST` requires an explicit non-wildcard `api_ttl` endpoint rule).
 
 use super::execution::{ProxyBody, UpstreamResponse};
-use super::validation::GatewayRequest;
+use super::validation::{GatewayRequest, canonical_request_sha256};
 use crate::config::ServiceEndpoint;
+use crate::crypto::TenantCryptoState;
 use crate::tarpc_client::TarpcClientPool;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mazbri_core::num::SaturatingFrom;
 use mazbri_rpc::{CacheGetRequest, CacheSetRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{Instrument, debug, warn};
@@ -29,6 +29,14 @@ const CACHE_GET_TIMEOUT: Duration = Duration::from_millis(8);
 
 const POLICY_CACHE_TTL: Duration = Duration::from_secs(30);
 const PUBLIC_CACHE_PARTITION: &str = "__public__";
+const RESPONSE_CACHE_SEAL_DOMAIN: &str = "response_cache";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SealedCacheEnvelope {
+    sealed: bool,
+    key_version: String,
+    ciphertext_b64: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct TenantCachePolicy {
@@ -261,73 +269,25 @@ impl CachedUpstreamResponse {
     }
 }
 
-fn update_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
-    hasher.update((bytes.len() as u64).to_be_bytes());
-    hasher.update(bytes);
-}
-
-/// Builds a tenant-isolated (or `__public__` when explicitly shared without route override)
-/// proxy response cache key incorporating routing headers, length-prefixed query params, and body SHA-256.
+/// Builds a tenant-isolated (or `__public__` when explicitly shared without route override and plaintext)
+/// proxy response cache key incorporating routing headers, length-prefixed query params, and canonical body SHA-256.
 #[must_use]
 pub(crate) fn build_proxy_cache_key(
     tenant_id: &str,
     req: &GatewayRequest,
     tenant_isolated: bool,
     has_tenant_route_override: bool,
+    is_encrypted_tenant: bool,
 ) -> String {
-    let partition = if tenant_isolated || has_tenant_route_override {
+    let partition = if tenant_isolated || has_tenant_route_override || is_encrypted_tenant {
         tenant_id
     } else {
         PUBLIC_CACHE_PARTITION
     };
-    let mut hasher = Sha256::new();
-    update_len_prefixed(&mut hasher, partition.as_bytes());
-    update_len_prefixed(&mut hasher, req.product_id.as_bytes());
-    let upper_method = req.method.trim().to_ascii_uppercase();
-    update_len_prefixed(&mut hasher, upper_method.as_bytes());
-    update_len_prefixed(&mut hasher, req.path.as_bytes());
-
-    // Canonical routing headers (e.g. X-Api-Version, Accept, Content-Type).
-    let mut route_headers: BTreeMap<String, &str> = BTreeMap::new();
-    if let Some(ref headers) = req.headers {
-        for (k, v) in headers {
-            let lower = k.trim().to_ascii_lowercase();
-            if matches!(lower.as_str(), "x-api-version" | "accept" | "content-type") {
-                route_headers.insert(lower, v.trim());
-            }
-        }
-    }
-    hasher.update((route_headers.len() as u64).to_be_bytes());
-    for (k, v) in route_headers {
-        update_len_prefixed(&mut hasher, k.as_bytes());
-        update_len_prefixed(&mut hasher, v.as_bytes());
-    }
-
-    // Length-prefixed sorted query parameters (immune to `&` / `=` boundary ambiguity).
-    if let Some(ref query) = req.query {
-        let sorted: BTreeMap<&str, &str> = query
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
-        hasher.update((sorted.len() as u64).to_be_bytes());
-        for (k, v) in sorted {
-            update_len_prefixed(&mut hasher, k.as_bytes());
-            update_len_prefixed(&mut hasher, v.as_bytes());
-        }
-    } else {
-        hasher.update(0_u64.to_be_bytes());
-    }
-
-    // Body SHA-256 digest.
-    if let Some(ref body) = req.body {
-        let body_digest = Sha256::digest(body.as_raw_json_str().trim().as_bytes());
-        hasher.update([1_u8]);
-        hasher.update(body_digest);
-    } else {
-        hasher.update([0_u8]);
-    }
-
-    format!("proxy:{}", hex::encode(hasher.finalize()))
+    format!(
+        "proxy:{}",
+        canonical_request_sha256(req, Some(partition), true)
+    )
 }
 
 /// Returns true when the gateway policy confirms this request is eligible for cache RPC.
@@ -336,39 +296,39 @@ pub(crate) fn should_attempt_cache_rpc(cache_enabled: bool) -> bool {
     cache_enabled
 }
 
+pub(crate) struct CacheLookupArgs<'a> {
+    pub(crate) pool: &'a TarpcClientPool,
+    pub(crate) endpoint: &'a ServiceEndpoint,
+    pub(crate) crypto_state: &'a TenantCryptoState,
+    pub(crate) tenant_uuid: Uuid,
+    pub(crate) tenant_id: &'a str,
+    pub(crate) encryption_mode: &'a str,
+    pub(crate) cache_key: &'a str,
+    pub(crate) cache_enabled: bool,
+}
+
 pub(crate) async fn try_get_cached_response(
-    pool: &TarpcClientPool,
-    endpoint: &ServiceEndpoint,
-    tenant_id: &str,
-    cache_key: &str,
-    cache_enabled: bool,
+    args: CacheLookupArgs<'_>,
 ) -> Option<CachedUpstreamResponse> {
-    if !should_attempt_cache_rpc(cache_enabled) {
+    if !should_attempt_cache_rpc(args.cache_enabled) {
         return None;
     }
     let span = tracing::info_span!(
         "response_cache.get",
-        tenant_id = %tenant_id,
-        cache_key = %cache_key,
+        tenant_id = %args.tenant_id,
+        cache_key = %args.cache_key,
     );
     let started = std::time::Instant::now();
-    let client = match pool
-        .get_cache_client(endpoint.url())
-        .instrument(span.clone())
-        .await
-    {
-        Ok(c) => c,
-        Err(e) => {
-            debug!(error = %e, "Proxy response cache get: client unavailable (fail-open)");
-            return None;
-        }
+    let Some(client) = args.pool.try_get_ready_cache_client(args.endpoint.url()) else {
+        debug!("Proxy response cache get: client not ready (non-blocking fail-open)");
+        return None;
     };
     let rpc_ctx = TarpcClientPool::rpc_context(CACHE_GET_TIMEOUT);
     let get_fut = client.get(
         rpc_ctx,
         CacheGetRequest {
-            tenant_id: tenant_id.to_string(),
-            key: cache_key.to_string(),
+            tenant_id: args.tenant_id.to_string(),
+            key: args.cache_key.to_string(),
         },
     );
     let response = match tokio::time::timeout(CACHE_GET_TIMEOUT, get_fut)
@@ -395,13 +355,14 @@ pub(crate) async fn try_get_cached_response(
     if !response.found || response.value.is_empty() {
         return None;
     }
-    let cached = match serde_json::from_slice::<CachedUpstreamResponse>(&response.value) {
-        Ok(cached) => Some(cached),
-        Err(e) => {
-            warn!(error = %e, "Proxy response cache get: decode failed");
-            None
-        }
-    };
+    let cached = decode_cached_response(
+        args.crypto_state,
+        args.tenant_uuid,
+        args.encryption_mode,
+        args.cache_key,
+        &response.value,
+    )
+    .await;
     debug!(
         cache_lookup_ms = started.elapsed().as_millis(),
         hit = cached.is_some(),
@@ -410,45 +371,51 @@ pub(crate) async fn try_get_cached_response(
     cached
 }
 
-pub(crate) async fn try_put_cached_response(
-    pool: &TarpcClientPool,
-    endpoint: &ServiceEndpoint,
-    tenant_id: &str,
-    cache_key: &str,
-    response: &UpstreamResponse,
-    path: &str,
-    cache_enabled: bool,
-) {
-    if !should_attempt_cache_rpc(cache_enabled) {
+pub(crate) struct CacheStoreArgs<'a> {
+    pub(crate) pool: &'a TarpcClientPool,
+    pub(crate) endpoint: &'a ServiceEndpoint,
+    pub(crate) crypto_state: &'a TenantCryptoState,
+    pub(crate) tenant_uuid: Uuid,
+    pub(crate) tenant_id: &'a str,
+    pub(crate) encryption_mode: &'a str,
+    pub(crate) cache_key: &'a str,
+    pub(crate) response: &'a UpstreamResponse,
+    pub(crate) path: &'a str,
+    pub(crate) cache_enabled: bool,
+}
+
+pub(crate) async fn try_put_cached_response(args: CacheStoreArgs<'_>) {
+    if !should_attempt_cache_rpc(args.cache_enabled) {
         return;
     }
-    let Some(payload) = CachedUpstreamResponse::from_upstream(response) else {
+    let Some(payload) = CachedUpstreamResponse::from_upstream(args.response) else {
         return;
     };
-    let value = match serde_json::to_vec(&payload) {
-        Ok(v) => v,
-        Err(e) => {
-            debug!(error = %e, "Proxy response cache set: encode failed");
-            return;
-        }
+    let Some(value) = encode_cached_response(
+        args.crypto_state,
+        args.tenant_uuid,
+        args.encryption_mode,
+        args.cache_key,
+        &payload,
+    )
+    .await
+    else {
+        return;
     };
-    let client = match pool.get_cache_client(endpoint.url()).await {
-        Ok(c) => c,
-        Err(e) => {
-            debug!(error = %e, "Proxy response cache set: client unavailable (fail-open)");
-            return;
-        }
+    let Some(client) = args.pool.try_get_ready_cache_client(args.endpoint.url()) else {
+        debug!("Proxy response cache set: client not ready (non-blocking fail-open)");
+        return;
     };
-    let rpc_ctx = TarpcClientPool::rpc_context(endpoint.timeout());
+    let rpc_ctx = TarpcClientPool::rpc_context(args.endpoint.timeout());
     match client
         .set(
             rpc_ctx,
             CacheSetRequest {
-                tenant_id: tenant_id.to_string(),
-                key: cache_key.to_string(),
+                tenant_id: args.tenant_id.to_string(),
+                key: args.cache_key.to_string(),
                 value,
                 ttl_seconds: 0,
-                endpoint: path.to_string(),
+                endpoint: args.path.to_string(),
             },
         )
         .await
@@ -458,13 +425,107 @@ pub(crate) async fn try_put_cached_response(
                 .error
                 .as_ref()
                 .map_or_default(mazbri_rpc::RpcError::message);
-            debug!(error = %msg, path = %path, "Proxy response cache set: service error (fail-open)");
+            debug!(error = %msg, path = %args.path, "Proxy response cache set: service error (fail-open)");
         }
         Ok(_) => {
-            debug!(tenant_id = %tenant_id, key = %cache_key, path = %path, "Proxy response cached");
+            debug!(tenant_id = %args.tenant_id, key = %args.cache_key, path = %args.path, "Proxy response cached");
         }
         Err(e) => {
-            debug!(error = %e, path = %path, "Proxy response cache set: RPC failed (fail-open)");
+            debug!(error = %e, path = %args.path, "Proxy response cache set: RPC failed (fail-open)");
+        }
+    }
+}
+
+async fn encode_cached_response(
+    crypto_state: &TenantCryptoState,
+    tenant_uuid: Uuid,
+    encryption_mode: &str,
+    cache_key: &str,
+    payload: &CachedUpstreamResponse,
+) -> Option<Vec<u8>> {
+    let plain = match serde_json::to_vec(payload) {
+        Ok(v) => v,
+        Err(e) => {
+            debug!(error = %e, "Proxy response cache set: encode failed");
+            return None;
+        }
+    };
+    if encryption_mode == "none" {
+        return Some(plain);
+    }
+    let (key_version, ciphertext) = match crypto_state
+        .seal_shared_store(RESPONSE_CACHE_SEAL_DOMAIN, tenant_uuid, cache_key, &plain)
+        .await
+    {
+        Ok(pair) => pair,
+        Err(e) => {
+            warn!(error = %e, tenant_id = %tenant_uuid, "Proxy response cache set: seal failed; skipping cache write");
+            return None;
+        }
+    };
+    let envelope = SealedCacheEnvelope {
+        sealed: true,
+        key_version,
+        ciphertext_b64: STANDARD.encode(ciphertext),
+    };
+    serde_json::to_vec(&envelope).ok()
+}
+
+async fn decode_cached_response(
+    crypto_state: &TenantCryptoState,
+    tenant_uuid: Uuid,
+    encryption_mode: &str,
+    cache_key: &str,
+    raw: &[u8],
+) -> Option<CachedUpstreamResponse> {
+    if encryption_mode == "none" {
+        return match serde_json::from_slice::<CachedUpstreamResponse>(raw) {
+            Ok(cached) => Some(cached),
+            Err(e) => {
+                warn!(error = %e, "Proxy response cache get: decode failed");
+                None
+            }
+        };
+    }
+    let envelope = match serde_json::from_slice::<SealedCacheEnvelope>(raw) {
+        Ok(env) if env.sealed => env,
+        Ok(_) => {
+            warn!(tenant_id = %tenant_uuid, "Proxy response cache get: rejected unsealed entry for encrypted tenant");
+            return None;
+        }
+        Err(e) => {
+            warn!(error = %e, tenant_id = %tenant_uuid, "Proxy response cache get: sealed envelope decode failed");
+            return None;
+        }
+    };
+    let ciphertext = match STANDARD.decode(&envelope.ciphertext_b64) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            warn!(error = %e, tenant_id = %tenant_uuid, "Proxy response cache get: sealed base64 decode failed");
+            return None;
+        }
+    };
+    let plain = match crypto_state
+        .open_shared_store(
+            &envelope.key_version,
+            RESPONSE_CACHE_SEAL_DOMAIN,
+            tenant_uuid,
+            cache_key,
+            &ciphertext,
+        )
+        .await
+    {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            warn!(error = %e, tenant_id = %tenant_uuid, "Proxy response cache get: unseal failed");
+            return None;
+        }
+    };
+    match serde_json::from_slice::<CachedUpstreamResponse>(&plain) {
+        Ok(cached) => Some(cached),
+        Err(e) => {
+            warn!(error = %e, "Proxy response cache get: plaintext decode failed");
+            None
         }
     }
 }
@@ -505,21 +566,76 @@ mod skip_disabled_cache_tests {
         .unwrap();
 
         assert_ne!(
-            build_proxy_cache_key("tenant-a", &req_v1, true, false),
-            build_proxy_cache_key("tenant-b", &req_v1, true, false)
+            build_proxy_cache_key("tenant-a", &req_v1, true, false, false),
+            build_proxy_cache_key("tenant-b", &req_v1, true, false, false)
         );
         // Shared mode still isolates when tenant has a dedicated route override.
         assert_ne!(
-            build_proxy_cache_key("tenant-a", &req_v1, false, true),
-            build_proxy_cache_key("tenant-b", &req_v1, false, false)
+            build_proxy_cache_key("tenant-a", &req_v1, false, true, false),
+            build_proxy_cache_key("tenant-b", &req_v1, false, false, false)
+        );
+        // Encrypted tenants are ALWAYS isolated even when tenant_isolated=false and no route override.
+        assert_ne!(
+            build_proxy_cache_key("tenant-a", &req_v1, false, false, true),
+            build_proxy_cache_key("tenant-b", &req_v1, false, false, true)
         );
         assert_ne!(
-            build_proxy_cache_key("tenant-a", &req_v1, true, false),
-            build_proxy_cache_key("tenant-a", &req_v2, true, false)
+            build_proxy_cache_key("tenant-a", &req_v1, false, false, true),
+            build_proxy_cache_key("tenant-a", &req_v1, false, false, false)
         );
         assert_ne!(
-            build_proxy_cache_key("tenant-a", &req_v1, true, false),
-            build_proxy_cache_key("tenant-a", &req_split_query, true, false)
+            build_proxy_cache_key("tenant-a", &req_v1, true, false, false),
+            build_proxy_cache_key("tenant-a", &req_v2, true, false, false)
+        );
+        assert_ne!(
+            build_proxy_cache_key("tenant-a", &req_v1, true, false, false),
+            build_proxy_cache_key("tenant-a", &req_split_query, true, false, false)
+        );
+    }
+
+    #[tokio::test]
+    async fn encrypted_tenant_response_cache_seals_payload_and_rejects_plaintext() {
+        let redis = crate::redis_client::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let kr = mazbri_core::crypto::supplier_secrets::RootMaterialKeyring::from_raw_keys(
+            Some("v1".into()),
+            true,
+            [("v1".into(), [0x33u8; 32])],
+        )
+        .unwrap();
+        let crypto_state = crate::crypto::TenantCryptoState::for_test_with_keyring(redis, kr);
+        let tenant_a = uuid::Uuid::new_v4();
+        let tenant_b = uuid::Uuid::new_v4();
+        let payload = super::CachedUpstreamResponse {
+            status: 200,
+            error: String::new(),
+            content_type: Some("application/json".into()),
+            body: super::CachedBody::Json(serde_json::json!({"pii":"secret-value-99"})),
+        };
+        let encoded =
+            super::encode_cached_response(&crypto_state, tenant_a, "full", "k1", &payload)
+                .await
+                .expect("sealed bytes");
+        assert!(
+            !String::from_utf8_lossy(&encoded).contains("secret-value-99"),
+            "sealed response cache entry must not contain plaintext"
+        );
+        let decoded =
+            super::decode_cached_response(&crypto_state, tenant_a, "full", "k1", &encoded)
+                .await
+                .expect("unseal for owner");
+        assert_eq!(decoded.status, 200);
+        assert!(
+            super::decode_cached_response(&crypto_state, tenant_b, "full", "k1", &encoded)
+                .await
+                .is_none(),
+            "cross-tenant unseal must fail"
+        );
+        let plain_bytes = serde_json::to_vec(&payload).unwrap();
+        assert!(
+            super::decode_cached_response(&crypto_state, tenant_a, "full", "k1", &plain_bytes)
+                .await
+                .is_none(),
+            "encrypted tenant must reject unsealed plaintext cache entries"
         );
     }
 

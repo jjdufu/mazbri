@@ -134,10 +134,7 @@ pub async fn drain_on_shutdown(timeout: Duration) {
     }
 }
 
-async fn run_batch_worker(
-    mut rx: mpsc::Receiver<QueuedInteraction>,
-    flush_notify: Arc<Notify>,
-) {
+async fn run_batch_worker(mut rx: mpsc::Receiver<QueuedInteraction>, flush_notify: Arc<Notify>) {
     let mut batch: Vec<InteractionEvent> = Vec::with_capacity(INTERACTION_BATCH_MAX);
     while let Some(first) = rx.recv().await {
         let pool = first.pool;

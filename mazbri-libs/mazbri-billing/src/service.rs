@@ -1,18 +1,16 @@
 use crate::{
-    calculator::{BillingCalculator, CalculationResult, RateConfig},
+    calculator::CalculationResult,
     error::{BillingError, BillingResult},
     metrics::{BILLING_BALANCE_QUERIES_TOTAL, DeductionRecorder},
     queue::ChargeQueue,
     repository::{BillingRepository, DeductAndRecordResult, PgBillingRepository},
-    types::{
-        AdjustmentDirection, FencedChargeItem, IntoAdjustmentDirection, RecordUsageOutcome,
-    },
+    types::{AdjustmentDirection, FencedChargeItem, IntoAdjustmentDirection, RecordUsageOutcome},
 };
 use chrono::{DateTime, Utc};
 use moka::sync::Cache;
 use rust_decimal::Decimal;
 use serde::Serialize;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -95,8 +93,7 @@ pub struct BillingService {
     repo: Arc<dyn BillingRepository>,
     pool: Option<Arc<PgPool>>,
     config: BillingServiceConfig,
-    account_id_cache: Cache<Uuid, Option<Uuid>>,
-    rate_config_cache: Cache<String, RateConfig>,
+    account_id_cache: Cache<Uuid, Uuid>,
 }
 impl std::fmt::Debug for BillingService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -108,10 +105,6 @@ impl std::fmt::Debug for BillingService {
                 "account_id_cache_entries",
                 &self.account_id_cache.entry_count(),
             )
-            .field(
-                "rate_config_cache_entries",
-                &self.rate_config_cache.entry_count(),
-            )
             .finish()
     }
 }
@@ -122,7 +115,6 @@ impl Clone for BillingService {
             pool: self.pool.clone(),
             config: self.config.clone(),
             account_id_cache: self.account_id_cache.clone(),
-            rate_config_cache: self.rate_config_cache.clone(),
         }
     }
 }
@@ -134,11 +126,7 @@ impl BillingService {
             config,
             account_id_cache: Cache::builder()
                 .max_capacity(10_000)
-                .time_to_live(Duration::from_secs(5))
-                .build(),
-            rate_config_cache: Cache::builder()
-                .max_capacity(100_000)
-                .time_to_live(Duration::from_secs(5))
+                .time_to_live(Duration::from_secs(300))
                 .build(),
         }
     }
@@ -162,11 +150,7 @@ impl BillingService {
             config,
             account_id_cache: Cache::builder()
                 .max_capacity(10_000)
-                .time_to_live(Duration::from_secs(5))
-                .build(),
-            rate_config_cache: Cache::builder()
-                .max_capacity(100_000)
-                .time_to_live(Duration::from_secs(5))
+                .time_to_live(Duration::from_secs(300))
                 .build(),
         }
     }
@@ -174,27 +158,24 @@ impl BillingService {
     pub fn db(&self) -> Option<&PgPool> {
         self.pool.as_deref()
     }
-    /// Lookup errors (e.g. pool acquire timeout) are NOT cached, so a transient DB
-    /// failure no longer poisons the cache as "account not found" for the TTL.
-    pub async fn get_account_id(&self, tenant_id: Uuid) -> Option<Uuid> {
-        self.try_get_account_id(tenant_id).await.ok().flatten()
-    }
-    /// Like [`Self::get_account_id`] but distinguishes "not found" (`Ok(None)`) from
-    /// a lookup failure (`Err`).
+    /// Positive-only `account_id` lookup: `Ok(Some(id))` is cached for 300s;
+    /// `Ok(None)` and lookup errors (`Err`) are never cached.
     ///
     /// # Errors
     ///
     /// 数据库访问失败（如连接池获取超时）时返回错误，且不写入缓存。
     pub async fn try_get_account_id(&self, tenant_id: Uuid) -> BillingResult<Option<Uuid>> {
         if let Some(account_id) = self.account_id_cache.get(&tenant_id) {
-            return Ok(account_id);
+            return Ok(Some(account_id));
         }
         let account_id = self
             .repo
             .get_account_id(tenant_id)
             .await
             .map_err(BillingError::from)?;
-        self.account_id_cache.insert(tenant_id, account_id);
+        if let Some(id) = account_id {
+            self.account_id_cache.insert(tenant_id, id);
+        }
         Ok(account_id)
     }
     /// # Errors
@@ -225,10 +206,7 @@ impl BillingService {
             )));
         }
         let amount = record.billing_result.amount;
-        let recorder = (async_queue.is_none() && amount > Decimal::ZERO)
-            .then(|| DeductionRecorder::new(amount));
-        match self
-            .repo
+        self.repo
             .record_usage_and_charge(&record, async_queue)
             .await
             .map_err(|e| match e {
@@ -243,26 +221,7 @@ impl BillingService {
                     BillingError::AccountNotFound(record.tenant_id)
                 }
                 other => BillingError::from(other),
-            }) {
-            Ok(outcome) => {
-                if let Some(rec) = recorder {
-                    rec.record_success();
-                }
-                Ok(outcome)
-            }
-            Err(error @ BillingError::InsufficientBalance { .. }) => {
-                if let Some(rec) = recorder {
-                    rec.record_insufficient();
-                }
-                Err(error)
-            }
-            Err(error) => {
-                if let Some(rec) = recorder {
-                    rec.record_failed();
-                }
-                Err(error)
-            }
-        }
+            })
     }
     /// # Errors
     ///
@@ -474,7 +433,11 @@ impl BillingService {
         self.repo
             .generate_bill(tenant_id, period_start, period_end)
             .await
-            .map_err(BillingError::from)
+            .map_err(|e| match e {
+                mazbri_core::CoreError::Billing(msg) => BillingError::Conflict(msg),
+                mazbri_core::CoreError::NotFound { .. } => BillingError::AccountNotFound(tenant_id),
+                other => BillingError::from(other),
+            })
     }
     /// # Errors
     ///
@@ -482,12 +445,10 @@ impl BillingService {
     pub async fn deduct_and_record(
         &self,
         tenant_id: Uuid,
-        amount: Decimal,
         account_id: Uuid,
-        usage_record_id: i64,
-        queue_id: Uuid,
-        lease_seq: i64,
+        item: FencedChargeItem,
     ) -> BillingResult<DeductAndRecordResult> {
+        let amount = item.amount;
         if amount < Decimal::ZERO {
             return Err(BillingError::InvalidAmount(format!(
                 "Charge amount must be non-negative, got {amount}"
@@ -496,14 +457,7 @@ impl BillingService {
         let recorder = DeductionRecorder::new(amount);
         match self
             .repo
-            .deduct_and_record(
-                tenant_id,
-                amount,
-                account_id,
-                usage_record_id,
-                queue_id,
-                lease_seq,
-            )
+            .deduct_and_record(tenant_id, account_id, item)
             .await
             .map_err(|e| match e {
                 mazbri_core::CoreError::Validation(msg) if msg.contains("Insufficient balance") => {
@@ -643,73 +597,6 @@ impl BillingService {
                 mazbri_core::CoreError::NotFound { .. } => BillingError::AccountNotFound(tenant_id),
                 other => BillingError::from(other),
             })
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn get_calculator(
-        &self,
-        tenant_id: Uuid,
-        product_id: Option<&str>,
-    ) -> BillingResult<BillingCalculator> {
-        let Some(_) = self.get_account_id(tenant_id).await else {
-            return Err(BillingError::AccountNotFound(tenant_id));
-        };
-        let rate_config = if let Some(pid) = product_id {
-            self.load_tenant_rate_config(tenant_id, pid).await?
-        } else {
-            RateConfig::default()
-        };
-        Ok(BillingCalculator::new(rate_config))
-    }
-    async fn load_tenant_rate_config(
-        &self,
-        tenant_id: Uuid,
-        product_id: &str,
-    ) -> BillingResult<RateConfig> {
-        let cache_key = format!("{tenant_id}:{product_id}");
-        if let Some(cached) = self.rate_config_cache.get(&cache_key) {
-            return Ok(cached);
-        }
-        let pool = self.db().ok_or_else(|| {
-            BillingError::Core(mazbri_core::CoreError::Validation(
-                "No database pool available".to_string(),
-            ))
-        })?;
-        let row = sqlx::query(
-            r"SELECT COALESCE(tp.custom_config->>'unit_price', '0.001') as unit_price
-               FROM tenant_products tp
-               JOIN products p ON tp.product_id = p.id
-               WHERE tp.tenant_id = $1 AND p.product_id = $2 AND tp.enabled = true",
-        )
-        .bind(tenant_id)
-        .bind(product_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(BillingError::from)?;
-        if let Some(row) = row {
-            let unit_price: String = row.get("unit_price");
-            let per_call_rate = Decimal::from_str_exact(unit_price.trim()).map_err(|e| {
-                BillingError::InvalidConfig(format!(
-                    "tenant product unit_price '{unit_price}' is not a decimal: {e}"
-                ))
-            })?;
-            if per_call_rate < Decimal::ZERO || per_call_rate.scale() > 6 {
-                return Err(BillingError::InvalidConfig(format!(
-                    "tenant product unit_price '{unit_price}' must be non-negative with scale <= 6"
-                )));
-            }
-            let cached = RateConfig {
-                per_call_rate,
-                tier_name: "custom".to_string(),
-            };
-            self.rate_config_cache.insert(cache_key, cached.clone());
-            Ok(cached)
-        } else {
-            let cached = RateConfig::default();
-            self.rate_config_cache.insert(cache_key, cached.clone());
-            Ok(cached)
-        }
     }
 }
 #[derive(Debug, Clone, Serialize)]
@@ -1005,12 +892,16 @@ mod tests {
         async fn deduct_and_record(
             &self,
             _tenant_id: Uuid,
-            amount: Decimal,
             _account_id: Uuid,
-            usage_record_id: i64,
-            queue_id: Uuid,
-            lease_seq: i64,
+            item: FencedChargeItem,
         ) -> Result<DeductAndRecordResult, CoreError> {
+            let FencedChargeItem {
+                queue_id,
+                lease_seq,
+                usage_record_id,
+                amount,
+                ..
+            } = item;
             let mut st = self.state.lock().expect("lock");
             let Some(q) = st.queue_rows.get_mut(&queue_id) else {
                 return Ok(DeductAndRecordResult {
@@ -1057,16 +948,7 @@ mod tests {
             };
             let mut total_charged = 0usize;
             for item in items {
-                let res = self
-                    .deduct_and_record(
-                        tenant_id,
-                        item.amount,
-                        account_id,
-                        item.usage_record_id,
-                        item.queue_id,
-                        item.lease_seq,
-                    )
-                    .await?;
+                let res = self.deduct_and_record(tenant_id, account_id, *item).await?;
                 total_charged += res.charged_items;
                 last = res;
             }
@@ -1111,7 +993,21 @@ mod tests {
             dec("5.000000"),
         ));
         let svc = BillingService::new(repo.clone(), BillingServiceConfig::default());
-        let account_id = svc.get_account_id(tenant_id).await.expect("account_id");
+        let account_id = svc
+            .try_get_account_id(tenant_id)
+            .await
+            .expect("ok")
+            .expect("account_id");
+
+        // Positive-only cache: missing tenant is NOT cached
+        let missing_tenant = Uuid::now_v7();
+        assert!(
+            svc.try_get_account_id(missing_tenant)
+                .await
+                .expect("ok")
+                .is_none()
+        );
+        assert!(svc.account_id_cache.get(&missing_tenant).is_none());
 
         // Worker A claims lease_seq = 1 and stalls
         let event_id = Uuid::now_v7();
@@ -1124,11 +1020,14 @@ mod tests {
         let res_b = svc
             .deduct_and_record(
                 tenant_id,
-                dec("0.000040"),
                 account_id,
-                usage_id,
-                queue_id,
-                lease_b,
+                FencedChargeItem {
+                    queue_id,
+                    lease_seq: lease_b,
+                    usage_record_id: usage_id,
+                    amount: dec("0.000040"),
+                    recorded_at: None,
+                },
             )
             .await
             .expect("worker B succeeds");
@@ -1139,11 +1038,14 @@ mod tests {
         let res_a = svc
             .deduct_and_record(
                 tenant_id,
-                dec("0.000040"),
                 account_id,
-                usage_id,
-                queue_id,
-                lease_a,
+                FencedChargeItem {
+                    queue_id,
+                    lease_seq: lease_a,
+                    usage_record_id: usage_id,
+                    amount: dec("0.000040"),
+                    recorded_at: None,
+                },
             )
             .await
             .expect("worker A fenced no-op");
@@ -1167,7 +1069,11 @@ mod tests {
             dec("2.000000"),
         ));
         let svc = BillingService::new(repo.clone(), BillingServiceConfig::default());
-        let account_id = svc.get_account_id(tenant_id).await.expect("account");
+        let account_id = svc
+            .try_get_account_id(tenant_id)
+            .await
+            .expect("ok")
+            .expect("account");
 
         // Negative deduction rejected
         assert!(matches!(

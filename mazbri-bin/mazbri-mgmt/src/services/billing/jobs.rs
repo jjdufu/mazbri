@@ -441,26 +441,53 @@ async fn amount_recon_details(
         error!("Database error summing usage billable_amount: {}", e);
         BillingError::Database
     })?;
-    let bill_items_amount =
-        repo::sum_bill_items_total_for_day_scoped(billing_db, day_start, day_end, tenant_filter)
-            .await
-            .map_err(|e| {
-                error!("Database error summing bill_items for day: {}", e);
-                BillingError::Database
-            })?;
-    let amount_diff = if usage_amount >= bill_items_amount {
-        usage_amount - bill_items_amount
-    } else {
-        bill_items_amount - usage_amount
-    };
-    Ok(serde_json::json!({
+    let ledger_charge_amount = repo::sum_ledger_charge_amount_scoped(
+        billing_db,
+        day_start,
+        day_end,
+        tenant_filter,
+        product_filter,
+    )
+    .await
+    .map_err(|e| {
+        error!("Database error summing ledger CHARGE entries: {}", e);
+        BillingError::Database
+    })?;
+    let amount_diff = (usage_amount - ledger_charge_amount).abs();
+    let exact_period_bill_items = repo::sum_bill_items_total_for_exact_period_scoped(
+        billing_db,
+        day_start,
+        day_end,
+        tenant_filter,
+        product_filter,
+    )
+    .await
+    .map_err(|e| {
+        error!("Database error summing exact-period bill_items: {}", e);
+        BillingError::Database
+    })?;
+    let mut obj = serde_json::json!({
         "usage_billable_amount": usage_amount.to_string(),
-        "bill_items_total": bill_items_amount.to_string(),
+        "ledger_charge_amount": ledger_charge_amount.to_string(),
         "amount_diff": amount_diff.to_string(),
-    }))
+        "bill_items_total": exact_period_bill_items.unwrap_or(ledger_charge_amount).to_string(),
+    });
+    if let Some(bill_total) = exact_period_bill_items
+        && let Some(map) = obj.as_object_mut()
+    {
+        map.insert(
+            "bill_items_exact_period_diff".to_string(),
+            serde_json::Value::String((usage_amount - bill_total).abs().to_string()),
+        );
+    }
+    Ok(obj)
 }
 
-/// Half-open UTC day bounds `[00:00:00.000000Z, next_day 00:00:00.000000Z)`.
+fn shanghai_offset() -> chrono::FixedOffset {
+    chrono::FixedOffset::east_opt(8 * 3600).expect("+08:00 offset")
+}
+
+/// Half-open Asia/Shanghai (`UTC+8`) day bounds `[00:00:00+08:00, next_day 00:00:00+08:00)`.
 ///
 /// # Errors
 ///
@@ -469,27 +496,41 @@ async fn amount_recon_details(
 pub fn reconciliation_day_bounds(
     reconciliation_date: chrono::NaiveDate,
 ) -> Result<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>), BillingError> {
-    let day_start = reconciliation_date
-        .and_hms_opt(0, 0, 0)
+    use chrono::TimeZone;
+    let tz = shanghai_offset();
+    let start_naive = reconciliation_date.and_hms_opt(0, 0, 0).ok_or_else(|| {
+        BillingError::Validation(format!(
+            "invalid reconciliation day start for date {reconciliation_date}"
+        ))
+    })?;
+    let day_start = tz
+        .from_local_datetime(&start_naive)
+        .single()
         .ok_or_else(|| {
             BillingError::Validation(format!(
-                "invalid reconciliation day start for date {reconciliation_date}"
+                "ambiguous reconciliation day start for date {reconciliation_date}"
             ))
         })?
-        .and_utc();
+        .with_timezone(&Utc);
     let next_date = reconciliation_date.succ_opt().ok_or_else(|| {
         BillingError::Validation(format!(
             "invalid reconciliation next day for date {reconciliation_date}"
         ))
     })?;
-    let day_end = next_date
-        .and_hms_opt(0, 0, 0)
+    let end_naive = next_date.and_hms_opt(0, 0, 0).ok_or_else(|| {
+        BillingError::Validation(format!(
+            "invalid reconciliation day end for date {reconciliation_date}"
+        ))
+    })?;
+    let day_end = tz
+        .from_local_datetime(&end_naive)
+        .single()
         .ok_or_else(|| {
             BillingError::Validation(format!(
-                "invalid reconciliation day end for date {reconciliation_date}"
+                "ambiguous reconciliation day end for date {reconciliation_date}"
             ))
         })?
-        .and_utc();
+        .with_timezone(&Utc);
 
     Ok((day_start, day_end))
 }
@@ -504,7 +545,12 @@ async fn fetch_preagg_call_count(
     match scope {
         ReconciliationScope::Global => {
             let hourly_val = analytics_client
-                .fetch_upstream_hourly_usage(&day_start.to_rfc3339(), &day_end.to_rfc3339(), None, None)
+                .fetch_upstream_hourly_usage(
+                    &day_start.to_rfc3339(),
+                    &day_end.to_rfc3339(),
+                    None,
+                    None,
+                )
                 .await
                 .map_err(|e| format!("upstream hourly summary failed: {e}"))?;
             Ok(hourly_val.as_array().map_or(0, |arr| {
@@ -578,8 +624,7 @@ pub async fn execute_reconciliation_audit(
             BillingError::Database
         })?;
 
-    let gateway =
-        fetch_gateway_billable_count(analytics_client, day_start, day_end, &scope).await;
+    let gateway = fetch_gateway_billable_count(analytics_client, day_start, day_end, &scope).await;
     let upstream_preagg =
         fetch_preagg_call_count(analytics_client, day_start, day_end, &scope).await;
     let (status, loss_ratio, error_reason) = classify_reconciliation(
@@ -634,10 +679,7 @@ pub async fn execute_reconciliation_audit(
     )
     .await
     .map_err(|e| {
-        error!(
-            "Database error inserting reconciliation discrepancy: {}",
-            e
-        );
+        error!("Database error inserting reconciliation discrepancy: {}", e);
         BillingError::Database
     })?;
 
@@ -727,7 +769,7 @@ pub async fn list_reconciliation_discrepancies(
         &crate::list_query::reconciliation_catalog(),
     )
     .map_err(|e| BillingError::Validation(e.message))?;
-    let offset = i64::from(page.saturating_sub(1).saturating_mul(page_size));
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(page, page_size);
     let list_params = repo::ListReconciliationDiscrepanciesParams {
         from,
         to,
@@ -976,7 +1018,7 @@ pub async fn list_billing_adjustments(
             "status must be posted or void".to_string(),
         ));
     }
-    let offset = i64::from(page.saturating_sub(1).saturating_mul(page_size));
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(page, page_size);
     let params = repo::ListBillingAdjustmentsParams {
         bill_id,
         tenant_id,
@@ -1046,19 +1088,20 @@ pub async fn void_bill_adjustment(
         .ok_or(BillingError::AdjustmentNotFound(adjustment_id))
 }
 
-/// Inclusive calendar-date span of a half-open `[period_start, period_end)` billing period.
+/// Inclusive Asia/Shanghai (`UTC+8`) calendar-date span of a half-open `[period_start, period_end)` billing period.
 #[must_use]
 pub fn inclusive_date_span_for_half_open_period(
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
 ) -> (chrono::NaiveDate, chrono::NaiveDate) {
-    let from = period_start.date_naive();
+    let tz = shanghai_offset();
+    let from = period_start.with_timezone(&tz).date_naive();
     let effective_end = if period_end > period_start {
         period_end - chrono::Duration::nanoseconds(1)
     } else {
         period_end
     };
-    (from, effective_end.date_naive())
+    (from, effective_end.with_timezone(&tz).date_naive())
 }
 
 /// # Errors
@@ -1173,17 +1216,17 @@ mod recon_classify_tests {
     fn reconciliation_day_bounds_use_next_day_midnight_exclusive() {
         let d = NaiveDate::from_ymd_opt(2026, 11, 10).expect("date");
         let (start, end) = reconciliation_day_bounds(d).expect("bounds");
-        assert_eq!(start.to_rfc3339(), "2026-11-10T00:00:00+00:00");
-        assert_eq!(end.to_rfc3339(), "2026-11-11T00:00:00+00:00");
+        assert_eq!(start.to_rfc3339(), "2026-11-09T16:00:00+00:00");
+        assert_eq!(end.to_rfc3339(), "2026-11-10T16:00:00+00:00");
 
-        // Sub-second event at 23:59:59.999999Z must fall strictly inside [start, end)
-        let last_micro = DateTime::parse_from_rfc3339("2026-11-10T23:59:59.999999Z")
+        // Sub-second event at 23:59:59.999999+08:00 must fall strictly inside [start, end)
+        let last_micro = DateTime::parse_from_rfc3339("2026-11-10T23:59:59.999999+08:00")
             .expect("dt")
             .with_timezone(&Utc);
         assert!(last_micro >= start && last_micro < end);
         assert!(!(end >= start && end < end));
 
-        // Half-open period [2026-11-10T00:00:00Z, 2026-11-11T00:00:00Z) maps to single date 2026-11-10
+        // Half-open period [2026-11-10T00:00:00+08:00, 2026-11-11T00:00:00+08:00) maps to single date 2026-11-10
         let (from_d, to_d) = inclusive_date_span_for_half_open_period(start, end);
         assert_eq!(from_d, d);
         assert_eq!(to_d, d);
@@ -1242,9 +1285,10 @@ mod recon_classify_tests {
             "http://169.254.169.254/latest/meta-data/",
             "http://[::ffff:127.0.0.1]:8080/hook",
         ] {
-            let err = send_reconciliation_alert_webhook(&strict_ssrf, &strict_client, blocked, &payload)
-                .await
-                .expect_err("SSRF target must be rejected");
+            let err =
+                send_reconciliation_alert_webhook(&strict_ssrf, &strict_client, blocked, &payload)
+                    .await
+                    .expect_err("SSRF target must be rejected");
             assert!(err.contains("SSRF blocked"));
         }
 
@@ -1264,7 +1308,7 @@ mod recon_classify_tests {
                     .await;
             }
         });
-        let allow_local = SsrfChecker::with_allow_private(true);
+        let allow_local = SsrfChecker::with_allow_private_and_loopback(true, true);
         let local_client = allow_local
             .build_safe_http_client(Duration::from_secs(5), Duration::from_secs(10))
             .expect("local safe client");

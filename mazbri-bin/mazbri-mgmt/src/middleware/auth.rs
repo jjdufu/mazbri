@@ -42,12 +42,16 @@ pub struct AdminClaims {
     /// 签发时的账号认证纪元，用于与 `admin_users.auth_epoch` 实时核验。
     #[serde(default)]
     pub auth_epoch: i64,
+    /// 签发时的安全吊销纪元，用于与 `admin_users.revoked_epoch` 实时核验（仅安全事件递增）。
+    #[serde(default)]
+    pub revoked_epoch: i64,
 }
 #[derive(Clone)]
 pub struct AdminAuthState {
     pub jwt_secret: String,
     pub redis: Arc<RedisClient>,
     pub admin_db: Option<Arc<PgPool>>,
+    pub password_policy_cache: Option<Arc<crate::services::PasswordPolicyCache>>,
 }
 
 const SUBJECT_STATE_CACHE_TTL_SECS: usize = 30;
@@ -58,7 +62,13 @@ pub struct CachedAdminSubjectState {
     pub is_active: bool,
     pub locked_until_ts: Option<i64>,
     pub force_password_reset: bool,
+    #[serde(default)]
+    pub password_changed_at_ts: i64,
+    #[serde(default)]
+    pub mfa_locked_until_ts: Option<i64>,
     pub auth_epoch: i64,
+    #[serde(default)]
+    pub revoked_epoch: i64,
 }
 
 #[must_use]
@@ -82,6 +92,7 @@ pub fn evaluate_access_subject_state(
     state: &CachedAdminSubjectState,
     claims: &AdminClaims,
     now_ts: i64,
+    password_policy: Option<&crate::services::PasswordPolicy>,
 ) -> bool {
     if !state.is_active {
         return false;
@@ -89,11 +100,26 @@ pub fn evaluate_access_subject_state(
     if state.role != ROLE_SUPER_ADMIN && state.locked_until_ts.is_some_and(|until| until > now_ts) {
         return false;
     }
+    if state
+        .mfa_locked_until_ts
+        .is_some_and(|until| until > now_ts)
+    {
+        return false;
+    }
     if state.force_password_reset {
         return false;
     }
-    if state.auth_epoch != claims.auth_epoch {
+    if state.auth_epoch != claims.auth_epoch || state.revoked_epoch != claims.revoked_epoch {
         return false;
+    }
+    if let Some(policy) = password_policy
+        && state.password_changed_at_ts > 0
+        && let Some(changed_at) = chrono::DateTime::from_timestamp(state.password_changed_at_ts, 0)
+    {
+        let (expired, _, _) = policy.check_password_expiry(Some(changed_at));
+        if expired {
+            return false;
+        }
     }
     state.role == claims.role
 }
@@ -118,7 +144,10 @@ async fn load_or_fetch_subject_state(
         is_active: row.is_active,
         locked_until_ts: row.locked_until.map(|dt| dt.timestamp()),
         force_password_reset: row.force_password_reset,
+        password_changed_at_ts: row.password_changed_at.timestamp(),
+        mfa_locked_until_ts: row.mfa_locked_until.map(|dt| dt.timestamp()),
         auth_epoch: row.auth_epoch,
+        revoked_epoch: row.revoked_epoch,
     };
     if let Ok(encoded) = serde_json::to_vec(&state)
         && let Err(error) = redis
@@ -158,6 +187,7 @@ fn session_stale_response() -> Response {
 pub async fn create_auth_state_from_db(
     admin_db: Arc<PgPool>,
     redis: Arc<RedisClient>,
+    password_policy_cache: Arc<crate::services::PasswordPolicyCache>,
 ) -> Result<AdminAuthState, String> {
     let manager = JwtKeyManager::new(admin_db.clone(), mazbri_core::ServiceName::Mgmt.as_str());
     match manager.get_jwt_secret().await {
@@ -167,6 +197,7 @@ pub async fn create_auth_state_from_db(
                 jwt_secret: secret,
                 redis,
                 admin_db: Some(admin_db),
+                password_policy_cache: Some(password_policy_cache),
             })
         }
         Err(e) => Err(format!("Failed to load JWT secret from database: {e}")),
@@ -177,6 +208,56 @@ pub async fn create_auth_state_from_db(
 #[must_use]
 pub fn revoked_jti_key(jti: &str) -> String {
     format!("admin:revoked_jti:{jti}")
+}
+
+/// Redis key for server-side session lock screen state keyed by `sid`.
+#[must_use]
+pub fn session_lock_key(sid: &str) -> String {
+    format!("admin:session_lock:{sid}")
+}
+
+/// # Errors
+///
+/// Redis 访问失败时返回错误。
+pub async fn is_session_locked(redis: &RedisClient, sid: &str) -> Result<bool, String> {
+    let trimmed = sid.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    redis
+        .exists(&session_lock_key(trimmed))
+        .await
+        .map_err(|e| format!("Failed to check session lock: {e}"))
+}
+
+/// # Errors
+///
+/// Redis 写入失败时返回错误。
+pub async fn lock_session(redis: &RedisClient, sid: &str, ttl_secs: i64) -> Result<(), String> {
+    let trimmed = sid.trim();
+    if trimmed.is_empty() {
+        return Err("Session id is empty".to_string());
+    }
+    let ttl = usize::saturating_from(ttl_secs.max(60));
+    redis
+        .set_ex_bytes(&session_lock_key(trimmed), b"1", ttl)
+        .await
+        .map_err(|e| format!("Failed to lock session: {e}"))
+}
+
+/// # Errors
+///
+/// Redis 删除失败时返回错误。
+pub async fn unlock_session(redis: &RedisClient, sid: &str) -> Result<(), String> {
+    let trimmed = sid.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    redis
+        .del(&session_lock_key(trimmed))
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("Failed to unlock session: {e}"))
 }
 
 /// # Errors
@@ -203,6 +284,19 @@ pub const PUBLIC_ROUTES: [&str; 4] = [
 pub const REFRESH_ROUTE: &str = "/api/v1/mgmt/auth/refresh";
 /// 只接受强制改密临时令牌（`Authorization: Bearer`）的接口。
 pub const PASSWORD_RESET_ROUTE: &str = "/api/v1/mgmt/auth/first-login-change-password";
+/// 锁屏态下仍显式放行的接口（允许锁屏超时静默续期、查锁态、解锁与登出）。
+pub const LOCK_EXEMPT_ROUTES: [&str; 4] = [
+    "/api/v1/mgmt/auth/refresh",
+    "/api/v1/mgmt/auth/unlock",
+    "/api/v1/mgmt/auth/lock-status",
+    "/api/v1/mgmt/auth/logout",
+];
+
+/// 判断当前匹配路由在会话锁屏态下是否豁免拦截。
+#[must_use]
+pub fn is_route_lock_exempt(matched_path: Option<&str>) -> bool {
+    matched_path.is_some_and(|path| LOCK_EXEMPT_ROUTES.contains(&path))
+}
 
 /// 路由对令牌的要求。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,13 +327,81 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
     (!token.is_empty()).then(|| token.to_string())
 }
 
-fn request_token(headers: &HeaderMap, kind: TokenKind) -> Option<String> {
+/// 认证凭证来源：区分显式 `Authorization: Bearer` 与浏览器 `HttpOnly` Cookie。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthSource {
+    Bearer,
+    Cookie,
+}
+
+/// 跨站防护自定义请求头名（小写）。
+pub const CSRF_HEADER_NAME: &str = "x-mazbri-requested-with";
+/// 兼容标准 AJAX 请求头名（小写）。
+pub const LEGACY_CSRF_HEADER_NAME: &str = "x-requested-with";
+
+#[must_use]
+pub fn has_valid_csrf_header(headers: &HeaderMap) -> bool {
+    let has_non_empty = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    has_non_empty(CSRF_HEADER_NAME) || has_non_empty(LEGACY_CSRF_HEADER_NAME)
+}
+
+fn is_state_changing_method(method: &axum::http::Method) -> bool {
+    matches!(
+        *method,
+        axum::http::Method::POST
+            | axum::http::Method::PUT
+            | axum::http::Method::PATCH
+            | axum::http::Method::DELETE
+    )
+}
+
+fn csrf_header_required_response() -> Response {
+    let message = "缺少跨站防护请求头";
+    crate::audit::set_failure_reason("csrf_header_required");
+    crate::audit::mark_security_event();
+    let mut response = (
+        StatusCode::FORBIDDEN,
+        axum::Json(serde_json::json!({
+            "success": false,
+            "code": "CSRF_HEADER_REQUIRED",
+            "error": "csrf_header_required",
+            "message": message,
+        })),
+    )
+        .into_response();
+    AuditErrorInfo::attach(&mut response, "CSRF_HEADER_REQUIRED", message);
+    response
+}
+
+fn session_locked_response() -> Response {
+    let message = "会话已锁定，请解锁后继续";
+    crate::audit::set_failure_reason("session_locked");
+    let mut response = (
+        StatusCode::FORBIDDEN,
+        axum::Json(serde_json::json!({
+            "success": false,
+            "code": "SESSION_LOCKED",
+            "error": "session_locked",
+            "message": message,
+        })),
+    )
+        .into_response();
+    AuditErrorInfo::attach(&mut response, "SESSION_LOCKED", message);
+    response
+}
+
+fn request_token(headers: &HeaderMap, kind: TokenKind) -> Option<(String, AuthSource)> {
     match kind {
         TokenKind::Refresh => extract_bearer_or_session_cookie(headers, true),
         TokenKind::Access => extract_bearer_or_session_cookie(headers, false),
         // 临时令牌只通过 Bearer 头传递，不读取会话 Cookie。
         TokenKind::MfaPending | TokenKind::MfaSetup | TokenKind::PasswordReset => {
-            bearer_token(headers)
+            bearer_token(headers).map(|token| (token, AuthSource::Bearer))
         }
     }
 }
@@ -300,10 +462,16 @@ pub async fn admin_auth_middleware(
         RouteAuth::Public => return next.run(request).await,
         RouteAuth::Requires(kind) => kind,
     };
-    let Some(token) = request_token(request.headers(), kind) else {
+    let Some((token, auth_source)) = request_token(request.headers(), kind) else {
         crate::audit::set_failure_reason("missing_token");
         return unauthorized("missing_token", "缺少认证令牌");
     };
+    if auth_source == AuthSource::Cookie
+        && is_state_changing_method(request.method())
+        && !has_valid_csrf_header(request.headers())
+    {
+        return csrf_header_required_response();
+    }
     match authenticate(&auth_state, &token, kind).await {
         Ok(claims) => {
             if kind == TokenKind::Access
@@ -318,7 +486,16 @@ pub async fn admin_auth_middleware(
                 match load_or_fetch_subject_state(pool, &auth_state.redis, uid).await {
                     Ok(Some(subject_state)) => {
                         let now_ts = chrono::Utc::now().timestamp();
-                        if !evaluate_access_subject_state(&subject_state, &claims, now_ts) {
+                        let policy = match &auth_state.password_policy_cache {
+                            Some(cache) => Some(cache.get().await),
+                            None => None,
+                        };
+                        if !evaluate_access_subject_state(
+                            &subject_state,
+                            &claims,
+                            now_ts,
+                            policy.as_ref(),
+                        ) {
                             return session_stale_response();
                         }
                     }
@@ -328,6 +505,27 @@ pub async fn admin_auth_middleware(
                             user_id = %uid,
                             error = %error,
                             "Failed to verify admin subject state from PostgreSQL"
+                        );
+                        return rejection_response(
+                            TokenRejection::CheckUnavailable,
+                            &token,
+                            &auth_state.jwt_secret,
+                        );
+                    }
+                }
+            }
+            if kind == TokenKind::Access
+                && !is_route_lock_exempt(matched)
+                && !claims.sid.trim().is_empty()
+            {
+                match is_session_locked(&auth_state.redis, &claims.sid).await {
+                    Ok(true) => return session_locked_response(),
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::error!(
+                            sid = %claims.sid,
+                            error = %error,
+                            "Failed to verify session lock state from Redis"
                         );
                         return rejection_response(
                             TokenRejection::CheckUnavailable,
@@ -354,10 +552,12 @@ fn audit_actor_from_claims(claims: &AdminClaims) {
 }
 
 /// Prefer `Authorization: Bearer`, then session cookies (`mazbri_at` / `mazbri_rt`).
+/// 空或非 `Bearer ` 头回退读取 Cookie 时仍标为 [`AuthSource::Cookie`]。
+#[must_use]
 pub fn extract_bearer_or_session_cookie(
     headers: &HeaderMap,
     prefer_refresh: bool,
-) -> Option<String> {
+) -> Option<(String, AuthSource)> {
     if let Some(auth_header) = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -365,7 +565,7 @@ pub fn extract_bearer_or_session_cookie(
     {
         let token = token.trim();
         if !token.is_empty() {
-            return Some(token.to_string());
+            return Some((token.to_string(), AuthSource::Bearer));
         }
     }
     let name = if prefer_refresh {
@@ -373,7 +573,7 @@ pub fn extract_bearer_or_session_cookie(
     } else {
         ACCESS_COOKIE
     };
-    cookie_value(headers, name)
+    cookie_value(headers, name).map(|v| (v, AuthSource::Cookie))
 }
 
 pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -458,11 +658,9 @@ pub fn json_with_session_cookies(
         return crate::response::ApiResponse::ok(data).into_response();
     }
 
-    let effective_refresh_max_age = body_refresh_max_age.or(refresh_max_age_secs).or_else(|| {
-        refresh
-            .as_ref()
-            .map(|_| DEFAULT_REFRESH_MAX_AGE_SECS)
-    });
+    let effective_refresh_max_age = body_refresh_max_age
+        .or(refresh_max_age_secs)
+        .or_else(|| refresh.as_ref().map(|_| DEFAULT_REFRESH_MAX_AGE_SECS));
 
     if let Some(obj) = data.as_object_mut() {
         obj.remove("token");
@@ -748,16 +946,16 @@ mod route_auth_tests {
         );
         assert_eq!(request_token(&headers, TokenKind::PasswordReset), None);
         assert_eq!(
-            request_token(&headers, TokenKind::Access).as_deref(),
-            Some("cookie-value")
+            request_token(&headers, TokenKind::Access),
+            Some(("cookie-value".to_string(), AuthSource::Cookie))
         );
         headers.insert(
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer header-value"),
         );
         assert_eq!(
-            request_token(&headers, TokenKind::PasswordReset).as_deref(),
-            Some("header-value")
+            request_token(&headers, TokenKind::PasswordReset),
+            Some(("header-value".to_string(), AuthSource::Bearer))
         );
     }
 }
@@ -780,50 +978,117 @@ mod role_helper_tests {
             sid: uuid::Uuid::nil().to_string(),
             sxp: None,
             auth_epoch: 0,
+            revoked_epoch: 0,
         }
     }
 
     #[test]
-    fn evaluate_access_subject_state_checks_epoch_role_lock_and_super_admin_immunity() {
+    fn evaluate_access_subject_state_checks_epoch_role_lock_expiry_and_super_admin_immunity() {
         let c = claims(ROLE_ADMIN);
+        let now_ts = chrono::Utc::now().timestamp();
         let base = CachedAdminSubjectState {
             role: ROLE_ADMIN.to_string(),
             is_active: true,
             locked_until_ts: None,
             force_password_reset: false,
+            password_changed_at_ts: now_ts - 3600,
+            mfa_locked_until_ts: None,
             auth_epoch: 0,
+            revoked_epoch: 0,
         };
-        assert!(evaluate_access_subject_state(&base, &c, 1_000));
+        let policy = crate::services::PasswordPolicy::default();
+        assert!(evaluate_access_subject_state(
+            &base,
+            &c,
+            now_ts,
+            Some(&policy)
+        ));
 
         let mut wrong_epoch = base.clone();
         wrong_epoch.auth_epoch = 1;
-        assert!(!evaluate_access_subject_state(&wrong_epoch, &c, 1_000));
+        assert!(!evaluate_access_subject_state(
+            &wrong_epoch,
+            &c,
+            now_ts,
+            Some(&policy)
+        ));
+
+        let mut wrong_revoked = base.clone();
+        wrong_revoked.revoked_epoch = 1;
+        assert!(!evaluate_access_subject_state(
+            &wrong_revoked,
+            &c,
+            now_ts,
+            Some(&policy)
+        ));
+
+        let mut mfa_locked = base.clone();
+        mfa_locked.mfa_locked_until_ts = Some(now_ts + 60);
+        assert!(!evaluate_access_subject_state(
+            &mfa_locked,
+            &c,
+            now_ts,
+            Some(&policy)
+        ));
+
+        let mut expired_pwd = base.clone();
+        expired_pwd.password_changed_at_ts = now_ts - 400 * 86_400;
+        assert!(!evaluate_access_subject_state(
+            &expired_pwd,
+            &c,
+            now_ts,
+            Some(&policy)
+        ));
 
         let mut wrong_role = base.clone();
         wrong_role.role = ROLE_VIEWER.to_string();
-        assert!(!evaluate_access_subject_state(&wrong_role, &c, 1_000));
+        assert!(!evaluate_access_subject_state(
+            &wrong_role,
+            &c,
+            now_ts,
+            Some(&policy)
+        ));
 
         let mut disabled = base.clone();
         disabled.is_active = false;
-        assert!(!evaluate_access_subject_state(&disabled, &c, 1_000));
+        assert!(!evaluate_access_subject_state(
+            &disabled,
+            &c,
+            now_ts,
+            Some(&policy)
+        ));
 
         let mut locked = base.clone();
-        locked.locked_until_ts = Some(1_050);
-        assert!(!evaluate_access_subject_state(&locked, &c, 1_000));
-        assert!(evaluate_access_subject_state(&locked, &c, 1_050));
+        locked.locked_until_ts = Some(now_ts + 50);
+        assert!(!evaluate_access_subject_state(
+            &locked,
+            &c,
+            now_ts,
+            Some(&policy)
+        ));
+        assert!(evaluate_access_subject_state(
+            &locked,
+            &c,
+            now_ts + 50,
+            Some(&policy)
+        ));
 
         let super_claims = claims(ROLE_SUPER_ADMIN);
         let super_state = CachedAdminSubjectState {
             role: ROLE_SUPER_ADMIN.to_string(),
             is_active: true,
-            locked_until_ts: Some(1_999),
+            locked_until_ts: Some(now_ts + 999),
             force_password_reset: false,
+            password_changed_at_ts: now_ts - 3600,
+            mfa_locked_until_ts: None,
             auth_epoch: 0,
+            revoked_epoch: 0,
         };
         assert!(evaluate_access_subject_state(
             &super_state,
             &super_claims,
-            1_000
+            now_ts,
+            Some(&policy)
         ));
     }
 
@@ -881,5 +1146,66 @@ mod role_helper_tests {
         assert!(can_assign_role(&claims(ROLE_SUPER_ADMIN), ROLE_ADMIN));
         assert!(!can_assign_role(&claims(ROLE_ADMIN), ROLE_SUPER_ADMIN));
         assert!(!can_assign_role(&claims(ROLE_VIEWER), ROLE_ADMIN));
+    }
+
+    #[test]
+    fn cookie_auth_source_and_csrf_header_guard() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            format!("{ACCESS_COOKIE}=tok-cookie")
+                .parse()
+                .expect("cookie"),
+        );
+        // 非 Bearer Authorization 头回退读取 Cookie 时仍标为 AuthSource::Cookie。
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Basic Zm9vOmJhcg==".parse().expect("auth"),
+        );
+        let extracted = extract_bearer_or_session_cookie(&headers, false);
+        assert_eq!(
+            extracted,
+            Some(("tok-cookie".to_string(), AuthSource::Cookie))
+        );
+        assert!(!has_valid_csrf_header(&headers));
+        assert!(is_state_changing_method(&axum::http::Method::POST));
+        assert!(is_state_changing_method(&axum::http::Method::DELETE));
+        assert!(!is_state_changing_method(&axum::http::Method::GET));
+
+        headers.insert(
+            "x-mazbri-requested-with",
+            "XMLHttpRequest".parse().expect("csrf"),
+        );
+        assert!(has_valid_csrf_header(&headers));
+
+        let mut bearer_headers = axum::http::HeaderMap::new();
+        bearer_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer tok-bearer".parse().expect("bearer"),
+        );
+        assert_eq!(
+            extract_bearer_or_session_cookie(&bearer_headers, false),
+            Some(("tok-bearer".to_string(), AuthSource::Bearer))
+        );
+    }
+
+    #[test]
+    fn session_lock_exempt_routes_and_key_format() {
+        assert_eq!(session_lock_key("sid-123"), "admin:session_lock:sid-123");
+        for path in LOCK_EXEMPT_ROUTES {
+            assert!(is_route_lock_exempt(Some(path)), "{path} must be exempt");
+        }
+        for path in [
+            "/api/v1/mgmt/auth/me",
+            "/api/v1/mgmt/auth/lock",
+            "/api/v1/mgmt/tenants",
+            "/api/v1/mgmt/billing/bills",
+        ] {
+            assert!(
+                !is_route_lock_exempt(Some(path)),
+                "{path} must be blocked when session locked"
+            );
+        }
+        assert!(!is_route_lock_exempt(None));
     }
 }

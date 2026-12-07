@@ -17,7 +17,7 @@ import {
   type DataTableColumn,
   type EntityDetailMetaItem,
 } from "@/components/ui";
-import { getChartThemeTokens } from "@/components/charts/EChartBox";
+import { getChartThemeTokens } from "@/components/charts/chartTokens";
 import { fetchCallStages } from "@/api/call-monitor";
 import { fetchTrace, fetchTraceBilling } from "@/api/traces";
 import { useT } from "@/locales";
@@ -63,8 +63,11 @@ import {
   type AttributionBucketKey,
 } from "./trace-journey";
 import {
+  WATERFALL_ROW_HEIGHT,
+  WATERFALL_VIEWPORT_HEIGHT,
   computeSelfSegments,
   computeTreeConnectors,
+  computeWaterfallWindow,
   createWaterfallProjector,
   findFoldableUpstream,
   formatTraceMs,
@@ -174,6 +177,8 @@ export function TraceDetailPage() {
   const [billingLoading, setBillingLoading] = useState(false);
   const [billing, setBilling] = useState<TraceBillingRow[]>([]);
   const [billingError, setBillingError] = useState("");
+  const [waterfallScrollTop, setWaterfallScrollTop] = useState(0);
+  const waterfallScrollerRef = useRef<HTMLDivElement | null>(null);
 
   const seqRef = useRef(0);
 
@@ -214,24 +219,31 @@ export function TraceDetailPage() {
     setStages([]);
     setBilling([]);
     setBillingError("");
+    setWaterfallScrollTop(0);
 
-    fetchTrace(traceId, startHint, ctrl.signal)
+    const tracePromise: Promise<TraceDetail | null> = fetchTrace(
+      traceId,
+      startHint,
+      ctrl.signal,
+    )
       .then((res) => {
-        if (mine !== seqRef.current || ctrl.signal.aborted) return;
+        if (mine !== seqRef.current || ctrl.signal.aborted) return null;
         setDetail(res);
         setSelectedId(defaultSelection(res, wantedSpan));
         const hasFoldable = Boolean(
           findFoldableUpstream(res.start_ns, res.end_ns, res.spans),
         );
         setScaleMode(hasFoldable ? "fold-upstream" : "linear");
+        return res;
       })
       .catch((error: unknown) => {
-        if (mine !== seqRef.current || ctrl.signal.aborted) return;
+        if (mine !== seqRef.current || ctrl.signal.aborted) return null;
         if (error instanceof HttpError && error.code === 404) {
           setMissing(true);
         } else {
           showErrorToast(t("ops.traces.loadFailed"));
         }
+        return null;
       })
       .finally(() => {
         if (mine === seqRef.current) setLoading(false);
@@ -249,11 +261,60 @@ export function TraceDetailPage() {
         setStages(res.stages ?? []);
         const ids = [...new Set(rows.map((c) => c.request_id).filter(Boolean))];
         if (ids.length > 0) {
+          const uuidRe =
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          const tenantIds = [
+            ...new Set(
+              rows
+                .map((c) => (c.tenant_id ?? "").trim())
+                .filter((id) => uuidRe.test(id)),
+            ),
+          ].slice(0, 50);
+
+          const callTs = rows
+            .map((c) => Date.parse(c.timestamp))
+            .filter((ms) => Number.isFinite(ms) && ms > 0)
+            .map((ms) => Math.floor(ms / 1000));
+
+          let winStart: number | undefined;
+          let winEnd: number | undefined;
+          if (callTs.length > 0) {
+            const minTs = Math.min(...callTs);
+            const maxTs = Math.max(...callTs);
+            if (maxTs - minTs === 0) {
+              winStart = Math.max(1, minTs - 3600);
+              winEnd = maxTs + 3600;
+            } else {
+              const mid = Math.floor((minTs + maxTs) / 2);
+              winStart = Math.max(1, mid - 3600);
+              winEnd = winStart + 7200;
+            }
+          } else {
+            const traceDetail = await tracePromise;
+            if (mine !== seqRef.current || ctrl.signal.aborted) return;
+            if (traceDetail && traceDetail.start_ns > 0) {
+              const center = Math.floor(traceDetail.start_ns / 1e9);
+              winStart = Math.max(1, center - 3600);
+              winEnd = winStart + 7200;
+            } else if (
+              startHint.start !== undefined &&
+              startHint.end !== undefined
+            ) {
+              winStart = startHint.start;
+              winEnd = Math.min(startHint.end, startHint.start + 7200);
+            }
+          }
+
           setBillingLoading(true);
           try {
             const billRows = await fetchTraceBilling(
               ids.slice(0, 50),
               ctrl.signal,
+              {
+                tenantIds,
+                start: winStart,
+                end: winEnd,
+              },
             );
             if (mine === seqRef.current && !ctrl.signal.aborted) {
               setBilling(billRows ?? []);
@@ -990,9 +1051,17 @@ export function TraceDetailPage() {
                 </div>
               </div>
 
-              {/* Span rows */}
-              <div className="divide-y divide-border-subtle/50">
-                {visibleRows.map((row) => {
+              {/* Span rows (viewport-virtualized when > 300 spans) */}
+              {(() => {
+                const win = computeWaterfallWindow(
+                  visibleRows.length,
+                  waterfallScrollTop,
+                  WATERFALL_VIEWPORT_HEIGHT,
+                );
+                const renderedRows = win.virtualized
+                  ? visibleRows.slice(win.startIndex, win.endIndex)
+                  : visibleRows;
+                const renderRow = (row: (typeof visibleRows)[number]) => {
                   const isSelected =
                     inspectorOpen && selectedId === row.span.span_id;
                   const dimmed =
@@ -1004,6 +1073,11 @@ export function TraceDetailPage() {
                     <div
                       key={row.span.span_id}
                       onClick={() => inspectSpan(row.span.span_id)}
+                      style={
+                        win.virtualized
+                          ? { height: WATERFALL_ROW_HEIGHT }
+                          : undefined
+                      }
                       className={cn(
                         "grid grid-cols-[clamp(260px,36%,420px)_minmax(280px,1fr)] items-center min-h-[26px] text-xs cursor-pointer border-l-3 transition-colors",
                         row.span.critical
@@ -1152,8 +1226,44 @@ export function TraceDetailPage() {
                       </div>
                     </div>
                   );
-                })}
-              </div>
+                };
+
+                if (!win.virtualized) {
+                  return (
+                    <div className="divide-y divide-border-subtle/50">
+                      {renderedRows.map(renderRow)}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    ref={waterfallScrollerRef}
+                    data-testid="waterfall-virtual-scroller"
+                    style={{ maxHeight: WATERFALL_VIEWPORT_HEIGHT }}
+                    onScroll={(e) =>
+                      setWaterfallScrollTop(e.currentTarget.scrollTop)
+                    }
+                    className="overflow-y-auto overscroll-contain"
+                  >
+                    <div
+                      style={{
+                        height: win.totalHeight,
+                        position: "relative",
+                      }}
+                    >
+                      <div
+                        style={{
+                          transform: `translateY(${win.offsetY}px)`,
+                        }}
+                        className="divide-y divide-border-subtle/50"
+                      >
+                        {renderedRows.map(renderRow)}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </Card>

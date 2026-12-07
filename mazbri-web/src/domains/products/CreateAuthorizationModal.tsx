@@ -18,6 +18,7 @@ import { useT } from "@/locales";
 import type { Product } from "@/types/api/product";
 import type { Tenant } from "@/types/api/tenant";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import { fetchAllPages } from "@/utils/paginationFetch";
 import { logger } from "@/utils/sys/logger";
 import { showSuccessToast } from "@/utils/ui/message-guard";
 
@@ -52,15 +53,24 @@ export function CreateAuthorizationModal({
 
   const loadOptions = useCallback(async () => {
     try {
-      const [tenantRes, productRes] = await Promise.all([
-        fetchTenantList({ page: 1, page_size: 100 }),
+      const [tenantItems, productItems] = await Promise.all([
+        fetchAllPages(async (pageNum, size) => {
+          const res = await fetchTenantList({ page: pageNum, page_size: size });
+          return { items: res.tenants ?? [], total: res.pagination?.total };
+        }),
         lockedProduct
           ? Promise.resolve(null)
-          : fetchProductList({ page: 1, page_size: 100 }),
+          : fetchAllPages(async (pageNum, size) => {
+              const res = await fetchProductList({
+                page: pageNum,
+                page_size: size,
+              });
+              return { items: res.products ?? [], total: res.pagination?.total };
+            }),
       ]);
-      setTenants(tenantRes.tenants ?? []);
-      if (productRes) {
-        setProducts(productRes.products ?? []);
+      setTenants(tenantItems);
+      if (productItems) {
+        setProducts(productItems);
       } else if (lockedProduct) {
         setProducts([lockedProduct]);
       }

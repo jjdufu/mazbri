@@ -82,9 +82,9 @@ pub async fn add_entries(
         match repo::insert_entry(pool, tenant_id, ip_address, cidr, description).await {
             Ok(inserted) => added_entries.push(inserted),
             Err(e) => {
+                tracing::error!(error = %e, tenant_id = %tenant_id, ip = %entry, "Failed to insert whitelist entry");
                 errors.push(serde_json::json!(
-                    { "ip_address" : entry, "error" :
-                    format!("database_error: {}", e) }
+                    { "ip_address" : entry, "error" : "database_error" }
                 ));
             }
         }

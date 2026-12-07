@@ -175,6 +175,7 @@ async fn load_verified_factor(
     })?;
     let verified = second_factor::verify_second_factor(FactorInput {
         pool: &state.admin_db,
+        redis: &state.redis,
         service: &mfa_service,
         user_id,
         totp_code: req.totp_code.as_deref(),
@@ -307,12 +308,7 @@ pub async fn mfa_step_up(
         .await;
         return factor_error(&FactorError::Unavailable);
     }
-    let data = step_up_body(
-        &window,
-        category,
-        ttl,
-        mfa_service.config().digits,
-    );
+    let data = step_up_body(&window, category, ttl, mfa_service.config().digits);
     state.audit.log(crate::audit::user_audit(
         user_id,
         AuditAction::MfaStepUp,

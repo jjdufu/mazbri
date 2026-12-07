@@ -75,4 +75,5 @@ fn export_bindings(workspace_root: &Path) {
         .expect("failed to export SetAdminStatusRequest bindings");
     api_types::OpsFailuresQuery::export_all(&cfg)
         .expect("failed to export OpsFailuresQuery bindings");
+    api_types::EventListQuery::export_all(&cfg).expect("failed to export EventListQuery bindings");
 }

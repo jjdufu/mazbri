@@ -1,4 +1,3 @@
-import React from "react";
 import { cn } from "@/components/ui";
 import { useT } from "@/locales";
 import {

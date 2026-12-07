@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { History, Search, X } from "lucide-react";
 import type { ConnectorRun } from "@/api/upstream-connectors";
 import { useT } from "@/locales";

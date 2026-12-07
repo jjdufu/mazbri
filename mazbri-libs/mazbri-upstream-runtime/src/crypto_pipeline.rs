@@ -10,8 +10,8 @@ use mazbri_crypto::symmetric::AES_BLOCK_LEN;
 use mazbri_crypto::{
     AeadSeal, AlgorithmId, AlgorithmKind, AlgorithmRegistry, AsymBox, AsymSign, BlockCipher,
     CanonKeyAffix, CanonStyle, CipherScope, CryptSpec, CryptoError, CryptoOrder, Digest, HexCase,
-    IvSource, KeyPurpose, KeyRef, Mac, SlotLocation, SlotSpec, UpstreamCryptoProfile,
-    WireEncoding, SM4_BLOCK_LEN,
+    IvSource, KeyPurpose, KeyRef, Mac, SM4_BLOCK_LEN, SlotLocation, SlotSpec,
+    UpstreamCryptoProfile, WireEncoding,
 };
 use rand::Rng;
 use serde_json::{Map, Value};
@@ -19,7 +19,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::canon::{self, CanonInput};
-use crate::slots::{self, role, SlotBags, SlotError};
+use crate::slots::{self, SlotBags, SlotError, role};
 
 /// DES-CBC IV 长度（legacy）。
 const DES_IV_LEN: usize = 8;
@@ -269,10 +269,7 @@ fn seal_sign_only(
     let sign = profile.sign.as_ref().ok_or(PipelineError::MissingMac)?;
     let message = signing_message(profile, body, ctx)?;
     let sig = compute_sign(profile, keys, ctx, &message)?;
-    let encoded = encode_wire(
-        sign.encoding.unwrap_or(profile.encodings.signature),
-        &sig,
-    );
+    let encoded = encode_wire(sign.encoding.unwrap_or(profile.encodings.signature), &sig);
 
     let mut parts = RequestParts::blank();
     parts.signature = Some(sig);
@@ -298,10 +295,7 @@ fn seal_with_encrypt(
         let sign = profile.sign.as_ref().ok_or(PipelineError::MissingMac)?;
         let message = signing_message(profile, body, ctx)?;
         let sig = compute_sign(profile, keys, ctx, &message)?;
-        let encoded = encode_wire(
-            sign.encoding.unwrap_or(profile.encodings.signature),
-            &sig,
-        );
+        let encoded = encode_wire(sign.encoding.unwrap_or(profile.encodings.signature), &sig);
         pre_sign = Some((sig, encoded));
     }
 
@@ -352,10 +346,7 @@ fn seal_with_encrypt(
         let encoded_cipher = read_encoded_cipher(&parts, profile)?;
         let message = signing_message(profile, encoded_cipher.as_bytes(), ctx)?;
         let sig = compute_sign(profile, keys, ctx, &message)?;
-        let encoded_sig = encode_wire(
-            sign.encoding.unwrap_or(profile.encodings.signature),
-            &sig,
-        );
+        let encoded_sig = encode_wire(sign.encoding.unwrap_or(profile.encodings.signature), &sig);
         parts.signature = Some(sig);
         require_write_role(&mut parts.slots, &profile.slots, role::SIGN, &encoded_sig)?;
         // 签名写入 json 后刷新 body。
@@ -512,11 +503,10 @@ fn seal_named_fields(
             reason: "named_fields requires crypt.fields".into(),
         });
     }
-    let mut map: Map<String, Value> = serde_json::from_slice(body).map_err(|e| {
-        PipelineError::JsonScope {
+    let mut map: Map<String, Value> =
+        serde_json::from_slice(body).map_err(|e| PipelineError::JsonScope {
             reason: format!("body must be json object: {e}"),
-        }
-    })?;
+        })?;
     let iv_len = iv_len_for(crypt.alg)?;
     let multi_field = crypt.fields.len() > 1;
     let base_iv = if matches!(profile.iv, IvSource::RandomPrefix) {
@@ -584,23 +574,22 @@ fn open_named_fields(
     } else {
         parts.body.clone()
     };
-    let mut map: Map<String, Value> = serde_json::from_slice(&body).map_err(|e| {
-        PipelineError::JsonScope {
+    let mut map: Map<String, Value> =
+        serde_json::from_slice(&body).map_err(|e| PipelineError::JsonScope {
             reason: format!("named_fields open json: {e}"),
-        }
-    })?;
+        })?;
     let iv_len = iv_len_for(crypt.alg)?;
     let multi_field = crypt.fields.len() > 1;
     let payload_enc = crypt.encoding.unwrap_or(profile.encodings.payload);
     let mut shared_base_iv: Option<Vec<u8>> = None;
 
     for name in &crypt.fields {
-        let encoded = map
-            .get(name)
-            .and_then(Value::as_str)
-            .ok_or_else(|| PipelineError::JsonScope {
-                reason: format!("missing cipher field {name}"),
-            })?;
+        let encoded =
+            map.get(name)
+                .and_then(Value::as_str)
+                .ok_or_else(|| PipelineError::JsonScope {
+                    reason: format!("missing cipher field {name}"),
+                })?;
         let wire = decode_wire(payload_enc, encoded)?;
         let (field_iv, cipher) = if matches!(profile.iv, IvSource::RandomPrefix) {
             split_iv_cipher(profile, parts, ctx, data_key, iv_len, &wire)?
@@ -715,9 +704,9 @@ fn take_iv(
             Ok(bytes[..iv_len].to_vec())
         }
         IvSource::Field => {
-            let iv = ctx.field_iv.ok_or(PipelineError::MissingKey {
-                role: "field_iv",
-            })?;
+            let iv = ctx
+                .field_iv
+                .ok_or(PipelineError::MissingKey { role: "field_iv" })?;
             if iv.len() != iv_len {
                 return Err(PipelineError::InvalidInput {
                     reason: format!("field_iv length {} != {iv_len}", iv.len()),
@@ -827,7 +816,7 @@ fn encrypt_ecb_legacy(
     allow_insecure: bool,
 ) -> Result<Vec<u8>, PipelineError> {
     use mazbri_crypto::legacy_algs::{aes128_ecb_encrypt, aes256_ecb_encrypt};
-    use mazbri_crypto::{sm4_ecb_encrypt};
+    use mazbri_crypto::sm4_ecb_encrypt;
     match alg {
         AlgorithmId::Aes128Ecb => Ok(aes128_ecb_encrypt(allow_insecure, key, plaintext)?),
         AlgorithmId::Aes256Ecb => Ok(aes256_ecb_encrypt(allow_insecure, key, plaintext)?),
@@ -845,7 +834,7 @@ fn decrypt_ecb_legacy(
     allow_insecure: bool,
 ) -> Result<Vec<u8>, PipelineError> {
     use mazbri_crypto::legacy_algs::{aes128_ecb_decrypt, aes256_ecb_decrypt};
-    use mazbri_crypto::{sm4_ecb_decrypt};
+    use mazbri_crypto::sm4_ecb_decrypt;
     match alg {
         AlgorithmId::Aes128Ecb => Ok(aes128_ecb_decrypt(allow_insecure, key, ciphertext)?),
         AlgorithmId::Aes256Ecb => Ok(aes256_ecb_decrypt(allow_insecure, key, ciphertext)?),
@@ -868,7 +857,10 @@ fn compute_sign(
     let message = affix_canon_key(profile, keys, ctx, message)?;
     match sign.alg.kind() {
         AlgorithmKind::Mac => {
-            let key = keys.mac.as_ref().ok_or(PipelineError::MissingKey { role: "mac" })?;
+            let key = keys
+                .mac
+                .as_ref()
+                .ok_or(PipelineError::MissingKey { role: "mac" })?;
             if let Ok(mac) = ctx.registry.mac(sign.alg) {
                 return Ok(mac.sign(key, &message)?);
             }
@@ -918,7 +910,10 @@ fn verify_sign(
     let message = affix_canon_key(profile, keys, ctx, message)?;
     match sign.alg.kind() {
         AlgorithmKind::Mac => {
-            let key = keys.mac.as_ref().ok_or(PipelineError::MissingKey { role: "mac" })?;
+            let key = keys
+                .mac
+                .as_ref()
+                .ok_or(PipelineError::MissingKey { role: "mac" })?;
             if let Ok(mac) = ctx.registry.mac(sign.alg) {
                 return Ok(mac.verify(key, &message, signature)?);
             }
@@ -976,7 +971,10 @@ fn affix_canon_key(
     match profile.canon_key_affix {
         CanonKeyAffix::None => Ok(message.to_vec()),
         CanonKeyAffix::Prefix | CanonKeyAffix::Suffix => {
-            let key = keys.mac.as_ref().ok_or(PipelineError::MissingKey { role: "mac" })?;
+            let key = keys
+                .mac
+                .as_ref()
+                .ok_or(PipelineError::MissingKey { role: "mac" })?;
             let kb = key.raw_bytes().map_err(PipelineError::Crypto)?;
             let sep = ctx.canon_sep.as_bytes();
             let mut out = Vec::with_capacity(message.len() + sep.len() + kb.len());
@@ -1025,10 +1023,7 @@ fn signing_message(
                         reason: e.to_string(),
                     })?,
                 };
-                return Ok(canon::material(
-                    CanonStyle::Raw,
-                    CanonInput::Raw(&bytes),
-                )?);
+                return Ok(canon::material(CanonStyle::Raw, CanonInput::Raw(&bytes))?);
             }
             // SignOnly：BIZ 槽位字段名即被签原文（如 envelope sm3 的 payload）。
             if profile.crypt.is_none()
@@ -1042,15 +1037,9 @@ fn signing_message(
                         reason: e.to_string(),
                     })?,
                 };
-                return Ok(canon::material(
-                    CanonStyle::Raw,
-                    CanonInput::Raw(&bytes),
-                )?);
+                return Ok(canon::material(CanonStyle::Raw, CanonInput::Raw(&bytes))?);
             }
-            Ok(canon::material(
-                CanonStyle::Raw,
-                CanonInput::Raw(primary),
-            )?)
+            Ok(canon::material(CanonStyle::Raw, CanonInput::Raw(primary))?)
         }
         CanonStyle::SortedKv => {
             if pairs.is_empty() {
@@ -1186,7 +1175,11 @@ fn recover_biz_body(
     profile: &UpstreamCryptoProfile,
 ) -> Result<Vec<u8>, PipelineError> {
     if SlotBags::has_role(&profile.slots, role::BIZ) {
-        Ok(parts.slots.read_role(&profile.slots, role::BIZ)?.1.into_bytes())
+        Ok(parts
+            .slots
+            .read_role(&profile.slots, role::BIZ)?
+            .1
+            .into_bytes())
     } else {
         Ok(parts.body.clone())
     }
@@ -1220,12 +1213,9 @@ fn maybe_wrap_session(
         return Ok(());
     };
     assert_not_legacy_or_allowed(wrap.alg, profile.allow_insecure)?;
-    let recipient = keys
-        .wrap_public
-        .as_ref()
-        .ok_or(PipelineError::MissingKey {
-            role: "wrap_public",
-        })?;
+    let recipient = keys.wrap_public.as_ref().ok_or(PipelineError::MissingKey {
+        role: "wrap_public",
+    })?;
     let raw = session.raw_bytes()?;
     let wrapped = if let Ok(alg) = ctx.registry.asym_box(wrap.alg) {
         alg.seal(recipient, raw)?
@@ -1270,9 +1260,10 @@ fn resolve_data_key_for_open(
 
 fn finalize_body_from_slots(parts: &mut RequestParts) -> Result<(), PipelineError> {
     if !parts.slots.json.is_empty() {
-        parts.body = serde_json::to_vec(&parts.slots.json).map_err(|e| PipelineError::JsonScope {
-            reason: e.to_string(),
-        })?;
+        parts.body =
+            serde_json::to_vec(&parts.slots.json).map_err(|e| PipelineError::JsonScope {
+                reason: e.to_string(),
+            })?;
         return Ok(());
     }
     if !parts.slots.form.is_empty() {
@@ -1351,7 +1342,6 @@ pub fn default_slots_json_cipher_sign_iv() -> Vec<SlotSpec> {
     ]
 }
 
-
 /// 从供应商凭证映射构造 [`PipelineKeys`]。
 ///
 /// 约定键名（显式优先）：
@@ -1369,7 +1359,10 @@ pub fn pipeline_keys_from_credentials<S: ::std::hash::BuildHasher>(
 ) -> PipelineKeys {
     let mut keys = PipelineKeys::empty();
     if let Some(raw) = first_cred(credentials, &["crypto_data_key", "data_key"]) {
-        keys.data = Some(KeyRef::raw(KeyPurpose::DataEncryption, decode_key_material(raw)));
+        keys.data = Some(KeyRef::raw(
+            KeyPurpose::DataEncryption,
+            decode_key_material(raw),
+        ));
     }
     if let Some(raw) = first_cred(credentials, &["crypto_mac_key", "mac_key"]) {
         keys.mac = Some(KeyRef::raw(KeyPurpose::Mac, decode_key_material(raw)));
@@ -1468,7 +1461,10 @@ pub fn default_slots_sign_form(order: CryptoOrder) -> Vec<SlotSpec> {
 
 /// 从 JSON 响应按 profile 槽位装填 [`RequestParts`]（供 `open_response`）。
 #[must_use]
-pub fn parts_from_json_object(map: &Map<String, Value>, profile: &UpstreamCryptoProfile) -> RequestParts {
+pub fn parts_from_json_object(
+    map: &Map<String, Value>,
+    profile: &UpstreamCryptoProfile,
+) -> RequestParts {
     let mut parts = RequestParts::blank();
     for spec in &profile.slots {
         if spec.location != SlotLocation::Json {
@@ -1686,10 +1682,10 @@ mod keys_tests {
         let err_cipher = open_response(&bad_cipher, &profile, &keys, &ctx).unwrap_err();
 
         let mut bad_sig = sealed;
-        bad_sig.slots.json.insert(
-            "sign".into(),
-            Value::String("00".repeat(32)),
-        );
+        bad_sig
+            .slots
+            .json
+            .insert("sign".into(), Value::String("00".repeat(32)));
         let err_sig = open_response(&bad_sig, &profile, &keys, &ctx).unwrap_err();
         assert_eq!(err_cipher, PipelineError::VerifyFailed);
         assert_eq!(err_sig, PipelineError::VerifyFailed);

@@ -5,7 +5,6 @@ use serde::Deserialize;
 use std::fmt::Display;
 use std::sync::Arc;
 use tracing::{error, warn};
-pub mod batch;
 pub mod history;
 pub mod metadata;
 pub mod read;

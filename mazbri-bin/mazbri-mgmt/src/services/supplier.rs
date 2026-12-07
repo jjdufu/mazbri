@@ -4,7 +4,7 @@ use crate::handlers::types::ListParams;
 use crate::repositories::supplier as repo;
 use crate::services::ssrf;
 use crate::services::upstream_connector::{
-    guard_supplier_origin_pinning, guard_supplier_tls_privilege,
+    guard_privileged_tls_mutation, guard_supplier_origin_pinning,
     reject_client_enc_in_supplier_config,
 };
 use mazbri_core::{SupplierConfig, mask_config_credentials, merge_auth_credentials};
@@ -152,7 +152,7 @@ pub async fn list_suppliers(
     params: &ListParams,
 ) -> Result<serde_json::Value, ApiError> {
     let page_size = params.page_size.min(MAX_PAGE_SIZE);
-    let offset = (params.page.saturating_sub(1)) * page_size;
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(params.page, page_size);
     let search_pattern = params
         .q
         .as_ref()
@@ -174,7 +174,7 @@ pub async fn list_suppliers(
         search_ref,
         &filters,
         i64::from(page_size),
-        i64::from(offset),
+        offset,
     )
     .await
     .map_err(|e| ApiError::internal(format!("获取供应商列表失败: {e}")))?;
@@ -253,7 +253,7 @@ pub async fn create_supplier(
     payload.validate()?;
     if let Some(ref raw_cfg) = payload.config {
         reject_client_enc_in_supplier_config(raw_cfg)?;
-        guard_supplier_tls_privilege(raw_cfg, None, actor.is_super_admin)?;
+        guard_privileged_tls_mutation(Some(raw_cfg), None, actor.is_super_admin)?;
     }
 
     let parsed = payload.parse_config()?;
@@ -350,6 +350,12 @@ pub async fn update_supplier(
         .map_err(|e| ApiError::internal(format!("获取供应商失败: {e}")))?
         .ok_or_else(|| ApiError::not_found("supplier".to_string(), supplier_id.to_string()))?;
 
+    guard_privileged_tls_mutation(
+        payload.config.as_ref(),
+        Some(&old.config),
+        actor.is_super_admin,
+    )?;
+
     let effective_upstream_url = payload
         .upstream_url
         .as_deref()
@@ -366,7 +372,7 @@ pub async fn update_supplier(
     if let Some(new_cfg) = payload.config.clone() {
         let mut merged = new_cfg;
         merge_auth_credentials(&mut merged, &old.config);
-        guard_supplier_tls_privilege(&merged, Some(&old.config), actor.is_super_admin)?;
+        guard_privileged_tls_mutation(Some(&merged), Some(&old.config), actor.is_super_admin)?;
         let parsed = parse_and_validate_supplier_config(&merged, effective_upstream_url)?;
         validate_transparent_supplier_ssrf(ssrf_checker, &parsed, effective_upstream_url).await?;
         let config_val = parsed
@@ -437,17 +443,17 @@ pub async fn delete_supplier(
     pool: &PgPool,
     audit: &AuditService,
     id: &str,
-    user_id: uuid::Uuid,
-    username: &str,
-    client_ip: Option<String>,
+    actor: SupplierActorCtx<'_>,
 ) -> Result<serde_json::Value, ApiError> {
-    info!("Deleting supplier: {} (by {})", id, username);
+    info!("Deleting supplier: {} (by {})", id, actor.username);
     let supplier_id = uuid::Uuid::parse_str(id)
         .map_err(|e| ApiError::validation(format!("供应商 ID 格式无效: {e}")))?;
     let row = repo::find_by_id(pool, supplier_id)
         .await
         .map_err(|e| ApiError::internal(format!("获取供应商失败: {e}")))?
         .ok_or_else(|| ApiError::not_found("supplier".to_string(), supplier_id.to_string()))?;
+
+    guard_privileged_tls_mutation(None, Some(&row.config), actor.is_super_admin)?;
 
     let channel_count = repo::count_channels_for_supplier(pool, supplier_id)
         .await
@@ -465,13 +471,13 @@ pub async fn delete_supplier(
 
     let old_value = serde_json::to_value(&row).unwrap_or_default();
     audit.log(change_audit_log(
-        user_id,
+        actor.user_id,
         AuditAction::SupplierDelete,
         AuditResourceType::Supplier,
         supplier_id.to_string(),
         Some(old_value),
         None,
-        client_ip,
+        actor.client_ip,
     ));
 
     Ok(serde_json::json!(

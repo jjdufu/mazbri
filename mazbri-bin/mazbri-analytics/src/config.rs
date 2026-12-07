@@ -51,13 +51,38 @@ impl std::fmt::Debug for AnalyticsAuthConfig {
     }
 }
 
+/// 非显式开发模式下内部鉴权令牌的最小长度。
+pub const MIN_INTERNAL_TOKEN_LEN: usize = 32;
+
 impl AnalyticsAuthConfig {
     /// # Errors
     ///
-    /// 当 `internal_token` 含有空白字符时返回错误。
+    /// 非开发模式下令牌为空、长度不足 32 字符或含空白字符时返回错误。
     pub fn validate(&self) -> Result<(), String> {
-        if !self.internal_token.is_empty() && self.internal_token.chars().any(char::is_whitespace) {
+        self.validate_with_dev_mode(mazbri_core::is_dev_flag())
+    }
+
+    /// 供单测显式注入开发模式标志的内部校验入口。
+    ///
+    /// # Errors
+    ///
+    /// 当 `internal_token` 含空白字符，或非开发模式下为空/长度不足 [`MIN_INTERNAL_TOKEN_LEN`] 时返回错误。
+    pub fn validate_with_dev_mode(&self, is_dev: bool) -> Result<(), String> {
+        if self.internal_token.chars().any(char::is_whitespace) {
             return Err("auth.internal_token 不能包含空白字符".to_string());
+        }
+        if !is_dev {
+            if self.internal_token.is_empty() {
+                return Err(format!(
+                    "非开发模式必须配置 auth.internal_token（至少 {MIN_INTERNAL_TOKEN_LEN} 字符）"
+                ));
+            }
+            if self.internal_token.len() < MIN_INTERNAL_TOKEN_LEN {
+                return Err(format!(
+                    "auth.internal_token 长度不能少于 {MIN_INTERNAL_TOKEN_LEN} 字符（当前 {}）",
+                    self.internal_token.len()
+                ));
+            }
         }
         Ok(())
     }
@@ -242,8 +267,7 @@ impl ValidateConfig for AnalyticsConfig {
                 .map_err(|e| anyhow::anyhow!("security: {e}"))?;
         }
         if let Some(ref slo) = self.slo {
-            slo.validate()
-                .map_err(|e| anyhow::anyhow!("slo: {e}"))?;
+            slo.validate().map_err(|e| anyhow::anyhow!("slo: {e}"))?;
         }
         for target in &self.metrics_targets {
             if target.resolved_endpoints().is_empty() {
@@ -280,7 +304,12 @@ impl ServiceMetricTargetConfig {
     #[must_use]
     pub fn resolved_endpoints(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if let Some(ep) = self.endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ep) = self
+            .endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             out.push(ep.to_owned());
         }
         for ep in &self.endpoints {
@@ -290,5 +319,37 @@ impl ServiceMetricTargetConfig {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AnalyticsAuthConfig, MIN_INTERNAL_TOKEN_LEN};
+
+    #[test]
+    fn auth_config_enforces_token_length_and_no_whitespace_in_prod() {
+        let empty = AnalyticsAuthConfig {
+            internal_token: String::new(),
+        };
+        assert!(empty.validate_with_dev_mode(false).is_err());
+        assert!(empty.validate_with_dev_mode(true).is_ok());
+
+        let short = AnalyticsAuthConfig {
+            internal_token: "a".repeat(MIN_INTERNAL_TOKEN_LEN - 1),
+        };
+        assert!(short.validate_with_dev_mode(false).is_err());
+        assert!(short.validate_with_dev_mode(true).is_ok());
+
+        let with_space = AnalyticsAuthConfig {
+            internal_token: format!("{} {}", "a".repeat(20), "b".repeat(20)),
+        };
+        assert!(with_space.validate_with_dev_mode(false).is_err());
+        assert!(with_space.validate_with_dev_mode(true).is_err());
+
+        let valid = AnalyticsAuthConfig {
+            internal_token: "a".repeat(MIN_INTERNAL_TOKEN_LEN),
+        };
+        assert!(valid.validate_with_dev_mode(false).is_ok());
+        assert!(valid.validate_with_dev_mode(true).is_ok());
     }
 }

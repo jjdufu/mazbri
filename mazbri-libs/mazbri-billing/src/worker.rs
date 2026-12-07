@@ -228,19 +228,14 @@ async fn process_batch(
         batch = batch_len,
         tenants = tenant_count
     );
-    mazbri_core::trace_spans::add_links(
-        &batch_span,
-        tenant_groups
-            .iter()
-            .flat_map(|(_, group)| group.iter())
-            .filter_map(|item| item.trace_parent.as_deref()),
-    );
-    let linked_trace_ids = mazbri_core::trace_spans::linked_trace_ids(
-        tenant_groups
-            .iter()
-            .flat_map(|(_, group)| group.iter())
-            .filter_map(|item| item.trace_parent.as_deref()),
-    );
+    let traceparents: Vec<&str> = tenant_groups
+        .iter()
+        .flat_map(|(_, group)| group.iter())
+        .filter_map(|item| item.trace_parent.as_deref())
+        .collect();
+    mazbri_core::trace_spans::add_links(&batch_span, traceparents.iter().copied());
+    let debug_trace_ids = tracing::enabled!(tracing::Level::DEBUG)
+        .then(|| mazbri_core::trace_spans::linked_trace_ids(traceparents.iter().copied()));
 
     let results: Vec<_> = stream::iter(tenant_groups)
         .map(|(tenant_id, group)| {
@@ -259,15 +254,21 @@ async fn process_batch(
         success += s;
         failed += f;
     }
+    let elapsed_ms = u64::saturating_from(started.elapsed().as_millis());
     info!(
         batch = batch_len,
         tenants = tenant_count,
         success,
         failed,
-        elapsed_ms = u64::saturating_from(started.elapsed().as_millis()),
-        linked_trace_ids,
+        elapsed_ms,
         "charge queue batch done (tenant-grouped)"
     );
+    if let Some(linked_trace_ids) = debug_trace_ids {
+        debug!(
+            batch = batch_len,
+            linked_trace_ids, "charge queue batch linked traces"
+        );
+    }
     Ok(batch_len)
 }
 
@@ -288,6 +289,7 @@ async fn process_tenant_group(
             lease_seq: i.lease_seq,
             usage_record_id: i.usage_record_id,
             amount: i.amount,
+            recorded_at: i.recorded_at,
         })
         .collect();
     let item_count = items.len();
@@ -326,11 +328,14 @@ async fn process_tenant_group(
                 match billing_service
                     .deduct_and_record(
                         item.tenant_id,
-                        item.amount,
                         item.account_id,
-                        item.usage_record_id,
-                        item.id,
-                        lease_seq,
+                        FencedChargeItem {
+                            queue_id: item.id,
+                            lease_seq,
+                            usage_record_id: item.usage_record_id,
+                            amount: item.amount,
+                            recorded_at: item.recorded_at,
+                        },
                     )
                     .await
                 {

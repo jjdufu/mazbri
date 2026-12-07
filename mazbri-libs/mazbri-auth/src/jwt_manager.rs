@@ -1,10 +1,12 @@
 use hkdf::Hkdf;
 use sha2::Sha256;
 use sqlx::{PgPool, Row};
+use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{debug, info};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 #[derive(Debug, Error)]
 pub enum JwtKeyError {
     #[error("Database error: {0}")]
@@ -16,15 +18,25 @@ pub enum JwtKeyError {
     #[error("HKDF derivation error: {0}")]
     Derivation(String),
 }
-#[derive(Debug, Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct JwtKeyMaterial {
     pub master_key: String,
     pub salt: String,
+    #[zeroize(skip)]
     pub context: String,
 }
+impl fmt::Debug for JwtKeyMaterial {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JwtKeyMaterial")
+            .field("master_key", &"[REDACTED]")
+            .field("salt", &"[REDACTED]")
+            .field("context", &self.context)
+            .finish()
+    }
+}
+#[derive(Zeroize, ZeroizeOnDrop)]
 struct CachedSecret {
     secret: String,
-    hash: String,
 }
 pub struct JwtKeyManager {
     pool: Arc<PgPool>,
@@ -79,29 +91,22 @@ impl JwtKeyManager {
         let mut derived_key = [0u8; 32];
         hkdf.expand(material.context.as_bytes(), &mut derived_key)
             .map_err(|e| JwtKeyError::Derivation(format!("HKDF expand failed: {e}")))?;
-        Ok(hex::encode(derived_key))
-    }
-    fn material_hash(material: &JwtKeyMaterial) -> String {
-        format!(
-            "{}:{}:{}",
-            material.master_key, material.salt, material.context
-        )
+        let encoded = hex::encode(derived_key);
+        derived_key.zeroize();
+        Ok(encoded)
     }
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn get_jwt_secret(&self) -> Result<String, JwtKeyError> {
-        let material = self.fetch_key_material().await?;
-        let current_hash = Self::material_hash(&material);
         {
             let cache = self.cache.read().await;
-            if let Some(cached) = cache.as_ref()
-                && cached.hash == current_hash
-            {
+            if let Some(cached) = cache.as_ref() {
                 debug!("Using cached JWT secret");
                 return Ok(cached.secret.clone());
             }
         }
+        let material = self.fetch_key_material().await?;
         info!(
             context = % self.context,
             "Deriving new JWT secret from database key material"
@@ -111,7 +116,6 @@ impl JwtKeyManager {
             let mut cache = self.cache.write().await;
             *cache = Some(CachedSecret {
                 secret: secret.clone(),
-                hash: current_hash,
             });
         }
         Ok(secret)

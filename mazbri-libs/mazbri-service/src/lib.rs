@@ -17,4 +17,5 @@ pub use middleware::{
     request_id_middleware,
 };
 pub use shutdown::{ShutdownHandle, create_shutdown_manager, wait_for_termination_signal};
+pub use tokio_util::sync::CancellationToken;
 pub use trace_layer::http_trace_layer;

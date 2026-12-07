@@ -1,6 +1,6 @@
 use super::super::analytics_handlers;
-use super::super::ops_changes_handlers;
 use super::super::ops_anomalies_handlers;
+use super::super::ops_changes_handlers;
 use super::super::ops_slo_handlers;
 use super::super::state::AppState;
 use axum::{
@@ -10,14 +10,6 @@ use axum::{
 
 fn metrics_and_ops_routes() -> Router<AppState> {
     Router::new()
-        .route(
-            "/tenants/{code}/analytics",
-            get(analytics_handlers::get_usage_analytics),
-        )
-        .route(
-            "/tenants/{code}/analytics/ratelimit",
-            get(analytics_handlers::get_ratelimit_analytics),
-        )
         .route(
             "/stats/ops/inventory",
             get(analytics_handlers::get_platform_inventory),

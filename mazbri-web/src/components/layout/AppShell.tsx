@@ -96,7 +96,7 @@ export function AppShell() {
   }, [isLocked]);
 
   useEffect(() => {
-    if (!isLogin) return;
+    if (!isLogin || isLocked) return;
     void useWatermarkStore
       .getState()
       .loadFromServer()
@@ -105,7 +105,7 @@ export function AppShell() {
       .getState()
       .refresh()
       .catch(() => undefined);
-  }, [isLogin]);
+  }, [isLogin, isLocked]);
 
   useEffect(() => {
     setMainScrolled(false);
@@ -150,9 +150,11 @@ export function AppShell() {
           )}
           <PageHeaderSlotContext.Provider value={headerSlotValue}>
             <div className="flex flex-col flex-1 min-h-0 min-w-0">
-              <Suspense fallback={<div className="flex flex-1 items-center justify-center py-12 text-xs text-muted-foreground">{t("layout.loading")}</div>}>
-                <Outlet />
-              </Suspense>
+              {!isLocked && (
+                <Suspense fallback={<div className="flex flex-1 items-center justify-center py-12 text-xs text-muted-foreground">{t("layout.loading")}</div>}>
+                  <Outlet />
+                </Suspense>
+              )}
             </div>
           </PageHeaderSlotContext.Provider>
         </main>

@@ -23,6 +23,7 @@ pub async fn first_login_change_password(
 ) -> Result<Response, ApiError> {
     let user_id = uuid::Uuid::parse_str(&claims.user_id)
         .map_err(|e| ApiError::internal(format!("Token 中的用户 ID 无效: {e}")))?;
+    let client_ip = extract_client_ip(&headers, Some(addr));
     let data = admin::first_login_change_password(admin::FirstLoginChangePasswordParams {
         db: &state.admin_db,
         redis: &state.redis,
@@ -34,9 +35,9 @@ pub async fn first_login_change_password(
         claims: &claims,
         user_id,
         req: &req,
+        client_ip: client_ip.as_deref(),
     })
     .await?;
-    let client_ip = extract_client_ip(&headers, Some(addr));
     state.audit.log(create_audit_log(
         user_id,
         AuditAction::PasswordChangeFirstLogin,
@@ -96,10 +97,18 @@ pub async fn change_password(
 ) -> Result<impl IntoResponse, ApiError> {
     let user_id = uuid::Uuid::parse_str(&claims.user_id)
         .map_err(|e| ApiError::internal(format!("Token 中的用户 ID 无效: {e}")))?;
-    let data = admin::change_password(&state.admin_db, &state.password_policy_cache, user_id, &req)
-        .await?;
-    crate::middleware::auth::invalidate_admin_subject_state(&state.redis, user_id).await;
     let client_ip = extract_client_ip(&headers, Some(addr));
+    let data = admin::change_password(admin::ChangePasswordParams {
+        db: &state.admin_db,
+        redis: &state.redis,
+        password_policy_cache: &state.password_policy_cache,
+        user_id,
+        sid: &claims.sid,
+        client_ip: client_ip.as_deref(),
+        req: &req,
+    })
+    .await?;
+    crate::middleware::auth::invalidate_admin_subject_state(&state.redis, user_id).await;
     state.audit.log(create_audit_log(
         user_id,
         AuditAction::PasswordChange,

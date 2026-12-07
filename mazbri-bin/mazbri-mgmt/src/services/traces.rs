@@ -9,6 +9,10 @@ use uuid::Uuid;
 
 /// 单次计费流水查询最多关联的请求数。
 const MAX_BILLING_REQUESTS: usize = 50;
+/// Trace 计费流水查询允许的最大时间窗跨度（秒，2 小时）。
+const MAX_BILLING_WINDOW_SECS: i64 = 7_200;
+/// 未传起止时间时默认回溯窗口（秒，1 小时；严禁回溯 7 天全扫）。
+const DEFAULT_BILLING_LOOKBACK_SECS: i64 = 3_600;
 
 /// `GET /stats/traces/search` 参数（原样转发给 analytics）。
 #[derive(Debug, Default, Deserialize)]
@@ -155,11 +159,17 @@ pub async fn dependencies(
     .await
 }
 
-/// `GET /stats/traces/billing` 参数：逗号分隔的 `request_id`。
+/// `GET /stats/traces/billing` 参数：逗号分隔的 `request_id`，可选 `tenant_ids`（UUID 列表）与 `[start, end]` Unix 秒窗口。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TraceBillingParams {
     pub request_ids: String,
+    #[serde(default)]
+    pub tenant_ids: Option<String>,
+    #[serde(default)]
+    pub start: Option<i64>,
+    #[serde(default)]
+    pub end: Option<i64>,
 }
 
 /// 一条请求的计费流水（outbox 事件与落账记录）。
@@ -204,42 +214,157 @@ fn parse_request_ids(raw: &str) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
+fn parse_tenant_ids(raw: Option<&str>) -> Result<Vec<Uuid>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let id = Uuid::parse_str(item).map_err(|_| format!("tenant_id 格式无效: {item}"))?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+        if out.len() > MAX_BILLING_REQUESTS {
+            return Err(format!("tenant_ids 最多 {MAX_BILLING_REQUESTS} 个"));
+        }
+    }
+    Ok(out)
+}
+
+fn resolve_billing_window(
+    start: Option<i64>,
+    end: Option<i64>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>), String> {
+    let (start_ts, end_ts) = match (start, end) {
+        (None, None) => {
+            let now_ts = now.timestamp();
+            (now_ts.saturating_sub(DEFAULT_BILLING_LOOKBACK_SECS), now_ts)
+        }
+        (Some(s), Some(e)) => (s, e),
+        (Some(s), None) => (s, s.saturating_add(DEFAULT_BILLING_LOOKBACK_SECS)),
+        (None, Some(e)) => (e.saturating_sub(DEFAULT_BILLING_LOOKBACK_SECS), e),
+    };
+    if end_ts <= start_ts {
+        return Err("end 必须大于 start".to_string());
+    }
+    if end_ts.saturating_sub(start_ts) > MAX_BILLING_WINDOW_SECS {
+        return Err(format!(
+            "查询时间窗跨度不能超过 {MAX_BILLING_WINDOW_SECS} 秒"
+        ));
+    }
+    let start_dt = chrono::DateTime::<chrono::Utc>::from_timestamp(start_ts, 0)
+        .ok_or_else(|| "start 时间戳无效".to_string())?;
+    let end_dt = chrono::DateTime::<chrono::Utc>::from_timestamp(end_ts, 0)
+        .ok_or_else(|| "end 时间戳无效".to_string())?;
+    Ok((start_dt, end_dt))
+}
+
+const TRACE_BILLING_SQL_WITH_TENANTS: &str = "SELECT * FROM ( \
+    SELECT COALESCE(r.request_id, o.request_id) AS request_id, \
+           COALESCE(r.event_id, o.event_id) AS event_id, \
+           COALESCE(o.status::text, 'processed') AS outbox_status, \
+           COALESCE(o.retry_count, 0) AS retry_count, \
+           o.error_message, o.trace_parent, \
+           COALESCE(o.created_at, r.recorded_at) AS created_at, \
+           COALESCE(o.processed_at, r.recorded_at) AS processed_at, \
+           r.id AS usage_record_id, COALESCE(r.product_id, o.product_id) AS product_id, \
+           r.billable_units, r.billable_amount::text AS billable_amount, \
+           r.charge_status, r.charged_at, r.recorded_at \
+    FROM usage_records r \
+    LEFT JOIN usage_outbox o ON o.event_id = r.event_id \
+    WHERE r.tenant_id = ANY($4) \
+      AND r.recorded_at >= $2 AND r.recorded_at <= $3 \
+      AND r.request_id = ANY($1) \
+    UNION ALL \
+    SELECT o.request_id, o.event_id, o.status::text AS outbox_status, \
+           o.retry_count, o.error_message, o.trace_parent, \
+           o.created_at, o.processed_at, \
+           NULL::bigint AS usage_record_id, o.product_id, \
+           o.billable_units, o.billable_amount::text AS billable_amount, \
+           NULL::varchar AS charge_status, NULL::timestamptz AS charged_at, \
+           NULL::timestamptz AS recorded_at \
+    FROM usage_outbox o \
+    WHERE o.request_id = ANY($1) \
+      AND NOT EXISTS ( \
+          SELECT 1 FROM usage_records r \
+          WHERE r.recorded_at >= $2 - INTERVAL '24 hours' \
+            AND r.recorded_at <= $3 + INTERVAL '24 hours' \
+            AND r.event_id = o.event_id \
+      ) \
+ ) combined ORDER BY created_at";
+
+const TRACE_BILLING_SQL_WITHOUT_TENANTS: &str = "SELECT * FROM ( \
+    SELECT COALESCE(r.request_id, o.request_id) AS request_id, \
+           COALESCE(r.event_id, o.event_id) AS event_id, \
+           COALESCE(o.status::text, 'processed') AS outbox_status, \
+           COALESCE(o.retry_count, 0) AS retry_count, \
+           o.error_message, o.trace_parent, \
+           COALESCE(o.created_at, r.recorded_at) AS created_at, \
+           COALESCE(o.processed_at, r.recorded_at) AS processed_at, \
+           r.id AS usage_record_id, COALESCE(r.product_id, o.product_id) AS product_id, \
+           r.billable_units, r.billable_amount::text AS billable_amount, \
+           r.charge_status, r.charged_at, r.recorded_at \
+    FROM usage_records r \
+    LEFT JOIN usage_outbox o ON o.event_id = r.event_id \
+    WHERE r.recorded_at >= $2 AND r.recorded_at <= $3 \
+      AND r.request_id = ANY($1) \
+    UNION ALL \
+    SELECT o.request_id, o.event_id, o.status::text AS outbox_status, \
+           o.retry_count, o.error_message, o.trace_parent, \
+           o.created_at, o.processed_at, \
+           NULL::bigint AS usage_record_id, o.product_id, \
+           o.billable_units, o.billable_amount::text AS billable_amount, \
+           NULL::varchar AS charge_status, NULL::timestamptz AS charged_at, \
+           NULL::timestamptz AS recorded_at \
+    FROM usage_outbox o \
+    WHERE o.request_id = ANY($1) \
+      AND NOT EXISTS ( \
+          SELECT 1 FROM usage_records r \
+          WHERE r.recorded_at >= $2 - INTERVAL '24 hours' \
+            AND r.recorded_at <= $3 + INTERVAL '24 hours' \
+            AND r.event_id = o.event_id \
+      ) \
+ ) combined ORDER BY created_at";
+
+const fn build_trace_billing_sql(has_tenant_ids: bool) -> &'static str {
+    if has_tenant_ids {
+        TRACE_BILLING_SQL_WITH_TENANTS
+    } else {
+        TRACE_BILLING_SQL_WITHOUT_TENANTS
+    }
+}
+
 pub async fn billing(pool: &PgPool, params: &TraceBillingParams) -> axum::response::Response {
     let ids = match parse_request_ids(&params.request_ids) {
         Ok(ids) => ids,
         Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e),
     };
-    let rows = sqlx::query_as::<_, TraceBillingRow>(
-        "SELECT * FROM ( \
-            SELECT COALESCE(r.request_id, o.request_id) AS request_id, \
-                   COALESCE(r.event_id, o.event_id) AS event_id, \
-                   COALESCE(o.status::text, 'processed') AS outbox_status, \
-                   COALESCE(o.retry_count, 0) AS retry_count, \
-                   o.error_message, o.trace_parent, \
-                   COALESCE(o.created_at, r.recorded_at) AS created_at, \
-                   COALESCE(o.processed_at, r.recorded_at) AS processed_at, \
-                   r.id AS usage_record_id, COALESCE(r.product_id, o.product_id) AS product_id, \
-                   r.billable_units, r.billable_amount::text AS billable_amount, \
-                   r.charge_status, r.charged_at, r.recorded_at \
-            FROM usage_records r \
-            LEFT JOIN usage_outbox o ON o.event_id = r.event_id \
-            WHERE r.request_id = ANY($1) \
-            UNION ALL \
-            SELECT o.request_id, o.event_id, o.status::text AS outbox_status, \
-                   o.retry_count, o.error_message, o.trace_parent, \
-                   o.created_at, o.processed_at, \
-                   NULL::bigint AS usage_record_id, o.product_id, \
-                   o.billable_units, o.billable_amount::text AS billable_amount, \
-                   NULL::varchar AS charge_status, NULL::timestamptz AS charged_at, \
-                   NULL::timestamptz AS recorded_at \
-            FROM usage_outbox o \
-            WHERE o.request_id = ANY($1) \
-              AND NOT EXISTS (SELECT 1 FROM usage_records r WHERE r.event_id = o.event_id) \
-         ) combined ORDER BY created_at",
-    )
-    .bind(&ids)
-    .fetch_all(pool)
-    .await;
+    let tenant_ids = match parse_tenant_ids(params.tenant_ids.as_deref()) {
+        Ok(ids) => ids,
+        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e),
+    };
+    let (win_start, win_end) =
+        match resolve_billing_window(params.start, params.end, chrono::Utc::now()) {
+            Ok(window) => window,
+            Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e),
+        };
+    let rows = if tenant_ids.is_empty() {
+        sqlx::query_as::<_, TraceBillingRow>(build_trace_billing_sql(false))
+            .bind(&ids)
+            .bind(win_start)
+            .bind(win_end)
+            .fetch_all(pool)
+            .await
+    } else {
+        sqlx::query_as::<_, TraceBillingRow>(build_trace_billing_sql(true))
+            .bind(&ids)
+            .bind(win_start)
+            .bind(win_end)
+            .bind(&tenant_ids)
+            .fetch_all(pool)
+            .await
+    };
     match rows {
         Ok(rows) => ApiResponse::ok(rows).into_response(),
         Err(e) => {
@@ -293,5 +418,33 @@ mod tests {
         assert_eq!(ok.len(), 2);
         let many = vec!["23222057-38d7-48ed-be6c-22e7eefa9add"; MAX_BILLING_REQUESTS + 1].join(",");
         assert!(parse_request_ids(&many).is_err());
+    }
+
+    #[test]
+    fn tenant_ids_and_window_are_validated_and_bounded() {
+        let tid = Uuid::nil().to_string();
+        assert_eq!(parse_tenant_ids(None).expect("none"), Vec::<Uuid>::new());
+        assert_eq!(
+            parse_tenant_ids(Some(&format!("{tid}, {tid}")))
+                .expect("dedup")
+                .len(),
+            1
+        );
+        assert!(parse_tenant_ids(Some("not-a-uuid")).is_err());
+
+        let now = chrono::DateTime::<chrono::Utc>::from_timestamp(1_700_000_000, 0).expect("ts");
+        let (s, e) = resolve_billing_window(None, None, now).expect("default 1h");
+        assert_eq!(e.timestamp() - s.timestamp(), DEFAULT_BILLING_LOOKBACK_SECS);
+
+        assert!(resolve_billing_window(Some(1000), Some(1000 + 7200), now).is_ok());
+        assert!(resolve_billing_window(Some(1000), Some(1000 + 7201), now).is_err());
+        assert!(resolve_billing_window(Some(2000), Some(1000), now).is_err());
+
+        let with_tenants = build_trace_billing_sql(true);
+        assert!(with_tenants.contains("r.tenant_id = ANY($4)"));
+        assert!(with_tenants.contains("INTERVAL '24 hours'"));
+        let without_tenants = build_trace_billing_sql(false);
+        assert!(!without_tenants.contains("r.tenant_id = ANY($4)"));
+        assert!(without_tenants.contains("r.recorded_at >= $2 AND r.recorded_at <= $3"));
     }
 }

@@ -9,7 +9,7 @@ import {
   invalidationToApi,
   parseEqualsText,
   validateInvalidation,
-} from "../authInvalidation";
+} from "@/utils/authInvalidation";
 import { sanitizeAuthSpec } from "../authMatrix";
 
 test("round-trips api json", () => {

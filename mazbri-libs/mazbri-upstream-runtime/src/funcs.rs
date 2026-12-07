@@ -21,7 +21,6 @@ pub fn nonce(len: usize) -> String {
         .collect()
 }
 
-
 pub fn basic_b64(id: &str, secret: &str) -> String {
     STANDARD.encode(format!("{id}:{secret}").as_bytes())
 }

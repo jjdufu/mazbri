@@ -360,15 +360,14 @@ impl ManagedCertHandle {
     ///
     /// # Errors
     ///
-    /// 证书或私钥 PEM 非法时返回错误（旧证书保持不变）。
+    /// 证书、私钥或 CA 证书 PEM 非法时返回错误（旧证书与旧 CA 保持不变）。
     pub async fn update_certificate(&self, cert: ManagedCertificate) -> TlsResult<()> {
+        validate_ca_cert_pem(&cert.ca_cert_pem)?;
         let ck = build_certified_key(&cert.cert_pem, &cert.key_pem)?;
         let ts = cert.expires_at.timestamp();
-        let ca = (!cert.ca_cert_pem.trim().is_empty()).then(|| Arc::new(cert.ca_cert_pem.clone()));
+        let ca = Arc::new(cert.ca_cert_pem.clone());
         self.certified_key.store(Some(ck));
-        if ca.is_some() {
-            self.ca_cert_pem.store(ca);
-        }
+        self.ca_cert_pem.store(Some(ca));
         *self.cert.write().await = Some(cert);
         self.expires_at_unix.store(ts, Ordering::Release);
         Ok(())
@@ -545,6 +544,37 @@ pub struct CertExpiryInfo {
 pub struct RenewalTaskHandle {
     handle: tokio::task::JoinHandle<()>,
     shutdown_tx: oneshot::Sender<()>,
+}
+
+fn validate_ca_cert_pem(ca_cert_pem: &str) -> TlsResult<()> {
+    let trimmed = ca_cert_pem.trim();
+    if trimmed.is_empty() {
+        return Err(TlsError::InvalidCertificate(
+            "CA certificate PEM must not be empty".to_string(),
+        ));
+    }
+    let mut reader = std::io::BufReader::new(trimmed.as_bytes());
+    let mut valid_count = 0usize;
+    for cert_res in rustls_pemfile::certs(&mut reader) {
+        let cert_der = cert_res.map_err(|e| {
+            TlsError::InvalidCertificate(format!("Failed to parse CA certificate PEM: {e}"))
+        })?;
+        let (_, x509) = x509_parser::parse_x509_certificate(cert_der.as_ref()).map_err(|e| {
+            TlsError::InvalidCertificate(format!("Invalid X.509 CA certificate: {e}"))
+        })?;
+        if !x509.is_ca() {
+            return Err(TlsError::InvalidCertificate(
+                "Certificate in ca_cert_pem is not a CA certificate".to_string(),
+            ));
+        }
+        valid_count += 1;
+    }
+    if valid_count == 0 {
+        return Err(TlsError::InvalidCertificate(
+            "No X.509 CA certificate found in ca_cert_pem".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn decode_hex_nibble(byte: u8) -> Option<u8> {

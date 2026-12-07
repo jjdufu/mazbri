@@ -45,9 +45,13 @@ node_modules/
 dist/
 
 # Web App (mazbri-web) specific
-./mazbri-web/node_modules
-./mazbri-web/pnpm-lock.yaml
 mazbri-web/coverage/
+
+# Local secrets and keys
+.env.local
+.env.*.local
+*.pem
+*.key
 
 # Project / Runtime Specific
 *.local

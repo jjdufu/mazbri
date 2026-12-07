@@ -13,7 +13,7 @@ use crate::audit::{ActorMode, CertAudit, CertAuditConfig};
 use crate::auth::AuthState;
 use crate::base_authorization_service::BaseAuthorizationState;
 use crate::config_center::ConfigRepository;
-use crate::db::CertificateRepository;
+use crate::db::{CertificateRepository, RevocationCache};
 use crate::node_registry::NodeRegistryRepository;
 use crate::san::{EnvSource, SanConfig, SanMode, SanPolicy};
 use crate::server::{AppState, create_app};
@@ -60,6 +60,7 @@ fn build_app(scope_mode: ScopeMode, actor_mode: ActorMode) -> axum::Router {
         base_authorization: Arc::new(BaseAuthorizationState::new(repo.clone())),
         auth_state: Arc::new(AuthState::new(tokens, scope_mode)),
         repo,
+        revocation_cache: Arc::new(RevocationCache::new()),
         node_repo: Arc::new(NodeRegistryRepository::new(Arc::clone(&pool))),
         config_repo: Arc::new(ConfigRepository::new(pool)),
         san_policy: Arc::new(san),
@@ -142,6 +143,18 @@ async fn identifies_master_derived_and_previous_tokens() {
         !denied(status, &body),
         "previous derived token: {status} {body}"
     );
+}
+
+async fn assert_enforce_cases(app: &axum::Router, cases: &[(&str, &str, &str, bool)]) {
+    for &(method, uri, bearer, expect_deny) in cases {
+        let (status, body) = call(app, request(method, uri, Some(bearer), b"")).await;
+        assert_eq!(
+            denied(status, &body),
+            expect_deny,
+            "{method} {uri} caller-token-prefix {} => {status} {body}",
+            &bearer[..8.min(bearer.len())]
+        );
+    }
 }
 
 #[tokio::test]
@@ -229,17 +242,12 @@ async fn enforce_matrix_and_matched_path_distinguishes_search() {
             false,
         ),
     ];
-    for (method, uri, bearer, expect_deny) in cases {
-        let (status, body) = call(&app, request(method, uri, Some(bearer), b"")).await;
-        assert_eq!(
-            denied(status, &body),
-            expect_deny,
-            "{method} {uri} caller-token-prefix {} => {status} {body}",
-            &bearer[..8.min(bearer.len())]
-        );
-    }
-    let (subjects_status, subjects_body) =
-        call(&app, request("GET", "/certificates/subjects", Some(MASTER), b"")).await;
+    assert_enforce_cases(&app, &cases).await;
+    let (subjects_status, subjects_body) = call(
+        &app,
+        request("GET", "/certificates/subjects", Some(MASTER), b""),
+    )
+    .await;
     assert_ne!(
         subjects_status,
         StatusCode::BAD_REQUEST,
@@ -279,22 +287,16 @@ async fn enforce_matrix_covers_keyring_and_revoked_serials() {
             auth.as_str(),
             true,
         ),
-        (
-            "GET",
-            "/certificates/revoked-serials",
-            auth.as_str(),
-            false,
-        ),
-        (
-            "GET",
-            "/certificates/revoked-serials",
-            wait.as_str(),
-            true,
-        ),
+        ("GET", "/certificates/revoked-serials", auth.as_str(), false),
+        ("GET", "/certificates/revoked-serials", wait.as_str(), true),
     ];
     for (method, uri, bearer, expect_deny) in cases {
         let (status, body) = call(&app, request(method, uri, Some(bearer), b"")).await;
-        assert_eq!(denied(status, &body), expect_deny, "{method} {uri} => {status} {body}");
+        assert_eq!(
+            denied(status, &body),
+            expect_deny,
+            "{method} {uri} => {status} {body}"
+        );
     }
 }
 
@@ -520,33 +522,24 @@ async fn strict_owner_exemption_forces_owner_enforcement() {
     assert_eq!(body, "audit/audit");
 }
 
-/// 未配置 v1 公钥时，结构完整的 v1 声明按"无法验证"处理（等同缺少声明），
-/// 不是无效声明：服务续期仍可凭归属豁免通过，mgmt-only 的撤销仍要求有效声明。
+/// 已退役的 v1. 声明按畸形声明直接拒绝，不再兼容。
 #[tokio::test]
-async fn v1_claim_without_key_is_unverifiable_not_trusted() {
+async fn legacy_v1_claim_is_rejected_as_malformed() {
     let gateway = token("mazbri-gateway");
     let claim = unverifiable_v1_claim();
     let app = probe_app(ScopeMode::Audit, ActorMode::Strict);
-    let (status, body) = call(
-        &app,
-        with_actor(
-            request("POST", &format!("/renew/{CERT_ID}"), Some(&gateway), b""),
-            &claim,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, "audit/enforce");
-    let (status, body) = call(
-        &app,
-        with_actor(
-            request("POST", &format!("/revoke/{CERT_ID}"), Some(MASTER), b""),
-            &claim,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert!(body.contains("actor_unverifiable"), "{body}");
+    for (uri, bearer) in [
+        (format!("/renew/{CERT_ID}"), gateway.as_str()),
+        (format!("/revoke/{CERT_ID}"), MASTER),
+    ] {
+        let (status, body) = call(
+            &app,
+            with_actor(request("POST", &uri, Some(bearer), b""), &claim),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {body}");
+        assert!(body.contains("actor_malformed"), "{uri}: {body}");
+    }
 }
 
 /// 认证层被挂到 fallback 上（拿不到 `MatchedPath`）时不能放行越权：
@@ -616,14 +609,33 @@ fn authorization_paths_do_not_rewrite_tokens() {
 }
 
 #[tokio::test]
-async fn batch_delete_endpoint_is_retired() {
+async fn retired_config_tag_and_category_endpoints_return_404() {
     let app = build_app(ScopeMode::Enforce, ActorMode::Lenient);
-    let (status, _) = call(
-        &app,
-        request("POST", "/configs/batch/delete", Some(MASTER), b"{}"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    for (method, uri) in [
+        ("POST", "/configs/batch/delete"),
+        ("POST", "/configs/batch/update"),
+        ("POST", "/configs/mazbri-gateway/tags"),
+        ("DELETE", "/configs/mazbri-gateway/tags"),
+        ("PUT", "/configs/mazbri-gateway/category"),
+        ("GET", "/tags"),
+        ("POST", "/tags"),
+        ("GET", "/tags/00000000-0000-0000-0000-000000000001"),
+        ("PUT", "/tags/00000000-0000-0000-0000-000000000001"),
+        ("DELETE", "/tags/00000000-0000-0000-0000-000000000001"),
+        ("GET", "/categories"),
+        ("POST", "/categories"),
+        ("GET", "/categories/flat"),
+        ("GET", "/categories/00000000-0000-0000-0000-000000000001"),
+        ("PUT", "/categories/00000000-0000-0000-0000-000000000001"),
+        ("DELETE", "/categories/00000000-0000-0000-0000-000000000001"),
+    ] {
+        let (status, body) = call(&app, request(method, uri, Some(MASTER), b"{}")).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{method} {uri} should be 404: {body}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -799,11 +811,8 @@ async fn pagination_validity_and_node_health_url_boundaries_return_400() {
         &br#"{"validity_days":3651}"#[..],
         &br#"{"validity_days":9223372036854775807}"#[..],
     ] {
-        let (status, body) = call(
-            &app,
-            request("POST", &renew_uri, Some(&gateway), bad_renew),
-        )
-        .await;
+        let (status, body) =
+            call(&app, request("POST", &renew_uri, Some(&gateway), bad_renew)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
 

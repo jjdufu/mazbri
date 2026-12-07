@@ -292,16 +292,21 @@ function CalendarMonthView({
 
 interface CalendarShortcutFooterProps {
   activeQuick: FooterQuickKey | null;
+  includeNow?: boolean;
   onSelectQuick: (key: FooterQuickKey, durationMs: number) => void;
   onApply: () => void;
 }
 
 function CalendarShortcutFooter({
   activeQuick,
+  includeNow = true,
   onSelectQuick,
   onApply,
 }: CalendarShortcutFooterProps) {
   const { tx } = useUiTx();
+  const options = includeNow
+    ? FOOTER_QUICK_OPTIONS
+    : FOOTER_QUICK_OPTIONS.filter((opt) => opt.key !== "now");
   return (
     <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
       <div
@@ -309,7 +314,7 @@ function CalendarShortcutFooter({
         aria-label={tx("快捷时间", "Quick shortcuts")}
         className="inline-flex items-center gap-0.5 text-[11px] font-mono-tech tabular-nums select-none"
       >
-        {FOOTER_QUICK_OPTIONS.map((opt, idx) => {
+        {options.map((opt, idx) => {
           const isActive = activeQuick === opt.key;
           return (
             <React.Fragment key={opt.key}>
@@ -462,7 +467,7 @@ export function DateRangePicker({
 
   const handleSelectQuick = (key: FooterQuickKey, durationMs: number) => {
     const now = Date.now();
-    const startMs = key === "now" ? now : now - durationMs;
+    const startMs = now - durationMs;
     const sFull = formatDateTime(startMs);
     const eFull = formatDateTime(now);
     const sYmd = sFull.slice(0, 10);
@@ -691,6 +696,7 @@ export function DateRangePicker({
 
       <CalendarShortcutFooter
         activeQuick={activeQuick}
+        includeNow={false}
         onSelectQuick={handleSelectQuick}
         onApply={handleApply}
       />

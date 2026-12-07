@@ -200,6 +200,64 @@ pub async fn list_all_keys(pool: &PgPool) -> Result<Vec<TenantCryptoKeyRow>, sql
     .await
 }
 
+/// 批量写入租户密钥审计事件（`UNNEST` 单语句，避免逐行往返）。
+///
+/// # Errors
+///
+/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+pub async fn log_key_events_batch(
+    pool: &PgPool,
+    tenant_ids: &[uuid::Uuid],
+    key_ids: &[Option<uuid::Uuid>],
+    event_type: &str,
+    actor_id: uuid::Uuid,
+    details: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    if tenant_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        r"
+        INSERT INTO tenant_crypto_key_events (
+            tenant_id, key_id, event_type, actor_type, actor_id, details
+        )
+        SELECT t.tenant_id, t.key_id, $3, 'admin', $4, $5
+        FROM UNNEST($1::uuid[], $2::uuid[]) AS t(tenant_id, key_id)
+        ",
+    )
+    .bind(tenant_ids)
+    .bind(key_ids)
+    .bind(event_type)
+    .bind(actor_id)
+    .bind(details)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 按主键游标分批读取租户主密钥，避免全表一次性载入内存。
+///
+/// # Errors
+///
+/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+pub async fn list_keys_batch(
+    pool: &PgPool,
+    after_id: Option<uuid::Uuid>,
+    limit: i64,
+) -> Result<Vec<TenantCryptoKeyRow>, sqlx::Error> {
+    sqlx::query_as::<_, TenantCryptoKeyRow>(concat!(
+        "SELECT ",
+        key_returning!(),
+        " FROM tenant_crypto_keys WHERE ($1::uuid IS NULL OR id > $1) ORDER BY id ASC LIMIT $2"
+    ))
+    .bind(after_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// 导出最近 90 天内最多 10000 条密钥审计事件。
+///
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -211,7 +269,9 @@ pub async fn list_all_key_events(
         SELECT id, tenant_id, key_id, event_type, actor_type, actor_id,
             request_id, details, created_at
         FROM tenant_crypto_key_events
-        ORDER BY tenant_id, created_at
+        WHERE created_at >= NOW() - INTERVAL '90 days'
+        ORDER BY created_at DESC, id DESC
+        LIMIT 10000
         ",
     )
     .fetch_all(pool)

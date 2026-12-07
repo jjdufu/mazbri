@@ -3,12 +3,93 @@ use super::models::{
     CertificateSummaryRow,
 };
 use crate::error::{CertError, CertResult};
+use arc_swap::ArcSwap;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// 内存中已吊销证书序列号快照，供心跳与查询 O(1) 无锁读取。
+#[derive(Debug, Clone)]
+pub struct RevocationSnapshot {
+    pub digest: String,
+    pub serials: Vec<String>,
+}
+
+impl Default for RevocationSnapshot {
+    fn default() -> Self {
+        Self {
+            digest: hex::encode(Sha256::digest(b"")),
+            serials: Vec::new(),
+        }
+    }
+}
+
+/// 基于 `ArcSwap` 的吊销序列号快照缓存。
+pub struct RevocationCache {
+    snapshot: ArcSwap<RevocationSnapshot>,
+}
+
+impl Default for RevocationCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RevocationCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            snapshot: ArcSwap::from_pointee(RevocationSnapshot::default()),
+        }
+    }
+
+    #[must_use]
+    pub fn load(&self) -> Arc<RevocationSnapshot> {
+        self.snapshot.load_full()
+    }
+
+    #[must_use]
+    pub fn digest(&self) -> String {
+        self.snapshot.load().digest.clone()
+    }
+
+    /// 从数据库重新加载已吊销序列号快照并原子替换。
+    ///
+    /// # Errors
+    ///
+    /// 数据库查询失败时返回错误。
+    pub async fn refresh(
+        &self,
+        repo: &CertificateRepository,
+    ) -> CertResult<Arc<RevocationSnapshot>> {
+        let (digest, serials) = repo.list_revoked_serials_hex().await?;
+        let next = Arc::new(RevocationSnapshot { digest, serials });
+        self.snapshot.store(Arc::clone(&next));
+        Ok(next)
+    }
+}
+
+/// 根据规范化证书主体名计算事务级咨询锁键（SHA-256 前 8 字节）。
+#[must_use]
+pub fn subject_advisory_lock_key(subject: &str) -> i64 {
+    let normalized = subject.trim().to_ascii_lowercase();
+    let digest = Sha256::digest(normalized.as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    i64::from_be_bytes(bytes)
+}
+
+fn extract_cert_serial_hex(pem: &str) -> Result<String, String> {
+    let (_, pem_obj) = x509_parser::pem::parse_x509_pem(pem.as_bytes())
+        .map_err(|e| format!("invalid PEM: {e}"))?;
+    let (_, cert) = x509_parser::parse_x509_certificate(&pem_obj.contents)
+        .map_err(|e| format!("invalid X.509 cert: {e}"))?;
+    let norm = mazbri_tls::normalize_serial_bytes(cert.raw_serial());
+    Ok(hex::encode(norm))
+}
 
 /// Structured list filter (List Query JSON shape).
 #[derive(Debug, Clone, Deserialize)]
@@ -38,36 +119,55 @@ impl CertificateRepository {
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn create_certificate(
+    pub async fn create_certificate_with_subject_lock<F>(
         &self,
         subject: &str,
-        cert_pem: &str,
-        key_pem: &str,
-        expires_at: DateTime<Utc>,
         dns_names: &[String],
         created_by_ip: Option<std::net::IpAddr>,
-    ) -> CertResult<CertificateRecord> {
-        let fingerprint = compute_cert_fingerprint(cert_pem)
+        build_cert: F,
+    ) -> CertResult<CertificateRecord>
+    where
+        F: FnOnce() -> CertResult<(String, String, DateTime<Utc>)>,
+    {
+        let mut tx = self.db.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(subject_advisory_lock_key(subject))
+            .execute(&mut *tx)
+            .await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM certificates WHERE subject = $1 AND revoked = false AND expires_at > NOW())",
+        )
+        .bind(subject)
+        .fetch_one(&mut *tx)
+        .await?;
+        if exists {
+            return Err(CertError::InvalidSubject(format!(
+                "'{subject}' 的证书已存在"
+            )));
+        }
+        let (cert_pem, key_pem, expires_at) = build_cert()?;
+        let fingerprint = compute_cert_fingerprint(&cert_pem)
             .map_err(|e| CertError::VerificationFailed(e.clone()))?;
-        let record = sqlx::query_as::<
-            _,
-            CertificateRecord,
-        >(
-                r"
-            INSERT INTO certificates (subject, cert_pem, key_pem, expires_at, dns_names, created_by_ip, fingerprint)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+        let serial_hex = extract_cert_serial_hex(&cert_pem)
+            .map_err(|e| CertError::VerificationFailed(e.clone()))?;
+        let record = sqlx::query_as::<_, CertificateRecord>(
+            r"
+            INSERT INTO certificates (subject, cert_pem, key_pem, expires_at, dns_names, created_by_ip, fingerprint, serial_hex)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING *
             ",
-            )
-            .bind(subject)
-            .bind(cert_pem)
-            .bind(key_pem)
-            .bind(expires_at)
-            .bind(dns_names)
-            .bind(created_by_ip)
-            .bind(&fingerprint)
-            .fetch_one(&*self.db)
-            .await?;
+        )
+        .bind(subject)
+        .bind(&cert_pem)
+        .bind(&key_pem)
+        .bind(expires_at)
+        .bind(dns_names)
+        .bind(created_by_ip)
+        .bind(&fingerprint)
+        .bind(&serial_hex)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(record)
     }
     /// # Errors
@@ -109,12 +209,15 @@ impl CertificateRepository {
         .await?;
         Ok(exists)
     }
+    /// 同事务归档未到期旧证书序列号、更新新证书并同步 `auto_renewal_config` 续期时间戳。
+    ///
     /// # Errors
     ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn update_certificate(
+    /// 证书不存在、已吊销或数据库事务失败时返回错误。
+    pub async fn renew_certificate_tx(
         &self,
         id: Uuid,
+        now: DateTime<Utc>,
         cert_pem: &str,
         key_pem: &str,
         expires_at: DateTime<Utc>,
@@ -122,11 +225,44 @@ impl CertificateRepository {
     ) -> CertResult<CertificateRecord> {
         let fingerprint =
             compute_cert_fingerprint(cert_pem).map_err(CertError::VerificationFailed)?;
+        let new_serial_hex =
+            extract_cert_serial_hex(cert_pem).map_err(CertError::VerificationFailed)?;
+        let mut tx = self.db.begin().await?;
+        let existing = sqlx::query_as::<_, CertificateRecord>(
+            "SELECT * FROM certificates WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| CertError::NotFound(id.to_string()))?;
+        if existing.revoked {
+            return Err(CertError::AlreadyRevoked(id.to_string()));
+        }
+        if existing.expires_at > now
+            && let Some(old_serial_hex) = existing
+                .serial_hex
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| extract_cert_serial_hex(&existing.cert_pem).ok())
+        {
+            sqlx::query(
+                r"
+                INSERT INTO certificate_serial_history (certificate_id, serial_hex, expires_at)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (certificate_id, serial_hex) DO NOTHING
+                ",
+            )
+            .bind(id)
+            .bind(old_serial_hex)
+            .bind(existing.expires_at)
+            .execute(&mut *tx)
+            .await?;
+        }
         let record = sqlx::query_as::<_, CertificateRecord>(
             r"
             UPDATE certificates
             SET cert_pem = $2, key_pem = $3, expires_at = $4, dns_names = $5,
-                fingerprint = $6, renewal_count = renewal_count + 1, updated_at = NOW()
+                fingerprint = $6, serial_hex = $7, renewal_count = renewal_count + 1, updated_at = NOW()
             WHERE id = $1 AND revoked = false
             RETURNING *
             ",
@@ -137,9 +273,28 @@ impl CertificateRepository {
         .bind(expires_at)
         .bind(dns_names)
         .bind(&fingerprint)
-        .fetch_optional(&*self.db)
+        .bind(&new_serial_hex)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| CertError::NotFound(id.to_string()))?;
+        sqlx::query(
+            r"
+            UPDATE auto_renewal_config
+            SET last_renewal_at = $2,
+                next_renewal_at = CASE
+                    WHEN enabled THEN $3 - make_interval(days => threshold_days)
+                    ELSE NULL
+                END,
+                updated_at = NOW()
+            WHERE certificate_id = $1
+            ",
+        )
+        .bind(id)
+        .bind(now)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(record)
     }
     /// # Errors
@@ -190,26 +345,40 @@ impl CertificateRepository {
             .await?;
         Ok(records.into_iter().map(CertificateSummary::from).collect())
     }
-    /// 返回全部已吊销证书的规范化正整数序列号（小写十六进制升序去重）及其 SHA-256 摘要。
+    /// 返回全部已吊销证书（含未到期历史序列号）的规范化正整数序列号（小写十六进制升序去重）及其 SHA-256 摘要。
     ///
     /// # Errors
     ///
     /// 数据库查询失败时返回错误。
     pub async fn list_revoked_serials_hex(&self) -> CertResult<(String, Vec<String>)> {
-        let pems = sqlx::query_scalar::<_, String>(
-            "SELECT cert_pem FROM certificates WHERE revoked = true ORDER BY id",
+        let rows = sqlx::query(
+            "SELECT serial_hex, cert_pem FROM certificates WHERE revoked = true ORDER BY id",
         )
         .fetch_all(&*self.db)
         .await?;
-        let mut serials = Vec::with_capacity(pems.len());
-        for pem in &pems {
-            if let Ok((_, pem_obj)) = x509_parser::pem::parse_x509_pem(pem.as_bytes())
-                && let Ok((_, cert)) = x509_parser::parse_x509_certificate(&pem_obj.contents)
-            {
-                let norm = mazbri_tls::normalize_serial_bytes(cert.raw_serial());
-                serials.push(hex::encode(norm));
+        let history_serials = sqlx::query_scalar::<_, String>(
+            r"
+            SELECT h.serial_hex
+            FROM certificate_serial_history h
+            INNER JOIN certificates c ON c.id = h.certificate_id
+            WHERE c.revoked = true AND h.expires_at > NOW()
+            ",
+        )
+        .fetch_all(&*self.db)
+        .await?;
+        let mut serials = Vec::with_capacity(rows.len() + history_serials.len());
+        for row in rows {
+            let serial_opt: Option<String> = row.try_get("serial_hex")?;
+            if let Some(serial) = serial_opt.filter(|s| !s.trim().is_empty()) {
+                serials.push(serial);
+            } else {
+                let pem: String = row.try_get("cert_pem")?;
+                if let Ok(serial) = extract_cert_serial_hex(&pem) {
+                    serials.push(serial);
+                }
             }
         }
+        serials.extend(history_serials);
         serials.sort_unstable();
         serials.dedup();
         let digest = hex::encode(Sha256::digest(serials.join("\n").as_bytes()));
@@ -669,7 +838,9 @@ mod tests {
         }))
         .expect("ca");
         let sans = vec!["mazbri-gateway".to_string()];
-        let (first_pem, _) = ca.issue_certificate("mazbri-gateway", &sans).expect("first");
+        let (first_pem, _) = ca
+            .issue_certificate("mazbri-gateway", &sans)
+            .expect("first");
         let (renewed_pem, _) = ca
             .issue_certificate("mazbri-gateway", &sans)
             .expect("renewed");
@@ -677,6 +848,9 @@ mod tests {
         let fp2 = compute_cert_fingerprint(&renewed_pem).expect("fp2");
         assert_eq!(fp1.len(), 32);
         assert_eq!(fp2.len(), 32);
-        assert_ne!(fp1, fp2, "renewed certificate must have updated fingerprint");
+        assert_ne!(
+            fp1, fp2,
+            "renewed certificate must have updated fingerprint"
+        );
     }
 }

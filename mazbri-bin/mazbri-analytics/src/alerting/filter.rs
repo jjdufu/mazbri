@@ -45,10 +45,14 @@ pub fn matchers_match(matchers: &Value, labels: &BTreeMap<String, String>) -> bo
 
 /// 当前时刻是否落在静默窗且标签匹配。
 #[must_use]
-pub fn is_silenced(silences: &[Silence], labels: &BTreeMap<String, String>, now: DateTime<Utc>) -> bool {
-    silences.iter().any(|s| {
-        now >= s.starts_at && now < s.ends_at && matchers_match(&s.matchers, labels)
-    })
+pub fn is_silenced(
+    silences: &[Silence],
+    labels: &BTreeMap<String, String>,
+    now: DateTime<Utc>,
+) -> bool {
+    silences
+        .iter()
+        .any(|s| now >= s.starts_at && now < s.ends_at && matchers_match(&s.matchers, labels))
 }
 
 /// 若存在匹配 `source_matchers` 的其他活跃源（排除目标事件自身），且目标标签匹配 `target_matchers`，
@@ -71,13 +75,14 @@ pub fn is_inhibited(
             if !matchers_match(&rule.source_matchers, &src.labels) {
                 continue;
             }
-            let equal_ok = rule.equal_labels.iter().all(|key| {
-                match (src.labels.get(key), target.get(key)) {
-                    (Some(a), Some(b)) => a == b,
-                    (None, None) => true,
-                    _ => false,
-                }
-            });
+            let equal_ok =
+                rule.equal_labels
+                    .iter()
+                    .all(|key| match (src.labels.get(key), target.get(key)) {
+                        (Some(a), Some(b)) => a == b,
+                        (None, None) => true,
+                        _ => false,
+                    });
             if equal_ok {
                 return true;
             }
@@ -147,7 +152,11 @@ mod tests {
         let dst_id = Uuid::from_u128(2);
         let sources = vec![ActiveLabels {
             event_id: src_id,
-            labels: labels(&[("category", "upstream"), ("product_id", "A"), ("name", "cb")]),
+            labels: labels(&[
+                ("category", "upstream"),
+                ("product_id", "A"),
+                ("name", "cb"),
+            ]),
         }];
         let target = labels(&[("category", "business"), ("product_id", "A")]);
         assert!(is_inhibited(

@@ -50,11 +50,9 @@ pub async fn get_metric_timeseries(
     State(state): State<AppState>,
     Query(params): Query<MetricQueryParams>,
 ) -> Response {
-    if let Err(message) = mazbri_analytics::greptimedb::resolve_timeseries_step(
-        params.start,
-        params.end,
-        params.step,
-    ) {
+    if let Err(message) =
+        mazbri_analytics::greptimedb::resolve_timeseries_step(params.start, params.end, params.step)
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(HandlerError {

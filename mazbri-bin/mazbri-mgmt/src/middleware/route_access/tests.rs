@@ -1,9 +1,9 @@
-use super::{
-    ADMIN, ALL_ROLES, Access, BIZ, Denial, RULES, decide, lookup, route_access_middleware,
-};
 use super::access_assert::{
     access_of, assert_access_eq, assert_ia_audit_matrix_groups, assert_ia_routes_not_widened,
     assert_prefix_access,
+};
+use super::{
+    ADMIN, ALL_ROLES, Access, BIZ, Denial, RULES, decide, lookup, route_access_middleware,
 };
 use crate::audit::AuditScope;
 use crate::audit::route_map::{self, RouteKind, route_sources::source_routes};
@@ -183,10 +183,7 @@ fn previously_unguarded_routes_are_now_restricted() {
     assert_eq!(access_of("GET", "/settings/user"), Access::SelfService);
     assert_eq!(access_of("PUT", "/settings/user"), Access::SelfService);
     // 自助停用仅超管可操作（他人解绑走 /admins/{id}/reset-mfa）；本人重发备用码开放给全部角色（内部校验本人 TOTP）。
-    assert_eq!(
-        access_of("POST", "/auth/mfa/disable"),
-        Access::Roles(ADMIN)
-    );
+    assert_eq!(access_of("POST", "/auth/mfa/disable"), Access::Roles(ADMIN));
     assert_eq!(
         access_of("POST", "/auth/mfa/regenerate-codes"),
         Access::SelfService
@@ -344,9 +341,8 @@ fn decide_matrix() {
 
 #[test]
 fn denial_reasons_have_frontend_labels() {
-    let labels = include_str!(
-        "../../../../../mazbri-web/src/domains/control-panel/audit-logs/labels.ts"
-    );
+    let labels =
+        include_str!("../../../../../mazbri-web/src/domains/control-panel/audit-logs/labels.ts");
     for denial in [
         Denial::Unregistered,
         Denial::MissingIdentity,
@@ -382,6 +378,7 @@ async fn fake_auth(mut request: Request, next: Next) -> Response {
             sid: uuid::Uuid::nil().to_string(),
             sxp: None,
             auth_epoch: 0,
+            revoked_epoch: 0,
         });
     }
     next.run(request).await
@@ -673,9 +670,15 @@ fn upstream_connector_writes_allow_biz_and_deny_viewer() {
         ("POST", "/upstream-connectors/import/curl"),
         ("POST", "/upstream-connectors/import/postman"),
         ("POST", "/upstream-connectors/import/openapi"),
-        ("POST", "/upstream-connectors/drafts/from-supplier/{supplier_id}"),
+        (
+            "POST",
+            "/upstream-connectors/drafts/from-supplier/{supplier_id}",
+        ),
         ("POST", "/upstream-connectors/artifacts"),
-        ("POST", "/upstream-connectors/suppliers/{supplier_id}/rollback"),
+        (
+            "POST",
+            "/upstream-connectors/suppliers/{supplier_id}/rollback",
+        ),
         ("POST", "/upstream-connectors/suppliers/{supplier_id}/runs"),
         ("GET", "/upstream-connectors/drafts/{id}/export/postman"),
     ] {
@@ -702,12 +705,18 @@ fn upstream_connector_writes_allow_biz_and_deny_viewer() {
     }
     for (method, path) in [
         ("GET", "/upstream-connectors/drafts"),
-        ("GET", "/upstream-connectors/drafts/from-supplier/{supplier_id}"),
+        (
+            "GET",
+            "/upstream-connectors/drafts/from-supplier/{supplier_id}",
+        ),
         ("GET", "/upstream-connectors/drafts/{id}"),
         ("GET", "/upstream-connectors/drafts/{id}/runs"),
         ("GET", "/upstream-connectors/runs/{run_id}"),
         ("GET", "/upstream-connectors/artifacts/{id}"),
-        ("GET", "/upstream-connectors/suppliers/{supplier_id}/versions"),
+        (
+            "GET",
+            "/upstream-connectors/suppliers/{supplier_id}/versions",
+        ),
         (
             "GET",
             "/upstream-connectors/suppliers/{supplier_id}/versions/{vid}/diff",

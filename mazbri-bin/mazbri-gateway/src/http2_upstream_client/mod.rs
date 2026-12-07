@@ -1,11 +1,14 @@
 use dashmap::DashMap;
+use hyper_util::rt::TokioIo;
 use mazbri_core::CoreError;
-use mazbri_tls::{ManagedCertificate, resolve_connect_target};
+use mazbri_tls::{
+    ManagedCertHandle, ManagedCertificate, TlsConfig, TlsConnector, resolve_connect_target,
+};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tonic::Request;
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
+use tonic::transport::{Channel, Endpoint};
 use tonic_prost::ProstCodec;
 
 use crate::gateway::metrics::{
@@ -116,7 +119,8 @@ pub struct UpstreamHttp2ClientPool {
     client_ttl_secs: u64,
     channels_per_endpoint: usize,
     client_cert: ManagedCertificate,
-    cert_handle: Option<mazbri_tls::ManagedCertHandle>,
+    cert_handle: Option<ManagedCertHandle>,
+    tls_config: TlsConfig,
 }
 
 impl UpstreamHttp2ClientPool {
@@ -129,12 +133,19 @@ impl UpstreamHttp2ClientPool {
             channels_per_endpoint: CHANNELS_PER_ENDPOINT,
             client_cert: client_cert.clone(),
             cert_handle: None,
+            tls_config: TlsConfig::default(),
         }
     }
 
     #[must_use]
-    pub fn with_cert_handle(mut self, handle: mazbri_tls::ManagedCertHandle) -> Self {
+    pub fn with_cert_handle(mut self, handle: ManagedCertHandle) -> Self {
         self.cert_handle = Some(handle);
+        self
+    }
+
+    #[must_use]
+    pub fn with_tls_config(mut self, tls_config: TlsConfig) -> Self {
+        self.tls_config = tls_config;
         self
     }
 
@@ -233,26 +244,16 @@ impl UpstreamHttp2ClientPool {
             ))
         })?;
 
-        let live_cert = match self.cert_handle.as_ref() {
-            Some(handle) => handle
-                .current_certificate()
-                .await
-                .unwrap_or_else(|| self.client_cert.clone()),
-            None => self.client_cert.clone(),
-        };
-        let identity = Identity::from_pem(
-            live_cert.cert_pem.as_bytes(),
-            live_cert.key_pem.as_bytes(),
-        );
-        let ca_certificate = Certificate::from_pem(live_cert.ca_cert_pem.as_bytes());
-        let tls_config = ClientTlsConfig::new()
-            .identity(identity)
-            .ca_certificate(ca_certificate)
-            .domain_name(server_name.clone())
-            .assume_http2(true)
-            .timeout(DEFAULT_CONNECT_TIMEOUT);
+        let handle = self
+            .cert_handle
+            .clone()
+            .unwrap_or_else(|| ManagedCertHandle::from_certificate(self.client_cert.clone()));
+        let tls_connector = TlsConnector::new_h2(&handle, &self.tls_config, &server_name)
+            .map_err(mazbri_tls::TlsError::into_core)?;
+        let socket_addr = target.socket_addr;
+        let server_name_for_connect = server_name.clone();
 
-        let endpoint_uri = format!("https://{}", target.display_addr);
+        let endpoint_uri = format!("http://{}", target.display_addr);
         let endpoint_obj = Endpoint::from_shared(endpoint_uri.clone())
             .map_err(|error| CoreError::Config(error.to_string()))?
             .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
@@ -263,19 +264,27 @@ impl UpstreamHttp2ClientPool {
             .http2_keep_alive_interval(Duration::from_secs(20))
             .keep_alive_timeout(Duration::from_secs(10))
             .keep_alive_while_idle(true)
-            .tcp_keepalive(Some(Duration::from_secs(30)))
-            .tls_config(tls_config)
-            .map_err(|error| CoreError::Tls(error.to_string()))?;
+            .tcp_keepalive(Some(Duration::from_secs(30)));
 
         tracing::info!(
             contract_id = contract_id,
-            endpoint = %endpoint_uri,
+            endpoint = %target.display_addr,
             server_name = %server_name,
-            "Creating new upstream HTTP/2 client (mTLS)"
+            "Creating new upstream HTTP/2 client (dynamic mTLS with revocation check)"
         );
 
         let channel = endpoint_obj
-            .connect()
+            .connect_with_connector(tower::service_fn(move |_uri: http::Uri| {
+                let connector = tls_connector.clone();
+                let sni = server_name_for_connect.clone();
+                async move {
+                    let tls_stream = connector
+                        .connect_with_server_name(socket_addr, Some(&sni))
+                        .await
+                        .map_err(|err| std::io::Error::other(err.to_string()))?;
+                    Ok::<_, std::io::Error>(TokioIo::new(tls_stream))
+                }
+            }))
             .await
             .map_err(|error| CoreError::Network(error.to_string()))?;
 
@@ -415,7 +424,9 @@ impl UpstreamHttp2ClientPool {
 
 #[cfg(test)]
 mod tests {
-    use super::{GATEWAY_UPSTREAM_H2_STREAMS_IN_USE, PooledChannel, StreamInUseGuard, needs_refresh};
+    use super::{
+        GATEWAY_UPSTREAM_H2_STREAMS_IN_USE, PooledChannel, StreamInUseGuard, needs_refresh,
+    };
     use std::sync::Arc;
     use tonic::transport::Endpoint;
 

@@ -75,15 +75,25 @@ pub fn decode_material_bytes(value: &str) -> CertResult<Vec<u8>> {
     if trimmed.is_empty() {
         return Err(CertError::InvalidRequest("Material is empty".to_string()));
     }
-    if let Ok(bytes) = BASE64.decode(trimmed.as_bytes()) {
-        return Ok(bytes);
+    let bytes = if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        hex::decode(trimmed).map_err(|_| {
+            CertError::InvalidRequest("Material must be base64 or hex encoded".to_string())
+        })?
+    } else if let Ok(bytes) = BASE64.decode(trimmed.as_bytes()) {
+        bytes
+    } else if let Ok(bytes) = hex::decode(trimmed) {
+        bytes
+    } else {
+        return Err(CertError::InvalidRequest(
+            "Material must be base64 or hex encoded".to_string(),
+        ));
+    };
+    if bytes.len() != 32 {
+        return Err(CertError::InvalidRequest(
+            "Root material must be 32 bytes".to_string(),
+        ));
     }
-    if let Ok(bytes) = hex::decode(trimmed) {
-        return Ok(bytes);
-    }
-    Err(CertError::InvalidRequest(
-        "Material must be base64 or hex encoded".to_string(),
-    ))
+    Ok(bytes)
 }
 
 /// # Errors
@@ -158,8 +168,11 @@ pub fn is_root_package_renewable(status: &str) -> bool {
 fn derive_storage_key(password: &str) -> Zeroizing<[u8; 32]> {
     let hkdf = Hkdf::<Sha256>::new(Some(b"mazbri-cert-root-storage-salt"), password.as_bytes());
     let mut key = Zeroizing::new([0u8; 32]);
-    hkdf.expand(COMMERCIAL_ROOT_PROTECTION_STORAGE_INFO.as_bytes(), &mut *key)
-        .expect("HKDF expand should not fail");
+    hkdf.expand(
+        COMMERCIAL_ROOT_PROTECTION_STORAGE_INFO.as_bytes(),
+        &mut *key,
+    )
+    .expect("HKDF expand should not fail");
     key
 }
 
@@ -221,5 +234,21 @@ mod hkdf_golden_tests {
             hex::encode(derive_storage_key("root-storage-pw-upg3")),
             "4d4c7c70f457dc38e08a141eab8b9f006dae779dc4bdc3473c9d7d82fa255449"
         );
+    }
+
+    #[test]
+    fn decode_material_bytes_prefers_64_char_hex_and_enforces_32_bytes() {
+        use base64::Engine as _;
+
+        let raw = [0xABu8; 32];
+        let hex_key = hex::encode(raw);
+        assert_eq!(hex_key.len(), 64);
+        assert_eq!(super::decode_material_bytes(&hex_key).expect("hex"), raw);
+
+        let b64_key = super::BASE64.encode(raw);
+        assert_eq!(super::decode_material_bytes(&b64_key).expect("b64"), raw);
+
+        assert!(super::decode_material_bytes("0123456789abcdef0123456789abcdef").is_err());
+        assert!(super::decode_material_bytes("not-valid-key-material-at-all!!!").is_err());
     }
 }

@@ -12,16 +12,18 @@ import { API_BASE_PATH, API_PATHS } from "@/config/api";
 
 const BASE_PATH = `${API_BASE_PATH}${API_PATHS.ADMINS}`;
 
-export function fetchAdminList(params?: AdminListQuery) {
+export function fetchAdminList(params?: AdminListQuery, signal?: AbortSignal) {
   return request.get<AdminListResponse>({
     url: BASE_PATH,
     params,
+    signal,
   });
 }
 
-export function fetchAdminById(id: string) {
+export function fetchAdminById(id: string, signal?: AbortSignal) {
   return request.get<AdminUser>({
     url: `${BASE_PATH}/${id}`,
+    signal,
   });
 }
 

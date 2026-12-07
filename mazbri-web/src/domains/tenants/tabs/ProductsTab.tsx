@@ -32,6 +32,7 @@ import type { Product } from "@/types/api/product";
 import type { TenantProduct } from "@/types/api/tenant";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import { fetchAllPages } from "@/utils/paginationFetch";
 import { isBizRole } from "@/utils/ops/roles";
 import { logger } from "@/utils/sys/logger";
 import { isValidTenantCode, normalizeTenantCode } from "@/utils/tenant-code";
@@ -139,11 +140,12 @@ export function ProductsTab({ tenantCode, onTotalChange }: ProductsTabProps) {
     if (!isValidTenantCode(resolvedCode)) return;
     setCatalogLoading(true);
     try {
-      const res = await fetchProductList({ page: 1, page_size: 100 });
+      const items = await fetchAllPages(async (pageNum, size) => {
+        const res = await fetchProductList({ page: pageNum, page_size: size });
+        return { items: res.products ?? [], total: res.pagination?.total };
+      });
       const grantedIds = new Set(rows.map((item) => item.product_id));
-      setAvailableProducts(
-        (res.products ?? []).filter((p) => !grantedIds.has(p.product_id)),
-      );
+      setAvailableProducts(items.filter((p) => !grantedIds.has(p.product_id)));
     } catch (error) {
       logger.error("Failed to fetch product catalog:", error);
     } finally {

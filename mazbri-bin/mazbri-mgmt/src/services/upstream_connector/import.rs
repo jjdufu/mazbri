@@ -474,7 +474,9 @@ pub(crate) fn format_cost_price_decimal(value: Decimal) -> String {
 
 /// 规范化供应商线上 `config` 以供工作台反开：
 /// 原样保留加密密钥，且将“仅存有业务密钥仓、未声明任何 HTTP 换票/鉴权类型”的旧配置归一为 `enabled = false, profile = "none"`。
-pub(crate) fn normalize_supplier_config_for_workbench(mut config: serde_json::Value) -> serde_json::Value {
+pub(crate) fn normalize_supplier_config_for_workbench(
+    mut config: serde_json::Value,
+) -> serde_json::Value {
     if let Some(auth_obj) = config
         .as_object_mut()
         .and_then(|o| o.get_mut("auth_flow"))
@@ -503,7 +505,10 @@ pub(crate) fn normalize_supplier_config_for_workbench(mut config: serde_json::Va
 
 fn sorted_kv_entries_and_map(
     src: Option<&HashMap<String, String>>,
-) -> (Vec<serde_json::Value>, serde_json::Map<String, serde_json::Value>) {
+) -> (
+    Vec<serde_json::Value>,
+    serde_json::Map<String, serde_json::Value>,
+) {
     let mut pairs: Vec<(&String, &String)> = src.map_or_else(Vec::new, |m| m.iter().collect());
     pairs.sort_by_key(|(a, _)| *a);
     let mut entries = Vec::with_capacity(pairs.len());
@@ -738,7 +743,10 @@ fn overlay_snapshot_metadata(
                 .get("channel_code")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("");
-            let sid = s.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+            let sid = s
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
             (!ch_code.is_empty() && sc.eq_ignore_ascii_case(ch_code))
                 || (!ep_id.is_empty() && sid.eq_ignore_ascii_case(ep_id))
         });
@@ -750,7 +758,9 @@ fn overlay_snapshot_metadata(
         {
             ep_obj.insert("id".into(), serde_json::Value::String(snap_id.to_string()));
         }
-        if ep_obj.get("body").is_some_and(|b| b == &serde_json::json!({}))
+        if ep_obj
+            .get("body")
+            .is_some_and(|b| b == &serde_json::json!({}))
             && let Some(snap_body) = snap_ep.get("body")
             && !snap_body.is_null()
         {
@@ -777,7 +787,9 @@ fn overlay_snapshot_metadata(
         if let Some(gate) = snap_ep.get("gate").and_then(serde_json::Value::as_bool) {
             ep_obj.insert("gate".into(), serde_json::Value::Bool(gate));
         }
-        if let Some(desc) = snap_ep.get("description").and_then(serde_json::Value::as_str)
+        if let Some(desc) = snap_ep
+            .get("description")
+            .and_then(serde_json::Value::as_str)
             && !desc.trim().is_empty()
         {
             ep_obj.insert(
@@ -837,10 +849,7 @@ async fn build_supplier_endpoints_value(
                 && spec.base_url.trim() != supplier_upstream_url.trim()
                 && let Some(obj) = ep.as_object_mut()
             {
-                obj.insert(
-                    "base_url".into(),
-                    serde_json::Value::String(spec.base_url),
-                );
+                obj.insert("base_url".into(), serde_json::Value::String(spec.base_url));
             }
             ep
         })
@@ -980,9 +989,7 @@ pub async fn draft_from_supplier(
     let existing_draft = repo::find_active_draft_for_supplier(pool, supplier_id)
         .await
         .map_err(|e| ApiError::internal(format!("find active draft: {e}")))?;
-    if !force_resync
-        && let Some(existing) = existing_draft
-    {
+    if !force_resync && let Some(existing) = existing_draft {
         if !is_super_admin
             && super::has_privileged_tls_material(&existing.config, &existing.endpoints)
         {
@@ -1243,13 +1250,11 @@ pub async fn transform_preview(
     req: RunRequest,
     is_super_admin: bool,
 ) -> Result<serde_json::Value, ApiError> {
-    let row = super::resolve_run_row(pool, id, &req, is_super_admin).await?;
+    let resolved = super::resolve_run_row(pool, id, &req, is_super_admin).await?;
+    let row = &resolved.row;
 
     let mut cfg = SupplierConfig::parse_and_validate(&row.config)
         .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?;
-    cfg = cfg
-        .decrypt_credentials_for_runtime()
-        .map_err(|e| ApiError::internal(format!("decrypt: {e}")))?;
 
     let env = parse_workbench_env_with_id(&row.workbench_env, req.env_id.as_deref());
     let ep = endpoint_by_id(&row.endpoints, req.endpoint_id.as_deref());
@@ -1263,6 +1268,46 @@ pub async fn transform_preview(
         Some(&cfg),
         &row.upstream_url,
     )?;
+
+    let final_base_url = if built.spec.base_url.trim().is_empty() {
+        super::apply_env_str(&row.upstream_url, &env)
+    } else {
+        built.spec.base_url.clone()
+    };
+    let mut final_token_urls = Vec::new();
+    if let Some(tok) = cfg
+        .auth_flow
+        .as_ref()
+        .filter(|a| a.enabled)
+        .map(|a| super::apply_env_str(&a.token_url, &env))
+        .filter(|s| !s.trim().is_empty())
+    {
+        final_token_urls.push(tok);
+    }
+    if let Some(ep_tok) = built
+        .spec
+        .auth
+        .as_ref()
+        .and_then(|a| a.token_url.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !final_token_urls.iter().any(|u| u == ep_tok)
+    {
+        final_token_urls.push(ep_tok.to_string());
+    }
+    super::guard_expanded_run_origin_pinning(&super::ExpandedRunOriginInput {
+        row,
+        existing: resolved.existing.as_ref(),
+        reused_stored_secrets: resolved.reused_stored_secrets,
+        env_id: req.env_id.as_deref(),
+        endpoint_id: req.endpoint_id.as_deref(),
+        final_base_url: &final_base_url,
+        final_token_urls: &final_token_urls,
+    })?;
+
+    cfg = cfg
+        .decrypt_credentials_for_runtime()
+        .map_err(|e| ApiError::internal(format!("decrypt: {e}")))?;
     let payload = built.payload.clone();
     let endpoint_key = ep.and_then(|e| workbench_endpoint_key(e, req.endpoint_id.as_deref()));
     let spec = built

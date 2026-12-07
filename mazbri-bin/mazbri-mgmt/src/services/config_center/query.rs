@@ -27,7 +27,7 @@ pub async fn list_configs(
     params: &ConfigListParams,
 ) -> Result<serde_json::Value, ApiError> {
     let page_size = params.page_size.min(MAX_PAGE_SIZE);
-    let offset = (params.page.saturating_sub(1)) * page_size;
+    let offset = mazbri_core::validation::limits::pagination_offset(params.page, page_size);
     let filters = crate::list_query::parse_and_validate_filters(
         params.filters.as_deref(),
         &crate::list_query::config_center_catalog(),

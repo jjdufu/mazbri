@@ -63,6 +63,7 @@ hmac = { version = "0.13" }
 hostname = { version = "0.4" }
 http = { version = "1.4.0" }
 http-body = { version = "1" }
+hyper-util = { version = "0.1", features = ["tokio"] }
 ipnetwork = { version = "0.21" }
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 lettre = { version = "0.11.23", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }

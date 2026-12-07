@@ -10,7 +10,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
-use mazbri_cache::RedisPermissionCache;
+use mazbri_core::metrics::set_rpc_ready;
 use mazbri_core::{
     ServiceName, build_log_routes, create_pool, get_cert_service_token, init_tracing_with_routes,
     load_toml, register_metrics,
@@ -18,7 +18,6 @@ use mazbri_core::{
 use mazbri_mgmt::{audit, config, handlers, middleware, proxy};
 use mazbri_product::{ProductConfig, ProductService};
 use mazbri_service::{create_shutdown_manager, start_simple_admin_server};
-use mazbri_core::metrics::set_rpc_ready;
 #[cfg(not(mazbri_skip_frontend_embed))]
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
@@ -181,20 +180,11 @@ async fn connect_redis(config: &MgmtApiConfig) -> Result<Arc<mazbri_core::redis:
     Ok(redis)
 }
 
-fn build_product_service(
-    db: &PgArc,
-    redis: &mazbri_core::redis::RedisClient,
-    cache_db: &PgArc,
-) -> Arc<ProductService> {
+fn build_product_service(db: &PgArc, cache_db: &PgArc) -> Arc<ProductService> {
     let product_config = ProductConfig::default();
-    let permission_cache = Arc::new(RedisPermissionCache::new(
-        redis.clone(),
-        Duration::from_secs(product_config.cache_ttl_secs),
-    ));
     Arc::new(ProductService::new(
         (**db).clone(),
         product_config,
-        permission_cache,
         Some((**cache_db).clone()),
     ))
 }
@@ -229,14 +219,19 @@ fn spawn_product_detail_watch(
 async fn create_auth_state(
     admin_db: &PgArc,
     redis: &Arc<mazbri_core::redis::RedisClient>,
+    password_policy_cache: Arc<mazbri_mgmt::services::PasswordPolicyCache>,
 ) -> Result<Arc<middleware::auth::AdminAuthState>> {
     let auth_state = Arc::new(
-        middleware::auth::create_auth_state_from_db(Arc::clone(admin_db), Arc::clone(redis))
-            .await
-            .map_err(|e| {
-                tracing::error!("无法创建认证状态: {}", e);
-                anyhow::anyhow!(e)
-            })?,
+        middleware::auth::create_auth_state_from_db(
+            Arc::clone(admin_db),
+            Arc::clone(redis),
+            password_policy_cache,
+        )
+        .await
+        .map_err(|e| {
+            tracing::error!("无法创建认证状态: {}", e);
+            anyhow::anyhow!(e)
+        })?,
     );
     info!("认证状态已初始化");
     Ok(auth_state)
@@ -254,12 +249,61 @@ fn create_analytics_client(
     Ok(Arc::new(client))
 }
 
-fn build_cert_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .pool_max_idle_per_host(10)
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+fn build_cert_http_client() -> Result<reqwest::Client> {
+    mazbri_core::net::build_internal_http_client(
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|e| anyhow::anyhow!("Cert HTTP 客户端创建失败: {e}"))
+}
+
+fn spawn_callback_secret_backfill(
+    db: &PgArc,
+    cert_http_client: &reqwest::Client,
+    cert_service: &Arc<handlers::CertServiceClientCfg>,
+) {
+    let db = Arc::clone(db);
+    let client = cert_http_client.clone();
+    let cert_service = Arc::clone(cert_service);
+    tokio::spawn(async move {
+        let keyring =
+            match mazbri_mgmt::services::root_package::ensure_root_material_keyring_for_write_raw(
+                &client,
+                &cert_service.url,
+                &cert_service.token,
+            )
+            .await
+            {
+                Ok(kr) => kr,
+                Err(err) => {
+                    tracing::debug!(
+                        error = %err,
+                        "Skipping startup callback_subscriptions secret backfill (root keyring not writable yet)"
+                    );
+                    return;
+                }
+            };
+        match mazbri_mgmt::services::callback::backfill_plaintext_subscription_secrets(
+            db.as_ref(),
+            &keyring,
+        )
+        .await
+        {
+            Ok(count) if count > 0 => {
+                info!(
+                    migrated = count,
+                    "Backfilled plaintext callback_subscriptions.secret_key rows to enc:v3:"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "Failed to backfill plaintext callback_subscriptions.secret_key rows"
+                );
+            }
+        }
+    });
 }
 
 /// Background cleanup of old connector runs (retention).
@@ -300,10 +344,12 @@ async fn run_scheduled_reconciliation(
     webhook_client: &reqwest::Client,
 ) {
     let settings = settings_cache.get().await;
+    let shanghai = chrono::FixedOffset::east_opt(8 * 3600).expect("+08:00 offset");
+    let today_shanghai = chrono::Utc::now().with_timezone(&shanghai).date_naive();
     let day = if settings.schedule.use_previous_day {
-        chrono::Utc::now().date_naive() - chrono::Duration::days(1)
+        today_shanghai - chrono::Duration::days(1)
     } else {
-        chrono::Utc::now().date_naive()
+        today_shanghai
     };
     let threshold =
         rust_decimal::Decimal::from_str(&format!("{:.8}", settings.loss_ratio_threshold))
@@ -473,17 +519,15 @@ fn init_metrics_and_audit(config: &MgmtApiConfig) -> Result<()> {
     Ok(())
 }
 
-
-
-fn init_connector_runtime(
-    config: &MgmtApiConfig,
-) -> Arc<mazbri_upstream_runtime::RuntimeEngine> {
+fn init_connector_runtime(config: &MgmtApiConfig) -> Arc<mazbri_upstream_runtime::RuntimeEngine> {
     // `[ssrf].allow_private_network`（默认 false）：与 bypass 同语义，开启时 WARN。
     config.ssrf.log_startup("mazbri-mgmt");
-    Arc::new(mazbri_mgmt::services::upstream_connector::build_connector_runtime(
-        config.ssrf.checker(),
-        mazbri_upstream_runtime::RuntimeOptions::from(&config.connector_probe.runtime),
-    ))
+    Arc::new(
+        mazbri_mgmt::services::upstream_connector::build_connector_runtime(
+            config.ssrf.checker(),
+            mazbri_upstream_runtime::RuntimeOptions::from(&config.connector_probe.runtime),
+        ),
+    )
 }
 
 /// 构造 bypass 管理探针 HTTP 客户端（共享 token；启动不拉 mTLS 证）。
@@ -510,6 +554,47 @@ fn load_cert_service_cfg(config: &MgmtApiConfig) -> Result<Arc<handlers::CertSer
     Ok(cfg)
 }
 
+struct BillingRuntime {
+    reconciliation_settings: Arc<mazbri_mgmt::services::BillingReconciliationSettingsCache>,
+    ssrf_checker: Arc<mazbri_core::net::ssrf::SsrfChecker>,
+    billing_service: Arc<mazbri_billing::BillingService>,
+}
+
+fn init_billing_runtime(
+    config: &MgmtApiConfig,
+    dbs: &MgmtDatabases,
+    platform_db: &PgArc,
+    analytics_client: &Arc<mazbri_mgmt::analytics_client::AnalyticsHttpClient>,
+    audit: &audit::AuditService,
+) -> Result<BillingRuntime> {
+    let reconciliation_settings = Arc::new(
+        mazbri_mgmt::services::BillingReconciliationSettingsCache::new(
+            dbs.admin.clone(),
+            config.billing_reconciliation.clone(),
+        ),
+    );
+    let ssrf_checker = Arc::new(mazbri_core::net::ssrf::SsrfChecker::from(
+        config.ssrf.checker(),
+    ));
+    let billing_service = Arc::new(mazbri_billing::BillingService::with_pgpool(
+        dbs.billing.clone(),
+        mazbri_billing::BillingServiceConfig::default(),
+    ));
+    spawn_billing_background_jobs(
+        &dbs.billing,
+        platform_db,
+        analytics_client,
+        &reconciliation_settings,
+        audit,
+        (*ssrf_checker).clone(),
+    )?;
+    Ok(BillingRuntime {
+        reconciliation_settings,
+        ssrf_checker,
+        billing_service,
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     mazbri_core::metrics::init_service_metrics("mazbri-mgmt");
@@ -531,9 +616,13 @@ async fn main() -> Result<()> {
     info!("Connected to database");
     let redis = connect_redis(&config).await?;
     let dbs = connect_mgmt_databases(&config, config_dir).await?;
-    let product_service = build_product_service(&db, &redis, &dbs.cache);
+    let product_service = build_product_service(&db, &dbs.cache);
     spawn_product_detail_watch(&db, &config, &product_service);
-    let auth_state = create_auth_state(&dbs.admin, &redis).await?;
+    let password_policy_cache = Arc::new(mazbri_mgmt::services::PasswordPolicyCache::new(
+        dbs.admin.clone(),
+    ));
+    let auth_state =
+        create_auth_state(&dbs.admin, &redis, Arc::clone(&password_policy_cache)).await?;
     if let Some(ref handle) = admin_handle {
         handle.set_ready(true);
         set_rpc_ready(&service_name, true);
@@ -544,9 +633,6 @@ async fn main() -> Result<()> {
         &config.audit,
         Path::new(&config.tracing.log_dir),
     );
-    let password_policy_cache = Arc::new(mazbri_mgmt::services::PasswordPolicyCache::new(
-        dbs.admin.clone(),
-    ));
     let mfa_cache = Arc::new(mazbri_mgmt::mfa::MfaServiceCache::new(
         dbs.admin.clone(),
         config.mfa.clone(),
@@ -555,7 +641,7 @@ async fn main() -> Result<()> {
         mazbri_mgmt::services::mfa_settings_cache::MfaSettingsCache::new(dbs.admin.clone()),
     );
     let analytics_client = create_analytics_client(&config)?;
-    let cert_http_client = build_cert_http_client();
+    let cert_http_client = build_cert_http_client()?;
     let connector_run_limiter = Arc::new(
         mazbri_mgmt::services::connector_rate_limit::SlidingWindowLimiter::new(
             config.connector_probe.max_runs_per_minute,
@@ -563,23 +649,10 @@ async fn main() -> Result<()> {
         ),
     );
     spawn_connector_run_cleanup(&db, &config.connector_probe);
+    spawn_callback_secret_backfill(&db, &cert_http_client, &cert_service);
     let connector_runtime = init_connector_runtime(&config);
     let bypass_probe = init_bypass_probe_client(&config)?;
-    // Hot-reloadable reconciliation settings (bootstrap conf = defaults only).
-    let billing_reconciliation_settings = Arc::new(
-        mazbri_mgmt::services::BillingReconciliationSettingsCache::new(
-            dbs.admin.clone(),
-            config.billing_reconciliation.clone(),
-        ),
-    );
-    spawn_billing_background_jobs(
-        &dbs.billing,
-        &db,
-        &analytics_client,
-        &billing_reconciliation_settings,
-        &audit,
-        config.ssrf.checker().into(),
-    )?;
+    let billing_runtime = init_billing_runtime(&config, &dbs, &db, &analytics_client, &audit)?;
     let app_state = handlers::AppState {
         config: config.clone(),
         cert_service,
@@ -589,7 +662,9 @@ async fn main() -> Result<()> {
         ratelimit_db: dbs.ratelimit,
         cache_db: dbs.cache,
         billing_db: dbs.billing,
+        billing_service: billing_runtime.billing_service,
         admin_db: dbs.admin,
+        ssrf_checker: billing_runtime.ssrf_checker,
         product_service,
         audit: audit.clone(),
         auth_state: Arc::clone(&auth_state),
@@ -598,7 +673,7 @@ async fn main() -> Result<()> {
         password_policy_cache,
         mfa_cache,
         mfa_settings_cache,
-        billing_reconciliation_settings,
+        billing_reconciliation_settings: billing_runtime.reconciliation_settings,
         connector_run_limiter,
         connector_runtime,
         bypass_probe,
@@ -681,8 +756,35 @@ fn build_mgmt_cors_layer() -> CorsLayer {
             axum::http::header::CONTENT_TYPE,
             axum::http::header::ACCEPT,
             axum::http::HeaderName::from_static("x-request-id"),
+            axum::http::HeaderName::from_static("x-mazbri-requested-with"),
+            axum::http::HeaderName::from_static("x-requested-with"),
         ])
         .allow_credentials(true)
+}
+
+async fn security_headers_middleware(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers
+        .entry(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| axum::http::HeaderValue::from_static("nosniff"));
+    headers
+        .entry(axum::http::header::X_FRAME_OPTIONS)
+        .or_insert_with(|| axum::http::HeaderValue::from_static("DENY"));
+    headers
+        .entry(axum::http::header::REFERRER_POLICY)
+        .or_insert_with(|| axum::http::HeaderValue::from_static("strict-origin-when-cross-origin"));
+    headers
+        .entry(axum::http::header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| {
+            axum::http::HeaderValue::from_static(
+                "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+            )
+        });
+    response
 }
 
 fn create_router(
@@ -701,6 +803,7 @@ fn create_router(
         .layer(axum::middleware::from_fn(
             mazbri_service::request_id_middleware,
         ))
+        .layer(axum::middleware::from_fn(security_headers_middleware))
         .layer(axum::middleware::from_fn(cache_control_middleware))
         .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024))
         .layer(build_mgmt_cors_layer())

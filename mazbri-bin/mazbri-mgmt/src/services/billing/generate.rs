@@ -23,19 +23,20 @@ const CUSTOMER_BILL_SNAPSHOT_USAGE_SQL: &str = "SELECT
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn generate_bill(
-    pool: &PgPool,
+    billing_service: &mazbri_billing::BillingService,
     tenant_id: uuid::Uuid,
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
 ) -> Result<uuid::Uuid, BillingError> {
-    let billing_service = mazbri_billing::BillingService::with_pgpool(
-        pool.clone().into(),
-        mazbri_billing::BillingServiceConfig::default(),
-    );
     billing_service
         .generate_bill(tenant_id, period_start, period_end)
         .await
         .map_err(|error| match error {
+            mazbri_billing::BillingError::Conflict(msg) => BillingError::Conflict(msg),
+            mazbri_billing::BillingError::AccountNotFound(id) => BillingError::AccountNotFound(id),
+            mazbri_billing::BillingError::InsufficientBalance { .. } => {
+                BillingError::InsufficientBalance(error.to_string())
+            }
             mazbri_billing::BillingError::Core(mazbri_core::CoreError::Validation(msg)) => {
                 BillingError::Validation(msg)
             }
@@ -80,17 +81,19 @@ pub async fn snapshot_customer_bill_items(
         BillingError::Database
     })?;
 
-    let bill_meta = sqlx::query(
-        "SELECT total_calls FROM bills WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
-    )
-    .bind(bill_id)
-    .bind(tenant_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| {
-        error!("Database error locking bill for snapshot {}: {}", bill_id, e);
-        BillingError::Database
-    })?;
+    let bill_meta =
+        sqlx::query("SELECT total_calls FROM bills WHERE id = $1 AND tenant_id = $2 FOR UPDATE")
+            .bind(bill_id)
+            .bind(tenant_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| {
+                error!(
+                    "Database error locking bill for snapshot {}: {}",
+                    bill_id, e
+                );
+                BillingError::Database
+            })?;
     let Some(bill_meta) = bill_meta else {
         return Err(BillingError::BillNotFound(bill_id));
     };

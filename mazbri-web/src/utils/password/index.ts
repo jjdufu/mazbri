@@ -1,12 +1,11 @@
 import type { PasswordPolicy } from "@/types/api/settings";
-import { fetchPasswordPolicy } from "@/api/audit";
+import { fetchPasswordPolicy } from "@/api/settings";
 import { logger } from "@/utils/sys/logger";
 import { ErrorCodes } from "@/constants/error-codes";
 const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const LOWER = "abcdefghijklmnopqrstuvwxyz";
 const NUMBERS = "0123456789";
 export const DEFAULT_SPECIAL_CHARS = "!@#$%^&*()_+-=";
-const DEFAULT_SPECIAL = DEFAULT_SPECIAL_CHARS;
 function secureRandomIndex(max: number): number {
   const array = new Uint32Array(1);
   crypto.getRandomValues(array);

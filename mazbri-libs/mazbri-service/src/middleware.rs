@@ -12,10 +12,7 @@ use tracing::{Instrument, debug, error, info_span, warn};
 
 /// 是否为高频探针或节点心跳路径：保留本地 `INFO` 日志诊断上下文，但由 OTLP 导出层前置拦截。
 fn is_probe_or_heartbeat_path(path: &str) -> bool {
-    matches!(
-        path,
-        "/health" | "/ready" | "/metrics" | "/nodes/heartbeat"
-    )
+    matches!(path, "/health" | "/ready" | "/metrics" | "/nodes/heartbeat")
 }
 
 /// HTTP 入口：以入站 `traceparent` 为父节点创建 `request`（或探针专用 `probe_request`）span，
@@ -329,8 +326,7 @@ mod request_id_middleware_tests {
             panic!("boom");
         }
 
-        let observed_disposition: Arc<Mutex<Option<PanicDisposition>>> =
-            Arc::new(Mutex::new(None));
+        let observed_disposition: Arc<Mutex<Option<PanicDisposition>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&observed_disposition);
         let router = apply_http_resilience_layers(
             Router::new()

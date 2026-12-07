@@ -45,10 +45,29 @@ pub fn add_tenant_size_estimate(tenant_id: &str, bytes: i64) {
             .fetch_add(bytes, Ordering::Relaxed);
     }
 }
+pub fn sub_tenant_size_estimate(tenant_id: &str, bytes: i64) {
+    if bytes <= 0 {
+        return;
+    }
+    if let Some(entry) = TENANT_SIZE_ESTIMATES.get(tenant_id) {
+        let _ = entry.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            Some(current.saturating_sub(bytes).max(0))
+        });
+    }
+}
+#[must_use]
+pub fn get_tenant_size_estimate(tenant_id: &str) -> u64 {
+    TENANT_SIZE_ESTIMATES.get(tenant_id).map_or(0, |entry| {
+        u64::try_from(entry.load(Ordering::Relaxed).max(0)).unwrap_or(0)
+    })
+}
 pub fn reset_tenant_size_estimate(tenant_id: &str) {
     if let Some(entry) = TENANT_SIZE_ESTIMATES.get(tenant_id) {
         entry.store(0, Ordering::Relaxed);
     }
+}
+pub fn clear_all_tenant_size_estimates() {
+    TENANT_SIZE_ESTIMATES.clear();
 }
 /// # Errors
 ///

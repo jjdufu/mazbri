@@ -45,7 +45,7 @@ import {
   validateInvalidation,
   type InvalidationForm,
   type InvalidationSource,
-} from "../engine/authInvalidation";
+} from "@/utils/authInvalidation";
 import { normalizeKvRow, type KvRow } from "../engine/workbenchHelpers";
 import { WorkbenchKvRows } from "./WorkbenchKvRows";
 

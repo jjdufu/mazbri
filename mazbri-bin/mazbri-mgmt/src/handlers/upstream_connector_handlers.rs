@@ -63,12 +63,8 @@ pub async fn create_draft(
     Json(payload): Json<svc::CreateDraftRequest>,
 ) -> Result<Response, ApiError> {
     require_connector_writer(&claims)?;
-    ensure_write_keyring_if_needed(
-        &state,
-        payload.config.as_ref(),
-        payload.endpoints.as_ref(),
-    )
-    .await?;
+    ensure_write_keyring_if_needed(&state, payload.config.as_ref(), payload.endpoints.as_ref())
+        .await?;
     let data = svc::create_draft(&state.db, payload, &claims.sub, is_admin(&claims)).await?;
     Ok(crate::response::created(data))
 }
@@ -121,12 +117,8 @@ pub async fn update_draft(
     Json(payload): Json<svc::UpdateDraftRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_connector_writer(&claims)?;
-    ensure_write_keyring_if_needed(
-        &state,
-        payload.config.as_ref(),
-        payload.endpoints.as_ref(),
-    )
-    .await?;
+    ensure_write_keyring_if_needed(&state, payload.config.as_ref(), payload.endpoints.as_ref())
+        .await?;
     let data = svc::update_draft(&state.db, id, payload, is_admin(&claims)).await?;
     Ok(ApiResponse::ok(data))
 }
@@ -140,7 +132,7 @@ pub async fn delete_draft(
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_connector_writer(&claims)?;
-    svc::delete_draft(&state.db, id).await?;
+    svc::delete_draft(&state.db, id, is_admin(&claims)).await?;
     Ok(ApiResponse::ok(serde_json::json!({"deleted": true})))
 }
 
@@ -162,7 +154,10 @@ async fn ensure_run_keyring(state: &AppState, payload: &svc::RunRequest) -> Resu
         ensure_write_keyring_if_needed(state, snap.config.as_ref(), snap.endpoints.as_ref())
             .await?;
     }
-    if matches!(payload.mode.as_str(), "auth_only" | "transform_preview" | "") {
+    if matches!(
+        payload.mode.as_str(),
+        "auth_only" | "transform_preview" | ""
+    ) {
         // 本地试跑或预览解密存量 enc:v3 凭据时按需装配读取密钥环（若尚未装配）。
         if mazbri_core::supplier_secrets_key().is_err() {
             let _ = crate::services::root_package::ensure_root_material_keyring_for_read_raw(
@@ -489,11 +484,13 @@ pub async fn export_postman(
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn list_versions(
     State(state): State<AppState>,
-    _: Extension<AdminClaims>,
+    Extension(claims): Extension<AdminClaims>,
     Path(supplier_id): Path<Uuid>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // 所有已登录管理员角色均可查看
-    let data = svc::list_versions(&state.db, supplier_id).await?;
+    // 所有已登录管理员角色均可查看；只读角色剥离底价并脱敏静态认证头
+    let mut data = serde_json::Value::Array(svc::list_versions(&state.db, supplier_id).await?);
+    crate::middleware::role_projection::RoleDataProjection::for_claims(&claims)
+        .project_connector_version(&mut data);
     Ok(ApiResponse::ok(data))
 }
 
@@ -502,11 +499,13 @@ pub async fn list_versions(
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn version_diff(
     State(state): State<AppState>,
-    _: Extension<AdminClaims>,
+    Extension(claims): Extension<AdminClaims>,
     Path((supplier_id, vid)): Path<(Uuid, Uuid)>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // 所有已登录管理员角色均可查看
-    let data = svc::version_diff(&state.db, supplier_id, vid).await?;
+    // 所有已登录管理员角色均可查看；只读角色剥离底价并脱敏静态认证头
+    let mut data = svc::version_diff(&state.db, supplier_id, vid).await?;
+    crate::middleware::role_projection::RoleDataProjection::for_claims(&claims)
+        .project_connector_version(&mut data);
     Ok(ApiResponse::ok(data))
 }
 

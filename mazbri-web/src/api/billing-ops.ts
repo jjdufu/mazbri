@@ -135,10 +135,11 @@ export async function fetchFinanceBalances(limit = 50, signal?: AbortSignal) {
   });
 }
 
-export async function fetchReconcileCalendar(days = 30) {
+export async function fetchReconcileCalendar(days = 30, signal?: AbortSignal) {
   return request.get<ReconcileCalendarDay[]>({
     url: `${BASE_PATH}/reconcile/calendar`,
     params: { days },
+    signal,
     showErrorMessage: false,
   });
 }

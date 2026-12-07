@@ -1,8 +1,114 @@
 use super::{
-    BTreeMap, Digest, Duration, FallbackRequest, FallbackSnapshot, GatewayRequest,
+    Deserialize, Digest, Duration, FallbackRequest, FallbackSnapshot, GatewayRequest,
     GatewayRequestBody, Instant, MazbriClaims, ObservationRequest, ProxyBody, ProxyState, RngExt,
-    RuntimeDecision, RuntimeDecisionRequest, UpstreamResponse, debug, info,
+    RuntimeDecision, RuntimeDecisionRequest, Serialize, UpstreamResponse, Uuid, debug, info, warn,
 };
+use crate::gateway::validation::canonical_request_sha256;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+const CBPRO_FALLBACK_SEAL_DOMAIN: &str = "cbpro_fallback";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SealedFallbackEnvelope {
+    sealed: bool,
+    key_version: String,
+    ciphertext_b64: String,
+}
+
+/// 熔断降级快照方法门禁：
+/// 拒绝携带非空幂等 `req.fingerprint` 的写请求以及 `PUT`/`DELETE`/`PATCH` 请求；
+/// 保留 `GET`、`HEAD` 及显式开启 `cb_pro_fallback = true` 且无幂等指纹的只读查询 `POST` 产品。
+#[must_use]
+pub(super) fn is_cbpro_fallback_eligible(req: &GatewayRequest) -> bool {
+    if req
+        .fingerprint
+        .as_deref()
+        .is_some_and(|fp| !fp.trim().is_empty())
+    {
+        return false;
+    }
+    matches!(
+        req.method.trim().to_ascii_uppercase().as_str(),
+        "GET" | "HEAD" | "POST"
+    )
+}
+
+pub(super) async fn seal_fallback_snapshot_value(
+    state: &ProxyState,
+    tenant_id: &str,
+    cache_key: &str,
+    snapshot: &FallbackSnapshot,
+    is_encrypted_tenant: bool,
+) -> Option<serde_json::Value> {
+    if !is_encrypted_tenant {
+        return serde_json::to_value(snapshot).ok();
+    }
+    let Ok(tenant_uuid) = Uuid::parse_str(tenant_id) else {
+        warn!(tenant_id = %tenant_id, "CBPro fallback store skipped: invalid tenant_id UUID");
+        return None;
+    };
+    let plain = serde_json::to_vec(snapshot).ok()?;
+    let (key_version, ciphertext) = match state
+        .crypto_state
+        .seal_shared_store(CBPRO_FALLBACK_SEAL_DOMAIN, tenant_uuid, cache_key, &plain)
+        .await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            warn!(tenant_id = %tenant_id, error = %err, "CBPro fallback snapshot seal failed; skipping store");
+            return None;
+        }
+    };
+    serde_json::to_value(SealedFallbackEnvelope {
+        sealed: true,
+        key_version,
+        ciphertext_b64: STANDARD.encode(ciphertext),
+    })
+    .ok()
+}
+
+async fn decode_fallback_snapshot_value(
+    state: &ProxyState,
+    tenant_id: &str,
+    cache_key: &str,
+    data: serde_json::Value,
+    is_encrypted_tenant: bool,
+) -> Option<FallbackSnapshot> {
+    if !is_encrypted_tenant {
+        return serde_json::from_value::<FallbackSnapshot>(data).ok();
+    }
+    let tenant_uuid = Uuid::parse_str(tenant_id).ok()?;
+    let envelope = match serde_json::from_value::<SealedFallbackEnvelope>(data) {
+        Ok(env) if env.sealed => env,
+        Ok(_) => {
+            warn!(tenant_id = %tenant_id, "CBPro fallback rejected unsealed snapshot for encrypted tenant");
+            return None;
+        }
+        Err(err) => {
+            warn!(tenant_id = %tenant_id, error = %err, "CBPro fallback sealed envelope decode failed");
+            return None;
+        }
+    };
+    let ciphertext = STANDARD.decode(&envelope.ciphertext_b64).ok()?;
+    let plain = match state
+        .crypto_state
+        .open_shared_store(
+            &envelope.key_version,
+            CBPRO_FALLBACK_SEAL_DOMAIN,
+            tenant_uuid,
+            cache_key,
+            &ciphertext,
+        )
+        .await
+    {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            warn!(tenant_id = %tenant_id, error = %err, "CBPro fallback snapshot unseal failed");
+            return None;
+        }
+    };
+    serde_json::from_slice::<FallbackSnapshot>(&plain).ok()
+}
 
 pub(super) async fn try_cbpro_fallback(
     state: &ProxyState,
@@ -10,7 +116,11 @@ pub(super) async fn try_cbpro_fallback(
     claims: &MazbriClaims,
     request_id: &str,
     failure_kind: &str,
+    is_encrypted_tenant: bool,
 ) -> Option<UpstreamResponse> {
+    if !is_cbpro_fallback_eligible(req) {
+        return None;
+    }
     let cbpro_client = state.cbpro_client.as_ref()?;
     let cache_key = build_fallback_cache_key(&claims.tenant_id, req);
     let lookup_started_at = Instant::now();
@@ -20,7 +130,11 @@ pub(super) async fn try_cbpro_fallback(
             tenant_id: claims.tenant_id.clone(),
             cache_key: cache_key.clone(),
             path: req.path.clone(),
-            body: request_body_as_json(req.body.as_ref()),
+            body: if is_encrypted_tenant {
+                None
+            } else {
+                request_body_as_json(req.body.as_ref())
+            },
         })
         .await;
     if !fallback.available {
@@ -46,9 +160,15 @@ pub(super) async fn try_cbpro_fallback(
         );
         return None;
     }
-    let snapshot = fallback
-        .data
-        .and_then(|data| serde_json::from_value::<FallbackSnapshot>(data).ok())?;
+    let raw_data = fallback.data?;
+    let snapshot = decode_fallback_snapshot_value(
+        state,
+        &claims.tenant_id,
+        &cache_key,
+        raw_data,
+        is_encrypted_tenant,
+    )
+    .await?;
     let runtime_decision = resolve_runtime_decision(state, req, claims, &cache_key).await;
     let simulated_sleep_ms =
         compute_simulated_sleep_ms(&runtime_decision, lookup_started_at.elapsed());
@@ -234,52 +354,116 @@ pub(super) fn enqueue_cbpro_observation(state: &ProxyState, observation: Observa
     }
 }
 pub(super) fn build_fallback_cache_key(tenant_id: &str, req: &GatewayRequest) -> String {
-    let mut hasher = sha2::Sha256::new();
-    let push_len = |h: &mut sha2::Sha256, bytes: &[u8]| {
-        h.update((bytes.len() as u64).to_be_bytes());
-        h.update(bytes);
-    };
-    push_len(&mut hasher, tenant_id.as_bytes());
-    push_len(&mut hasher, req.product_id.as_bytes());
-    let upper_method = req.method.trim().to_ascii_uppercase();
-    push_len(&mut hasher, upper_method.as_bytes());
-    push_len(&mut hasher, req.path.as_bytes());
-
-    let mut route_headers: BTreeMap<String, &str> = BTreeMap::new();
-    if let Some(ref headers) = req.headers {
-        for (k, v) in headers {
-            let lower = k.trim().to_ascii_lowercase();
-            if matches!(lower.as_str(), "x-api-version" | "accept" | "content-type") {
-                route_headers.insert(lower, v.trim());
-            }
-        }
-    }
-    hasher.update((route_headers.len() as u64).to_be_bytes());
-    for (k, v) in route_headers {
-        push_len(&mut hasher, k.as_bytes());
-        push_len(&mut hasher, v.as_bytes());
-    }
-
-    if let Some(ref query) = req.query {
-        let sorted: BTreeMap<&str, &str> = query
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
-        hasher.update((sorted.len() as u64).to_be_bytes());
-        for (k, v) in sorted {
-            push_len(&mut hasher, k.as_bytes());
-            push_len(&mut hasher, v.as_bytes());
-        }
-    } else {
-        hasher.update(0_u64.to_be_bytes());
-    }
-
-    let body = request_body_as_json(req.body.as_ref()).unwrap_or(serde_json::Value::Null);
-    let body_bytes = serde_json::to_vec(&body).unwrap_or_default();
-    push_len(&mut hasher, &body_bytes);
-
-    hex::encode(hasher.finalize())
+    canonical_request_sha256(req, Some(tenant_id), true)
 }
 pub(super) fn request_body_as_json(body: Option<&GatewayRequestBody>) -> Option<serde_json::Value> {
     body.and_then(|b| serde_json::from_str(b.as_raw_json_str()).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_eligibility_allows_readonly_post_and_blocks_writes_and_fingerprinted_requests() {
+        let get_req: GatewayRequest =
+            serde_json::from_str(r#"{"product_id":"p1","path":"/v1/q","method":"GET"}"#).unwrap();
+        let head_req: GatewayRequest =
+            serde_json::from_str(r#"{"product_id":"p1","path":"/v1/q","method":"HEAD"}"#).unwrap();
+        let readonly_post: GatewayRequest = serde_json::from_str(
+            r#"{"product_id":"p1","path":"/v1/query","method":"POST","body":{"id":"1"}}"#,
+        )
+        .unwrap();
+        let fingerprinted_post: GatewayRequest = serde_json::from_str(
+            r#"{"product_id":"p1","path":"/v1/pay","method":"POST","fingerprint":"fp-123"}"#,
+        )
+        .unwrap();
+        let put_req: GatewayRequest =
+            serde_json::from_str(r#"{"product_id":"p1","path":"/v1/x","method":"PUT"}"#).unwrap();
+        let delete_req: GatewayRequest =
+            serde_json::from_str(r#"{"product_id":"p1","path":"/v1/x","method":"DELETE"}"#)
+                .unwrap();
+        let patch_req: GatewayRequest =
+            serde_json::from_str(r#"{"product_id":"p1","path":"/v1/x","method":"PATCH"}"#).unwrap();
+
+        assert!(is_cbpro_fallback_eligible(&get_req));
+        assert!(is_cbpro_fallback_eligible(&head_req));
+        assert!(is_cbpro_fallback_eligible(&readonly_post));
+        assert!(!is_cbpro_fallback_eligible(&fingerprinted_post));
+        assert!(!is_cbpro_fallback_eligible(&put_req));
+        assert!(!is_cbpro_fallback_eligible(&delete_req));
+        assert!(!is_cbpro_fallback_eligible(&patch_req));
+    }
+
+    #[tokio::test]
+    async fn cbpro_fallback_keyring_sealing_isolates_tenants_and_rejects_unsealed() {
+        use crate::crypto::TenantCryptoState;
+        use mazbri_core::crypto::supplier_secrets::RootMaterialKeyring;
+        use mazbri_core::redis::RedisClient;
+
+        let redis = RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let kr1 = RootMaterialKeyring::from_raw_keys(
+            Some("v1".into()),
+            true,
+            [("v1".into(), [0x33u8; 32])],
+        )
+        .unwrap();
+        let kr2 = RootMaterialKeyring::from_raw_keys(
+            Some("v2".into()),
+            true,
+            [("v1".into(), [0x33u8; 32]), ("v2".into(), [0x44u8; 32])],
+        )
+        .unwrap();
+        let crypto_a = TenantCryptoState::for_test_with_keyring(redis.clone(), kr1);
+        let crypto_b = TenantCryptoState::for_test_with_keyring(redis, kr2);
+
+        let tenant_a = Uuid::new_v4();
+        let tenant_b = Uuid::new_v4();
+        let cache_key = "cbpro-key-readonly-post";
+        let snapshot = FallbackSnapshot {
+            status: 200,
+            data: serde_json::json!({ "id_card": "310101199001019999", "ok": true }),
+        };
+        let plain = serde_json::to_vec(&snapshot).unwrap();
+        let (key_version, ciphertext) = crypto_a
+            .seal_shared_store(CBPRO_FALLBACK_SEAL_DOMAIN, tenant_a, cache_key, &plain)
+            .await
+            .unwrap();
+        let env = SealedFallbackEnvelope {
+            sealed: true,
+            key_version,
+            ciphertext_b64: STANDARD.encode(&ciphertext),
+        };
+        let env_json = serde_json::to_string(&env).unwrap();
+        assert!(!env_json.contains("310101199001019999"));
+
+        // Replica B with rotated keyring (v1 + v2) unseals replica A's v1 ciphertext.
+        let opened = crypto_b
+            .open_shared_store(
+                &env.key_version,
+                CBPRO_FALLBACK_SEAL_DOMAIN,
+                tenant_a,
+                cache_key,
+                &ciphertext,
+            )
+            .await
+            .unwrap();
+        let decoded: FallbackSnapshot = serde_json::from_slice(&opened).unwrap();
+        assert_eq!(decoded.status, 200);
+        assert_eq!(decoded.data["id_card"], "310101199001019999");
+
+        // Cross-tenant AAD mismatch fails closed.
+        assert!(
+            crypto_b
+                .open_shared_store(
+                    &env.key_version,
+                    CBPRO_FALLBACK_SEAL_DOMAIN,
+                    tenant_b,
+                    cache_key,
+                    &ciphertext,
+                )
+                .await
+                .is_err()
+        );
+    }
 }

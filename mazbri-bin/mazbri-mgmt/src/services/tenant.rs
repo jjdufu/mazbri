@@ -79,7 +79,7 @@ pub async fn list_tenants(
     params: &ListParams,
 ) -> Result<serde_json::Value, ApiError> {
     let page_size = params.page_size.min(MAX_PAGE_SIZE);
-    let offset = (params.page.saturating_sub(1)) * page_size;
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(params.page, page_size);
     let search_pattern = params
         .q
         .as_ref()
@@ -106,7 +106,7 @@ pub async fn list_tenants(
         search_ref,
         &filters,
         i64::from(page_size),
-        i64::from(offset),
+        offset,
     )
     .await
     .map_err(|e| ApiError::internal(format!("Failed to list tenants: {e}")))?;
@@ -279,6 +279,7 @@ pub struct DeleteTenantParams<'a> {
     pub auth_db: &'a PgPool,
     pub ratelimit_db: &'a PgPool,
     pub cache_db: &'a PgPool,
+    pub billing_db: &'a PgPool,
     pub audit: &'a AuditService,
     pub id_or_code: &'a str,
     pub user_id: uuid::Uuid,
@@ -286,10 +287,78 @@ pub struct DeleteTenantParams<'a> {
     pub client_ip: Option<String>,
 }
 
+async fn ensure_tenant_billing_clear_for_delete(
+    billing_db: &PgPool,
+    tenant_id: uuid::Uuid,
+    tenant_code: &str,
+) -> Result<(), ApiError> {
+    let account_balance: Option<rust_decimal::Decimal> =
+        sqlx::query_scalar("SELECT balance FROM tenant_accounts WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_optional(billing_db)
+            .await
+            .map_err(|e| ApiError::internal(format!("Failed to check tenant balance: {e}")))?;
+    if let Some(balance) = account_balance
+        && !balance.is_zero()
+    {
+        return Err(ApiError::TenantConflict(format!(
+            "租户 {tenant_code} 账户余额不为零（当前余额 {}），请先结清余额或退款后再删除",
+            balance.normalize()
+        )));
+    }
+    let has_unsettled_bills: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM bills
+            WHERE tenant_id = $1
+              AND status IN ('pending', 'processing', 'overdue')
+        )",
+    )
+    .bind(tenant_id)
+    .fetch_one(billing_db)
+    .await
+    .map_err(|e| ApiError::internal(format!("Failed to check unsettled tenant bills: {e}")))?;
+    if has_unsettled_bills {
+        return Err(ApiError::TenantConflict(format!(
+            "租户 {tenant_code} 存在未结清账单（pending/processing/overdue），请先结清或取消后再删除"
+        )));
+    }
+    Ok(())
+}
+
+async fn cleanup_tenant_callback_subscriptions(
+    pool: &PgPool,
+    tenant_id: uuid::Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE mazbri_platform.callback_subscriptions
+         SET is_active = false, updated_at = NOW()
+         WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .map_err(|e| {
+        ApiError::internal(format!(
+            "Failed to disable tenant callback subscriptions: {e}"
+        ))
+    })?;
+    sqlx::query("DELETE FROM mazbri_platform.callback_subscriptions WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .execute(pool)
+        .await
+        .map_err(|e| {
+            ApiError::internal(format!(
+                "Failed to delete tenant callback subscriptions: {e}"
+            ))
+        })?;
+    Ok(())
+}
+
 /// Hard-delete tenant (`R_ADMIN` only at handler).
 ///
 /// Order of operations (cross-DB consistency):
-/// 1. Soft-disable (`enabled = false`) in platform DB + bump `AUTH_API_KEY_VERSION_KEY` to cut traffic immediately.
+/// 0. Pre-check `billing_db` BEFORE soft-disabling: block deletion (`409`) if balance != 0 or unsettled bills exist.
+/// 1. Soft-disable (`enabled = false`) in platform DB + bump `AUTH_API_KEY_VERSION_KEY` + deactivate/delete callback subscriptions.
 /// 2. Idempotently clean `auth_db`, `ratelimit_db`, and `cache_db` rows for this `tenant_id`.
 /// 3. Delete the platform `tenants` row (CASCADE child tables).
 ///
@@ -302,6 +371,7 @@ pub async fn delete_tenant(params: DeleteTenantParams<'_>) -> Result<serde_json:
         auth_db,
         ratelimit_db,
         cache_db,
+        billing_db,
         audit,
         id_or_code,
         user_id,
@@ -315,11 +385,19 @@ pub async fn delete_tenant(params: DeleteTenantParams<'_>) -> Result<serde_json:
         .map_err(|e| ApiError::internal(format!("Failed to load tenant: {e}")))?
         .ok_or_else(|| ApiError::not_found("tenant".to_string(), tenant_id.to_string()))?;
 
+    // Step 0: Billing financial safety guard BEFORE soft-disable.
+    ensure_tenant_billing_clear_for_delete(billing_db, tenant_id, &row.tenant_code).await?;
+
     // Step 1: Soft-disable tenant + notify gateway/auth immediately so in-flight requests fail closed.
     let _ = repo::set_enabled(pool, tenant_id, false)
         .await
-        .map_err(|e| ApiError::internal(format!("Failed to soft-disable tenant before delete: {e}")))?;
+        .map_err(|e| {
+            ApiError::internal(format!("Failed to soft-disable tenant before delete: {e}"))
+        })?;
     notify_tenant_auth_invalidation(pool).await;
+
+    // Deactivate & clean associated callback subscriptions before physical delete.
+    cleanup_tenant_callback_subscriptions(pool, tenant_id).await?;
 
     // Step 2a: Auth DB credentials (api_keys CASCADE on credential_id).
     sqlx::query("DELETE FROM auth_credentials WHERE tenant_id = $1")

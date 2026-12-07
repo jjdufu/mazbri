@@ -1,7 +1,10 @@
-use super::auth_flow::generate_admin_jwt;
+use super::auth_flow::{
+    check_credential_verify_rate_limit, clear_credential_verify_failures, generate_admin_jwt,
+    record_credential_verify_failure,
+};
 use crate::error::ApiError;
 use crate::handlers::types::{AdminUser, ChangePasswordRequest, FirstLoginChangePasswordRequest};
-use crate::middleware::admin_token::{self, SessionBinding};
+use crate::middleware::admin_token::{self, SessionBinding, SessionEpochs};
 use crate::middleware::auth::{AdminClaims, ROLE_SUPER_ADMIN, invalidate_admin_subject_state};
 use crate::repositories::admin as repo;
 use crate::services::{MfaSettingsCache, PasswordPolicyCache};
@@ -58,6 +61,7 @@ pub struct FirstLoginChangePasswordParams<'a> {
     pub claims: &'a AdminClaims,
     pub user_id: uuid::Uuid,
     pub req: &'a FirstLoginChangePasswordRequest,
+    pub client_ip: Option<&'a str>,
 }
 
 /// 强制改密成功后：若账号需要 MFA，返回 MFA 阶段响应（新的一次性临时令牌），
@@ -87,10 +91,14 @@ async fn post_password_change_stage(
 
 async fn verify_first_login_current_password(
     db: &PgPool,
+    redis: &RedisClient,
+    sid: &str,
+    client_ip: Option<&str>,
     user_row: &repo::AdminUserPasswordRow,
     current_password: &str,
     policy: &crate::services::PasswordPolicy,
 ) -> Result<(), ApiError> {
+    check_credential_verify_rate_limit(redis, "first_login_password", sid, client_ip).await?;
     if !user_row.is_active {
         return Err(ApiError::Forbidden);
     }
@@ -115,23 +123,34 @@ async fn verify_first_login_current_password(
     .map_err(|e| ApiError::internal(format!("密码校验任务异常: {e}")))?
     .map_err(|e| ApiError::internal(format!("密码校验异常: {e}")))?;
     if !password_valid {
-        if user_row.role != ROLE_SUPER_ADMIN
-            && let Err(e) = repo::record_login_failure(
+        record_credential_verify_failure(redis, "first_login_password", sid, client_ip).await;
+        if user_row.role != ROLE_SUPER_ADMIN {
+            match repo::record_login_failure_outcome(
                 db,
                 user_row.id,
                 policy.max_login_attempts,
                 i64::from(policy.lockout_duration_minutes),
             )
             .await
-        {
-            error!(
-                "Failed to record first-login password failure for {}: {e}",
-                user_row.id
-            );
+            {
+                Ok(Some(updated))
+                    if updated.locked_until.is_some_and(|until| until > Utc::now()) =>
+                {
+                    invalidate_admin_subject_state(redis, user_row.id).await;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    error!(
+                        "Failed to record first-login password failure for {}: {e}",
+                        user_row.id
+                    );
+                }
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         return Err(ApiError::validation("用户名或密码无效".to_string()));
     }
+    clear_credential_verify_failures(redis, "first_login_password", sid).await;
     Ok(())
 }
 
@@ -166,7 +185,16 @@ pub async fn first_login_change_password(
             return Err(ApiError::internal("内部服务器错误".to_string()));
         }
     };
-    verify_first_login_current_password(db, &user_row, &req.current_password, &policy).await?;
+    verify_first_login_current_password(
+        db,
+        params.redis,
+        &params.claims.sid,
+        params.client_ip,
+        &user_row,
+        &req.current_password,
+        &policy,
+    )
+    .await?;
     let passed_username =
         validate_new_username(db, user_row.id, &user_row.role, req.new_username.as_deref()).await?;
     let final_username = passed_username.map_or_else(|| user_row.username.clone(), str::to_string);
@@ -342,11 +370,15 @@ async fn finish_first_login(
         params.jwt_expiration_secs,
     )
     .await;
+    let epochs = SessionEpochs {
+        auth_epoch: session_state.auth_epoch,
+        revoked_epoch: session_state.revoked_epoch,
+    };
     let token = generate_admin_jwt(
         &session_state.username,
         &user.id,
         &session_state.role,
-        session_state.auth_epoch,
+        epochs,
         &binding,
         params.jwt_secret,
         i64::saturating_from(access_ttl),
@@ -360,7 +392,7 @@ async fn finish_first_login(
         &session_state.username,
         &user.id,
         &session_state.role,
-        session_state.auth_epoch,
+        epochs,
         &binding,
         params.jwt_secret,
         issued_at,
@@ -379,12 +411,32 @@ async fn finish_first_login(
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+pub struct ChangePasswordParams<'a> {
+    pub db: &'a PgPool,
+    pub redis: &'a RedisClient,
+    pub password_policy_cache: &'a PasswordPolicyCache,
+    pub user_id: uuid::Uuid,
+    pub sid: &'a str,
+    pub client_ip: Option<&'a str>,
+    pub req: &'a ChangePasswordRequest,
+}
+
+/// # Errors
+///
+/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn change_password(
-    db: &PgPool,
-    password_policy_cache: &PasswordPolicyCache,
-    user_id: uuid::Uuid,
-    req: &ChangePasswordRequest,
+    params: ChangePasswordParams<'_>,
 ) -> Result<serde_json::Value, ApiError> {
+    let ChangePasswordParams {
+        db,
+        redis,
+        password_policy_cache,
+        user_id,
+        sid,
+        client_ip,
+        req,
+    } = params;
+    check_credential_verify_rate_limit(redis, "change_password", sid, client_ip).await?;
     if req.new_password != req.confirm_password {
         return Err(ApiError::validation("新密码与确认密码不匹配".to_string()));
     }
@@ -424,20 +476,31 @@ pub async fn change_password(
     .map_err(|e| ApiError::internal(format!("密码校验任务异常: {e}")))?
     .map_err(|e| ApiError::internal(format!("密码校验异常: {e}")))?;
     if !password_valid {
-        if user_row.role != ROLE_SUPER_ADMIN
-            && let Err(e) = repo::record_login_failure(
+        record_credential_verify_failure(redis, "change_password", sid, client_ip).await;
+        if user_row.role != ROLE_SUPER_ADMIN {
+            match repo::record_login_failure_outcome(
                 db,
                 user_id,
                 policy.max_login_attempts,
                 i64::from(policy.lockout_duration_minutes),
             )
             .await
-        {
-            error!("Failed to record password change failure for {user_id}: {e}");
+            {
+                Ok(Some(updated))
+                    if updated.locked_until.is_some_and(|until| until > Utc::now()) =>
+                {
+                    invalidate_admin_subject_state(redis, user_id).await;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    error!("Failed to record password change failure for {user_id}: {e}");
+                }
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         return Err(ApiError::validation("当前密码不正确".to_string()));
     }
+    clear_credential_verify_failures(redis, "change_password", sid).await;
     let new_password_hash = hash_new_password_async(&req.new_password).await?;
     if let Some(reuse_error) = policy
         .check_password_reuse(db, user_id, &new_password_hash)

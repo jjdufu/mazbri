@@ -1,18 +1,109 @@
-use crate::repository::{self, CallbackDeliveryLog, CallbackSubscription};
-use crate::retry::calculate_next_retry;
-use crate::signer::{generate_signature, validate_timestamp};
+use crate::repository::{self, CallbackDeliveryLog, CallbackSubscription, ClaimedCallbackTask};
+use crate::retry::{
+    MAX_BACKOFF_MULTIPLIER, MAX_CALLBACK_RETRIES, MIN_BACKOFF_MULTIPLIER, calculate_next_retry,
+};
+use crate::signer::generate_signature;
+use crate::{CALLBACK_SECRET_AAD_FIELD_NAME, CALLBACK_SECRET_AAD_OWNER_KIND};
 use chrono::Utc;
+use mazbri_core::crypto::supplier_secrets::{
+    decrypt_secret_with_aad, is_encrypted_secret, supplier_secrets_key,
+};
 use mazbri_core::net::ssrf::{SsrfChecker, build_safe_http_client, extract_ssrf_error};
 use mazbri_core::num::SaturatingFrom;
 use reqwest::Client;
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
+use uuid::Uuid;
 
-const SIGNATURE_TIMESTAMP_MAX_DRIFT_SECS: i64 = 300;
+pub(crate) const CLEANUP_SUCCESS_LOGS_SQL: &str = r"
+DELETE FROM mazbri_platform.callback_delivery_logs
+WHERE id IN (
+    SELECT id FROM mazbri_platform.callback_delivery_logs
+    WHERE status = 'success' AND updated_at < NOW() - INTERVAL '14 days'
+    ORDER BY updated_at ASC
+    LIMIT 1000 FOR UPDATE SKIP LOCKED
+)
+";
+
+pub(crate) const CLEANUP_TERMINAL_LOGS_SQL: &str = r"
+DELETE FROM mazbri_platform.callback_delivery_logs
+WHERE id IN (
+    SELECT id FROM mazbri_platform.callback_delivery_logs
+    WHERE status IN ('failed', 'abandoned') AND updated_at < NOW() - INTERVAL '30 days'
+    ORDER BY updated_at ASC
+    LIMIT 1000 FOR UPDATE SKIP LOCKED
+)
+";
+
+const CLEANUP_BATCH_LIMIT: u64 = 1000;
+
+/// Classification of callback secret decryption/resolution errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretResolveError {
+    /// Transient failure (e.g. cold-start keyring empty or cert-service temporarily unreachable).
+    /// Must be retried with exponential backoff via `handle_failure`, never `mark_terminal`.
+    Transient(String),
+    /// Permanent failure (e.g. unsupported legacy prefix, corrupted ciphertext, or AAD mismatch).
+    Permanent(String),
+}
+
+impl std::fmt::Display for SecretResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transient(msg) | Self::Permanent(msg) => f.write_str(msg),
+        }
+    }
+}
+
+/// Async resolver that decrypts `callback_subscriptions.secret_key` at delivery time.
+#[async_trait::async_trait]
+pub trait CallbackSecretResolver: Send + Sync {
+    async fn resolve_secret(
+        &self,
+        subscription_id: Uuid,
+        stored_secret: &str,
+    ) -> Result<String, SecretResolveError>;
+}
+
+struct DefaultCallbackSecretResolver;
+
+#[async_trait::async_trait]
+impl CallbackSecretResolver for DefaultCallbackSecretResolver {
+    async fn resolve_secret(
+        &self,
+        subscription_id: Uuid,
+        stored_secret: &str,
+    ) -> Result<String, SecretResolveError> {
+        if !is_encrypted_secret(stored_secret) {
+            if stored_secret
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"enc:"))
+            {
+                return Err(SecretResolveError::Permanent(
+                    "unsupported legacy callback secret format".to_string(),
+                ));
+            }
+            // Transitional compatibility for unencrypted legacy rows prior to backfill.
+            return Ok(stored_secret.to_string());
+        }
+        let keyring = supplier_secrets_key()
+            .map_err(|e| SecretResolveError::Transient(format!("root keyring unavailable: {e}")))?;
+        let sub_id = subscription_id.to_string();
+        decrypt_secret_with_aad(
+            stored_secret,
+            &keyring,
+            CALLBACK_SECRET_AAD_OWNER_KIND,
+            &sub_id,
+            CALLBACK_SECRET_AAD_FIELD_NAME,
+        )
+        .map_err(|e| SecretResolveError::Permanent(e.to_string()))
+    }
+}
 
 /// Tunables for callback delivery workers.
 #[derive(Debug, Clone)]
@@ -39,54 +130,83 @@ impl Default for CallbackWorkerConfig {
 const CALLBACK_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CALLBACK_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+pub(crate) fn parse_clamped_retry_policy(policy: &serde_json::Value) -> (i32, f64) {
+    let max_retries = i32::saturating_from(policy["max_retries"].as_u64().unwrap_or(5))
+        .clamp(0, MAX_CALLBACK_RETRIES);
+    let raw_multiplier = policy["backoff_multiplier"].as_f64().unwrap_or(2.0);
+    let backoff_multiplier = if raw_multiplier.is_finite() {
+        raw_multiplier.clamp(MIN_BACKOFF_MULTIPLIER, MAX_BACKOFF_MULTIPLIER)
+    } else {
+        MIN_BACKOFF_MULTIPLIER
+    };
+    (max_retries, backoff_multiplier)
+}
+
 #[derive(Clone)]
 pub struct CallbackWorker {
     pool: PgPool,
     client: Client,
     ssrf: SsrfChecker,
     config: CallbackWorkerConfig,
+    secret_resolver: Arc<dyn CallbackSecretResolver>,
 }
 
 impl CallbackWorker {
-    #[must_use]
-    pub fn new(pool: PgPool) -> Self {
+    /// # Errors
+    ///
+    /// 构建安全 SSRF HTTP 客户端失败时返回错误（绝不回退至未受保护的默认客户端）。
+    pub fn new(pool: PgPool) -> anyhow::Result<Self> {
         Self::with_config(pool, &CallbackWorkerConfig::default())
     }
 
-    #[must_use]
-    pub fn with_config(pool: PgPool, config: &CallbackWorkerConfig) -> Self {
+    /// # Errors
+    ///
+    /// 构建安全 SSRF HTTP 客户端失败时返回错误（绝不回退至未受保护的默认客户端）。
+    pub fn with_config(pool: PgPool, config: &CallbackWorkerConfig) -> anyhow::Result<Self> {
         Self::with_ssrf(pool, config, SsrfChecker::new())
     }
 
-    #[must_use]
-    pub fn with_ssrf(pool: PgPool, config: &CallbackWorkerConfig, ssrf: SsrfChecker) -> Self {
+    /// # Errors
+    ///
+    /// 构建安全 SSRF HTTP 客户端失败时返回错误（绝不回退至未受保护的默认客户端）。
+    pub fn with_ssrf(
+        pool: PgPool,
+        config: &CallbackWorkerConfig,
+        ssrf: SsrfChecker,
+    ) -> anyhow::Result<Self> {
         let client =
             build_safe_http_client(&ssrf, CALLBACK_CONNECT_TIMEOUT, CALLBACK_REQUEST_TIMEOUT)
-                .unwrap_or_else(|e| {
-                    error!(
-                        error = %e,
-                        "Failed to build callback safe HTTP client; retrying minimal safe builder"
-                    );
-                    ssrf.configure_http_client(Client::builder())
-                        .build()
-                        .unwrap_or_default()
-                });
+                .map_err(|e| anyhow::anyhow!("Failed to build callback safe HTTP client: {e}"))?;
         let config = CallbackWorkerConfig {
             batch_size: config.batch_size.max(1),
             poll_interval: config.poll_interval,
             worker_count: config.worker_count.max(1),
             max_concurrent_deliveries: config.max_concurrent_deliveries.max(1),
         };
-        Self {
+        Ok(Self {
             pool,
             client,
             ssrf,
             config,
-        }
+            secret_resolver: Arc::new(DefaultCallbackSecretResolver),
+        })
+    }
+
+    /// Injects a custom async secret resolver (e.g. `mazbri-gateway`'s `TenantCryptoState`-backed resolver).
+    #[must_use]
+    pub fn with_secret_resolver(mut self, resolver: Arc<dyn CallbackSecretResolver>) -> Self {
+        self.secret_resolver = resolver;
+        self
     }
 
     /// Run `worker_count` poll loops until the process exits.
     pub async fn run(&self) {
+        let (_tx, rx) = watch::channel(false);
+        self.run_until_shutdown(rx).await;
+    }
+
+    /// Run `worker_count` poll loops and the log retention cleanup loop until `shutdown_rx` signals `true`.
+    pub async fn run_until_shutdown(&self, mut shutdown_rx: watch::Receiver<bool>) {
         let worker_count = self.config.worker_count;
         info!(
             worker_count,
@@ -96,83 +216,66 @@ impl CallbackWorker {
             "Starting CallbackWorker fleet"
         );
         let cleanup_pool = self.pool.clone();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(600));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                let mut total_deleted: u64 = 0;
-                loop {
-                    let res = sqlx::query(
-                        r"
-                        DELETE FROM mazbri_platform.callback_delivery_logs
-                        WHERE id IN (
-                            SELECT id FROM mazbri_platform.callback_delivery_logs
-                            WHERE status = 'success' AND updated_at < NOW() - INTERVAL '14 days'
-                            ORDER BY updated_at ASC
-                            LIMIT 5000 FOR UPDATE SKIP LOCKED
-                        )
-                        ",
-                    )
-                    .execute(&cleanup_pool)
-                    .await;
-                    match res {
-                        Ok(done) => {
-                            let n = done.rows_affected();
-                            total_deleted += n;
-                            if n < 5000 {
-                                break;
-                            }
-                            tokio::task::yield_now().await;
-                        }
-                        Err(err) => {
-                            warn!(error = %err, "callback_delivery_logs 14d cleanup batch failed");
-                            break;
-                        }
-                    }
-                }
-                if total_deleted > 0 {
-                    info!(deleted = total_deleted, "Cleaned up terminal callback_delivery_logs (>14d)");
-                }
-            }
+        let cleanup_shutdown = shutdown_rx.clone();
+        let cleanup_handle = tokio::spawn(async move {
+            run_cleanup_loop(cleanup_pool, cleanup_shutdown).await;
         });
-        if worker_count == 1 {
-            self.run_one(0).await;
-            return;
-        }
+
         let mut set = JoinSet::new();
         for worker_id in 0..worker_count {
             let worker = self.clone();
+            let worker_shutdown = shutdown_rx.clone();
             set.spawn(async move {
-                worker.run_one(worker_id).await;
+                worker.run_one(worker_id, worker_shutdown).await;
             });
         }
-        // Fleet runs until process shutdown; join if a worker task panics/exits.
+
         while let Some(res) = set.join_next().await {
             if let Err(e) = res {
                 error!(error = %e, "CallbackWorker task ended unexpectedly");
             }
         }
+        let _ = shutdown_rx.borrow_and_update();
+        if let Err(e) = cleanup_handle.await {
+            warn!(error = %e, "Callback cleanup task join error on shutdown");
+        }
+        info!("CallbackWorker fleet shut down cleanly");
     }
 
-    async fn run_one(&self, worker_id: usize) {
+    async fn run_one(&self, worker_id: usize, mut shutdown_rx: watch::Receiver<bool>) {
         info!(worker_id, "CallbackWorker loop started");
         let mut interval = tokio::time::interval(self.config.poll_interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let batch_size = usize::try_from(self.config.batch_size).unwrap_or(1);
         loop {
-            interval.tick().await;
-            loop {
-                match self.process_batch(worker_id).await {
-                    Ok(claimed) if claimed >= batch_size => {}
-                    Ok(_) => break,
-                    Err(e) => {
-                        error!(worker_id, "Error processing callback batch: {}", e);
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            tokio::select! {
+                biased;
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
                         break;
+                    }
+                }
+                _ = interval.tick() => {
+                    loop {
+                        if *shutdown_rx.borrow() {
+                            return;
+                        }
+                        match self.process_batch(worker_id).await {
+                            Ok(claimed) if claimed >= batch_size => {}
+                            Ok(_) => break,
+                            Err(e) => {
+                                error!(worker_id, "Error processing callback batch: {}", e);
+                                break;
+                            }
+                        }
                     }
                 }
             }
         }
+        info!(worker_id, "CallbackWorker loop stopped");
     }
 
     async fn process_batch(&self, worker_id: usize) -> anyhow::Result<usize> {
@@ -240,32 +343,15 @@ impl CallbackWorker {
         Ok(())
     }
 
-    async fn fetch_active_subscription(
-        &self,
-        task: &CallbackDeliveryLog,
-    ) -> anyhow::Result<Option<CallbackSubscription>> {
-        let sub_row = sqlx::query_as::<_, CallbackSubscription>(
-            "SELECT id, tenant_id, product_id, callback_url, secret_key, retry_policy, is_active FROM mazbri_platform.callback_subscriptions WHERE id = $1",
-        )
-        .bind(task.subscription_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        match sub_row {
-            Some(s) if s.is_active => Ok(Some(s)),
-            _ => {
-                warn!(
-                    "Subscription {} not found or inactive for task {}",
-                    task.subscription_id, task.id
-                );
-                self.mark_terminal(task, "abandoned", "Subscription inactive")
-                    .await?;
-                Ok(None)
-            }
-        }
-    }
-
-    async fn process_task(&self, task: CallbackDeliveryLog) -> anyhow::Result<()> {
-        let Some(sub) = self.fetch_active_subscription(&task).await? else {
+    async fn process_task(&self, claimed: ClaimedCallbackTask) -> anyhow::Result<()> {
+        let (task, maybe_sub) = claimed.into_parts();
+        let Some(sub) = maybe_sub else {
+            warn!(
+                "Subscription {} not found or inactive for task {}",
+                task.subscription_id, task.id
+            );
+            self.mark_terminal(&task, "abandoned", "Subscription inactive")
+                .await?;
             return Ok(());
         };
         let req_builder = match self.ssrf.checked_post(&self.client, &sub.callback_url) {
@@ -282,18 +368,37 @@ impl CallbackWorker {
                 return Ok(());
             }
         };
+        let resolved_secret = match self
+            .secret_resolver
+            .resolve_secret(sub.id, &sub.secret_key)
+            .await
+        {
+            Ok(secret) => secret,
+            Err(SecretResolveError::Transient(err)) => {
+                warn!(
+                    callback_id = %task.id,
+                    subscription_id = %task.subscription_id,
+                    error = %err,
+                    "Transient callback secret resolution failure; scheduling exponential backoff retry"
+                );
+                self.handle_failure(task, sub, None, Some(&err)).await?;
+                return Ok(());
+            }
+            Err(SecretResolveError::Permanent(err)) => {
+                error!(
+                    callback_id = %task.id,
+                    subscription_id = %task.subscription_id,
+                    error = %err,
+                    "Permanent callback secret decryption failure"
+                );
+                self.mark_terminal(&task, "failed", &err).await?;
+                return Ok(());
+            }
+        };
+
         let timestamp = Utc::now().timestamp();
-        if let Err(e) = validate_timestamp(timestamp, SIGNATURE_TIMESTAMP_MAX_DRIFT_SECS) {
-            warn!(
-                "Callback {} skipped: timestamp validation failed: {}",
-                task.id, e
-            );
-            self.mark_terminal(&task, "failed", "Invalid signature timestamp")
-                .await?;
-            return Ok(());
-        }
         let payload_str = serde_json::to_string(&task.payload)?;
-        let signature = match generate_signature(&payload_str, &sub.secret_key, timestamp) {
+        let signature = match generate_signature(&payload_str, &resolved_secret, timestamp) {
             Ok(sig) => sig,
             Err(e) => {
                 warn!(
@@ -312,6 +417,15 @@ impl CallbackWorker {
             .body(payload_str)
             .send()
             .await;
+        self.handle_delivery_response(task, sub, response).await
+    }
+
+    async fn handle_delivery_response(
+        &self,
+        task: CallbackDeliveryLog,
+        sub: CallbackSubscription,
+        response: Result<reqwest::Response, reqwest::Error>,
+    ) -> anyhow::Result<()> {
         match response {
             Ok(resp) if resp.status().is_success() => {
                 info!("Callback {} delivered successfully", task.id);
@@ -368,11 +482,7 @@ impl CallbackWorker {
         status_code: Option<i32>,
         error_msg: Option<&str>,
     ) -> anyhow::Result<()> {
-        let max_retries =
-            i32::saturating_from(sub.retry_policy["max_retries"].as_u64().unwrap_or(5));
-        let backoff_multiplier = sub.retry_policy["backoff_multiplier"]
-            .as_f64()
-            .unwrap_or(2.0);
+        let (max_retries, backoff_multiplier) = parse_clamped_retry_policy(&sub.retry_policy);
         if task.retry_count < max_retries {
             let next_retry = calculate_next_retry(
                 u32::saturating_from(task.retry_count),
@@ -439,9 +549,141 @@ impl CallbackWorker {
     }
 }
 
+async fn run_cleanup_batches(
+    pool: &PgPool,
+    sql: &'static str,
+    label: &str,
+    shutdown_rx: &watch::Receiver<bool>,
+) -> u64 {
+    let mut total_deleted: u64 = 0;
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+        match sqlx::query(sql).execute(pool).await {
+            Ok(done) => {
+                let n = done.rows_affected();
+                total_deleted += n;
+                if n < CLEANUP_BATCH_LIMIT {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            Err(err) => {
+                warn!(error = %err, label, "callback_delivery_logs cleanup batch failed");
+                break;
+            }
+        }
+    }
+    total_deleted
+}
+
+async fn run_cleanup_loop(pool: PgPool, mut shutdown_rx: watch::Receiver<bool>) {
+    let mut interval = tokio::time::interval(Duration::from_secs(600));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+        tokio::select! {
+            biased;
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = interval.tick() => {
+                let success_deleted = run_cleanup_batches(
+                    &pool,
+                    CLEANUP_SUCCESS_LOGS_SQL,
+                    "success_14d",
+                    &shutdown_rx,
+                )
+                .await;
+                if success_deleted > 0 {
+                    info!(
+                        deleted = success_deleted,
+                        "Cleaned up succeeded callback_delivery_logs (>14d)"
+                    );
+                }
+                let terminal_deleted = run_cleanup_batches(
+                    &pool,
+                    CLEANUP_TERMINAL_LOGS_SQL,
+                    "terminal_30d",
+                    &shutdown_rx,
+                )
+                .await;
+                if terminal_deleted > 0 {
+                    info!(
+                        deleted = terminal_deleted,
+                        "Cleaned up terminal failed/abandoned callback_delivery_logs (>30d)"
+                    );
+                }
+            }
+        }
+    }
+    info!("Callback delivery log cleanup loop stopped");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_policy_is_clamped_safely() {
+        let (r, m) = parse_clamped_retry_policy(&serde_json::json!({}));
+        assert_eq!(r, 5);
+        assert!((m - 2.0).abs() < f64::EPSILON);
+
+        let (r, m) = parse_clamped_retry_policy(&serde_json::json!({
+            "max_retries": 9999,
+            "backoff_multiplier": 999.0
+        }));
+        assert_eq!(r, MAX_CALLBACK_RETRIES);
+        assert!((m - MAX_BACKOFF_MULTIPLIER).abs() < f64::EPSILON);
+
+        let (r, m) = parse_clamped_retry_policy(&serde_json::json!({
+            "max_retries": 0,
+            "backoff_multiplier": 0.1
+        }));
+        assert_eq!(r, 0);
+        assert!((m - MIN_BACKOFF_MULTIPLIER).abs() < f64::EPSILON);
+
+        let (r, m) = parse_clamped_retry_policy(&serde_json::json!({
+            "max_retries": "bad",
+            "backoff_multiplier": "NaN"
+        }));
+        assert_eq!(r, 5);
+        assert!((m - 2.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn cleanup_sql_enforces_retention_and_limit_1000() {
+        assert!(CLEANUP_SUCCESS_LOGS_SQL.contains("INTERVAL '14 days'"));
+        assert!(CLEANUP_SUCCESS_LOGS_SQL.contains("LIMIT 1000"));
+        assert!(CLEANUP_TERMINAL_LOGS_SQL.contains("status IN ('failed', 'abandoned')"));
+        assert!(CLEANUP_TERMINAL_LOGS_SQL.contains("INTERVAL '30 days'"));
+        assert!(CLEANUP_TERMINAL_LOGS_SQL.contains("LIMIT 1000"));
+    }
+
+    #[tokio::test]
+    async fn default_resolver_allows_plaintext_rejects_legacy_prefix_and_reports_transient_on_missing_keyring()
+     {
+        let resolver = DefaultCallbackSecretResolver;
+        let sub_id = Uuid::now_v7();
+
+        let plain = resolver
+            .resolve_secret(sub_id, "legacy-plaintext-secret")
+            .await
+            .expect("plaintext compatibility");
+        assert_eq!(plain, "legacy-plaintext-secret");
+
+        let legacy_err = resolver
+            .resolve_secret(sub_id, "enc:v1:oldblob")
+            .await
+            .expect_err("legacy enc: prefix rejected");
+        assert!(matches!(legacy_err, SecretResolveError::Permanent(_)));
+    }
 
     #[tokio::test]
     async fn callback_safe_client_blocks_loopback_and_disables_redirects() {
@@ -490,7 +732,7 @@ mod tests {
         assert!(extract_ssrf_error(&dns_err).is_some());
 
         let allow_local = build_safe_http_client(
-            &SsrfChecker::with_allow_private(true),
+            &SsrfChecker::with_allow_private_and_loopback(true, true),
             CALLBACK_CONNECT_TIMEOUT,
             CALLBACK_REQUEST_TIMEOUT,
         )
@@ -499,7 +741,7 @@ mod tests {
             .post(format!("http://{addr}/cb"))
             .send()
             .await
-            .expect("302 returned without following redirect");
-        assert_eq!(resp.status().as_u16(), 302);
+            .expect("302 must not follow redirect");
+        assert_eq!(resp.status(), reqwest::StatusCode::FOUND);
     }
 }

@@ -25,19 +25,26 @@ export interface UpdateSupplierRequest extends Partial<CreateSupplierRequest> {
   status?: string;
   config?: Record<string, any>;
 }
-export async function fetchSuppliers(params?: {
-  page?: number;
-  page_size?: number;
+export async function fetchSuppliers(
+  params?: {
+    page?: number;
+    page_size?: number;
 
-  q?: string;
-  status?: string;
+    q?: string;
+    status?: string;
 
-  filters?: string;
-}) {
+    filters?: string;
+  },
+  options?: {
+    showErrorMessage?: boolean;
+    signal?: AbortSignal;
+  },
+) {
   return request.get<SupplierListResponse>({
     url: `${API_BASE_PATH}/suppliers`,
     params,
-    showErrorMessage: false,
+    showErrorMessage: options?.showErrorMessage ?? false,
+    signal: options?.signal,
   });
 }
 export function fetchSupplierById(id: string, signal?: AbortSignal) {

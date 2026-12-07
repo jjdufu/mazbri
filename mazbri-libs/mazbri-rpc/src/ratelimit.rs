@@ -55,6 +55,10 @@ pub struct GetPolicySnapshotsRequest {
     pub include_disabled: bool,
     #[serde(default)]
     pub page_size: i32,
+    #[serde(default)]
+    pub cursor_updated_at_unix: Option<i64>,
+    #[serde(default)]
+    pub cursor_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -132,6 +136,10 @@ pub struct GetControlCommandsRequest {
     pub tenant_id: Option<String>,
     #[serde(default)]
     pub page_size: i32,
+    #[serde(default)]
+    pub cursor_updated_at_unix: Option<i64>,
+    #[serde(default)]
+    pub cursor_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -68,7 +68,9 @@ fn require_object(v: &Value, field: &str) -> Result<(), AlertOpsError> {
     if v.as_object().is_some() {
         Ok(())
     } else {
-        Err(AlertOpsError::Validation(format!("{field} 必须是 JSON 对象")))
+        Err(AlertOpsError::Validation(format!(
+            "{field} 必须是 JSON 对象"
+        )))
     }
 }
 
@@ -109,7 +111,9 @@ pub async fn create_silence(
 ) -> Result<Silence, AlertOpsError> {
     require_object(&input.matchers, "matchers")?;
     if input.ends_at <= input.starts_at {
-        return Err(AlertOpsError::Validation("ends_at 必须晚于 starts_at".into()));
+        return Err(AlertOpsError::Validation(
+            "ends_at 必须晚于 starts_at".into(),
+        ));
     }
     if input.comment.chars().count() > 500 {
         return Err(AlertOpsError::Validation("comment 过长".into()));
@@ -193,7 +197,10 @@ fn validate_inhibit(input: &InhibitInput) -> Result<(), AlertOpsError> {
 /// # Errors
 ///
 /// 校验失败、记录不存在、名称冲突或数据库错误时返回 [`AlertOpsError`]。
-pub async fn create_inhibit(pool: &PgPool, mut input: InhibitInput) -> Result<InhibitRule, AlertOpsError> {
+pub async fn create_inhibit(
+    pool: &PgPool,
+    mut input: InhibitInput,
+) -> Result<InhibitRule, AlertOpsError> {
     validate_inhibit(&input)?;
     input.name = input.name.trim().to_string();
     let row = sqlx::query(
@@ -236,7 +243,9 @@ pub async fn update_inhibit(
     .fetch_optional(pool)
     .await
     .map_err(map_unique)?;
-    row.map(|r| row_inhibit(&r)).transpose()?.ok_or(AlertOpsError::NotFound("抑制规则不存在"))
+    row.map(|r| row_inhibit(&r))
+        .transpose()?
+        .ok_or(AlertOpsError::NotFound("抑制规则不存在"))
 }
 
 /// # Errors
@@ -253,7 +262,6 @@ pub async fn delete_inhibit(pool: &PgPool, id: Uuid) -> Result<(), AlertOpsError
     }
     Ok(())
 }
-
 
 fn map_unique(e: sqlx::Error) -> AlertOpsError {
     if let sqlx::Error::Database(db) = &e

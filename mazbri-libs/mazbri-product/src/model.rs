@@ -219,8 +219,12 @@ impl TenantProductConfig {
         if self.unit_price.starts_with('-') || self.unit_price.starts_with('+') {
             return Err("unit_price must be an unsigned non-negative decimal".to_string());
         }
-        let price = Decimal::from_str_exact(&self.unit_price)
-            .map_err(|e| format!("unit_price '{}' is not a valid fixed-point decimal: {e}", self.unit_price))?;
+        let price = Decimal::from_str_exact(&self.unit_price).map_err(|e| {
+            format!(
+                "unit_price '{}' is not a valid fixed-point decimal: {e}",
+                self.unit_price
+            )
+        })?;
         if price < Decimal::ZERO {
             return Err("unit_price must be >= 0".to_string());
         }
@@ -457,7 +461,14 @@ mod deny_unknown_tests {
 
     #[test]
     fn tenant_product_config_validates_unit_price_and_currency() {
-        for valid_price in ["0", "0.000001", "0.001", "1.234567", "100000", "100000.000000"] {
+        for valid_price in [
+            "0",
+            "0.000001",
+            "0.001",
+            "1.234567",
+            "100000",
+            "100000.000000",
+        ] {
             let cfg = TenantProductConfig {
                 unit_price: valid_price.to_string(),
                 currency: "CNY".to_string(),

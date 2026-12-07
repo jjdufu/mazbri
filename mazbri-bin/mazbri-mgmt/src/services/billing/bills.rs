@@ -3,7 +3,34 @@ use super::{
     BillingError, FromStr, PgPool, Utc, enrich_bill_rows, error, normalize_bill_status, repo,
     tenant_repo, validate_limit,
 };
+use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone};
+use moka::future::Cache;
 use rust_decimal::Decimal;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+static UNBILLED_USAGE_CACHE: LazyLock<Cache<(), Decimal>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(1)
+        .time_to_live(Duration::from_secs(30))
+        .build()
+});
+
+/// 近 2 个自然月（含当前月与上一完整自然月）东八区零点下界，用于裁剪 `usage_records` 分区扫描。
+fn recent_two_calendar_months_start_utc(now: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
+    let tz = FixedOffset::east_opt(8 * 3600).expect("+08:00 offset");
+    let local = now.with_timezone(&tz).date_naive();
+    let (year, month) = if local.month() == 1 {
+        (local.year() - 1, 12)
+    } else {
+        (local.year(), local.month() - 1)
+    };
+    let start_day = NaiveDate::from_ymd_opt(year, month, 1).expect("valid first of month");
+    tz.from_local_datetime(&start_day.and_hms_opt(0, 0, 0).expect("midnight"))
+        .single()
+        .expect("unique +08 midnight")
+        .with_timezone(&Utc)
+}
 
 /// `list_bills` 的入参。
 pub struct ListBillsParams<'a> {
@@ -59,7 +86,7 @@ pub async fn list_bills(
     } else {
         Vec::new()
     };
-    let offset = i64::from(page.saturating_sub(1).saturating_mul(page_size));
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(page, page_size);
     let total = repo::count_bills(
         billing_db,
         tenant_id,
@@ -94,10 +121,8 @@ pub async fn list_bills(
     let total_pages = mazbri_core::num::f64_to_u64(
         (mazbri_core::num::i64_to_f64(total) / f64::from(page_size)).ceil(),
     );
-    let has_active_filters = tenant_id.is_some()
-        || search.is_some()
-        || status.is_some()
-        || !filters.is_empty();
+    let has_active_filters =
+        tenant_id.is_some() || search.is_some() || status.is_some() || !filters.is_empty();
     let summary = load_bill_list_summary(billing_db, total, has_active_filters).await?;
     Ok(BillListResponse {
         items: bills,
@@ -136,6 +161,7 @@ async fn load_bill_list_summary(
     filtered_total: i64,
     has_active_filters: bool,
 ) -> Result<BillListSummary, BillingError> {
+    let since = recent_two_calendar_months_start_utc(Utc::now());
     let (last_generated_at, unbilled) = tokio::try_join!(
         async {
             repo::last_bill_generated_at(billing_db).await.map_err(|e| {
@@ -144,10 +170,15 @@ async fn load_bill_list_summary(
             })
         },
         async {
-            repo::unbilled_usage_amount(billing_db).await.map_err(|e| {
-                error!("Database error summing unbilled usage: {}", e);
-                BillingError::Database
-            })
+            UNBILLED_USAGE_CACHE
+                .try_get_with((), async {
+                    repo::unbilled_usage_amount(billing_db, since).await
+                })
+                .await
+                .map_err(|e| {
+                    error!("Database error summing unbilled usage: {}", e);
+                    BillingError::Database
+                })
         },
     )?;
     Ok(BillListSummary {
@@ -188,14 +219,26 @@ pub async fn get_bill(
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn delete_bill(pool: &PgPool, bill_id: uuid::Uuid) -> Result<uuid::Uuid, BillingError> {
-    let deleted_id = repo::delete_bill(pool, bill_id)
-        .await
-        .map_err(|e| {
-            error!("Database error deleting bill {}: {}", bill_id, e);
-            BillingError::Database
-        })?
-        .ok_or(BillingError::BillNotFound(bill_id))?;
-    Ok(deleted_id)
+    if let Some(deleted_id) = repo::delete_bill(pool, bill_id).await.map_err(|e| {
+        error!("Database error deleting bill {}: {}", bill_id, e);
+        BillingError::Database
+    })? {
+        return Ok(deleted_id);
+    }
+    let existing = repo::get_bill(pool, bill_id).await.map_err(|e| {
+        error!(
+            "Database error checking bill {} after delete miss: {}",
+            bill_id, e
+        );
+        BillingError::Database
+    })?;
+    match existing {
+        Some(bill) => Err(BillingError::Conflict(format!(
+            "Cannot delete bill {} in status '{}'; only pending or cancelled bills can be deleted",
+            bill_id, bill.status
+        ))),
+        None => Err(BillingError::BillNotFound(bill_id)),
+    }
 }
 
 /// Allowed transitions for operator status flow (H-17).
@@ -246,18 +289,25 @@ pub async fn update_bill_status(
     } else {
         None
     };
-    let updated = repo::update_bill_status(billing_db, bill_id, &target.to_string(), paid_at)
-        .await
-        .map_err(|e| {
-            error!("Database error updating bill status {}: {}", bill_id, e);
-            BillingError::Database
-        })?;
+    let updated = repo::update_bill_status(
+        billing_db,
+        bill_id,
+        &target.to_string(),
+        &current.status,
+        paid_at,
+    )
+    .await
+    .map_err(|e| {
+        error!("Database error updating bill status {}: {}", bill_id, e);
+        BillingError::Database
+    })?;
     if !updated {
-        return Err(BillingError::BillNotFound(bill_id));
+        return Err(BillingError::Conflict(format!(
+            "Bill {bill_id} status changed concurrently; retry after refreshing"
+        )));
     }
     get_bill(db, billing_db, bill_id).await
 }
-
 
 #[cfg(test)]
 mod tests {

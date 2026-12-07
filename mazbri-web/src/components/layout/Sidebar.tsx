@@ -155,10 +155,10 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
         >
           {!collapsed && (
             <span
-              title="Mazbri v0.6.8"
+              title={`Mazbri v${__APP_VERSION__}`}
               className="text-[11px] font-mono-tech text-muted-foreground/65"
             >
-              v0.6.8
+              {`v${__APP_VERSION__}`}
             </span>
           )}
           {onToggleCollapse && (

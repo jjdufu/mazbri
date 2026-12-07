@@ -5,11 +5,10 @@ use super::*;
 use crate::repositories::admin::AdminSessionStateRow;
 use chrono::Duration;
 
-const FRONTEND_LABELS: &str = include_str!(
-    "../../../../../../mazbri-web/src/domains/control-panel/audit-logs/labels.ts"
-);
+const FRONTEND_LABELS: &str =
+    include_str!("../../../../../../mazbri-web/src/domains/control-panel/audit-logs/labels.ts");
 
-const ALL_DENIALS: [RefreshDenial; 7] = [
+const ALL_DENIALS: [RefreshDenial; 9] = [
     RefreshDenial::UserNotFound,
     RefreshDenial::AccountDisabled,
     RefreshDenial::AccountLocked,
@@ -17,6 +16,8 @@ const ALL_DENIALS: [RefreshDenial; 7] = [
     RefreshDenial::PasswordExpired,
     RefreshDenial::CredentialsChanged,
     RefreshDenial::MfaStateChanged,
+    RefreshDenial::MfaLocked,
+    RefreshDenial::SessionRevoked,
 ];
 
 fn now() -> DateTime<Utc> {
@@ -34,7 +35,9 @@ fn healthy_user() -> AdminSessionStateRow {
         password_changed_at: now() - Duration::days(10),
         mfa_enabled: false,
         mfa_changed_at: None,
+        mfa_locked_until: None,
         auth_epoch: 0,
+        revoked_epoch: 0,
     }
 }
 
@@ -47,6 +50,7 @@ fn evaluate(user: Option<&AdminSessionStateRow>) -> Result<(), RefreshDenial> {
     let ctx = RefreshContext {
         password_policy: &password_policy,
         issued_at: issued_an_hour_ago(),
+        claims_revoked_epoch: 0,
         now: now(),
     };
     evaluate_refresh_session(user, &ctx).map(|_| ())
@@ -107,6 +111,7 @@ fn expired_password_is_denied_and_zero_max_age_disables_expiry() {
             &RefreshContext {
                 password_policy: policy,
                 issued_at: issued_an_hour_ago(),
+                claims_revoked_epoch: 0,
                 now: now(),
             },
         )
@@ -130,6 +135,7 @@ fn password_changed_after_issue_is_denied_but_same_second_is_allowed() {
             &RefreshContext {
                 password_policy: &password_policy,
                 issued_at,
+                claims_revoked_epoch: 0,
                 now: now(),
             },
         )
@@ -200,6 +206,29 @@ fn checks_follow_login_order() {
             u.mfa_enabled = true;
         }),
         Err(RefreshDenial::AccountLocked)
+    );
+}
+
+#[test]
+fn dual_epoch_and_mfa_lock_rules() {
+    // 仅改角色（auth_epoch 递增、revoked_epoch 未变）允许刷新换发新声明令牌。
+    let mut role_changed = healthy_user();
+    role_changed.auth_epoch = 42;
+    assert_eq!(evaluate(Some(&role_changed)), Ok(()));
+
+    // MFA 锁定强拦截刷新（MfaLocked）。
+    assert_eq!(
+        deny(|u| u.mfa_locked_until = Some(now() + Duration::minutes(10))),
+        Err(RefreshDenial::MfaLocked)
+    );
+    let mut expired_mfa_lock = healthy_user();
+    expired_mfa_lock.mfa_locked_until = Some(now() - Duration::seconds(1));
+    assert_eq!(evaluate(Some(&expired_mfa_lock)), Ok(()));
+
+    // revoked_epoch 不匹配强拦截刷新（SessionRevoked）。
+    assert_eq!(
+        deny(|u| u.revoked_epoch = 1),
+        Err(RefreshDenial::SessionRevoked)
     );
 }
 

@@ -308,6 +308,9 @@ mod tests {
         assert_eq!(escape_ilike_pattern("  a%b_c\\d  "), "a\\%b\\_c\\\\d");
         assert_eq!(contains_ilike_pattern("100%_ok"), "%100\\%\\_ok%");
         let long = "x".repeat(200);
-        assert_eq!(escape_ilike_pattern(&long).chars().count(), MAX_ILIKE_QUERY_LEN);
+        assert_eq!(
+            escape_ilike_pattern(&long).chars().count(),
+            MAX_ILIKE_QUERY_LEN
+        );
     }
 }

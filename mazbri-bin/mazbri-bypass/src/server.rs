@@ -2,9 +2,7 @@ use crate::service::MazbriBypassServiceImpl;
 use anyhow::Result;
 use futures::{FutureExt, stream};
 use mazbri_core::panic_policy::{PanicError, recoverable};
-use mazbri_tls::{
-    ManagedCertHandle, ServerTlsStream, TlsAcceptor, TlsConfig, verify_peer_san_acl,
-};
+use mazbri_tls::{ManagedCertHandle, ServerTlsStream, TlsAcceptor, TlsConfig, verify_peer_san_acl};
 use mazbri_upstream_contracts::shared::{
     HealthRequest, HealthResponse, InvokeRequest, InvokeResponse,
 };
@@ -222,6 +220,7 @@ pub async fn serve(
     cert_handle: ManagedCertHandle,
     tls_config: TlsConfig,
     max_connections: u32,
+    shutdown: mazbri_service::CancellationToken,
 ) -> Result<()> {
     let acceptor = TlsAcceptor::new_h2(&cert_handle, &tls_config)
         .map_err(|e| anyhow::anyhow!("failed to configure dynamic H2 mTLS acceptor: {e}"))?;
@@ -230,14 +229,21 @@ pub async fn serve(
     let semaphore = Arc::new(Semaphore::new(max_handshakes));
     let (tx, rx) = mpsc::channel::<io::Result<BypassMtlsStream>>(max_handshakes);
 
+    let accept_shutdown = shutdown.clone();
     tokio::spawn(async move {
         loop {
-            let (tcp_stream, peer_addr) = match tcp_listener.accept().await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    warn!(error = %err, "mazbri-bypass TCP accept error");
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    continue;
+            let (tcp_stream, peer_addr) = tokio::select! {
+                () = accept_shutdown.cancelled() => {
+                    info!("mazbri-bypass stopping TCP accept loop for graceful shutdown");
+                    break;
+                }
+                accept_res = tcp_listener.accept() => match accept_res {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        warn!(error = %err, "mazbri-bypass TCP accept error");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
                 }
             };
             let _ = tcp_stream.set_nodelay(true);
@@ -249,8 +255,11 @@ pub async fn serve(
             let tx = tx.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                match tokio::time::timeout(BYPASS_TLS_HANDSHAKE_TIMEOUT, acceptor.accept(tcp_stream))
-                    .await
+                match tokio::time::timeout(
+                    BYPASS_TLS_HANDSHAKE_TIMEOUT,
+                    acceptor.accept(tcp_stream),
+                )
+                .await
                 {
                     Ok(Ok(tls_stream)) => {
                         let peer_certs = tls_stream.get_ref().1.peer_certificates();
@@ -285,7 +294,7 @@ pub async fn serve(
         .initial_stream_window_size(Some(1024 * 1024))
         .concurrency_limit_per_connection(max_connections as usize)
         .add_service(BypassGrpcServer::new(service))
-        .serve_with_incoming(incoming)
+        .serve_with_incoming_shutdown(incoming, shutdown.cancelled())
         .await?;
     Ok(())
 }

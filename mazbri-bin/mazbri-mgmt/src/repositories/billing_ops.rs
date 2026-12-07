@@ -73,6 +73,74 @@ pub async fn queue_by_status(
     .await
 }
 
+/// 窗口内 `usage_records` 总数与正金额数（用于全 6 档漏斗统计，配合服务层单飞缓存）。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回错误。
+pub async fn usage_records_funnel_counts(
+    pool: &PgPool,
+    since: DateTime<Utc>,
+) -> Result<(i64, i64), sqlx::Error> {
+    sqlx::query_as::<_, (i64, i64)>(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE billable_amount > 0) \
+         FROM usage_records WHERE recorded_at >= $1",
+    )
+    .bind(since)
+    .fetch_one(pool)
+    .await
+}
+
+/// 窗口内尚未进入 `usage_records` 的在途/失败 `usage_outbox` 数量。
+///
+/// `NOT EXISTS` 放宽 `72 hours` 覆盖 L3 跨时段补单，走各日分区 `idx_usage_records_event_id` 唯一索引去重。
+pub const UNRECORDED_INFLIGHT_OUTBOX_SQL: &str = "SELECT count(*) \
+     FROM usage_outbox o \
+     WHERE o.created_at >= $1 \
+       AND o.status IN ('pending', 'processing', 'failed', 'dead_letter') \
+       AND NOT EXISTS ( \
+           SELECT 1 FROM usage_records r \
+           WHERE r.recorded_at >= $1 - INTERVAL '72 hours' \
+             AND r.event_id = o.event_id \
+       )";
+
+/// # Errors
+///
+/// 数据库查询失败时返回错误。
+pub async fn unrecorded_inflight_outbox_count(
+    pool: &PgPool,
+    since: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(UNRECORDED_INFLIGHT_OUTBOX_SQL)
+        .bind(since)
+        .fetch_one(pool)
+        .await
+}
+
+/// 窗口内尚未落入 `usage_records` 的存量在途/失败 `usage_charge_queue` 数量（按 `usage_record_id` 去重）。
+pub const UNRECORDED_INFLIGHT_QUEUE_SQL: &str = "SELECT count(*) \
+     FROM usage_charge_queue q \
+     WHERE q.created_at >= $1 \
+       AND q.status IN ('pending', 'processing', 'failed', 'dead_letter') \
+       AND NOT EXISTS ( \
+           SELECT 1 FROM usage_records r \
+           WHERE r.recorded_at >= $1 - INTERVAL '72 hours' \
+             AND r.id = q.usage_record_id \
+       )";
+
+/// # Errors
+///
+/// 数据库查询失败时返回错误。
+pub async fn unrecorded_inflight_queue_count(
+    pool: &PgPool,
+    since: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(UNRECORDED_INFLIGHT_QUEUE_SQL)
+        .bind(since)
+        .fetch_one(pool)
+        .await
+}
+
 /// # Errors
 ///
 /// 数据库查询失败时返回错误。

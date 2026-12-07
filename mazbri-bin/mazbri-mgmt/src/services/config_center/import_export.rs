@@ -103,9 +103,10 @@ async fn fetch_decrypted_export_entries(
             ));
         };
 
-        manifest
-            .services
-            .insert(service_name.to_string(), ManifestServiceMeta { is_sensitive });
+        manifest.services.insert(
+            service_name.to_string(),
+            ManifestServiceMeta { is_sensitive },
+        );
         exported_entries.push((service_name.to_string(), plaintext));
     }
     Ok((manifest, exported_entries))
@@ -131,9 +132,13 @@ async fn build_export_zip_bytes(
         Ok::<Vec<u8>, std::io::Error>(finished.into_inner())
     })
     .await
-    .map_err(|e| dependency_internal_error("config_center_export_join_failed", request_id, trace_id, &e))?
+    .map_err(|e| {
+        dependency_internal_error("config_center_export_join_failed", request_id, trace_id, &e)
+    })?
     .map_err(|e| dependency_internal_error("config_center_export_panic", request_id, trace_id, &e))?
-    .map_err(|e| dependency_internal_error("config_center_export_zip_failed", request_id, trace_id, &e))
+    .map_err(|e| {
+        dependency_internal_error("config_center_export_zip_failed", request_id, trace_id, &e)
+    })
 }
 
 pub async fn export_configs(
@@ -183,25 +188,28 @@ pub async fn export_configs(
                 .get("service_name")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            !svc.is_empty() && selected_services.as_ref().is_none_or(|set| set.contains(svc))
+            !svc.is_empty()
+                && selected_services
+                    .as_ref()
+                    .is_none_or(|set| set.contains(svc))
         })
         .collect();
 
-    let (manifest, exported_entries) = fetch_decrypted_export_entries(
-        ctx,
-        configs,
-        client_ip.clone(),
-        request_id,
-        trace_id,
-    )
-    .await?;
+    let (manifest, exported_entries) =
+        fetch_decrypted_export_entries(ctx, configs, client_ip.clone(), request_id, trace_id)
+            .await?;
     let config_count = exported_entries.len();
     let exported_service_names: Vec<String> = exported_entries
         .iter()
         .map(|(svc, _)| svc.clone())
         .collect();
     let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| {
-        dependency_internal_error("config_center_export_manifest_failed", request_id, trace_id, &e)
+        dependency_internal_error(
+            "config_center_export_manifest_failed",
+            request_id,
+            trace_id,
+            &e,
+        )
     })?;
     let zip_bytes =
         build_export_zip_bytes(exported_entries, manifest_json, request_id, trace_id).await?;
@@ -306,7 +314,9 @@ fn append_zip_entries<R: std::io::Read + std::io::Seek>(
                     trace_id,
                     &e,
                 );
-                prepared.errors.push(format!("Failed to read ZIP entry {i}"));
+                prepared
+                    .errors
+                    .push(format!("Failed to read ZIP entry {i}"));
                 continue;
             }
         };
@@ -349,7 +359,9 @@ fn append_zip_entries<R: std::io::Read + std::io::Seek>(
                 trace_id,
                 &e,
             );
-            prepared.errors.push(format!("Failed to read UTF-8 text from {name}"));
+            prepared
+                .errors
+                .push(format!("Failed to read UTF-8 text from {name}"));
             continue;
         }
         let actual_len = content.len() as u64;
@@ -550,7 +562,13 @@ async fn extract_multipart_import(
             )
             .await?;
         } else if has_extension_ignore_ascii_case(&file_name, "toml") && file_name.len() > 5 {
-            append_toml_bytes(&file_name, bytes.as_ref(), &mut prepared, request_id, trace_id)?;
+            append_toml_bytes(
+                &file_name,
+                bytes.as_ref(),
+                &mut prepared,
+                request_id,
+                trace_id,
+            )?;
         } else {
             prepared
                 .errors

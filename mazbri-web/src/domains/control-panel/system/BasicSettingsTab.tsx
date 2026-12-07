@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useState } from "react";
-import { Globe, Loader2, Settings, ShieldCheck } from "lucide-react";
+import { Globe, Loader2, ShieldCheck } from "lucide-react";
 import { fetchSystemSettings, updateSystemSettings } from "@/api/settings";
 import {
   InlineSwitch,

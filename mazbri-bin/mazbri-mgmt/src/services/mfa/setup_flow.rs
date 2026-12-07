@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tracing::{error, info};
 pub struct SetupParams<'a> {
     pub pool: &'a PgPool,
+    pub redis: &'a mazbri_core::redis::RedisClient,
     pub password_policy_cache: &'a crate::services::PasswordPolicyCache,
     pub mfa_cache: &'a Arc<MfaServiceCache>,
     pub mfa_settings_cache: &'a crate::services::MfaSettingsCache,
@@ -21,14 +22,59 @@ pub struct SetupParams<'a> {
     pub user_id_str: &'a str,
     pub user_role: &'a str,
     pub username: &'a str,
+    pub sid: &'a str,
     pub current_password: &'a str,
     pub totp_issuer: Option<&'a str>,
     pub client_ip: Option<String>,
 }
 
+async fn persist_default_totp_issuer_if_changed(
+    pool: &PgPool,
+    mfa_cache: &Arc<MfaServiceCache>,
+    mfa_settings_cache: &crate::services::MfaSettingsCache,
+    user_role: &str,
+    user_id_str: &str,
+    current_issuer: &str,
+    custom_issuer: Option<&str>,
+) {
+    if user_role != "R_ADMIN" {
+        return;
+    }
+    let Some(issuer_val) = custom_issuer else {
+        return;
+    };
+    if issuer_val == current_issuer {
+        return;
+    }
+    match crate::repositories::mfa_settings::update_mfa_settings(
+        pool,
+        crate::repositories::mfa_settings::UpdateMfaSettingsParams {
+            totp_issuer: Some(issuer_val.to_string()),
+            totp_digits: None,
+            totp_period: None,
+            backup_codes_count: None,
+            updated_by: user_id_str,
+        },
+    )
+    .await
+    {
+        Ok(_) => {
+            mfa_settings_cache.invalidate().await;
+            mfa_cache.invalidate().await;
+        }
+        Err(error) => {
+            error!(
+                "Failed to persist default MFA issuer during setup: {}",
+                error
+            );
+        }
+    }
+}
+
 pub async fn setup(params: SetupParams<'_>) -> axum::response::Response {
     let SetupParams {
         pool,
+        redis,
         password_policy_cache,
         mfa_cache,
         mfa_settings_cache,
@@ -37,12 +83,14 @@ pub async fn setup(params: SetupParams<'_>) -> axum::response::Response {
         user_id_str,
         user_role,
         username,
+        sid,
         current_password,
         totp_issuer,
         client_ip,
     } = params;
     if let Some(raw_issuer) = totp_issuer
-        && let Some(err_resp) = crate::services::mfa_settings_service::validate_totp_issuer(raw_issuer)
+        && let Some(err_resp) =
+            crate::services::mfa_settings_service::validate_totp_issuer(raw_issuer)
     {
         return err_resp;
     }
@@ -65,8 +113,16 @@ pub async fn setup(params: SetupParams<'_>) -> axum::response::Response {
             mazbri_i18n::mfa::already_enabled_disable(),
         );
     }
-    if let Err(response) =
-        verify_current_password(pool, password_policy_cache, user_id, current_password).await
+    if let Err(response) = verify_current_password(
+        pool,
+        redis,
+        password_policy_cache,
+        user_id,
+        sid,
+        client_ip.as_deref(),
+        current_password,
+    )
+    .await
     {
         return *response;
     }
@@ -81,31 +137,16 @@ pub async fn setup(params: SetupParams<'_>) -> axum::response::Response {
         Ok(artifacts) => artifacts,
         Err(response) => return *response,
     };
-    if user_role == "R_ADMIN"
-        && let Some(issuer_val) = custom_issuer
-        && issuer_val != mfa_service.config().issuer
-    {
-        match crate::repositories::mfa_settings::update_mfa_settings(
-            pool,
-            crate::repositories::mfa_settings::UpdateMfaSettingsParams {
-                totp_issuer: Some(issuer_val.to_string()),
-                totp_digits: None,
-                totp_period: None,
-                backup_codes_count: None,
-                updated_by: user_id_str,
-            },
-        )
-        .await
-        {
-            Ok(_) => {
-                mfa_settings_cache.invalidate().await;
-                mfa_cache.invalidate().await;
-            }
-            Err(error) => {
-                error!("Failed to persist default MFA issuer during setup: {}", error);
-            }
-        }
-    }
+    persist_default_totp_issuer_if_changed(
+        pool,
+        mfa_cache,
+        mfa_settings_cache,
+        user_role,
+        user_id_str,
+        &mfa_service.config().issuer,
+        custom_issuer,
+    )
+    .await;
     if let Err(response) = store_setup_artifacts(pool, user_id, &artifacts).await {
         return *response;
     }
@@ -126,10 +167,23 @@ pub async fn setup(params: SetupParams<'_>) -> axum::response::Response {
 }
 async fn verify_current_password(
     pool: &PgPool,
+    redis: &mazbri_core::redis::RedisClient,
     password_policy_cache: &crate::services::PasswordPolicyCache,
     user_id: uuid::Uuid,
+    sid: &str,
+    client_ip: Option<&str>,
     current_password: &str,
 ) -> Result<(), Box<axum::response::Response>> {
+    if let Err(err) = crate::services::admin::check_credential_verify_rate_limit(
+        redis,
+        "mfa_setup",
+        sid,
+        client_ip,
+    )
+    .await
+    {
+        return Err(Box::new(err.into_response()));
+    }
     let user = match crate::repositories::admin::get_admin_user_by_id(pool, user_id).await {
         Ok(Some(user)) => user,
         Ok(None) => {
@@ -184,28 +238,61 @@ async fn verify_current_password(
     .and_then(Result::ok)
     .unwrap_or(false);
     if !verified_ok {
-        let policy = password_policy_cache.get().await;
-        if user.role != crate::middleware::auth::ROLE_SUPER_ADMIN
-            && let Err(error) = crate::repositories::admin::record_login_failure(
-                pool,
-                user_id,
-                policy.max_login_attempts,
-                i64::from(policy.lockout_duration_minutes),
-            )
-            .await
-        {
-            error!("failed to record setup password failure: {error}");
-            return Err(Box::new(ApiResponse::err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
-            )));
-        }
-        crate::audit::set_failure_reason("invalid_password");
-        return Err(Box::new(
-            crate::error::ApiError::validation("当前密码不正确".to_string()).into_response(),
-        ));
+        return Err(record_setup_password_failure(
+            pool,
+            redis,
+            password_policy_cache,
+            user_id,
+            &user.role,
+            sid,
+            client_ip,
+        )
+        .await);
     }
+    crate::services::admin::clear_credential_verify_failures(redis, "mfa_setup", sid).await;
     Ok(())
+}
+
+async fn record_setup_password_failure(
+    pool: &PgPool,
+    redis: &mazbri_core::redis::RedisClient,
+    password_policy_cache: &crate::services::PasswordPolicyCache,
+    user_id: uuid::Uuid,
+    role: &str,
+    sid: &str,
+    client_ip: Option<&str>,
+) -> Box<axum::response::Response> {
+    crate::services::admin::record_credential_verify_failure(redis, "mfa_setup", sid, client_ip)
+        .await;
+    let policy = password_policy_cache.get().await;
+    if role != crate::middleware::auth::ROLE_SUPER_ADMIN {
+        match crate::repositories::admin::record_login_failure_outcome(
+            pool,
+            user_id,
+            policy.max_login_attempts,
+            i64::from(policy.lockout_duration_minutes),
+        )
+        .await
+        {
+            Ok(Some(updated))
+                if updated
+                    .locked_until
+                    .is_some_and(|until| until > chrono::Utc::now()) =>
+            {
+                crate::middleware::auth::invalidate_admin_subject_state(redis, user_id).await;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                error!("failed to record setup password failure: {error}");
+                return Box::new(ApiResponse::err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    mazbri_i18n::mfa::database_error(),
+                ));
+            }
+        }
+    }
+    crate::audit::set_failure_reason("invalid_password");
+    Box::new(crate::error::ApiError::validation("当前密码不正确".to_string()).into_response())
 }
 
 pub async fn regenerate_backup_codes(

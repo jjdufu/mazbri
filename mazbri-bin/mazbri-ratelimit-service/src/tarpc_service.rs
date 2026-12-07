@@ -52,6 +52,30 @@ fn rpc_database_error(error: impl std::fmt::Display) -> RpcError {
     }
 }
 
+fn parse_composite_cursor(
+    cursor_updated_at_unix: Option<i64>,
+    cursor_id: Option<&str>,
+) -> Result<Option<(chrono::DateTime<Utc>, Uuid)>, RpcError> {
+    match (cursor_updated_at_unix, cursor_id) {
+        (None, None) => Ok(None),
+        (Some(ts), Some(id_str)) => {
+            let dt =
+                unix_to_ts(ts).map_err(|e| rpc_validation(e, Some("cursor_updated_at_unix")))?;
+            let id = Uuid::parse_str(id_str).map_err(|e| {
+                rpc_validation(
+                    format!("invalid cursor_id '{id_str}': {e}"),
+                    Some("cursor_id"),
+                )
+            })?;
+            Ok(Some((dt, id)))
+        }
+        _ => Err(rpc_validation(
+            "cursor_updated_at_unix and cursor_id must both be set or both omitted",
+            Some("cursor_id"),
+        )),
+    }
+}
+
 /// Parse `api_limits` JSON: `path -> {qps,burst}` into RPC rules.
 ///
 /// Only the object form is accepted. Entries that fail to deserialize or carry
@@ -386,10 +410,30 @@ impl RateLimitService for RateLimitTarpcService {
             builder.push(" AND tenant_id = ");
             builder.push_bind(tenant_uuid);
         }
+        let cursor = match parse_composite_cursor(
+            request.cursor_updated_at_unix,
+            request.cursor_id.as_deref(),
+        ) {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                return GetPolicySnapshotsResponse {
+                    snapshots: vec![],
+                    server_time_unix: now_unix(),
+                    error: Some(error),
+                };
+            }
+        };
         if !request.include_disabled {
             builder.push(" AND enabled = true");
         }
-        builder.push(" ORDER BY updated_at DESC LIMIT ");
+        if let Some((cursor_ts, cursor_id)) = cursor {
+            builder.push(" AND (date_trunc('second', updated_at), id) > (");
+            builder.push_bind(cursor_ts);
+            builder.push(", ");
+            builder.push_bind(cursor_id);
+            builder.push(")");
+        }
+        builder.push(" ORDER BY date_trunc('second', updated_at) ASC, id ASC LIMIT ");
         builder.push_bind(page_size);
         let query = builder.build();
         match query.fetch_all(&*self.pool).await {
@@ -498,8 +542,28 @@ impl RateLimitService for RateLimitTarpcService {
             builder.push(" AND tenant_id = ");
             builder.push_bind(tenant_uuid);
         }
-        // Stable order: newest effective first so clients can apply latest-wins deterministically.
-        builder.push(" ORDER BY effective_at DESC, created_at DESC LIMIT ");
+        let cursor = match parse_composite_cursor(
+            request.cursor_updated_at_unix,
+            request.cursor_id.as_deref(),
+        ) {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                return GetControlCommandsResponse {
+                    commands: vec![],
+                    server_time_unix: now_unix(),
+                    error: Some(error),
+                };
+            }
+        };
+        if let Some((cursor_ts, cursor_id)) = cursor {
+            builder.push(" AND (date_trunc('second', created_at), id) > (");
+            builder.push_bind(cursor_ts);
+            builder.push(", ");
+            builder.push_bind(cursor_id);
+            builder.push(")");
+        }
+        // Stable ascending composite-cursor order across pages; gateway sorts by effective_at locally.
+        builder.push(" ORDER BY date_trunc('second', created_at) ASC, id ASC LIMIT ");
         builder.push_bind(page_size);
         match builder.build().fetch_all(&*self.pool).await {
             Ok(rows) => {
@@ -705,5 +769,19 @@ mod tests {
             batch.client_ips[1],
             Some("192.0.2.9/32".parse().expect("mapped v4"))
         );
+    }
+
+    #[test]
+    fn composite_cursor_validation_enforces_paired_timestamp_and_uuid() {
+        assert!(parse_composite_cursor(None, None).expect("empty").is_none());
+        let id = Uuid::now_v7();
+        let (ts, parsed_id) = parse_composite_cursor(Some(1_760_000_000), Some(&id.to_string()))
+            .expect("valid")
+            .expect("some");
+        assert_eq!(ts.timestamp(), 1_760_000_000);
+        assert_eq!(parsed_id, id);
+        assert!(parse_composite_cursor(Some(1_760_000_000), None).is_err());
+        assert!(parse_composite_cursor(None, Some(&id.to_string())).is_err());
+        assert!(parse_composite_cursor(Some(1_760_000_000), Some("not-a-uuid")).is_err());
     }
 }

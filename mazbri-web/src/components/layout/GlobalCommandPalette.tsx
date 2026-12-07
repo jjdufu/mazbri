@@ -24,6 +24,7 @@ import { LanguageEnum } from "@/enums/appEnum";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import { useLockScreenStore } from "@/stores/lockscreen";
+import { showErrorToast } from "@/utils/ui/message-guard";
 import { usePersonalSecurityStore } from "@/stores/personal-security";
 import { useThemeStore } from "@/stores/theme";
 import type { AdminRole } from "@/types/api";
@@ -188,7 +189,7 @@ export function GlobalCommandPalette({
   const isZh = locale === LanguageEnum.ZH;
   const role = useAuthStore((s) => s.info.role);
   const toggleTheme = useThemeStore((s) => s.toggleTheme);
-  const openLockDialog = useLockScreenStore((s) => s.openLockDialog);
+  const lockSession = useLockScreenStore((s) => s.lock);
   const openSecurityDrawer = usePersonalSecurityStore((s) => s.openDrawer);
 
   const [query, setQuery] = useState("");
@@ -324,7 +325,9 @@ export function GlobalCommandPalette({
       return;
     }
     if (entry.action === "lock") {
-      openLockDialog();
+      void lockSession().then((ok) => {
+        if (!ok) showErrorToast(t("lockScreen.initFailed"));
+      });
       return;
     }
     if (entry.action === "security") {

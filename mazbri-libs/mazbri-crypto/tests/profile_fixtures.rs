@@ -140,7 +140,10 @@ fn legacy_fixture_requires_allow_insecure_gate() {
         .map(|(_, p)| p)
         .expect("legacy fixture");
 
-    assert!(profile.allow_insecure, "legacy sample must set allow_insecure");
+    assert!(
+        profile.allow_insecure,
+        "legacy sample must set allow_insecure"
+    );
     assert_eq!(profile.order, CryptoOrder::SignThenEncrypt);
     assert_eq!(
         profile.crypt.as_ref().map(|c| c.alg),

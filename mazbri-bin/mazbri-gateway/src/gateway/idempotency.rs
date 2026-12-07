@@ -3,23 +3,25 @@
 //! - 载荷绑定：规范化请求体与参数 SHA-256 不一致时返回 `422 Unprocessable Entity` (`E4221`)
 //! - 双层租约：`Processing` 仅持 60s 短锁，附带 `epoch_id`；上游 `>= 400`、异常或客户端取消 Drop 时
 //!   经 Lua 脚本校验 `epoch_id` 一致后立即 `DEL` 释放锁；仅 `2xx` 且非降级响应写入 `86400s` 完成记录
-//! - 缓存保密：启用传输加密（`encryption_mode != "none"`）时，响应字节使用进程级临时 AEAD 密钥密封后再入 Redis
+//! - 缓存保密：启用传输加密（`encryption_mode != "none"`）时，基于商业根密钥环 `RootMaterialKeyring`
+//!   按 `(domain="idempotency", tenant_id)` 派生跨副本确定性 AES-256-GCM 密钥密封响应字节后再入 Redis；
+//!   `completed` 记录解封失败严禁删键或重跑上游，阻断双扣与重试风暴。
 
 use super::metrics::GATEWAY_IDEMPOTENCY_UNAVAILABLE_TOTAL;
 use super::response::ProxyError;
 use super::serializer::SerializedProxyResponse;
-use super::validation::GatewayRequest;
+use super::validation::{GatewayRequest, canonical_request_sha256};
+use crate::crypto::TenantCryptoState;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use mazbri_core::redis::{EphemeralCacheCipher, RedisClient};
+use mazbri_core::redis::RedisClient;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use tracing::{debug, error, warn};
 use uuid::Uuid;
 
 pub const IDEMPOTENCY_PROCESSING_TTL_SECS: usize = 60;
 pub const IDEMPOTENCY_COMPLETED_TTL_SECS: usize = 86_400;
+const IDEMPOTENCY_SEAL_DOMAIN: &str = "idempotency";
 
 /// Atomically releases a processing lock if and only if the lock is still `"processing"`
 /// and owned by `ARGV[1]` (`"epoch_id":"<uuid>"`).
@@ -48,6 +50,8 @@ struct StoredIdempotencyRecord {
     #[serde(default)]
     sealed: bool,
     #[serde(default)]
+    pub key_version: Option<String>,
+    #[serde(default)]
     body_b64: String,
 }
 
@@ -64,7 +68,7 @@ pub(crate) enum IdempotencyCheckOutcome {
 
 pub(crate) struct IdempotencyInFlightGuard {
     redis: RedisClient,
-    cipher: Arc<EphemeralCacheCipher>,
+    crypto_state: Arc<TenantCryptoState>,
     redis_key: String,
     tenant_id: Uuid,
     epoch_id: Uuid,
@@ -78,10 +82,6 @@ impl IdempotencyInFlightGuard {
         self.epoch_id
     }
 
-    fn aad_bytes(&self) -> Vec<u8> {
-        format!("{}:{}", self.tenant_id, self.redis_key).into_bytes()
-    }
-
     /// Commits a `2xx` live response with `86400s` retention TTL.
     pub(crate) async fn complete(
         &mut self,
@@ -90,9 +90,18 @@ impl IdempotencyInFlightGuard {
     ) {
         self.committed = true;
         let should_seal = encryption_mode != "none";
-        let encoded_bytes = if should_seal {
-            match self.cipher.seal(&self.aad_bytes(), &serialized.bytes) {
-                Ok(ciphertext) => ciphertext,
+        let (key_version, encoded_bytes) = if should_seal {
+            match self
+                .crypto_state
+                .seal_shared_store(
+                    IDEMPOTENCY_SEAL_DOMAIN,
+                    self.tenant_id,
+                    &self.redis_key,
+                    &serialized.bytes,
+                )
+                .await
+            {
+                Ok((ver, ciphertext)) => (Some(ver), ciphertext),
                 Err(err) => {
                     warn!(error = %err, "Failed to seal idempotency response; releasing lock");
                     self.release_redis_lock().await;
@@ -100,7 +109,7 @@ impl IdempotencyInFlightGuard {
                 }
             }
         } else {
-            serialized.bytes.clone()
+            (None, serialized.bytes.clone())
         };
         let record = StoredIdempotencyRecord {
             status: "completed".to_string(),
@@ -110,6 +119,7 @@ impl IdempotencyInFlightGuard {
             response_bytes: serialized.response_bytes,
             content_type: serialized.content_type.clone(),
             sealed: should_seal,
+            key_version,
             body_b64: STANDARD.encode(encoded_bytes),
         };
         match serde_json::to_vec(&record) {
@@ -193,15 +203,15 @@ fn epoch_json_marker(epoch_id: Uuid) -> String {
 #[derive(Clone)]
 pub struct IdempotencyManager {
     redis: RedisClient,
-    cipher: Arc<EphemeralCacheCipher>,
+    crypto_state: Arc<TenantCryptoState>,
 }
 
 impl IdempotencyManager {
     #[must_use]
-    pub fn new(redis: RedisClient) -> Self {
+    pub fn new(redis: RedisClient, crypto_state: TenantCryptoState) -> Self {
         Self {
             redis,
-            cipher: Arc::new(EphemeralCacheCipher::new_random()),
+            crypto_state: Arc::new(crypto_state),
         }
     }
 
@@ -229,6 +239,7 @@ impl IdempotencyManager {
             response_bytes: 0,
             content_type: None,
             sealed: false,
+            key_version: None,
             body_b64: String::new(),
         };
         let processing_bytes = serde_json::to_vec(&processing_record).map_err(|err| {
@@ -238,19 +249,25 @@ impl IdempotencyManager {
         for _attempt in 0..2 {
             match self
                 .redis
-                .set_nx_ex(&redis_key, &processing_bytes, IDEMPOTENCY_PROCESSING_TTL_SECS)
+                .set_nx_ex(
+                    &redis_key,
+                    &processing_bytes,
+                    IDEMPOTENCY_PROCESSING_TTL_SECS,
+                )
                 .await
             {
                 Ok(true) => {
-                    return Ok(IdempotencyCheckOutcome::Acquired(IdempotencyInFlightGuard {
-                        redis: self.redis.clone(),
-                        cipher: Arc::clone(&self.cipher),
-                        redis_key,
-                        tenant_id,
-                        epoch_id,
-                        payload_sha256,
-                        committed: false,
-                    }));
+                    return Ok(IdempotencyCheckOutcome::Acquired(
+                        IdempotencyInFlightGuard {
+                            redis: self.redis.clone(),
+                            crypto_state: Arc::clone(&self.crypto_state),
+                            redis_key,
+                            tenant_id,
+                            epoch_id,
+                            payload_sha256,
+                            committed: false,
+                        },
+                    ));
                 }
                 Ok(false) => {
                     if let Some(replayed) = self
@@ -309,7 +326,10 @@ impl IdempotencyManager {
                 "Duplicate request is still processing: {fingerprint}"
             )));
         }
-        match self.decode_replay_body(tenant_id, redis_key, &existing) {
+        match self
+            .decode_replay_body(tenant_id, redis_key, &existing)
+            .await
+        {
             Ok(plain_bytes) => {
                 let response_bytes = if existing.response_bytes > 0 {
                     existing.response_bytes
@@ -328,18 +348,21 @@ impl IdempotencyManager {
                 }))
             }
             Err(err) => {
-                debug!(
+                error!(
+                    request_id = %request_id,
+                    tenant_id = %tenant_id,
                     redis_key = %redis_key,
                     error = %err,
-                    "Cannot unseal prior ephemeral idempotency body; evicting stale record"
+                    "Failed to unseal completed idempotency record; refusing to delete or re-execute upstream"
                 );
-                let _ = self.redis.del(redis_key).await;
-                Ok(None)
+                Err(ProxyError::ServiceUnavailable(
+                    "Completed idempotency response unavailable".to_string(),
+                ))
             }
         }
     }
 
-    fn decode_replay_body(
+    async fn decode_replay_body(
         &self,
         tenant_id: Uuid,
         redis_key: &str,
@@ -351,9 +374,20 @@ impl IdempotencyManager {
         if !record.sealed {
             return Ok(decoded);
         }
-        let aad = format!("{tenant_id}:{redis_key}");
-        self.cipher
-            .open(aad.as_bytes(), &decoded)
+        let key_version = record
+            .key_version
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| "missing key_version on sealed idempotency record".to_string())?;
+        self.crypto_state
+            .open_shared_store(
+                key_version,
+                IDEMPOTENCY_SEAL_DOMAIN,
+                tenant_id,
+                redis_key,
+                &decoded,
+            )
+            .await
             .map_err(|err| err.to_string())
     }
 }
@@ -377,70 +411,14 @@ fn idempotency_store_unavailable(
 
 #[must_use]
 pub(crate) fn canonical_request_payload_sha256(req: &GatewayRequest) -> String {
-    let mut hasher = Sha256::new();
-    update_len_prefixed(&mut hasher, req.product_id.as_bytes());
-    let upper_method = req.method.trim().to_ascii_uppercase();
-    update_len_prefixed(&mut hasher, upper_method.as_bytes());
-    update_len_prefixed(&mut hasher, req.path.as_bytes());
-
-    if let Some(ref query) = req.query {
-        let sorted: BTreeMap<&str, &str> = query
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
-        hasher.update((sorted.len() as u64).to_be_bytes());
-        for (k, v) in sorted {
-            update_len_prefixed(&mut hasher, k.as_bytes());
-            update_len_prefixed(&mut hasher, v.as_bytes());
-        }
-    } else {
-        hasher.update(0_u64.to_be_bytes());
-    }
-
-    if let Some(ref body) = req.body {
-        let raw = body.as_raw_json_str().trim();
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
-            let canonical = canonicalize_json_value(val);
-            let encoded = serde_json::to_vec(&canonical).unwrap_or_else(|_| raw.as_bytes().to_vec());
-            update_len_prefixed(&mut hasher, &encoded);
-        } else {
-            update_len_prefixed(&mut hasher, raw.as_bytes());
-        }
-    } else {
-        hasher.update(0_u64.to_be_bytes());
-    }
-
-    hex::encode(hasher.finalize())
-}
-
-fn update_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
-    hasher.update((bytes.len() as u64).to_be_bytes());
-    hasher.update(bytes);
-}
-
-fn canonicalize_json_value(value: serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut sorted = BTreeMap::new();
-            for (k, v) in map {
-                sorted.insert(k, canonicalize_json_value(v));
-            }
-            let mut out = serde_json::Map::with_capacity(sorted.len());
-            for (k, v) in sorted {
-                out.insert(k, v);
-            }
-            serde_json::Value::Object(out)
-        }
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.into_iter().map(canonicalize_json_value).collect())
-        }
-        other => other,
-    }
+    canonical_request_sha256(req, None, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::response::IntoResponse;
+    use mazbri_core::crypto::supplier_secrets::RootMaterialKeyring;
 
     #[test]
     fn canonical_payload_hash_is_order_independent_and_detects_mutations() {
@@ -467,10 +445,29 @@ mod tests {
         );
     }
 
-    #[test]
-    fn multi_tenant_idempotency_keys_and_ephemeral_seal_isolate_tenants() {
+    #[tokio::test]
+    async fn multi_replica_keyring_sealing_isolates_tenants_and_fails_closed_without_retry_after() {
         let redis = RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
-        let mgr = IdempotencyManager::new(redis.clone());
+        let kr1 = RootMaterialKeyring::from_raw_keys(
+            Some("v1".into()),
+            true,
+            [("v1".into(), [0x11u8; 32])],
+        )
+        .unwrap();
+        let kr2 = RootMaterialKeyring::from_raw_keys(
+            Some("v2".into()),
+            true,
+            [("v1".into(), [0x11u8; 32]), ("v2".into(), [0x22u8; 32])],
+        )
+        .unwrap();
+        let mgr_replica_a = IdempotencyManager::new(
+            redis.clone(),
+            TenantCryptoState::for_test_with_keyring(redis.clone(), kr1),
+        );
+        let mgr_replica_b = IdempotencyManager::new(
+            redis.clone(),
+            TenantCryptoState::for_test_with_keyring(redis.clone(), kr2),
+        );
         let tenant_a = Uuid::new_v4();
         let tenant_b = Uuid::new_v4();
 
@@ -478,9 +475,13 @@ mod tests {
         let key_b = redis.tenant_idempotency_key(tenant_b, "8000000001", "POST", "/v1", "fp-same");
         assert_ne!(key_a, key_b);
 
-        let secret_body = br#"{"success":true,"data":{"id_card":"110101199001011234"},"status":200}"#;
-        let aad_a = format!("{tenant_a}:{key_a}");
-        let sealed = mgr.cipher.seal(aad_a.as_bytes(), secret_body).unwrap();
+        let secret_body =
+            br#"{"success":true,"data":{"id_card":"110101199001011234"},"status":200}"#;
+        let (key_version, sealed) = mgr_replica_a
+            .crypto_state
+            .seal_shared_store(IDEMPOTENCY_SEAL_DOMAIN, tenant_a, &key_a, secret_body)
+            .await
+            .unwrap();
         assert!(
             !String::from_utf8_lossy(&sealed).contains("110101199001011234"),
             "Redis ciphertext must not expose plaintext payload"
@@ -493,15 +494,37 @@ mod tests {
             response_bytes: secret_body.len() as u64,
             content_type: Some("application/json".into()),
             sealed: true,
+            key_version: Some(key_version),
             body_b64: STANDARD.encode(&sealed),
         };
         assert_eq!(
-            mgr.decode_replay_body(tenant_a, &key_a, &record).unwrap(),
+            mgr_replica_b
+                .decode_replay_body(tenant_a, &key_a, &record)
+                .await
+                .unwrap(),
             secret_body
         );
         assert!(
-            mgr.decode_replay_body(tenant_b, &key_a, &record).is_err(),
+            mgr_replica_b
+                .decode_replay_body(tenant_b, &key_a, &record)
+                .await
+                .is_err(),
             "cross-tenant AAD mismatch must fail decryption"
+        );
+
+        let unseal_err_resp =
+            ProxyError::ServiceUnavailable("Completed idempotency response unavailable".into())
+                .into_response();
+        assert_eq!(
+            unseal_err_resp.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(
+            unseal_err_resp
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .is_none(),
+            "ServiceUnavailable must not attach Retry-After: 1"
         );
     }
 }

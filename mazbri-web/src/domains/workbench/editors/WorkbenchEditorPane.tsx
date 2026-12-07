@@ -15,7 +15,7 @@ import {
   useWorkbenchStore,
   type RequestSubTabId,
 } from "../store";
-import { invalidationSource } from "../engine/authInvalidation";
+import { invalidationSource } from "@/utils/authInvalidation";
 import { AUTH_PROFILES, isSessionHttpAuthActive } from "../engine/authMatrix";
 import {
   adapterBodyFilled,

@@ -60,6 +60,7 @@ pub struct ServiceInitOutput {
     pub admin_state: Option<Arc<AdminState>>,
     pub log_guard: mazbri_core::LogGuard,
     pub server_future: BoxFutureService,
+    pub graceful_shutdown: bool,
 }
 type BoxFutureService = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
 
@@ -117,6 +118,11 @@ where
         )
     }
 
+    #[must_use]
+    pub fn shutdown_token(&self) -> CancellationToken {
+        self.ctx.shutdown_token.clone()
+    }
+
     pub fn into_output<F>(
         self,
         admin_state: Option<Arc<AdminState>>,
@@ -129,6 +135,23 @@ where
             admin_state,
             log_guard: self.log_guard,
             server_future: Box::pin(server_future),
+            graceful_shutdown: false,
+        }
+    }
+
+    pub fn into_graceful_output<F>(
+        self,
+        admin_state: Option<Arc<AdminState>>,
+        server_future: F,
+    ) -> ServiceInitOutput
+    where
+        F: Future<Output = Result<()>> + Send + 'static,
+    {
+        ServiceInitOutput {
+            admin_state,
+            log_guard: self.log_guard,
+            server_future: Box::pin(server_future),
+            graceful_shutdown: true,
         }
     }
 }
@@ -170,8 +193,16 @@ where
         let mtls = init_mtls(&tls_config).await?;
         let handler: Arc<dyn ConfigHandler> =
             crate::registry_helpers::create_toml_config_handler::<C>(service_name);
-        let registry = init_registry(&bootstrap, &config, handler).await?;
+        let registry = init_registry(
+            &bootstrap,
+            &config,
+            handler,
+            mtls.cert_handle.clone(),
+            &tls_config,
+        )
+        .await?;
         let shutdown_token = CancellationToken::new();
+        let graceful_timeout = config.server_config().graceful_shutdown_timeout();
         let ctx = BootstrapContext {
             bootstrap,
             config,
@@ -187,10 +218,31 @@ where
             service = % service_name, "Bootstrap service name resolved"
         );
         let output = service_init(ctx).await?;
+        let mut server_future = output.server_future;
         tokio::select! {
-            result = output.server_future => { if let Err(e) = result {
-            tracing::error!("Server error: {}", e); } } () = wait_for_termination_signal()
-            => { tracing::info!("收到关闭信号"); }
+            result = &mut server_future => {
+                if let Err(e) = result {
+                    tracing::error!("Server error: {}", e);
+                }
+            }
+            () = wait_for_termination_signal() => {
+                tracing::info!("收到关闭信号");
+                if let Some(ref admin) = output.admin_state {
+                    admin.set_ready(false);
+                }
+                set_rpc_ready(service_name.as_str(), false);
+                shutdown_token.cancel();
+                if output.graceful_shutdown {
+                    match tokio::time::timeout(graceful_timeout, &mut server_future).await {
+                        Ok(Ok(())) => tracing::info!("服务优雅停机排空完成"),
+                        Ok(Err(e)) => tracing::error!("服务停机排空返回错误: {}", e),
+                        Err(_) => tracing::warn!(
+                            timeout_secs = graceful_timeout.as_secs(),
+                            "服务优雅停机排空超时"
+                        ),
+                    }
+                }
+            }
         }
         shutdown_token.cancel();
         if let Some(ref reg) = registry {
@@ -414,6 +466,8 @@ async fn init_registry<C: ServiceConfig>(
     bootstrap: &PureBootstrap,
     config: &C,
     handler: Arc<dyn ConfigHandler>,
+    cert_handle: ManagedCertHandle,
+    tls_config: &TlsConfig,
 ) -> Result<Option<Arc<ConfigCenterRegistry>>> {
     let Some(ref registration) = bootstrap.registration else {
         return Ok(None);
@@ -438,7 +492,14 @@ async fn init_registry<C: ServiceConfig>(
             .await
             .map_err(|e| anyhow::anyhow!("Failed to create config client: {e}"))?,
     );
-    let registry = Arc::new(ConfigCenterRegistry::new(http_client, handler, metadata));
+    let cert_client = Arc::new(mazbri_tls::CertClient::new(
+        &tls_config.cert_service_url,
+        &tls_config.cert_service_token,
+    ));
+    let registry = Arc::new(
+        ConfigCenterRegistry::new(http_client, handler, metadata)
+            .with_revocation_sync(cert_handle, cert_client),
+    );
     registry
         .register(&registry.metadata())
         .await

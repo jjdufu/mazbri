@@ -168,7 +168,16 @@ async fn exchange(
     }
     ctx.retry_log.push(RetryReason::StaleConnection);
     // 重试路径单独装箱：不让很少走到的第二轮握手与收发撑大每次调用的 future。
-    let result = Box::pin(retry_on_fresh(ctx, key, url, header_pairs, tls, corr_id, text)).await;
+    let result = Box::pin(retry_on_fresh(
+        ctx,
+        key,
+        url,
+        header_pairs,
+        tls,
+        corr_id,
+        text,
+    ))
+    .await;
     let outcome = match &result {
         Ok(Exchange::Reply(_)) => RetryOutcome::Ok,
         Ok(Exchange::Rejected(_)) | Err(_) => RetryOutcome::Failed,
@@ -294,11 +303,18 @@ async fn send_and_wait(
     text: String,
     wait_timeout: std::time::Duration,
 ) -> Result<serde_json::Value, WsWaitError> {
+    let deadline = tokio::time::Instant::now() + wait_timeout;
     {
         let ws = guard.stream().map_err(WsWaitError::Other)?;
-        ws.send(Message::Text(text.into()))
-            .await
-            .map_err(|e| WsWaitError::SendFailed(e.to_string()))?;
+        match tokio::time::timeout_at(deadline, ws.send(Message::Text(text.into()))).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(WsWaitError::SendFailed(e.to_string())),
+            Err(_) => {
+                return Err(WsWaitError::Other(ExecuteError::UpstreamTransport(
+                    "ws send exceeded timeout_ms".into(),
+                )));
+            }
+        }
     }
 
     let mut frames_received = 0usize;
@@ -309,7 +325,7 @@ async fn send_and_wait(
             WsWaitError::Other(ExecuteError::UpstreamTransport(msg))
         }
     };
-    let reply = tokio::time::timeout(wait_timeout, async {
+    let reply = tokio::time::timeout_at(deadline, async {
         loop {
             let next = {
                 let ws = guard.stream().map_err(WsWaitError::Other)?;
@@ -448,11 +464,11 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
     use mazbri_core::channel_egress::{ADAPTER_WS_UNARY, ChannelEgressSpec, WsUnarySpec};
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
-    use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::accept_async;
+    use tokio_tungstenite::tungstenite::Message;
 
     fn auth_empty() -> AppliedAuth {
         AppliedAuth {
@@ -568,8 +584,7 @@ mod tests {
                     while let Some(Ok(msg)) = ws.next().await {
                         if let Message::Text(t) = msg {
                             tokio::time::sleep(delay).await;
-                            let v: serde_json::Value =
-                                serde_json::from_str(&t).unwrap_or_default();
+                            let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
                             let id = v.get("id").cloned().unwrap_or(serde_json::Value::Null);
                             let reply = serde_json::json!({"id": id, "code": 0, "data": {}});
                             let _ = ws.send(Message::Text(reply.to_string().into())).await;
@@ -621,7 +636,7 @@ mod tests {
         let mut input = invoke_input(request_id, base_spec("/ws"));
         Arc::make_mut(&mut input.spec).base_url = base.to_string();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let ssrf = SsrfChecker::with_allow_private(true);
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
         let pipeline_keys = crate::crypto_pipeline::PipelineKeys::empty();
         let registry = mazbri_crypto::AlgorithmRegistry::global();
         let wire_clock = crate::types::WireClock::new();
@@ -717,7 +732,10 @@ mod tests {
             }
         }
         assert!(ok >= 1, "at least some should run");
-        assert!(limited >= 1, "excess must fail fast; ok={ok} limited={limited}");
+        assert!(
+            limited >= 1,
+            "excess must fail fast; ok={ok} limited={limited}"
+        );
         assert!(pool.rejects() >= 1);
     }
 

@@ -105,7 +105,11 @@ fn router<E: ProbeExecutor>(token: &str, executor: E) -> Router {
 /// # Errors
 ///
 /// 绑定失败或服务异常退出时返回错误。
-pub async fn serve(cfg: &MgmtProbeConfig, service: MazbriBypassServiceImpl) -> anyhow::Result<()> {
+pub async fn serve(
+    cfg: &MgmtProbeConfig,
+    service: MazbriBypassServiceImpl,
+    shutdown: mazbri_service::CancellationToken,
+) -> anyhow::Result<()> {
     let addr = SocketAddr::new(cfg.host.parse()?, cfg.port);
     let app = router(&cfg.mgmt_probe_token, service);
     info!(
@@ -115,6 +119,9 @@ pub async fn serve(cfg: &MgmtProbeConfig, service: MazbriBypassServiceImpl) -> a
     );
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown.cancelled().await;
+        })
         .await
         .map_err(|e| anyhow::anyhow!("mgmt probe server error: {e}"))
 }

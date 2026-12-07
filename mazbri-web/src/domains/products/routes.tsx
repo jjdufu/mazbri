@@ -1,8 +1,7 @@
-import { lazy, type ReactNode } from "react";
-import { Navigate, type RouteObject } from "react-router";
-import { useAuthStore } from "@/stores/auth";
-import type { AdminRole } from "@/types/api";
-import { ROLES_ALL, canAccessRoles } from "@/utils/ops/roles";
+import { lazy } from "react";
+import type { RouteObject } from "react-router";
+import { RequireRoles } from "@/components/layout/RequireRoles";
+import { ROLES_ALL } from "@/utils/ops/roles";
 
 const ProductAuthorizationPage = lazy(() =>
   import("./ProductAuthorizationPage").then((m) => ({
@@ -13,35 +12,21 @@ const ProductDetailPage = lazy(() =>
   import("./ProductDetailPage").then((m) => ({ default: m.ProductDetailPage })),
 );
 
-function RequireProductsRole({
-  allowedRoles,
-  children,
-}: {
-  allowedRoles: readonly AdminRole[];
-  children: ReactNode;
-}) {
-  const role = useAuthStore((s) => s.info.role);
-  if (!canAccessRoles(role, allowedRoles)) {
-    return <Navigate to="/403" replace />;
-  }
-  return <>{children}</>;
-}
-
 export const productsRoutes: RouteObject[] = [
   {
     path: "/operations/product-authorization",
     element: (
-      <RequireProductsRole allowedRoles={ROLES_ALL}>
+      <RequireRoles allow={ROLES_ALL}>
         <ProductAuthorizationPage />
-      </RequireProductsRole>
+      </RequireRoles>
     ),
   },
   {
     path: "/operations/products/:id",
     element: (
-      <RequireProductsRole allowedRoles={ROLES_ALL}>
+      <RequireRoles allow={ROLES_ALL}>
         <ProductDetailPage />
-      </RequireProductsRole>
+      </RequireRoles>
     ),
   },
 ];

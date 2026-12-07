@@ -31,7 +31,6 @@ import {
   DetailSection,
   Drawer,
   EmptyState,
-  EntityDetailCard,
   TableRowActions,
   FormField,
   FormModal,
@@ -67,6 +66,12 @@ import {
 import { getHttpErrorRawMessage } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isBizRole } from "@/utils/ops/roles";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
+import { fetchAllPages } from "@/utils/paginationFetch";
 import { logger } from "@/utils/sys/logger";
 import {
   showErrorToast,
@@ -169,28 +174,36 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
   const [batchDeleteIds, setBatchDeleteIds] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const listReq = useAbortableRequest();
+  const detailReq = useAbortableRequest();
+  const adjustmentsReq = useAbortableRequest();
+
   const loadData = useCallback(async () => {
+    const { signal, isCurrent } = listReq.begin();
     setLoading(true);
     try {
-      const res = await fetchBillList({
-        q: appliedQ || undefined,
-        page,
-        page_size: pageSize,
-        filters:
-          listFilters.length > 0 ? JSON.stringify(listFilters) : undefined,
-      });
+      const res = await fetchBillList(
+        {
+          q: appliedQ || undefined,
+          page,
+          page_size: pageSize,
+          filters:
+            listFilters.length > 0 ? JSON.stringify(listFilters) : undefined,
+        },
+        { showErrorMessage: true, signal },
+      );
+      if (!isCurrent()) return;
       setBills(res.items ?? []);
       setSummary(res.summary ?? null);
       setTotal(res.pagination?.total ?? 0);
       setSelectedIds([]);
     } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to load bills:", error);
-      }
+      if (isRequestCancelled(error)) return;
+      logger.error("Failed to load bills:", error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [appliedQ, page, pageSize, listFilters]);
+  }, [listReq, appliedQ, page, pageSize, listFilters]);
 
   useEffect(() => {
     void loadData();
@@ -316,35 +329,43 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
   };
 
   const loadBillAdjustments = async (billId: string) => {
+    const { signal, isCurrent } = adjustmentsReq.begin();
     setAdjustmentsLoading(true);
     try {
-      const res = await fetchBillAdjustments(billId);
+      const res = await fetchBillAdjustments(billId, signal);
+      if (!isCurrent()) return;
       setAdjustments(res.items ?? []);
     } catch (error) {
+      if (isRequestCancelled(error)) return;
       logger.error("Failed to load bill adjustments:", error);
       setAdjustments([]);
     } finally {
-      setAdjustmentsLoading(false);
+      if (isCurrent()) setAdjustmentsLoading(false);
     }
   };
 
   const handleViewDetail = async (row: Bill) => {
     if (!row.id) return;
+    const { signal, isCurrent } = detailReq.begin();
+    adjustmentsReq.abort();
     setDetailOpen(true);
+    setAdjOpen(false);
     setCurrentBill(row);
     setBillItems([]);
     setAdjustments([]);
     setDetailLoading(true);
     try {
-      const detail = await fetchBillById(row.id);
+      const detail = await fetchBillById(row.id, signal);
+      if (!isCurrent()) return;
       setCurrentBill(detail.bill);
       setBillItems(detail.items ?? []);
       await loadBillAdjustments(detail.bill.id);
     } catch (error) {
+      if (isRequestCancelled(error)) return;
       logger.error("Failed to load bill detail:", error);
       showErrorToast(t("billing.messages.loadBillDetailFailed"));
     } finally {
-      setDetailLoading(false);
+      if (isCurrent()) setDetailLoading(false);
     }
   };
 
@@ -388,21 +409,16 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
   const handleConfirmBatchDelete = async () => {
     if (!batchDeleteIds || batchDeleteIds.length === 0 || deleting) return;
     setDeleting(true);
-    let deletedCount = 0;
     try {
-      for (const id of batchDeleteIds) {
-        try {
-          await deleteBill(id);
-          deletedCount += 1;
-        } catch (error) {
-          if (isMfaStepUpCancelled(error)) break;
-          logger.error(`Failed to delete bill ${id}:`, error);
-        }
+      const { deleted, remaining } = await runSerialBatchDelete(
+        batchDeleteIds,
+        deleteBill,
+        (id, error) => logger.error(`Failed to delete bill ${id}:`, error),
+      );
+      if (deleted.length > 0) {
+        await loadData();
       }
-      if (deletedCount > 0) {
-        setSelectedIds([]);
-        void loadData();
-      }
+      setSelectedIds(remaining);
       setBatchDeleteIds(null);
     } finally {
       setDeleting(false);
@@ -410,7 +426,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
   };
 
   const handleCreateAdjustment = async () => {
-    if (!currentBill || adjSaving) return;
+    if (!currentBill || detailLoading || adjSaving) return;
     const nextErrors: { amount?: string; reason?: string } = {};
     const trimmedAmt = adjAmountStr.trim();
     const numericAmt = Number(trimmedAmt);
@@ -473,14 +489,23 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
       setCatalogLoading(true);
       try {
         if (kind === "customer" && tenants.length === 0) {
-          const res = await fetchTenantList({ page: 1, page_size: 100 });
-          setTenants(res.tenants ?? []);
+          const items = await fetchAllPages(async (pageNum, size) => {
+            const res = await fetchTenantList({ page: pageNum, page_size: size });
+            return { items: res.tenants ?? [], total: res.pagination?.total };
+          });
+          setTenants(items);
         } else if (kind === "upstream" && scopeType === "channel" && channels.length === 0) {
-          const res = await fetchChannels({ page: 1, page_size: 100 });
-          setChannels(res.channels ?? []);
+          const items = await fetchAllPages(async (pageNum, size) => {
+            const res = await fetchChannels({ page: pageNum, page_size: size });
+            return { items: res.channels ?? [], total: res.pagination?.total };
+          });
+          setChannels(items);
         } else if (kind === "upstream" && scopeType === "supplier" && suppliers.length === 0) {
-          const res = await fetchSuppliers({ page: 1, page_size: 100 });
-          setSuppliers(res.suppliers ?? []);
+          const items = await fetchAllPages(async (pageNum, size) => {
+            const res = await fetchSuppliers({ page: pageNum, page_size: size });
+            return { items: res.suppliers ?? [], total: res.pagination?.total };
+          });
+          setSuppliers(items);
         }
       } catch (error) {
         logger.error("Failed to load bill generation catalog:", error);
@@ -971,6 +996,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
                     type="button"
                     variant="primary"
                     size="xs"
+                    disabled={detailLoading}
                     onClick={() => {
                       setAdjType("credit");
                       setAdjAmountStr("");
@@ -1075,6 +1101,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         size="sm"
         submitLabel={t("common.confirm")}
         submitting={adjSaving}
+        submitDisabled={detailLoading}
       >
         <FormField label={t("billing.adjustments.type")} required>
           <Select

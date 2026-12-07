@@ -3,8 +3,7 @@ use crate::redis::config::RedisConfig;
 use crate::redis::error::{RedisError, Result};
 use crate::redis::keys::{
     billing_balance_invalidation_channel, billing_balance_key, cache_l1_invalidation_channel,
-    fallback_key, nonce_key, permission_key, rate_limit_key,
-    tenant_idempotency_key,
+    fallback_key, nonce_key, permission_key, rate_limit_key, tenant_idempotency_key,
 };
 use futures::StreamExt;
 use redis::AsyncCommands;
@@ -97,8 +96,7 @@ fn redis_metric_op(op: &'static str) -> &'static str {
 }
 
 fn is_noscript_error(error: &redis::RedisError) -> bool {
-    error.code() == Some("NOSCRIPT")
-        || error.to_string().to_ascii_uppercase().contains("NOSCRIPT")
+    error.code() == Some("NOSCRIPT") || error.to_string().to_ascii_uppercase().contains("NOSCRIPT")
 }
 
 pub(crate) fn build_redis_url_from_config(config: &RedisConfig) -> anyhow::Result<String> {
@@ -405,7 +403,11 @@ impl RedisClient {
         rate_limit_key(&self.key_prefix, parts)
     }
 
-    async fn execute_timed<T, Fut>(op: &'static str, command_timeout: Duration, fut: Fut) -> Result<T>
+    async fn execute_timed<T, Fut>(
+        op: &'static str,
+        command_timeout: Duration,
+        fut: Fut,
+    ) -> Result<T>
     where
         Fut: Future<Output = redis::RedisResult<T>>,
     {
@@ -506,6 +508,28 @@ impl RedisClient {
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn set_ex_bytes_multi(&self, items: &[(String, Vec<u8>, usize)]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        self.run_idempotent("SETEX PIPELINE", |mut conn| async move {
+            let mut pipe = redis::pipe();
+            for (key, value, ttl_secs) in items {
+                pipe.cmd("SETEX")
+                    .arg(key)
+                    .arg(*ttl_secs)
+                    .arg(value.as_slice())
+                    .ignore();
+            }
+            let _: () = pipe.query_async(&mut conn).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn set_nx_ex(&self, key: &str, value: &[u8], ttl_secs: usize) -> Result<bool> {
         self.run_once("SET NX EX", |mut conn| async move {
             let result: Option<String> = redis::cmd("SET")
@@ -520,8 +544,6 @@ impl RedisClient {
         })
         .await
     }
-
-
 
     /// # Errors
     ///
@@ -543,6 +565,9 @@ impl RedisClient {
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn mget_bytes(&self, keys: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
         self.run_idempotent("MGET", |mut conn| async move {
             redis::cmd("MGET").arg(keys).query_async(&mut conn).await
         })
@@ -619,7 +644,10 @@ impl RedisClient {
                             .arg(key)
                             .arg(*arg);
                     }
-                    match pipe.query_async::<Vec<Option<i64>>>(standalone.as_mut()).await {
+                    match pipe
+                        .query_async::<Vec<Option<i64>>>(standalone.as_mut())
+                        .await
+                    {
                         Ok(values) => Ok(values),
                         Err(err) if is_noscript_error(&err) => {
                             let _: String = redis::cmd("SCRIPT")
@@ -652,6 +680,130 @@ impl RedisClient {
                                     .arg(key)
                                     .arg(*arg)
                                     .query_async::<Option<i64>>(cluster)
+                                    .await?
+                            }
+                            Err(err) => return Err(err),
+                        };
+                        out.push(val);
+                    }
+                    Ok(out)
+                }
+            }
+        })
+        .await
+    }
+
+    /// Evaluates a Lua script returning an unsigned 64-bit integer.
+    ///
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn eval_u64(&self, script: &str, keys: &[String], args: &[String]) -> Result<u64> {
+        self.run_once("EVAL", |mut conn| async move {
+            let mut command = redis::cmd("EVAL");
+            command.arg(script).arg(keys.len());
+            for key in keys {
+                command.arg(key);
+            }
+            for arg in args {
+                command.arg(arg);
+            }
+            command.query_async(&mut conn).await
+        })
+        .await
+    }
+
+    /// Evaluates a Lua script returning either a `(i64, u64)` pair or `nil`/`false` (`None`).
+    ///
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn eval_opt_i64_u64(
+        &self,
+        script: &str,
+        keys: &[String],
+        args: &[String],
+    ) -> Result<Option<(i64, u64)>> {
+        self.run_once("EVAL", |mut conn| async move {
+            let mut command = redis::cmd("EVAL");
+            command.arg(script).arg(keys.len());
+            for key in keys {
+                command.arg(key);
+            }
+            for arg in args {
+                command.arg(arg);
+            }
+            command.query_async(&mut conn).await
+        })
+        .await
+    }
+
+    /// Executes a single-key, two-argument (`i64`, `u64`) Lua script across `keys_and_args` using
+    /// a single Redis Pipeline + `EVALSHA` (falling back to `SCRIPT LOAD` + retry once on `NOSCRIPT`).
+    ///
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn evalsha_batch_opt_i64_u64(
+        &self,
+        script: &str,
+        keys_and_args: &[(String, i64, u64)],
+    ) -> Result<Vec<Option<(i64, u64)>>> {
+        if keys_and_args.is_empty() {
+            return Ok(Vec::new());
+        }
+        let script_obj = redis::Script::new(script);
+        let sha1 = script_obj.get_hash().to_owned();
+        self.run_once("EVALSHA PIPELINE", |mut conn| async move {
+            match &mut conn {
+                InnerConnection::Standalone(standalone) => {
+                    let mut pipe = redis::pipe();
+                    for (key, arg1, arg2) in keys_and_args {
+                        pipe.cmd("EVALSHA")
+                            .arg(&sha1)
+                            .arg(1usize)
+                            .arg(key)
+                            .arg(*arg1)
+                            .arg(*arg2);
+                    }
+                    match pipe
+                        .query_async::<Vec<Option<(i64, u64)>>>(standalone.as_mut())
+                        .await
+                    {
+                        Ok(values) => Ok(values),
+                        Err(err) if is_noscript_error(&err) => {
+                            let _: String = redis::cmd("SCRIPT")
+                                .arg("LOAD")
+                                .arg(script)
+                                .query_async(standalone.as_mut())
+                                .await?;
+                            pipe.query_async::<Vec<Option<(i64, u64)>>>(standalone.as_mut())
+                                .await
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+                InnerConnection::Cluster(cluster) => {
+                    let mut out = Vec::with_capacity(keys_and_args.len());
+                    for (key, arg1, arg2) in keys_and_args {
+                        let res = redis::cmd("EVALSHA")
+                            .arg(&sha1)
+                            .arg(1usize)
+                            .arg(key)
+                            .arg(*arg1)
+                            .arg(*arg2)
+                            .query_async::<Option<(i64, u64)>>(cluster)
+                            .await;
+                        let val = match res {
+                            Ok(v) => v,
+                            Err(err) if is_noscript_error(&err) => {
+                                redis::cmd("EVAL")
+                                    .arg(script)
+                                    .arg(1usize)
+                                    .arg(key)
+                                    .arg(*arg1)
+                                    .arg(*arg2)
+                                    .query_async::<Option<(i64, u64)>>(cluster)
                                     .await?
                             }
                             Err(err) => return Err(err),
@@ -862,6 +1014,21 @@ impl RedisClient {
         .await
     }
 
+    /// Non-blocking bulk delete via Redis `UNLINK`.
+    ///
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn unlink_multiple(&self, keys: &[String]) -> Result<u64> {
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        self.run_idempotent("UNLINK", |mut conn| async move {
+            redis::cmd("UNLINK").arg(keys).query_async(&mut conn).await
+        })
+        .await
+    }
+
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -908,7 +1075,8 @@ mod tests {
         };
         let url = build_redis_url_from_config(&cfg).expect("build url");
         assert!(url.contains("p%40ss%3Aw%2Frd%3F%231%25@redis.internal:6379/2"));
-        redis::Client::open(url.as_str()).expect("redis::Client::open must accept encoded password");
+        redis::Client::open(url.as_str())
+            .expect("redis::Client::open must accept encoded password");
     }
 
     #[tokio::test]

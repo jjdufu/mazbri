@@ -8,10 +8,13 @@ use mazbri_rpc::{
 
 type InstrumentedCBProClient =
     CBProServiceClient<RpcMetricsChannel<CBProServiceRequest, CBProServiceResponse>>;
+use parking_lot::Mutex as SyncMutex;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
+
+const CONNECT_FAILURE_BACKOFF: Duration = Duration::from_secs(1);
 
 /// Cached tarpc client with creation time for TTL eviction.
 struct CachedClient {
@@ -30,6 +33,7 @@ pub struct CBProClient {
     endpoint: ServiceEndpoint,
     client: Arc<RwLock<Option<CachedClient>>>,
     connect_lock: Arc<tokio::sync::Mutex<()>>,
+    connect_backoff_until: Arc<SyncMutex<Option<Instant>>>,
     tls_connector: mazbri_tls::TlsConnector,
     client_ttl: Duration,
 }
@@ -50,6 +54,7 @@ impl CBProClient {
             endpoint,
             client: Arc::new(RwLock::new(None)),
             connect_lock: Arc::new(tokio::sync::Mutex::new(())),
+            connect_backoff_until: Arc::new(SyncMutex::new(None)),
             tls_connector,
             client_ttl: Duration::from_secs(client_ttl_secs.max(1)),
         })
@@ -87,6 +92,14 @@ impl CBProClient {
             }
         }
 
+        if let Some(until) = *self.connect_backoff_until.lock()
+            && Instant::now() < until
+        {
+            return Err(CoreError::Network(
+                "CBPro client in short reconnect backoff".to_string(),
+            ));
+        }
+
         let _connect_guard = self.connect_lock.lock().await;
         {
             let guard = self.client.read().await;
@@ -96,25 +109,47 @@ impl CBProClient {
                 return Ok(cached.client.clone());
             }
         }
+        if let Some(until) = *self.connect_backoff_until.lock()
+            && Instant::now() < until
+        {
+            return Err(CoreError::Network(
+                "CBPro client in short reconnect backoff".to_string(),
+            ));
+        }
 
         debug!(url = %self.endpoint.url(), "Creating new CBPro client (mTLS)");
-        let target = mazbri_tls::resolve_connect_target(self.endpoint.url())
-            .await
-            .map_err(mazbri_tls::TlsError::into_core)?;
-        let transport = mazbri_tls::tls_connect_with_server_name(
-            target.socket_addr,
-            self.tls_connector.clone(),
-            target.server_name.as_deref(),
-            tarpc::tokio_serde::formats::Bincode::default(),
-        )
-        .await
-        .map_err(|e| CoreError::Tls(e.to_string()))?;
-        let new_client: InstrumentedCBProClient = mazbri_core::metrics::spawn_rpc_client(
-            tarpc::client::Config::default(),
-            transport,
-            mazbri_core::ServiceName::Gateway.as_str(),
-            mazbri_core::ServiceName::Cbpro.as_str(),
-        );
+        let connect_res: Result<(mazbri_tls::ConnectTarget, InstrumentedCBProClient), CoreError> =
+            async {
+                let target = mazbri_tls::resolve_connect_target(self.endpoint.url())
+                    .await
+                    .map_err(mazbri_tls::TlsError::into_core)?;
+                let transport = mazbri_tls::tls_connect_with_server_name(
+                    target.socket_addr,
+                    self.tls_connector.clone(),
+                    target.server_name.as_deref(),
+                    tarpc::tokio_serde::formats::Bincode::default(),
+                )
+                .await
+                .map_err(|e| CoreError::Tls(e.to_string()))?;
+                let new_client: InstrumentedCBProClient = mazbri_core::metrics::spawn_rpc_client(
+                    tarpc::client::Config::default(),
+                    transport,
+                    mazbri_core::ServiceName::Gateway.as_str(),
+                    mazbri_core::ServiceName::Cbpro.as_str(),
+                );
+                Ok((target, new_client))
+            }
+            .await;
+        let (target, new_client) = match connect_res {
+            Ok(pair) => {
+                *self.connect_backoff_until.lock() = None;
+                pair
+            }
+            Err(err) => {
+                *self.connect_backoff_until.lock() = Some(Instant::now() + CONNECT_FAILURE_BACKOFF);
+                return Err(err);
+            }
+        };
         {
             let mut guard = self.client.write().await;
             *guard = Some(CachedClient {
@@ -143,16 +178,20 @@ impl CBProClient {
         F: Fn(InstrumentedCBProClient) -> Fut,
         Fut: std::future::Future<Output = Result<T, tarpc::client::RpcError>>,
     {
+        let total_budget = self.endpoint.timeout().max(Duration::from_millis(50));
+        let deadline = Instant::now() + total_budget;
         let mut attempt: u32 = 0;
         loop {
-            let client = match self.get_client().await {
-                Ok(c) => c,
-                Err(e) => {
-                    // Connection-level failure: treat like transient for a few tries.
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(tarpc::client::RpcError::Shutdown);
+            };
+            let client = match tokio::time::timeout(remaining, self.get_client()).await {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => {
                     if attempt < config.max_retries {
                         let cap =
                             config.initial_delay_ms * u64::from(config.multiplier).pow(attempt);
-                        let delay_ms = cap; // deterministic small backoff
+                        let delay_ms = cap;
                         warn!(
                             attempt = attempt + 1,
                             max_retries = config.max_retries,
@@ -161,17 +200,32 @@ impl CBProClient {
                             "CBPro connect failed, retrying after invalidate"
                         );
                         self.invalidate_client().await;
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                            return Err(tarpc::client::RpcError::Shutdown);
+                        };
+                        let sleep_dur = Duration::from_millis(delay_ms);
+                        if sleep_dur >= left {
+                            return Err(tarpc::client::RpcError::Shutdown);
+                        }
+                        tokio::time::sleep(sleep_dur).await;
                         attempt += 1;
                         continue;
                     }
                     return Err(tarpc::client::RpcError::Shutdown);
                 }
+                Err(_) => {
+                    *self.connect_backoff_until.lock() =
+                        Some(Instant::now() + CONNECT_FAILURE_BACKOFF);
+                    return Err(tarpc::client::RpcError::Shutdown);
+                }
             };
 
-            match op(client).await {
-                Ok(val) => return Ok(val),
-                Err(e) if e.is_transient() && attempt < config.max_retries => {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(tarpc::client::RpcError::Shutdown);
+            };
+            match tokio::time::timeout(remaining, op(client)).await {
+                Ok(Ok(val)) => return Ok(val),
+                Ok(Err(e)) if e.is_transient() && attempt < config.max_retries => {
                     let cap = config.initial_delay_ms * u64::from(config.multiplier).pow(attempt);
                     let delay_ms = cap;
                     warn!(
@@ -182,14 +236,25 @@ impl CBProClient {
                         "Transient CBPro RPC error, invalidating client and retrying"
                     );
                     self.invalidate_client().await;
-                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                        return Err(e);
+                    };
+                    let sleep_dur = Duration::from_millis(delay_ms);
+                    if sleep_dur >= left {
+                        return Err(e);
+                    }
+                    tokio::time::sleep(sleep_dur).await;
                     attempt += 1;
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     if e.is_transient() {
                         self.invalidate_client().await;
                     }
                     return Err(e);
+                }
+                Err(_) => {
+                    self.invalidate_client().await;
+                    return Err(tarpc::client::RpcError::Shutdown);
                 }
             }
         }

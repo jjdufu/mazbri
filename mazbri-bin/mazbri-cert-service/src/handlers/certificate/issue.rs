@@ -46,11 +46,6 @@ async fn issue_certificate_inner(
     let subject = request.subject.trim();
     // 非规范名 → CertError::SubjectNotCanonical
     let dns_names = state.san_policy.sans_for_subject(subject)?;
-    if state.repo.subject_exists(subject).await? {
-        return Err(CertError::InvalidSubject(format!(
-            "'{subject}' 的证书已存在"
-        )));
-    }
     let ca_manager = state.base_authorization.require_issuance().await?;
     let now = Utc::now();
     let validity_delta =
@@ -58,19 +53,15 @@ async fn issue_certificate_inner(
     let expires_at = now
         .checked_add_signed(validity_delta)
         .ok_or_else(|| CertError::InvalidRequest("证书过期时间溢出".into()))?;
-    let (cert_pem, key_encrypted) =
-        ca_manager.issue_certificate_until(subject, &dns_names, now, expires_at)?;
     let record = state
         .repo
-        .create_certificate(
-            subject,
-            &cert_pem,
-            &key_encrypted,
-            expires_at,
-            &dns_names,
-            actor_ip,
-        )
+        .create_certificate_with_subject_lock(subject, &dns_names, actor_ip, || {
+            let (cert_pem, key_encrypted) =
+                ca_manager.issue_certificate_until(subject, &dns_names, now, expires_at)?;
+            Ok((cert_pem, key_encrypted, expires_at))
+        })
         .await?;
+    let cert_pem = record.cert_pem.clone();
     let key_pem = ca_manager.decrypt_key(&record.key_pem)?;
     crate::audit::note_resource_id(record.id.to_string());
     crate::audit::note_detail("subject", subject);

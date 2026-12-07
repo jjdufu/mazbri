@@ -15,7 +15,10 @@
 
 use crate::metrics::{SpanDropReason, record_spans_dropped};
 use anyhow::{Context, Result};
-use opentelemetry::trace::{Link, SpanKind, TraceContextExt as _, TraceId, TracerProvider as _};
+use opentelemetry::trace::{
+    Link, SpanContext, SpanKind, Status, TraceContextExt as _, TraceFlags, TraceId,
+    TracerProvider as _,
+};
 use opentelemetry::{Array, Context as OtelContext, KeyValue, StringValue, Value};
 use opentelemetry_otlp::{SpanExporter, WithExportConfig};
 use opentelemetry_sdk::Resource;
@@ -33,7 +36,7 @@ use tracing::Level;
 /// Per-span caps applied by the SDK.
 const MAX_ATTRIBUTES_PER_SPAN: u32 = 64;
 const MAX_EVENTS_PER_SPAN: u32 = 32;
-const MAX_LINKS_PER_SPAN: u32 = 128;
+const MAX_LINKS_PER_SPAN: u32 = 256;
 /// Longest exported string attribute value, in bytes (cut on a char boundary).
 pub const MAX_ATTRIBUTE_VALUE_BYTES: usize = 1024;
 
@@ -183,11 +186,13 @@ pub fn build_otlp_tracer(options: OtlpExportOptions<'_>) -> Result<(Tracer, Otlp
 
     let ratio = options.sample_ratio.clamp(0.0, 1.0);
     let root_sampler = if (ratio - 1.0).abs() < f64::EPSILON {
-        Sampler::AlwaysOn
+        RootSampler::Exact(Sampler::AlwaysOn)
     } else if ratio <= 0.0 {
-        Sampler::AlwaysOff
+        RootSampler::Exact(Sampler::AlwaysOff)
     } else {
-        Sampler::TraceIdRatioBased(ratio)
+        // 比例采样时对未命中 Span 保留 RecordOnly，由 BoundedSpanProcessor::on_end
+        // 对错误 Span 强制提升为 SAMPLED 上报，确保生产低采样率下错误链路不丢失。
+        RootSampler::RecordOnDrop(Sampler::TraceIdRatioBased(ratio))
     };
     let exporter = SpanExporter::builder()
         .with_http()
@@ -221,12 +226,103 @@ pub fn build_otlp_tracer(options: OtlpExportOptions<'_>) -> Result<(Tracer, Otlp
             .build()
     } else {
         provider_builder
-            .with_sampler(Sampler::ParentBased(Box::new(root_sampler)))
+            .with_sampler(ErrorAwareParentBasedSampler::new(root_sampler))
             .build()
     };
 
     let tracer = provider.tracer(options.service_name.to_string());
     Ok((tracer, OtlpGuard { provider }))
+}
+
+/// 根采样器包装：比例采样（`0 < ratio < 1`）时将 `Drop` 降级为 `RecordOnly`，
+/// 以便 `on_end` 识别错误 Span 并保持错误链路采样。
+#[derive(Debug, Clone)]
+enum RootSampler {
+    Exact(Sampler),
+    RecordOnDrop(Sampler),
+}
+
+impl RootSampler {
+    const fn preserves_errors(&self) -> bool {
+        matches!(self, Self::RecordOnDrop(_))
+    }
+}
+
+impl ShouldSample for RootSampler {
+    fn should_sample(
+        &self,
+        parent_context: Option<&OtelContext>,
+        trace_id: TraceId,
+        name: &str,
+        span_kind: &SpanKind,
+        attributes: &[KeyValue],
+        links: &[Link],
+    ) -> SamplingResult {
+        match self {
+            Self::Exact(inner) => {
+                inner.should_sample(parent_context, trace_id, name, span_kind, attributes, links)
+            }
+            Self::RecordOnDrop(inner) => {
+                let mut res = inner.should_sample(
+                    parent_context,
+                    trace_id,
+                    name,
+                    span_kind,
+                    attributes,
+                    links,
+                );
+                if res.decision == SamplingDecision::Drop {
+                    res.decision = SamplingDecision::RecordOnly;
+                }
+                res
+            }
+        }
+    }
+}
+
+/// 非网关服务的父上下文感知采样器：保留上游采样位，且在 `RecordOnDrop` 模式下对未采样父上下文保持 `RecordOnly` 以捕获错误 Span。
+#[derive(Debug, Clone)]
+struct ErrorAwareParentBasedSampler {
+    root: RootSampler,
+}
+
+impl ErrorAwareParentBasedSampler {
+    const fn new(root: RootSampler) -> Self {
+        Self { root }
+    }
+}
+
+impl ShouldSample for ErrorAwareParentBasedSampler {
+    fn should_sample(
+        &self,
+        parent_context: Option<&OtelContext>,
+        trace_id: TraceId,
+        name: &str,
+        span_kind: &SpanKind,
+        attributes: &[KeyValue],
+        links: &[Link],
+    ) -> SamplingResult {
+        if let Some(parent_cx) = parent_context.filter(|cx| cx.has_active_span()) {
+            let parent_span = parent_cx.span();
+            let parent_sc = parent_span.span_context();
+            if parent_sc.is_valid() {
+                let decision = if parent_sc.is_sampled() {
+                    SamplingDecision::RecordAndSample
+                } else if self.root.preserves_errors() {
+                    SamplingDecision::RecordOnly
+                } else {
+                    SamplingDecision::Drop
+                };
+                return SamplingResult {
+                    decision,
+                    attributes: Vec::new(),
+                    trace_state: parent_sc.trace_state().clone(),
+                };
+            }
+        }
+        self.root
+            .should_sample(parent_context, trace_id, name, span_kind, attributes, links)
+    }
 }
 
 /// External ingress sampler for `mazbri-gateway`.
@@ -239,12 +335,12 @@ pub fn build_otlp_tracer(options: OtlpExportOptions<'_>) -> Result<(Tracer, Otlp
 /// follow the gateway's propagated `01`/`00` via standard `ParentBased`).
 #[derive(Debug, Clone)]
 struct IngressParentBasedSampler {
-    root: Sampler,
+    root: RootSampler,
     trust_remote_sampled: bool,
 }
 
 impl IngressParentBasedSampler {
-    const fn new(root: Sampler, trust_remote_sampled: bool) -> Self {
+    const fn new(root: RootSampler, trust_remote_sampled: bool) -> Self {
         Self {
             root,
             trust_remote_sampled,
@@ -286,6 +382,8 @@ impl ShouldSample for IngressParentBasedSampler {
                 }
                 let decision = if parent_sc.is_sampled() {
                     SamplingDecision::RecordAndSample
+                } else if self.root.preserves_errors() {
+                    SamplingDecision::RecordOnly
                 } else {
                     SamplingDecision::Drop
                 };
@@ -346,6 +444,19 @@ impl SpanProcessor for BoundedSpanProcessor {
     }
 
     fn on_end(&self, mut span: SpanData) {
+        if span.span_context.is_valid() && !span.span_context.is_sampled() {
+            if !is_error_span(&span) {
+                return;
+            }
+            let sc = &span.span_context;
+            span.span_context = SpanContext::new(
+                sc.trace_id(),
+                sc.span_id(),
+                sc.trace_flags() | TraceFlags::SAMPLED,
+                sc.is_remote(),
+                sc.trace_state().clone(),
+            );
+        }
         if self.pending.fetch_add(1, Ordering::AcqRel) >= self.capacity {
             self.pending.fetch_sub(1, Ordering::AcqRel);
             record_spans_dropped(SpanDropReason::QueueFull, 1);
@@ -400,6 +511,19 @@ where
     fn set_resource(&mut self, resource: &Resource) {
         self.inner.set_resource(resource);
     }
+}
+
+fn is_error_span(span: &SpanData) -> bool {
+    if matches!(span.status, Status::Error { .. }) {
+        return true;
+    }
+    span.attributes.iter().any(|kv| {
+        let key = kv.key.as_str();
+        (key == "otel.status_code" && kv.value.as_str().eq_ignore_ascii_case("error"))
+            || (key == "error" && matches!(kv.value, Value::Bool(true)))
+            || (key == "http.response.status_code"
+                && matches!(kv.value, Value::I64(code) if code >= 500))
+    })
 }
 
 fn truncate_span_values(span: &mut SpanData) {
@@ -618,7 +742,7 @@ mod tests {
     fn ingress_sampler_resamples_remote_unsampled_but_obeys_local_unsampled() {
         use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceState};
 
-        let sampler = IngressParentBasedSampler::new(Sampler::AlwaysOn, false);
+        let sampler = IngressParentBasedSampler::new(RootSampler::Exact(Sampler::AlwaysOn), false);
         let trace_id = TraceId::from_hex("70bb9919f6b955c28f65a7fb75531f7c").unwrap();
         let span_id = SpanId::from_hex("6f66fd7d41a06520").unwrap();
 
@@ -657,6 +781,18 @@ mod tests {
             &[],
         );
         assert_eq!(local_res.decision, SamplingDecision::Drop);
+
+        let ratio_sampler =
+            IngressParentBasedSampler::new(RootSampler::RecordOnDrop(Sampler::AlwaysOff), false);
+        let rec_res = ratio_sampler.should_sample(
+            Some(&remote_cx),
+            trace_id,
+            "request",
+            &SpanKind::Server,
+            &[],
+            &[],
+        );
+        assert_eq!(rec_res.decision, SamplingDecision::RecordOnly);
     }
 
     #[test]

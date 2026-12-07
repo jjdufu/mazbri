@@ -20,7 +20,7 @@ pub struct CBProExtServiceConfig {
     pub admin: mazbri_admin::AdminConfig,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GreptimeConfig {
     #[serde(default = "default_greptime_enabled")]
@@ -35,6 +35,32 @@ pub struct GreptimeConfig {
     pub query_interval_secs: u64,
 }
 
+impl std::fmt::Debug for GreptimeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GreptimeConfig")
+            .field("enabled", &self.enabled)
+            .field("http_url", &self.http_url)
+            .field(
+                "username",
+                if self.username.is_empty() {
+                    &""
+                } else {
+                    &"***"
+                },
+            )
+            .field(
+                "password",
+                if self.password.is_empty() {
+                    &""
+                } else {
+                    &"***"
+                },
+            )
+            .field("query_interval_secs", &self.query_interval_secs)
+            .finish()
+    }
+}
+
 fn default_greptime_enabled() -> bool {
     true
 }
@@ -42,10 +68,10 @@ fn default_greptime_http_url() -> String {
     "http://logs.greptimedb.local:4000".to_string()
 }
 fn default_greptime_username() -> String {
-    "jwczjzl".to_string()
+    String::new()
 }
 fn default_greptime_password() -> String {
-    "P0stGre.s_X398".to_string()
+    String::new()
 }
 fn default_greptime_query_interval_secs() -> u64 {
     30

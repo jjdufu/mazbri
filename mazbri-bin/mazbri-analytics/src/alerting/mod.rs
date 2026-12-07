@@ -12,11 +12,10 @@ use crate::clickhouse::olap::{ExemplarMetric, ExemplarParams, Filters, OlapQuery
 use crate::greptimedb::GreptimeDBClient;
 use chrono::Utc;
 use engine::{Action, Engine};
-use filter::{is_inhibited, is_silenced, InhibitRule};
+use filter::{InhibitRule, is_inhibited, is_silenced};
 use notifier::{Notifier, SmtpConfig};
 use rule::{
-    ActiveEvent, AlertNotification, AlertRule, OlapExpr, RuleKind, Sample,
-    samples_from_rows,
+    ActiveEvent, AlertNotification, AlertRule, OlapExpr, RuleKind, Sample, samples_from_rows,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -223,7 +222,25 @@ impl Evaluator {
         inhibit_rules: &[InhibitRule],
         pending_fires: Vec<PendingFire>,
     ) {
-        let sources = session.active_event_labels().await.unwrap_or_default();
+        if pending_fires.is_empty() {
+            return;
+        }
+        let sources = if inhibit_rules.is_empty() {
+            Vec::new()
+        } else {
+            match session.active_event_labels().await {
+                Ok(sources) => sources,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "alerting",
+                        %error,
+                        pending = pending_fires.len(),
+                        "查询活跃告警标签失败且已配置抑制规则，推迟本轮外发以避免衍生告警风暴"
+                    );
+                    return;
+                }
+            }
+        };
         for fire in pending_fires {
             let Some(rule) = rules_by_id.get(&fire.rule_id) else {
                 continue;
@@ -321,7 +338,12 @@ impl Evaluator {
         }
     }
 
-    async fn apply_non_fire(&self, session: &mut EvaluationSession, rule: &AlertRule, action: Action) {
+    async fn apply_non_fire(
+        &self,
+        session: &mut EvaluationSession,
+        rule: &AlertRule,
+        action: Action,
+    ) {
         match action {
             Action::Fire { .. } => {}
             Action::Refresh { event_id, value } => {

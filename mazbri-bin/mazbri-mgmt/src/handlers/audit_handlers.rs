@@ -1,5 +1,6 @@
 use super::AppState;
 use crate::audit::AuditLogQuery;
+use crate::error::ApiError;
 use crate::middleware::auth::{AdminClaims, is_admin};
 use crate::response::ApiResponse;
 use axum::{
@@ -31,10 +32,7 @@ pub async fn list_audit_logs(
         }
         Err(e) => {
             error!("Failed to list audit logs: {}", e);
-            ApiResponse::err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to fetch audit logs: {e}"),
-            )
+            ApiError::internal(format!("Failed to fetch audit logs: {e}")).into_response()
         }
     }
 }
@@ -54,10 +52,7 @@ pub async fn get_audit_log(
         Ok(None) => ApiResponse::err(StatusCode::NOT_FOUND, "审计日志未找到"),
         Err(e) => {
             error!("Failed to get audit log {}: {}", id, e);
-            ApiResponse::err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to fetch audit log: {e}"),
-            )
+            ApiError::internal(format!("Failed to fetch audit log: {e}")).into_response()
         }
     }
 }
@@ -93,10 +88,7 @@ pub async fn export_audit_logs(
         }
         Err(e) => {
             error!("Failed to export audit logs: {}", e);
-            ApiResponse::err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to export audit logs: {e}"),
-            )
+            ApiError::internal(format!("Failed to export audit logs: {e}")).into_response()
         }
     }
 }

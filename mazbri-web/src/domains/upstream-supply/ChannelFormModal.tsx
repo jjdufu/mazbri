@@ -16,6 +16,7 @@ import {
 import { useT } from "@/locales";
 import { getUserFacingErrorMessage } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import { fetchAllPages } from "@/utils/paginationFetch";
 import { showErrorToast, showSuccessToast } from "@/utils/ui/message-guard";
 import {
   formatCostPrice,
@@ -74,12 +75,15 @@ export function ChannelFormModal({
 
   const loadSuppliers = useCallback(async () => {
     try {
-      const res = await fetchSuppliers({
-        status: "active",
-        page: 1,
-        page_size: 100,
+      const items = await fetchAllPages(async (pageNum, size) => {
+        const res = await fetchSuppliers({
+          status: "active",
+          page: pageNum,
+          page_size: size,
+        });
+        return { items: res.suppliers ?? [], total: res.pagination?.total };
       });
-      setSupplierOptions(prependCurrentSupplierIfMissing(res.suppliers ?? []));
+      setSupplierOptions(prependCurrentSupplierIfMissing(items));
     } catch {
       setSupplierOptions(prependCurrentSupplierIfMissing([]));
     }

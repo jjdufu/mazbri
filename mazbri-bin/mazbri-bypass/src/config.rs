@@ -277,7 +277,8 @@ impl ServiceConfig for BypassServiceConfig {
 impl ValidateConfig for BypassServiceConfig {
     fn validate(&self) -> Result<()> {
         self.upstream.validate()?;
-        self.mgmt_probe.validate(self.server.port, self.admin.port)?;
+        self.mgmt_probe
+            .validate(self.server.port, self.admin.port)?;
         Ok(())
     }
 }

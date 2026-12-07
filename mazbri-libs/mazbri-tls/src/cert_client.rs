@@ -53,12 +53,16 @@ struct IssueRequest {
 }
 
 impl CertClient {
+    /// # Panics
+    ///
+    /// 若底层 HTTP/TLS 客户端初始化失败则 panic。
     #[must_use]
     pub fn new(base_url: &str, auth_token: &str) -> Self {
-        let client = Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| Client::new());
+        let client = mazbri_core::net::build_internal_http_client(
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs(5),
+        )
+        .expect("internal HTTP client for CertClient");
         Self {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),

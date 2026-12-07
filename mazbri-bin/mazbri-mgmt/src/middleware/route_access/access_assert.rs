@@ -3,7 +3,7 @@
 //! 后续步骤改 [`super::RULES`] 时：只改表，断言风格统一走本模块，
 //! 并用 [`assert_ia_routes_not_widened`] 防止 UI 合并顺手放宽后端权限。
 
-use super::{Access, ADMIN, BIZ, RULES, lookup};
+use super::{ADMIN, Access, BIZ, RULES, lookup};
 use axum::http::Method;
 
 /// 查找已登记路由的访问策略。
@@ -79,11 +79,23 @@ pub const IA_MUST_NOT_WIDEN: &[(&str, &str, Access)] = &[
     ("GET", "/billing/bills", Access::Roles(BIZ)),
     ("GET", "/billing/bills/{id}", Access::Roles(BIZ)),
     ("GET", "/billing/bills/{id}/adjustments", Access::Roles(BIZ)),
-    ("GET", "/billing/reconciliation/discrepancies", Access::Roles(BIZ)),
-    ("GET", "/billing/reconciliation/settings", Access::Roles(BIZ)),
+    (
+        "GET",
+        "/billing/reconciliation/discrepancies",
+        Access::Roles(BIZ),
+    ),
+    (
+        "GET",
+        "/billing/reconciliation/settings",
+        Access::Roles(BIZ),
+    ),
     ("GET", "/tenants/{code}/spend", Access::Roles(BIZ)),
     ("GET", "/tenants/{code}/account", Access::Roles(BIZ)),
-    ("GET", "/tenants/{code}/account/transactions", Access::Roles(BIZ)),
+    (
+        "GET",
+        "/tenants/{code}/account/transactions",
+        Access::Roles(BIZ),
+    ),
     ("GET", "/billing/ops/failures", Access::Roles(BIZ)),
     ("GET", "/billing/ops/funnel", Access::Roles(BIZ)),
     ("GET", "/billing/ops/finance/overview", Access::Roles(BIZ)),
@@ -138,7 +150,11 @@ pub fn assert_ia_audit_matrix_groups() {
     assert_prefix_access("/billing/", Access::Roles(BIZ), &[]);
     assert_access_eq("GET", "/tenants/{code}/spend", Access::Roles(BIZ));
     assert_access_eq("GET", "/tenants/{code}/account", Access::Roles(BIZ));
-    assert_access_eq("GET", "/tenants/{code}/account/transactions", Access::Roles(BIZ));
+    assert_access_eq(
+        "GET",
+        "/tenants/{code}/account/transactions",
+        Access::Roles(BIZ),
+    );
     assert_access_eq("GET", "/alerts/events", Access::AnyRole);
     assert_access_eq("GET", "/alerts/summary", Access::AnyRole);
     assert_access_eq("GET", "/stats/ops/anomalies", Access::Roles(BIZ));

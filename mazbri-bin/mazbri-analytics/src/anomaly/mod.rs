@@ -153,17 +153,14 @@ impl Runner {
     }
 
     async fn detect(&self) -> anyhow::Result<()> {
-        let rows: Vec<ProductHourRow> = match self
-            .clickhouse
-            .execute_query(CLOSED_HOUR_ANOMALY_SQL)
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(target: "anomaly", error = %e, "CH 查询失败，跳过本轮");
-                return Ok(());
-            }
-        };
+        let rows: Vec<ProductHourRow> =
+            match self.clickhouse.execute_query(CLOSED_HOUR_ANOMALY_SQL).await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(target: "anomaly", error = %e, "CH 查询失败，跳过本轮");
+                    return Ok(());
+                }
+            };
 
         for row in rows {
             let Some(window_hour) = DateTime::<Utc>::from_timestamp(row.window_hour_unix, 0) else {
@@ -298,7 +295,10 @@ mod tests {
 
     #[test]
     fn closed_hour_sql_uses_utc_last_closed_hour_window() {
-        assert!(CLOSED_HOUR_ANOMALY_SQL.contains("toStartOfHour(now(), 'UTC') - INTERVAL 1 HOUR AS w_start"));
+        assert!(
+            CLOSED_HOUR_ANOMALY_SQL
+                .contains("toStartOfHour(now(), 'UTC') - INTERVAL 1 HOUR AS w_start")
+        );
         assert!(CLOSED_HOUR_ANOMALY_SQL.contains("toStartOfHour(now(), 'UTC') AS w_end"));
         assert!(CLOSED_HOUR_ANOMALY_SQL.contains("ts_1h >= w_start AND ts_1h < w_end"));
         assert!(CLOSED_HOUR_ANOMALY_SQL.contains("toHour(ts_1h, 'UTC') = toHour(w_start, 'UTC')"));

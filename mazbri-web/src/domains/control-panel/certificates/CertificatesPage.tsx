@@ -9,7 +9,6 @@ import {
   DEFAULT_PAGE_SIZE,
   AuthorizationTooltipButton,
   Badge,
-  Button,
   ConfirmDialog,
   CopyableText,
   DataTablePage,

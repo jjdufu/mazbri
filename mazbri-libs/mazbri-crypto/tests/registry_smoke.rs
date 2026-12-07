@@ -28,9 +28,7 @@ fn register_then_get_and_list() {
     registry.register_id(AlgorithmId::Aes256Gcm);
     registry.register(AlgorithmMeta::from_id(AlgorithmId::HmacSha256));
 
-    let meta = registry
-        .get(AlgorithmId::Aes256Gcm)
-        .expect("registered");
+    let meta = registry.get(AlgorithmId::Aes256Gcm).expect("registered");
     assert_eq!(meta.security, SecurityClass::Recommended);
     assert!(registry.contains(AlgorithmId::HmacSha256));
     assert!(!registry.contains(AlgorithmId::Sm4CbcPkcs7));
@@ -43,9 +41,7 @@ fn register_then_get_and_list() {
 
 #[test]
 fn unknown_algorithm_id_from_str() {
-    let err = "not-an-alg"
-        .parse::<AlgorithmId>()
-        .expect_err("unknown id");
+    let err = "not-an-alg".parse::<AlgorithmId>().expect_err("unknown id");
     assert!(matches!(
         err,
         CryptoError::UnknownAlgorithmId { raw } if raw == "not-an-alg"
@@ -90,12 +86,5 @@ fn traits_are_object_safe(
 fn traits_object_safe_symbol_linked() {
     // 引用私有函数符号，避免 dead_code；运行时不构造 dyn。
     let _ = traits_are_object_safe
-        as fn(
-            &dyn AeadSeal,
-            &dyn BlockCipher,
-            &dyn Mac,
-            &dyn Digest,
-            &dyn AsymBox,
-            &dyn AsymSign,
-        );
+        as fn(&dyn AeadSeal, &dyn BlockCipher, &dyn Mac, &dyn Digest, &dyn AsymBox, &dyn AsymSign);
 }

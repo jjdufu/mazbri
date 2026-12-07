@@ -78,7 +78,6 @@ pub static LOCAL_RATELIMIT_USAGE_BUFFER_DROPPED_TOTAL: LazyLock<IntCounterVec> =
         .expect("valid metric definition for gateway ratelimit usage buffer drops")
     });
 
-
 pub static GATEWAY_QUOTA_USAGE_RATIO: LazyLock<GaugeVec> = LazyLock::new(|| {
     GaugeVec::new(
         Opts::new(

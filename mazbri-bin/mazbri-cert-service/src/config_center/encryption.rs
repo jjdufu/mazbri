@@ -140,12 +140,20 @@ impl ConfigEncryption {
         let key_ref = KeyRef::raw(KeyPurpose::DataEncryption, key.to_vec());
         let nonce_bytes: [u8; AEAD_NONCE_LEN] = random();
         let packed = AeadAlgorithm::Aes256Gcm
-            .seal(&key_ref, &nonce_bytes, service_name.as_bytes(), plaintext.as_bytes())
+            .seal(
+                &key_ref,
+                &nonce_bytes,
+                service_name.as_bytes(),
+                plaintext.as_bytes(),
+            )
             .map_err(|e| EncryptionError::Encryption(e.to_string()))?;
         let mut combined = Vec::with_capacity(AEAD_NONCE_LEN + packed.len());
         combined.extend_from_slice(&nonce_bytes);
         combined.extend_from_slice(&packed);
-        Ok(format!("{CONFIG_ENCRYPTION_PREFIX}{}", BASE64.encode(combined)))
+        Ok(format!(
+            "{CONFIG_ENCRYPTION_PREFIX}{}",
+            BASE64.encode(combined)
+        ))
     }
 
     fn open_with_derived_key(
@@ -153,11 +161,13 @@ impl ConfigEncryption {
         service_name: &str,
         content: &str,
     ) -> Result<String, EncryptionError> {
-        let b64_data = content.strip_prefix(CONFIG_ENCRYPTION_PREFIX).ok_or_else(|| {
-            EncryptionError::InvalidFormat(
-                "unsupported config ciphertext format; expected enc:cfg:v2:".to_string(),
-            )
-        })?;
+        let b64_data = content
+            .strip_prefix(CONFIG_ENCRYPTION_PREFIX)
+            .ok_or_else(|| {
+                EncryptionError::InvalidFormat(
+                    "unsupported config ciphertext format; expected enc:cfg:v2:".to_string(),
+                )
+            })?;
         let bytes = BASE64
             .decode(b64_data.as_bytes())
             .map_err(|e| EncryptionError::InvalidFormat(format!("base64 decode failed: {e}")))?;
@@ -211,10 +221,10 @@ impl ConfigEncryption {
     }
 
     fn derive_key(material: &KeyMaterial) -> Result<Zeroizing<[u8; 32]>, EncryptionError> {
-        let master_key = Zeroizing::new(
-            hex::decode(material.master_key.as_str())
-                .map_err(|e| EncryptionError::KeyUnavailable(format!("Invalid master key hex: {e}")))?,
-        );
+        let master_key =
+            Zeroizing::new(hex::decode(material.master_key.as_str()).map_err(|e| {
+                EncryptionError::KeyUnavailable(format!("Invalid master key hex: {e}"))
+            })?);
         let salt = hex::decode(&material.salt)
             .map_err(|e| EncryptionError::KeyUnavailable(format!("Invalid salt hex: {e}")))?;
         let hkdf = Hkdf::<Sha256>::new(Some(&salt), &master_key);
@@ -271,8 +281,7 @@ mod tests {
                 .expect("seal");
         assert!(sealed.starts_with(CONFIG_ENCRYPTION_PREFIX));
         assert_eq!(
-            ConfigEncryption::open_with_derived_key(&key, "mazbri-gateway", &sealed)
-                .expect("open"),
+            ConfigEncryption::open_with_derived_key(&key, "mazbri-gateway", &sealed).expect("open"),
             "port = 8080\n"
         );
         assert!(

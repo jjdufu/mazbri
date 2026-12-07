@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  WATERFALL_ROW_HEIGHT,
+  WATERFALL_VIRTUALIZE_THRESHOLD,
   computeSelfSegments,
   computeTreeConnectors,
+  computeWaterfallWindow,
   createWaterfallProjector,
   findFoldableUpstream,
   formatTraceMs,
@@ -94,4 +97,23 @@ test("findFoldableUpstream and createWaterfallProjector expand pre/post stages",
   assert.ok(preWidth >= 30, `expected preWidth >= 30, got ${preWidth}`);
   const postWidth = proj.project(100_000_000) - proj.project(93_000_000);
   assert.ok(postWidth >= 35, `expected postWidth >= 35, got ${postWidth}`);
+});
+
+test("computeWaterfallWindow disables virtualization at <= 300 rows and slices viewport when > 300", () => {
+  const small = computeWaterfallWindow(WATERFALL_VIRTUALIZE_THRESHOLD, 0, 600);
+  assert.equal(small.virtualized, false);
+  assert.equal(small.startIndex, 0);
+  assert.equal(small.endIndex, WATERFALL_VIRTUALIZE_THRESHOLD);
+
+  const largeTop = computeWaterfallWindow(1000, 0, 600);
+  assert.equal(largeTop.virtualized, true);
+  assert.equal(largeTop.startIndex, 0);
+  assert.ok(largeTop.endIndex < 100, `expected sliced window, got ${largeTop.endIndex}`);
+  assert.equal(largeTop.totalHeight, 1000 * WATERFALL_ROW_HEIGHT);
+
+  const largeMid = computeWaterfallWindow(1000, 500 * WATERFALL_ROW_HEIGHT, 600);
+  assert.equal(largeMid.virtualized, true);
+  assert.equal(largeMid.startIndex, 480);
+  assert.equal(largeMid.offsetY, 480 * WATERFALL_ROW_HEIGHT);
+  assert.ok(largeMid.endIndex > 520 && largeMid.endIndex < 560);
 });

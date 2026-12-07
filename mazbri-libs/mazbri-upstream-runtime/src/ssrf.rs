@@ -33,10 +33,14 @@ where
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SsrfConfig {
-    /// When `true`, RFC1918 / `IPv6` ULA and loopback targets are allowed unless matched by
-    /// `deny_cidrs`, `deny_hosts`, or `is_always_blocked_ip`.
+    /// When `true`, RFC1918 / `IPv6` ULA targets are allowed unless matched by
+    /// `deny_cidrs`, `deny_hosts`, loopback rules, or `is_always_blocked_ip`.
     #[serde(default)]
     pub allow_private_network: bool,
+    /// When `true`, direct loopback (`127.0.0.0/8`, `::1`, `localhost`) targets are allowed
+    /// unless matched by `deny_cidrs` or `deny_hosts`. Defaults to `false`.
+    #[serde(default)]
+    pub allow_loopback: bool,
     /// CIDRs unconditionally denied even when `allow_private_network = true` (e.g. `db51`).
     #[serde(default, deserialize_with = "deserialize_ip_networks")]
     pub deny_cidrs: Vec<IpNetwork>,
@@ -51,6 +55,7 @@ impl SsrfConfig {
     pub fn to_core(&self) -> mazbri_core::net::ssrf::SsrfConfig {
         mazbri_core::net::ssrf::SsrfConfig {
             allow_private_network: self.allow_private_network,
+            allow_loopback: self.allow_loopback,
             deny_cidrs: self.deny_cidrs.clone(),
             deny_hosts: self.deny_hosts.clone(),
         }
@@ -72,6 +77,7 @@ impl From<mazbri_core::net::ssrf::SsrfConfig> for SsrfConfig {
     fn from(cfg: mazbri_core::net::ssrf::SsrfConfig) -> Self {
         Self {
             allow_private_network: cfg.allow_private_network,
+            allow_loopback: cfg.allow_loopback,
             deny_cidrs: cfg.deny_cidrs,
             deny_hosts: cfg.deny_hosts,
         }
@@ -125,6 +131,16 @@ impl SsrfChecker {
         Self(mazbri_core::net::ssrf::SsrfChecker::with_allow_private(
             allow_private,
         ))
+    }
+
+    #[must_use]
+    pub fn with_allow_private_and_loopback(allow_private: bool, allow_loopback: bool) -> Self {
+        Self(
+            mazbri_core::net::ssrf::SsrfChecker::with_allow_private_and_loopback(
+                allow_private,
+                allow_loopback,
+            ),
+        )
     }
 
     #[must_use]
@@ -317,19 +333,21 @@ mod tests {
     async fn validate_url_allow_private_permits_upupt_and_blocks_db51_and_metadata() {
         let c = SsrfConfig {
             allow_private_network: true,
+            allow_loopback: false,
             deny_cidrs: vec!["192.168.50.51/32".parse().expect("cidr")],
             deny_hosts: Vec::new(),
         }
         .checker();
+        assert!(
+            c.validate_url("http://192.168.50.50:19190/api")
+                .await
+                .is_ok(),
+            "upupt must be allowed"
+        );
         for u in [
             "http://127.0.0.1:8080/x",
-            "http://192.168.50.50:19190/api",
             "http://[::1]:9000/",
             "http://localhost:8080/",
-        ] {
-            assert!(c.validate_url(u).await.is_ok(), "{u} must be allowed");
-        }
-        for u in [
             "http://192.168.50.51:5432/",
             "http://[::ffff:192.168.50.51]:5432/",
             "http://main.pgsql.local:5432/",
@@ -343,6 +361,23 @@ mod tests {
         ] {
             assert!(c.validate_url(u).await.is_err(), "{u} must stay blocked");
         }
+        let with_loopback = SsrfConfig {
+            allow_private_network: true,
+            allow_loopback: true,
+            deny_cidrs: vec!["192.168.50.51/32".parse().expect("cidr")],
+            deny_hosts: Vec::new(),
+        }
+        .checker();
+        for u in [
+            "http://127.0.0.1:8080/x",
+            "http://[::1]:9000/",
+            "http://localhost:8080/",
+        ] {
+            assert!(
+                with_loopback.validate_url(u).await.is_ok(),
+                "{u} must be allowed when allow_loopback = true"
+            );
+        }
     }
 
     #[tokio::test]
@@ -354,10 +389,13 @@ mod tests {
             vec!["blocked.internal".to_string()],
         )
         .dns_resolver();
+        let allow_with_loopback =
+            SsrfChecker::with_allow_private_and_loopback(true, true).dns_resolver();
         let name = |s: &str| s.parse::<Name>().expect("dns name");
         assert!(deny.resolve(name("127.0.0.1")).await.is_err());
         assert!(deny.resolve(name("localhost")).await.is_err());
-        assert!(allow_with_db_deny.resolve(name("127.0.0.1")).await.is_ok());
+        assert!(allow_with_db_deny.resolve(name("127.0.0.1")).await.is_err());
+        assert!(allow_with_loopback.resolve(name("127.0.0.1")).await.is_ok());
         assert!(
             allow_with_db_deny
                 .resolve(name("192.168.50.50"))

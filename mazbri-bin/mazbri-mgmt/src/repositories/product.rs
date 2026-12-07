@@ -42,7 +42,6 @@ pub struct TransactionRow {
     pub operator_id: Option<uuid::Uuid>,
     pub operator_name: Option<String>,
     pub created_at: DateTime<Utc>,
-    pub total_count: i64,
 }
 pub use super::tenant_helpers::tenant_exists;
 /// # Errors
@@ -71,15 +70,16 @@ pub async fn create_tenant_account(
     billing_pool: &PgPool,
     tenant_id: uuid::Uuid,
 ) -> Result<TenantAccountRow, sqlx::Error> {
+    let account_id = ensure_tenant_account(billing_pool, tenant_id).await?;
     sqlx::query_as::<_, TenantAccountRow>(
         r"
-        INSERT INTO tenant_accounts (tenant_id, balance, credit_limit, status, credit_tier)
-        VALUES ($1, 0, 10.0000, 'active', 'standard')
-        RETURNING id, tenant_id, balance, credit_limit, available_balance,
-                  status, credit_tier, billing_cycle, created_at, updated_at
+        SELECT id, tenant_id, balance, credit_limit, available_balance,
+               status, credit_tier, billing_cycle, created_at, updated_at
+        FROM tenant_accounts
+        WHERE id = $1
     ",
     )
-    .bind(tenant_id)
+    .bind(account_id)
     .fetch_one(billing_pool)
     .await
 }
@@ -171,8 +171,28 @@ pub async fn get_tenant_transactions(
     page: i32,
     limit: i32,
     transaction_type: &Option<String>,
-) -> Result<Vec<TransactionRow>, sqlx::Error> {
-    let offset = (page - 1).max(0) * limit.max(1);
+) -> Result<(Vec<TransactionRow>, i64), sqlx::Error> {
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(
+        u32::try_from(page.max(1)).unwrap_or(1),
+        u32::try_from(limit.max(1)).unwrap_or(1),
+    );
+    let total_count: i64 = sqlx::query_scalar(
+        r"
+        SELECT COUNT(*)::BIGINT
+        FROM transactions t
+        WHERE t.tenant_id = $1
+          AND (
+            ($2::text IS NULL AND t.transaction_type IN ('credit', 'refund'))
+            OR ($2::text IS NOT NULL AND t.transaction_type = $2::text)
+          )
+          AND t.status = 'completed'
+        ",
+    )
+    .bind(tenant_id)
+    .bind(transaction_type.as_deref())
+    .fetch_one(billing_pool)
+    .await?;
+
     let rows = sqlx::query(
         r"
         SELECT
@@ -185,8 +205,7 @@ pub async fn get_tenant_transactions(
             t.payment_method,
             t.operator_id,
             t.operator_name,
-            t.created_at,
-            COUNT(*) OVER() AS total_count
+            t.created_at
         FROM transactions t
         WHERE t.tenant_id = $1
           AND (
@@ -205,7 +224,7 @@ pub async fn get_tenant_transactions(
     .bind(offset)
     .fetch_all(billing_pool)
     .await?;
-    Ok(rows
+    let items = rows
         .into_iter()
         .map(|row| TransactionRow {
             id: row.get::<uuid::Uuid, _>(0),
@@ -218,7 +237,7 @@ pub async fn get_tenant_transactions(
             operator_id: row.get::<Option<uuid::Uuid>, _>(7),
             operator_name: row.get::<Option<String>, _>(8),
             created_at: row.get::<DateTime<Utc>, _>(9),
-            total_count: row.get::<i64, _>(10),
         })
-        .collect())
+        .collect();
+    Ok((items, total_count))
 }

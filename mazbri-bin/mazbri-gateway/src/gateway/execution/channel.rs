@@ -1,11 +1,11 @@
 use super::{
-    API_PROXY_REQUESTS_TOTAL, AttemptCtx, CBPRO_FALLBACK_TTL_SECS, CircuitResult, Duration,
+    API_PROXY_REQUESTS_TOTAL, Arc, AttemptCtx, CBPRO_FALLBACK_TTL_SECS, CircuitResult, Duration,
     FallbackSnapshot, GatewayCandidateChannel, GatewayRequest, MazbriClaims,
     ObservationRequestParts, ProxyError, ProxyState, StoreRequest, SwitchCondition, TimeoutPhase,
     TraceContext, UpstreamResponse, build_fallback_cache_key, build_observation_request,
     classify_proxy_result, debug, enqueue_cbpro_observation, execute_http_upstream_request,
-    get_or_create_breaker, is_retry_safe_request, proxy_body_to_json_value,
-    record_upstream_timeout, warn,
+    get_or_create_breaker, is_cbpro_fallback_eligible, is_retry_safe_request,
+    proxy_body_to_json_value, record_upstream_timeout, seal_fallback_snapshot_value, warn,
 };
 use mazbri_upstream_contracts::UPSTREAM_AUTH_REJECTED_PREFIX;
 use tracing::Instrument;
@@ -153,8 +153,8 @@ async fn run_channel_attempt(
     } else {
         let already_recorded_us =
             crate::gateway::retry_ledger::current_upstream_wire_us().saturating_sub(wire_before_us);
-        let remaining_us =
-            mazbri_core::num::micros_u64(attempt_started.elapsed()).saturating_sub(already_recorded_us);
+        let remaining_us = mazbri_core::num::micros_u64(attempt_started.elapsed())
+            .saturating_sub(already_recorded_us);
         crate::gateway::retry_ledger::note_upstream_wire(Duration::from_micros(remaining_us));
         breaker.record_failure("upstream timeout");
         warn!(
@@ -234,24 +234,45 @@ fn record_proxy_metric(product_id: &str, method: &str, status: &str, mode: &str,
         .inc();
 }
 
-/// 异步保存 `CBPro` 兜底快照（脱离租户响应主路径）。
+/// 异步保存 `CBPro` 兜底快照（脱离租户响应主路径，带 64 并发信号量背压）。
 pub(super) fn spawn_store_fallback_snapshot(
     state: &ProxyState,
     req: &GatewayRequest,
     claims: &MazbriClaims,
     request_id: &str,
     response: &UpstreamResponse,
+    is_encrypted_tenant: bool,
 ) {
-    if !(200..300).contains(&response.status) || state.cbpro_client.is_none() {
+    if !(200..300).contains(&response.status)
+        || state.cbpro_client.is_none()
+        || !is_cbpro_fallback_eligible(req)
+    {
         return;
     }
+    let Ok(permit) = Arc::clone(&state.fallback_store_semaphore).try_acquire_owned() else {
+        debug!(
+            request_id = %request_id,
+            product_id = %req.product_id,
+            "CBPro fallback store concurrency limit (64) reached; dropping snapshot write"
+        );
+        return;
+    };
     let state = state.clone();
     let req = req.clone();
     let claims = claims.clone();
     let request_id = request_id.to_string();
     let response = response.clone();
     tokio::spawn(async move {
-        store_fallback_snapshot(&state, &req, &claims, &request_id, &response).await;
+        let _permit = permit;
+        store_fallback_snapshot(
+            &state,
+            &req,
+            &claims,
+            &request_id,
+            &response,
+            is_encrypted_tenant,
+        )
+        .await;
     });
 }
 
@@ -261,31 +282,36 @@ async fn store_fallback_snapshot(
     claims: &MazbriClaims,
     request_id: &str,
     response: &UpstreamResponse,
+    is_encrypted_tenant: bool,
 ) {
     let Some(cbpro_client) = state.cbpro_client.as_ref() else {
         return;
     };
     let cache_key = build_fallback_cache_key(&claims.tenant_id, req);
     let body_json = proxy_body_to_json_value(&response.body);
+    let snapshot = FallbackSnapshot {
+        status: response.status,
+        data: body_json.clone(),
+    };
+    let Some(stored_data) = seal_fallback_snapshot_value(
+        state,
+        &claims.tenant_id,
+        &cache_key,
+        &snapshot,
+        is_encrypted_tenant,
+    )
+    .await
+    else {
+        return;
+    };
     let request = StoreRequest {
         product_id: req.product_id.clone(),
         tenant_id: claims.tenant_id.clone(),
         cache_key: cache_key.clone(),
-        data: serde_json::json!(FallbackSnapshot {
-            status: response.status,
-            data: body_json.clone(),
-        }),
+        data: stored_data,
         ttl_secs: CBPRO_FALLBACK_TTL_SECS,
         tags: vec![req.method.clone(), req.path.clone()],
     };
-    if let Err(error) = cbpro_client.health_check().await {
-        warn!(
-            product_id = %req.product_id,
-            tenant_id = %claims.tenant_id,
-            error = %error,
-            "CBPro health_check failed before snapshot store"
-        );
-    }
     let store_response = cbpro_client.store_response(request).await;
     if !store_response.success {
         warn!(

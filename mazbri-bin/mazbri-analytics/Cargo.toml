@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 mazbri-core = { workspace = true }
 mazbri-admin = { workspace = true }
+mazbri-service = { workspace = true }
 
 tokio = { workspace = true }
 

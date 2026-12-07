@@ -283,11 +283,13 @@ impl MgmtApiConfig {
                 "bypass_probe_url is required (http(s)://host:port) for workbench probes\n                 bypass_probe_url 为必填项（http(s)://host:port），供工作台 business/live 经 bypass 管理探针试调"
             );
         }
-        let parsed = url::Url::parse(u).map_err(|e| {
-            anyhow::anyhow!("bypass_probe_url is not a valid URL: {e}")
-        })?;
+        let parsed = url::Url::parse(u)
+            .map_err(|e| anyhow::anyhow!("bypass_probe_url is not a valid URL: {e}"))?;
         if parsed.scheme() != "http" && parsed.scheme() != "https" {
-            anyhow::bail!("bypass_probe_url scheme must be http or https, got {}", parsed.scheme());
+            anyhow::bail!(
+                "bypass_probe_url scheme must be http or https, got {}",
+                parsed.scheme()
+            );
         }
         if parsed.host_str().is_none() {
             anyhow::bail!("bypass_probe_url must include a host");

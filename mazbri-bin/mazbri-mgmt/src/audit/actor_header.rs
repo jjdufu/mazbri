@@ -15,13 +15,12 @@ use super::scope::AuditScope;
 
 static SIGNER: OnceLock<ActorSigner> = OnceLock::new();
 
-/// 用主令牌构造 v2 HMAC 签名器。配置了旧密钥文件时只告警，不读取文件。
+/// 用主令牌构造 v2 HMAC 签名器。
 ///
 /// # Errors
 ///
 /// 缺少 `MAZBRI_CERT_SERVICE_TOKEN`，或值为空 / 含空白字符时返回错误（mgmt 拒绝启动）。
 pub fn init_actor_signer(config: &AuditConfig) -> anyhow::Result<bool> {
-    warn_if_legacy_signing_key(config);
     let master = master_from_env(std::env::var(MASTER_ENV).ok())?;
     let signer = v2_signer(&master, config.actor_token_ttl_secs);
     if SIGNER.set(signer).is_err() {
@@ -39,16 +38,6 @@ fn master_from_env(raw: Option<String>) -> anyhow::Result<Zeroizing<String>> {
         Zeroizing::new(raw.ok_or_else(|| anyhow::anyhow!("缺少必需的环境变量 {MASTER_ENV}"))?);
     validate_master(MASTER_ENV, &raw)?;
     Ok(raw)
-}
-
-fn warn_if_legacy_signing_key(config: &AuditConfig) {
-    let configured = config
-        .actor_signing_key_file
-        .as_deref()
-        .is_some_and(|path| !path.trim().is_empty());
-    if configured {
-        tracing::warn!("audit.actor_signing_key_file 已废弃，已忽略，改用 v2");
-    }
 }
 
 fn v2_signer(master: &str, ttl_secs: i64) -> ActorSigner {
@@ -144,7 +133,7 @@ mod tests {
     #[test]
     fn decorate_signs_path_query_and_forwards_request_id() {
         let signer = ActorSigner::hmac_v2("example-master", ISSUER_MGMT);
-        let verifier = ActorVerifier::new(AUDIENCE_CERT, None, &["example-master"]);
+        let verifier = ActorVerifier::new(AUDIENCE_CERT, &["example-master"]);
         let mut request = reqwest::Client::new()
             .put("http://cert.local:8443/configs/mazbri-gateway?dry_run=1")
             .build()
@@ -195,16 +184,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_signing_key_file_is_ignored() {
-        let config = AuditConfig {
-            actor_signing_key_file: Some("/no/such/mgmt-actor-ed25519.pem".to_string()),
-            ..AuditConfig::default()
-        };
-        warn_if_legacy_signing_key(&config);
+    fn v2_signer_emits_v2_prefix() {
+        let config = AuditConfig::default();
         let signer = v2_signer("example-master", config.actor_token_ttl_secs);
-        assert!(signer.ed25519_verifying_key().is_none());
         let token = signer.sign(AUDIENCE_CERT, &ActorIdentity::default(), "GET", "/ca");
         assert!(token.starts_with("v2."), "{token}");
-        assert!(!std::path::Path::new("/no/such/mgmt-actor-ed25519.pem").exists());
     }
 }

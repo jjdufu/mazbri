@@ -6,12 +6,22 @@ use prometheus::{CounterVec, IntGauge};
 use sqlx::{Postgres, QueryBuilder};
 use std::future::Future;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+
+/// 兜底后台 OS 写线程有界队列容量。
+const FALLBACK_CHANNEL_CAPACITY: usize = 256;
+/// 单个兜底 JSONL 文件默认体积上限（64 MiB），防止数据库长时间故障打满磁盘。
+pub const DEFAULT_FALLBACK_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn is_admin_users_fk_constraint(constraint: &str) -> bool {
+    let lower = constraint.to_ascii_lowercase();
+    lower.contains("user_id") || lower.contains("admin_users")
+}
 
 pub static AUDIT_QUEUE_DEPTH: LazyLock<IntGauge> = LazyLock::new(|| {
     MetricsBuilder::new().gauge("audit_queue_depth", "Pending mgmt audit records in queue")
@@ -54,8 +64,9 @@ pub enum StoreError {
 }
 
 type StoreFuture<'a> = Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
-type MissingUsersFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<std::collections::HashSet<uuid::Uuid>, StoreError>> + Send + 'a>>;
+type MissingUsersFuture<'a> = Pin<
+    Box<dyn Future<Output = Result<std::collections::HashSet<uuid::Uuid>, StoreError>> + Send + 'a>,
+>;
 
 /// 审计存储抽象（生产为 Postgres，测试可替换为内存实现）。
 pub trait AuditStore: Send + Sync + 'static {
@@ -123,7 +134,10 @@ impl AuditStore for PgAuditStore {
                 .await
                 .map(|_| ())
                 .map_err(|error| match &error {
-                    sqlx::Error::Database(db) if db.code().as_deref() == Some("23503") => {
+                    sqlx::Error::Database(db)
+                        if db.code().as_deref() == Some("23503")
+                            && db.constraint().is_some_and(is_admin_users_fk_constraint) =>
+                    {
                         StoreError::ForeignKey
                     }
                     _ => StoreError::Other(error.to_string()),
@@ -153,18 +167,123 @@ impl AuditStore for PgAuditStore {
     }
 }
 
-/// 本地 JSONL 兜底文件（记录已脱敏）。
+enum FallbackCommand {
+    Write {
+        records: Vec<AuditRecord>,
+        reason: String,
+    },
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+fn log_fallback_records_to_tracing(records: &[AuditRecord], reason: &str, error: &str) {
+    for record in records {
+        let line = serde_json::to_string(record).unwrap_or_default();
+        tracing::error!(
+            target: "audit",
+            error = %error,
+            reason,
+            record = %line,
+            "审计兜底文件写入失败，记录输出到日志"
+        );
+    }
+}
+
+fn append_records_to_file(
+    path: &Path,
+    records: &[AuditRecord],
+    max_file_bytes: u64,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut open_options = std::fs::OpenOptions::new();
+    open_options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        open_options.mode(0o600);
+    }
+    let mut file = open_options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    let mut buffer = Vec::new();
+    for record in records {
+        serde_json::to_writer(&mut buffer, record).map_err(std::io::Error::other)?;
+        buffer.push(b'\n');
+    }
+    let current_len = file.metadata()?.len();
+    let incoming_len = u64::try_from(buffer.len()).unwrap_or(u64::MAX);
+    if current_len.saturating_add(incoming_len) > max_file_bytes {
+        return Err(std::io::Error::other(format!(
+            "fallback file size cap exceeded ({current_len} + {incoming_len} > {max_file_bytes})"
+        )));
+    }
+    file.write_all(&buffer)?;
+    file.flush()
+}
+
+/// 本地 JSONL 兜底文件写入器（独立有界后台 OS 线程 + 单文件体积上限，不阻塞异步工作线程）。
 pub struct FallbackWriter {
-    path: Option<PathBuf>,
-    lock: Mutex<()>,
+    tx: Option<std::sync::mpsc::SyncSender<FallbackCommand>>,
 }
 
 impl FallbackWriter {
     #[must_use]
     pub fn new(path: Option<PathBuf>) -> Self {
-        Self {
-            path,
-            lock: Mutex::new(()),
+        Self::with_max_file_bytes(path, DEFAULT_FALLBACK_MAX_FILE_BYTES)
+    }
+
+    #[must_use]
+    pub fn with_max_file_bytes(path: Option<PathBuf>, max_file_bytes: u64) -> Self {
+        let Some(path) = path else {
+            return Self { tx: None };
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel::<FallbackCommand>(FALLBACK_CHANNEL_CAPACITY);
+        let spawn_res = std::thread::Builder::new()
+            .name("mazbri-audit-fallback".to_string())
+            .spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        FallbackCommand::Write { records, reason } => {
+                            match append_records_to_file(&path, &records, max_file_bytes) {
+                                Ok(()) => {
+                                    tracing::warn!(
+                                        target: "audit",
+                                        count = records.len(),
+                                        reason = %reason,
+                                        "审计记录已写入兜底文件"
+                                    );
+                                }
+                                Err(error) => {
+                                    log_fallback_records_to_tracing(
+                                        &records,
+                                        &reason,
+                                        &error.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        FallbackCommand::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            });
+        match spawn_res {
+            Ok(_) => Self { tx: Some(tx) },
+            Err(error) => {
+                tracing::error!(
+                    target: "audit",
+                    error = %error,
+                    "启动审计兜底后台线程失败，将退化为错误日志输出"
+                );
+                Self { tx: None }
+            }
         }
     }
 
@@ -172,60 +291,39 @@ impl FallbackWriter {
         AUDIT_FALLBACK_TOTAL
             .with_label_values(&[reason])
             .inc_by(f64::from(u32::try_from(records.len()).unwrap_or(u32::MAX)));
-        if let Err(error) = self.append(records) {
-            for record in records {
-                let line = serde_json::to_string(record).unwrap_or_default();
-                tracing::error!(
-                    target: "audit",
-                    error = %error,
-                    reason,
-                    record = %line,
-                    "审计兜底文件写入失败，记录输出到日志"
-                );
-            }
-        } else {
-            tracing::warn!(
-                target: "audit",
-                count = records.len(),
+        let Some(ref tx) = self.tx else {
+            log_fallback_records_to_tracing(records, reason, "fallback file not configured");
+            return;
+        };
+        match tx.try_send(FallbackCommand::Write {
+            records: records.to_vec(),
+            reason: reason.to_string(),
+        }) {
+            Err(std::sync::mpsc::TrySendError::Full(FallbackCommand::Write {
+                records,
                 reason,
-                "审计记录已写入兜底文件"
-            );
+            })) => {
+                log_fallback_records_to_tracing(&records, &reason, "fallback writer queue full");
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(FallbackCommand::Write {
+                records,
+                reason,
+            })) => {
+                log_fallback_records_to_tracing(&records, &reason, "fallback writer thread exited");
+            }
+            Ok(()) | Err(_) => {}
         }
     }
 
-    fn append(&self, records: &[AuditRecord]) -> std::io::Result<()> {
-        let Some(path) = self.path.as_ref() else {
-            return Err(std::io::Error::other("fallback file not configured"));
+    /// 等待已提交到后台 OS 写线程的兜底批次全部落盘。
+    pub fn flush(&self) {
+        let Some(ref tx) = self.tx else {
+            return;
         };
-        let _guard = match self.lock.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        if tx.send(FallbackCommand::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(5));
         }
-        let mut open_options = std::fs::OpenOptions::new();
-        open_options.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            open_options.mode(0o600);
-        }
-        let mut file = open_options.open(path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
-        let mut buffer = Vec::new();
-        for record in records {
-            serde_json::to_writer(&mut buffer, record).map_err(std::io::Error::other)?;
-            buffer.push(b'\n');
-        }
-        file.write_all(&buffer)?;
-        file.flush()
     }
 }
 
@@ -266,6 +364,7 @@ pub struct AuditSink {
 pub struct AuditWriterHandle {
     shutdown: Option<oneshot::Sender<Duration>>,
     join: JoinHandle<()>,
+    fallback: Arc<FallbackWriter>,
 }
 
 impl AuditWriterHandle {
@@ -286,6 +385,8 @@ impl AuditWriterHandle {
                 self.join.abort();
             }
         }
+        let fallback = Arc::clone(&self.fallback);
+        let _ = tokio::task::spawn_blocking(move || fallback.flush()).await;
     }
 }
 
@@ -310,12 +411,13 @@ impl AuditSink {
             Self {
                 tx,
                 store,
-                fallback,
+                fallback: Arc::clone(&fallback),
                 options,
             },
             AuditWriterHandle {
                 shutdown: Some(shutdown_tx),
                 join,
+                fallback,
             },
         )
     }
@@ -359,7 +461,8 @@ impl AuditSink {
     }
 }
 
-/// 插入；外键冲突时精确识别并仅对已不存在于 `admin_users` 的记录清空 `user_id`（保留 `actor_username`）。
+/// 插入；外键冲突时先尝试过滤缺失管理员，若只写角色无权限查 `admin_users` 或仍有并发冲突，
+/// 按二分法递归拆分批次，仅将冲突单条置 `user_id = None` 重插（保留其余记录 `user_id` 与 `actor_username`）。
 async fn insert_fixing_fk(
     store: &dyn AuditStore,
     records: &mut [AuditRecord],
@@ -375,40 +478,66 @@ async fn insert_fixing_fk(
                     candidate_ids.push(uid);
                 }
             }
-            let missing = store
-                .filter_missing_users(&candidate_ids)
-                .await
-                .unwrap_or_default();
-            if missing.is_empty() {
-                for record in records.iter_mut() {
-                    record.user_id = None;
-                }
-            } else {
+            if !candidate_ids.is_empty()
+                && let Ok(missing) = store.filter_missing_users(&candidate_ids).await
+                && !missing.is_empty()
+            {
                 for record in records.iter_mut() {
                     if record.user_id.is_some_and(|uid| missing.contains(&uid)) {
                         record.user_id = None;
                     }
                 }
-            }
-            match store.insert_batch(records).await {
-                Ok(()) => Ok(()),
-                Err(StoreError::ForeignKey) => {
-                    for record in records.iter_mut() {
-                        record.user_id = None;
-                    }
-                    store
-                        .insert_batch(records)
-                        .await
-                        .map_err(|error| match error {
-                            StoreError::ForeignKey => "foreign key violation".to_string(),
-                            StoreError::Other(message) => message,
-                        })
+                match store.insert_batch(records).await {
+                    Ok(()) => return Ok(()),
+                    Err(StoreError::ForeignKey) => {}
+                    Err(StoreError::Other(message)) => return Err(message),
                 }
-                Err(StoreError::Other(message)) => Err(message),
             }
+            insert_binary_split_fk(store, records).await
         }
         Err(StoreError::Other(message)) => Err(message),
     }
+}
+
+fn insert_binary_split_fk<'a>(
+    store: &'a dyn AuditStore,
+    records: &'a mut [AuditRecord],
+) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+    Box::pin(async move {
+        if records.is_empty() {
+            return Ok(());
+        }
+        if records.len() == 1 {
+            records[0].user_id = None;
+            return store
+                .insert_batch(records)
+                .await
+                .map_err(|error| match error {
+                    StoreError::ForeignKey => "foreign key violation".to_string(),
+                    StoreError::Other(message) => message,
+                });
+        }
+        let mid = records.len() / 2;
+        let (left, right) = records.split_at_mut(mid);
+        insert_half_fixing_fk(store, left).await?;
+        insert_half_fixing_fk(store, right).await
+    })
+}
+
+fn insert_half_fixing_fk<'a>(
+    store: &'a dyn AuditStore,
+    records: &'a mut [AuditRecord],
+) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+    Box::pin(async move {
+        if records.is_empty() {
+            return Ok(());
+        }
+        match store.insert_batch(records).await {
+            Ok(()) => Ok(()),
+            Err(StoreError::ForeignKey) => insert_binary_split_fk(store, records).await,
+            Err(StoreError::Other(message)) => Err(message),
+        }
+    })
 }
 
 struct Writer {
@@ -467,7 +596,10 @@ impl Writer {
                     }
                 }
             }
-            if self.flush(&mut batch, &mut shutdown, &mut shutdown_deadline, &mut rx).await {
+            if self
+                .flush(&mut batch, &mut shutdown, &mut shutdown_deadline, &mut rx)
+                .await
+            {
                 self.spill_remaining_to_fallback(&mut batch, &mut rx);
                 break;
             }
@@ -505,7 +637,8 @@ impl Writer {
                 return true;
             }
             let write_outcome = if let Some(dl) = *shutdown_deadline {
-                match tokio::time::timeout_at(dl, insert_fixing_fk(self.store.as_ref(), batch)).await
+                match tokio::time::timeout_at(dl, insert_fixing_fk(self.store.as_ref(), batch))
+                    .await
                 {
                     Ok(res) => res,
                     Err(_) => return true,
@@ -585,7 +718,7 @@ pub mod testing {
     use std::sync::{Mutex, PoisonError};
     use std::time::Duration;
 
-    /// 内存存储：可配置前 N 次失败、外键冲突、已删管理员集合或模拟写入延迟。
+    /// 内存存储：可配置前 N 次失败、外键冲突、已删管理员集合、只写权限或模拟写入延迟。
     #[derive(Default)]
     pub struct MemoryStore {
         pub rows: Mutex<Vec<AuditRecord>>,
@@ -593,6 +726,7 @@ pub mod testing {
         pub fk_times: AtomicU32,
         pub calls: AtomicU32,
         pub missing_users: Mutex<HashSet<uuid::Uuid>>,
+        pub deny_user_lookup: std::sync::atomic::AtomicBool,
         pub write_delay: Mutex<Option<Duration>>,
     }
 
@@ -653,7 +787,17 @@ pub mod testing {
             })
         }
 
-        fn filter_missing_users<'a>(&'a self, user_ids: &'a [uuid::Uuid]) -> MissingUsersFuture<'a> {
+        fn filter_missing_users<'a>(
+            &'a self,
+            user_ids: &'a [uuid::Uuid],
+        ) -> MissingUsersFuture<'a> {
+            if self.deny_user_lookup.load(Ordering::SeqCst) {
+                return Box::pin(async {
+                    Err(StoreError::Other(
+                        "permission denied for table admin_users".to_string(),
+                    ))
+                });
+            }
             let missing = self
                 .missing_users
                 .lock()
@@ -739,6 +883,7 @@ mod tests {
             ..sink
         };
         late.enqueue(record());
+        late.fallback.flush();
         assert_eq!(read_lines(&path).len(), 1);
         let _ = std::fs::remove_file(path);
     }
@@ -789,6 +934,7 @@ mod tests {
         };
         sink.enqueue(record());
         sink.enqueue(record());
+        sink.fallback.flush();
         assert_eq!(read_lines(&path).len(), 1);
         let _ = std::fs::remove_file(path);
     }
@@ -823,6 +969,7 @@ mod tests {
             options(),
         );
         assert!(!sink.write_now(record()).await);
+        sink.fallback.flush();
         assert_eq!(read_lines(&path).len(), 1);
         handle.shutdown(Duration::from_secs(1)).await;
         let _ = std::fs::remove_file(path);
@@ -834,11 +981,7 @@ mod tests {
         let deleted_admin = uuid::Uuid::new_v4();
         let active_admin_1 = uuid::Uuid::new_v4();
         let active_admin_2 = uuid::Uuid::new_v4();
-        store
-            .missing_users
-            .lock()
-            .unwrap()
-            .insert(deleted_admin);
+        store.missing_users.lock().unwrap().insert(deleted_admin);
         let (sink, handle) = AuditSink::start(
             store.clone(),
             Arc::new(FallbackWriter::new(None)),
@@ -861,6 +1004,56 @@ mod tests {
         assert_eq!(rows[0].actor_username.as_deref(), Some("gone"));
         assert_eq!(rows[1].user_id, Some(active_admin_1));
         assert_eq!(rows[2].user_id, Some(active_admin_2));
+    }
+
+    #[tokio::test]
+    async fn write_only_role_binary_splits_batch_and_preserves_other_user_ids() {
+        let store = Arc::new(MemoryStore::default());
+        store.deny_user_lookup.store(true, Ordering::SeqCst);
+        let deleted_admin = uuid::Uuid::new_v4();
+        let active_1 = uuid::Uuid::new_v4();
+        let active_2 = uuid::Uuid::new_v4();
+        let active_3 = uuid::Uuid::new_v4();
+        store.missing_users.lock().unwrap().insert(deleted_admin);
+        let opts = SinkOptions {
+            batch_size: 4,
+            ..options()
+        };
+        let (sink, handle) =
+            AuditSink::start(store.clone(), Arc::new(FallbackWriter::new(None)), opts);
+        for (uid, name) in [
+            (active_1, "alice"),
+            (deleted_admin, "gone"),
+            (active_2, "bob"),
+            (active_3, "carol"),
+        ] {
+            let mut rec = record();
+            rec.user_id = Some(uid);
+            rec.actor_username = Some(name.into());
+            sink.enqueue(rec);
+        }
+        handle.shutdown(Duration::from_secs(2)).await;
+        let rows = store.rows();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].user_id, Some(active_1));
+        assert_eq!(rows[1].user_id, None);
+        assert_eq!(rows[1].actor_username.as_deref(), Some("gone"));
+        assert_eq!(rows[2].user_id, Some(active_2));
+        assert_eq!(rows[3].user_id, Some(active_3));
+    }
+
+    #[test]
+    fn fallback_writer_respects_max_file_size_cap() {
+        let path = temp_file("cap");
+        let writer = FallbackWriter::with_max_file_bytes(Some(path.clone()), 1024);
+        for _ in 0..10 {
+            writer.write(&[record()], "db_error");
+        }
+        writer.flush();
+        let len = std::fs::metadata(&path).expect("meta").len();
+        assert!(len <= 1024, "fallback file exceeded cap: {len}");
+        assert!(!read_lines(&path).is_empty());
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]

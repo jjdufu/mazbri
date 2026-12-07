@@ -8,7 +8,7 @@
 
 use super::ClickHouseClient;
 use crate::error::{AnalyticsError, Result};
-use crate::list_query::{BoundCond, BoundValue};
+use mazbri_core::list_query::{BoundCond, BoundValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -320,7 +320,7 @@ pub fn build_fast_stage1_bound(f: &TraceSearchFilter, limit: u64, offset: u64) -
     } else if f.service.as_deref() == Some("mazbri-gateway") {
         "AND service_name = 'mazbri-gateway' AND span_name = 'request'"
     } else {
-        "AND span_name IN ('request', 'billing.charge_batch', 'billing.outbox_batch')"
+        "AND (span_name = 'request' OR startsWith(span_name, 'billing.'))"
     };
     binds.push(BoundValue::U64(limit));
     binds.push(BoundValue::U64(offset));
@@ -358,9 +358,8 @@ pub fn build_stage2_stats_bound(ids: &[String], start: i64, end: i64) -> BoundCo
 }
 
 fn search_where_and_having(f: &TraceSearchFilter) -> (String, String, Vec<BoundValue>) {
-    let mut conds = vec![
-        "timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC')".to_string(),
-    ];
+    let mut conds =
+        vec!["timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC')".to_string()];
     let mut binds = vec![BoundValue::I64(f.start), BoundValue::I64(f.end)];
 
     if let Some(ids) = &f.trace_ids {
@@ -386,7 +385,7 @@ fn search_where_and_having(f: &TraceSearchFilter) -> (String, String, Vec<BoundV
              WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
                AND (\
                  (service_name IN ('mazbri-mgmt', 'mazbri-cert') AND span_name = 'request') \
-                 OR span_name IN ('billing.charge_batch', 'billing.outbox_batch') \
+                 OR startsWith(span_name, 'billing.') \
                  OR startsWith(http_path, '/api/v1/mgmt/') \
                  OR http_path IN ('/health', '/ready', '/metrics', '/nodes/heartbeat')\
                )\
@@ -861,9 +860,7 @@ fn can_nest_inside(container_name: &str, inner: &SpanNode) -> bool {
             matches!(inner_name, "response_cache" | "upstream.attempt")
                 || is_leaf_dependency_span(inner)
         }
-        "balance_check" => {
-            inner_name == "product_detail_lookup" || is_leaf_dependency_span(inner)
-        }
+        "balance_check" => inner_name == "product_detail_lookup" || is_leaf_dependency_span(inner),
         "auth"
         | "ratelimit"
         | "ratelimit_inner"
@@ -1009,7 +1006,12 @@ pub fn compute_wire_and_overhead(
     let total_ns = end_ns.saturating_sub(start_ns).max(0);
     let mut wire_intervals: Vec<(i64, i64)> = spans
         .iter()
-        .filter(|s| matches!(s.span_name.as_str(), "upstream_wire" | "upstream_wire#retry"))
+        .filter(|s| {
+            matches!(
+                s.span_name.as_str(),
+                "upstream_wire" | "upstream_wire#retry"
+            )
+        })
         .filter_map(|s| {
             let st = s.start_ns.clamp(start_ns, end_ns);
             let ed = s.end_ns.clamp(start_ns, end_ns);
@@ -1038,16 +1040,19 @@ pub fn compute_wire_and_overhead(
     } else if !legacy_client_intervals.is_empty() {
         Some(merged_interval_len(&mut legacy_client_intervals))
     } else {
-        spans.iter().filter(|s| s.span_name == "upstream").find_map(|s| {
-            s.attributes
-                .get("upstream_wire_us")
-                .and_then(|v| attr_ns_from_value(v, 1_000.0))
-                .or_else(|| {
-                    s.attributes
-                        .get("upstream_wire_ms")
-                        .and_then(|v| attr_ns_from_value(v, 1_000_000.0))
-                })
-        })
+        spans
+            .iter()
+            .filter(|s| s.span_name == "upstream")
+            .find_map(|s| {
+                s.attributes
+                    .get("upstream_wire_us")
+                    .and_then(|v| attr_ns_from_value(v, 1_000.0))
+                    .or_else(|| {
+                        s.attributes
+                            .get("upstream_wire_ms")
+                            .and_then(|v| attr_ns_from_value(v, 1_000_000.0))
+                    })
+            })
     };
 
     let wire_ns = raw_wire.map(|w| w.clamp(0, total_ns));
@@ -1119,7 +1124,9 @@ pub fn build_tree(spans: Vec<SpanNode>) -> (Vec<SpanNode>, Vec<String>) {
     let derived: Vec<DerivedSpanMetrics> = order
         .iter()
         .map(|&(idx, depth)| {
-            let child_list = children.get(&spans[idx].span_id).map_or(&[][..], Vec::as_slice);
+            let child_list = children
+                .get(&spans[idx].span_id)
+                .map_or(&[][..], Vec::as_slice);
             let (self_ns, transit_req_ns, transit_resp_ns) =
                 compute_self_and_transit(&spans[idx], child_list, &spans);
             DerivedSpanMetrics {
@@ -1532,20 +1539,40 @@ mod tests {
         root.service_name = "mazbri-gateway".to_string();
         root.span_kind = "SPAN_KIND_SERVER".to_string();
 
-        let mut summary = span("platform_summary", Some("POST /api/v1/proxy"), 0, 87_780_000);
+        let mut summary = span(
+            "platform_summary",
+            Some("POST /api/v1/proxy"),
+            0,
+            87_780_000,
+        );
         summary.service_name = "mazbri-gateway".to_string();
 
-        let mut prep = span("request_prepare", Some("POST /api/v1/proxy"), 500_000, 1_500_000);
+        let mut prep = span(
+            "request_prepare",
+            Some("POST /api/v1/proxy"),
+            500_000,
+            1_500_000,
+        );
         prep.service_name = "mazbri-gateway".to_string();
 
         let mut transport = span("transport", Some("POST /api/v1/proxy"), 520_000, 900_000);
         transport.service_name = "mazbri-gateway".to_string();
 
-        let mut redis_nonce = span("redis.set_nx_ex", Some("POST /api/v1/proxy"), 600_000, 820_000);
+        let mut redis_nonce = span(
+            "redis.set_nx_ex",
+            Some("POST /api/v1/proxy"),
+            600_000,
+            820_000,
+        );
         redis_nonce.service_name = "mazbri-gateway".to_string();
         redis_nonce.span_kind = "SPAN_KIND_CLIENT".to_string();
 
-        let mut upstream = span("upstream", Some("POST /api/v1/proxy"), 2_000_000, 86_020_000);
+        let mut upstream = span(
+            "upstream",
+            Some("POST /api/v1/proxy"),
+            2_000_000,
+            86_020_000,
+        );
         upstream.service_name = "mazbri-gateway".to_string();
 
         let mut attempt = span(
@@ -1903,6 +1930,23 @@ mod tests {
                 BoundValue::U64(21),
                 BoundValue::U64(0),
             ]
+        );
+
+        let with_internal = TraceSearchFilter {
+            start: 100,
+            end: 200,
+            exclude_internal: false,
+            page: 1,
+            page_size: 20,
+            ..TraceSearchFilter::default()
+        };
+        let q_all = build_fast_stage1_bound(&with_internal, 21, 0);
+        assert!(q_all.sql.contains("startsWith(span_name, 'billing.')"));
+        let q_search_excl = build_search_bound(&filter);
+        assert!(
+            q_search_excl
+                .sql
+                .contains("startsWith(span_name, 'billing.')")
         );
     }
 

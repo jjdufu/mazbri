@@ -14,7 +14,7 @@ use crate::greptimedb::{
     RequestLogAggregation, RequestLogAggregationParams, RequestLogEntry, RequestLogQueryParams,
     RequestLogQueryResult,
 };
-use crate::list_query::BoundCond;
+use mazbri_core::list_query::BoundCond;
 use std::collections::HashMap;
 
 const MAX_RAW_FALLBACK_QUERIES: usize = 4;
@@ -398,7 +398,7 @@ fn assemble_stage_entries(
 }
 
 fn summary_stage_from_call(gw: &RequestLogEntry) -> StageLogEntry {
-    let ok = crate::call_semantics::is_success_row(gw.status_code, &gw.error_code, "");
+    let ok = mazbri_core::call_semantics::is_success_row(gw.status_code, &gw.error_code, "");
     StageLogEntry {
         timestamp: gw.timestamp,
         service: gw.service.clone(),

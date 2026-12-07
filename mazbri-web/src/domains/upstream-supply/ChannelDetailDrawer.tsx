@@ -16,9 +16,13 @@ import {
   EmptyState,
   StatusBadge,
 } from "@/components/ui";
-import { useT } from "@/locales";
+import { $t, useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { isBizRole } from "@/utils/ops/roles";
 import { logger } from "@/utils/sys/logger";
 import { showErrorToast } from "@/utils/ui/message-guard";
@@ -74,29 +78,36 @@ export function ChannelDetailDrawer({
 
   const [loading, setLoading] = useState(false);
   const [channel, setChannel] = useState<Channel | null>(null);
+  const detailReq = useAbortableRequest();
 
   const loadDetail = useCallback(async () => {
     if (!channelId) {
+      detailReq.abort();
       setChannel(null);
       return;
     }
+    const { signal, isCurrent } = detailReq.begin();
     setLoading(true);
     try {
-      const data = await fetchChannelById(channelId);
+      const data = await fetchChannelById(channelId, signal);
+      if (!isCurrent()) return;
       setChannel(data);
     } catch (error) {
+      if (isRequestCancelled(error)) return;
       logger.error("Failed to load channel detail:", error);
-      showErrorToast(t("channels.detail.loadFailed"));
+      showErrorToast($t("channels.detail.loadFailed"));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [channelId, t]);
+  }, [channelId, detailReq]);
 
   useEffect(() => {
     if (open && channelId) {
       void loadDetail();
+    } else {
+      detailReq.abort();
     }
-  }, [open, channelId, reloadToken, loadDetail]);
+  }, [open, channelId, reloadToken, loadDetail, detailReq]);
 
   const channelStatusLabel = (s: string) => {
     if (s === "active") return t("channels.status.active");
@@ -215,16 +226,16 @@ export function ChannelDetailDrawer({
                       </span>
                     ) : (
                       <Badge variant="outline">
-                        {t("channels.detail.unlimited")}
+                        {t("channels.fields.qpsUnlimited")}
                       </Badge>
                     ),
                 },
                 {
                   key: "outboundMode",
-                  label: t("channels.detail.outboundMode"),
+                  label: t("channels.detail.egressMode"),
                   value: hasCustomConfig
-                    ? t("channels.detail.customConfig")
-                    : t("channels.detail.transparentPassThrough"),
+                    ? t("channels.detail.egressConfigured")
+                    : t("channels.detail.egressDefault"),
                 },
                 {
                   key: "createdAt",

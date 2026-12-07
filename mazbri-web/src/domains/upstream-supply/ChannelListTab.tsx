@@ -28,8 +28,11 @@ import { channelsCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { ListFilter } from "@/types/list-query";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { EMPTY_PLACEHOLDER } from "@/utils/format";
+import { HttpError } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import { ApiStatus } from "@/utils/http/status";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { isBizRole } from "@/utils/ops/roles";
 import {
@@ -38,7 +41,11 @@ import {
   type ColumnConfig,
 } from "@/utils/resource-csv";
 import { logger } from "@/utils/sys/logger";
-import { showSuccessToast, showWarningToast } from "@/utils/ui/message-guard";
+import {
+  showErrorToast,
+  showSuccessToast,
+  showWarningToast,
+} from "@/utils/ui/message-guard";
 import { ChannelDetailDrawer } from "./ChannelDetailDrawer";
 import { ChannelFormModal } from "./ChannelFormModal";
 import {
@@ -99,7 +106,9 @@ export function ChannelListTab({
   const [appliedQ, setAppliedQ] = useState("");
   const [listFilters, setListFilters] = useState<ListFilter[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [hasActiveSupplier, setHasActiveSupplier] = useState(false);
+  const [supplierCheckStatus, setSupplierCheckStatus] = useState<
+    "ready" | "empty" | "no_permission" | "error"
+  >("empty");
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
@@ -114,33 +123,43 @@ export function ChannelListTab({
 
   const checkHasActiveSupplier = useCallback(async () => {
     if (!canWrite) {
-      setHasActiveSupplier(false);
-      return false;
+      setSupplierCheckStatus("no_permission");
+      return "no_permission" as const;
     }
     try {
-      const res = await fetchSuppliers({
-        status: "active",
-        page: 1,
-        page_size: 1,
-      });
-      const ok = (res.pagination?.total ?? 0) > 0;
-      setHasActiveSupplier(ok);
-      return ok;
-    } catch {
-      setHasActiveSupplier(false);
-      return false;
+      const res = await fetchSuppliers(
+        {
+          status: "active",
+          page: 1,
+          page_size: 1,
+        },
+        { showErrorMessage: false },
+      );
+      const status = (res.pagination?.total ?? 0) > 0 ? "ready" : "empty";
+      setSupplierCheckStatus(status);
+      return status;
+    } catch (error) {
+      const status =
+        error instanceof HttpError && error.code === ApiStatus.forbidden
+          ? "no_permission"
+          : "error";
+      setSupplierCheckStatus(status);
+      return status;
     }
   }, [canWrite]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetchChannels({
-        q: appliedQ || undefined,
-        filters: encodeFilters(listFilters).filters,
-        page,
-        page_size: pageSize,
-      });
+      const res = await fetchChannels(
+        {
+          q: appliedQ || undefined,
+          filters: encodeFilters(listFilters).filters,
+          page,
+          page_size: pageSize,
+        },
+        { showErrorMessage: true },
+      );
       setRows(res.channels ?? []);
       setTotal(res.pagination?.total ?? 0);
       setSelectedIds([]);
@@ -172,9 +191,17 @@ export function ChannelListTab({
   );
 
   const handleOpenCreate = async () => {
-    const ok = await checkHasActiveSupplier();
-    if (!ok) {
+    const status = await checkHasActiveSupplier();
+    if (status === "empty") {
       showWarningToast(t("channels.messages.createSupplierFirst"));
+      return;
+    }
+    if (status === "no_permission") {
+      showErrorToast(t("httpMsg.forbidden"));
+      return;
+    }
+    if (status === "error") {
+      showErrorToast(t("common.table.fetchFailed"));
       return;
     }
     setEditingChannel(null);
@@ -182,9 +209,17 @@ export function ChannelListTab({
   };
 
   const handleOpenImport = async () => {
-    const ok = await checkHasActiveSupplier();
-    if (!ok) {
+    const status = await checkHasActiveSupplier();
+    if (status === "empty") {
       showWarningToast(t("channels.messages.createSupplierFirst"));
+      return;
+    }
+    if (status === "no_permission") {
+      showErrorToast(t("httpMsg.forbidden"));
+      return;
+    }
+    if (status === "error") {
+      showErrorToast(t("common.table.fetchFailed"));
       return;
     }
     setImportOpen(true);
@@ -226,17 +261,19 @@ export function ChannelListTab({
     if (!batchDeleteIds || batchDeleteIds.length === 0 || deleting) return;
     setDeleting(true);
     try {
-      for (const id of batchDeleteIds) {
-        await deleteChannel(id);
+      const { deleted, remaining } = await runSerialBatchDelete(
+        batchDeleteIds,
+        deleteChannel,
+        (id, error) => logger.error(`Failed to delete channel ${id}:`, error),
+      );
+      if (deleted.length > 0) {
+        if (remaining.length === 0) {
+          showSuccessToast(t("common.feedback.deleteSuccess"));
+        }
+        await loadData();
       }
-      showSuccessToast(t("common.feedback.deleteSuccess"));
+      setSelectedIds(remaining);
       setBatchDeleteIds(null);
-      setSelectedIds([]);
-      await loadData();
-    } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to batch delete channels:", error);
-      }
     } finally {
       setDeleting(false);
     }
@@ -634,8 +671,15 @@ export function ChannelListTab({
                 type="button"
                 variant="outline"
                 size="md"
-                disabled={!hasActiveSupplier}
-                disabledReason={t("channels.messages.createSupplierFirst")}
+                disabled={
+                  supplierCheckStatus === "empty" ||
+                  supplierCheckStatus === "no_permission"
+                }
+                disabledReason={
+                  supplierCheckStatus === "no_permission"
+                    ? t("httpMsg.forbidden")
+                    : t("channels.messages.createSupplierFirst")
+                }
                 onClick={() => void handleOpenImport()}
               >
                 <Upload className="h-3.5 w-3.5" />
@@ -652,8 +696,15 @@ export function ChannelListTab({
                 type="button"
                 variant="primary"
                 size="md"
-                disabled={!hasActiveSupplier}
-                disabledReason={t("channels.messages.createSupplierFirst")}
+                disabled={
+                  supplierCheckStatus === "empty" ||
+                  supplierCheckStatus === "no_permission"
+                }
+                disabledReason={
+                  supplierCheckStatus === "no_permission"
+                    ? t("httpMsg.forbidden")
+                    : t("channels.messages.createSupplierFirst")
+                }
                 onClick={() => void handleOpenCreate()}
                 data-testid="channel-create-btn"
               >

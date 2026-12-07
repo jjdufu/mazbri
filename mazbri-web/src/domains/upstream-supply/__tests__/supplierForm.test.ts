@@ -6,7 +6,7 @@ import {
   invalidationFromApi,
   invalidationToApi,
   validateInvalidation,
-} from "../authInvalidation";
+} from "@/utils/authInvalidation";
 import {
   buildSupplierUpdatePayload,
   resolveUpstreamType,

@@ -24,6 +24,10 @@ pub(super) fn billing_error_to_rpc(err: &BillingError) -> RpcError {
             resource: "bill".into(),
             id: id.to_string(),
         },
+        BillingError::Conflict(msg) => RpcError::Validation {
+            message: msg.clone(),
+            field: None,
+        },
         BillingError::InvalidConfig(_) | BillingError::InvalidAmount(_) => RpcError::Validation {
             message: err.to_string(),
             field: None,

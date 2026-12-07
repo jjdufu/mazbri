@@ -56,9 +56,7 @@ fn aes256_gcm_nist_64_via_registry() {
     );
     let registry = AlgorithmRegistry::default_registry();
     let alg = registry.aead(AlgorithmId::Aes256Gcm).expect("registered");
-    let sealed = alg
-        .seal(&data_key(&key), &nonce, &aad, &pt)
-        .expect("seal");
+    let sealed = alg.seal(&data_key(&key), &nonce, &aad, &pt).expect("seal");
     assert_eq!(sealed, expected);
     let opened = alg
         .open(&data_key(&key), &nonce, &aad, &sealed)

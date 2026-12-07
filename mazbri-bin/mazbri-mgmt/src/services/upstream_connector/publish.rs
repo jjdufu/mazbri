@@ -1,10 +1,10 @@
 use super::{
     ApiError, AuditAction, AuditLogRequest, AuditResourceType, AuditService, Decimal,
-    DraftGateItem, FromStr, GATE_REASON_SKIPPED, GATE_TTL_HOURS, PgPool, PublishChannel,
-    PublishRequest, PublishResult, RecentGateRun, Row, SsrfChecker, SupplierConfig, Uuid,
-    apply_env_str, apply_env_to_supplier_config, build_workbench_spec, channel_config_with_egress,
-    connector_metrics, endpoint_by_id, evaluate_endpoint_gates, guard_channel_tls_privilege,
-    guard_supplier_tls_privilege, info, mask_config_credentials, parse_workbench_env, repo, ssrf,
+    DraftGateItem, FromStr, GATE_TTL_HOURS, PgPool, PublishChannel, PublishRequest, PublishResult,
+    RecentGateRun, Row, SsrfChecker, SupplierConfig, Uuid, apply_env_str,
+    apply_env_to_supplier_config, build_workbench_spec, channel_config_with_egress,
+    connector_metrics, endpoint_by_id, evaluate_endpoint_gates, guard_endpoints_tls_mutation,
+    guard_privileged_tls_mutation, info, mask_config_credentials, parse_workbench_env, repo, ssrf,
 };
 use mazbri_core::num::SaturatingFrom;
 
@@ -62,11 +62,15 @@ pub async fn publish_draft(
 
     let supplier_id = upsert_supplier(
         &mut tx,
-        supplier_code,
-        name,
-        &expanded_url,
-        &req.supplier.status,
-        &config_value,
+        UpsertSupplierParams {
+            draft_linked_supplier_id: draft.linked_supplier_id,
+            supplier_code,
+            name,
+            expanded_url: &expanded_url,
+            status: &req.supplier.status,
+            config_value: &config_value,
+            is_super_admin,
+        },
     )
     .await?;
 
@@ -241,58 +245,72 @@ fn check_publish_gates(
     req: &PublishRequest,
     can_force_publish: bool,
 ) -> Result<(), ApiError> {
-    if req.options.require_gate {
-        let missing: Vec<&DraftGateItem> = items
-            .iter()
-            .filter(|i| i.reason != GATE_REASON_SKIPPED && !i.met)
-            .collect();
-        if !missing.is_empty() {
-            if req.options.force.force_publish {
-                if !can_force_publish {
-                    return Err(ApiError::Forbidden);
-                }
-                if req
-                    .options
-                    .force
-                    .force_reason
-                    .as_deref()
-                    .map(str::trim)
-                    .as_ref()
-                    .is_none_or(|s| s.is_empty())
-                {
-                    return Err(ApiError::validation("force_publish 需要 force_reason"));
-                }
-            } else {
-                let detail = missing
-                    .iter()
-                    .map(|i| format!("{} {}", i.endpoint_key, i.reason))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                return Err(ApiError::validation(format!("GATE_NOT_MET: {detail}")));
+    // 兼容接收并忽略废弃的 `options.require_gate` 字段：试跑门禁无条件强制执行，
+    // 仅允许通过 `force.force_publish` + `Category::Platform` MFA 提权与非空 `force_reason` 放行。
+    let _ = req.options.require_gate;
+    let missing: Vec<&DraftGateItem> = items.iter().filter(|i| !i.met).collect();
+    if !missing.is_empty() {
+        if req.options.force.force_publish {
+            if !can_force_publish {
+                return Err(ApiError::Forbidden);
             }
+            if req
+                .options
+                .force
+                .force_reason
+                .as_deref()
+                .map(str::trim)
+                .as_ref()
+                .is_none_or(|s| s.is_empty())
+            {
+                return Err(ApiError::validation("force_publish 需要 force_reason"));
+            }
+        } else {
+            let detail = missing
+                .iter()
+                .map(|i| format!("{} {}", i.endpoint_key, i.reason))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(ApiError::validation(format!("GATE_NOT_MET: {detail}")));
         }
     }
 
     Ok(())
 }
 
+struct UpsertSupplierParams<'a> {
+    draft_linked_supplier_id: Option<Uuid>,
+    supplier_code: &'a str,
+    name: &'a str,
+    expanded_url: &'a str,
+    status: &'a str,
+    config_value: &'a serde_json::Value,
+    is_super_admin: bool,
+}
+
 async fn upsert_supplier(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    supplier_code: &str,
-    name: &str,
-    expanded_url: &str,
-    status: &str,
-    config_value: &serde_json::Value,
+    params: UpsertSupplierParams<'_>,
 ) -> Result<Uuid, ApiError> {
-    // Upsert supplier by code
-    let existing_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM suppliers WHERE supplier_code = $1")
-            .bind(supplier_code)
+    // 事务内行锁查询：校验草稿归属（draft.linked_supplier_id == Some(existing.id)）与特权 TLS 守卫
+    let existing: Option<(Uuid, serde_json::Value)> =
+        sqlx::query_as("SELECT id, config FROM suppliers WHERE supplier_code = $1 FOR UPDATE")
+            .bind(params.supplier_code)
             .fetch_optional(&mut **tx)
             .await
             .map_err(|e| ApiError::internal(format!("lookup supplier: {e}")))?;
 
-    let supplier_id: Uuid = if let Some(sid) = existing_id {
+    let supplier_id: Uuid = if let Some((sid, existing_cfg)) = existing {
+        if params.draft_linked_supplier_id != Some(sid) {
+            return Err(ApiError::SupplierCodeExists(
+                params.supplier_code.to_string(),
+            ));
+        }
+        guard_privileged_tls_mutation(
+            Some(params.config_value),
+            Some(&existing_cfg),
+            params.is_super_admin,
+        )?;
         sqlx::query(
             r"
             UPDATE suppliers SET
@@ -302,26 +320,27 @@ async fn upsert_supplier(
             ",
         )
         .bind(sid)
-        .bind(name)
-        .bind(expanded_url)
-        .bind(status)
-        .bind(config_value)
+        .bind(params.name)
+        .bind(params.expanded_url)
+        .bind(params.status)
+        .bind(params.config_value)
         .execute(&mut **tx)
         .await
         .map_err(|e| ApiError::internal(format!("update supplier: {e}")))?;
         sid
     } else {
+        guard_privileged_tls_mutation(Some(params.config_value), None, params.is_super_admin)?;
         sqlx::query_scalar(
             r"
             INSERT INTO suppliers (supplier_code, name, upstream_url, status, config)
             VALUES ($1,$2,$3,$4,$5) RETURNING id
             ",
         )
-        .bind(supplier_code)
-        .bind(name)
-        .bind(expanded_url)
-        .bind(status)
-        .bind(config_value)
+        .bind(params.supplier_code)
+        .bind(params.name)
+        .bind(params.expanded_url)
+        .bind(params.status)
+        .bind(params.config_value)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| ApiError::internal(format!("insert supplier: {e}")))?
@@ -415,7 +434,7 @@ async fn publish_channel(
         validate_transparent_channel_egress(ctx.ssrf, &egress).await?;
     }
     let existing_ch: Option<(Uuid, Uuid, serde_json::Value)> = sqlx::query_as(
-        "SELECT id, supplier_id, config FROM channels WHERE channel_code = $1",
+        "SELECT id, supplier_id, config FROM channels WHERE channel_code = $1 FOR UPDATE",
     )
     .bind(channel_code)
     .fetch_optional(&mut **tx)
@@ -425,7 +444,7 @@ async fn publish_channel(
     let old_ch_cfg = existing_ch.as_ref().map(|(_, _, c)| c);
     let (existing_id, channel_config) =
         prepare_channel_upsert_config(supplier_id, channel_code, existing_ch.clone(), &egress)?;
-    guard_channel_tls_privilege(&channel_config, old_ch_cfg, ctx.is_super_admin)?;
+    guard_privileged_tls_mutation(Some(&channel_config), old_ch_cfg, ctx.is_super_admin)?;
 
     let cid = if let Some(id) = existing_id {
         sqlx::query(
@@ -595,7 +614,13 @@ async fn insert_route_bindings(
         .bind(cid)
         .bind(i32::saturating_from(i + 1))
         .bind(&switch_condition)
-        .bind(route.version_tag.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .bind(
+            route
+                .version_tag
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        )
         .bind(route.weight)
         .fetch_one(&mut **tx)
         .await
@@ -884,6 +909,7 @@ async fn prepare_publish(
     let config_value = publish_cfg
         .to_json_value()
         .map_err(|e| ApiError::validation(e.to_string()))?;
+    guard_endpoints_tls_mutation(Some(&draft.endpoints), None, is_super_admin)?;
     if !is_super_admin {
         let existing_sup_cfg: Option<serde_json::Value> =
             sqlx::query_scalar("SELECT config FROM suppliers WHERE supplier_code = $1")
@@ -891,7 +917,7 @@ async fn prepare_publish(
                 .fetch_optional(pool)
                 .await
                 .map_err(|e| ApiError::internal(format!("lookup supplier config: {e}")))?;
-        guard_supplier_tls_privilege(&config_value, existing_sup_cfg.as_ref(), false)?;
+        guard_privileged_tls_mutation(Some(&config_value), existing_sup_cfg.as_ref(), false)?;
     }
 
     Ok(PreparedPublish {
@@ -1038,8 +1064,9 @@ mod tests {
         assert_eq!(merged_cfg["egress"]["request"]["path"], "/sm4");
 
         let own_rule_id = Uuid::new_v4();
-        let chosen = decide_route_upsert_plan("PROD-001", 100, Some(own_rule_id), false, true, true)
-            .expect("own route must update in-place without conflict");
+        let chosen =
+            decide_route_upsert_plan("PROD-001", 100, Some(own_rule_id), false, true, true)
+                .expect("own route must update in-place without conflict");
         assert_eq!(chosen, Some(own_rule_id));
 
         let prio_err =

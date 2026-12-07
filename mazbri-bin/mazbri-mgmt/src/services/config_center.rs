@@ -47,10 +47,9 @@ pub fn is_core_protected_config(service_name: &str) -> bool {
 
 fn severity_for_error_code(error_code: &str) -> &'static str {
     match error_code {
-        "VALIDATION_ERROR"
-        | "NOT_FOUND"
-        | "CORE_SERVICE_CONFIG_PROTECTED"
-        | "CONFIG_IN_USE" => "warn",
+        "VALIDATION_ERROR" | "NOT_FOUND" | "CORE_SERVICE_CONFIG_PROTECTED" | "CONFIG_IN_USE" => {
+            "warn"
+        }
         _ => "error",
     }
 }

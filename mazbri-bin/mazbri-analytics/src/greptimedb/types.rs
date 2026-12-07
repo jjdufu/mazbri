@@ -88,7 +88,7 @@ pub struct RequestLogQueryParams {
     /// Access-log writer scope (`request_logs.event_target`).
     pub event_target: Option<EventTarget>,
     /// Structured filters (already validated against `call_monitor` catalog).
-    pub filters: Vec<crate::list_query::ListFilter>,
+    pub filters: Vec<mazbri_core::list_query::ListFilter>,
     /// When set, list/search only inside the latest N rows (event-target scoped), then apply filters.
     pub latest_universe_limit: Option<usize>,
     /// When true, restrict rows to business failures (`call_semantics::SQL_IS_FAILURE`).

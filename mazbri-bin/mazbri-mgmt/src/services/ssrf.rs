@@ -62,9 +62,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn allow_private_network_permits_private_and_loopback() {
-        let checker = SsrfConfig {
+    async fn allow_private_network_permits_private_and_gates_loopback() {
+        let private_only = SsrfConfig {
             allow_private_network: true,
+            ..Default::default()
+        }
+        .checker();
+        for url in ["http://10.0.0.8/api", "http://192.168.10.2:9000/"] {
+            assert!(
+                validate_public_http_url(&private_only, url).await.is_ok(),
+                "{url} should be allowed"
+            );
+        }
+        for url in ["http://127.0.0.1:8080/api", "http://[::1]:8080/"] {
+            let err = validate_public_http_url(&private_only, url)
+                .await
+                .expect_err(url);
+            assert!(err.contains("SSRF 拦截"), "{url}: {err}");
+        }
+
+        let with_loopback = SsrfConfig {
+            allow_private_network: true,
+            allow_loopback: true,
             ..Default::default()
         }
         .checker();
@@ -75,7 +94,7 @@ mod tests {
             "http://[::1]:8080/",
         ] {
             assert!(
-                validate_public_http_url(&checker, url).await.is_ok(),
+                validate_public_http_url(&with_loopback, url).await.is_ok(),
                 "{url} should be allowed"
             );
         }

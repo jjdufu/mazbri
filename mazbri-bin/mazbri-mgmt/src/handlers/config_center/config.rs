@@ -59,10 +59,10 @@ pub async fn get_config(
     {
         return Ok(*response);
     }
-    Ok(Json(
-        service::get_config(&state, &service_name, client_ip, &request_id, &trace_id).await?,
+    Ok(
+        Json(service::get_config(&state, &service_name, client_ip, &request_id, &trace_id).await?)
+            .into_response(),
     )
-    .into_response())
 }
 /// # Errors
 ///

@@ -142,8 +142,7 @@ fn profile_for(
     legacy: bool,
 ) -> TenantTransportProfile {
     let mut profile =
-        TenantTransportProfile::from_named_suite(SUITE_AES_256_GCM, TransportMode::Full)
-            .unwrap();
+        TenantTransportProfile::from_named_suite(SUITE_AES_256_GCM, TransportMode::Full).unwrap();
     profile.suite = None;
     profile.data_alg = Some(data_alg);
     profile.mac_alg = mac_alg;
@@ -196,9 +195,8 @@ fn build_transport_vector(
         nonce: &nonce,
         iv_b64: &envelope.iv,
     });
-    let canonical = mac_alg.map(|_| {
-        canonical_signature_payload(&envelope, direction, TENANT_ID, HTTP_PATH)
-    });
+    let canonical =
+        mac_alg.map(|_| canonical_signature_payload(&envelope, direction, TENANT_ID, HTTP_PATH));
 
     let opened = open_envelope(
         &profile,

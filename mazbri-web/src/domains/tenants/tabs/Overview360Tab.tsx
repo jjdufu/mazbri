@@ -24,6 +24,7 @@ import {
 } from "@/api/tenant";
 import { ChartCard, EChartBox, type ChartThemeTokens } from "@/components/charts";
 import { detectLegacyAlgorithms } from "@/components/crypto/cryptoSuiteState";
+import { escapeHtml } from "@/utils/html";
 import {
   Badge,
   DetailKeyValueGrid,
@@ -285,7 +286,7 @@ export function Overview360Tab({
             if (!first) return "";
             const val = Number(first.value ?? 0).toLocaleString();
             const share = first.data?.share ?? "";
-            return `<div style="font-weight:600;margin-bottom:4px;">${first.name ?? ""}</div><div>${t("tenant.overview360.count")}: <b>${val}</b> (${share})</div>`;
+            return `<div style="font-weight:600;margin-bottom:4px;">${escapeHtml(first.name ?? "")}</div><div>${escapeHtml(t("tenant.overview360.count"))}: <b>${escapeHtml(val)}</b> (${escapeHtml(share)})</div>`;
           },
         },
         xAxis: {

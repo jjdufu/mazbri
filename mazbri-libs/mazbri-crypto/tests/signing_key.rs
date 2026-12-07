@@ -26,24 +26,39 @@ fn generated_keypairs_sign_and_verify_for_every_alg() {
     let msg = b"POST\n/api/v1/gateway\n1700000000\nnonce-0123456789abcdef\n{}";
     for alg in SIGN_ALGS {
         let pair = generate_sign_keypair(alg).expect("keygen");
-        assert!(pair.private_pem.starts_with("-----BEGIN PRIVATE KEY-----"), "{alg}");
-        assert!(pair.public_pem.starts_with("-----BEGIN PUBLIC KEY-----"), "{alg}");
+        assert!(
+            pair.private_pem.starts_with("-----BEGIN PRIVATE KEY-----"),
+            "{alg}"
+        );
+        assert!(
+            pair.public_pem.starts_with("-----BEGIN PUBLIC KEY-----"),
+            "{alg}"
+        );
         validate_sign_public_key(alg, &pair.public_pem).expect("public valid");
         let signer = asym_signer(alg).expect("signer");
-        let sig = signer.sign(&text_key(&pair.private_pem), msg).expect("sign");
+        let sig = signer
+            .sign(&text_key(&pair.private_pem), msg)
+            .expect("sign");
         signer
             .verify(&text_key(&pair.public_pem), msg, &sig)
             .unwrap_or_else(|e| panic!("{alg} verify: {e}"));
         assert!(
-            signer.verify(&text_key(&pair.public_pem), b"tampered", &sig).is_err(),
+            signer
+                .verify(&text_key(&pair.public_pem), b"tampered", &sig)
+                .is_err(),
             "{alg} must reject tampered message"
         );
         let other = generate_sign_keypair(alg).expect("keygen other");
         assert!(
-            signer.verify(&text_key(&other.public_pem), msg, &sig).is_err(),
+            signer
+                .verify(&text_key(&other.public_pem), msg, &sig)
+                .is_err(),
             "{alg} must reject other public key"
         );
-        assert!(!format!("{pair:?}").contains("PRIVATE KEY"), "debug must redact");
+        assert!(
+            !format!("{pair:?}").contains("PRIVATE KEY"),
+            "debug must redact"
+        );
     }
 }
 
@@ -55,7 +70,9 @@ fn public_validation_rejects_private_pem_wrong_curve_and_non_sign_alg() {
     assert!(validate_sign_public_key(AlgorithmId::EcdsaP384Sha384, &p256.public_pem).is_err());
     assert!(validate_sign_public_key(AlgorithmId::Sm2Sign, &p256.public_pem).is_err());
     assert!(validate_sign_public_key(AlgorithmId::EcdsaP256Sha256, &sm2.public_pem).is_err());
-    assert!(validate_sign_public_key(AlgorithmId::RsaPkcs1v15SignSha256, &p256.public_pem).is_err());
+    assert!(
+        validate_sign_public_key(AlgorithmId::RsaPkcs1v15SignSha256, &p256.public_pem).is_err()
+    );
     assert!(matches!(
         validate_sign_public_key(AlgorithmId::HmacSha256, &p256.public_pem),
         Err(CryptoError::Unsupported { .. })
@@ -95,7 +112,9 @@ fn sm2_raw_and_pem_encodings_are_interchangeable() {
         .sign(&text_key(&STANDARD.encode(&scalar)), msg)
         .expect("sign raw");
     for sig in [&sig_pem, &sig_raw] {
-        signer.verify(&text_key(&public_pem), msg, sig).expect("verify pem");
+        signer
+            .verify(&text_key(&public_pem), msg, sig)
+            .expect("verify pem");
         signer
             .verify(&text_key(&STANDARD.encode(&point)), msg, sig)
             .expect("verify raw");

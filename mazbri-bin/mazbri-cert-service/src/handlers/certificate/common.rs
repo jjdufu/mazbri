@@ -1,5 +1,5 @@
 use crate::base_authorization::BaseAuthorizationState;
-use crate::db::CertificateRepository;
+use crate::db::{CertificateRepository, RevocationCache};
 use crate::error::CertError;
 use axum::http::HeaderMap;
 use chrono::TimeDelta;
@@ -15,6 +15,7 @@ pub struct CertificateState {
     pub repo: std::sync::Arc<CertificateRepository>,
     pub base_authorization: std::sync::Arc<BaseAuthorizationState>,
     pub san_policy: std::sync::Arc<crate::san::SanPolicy>,
+    pub revocation_cache: std::sync::Arc<RevocationCache>,
 }
 
 /// 校验签发与续期的 `validity_days` 边界（`1..=3650` 且不超过 CA 剩余有效天数），
@@ -72,7 +73,10 @@ mod tests {
             let err = validate_validity_days(bad, None).expect_err("must reject invalid days");
             assert!(matches!(err, CertError::InvalidRequest(_)), "{bad}: {err}");
         }
-        assert_eq!(validate_validity_days(1, None).expect("1 day").num_days(), 1);
+        assert_eq!(
+            validate_validity_days(1, None).expect("1 day").num_days(),
+            1
+        );
         assert_eq!(
             validate_validity_days(3650, None)
                 .expect("3650 days")

@@ -39,8 +39,8 @@ pub(super) fn parse_mandatory_event_id(req: &RecordUsageRequest) -> Result<Uuid,
         ));
     };
 
-    let id =
-        Uuid::parse_str(raw).map_err(|e| validation_error(&format!("Invalid event_id UUID: {e}")))?;
+    let id = Uuid::parse_str(raw)
+        .map_err(|e| validation_error(&format!("Invalid event_id UUID: {e}")))?;
     if id.is_nil() {
         return Err(validation_error("event_id must not be nil UUID"));
     }
@@ -63,6 +63,26 @@ fn resolve_billing_code_and_billable(req: &RecordUsageRequest) -> (i16, bool) {
         _ => BillingCode::BAD_REQUEST,
     };
     (i16::saturating_from(bc.0), bc.default_billable())
+}
+
+pub(super) fn parse_metadata_unit_price(req: &RecordUsageRequest) -> Result<Decimal, RpcError> {
+    let raw = req
+        .metadata
+        .get("unit_price")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            validation_error("metadata.unit_price is required for billable usage records")
+        })?;
+    let unit_price = Decimal::from_str_exact(raw)
+        .map_err(|e| validation_error(&format!("Invalid metadata.unit_price '{raw}': {e}")))?;
+    if unit_price < Decimal::ZERO || unit_price.scale() > 6 {
+        return Err(validation_error(&format!(
+            "metadata.unit_price '{raw}' must be non-negative with scale <= 6"
+        )));
+    }
+    Ok(unit_price)
 }
 
 async fn build_usage_record_for_rpc(
@@ -106,12 +126,15 @@ async fn build_usage_record_for_rpc(
 
     let (billing_code, is_billable) = resolve_billing_code_and_billable(&req);
     let calc_result = if is_billable {
-        let calculator = service
-            .billing_service
-            .get_calculator(tenant_id, product_id.as_deref())
-            .await
-            .map_err(|e| billing_error_to_rpc(&e))?;
-        calculator.calculate_call()
+        let unit_price = parse_metadata_unit_price(&req)?;
+        CalculationResult {
+            amount: unit_price,
+            units: 1,
+            unit_price,
+            description: product_id
+                .as_deref()
+                .map_or_else(|| "call".to_string(), |pid| format!("product:{pid}")),
+        }
     } else {
         CalculationResult {
             amount: Decimal::ZERO,
@@ -149,7 +172,7 @@ pub(super) async fn handle_record_usage(
 
     match service
         .billing_service
-        .record_usage_and_charge(usage_record, service.charge_queue.as_deref())
+        .record_usage_and_charge(usage_record, None)
         .await
     {
         Ok(RecordUsageOutcome::Queued {
@@ -179,9 +202,9 @@ pub(super) async fn handle_record_usage(
             charged,
             new_balance,
         }) => {
-            let amounts = (|| -> Result<_, RpcError> {
-                Ok((to_amount(charged)?, to_amount(new_balance)?))
-            })();
+            let amounts =
+                (|| -> Result<_, RpcError> { Ok((to_amount(charged)?, to_amount(new_balance)?)) })(
+                );
             match amounts {
                 Ok((charged_amt, bal_amt)) => RecordUsageResponse {
                     success: true,
@@ -210,9 +233,12 @@ pub(super) async fn handle_record_usage(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_mandatory_event_id, resolve_billing_code_and_billable};
+    use super::{
+        parse_mandatory_event_id, parse_metadata_unit_price, resolve_billing_code_and_billable,
+    };
     use mazbri_rpc::BillingCode;
     use mazbri_rpc::billing::RecordUsageRequest;
+    use rust_decimal::Decimal;
     use std::collections::HashMap;
     use uuid::Uuid;
 
@@ -267,5 +293,27 @@ mod tests {
             let (_, billable) = resolve_billing_code_and_billable(&req);
             assert!(!billable, "status {s} must not be billable");
         }
+    }
+
+    #[test]
+    fn billable_rpc_requires_valid_non_negative_micro_unit_price() {
+        let mut req = base_req();
+        assert!(parse_metadata_unit_price(&req).is_err());
+
+        for bad in ["", "   ", "-0.001", "0.0000001", "abc"] {
+            req.metadata
+                .insert("unit_price".to_string(), bad.to_string());
+            assert!(
+                parse_metadata_unit_price(&req).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+
+        req.metadata
+            .insert("unit_price".to_string(), "0.001250".to_string());
+        assert_eq!(
+            parse_metadata_unit_price(&req).expect("valid"),
+            Decimal::from_str_exact("0.001250").expect("dec")
+        );
     }
 }

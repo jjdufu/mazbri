@@ -1,11 +1,10 @@
 //! Profile 校验与命名套件解析。
 
 use mazbri_crypto::{
-    known_suites, resolve_suite, suite_data_alg, suite_mac_alg, AlgorithmId, AlgorithmRegistry,
-    CanonStyle, CipherScope, CryptSpec, CryptoError, CryptoOrder, IvSource,
-    SignSpec, SlotLocation, SlotSpec, TenantTransportProfile, TransportMode,
-    UpstreamCryptoProfile, WireEncoding, WireEncodings, SUITE_AES_256_GCM,
-    SUITE_GM_SM4_HMAC_SM3, SUITE_TENANT_CHACHA20,
+    AlgorithmId, AlgorithmRegistry, CanonStyle, CipherScope, CryptSpec, CryptoError, CryptoOrder,
+    IvSource, SUITE_AES_256_GCM, SUITE_GM_SM4_HMAC_SM3, SUITE_TENANT_CHACHA20, SignSpec,
+    SlotLocation, SlotSpec, TenantTransportProfile, TransportMode, UpstreamCryptoProfile,
+    WireEncoding, WireEncodings, known_suites, resolve_suite, suite_data_alg, suite_mac_alg,
 };
 
 fn registry() -> AlgorithmRegistry {
@@ -34,10 +33,7 @@ fn resolve_known_suites_and_reject_unknown() {
         suite_mac_alg(SUITE_GM_SM4_HMAC_SM3).expect("mac"),
         Some(AlgorithmId::HmacSm3)
     );
-    assert_eq!(
-        suite_mac_alg(SUITE_TENANT_CHACHA20).expect("no mac"),
-        None
-    );
+    assert_eq!(suite_mac_alg(SUITE_TENANT_CHACHA20).expect("no mac"), None);
 
     let err = resolve_suite("suite/unknown").expect_err("unknown");
     assert!(matches!(
@@ -64,9 +60,8 @@ fn tenant_plaintext_and_default_suite_ok() {
         .validate(&reg)
         .expect("plaintext");
 
-    let profile =
-        TenantTransportProfile::from_named_suite(SUITE_AES_256_GCM, TransportMode::Full)
-            .expect("suite");
+    let profile = TenantTransportProfile::from_named_suite(SUITE_AES_256_GCM, TransportMode::Full)
+        .expect("suite");
     profile.validate(&reg).expect("aes-gcm full");
 
     let gm =
@@ -83,7 +78,9 @@ fn tenant_rejects_cbc_without_mac_and_legacy_without_allow() {
     cbc.mode = TransportMode::Request;
     cbc.data_alg = Some(AlgorithmId::Aes256Cbc);
     let err = cbc.validate(&reg).expect_err("cbc needs mac");
-    assert!(matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("requires mac_alg")));
+    assert!(
+        matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("requires mac_alg"))
+    );
 
     cbc.mac_alg = Some(AlgorithmId::HmacSha256);
     cbc.validate(&reg).expect("cbc+hmac");
@@ -110,27 +107,25 @@ fn tenant_rejects_mode_none_with_signature_or_algs() {
     let mut p = TenantTransportProfile::plaintext();
     p.require_signature = true;
     let err = p.validate(&reg).expect_err("sig");
-    assert!(matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("require_signature")));
+    assert!(
+        matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("require_signature"))
+    );
 
     let mut p = TenantTransportProfile::plaintext();
     p.data_alg = Some(AlgorithmId::Aes256Gcm);
     let err = p.validate(&reg).expect_err("alg");
     assert!(matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("mode=none")));
 
-    let err = TenantTransportProfile::from_named_suite(
-        SUITE_AES_256_GCM,
-        TransportMode::None,
-    )
-    .expect_err("none+suite ctor");
+    let err = TenantTransportProfile::from_named_suite(SUITE_AES_256_GCM, TransportMode::None)
+        .expect_err("none+suite ctor");
     assert!(matches!(err, CryptoError::InvalidProfile { .. }));
 }
 
 #[test]
 fn tenant_rejects_suite_alg_conflict_and_missing_data_alg() {
     let reg = registry();
-    let mut p =
-        TenantTransportProfile::from_named_suite(SUITE_AES_256_GCM, TransportMode::Request)
-            .expect("suite");
+    let mut p = TenantTransportProfile::from_named_suite(SUITE_AES_256_GCM, TransportMode::Request)
+        .expect("suite");
     p.data_alg = Some(AlgorithmId::Chacha20Poly1305);
     let err = p.validate(&reg).expect_err("conflict");
     assert!(matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("conflicts")));
@@ -138,11 +133,12 @@ fn tenant_rejects_suite_alg_conflict_and_missing_data_alg() {
     let mut empty = TenantTransportProfile::plaintext();
     empty.mode = TransportMode::Request;
     let err = empty.validate(&reg).expect_err("missing data_alg");
-    assert!(matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("requires data_alg")));
+    assert!(
+        matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("requires data_alg"))
+    );
 
-    let p =
-        TenantTransportProfile::from_named_suite(SUITE_TENANT_CHACHA20, TransportMode::Request)
-            .expect("chacha");
+    let p = TenantTransportProfile::from_named_suite(SUITE_TENANT_CHACHA20, TransportMode::Request)
+        .expect("chacha");
     p.validate(&reg).expect("chacha ok");
 }
 
@@ -191,7 +187,9 @@ fn upstream_rejects_encrypt_only_cbc_and_legacy_without_allow() {
         fields: Vec::new(),
     });
     let err = p.validate(&reg).expect_err("cbc bare");
-    assert!(matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("without mac/sign")));
+    assert!(
+        matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("without mac/sign"))
+    );
 
     p.crypt = Some(CryptSpec {
         alg: AlgorithmId::Aes256Gcm,
@@ -257,7 +255,9 @@ fn upstream_named_fields_and_order_mismatches() {
         fields: Vec::new(),
     });
     let err = p.validate(&reg).expect_err("empty fields");
-    assert!(matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("crypt.fields")));
+    assert!(
+        matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("crypt.fields"))
+    );
 
     p.crypt.as_mut().expect("crypt").fields = vec!["cardNo".to_owned()];
     p.validate(&reg).expect("named fields");
@@ -273,5 +273,7 @@ fn upstream_named_fields_and_order_mismatches() {
         fields: Vec::new(),
     });
     let err = sign_only.validate(&reg).expect_err("extra crypt");
-    assert!(matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("must not set crypt")));
+    assert!(
+        matches!(err, CryptoError::InvalidProfile { reason } if reason.contains("must not set crypt"))
+    );
 }

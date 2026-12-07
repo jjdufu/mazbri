@@ -232,7 +232,9 @@ impl EvaluationSession {
     /// # Errors
     ///
     /// 数据库查询失败时返回错误。
-    pub async fn load_silences(&mut self) -> Result<Vec<crate::alerting::filter::Silence>, sqlx::Error> {
+    pub async fn load_silences(
+        &mut self,
+    ) -> Result<Vec<crate::alerting::filter::Silence>, sqlx::Error> {
         let rows = sqlx::query(
             "SELECT matchers, starts_at, ends_at FROM alert_silences WHERE ends_at > now()",
         )
@@ -281,11 +283,9 @@ impl EvaluationSession {
     pub async fn active_event_labels(
         &mut self,
     ) -> Result<Vec<crate::alerting::filter::ActiveLabels>, sqlx::Error> {
-        let rows = sqlx::query(
-            "SELECT id, labels FROM alert_events WHERE status = 'firing'",
-        )
-        .fetch_all(&mut *self.conn)
-        .await?;
+        let rows = sqlx::query("SELECT id, labels FROM alert_events WHERE status = 'firing'")
+            .fetch_all(&mut *self.conn)
+            .await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in &rows {
             let labels: serde_json::Value = row.try_get("labels")?;
@@ -303,16 +303,12 @@ impl EvaluationSession {
     ///
     /// 数据库写入失败时返回错误。
     pub async fn set_inhibited(&mut self, event_id: Uuid) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "UPDATE alert_events SET inhibited = TRUE, updated_at = now() WHERE id = $1",
-        )
-        .bind(event_id)
-        .execute(&mut *self.conn)
-        .await?;
+        sqlx::query("UPDATE alert_events SET inhibited = TRUE, updated_at = now() WHERE id = $1")
+            .bind(event_id)
+            .execute(&mut *self.conn)
+            .await?;
         Ok(())
     }
-
-
 }
 
 fn parse_rule(row: &PgRow) -> Result<AlertRule, String> {

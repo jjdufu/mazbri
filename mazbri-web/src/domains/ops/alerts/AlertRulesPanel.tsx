@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { Plus } from "lucide-react";
 import {
@@ -132,6 +132,8 @@ export function AlertRulesPanel() {
     try {
       const list = await fetchAlertRules();
       setRules(list ?? []);
+    } catch {
+      // http layer handles error display
     } finally {
       setLoading(false);
     }

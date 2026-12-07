@@ -108,6 +108,12 @@ pub enum BillingError {
     InvalidCursor(String),
     #[error("Bill not found: {0}")]
     BillNotFound(uuid::Uuid),
+    #[error("Account not found: {0}")]
+    AccountNotFound(uuid::Uuid),
+    #[error("Insufficient balance: {0}")]
+    InsufficientBalance(String),
+    #[error("Conflict: {0}")]
+    Conflict(String),
     #[error("Reconciliation discrepancy not found: {0}")]
     DiscrepancyNotFound(uuid::Uuid),
     #[error("Billing adjustment not found: {0}")]
@@ -122,9 +128,12 @@ impl IntoResponse for BillingError {
         let status = match self {
             Self::Analytics(e) => return e.into_response("上游账单用量查询"),
             Self::Database => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::BillNotFound(_) | Self::DiscrepancyNotFound(_) | Self::AdjustmentNotFound(_) => {
-                StatusCode::NOT_FOUND
-            }
+            Self::BillNotFound(_)
+            | Self::AccountNotFound(_)
+            | Self::DiscrepancyNotFound(_)
+            | Self::AdjustmentNotFound(_) => StatusCode::NOT_FOUND,
+            Self::InsufficientBalance(_) => StatusCode::PAYMENT_REQUIRED,
+            Self::Conflict(_) => StatusCode::CONFLICT,
             _ => StatusCode::BAD_REQUEST,
         };
         crate::response::ApiResponse::err(status, self.to_string())

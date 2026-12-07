@@ -361,17 +361,46 @@ export const selectGateView = createMemoizedSelector(
 );
 
 export const selectLeftoverTokens = createMemoizedSelector(
-  (state) => [state.endpoints, state.configForm] as const,
-  (endpoints, configForm): string[] =>
-    leftoverTokenHeaderNames({
+  (state) =>
+    [
+      state.endpoints,
+      state.activeTabId,
+      state.headerRows,
+      state.queryRows,
+      state.gqlVarRows,
+      state.gqlEnumRows,
+      state.endpointTlsForm,
+      state.configForm,
+    ] as const,
+  (
+    endpoints,
+    activeTabId,
+    headerRows,
+    queryRows,
+    gqlVarRows,
+    gqlEnumRows,
+    endpointTlsForm,
+    configForm,
+  ): string[] => {
+    const projected = projectEndpointsFromState({
       endpoints,
+      activeTabId,
+      headerRows,
+      queryRows,
+      gqlVarRows,
+      gqlEnumRows,
+      endpointTlsForm,
+    });
+    return leftoverTokenHeaderNames({
+      endpoints: projected,
       authEnabled: isSessionHttpAuthActive(
         configForm.auth_flow.enabled,
         configForm.auth_flow.profile,
       ),
       injectTo: configForm.auth_flow.inject_to,
       injectKey: configForm.auth_flow.inject_key,
-    }),
+    });
+  },
 );
 
 export function selectDirty(state: WorkbenchState): boolean {
@@ -398,6 +427,11 @@ export const selectUnresolvedRun = createMemoizedSelector(
       state.draft?.upstream_url,
       state.endpoints,
       state.activeTabId,
+      state.headerRows,
+      state.queryRows,
+      state.gqlVarRows,
+      state.gqlEnumRows,
+      state.endpointTlsForm,
       state.configForm,
       state.envState,
       state.capturedVars,
@@ -406,11 +440,25 @@ export const selectUnresolvedRun = createMemoizedSelector(
     upstreamUrl,
     endpoints,
     activeTabId,
+    headerRows,
+    queryRows,
+    gqlVarRows,
+    gqlEnumRows,
+    endpointTlsForm,
     configForm,
     envState,
     capturedVars,
   ): string[] => {
-    const ep = selectActiveEp({ endpoints, activeTabId });
+    const projected = projectEndpointsFromState({
+      endpoints,
+      activeTabId,
+      headerRows,
+      queryRows,
+      gqlVarRows,
+      gqlEnumRows,
+      endpointTlsForm,
+    });
+    const ep = selectActiveEp({ endpoints: projected, activeTabId });
     if (!ep) return [];
     const runtimeEnv = mergeEnvWithCaptures(
       resolveActiveEnvMap(envState),
@@ -455,13 +503,39 @@ export const selectUnresolvedAll = createMemoizedSelector(
     [
       state.draft?.upstream_url,
       state.endpoints,
+      state.activeTabId,
+      state.headerRows,
+      state.queryRows,
+      state.gqlVarRows,
+      state.gqlEnumRows,
+      state.endpointTlsForm,
       state.configForm,
       state.envState,
     ] as const,
-  (upstreamUrl, endpoints, configForm, envState): string[] => {
+  (
+    upstreamUrl,
+    endpoints,
+    activeTabId,
+    headerRows,
+    queryRows,
+    gqlVarRows,
+    gqlEnumRows,
+    endpointTlsForm,
+    configForm,
+    envState,
+  ): string[] => {
+    const projected = projectEndpointsFromState({
+      endpoints,
+      activeTabId,
+      headerRows,
+      queryRows,
+      gqlVarRows,
+      gqlEnumRows,
+      endpointTlsForm,
+    });
     const staticEnv = resolveActiveEnvMap(envState);
     const names = new Set<string>();
-    for (const ep of endpoints) {
+    for (const ep of projected) {
       for (const n of unresolvedForPublish(
         upstreamUrl,
         ep,
@@ -471,7 +545,7 @@ export const selectUnresolvedAll = createMemoizedSelector(
         names.add(n);
       }
     }
-    if (!endpoints.length) {
+    if (!projected.length) {
       for (const n of unresolvedForPublish(
         upstreamUrl,
         { method: "GET", path: "/" },
@@ -491,10 +565,34 @@ export const selectActiveStaticCaptureWarnings = createMemoizedSelector(
       state.draft?.upstream_url,
       state.endpoints,
       state.activeTabId,
+      state.headerRows,
+      state.queryRows,
+      state.gqlVarRows,
+      state.gqlEnumRows,
+      state.endpointTlsForm,
       state.configForm,
     ] as const,
-  (upstreamUrl, endpoints, activeTabId, configForm): string[] => {
-    const ep = selectActiveEp({ endpoints, activeTabId });
+  (
+    upstreamUrl,
+    endpoints,
+    activeTabId,
+    headerRows,
+    queryRows,
+    gqlVarRows,
+    gqlEnumRows,
+    endpointTlsForm,
+    configForm,
+  ): string[] => {
+    const projected = projectEndpointsFromState({
+      endpoints,
+      activeTabId,
+      headerRows,
+      queryRows,
+      gqlVarRows,
+      gqlEnumRows,
+      endpointTlsForm,
+    });
+    const ep = selectActiveEp({ endpoints: projected, activeTabId });
     return findStaticCapturePlaceholders({
       upstreamUrl,
       endpoint: ep,

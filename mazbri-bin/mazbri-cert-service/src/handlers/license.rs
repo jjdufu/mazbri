@@ -32,6 +32,7 @@ pub async fn export_license_request(
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn import_license(
     State(state): State<Arc<crate::server::AppState>>,
+    verified_actor: Option<axum::Extension<crate::audit::VerifiedActor>>,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<impl IntoResponse, CertError> {
@@ -60,11 +61,15 @@ pub async fn import_license(
     };
     let raw = std::str::from_utf8(&bytes)
         .map_err(|_| CertError::InvalidRequest("许可证文件必须是 ASCII".to_string()))?;
+    let actor_id = verified_actor
+        .as_ref()
+        .and_then(|actor| actor.0.0.sub)
+        .or_else(|| extract_admin_id(&headers));
     let decision = license_service::import_license(ImportArgs {
         pool: state.repo.get_pool(),
         state: &state.base_authorization,
         raw_license: raw,
-        actor_id: extract_admin_id(&headers),
+        actor_id,
     })
     .await?;
     state.invalidate_root_material_cache();

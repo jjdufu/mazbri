@@ -20,6 +20,36 @@ use mazbri_core::create_pool;
 use mazbri_service::{init_service_runtime, run_toml_config_service};
 use std::sync::Arc;
 
+fn spawn_decision_flush(manager: &Arc<CbProExtManager>) {
+    let manager = Arc::clone(manager);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut missing_schema_logged = false;
+        loop {
+            interval.tick().await;
+            if let Err(error) = manager.flush_dirty_runtime_decisions().await {
+                if crate::db::CbProExtRepository::is_missing_cbpro_schema_error(&error) {
+                    if !missing_schema_logged {
+                        tracing::info!(
+                            error = %error,
+                            "CBPro runtime_decisions schema is not initialized yet; flush worker waiting"
+                        );
+                        missing_schema_logged = true;
+                    }
+                } else {
+                    tracing::warn!(error = %error, "Runtime decision batch flush failed");
+                }
+            } else if missing_schema_logged {
+                tracing::info!(
+                    "CBPro runtime_decisions schema became available; flush worker resumed"
+                );
+                missing_schema_logged = false;
+            }
+        }
+    });
+}
+
 fn spawn_greptime_refresh(manager: &Arc<CbProExtManager>, config: &CBProExtServiceConfig) {
     if config.greptime.enabled {
         let manager = Arc::clone(manager);
@@ -101,7 +131,7 @@ async fn main() -> Result<()> {
                 }
             };
             let greptime_client = GreptimeClient::new(&runtime.ctx.config.greptime)?;
-            let repo = Arc::new(CbProExtRepository::new(platform_db.clone(), platform_db.clone()));
+            let repo = Arc::new(CbProExtRepository::new(platform_db.clone()));
             let manager = Arc::new(CbProExtManager::new(
                 runtime.ctx.config.clone(),
                 repo,
@@ -118,7 +148,7 @@ async fn main() -> Result<()> {
                     tracing::warn!(error = % error, "Failed to restore runtime decisions from DB");
                 }
             }
-            manager.restore_runtime_decisions_from_platform();
+            spawn_decision_flush(&manager);
             spawn_greptime_refresh(&manager, &runtime.ctx.config);
             spawn_validation_worker(&manager, &runtime.ctx.config);
             let service = CBProExtServiceImpl::new(manager);

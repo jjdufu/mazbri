@@ -117,34 +117,13 @@ pub fn classify(method: &Method, path: &str) -> Option<(RouteSpec, Option<String
             s.failures_only = true;
             (s, None)
         }
-        ("POST", ["configs", "batch", "update"]) => {
-            (spec("config_center.update", CONFIG, true), None)
-        }
         ("PUT", ["configs", service]) => (spec("config_center.update", CONFIG, true), id(service)),
         ("DELETE", ["configs", service]) => {
             (spec("config_center.delete", CONFIG, true), id(service))
         }
-        ("POST" | "DELETE", ["configs", service, "tags"])
-        | ("PUT", ["configs", service, "category"]) => {
-            (spec("config_center.update", CONFIG, true), id(service))
-        }
         ("POST", ["configs", service, "rollback"]) => {
             (spec("config_center.rollback", CONFIG, true), id(service))
         }
-        ("POST", ["tags"]) => (spec("config_center.tag_create", CONFIG, true), None),
-        ("PUT", ["tags", tag_id]) => (spec("config_center.tag_update", CONFIG, true), id(tag_id)),
-        ("DELETE", ["tags", tag_id]) => {
-            (spec("config_center.tag_delete", CONFIG, true), id(tag_id))
-        }
-        ("POST", ["categories"]) => (spec("config_center.category_create", CONFIG, true), None),
-        ("PUT", ["categories", category_id]) => (
-            spec("config_center.category_update", CONFIG, true),
-            id(category_id),
-        ),
-        ("DELETE", ["categories", category_id]) => (
-            spec("config_center.category_delete", CONFIG, true),
-            id(category_id),
-        ),
         _ => return None,
     };
     Some(found)
@@ -168,17 +147,12 @@ mod tests {
         assert_eq!(route.action, "config_center.update");
         assert_eq!(id.as_deref(), Some("mazbri-gateway"));
         assert!(action(&Method::POST, "/configs/batch/delete").is_none());
+        assert!(action(&Method::POST, "/configs/batch/update").is_none());
+        assert!(action(&Method::DELETE, "/tags/1").is_none());
+        assert!(action(&Method::PUT, "/categories/2").is_none());
         assert_eq!(
             action(&Method::POST, "/configs/x/rollback"),
             Some("config_center.rollback")
-        );
-        assert_eq!(
-            action(&Method::DELETE, "/tags/1"),
-            Some("config_center.tag_delete")
-        );
-        assert_eq!(
-            action(&Method::PUT, "/categories/2"),
-            Some("config_center.category_update")
         );
         assert_eq!(
             action(&Method::GET, "/certificates/9/full"),
@@ -199,9 +173,8 @@ mod tests {
         }
         let (verify, _) = classify(&Method::POST, "/verify").expect("verify");
         assert!(verify.failures_only);
-        let (root_materials, _) =
-            classify(&Method::GET, "/authorizations/root/current/materials")
-                .expect("root materials");
+        let (root_materials, _) = classify(&Method::GET, "/authorizations/root/current/materials")
+            .expect("root materials");
         assert!(root_materials.failures_only);
     }
 
@@ -234,19 +207,9 @@ mod tests {
         ("POST", "/authorizations/license/import"),
         ("GET", "/authorizations/root/current/materials"),
         ("GET", "/authorizations/root/materials/keyring"),
-        ("POST", "/configs/batch/update"),
         ("PUT", "/configs/s"),
         ("DELETE", "/configs/s"),
-        ("POST", "/configs/s/tags"),
-        ("DELETE", "/configs/s/tags"),
-        ("PUT", "/configs/s/category"),
         ("POST", "/configs/s/rollback"),
-        ("POST", "/tags"),
-        ("PUT", "/tags/1"),
-        ("DELETE", "/tags/1"),
-        ("POST", "/categories"),
-        ("PUT", "/categories/1"),
-        ("DELETE", "/categories/1"),
     ];
 
     const FRONTEND_LABELS: &str =

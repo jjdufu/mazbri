@@ -3,11 +3,10 @@
 //! Only catalog `sql_expr` values are pushed as SQL identifiers/expressions;
 //! user values are always bound parameters.
 
-use super::catalog::FilterValueType;
-use super::error::ListQueryError;
-use super::types::{FilterOp, FilterValue};
-use super::validate::ValidatedFilter;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
+use mazbri_core::list_query::{
+    FilterOp, FilterValue, FilterValueType, ListQueryError, ValidatedFilter,
+};
 use rust_decimal::Decimal;
 use sqlx::Postgres;
 use sqlx::QueryBuilder;
@@ -630,20 +629,20 @@ pub fn parse_datetime_literal(raw: &str) -> Option<DateTime<Utc>> {
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub fn parse_and_validate_filters(
     filters_json: Option<&str>,
-    catalog: &super::catalog::ResourceFilterCatalog,
+    catalog: &mazbri_core::list_query::ResourceFilterCatalog,
 ) -> Result<Vec<ValidatedFilter>, ListQueryError> {
-    let raw = super::parse::parse_filters_json(filters_json)?;
-    super::validate::validate_filters(catalog, &raw)
+    let raw = mazbri_core::list_query::parse_filters_json(filters_json)?;
+    mazbri_core::list_query::validate_filters(catalog, &raw)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::list_query::catalog::{
-        FilterFieldDef, FilterValueType, ResourceFilterCatalog, tenants_catalog,
+    use crate::list_query::catalog::tenants_catalog;
+    use mazbri_core::list_query::{
+        FilterFieldDef, FilterOp, FilterValue, FilterValueType, ListFilter, ResourceFilterCatalog,
+        validate_filters,
     };
-    use crate::list_query::types::{FilterOp, FilterValue, ListFilter};
-    use crate::list_query::validate::validate_filters;
 
     #[test]
     fn parse_datetime_rfc3339_and_naive() {
@@ -738,10 +737,26 @@ mod tests {
                 tenants_catalog(),
                 &["contact_email", "contact_person", "contact_phone"],
             ),
-            ("products", crate::list_query::products_catalog(), &["channel_code"]),
-            ("channels", crate::list_query::channels_catalog(), &["path_prefix"]),
-            ("admins", crate::list_query::admins_catalog(), &["created_at"]),
-            ("bills", crate::list_query::bills_catalog(), &["id", "created_at"]),
+            (
+                "products",
+                crate::list_query::products_catalog(),
+                &["channel_code"],
+            ),
+            (
+                "channels",
+                crate::list_query::channels_catalog(),
+                &["path_prefix"],
+            ),
+            (
+                "admins",
+                crate::list_query::admins_catalog(),
+                &["created_at"],
+            ),
+            (
+                "bills",
+                crate::list_query::bills_catalog(),
+                &["id", "created_at"],
+            ),
             (
                 "reconciliation",
                 crate::list_query::reconciliation_catalog(),

@@ -6,6 +6,7 @@
 use crate::mfa::{MfaService, attempts_remaining};
 use crate::repositories::mfa as repo;
 use chrono::Utc;
+use mazbri_core::redis::RedisClient;
 use sqlx::PgPool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +46,7 @@ pub enum FactorError {
 
 pub struct FactorInput<'a> {
     pub pool: &'a PgPool,
+    pub redis: &'a RedisClient,
     pub service: &'a MfaService,
     pub user_id: uuid::Uuid,
     pub totp_code: Option<&'a str>,
@@ -85,6 +87,7 @@ fn backup_codes(value: Option<&serde_json::Value>) -> Vec<String> {
 
 async fn record_invalid(
     pool: &PgPool,
+    redis: &RedisClient,
     service: &MfaService,
     user_id: uuid::Uuid,
 ) -> Result<FactorError, FactorError> {
@@ -98,6 +101,7 @@ async fn record_invalid(
     .map_err(|_| FactorError::Unavailable)?
     .ok_or(FactorError::Unavailable)?;
     if crate::mfa::MfaService::is_locked(updated.mfa_locked_until, Utc::now()) {
+        crate::middleware::auth::invalidate_admin_subject_state(redis, user_id).await;
         let retry_after_secs = updated.mfa_locked_until.map_or(0, |until| {
             crate::services::mfa::step_up::retry_after(until, Utc::now())
         });
@@ -136,6 +140,7 @@ pub async fn verify_second_factor(input: FactorInput<'_>) -> Result<FactorSucces
     let success = if totp {
         verify_totp(
             input.pool,
+            input.redis,
             input.service,
             input.user_id,
             &state,
@@ -145,6 +150,7 @@ pub async fn verify_second_factor(input: FactorInput<'_>) -> Result<FactorSucces
     } else {
         verify_backup(
             input.pool,
+            input.redis,
             input.service,
             input.user_id,
             &state,
@@ -160,6 +166,7 @@ pub async fn verify_second_factor(input: FactorInput<'_>) -> Result<FactorSucces
 
 async fn verify_totp(
     pool: &PgPool,
+    redis: &RedisClient,
     service: &MfaService,
     user_id: uuid::Uuid,
     state: &repo::MfaVerifyState,
@@ -169,7 +176,7 @@ async fn verify_totp(
         .decrypt_secret(state.mfa_secret.as_deref().unwrap_or(""))
         .map_err(|_| FactorError::Unavailable)?;
     let Some(step_at) = service.verify_totp_step(&secret, code.trim()) else {
-        return Err(record_invalid(pool, service, user_id).await?);
+        return Err(record_invalid(pool, redis, service, user_id).await?);
     };
     if !repo::advance_totp_step(pool, user_id, step_at)
         .await
@@ -186,6 +193,7 @@ async fn verify_totp(
 
 async fn verify_backup(
     pool: &PgPool,
+    redis: &RedisClient,
     service: &MfaService,
     user_id: uuid::Uuid,
     state: &repo::MfaVerifyState,
@@ -213,7 +221,7 @@ async fn verify_backup(
     .map_err(|_| FactorError::Unavailable)?
     .map_err(|_| FactorError::Unavailable)?;
     let Some(index) = verify_outcome else {
-        return Err(record_invalid(pool, service, user_id).await?);
+        return Err(record_invalid(pool, redis, service, user_id).await?);
     };
     let removed = hashed.get(index).cloned().ok_or(FactorError::Unavailable)?;
     let mut remaining = hashed.clone();

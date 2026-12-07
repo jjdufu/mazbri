@@ -281,12 +281,11 @@ fn child_main(mode: &str) {
             }
             "recovered-subtask-and-blocking" => {
                 let trace = crate::TraceContext::current();
-                let sub_out: Option<()> =
-                    spawn_request_subtask("post_response", trace, async {
-                        panic!("subtask boom");
-                    })
-                    .await
-                    .unwrap();
+                let sub_out: Option<()> = spawn_request_subtask("post_response", trace, async {
+                    panic!("subtask boom");
+                })
+                .await
+                .unwrap();
                 assert!(sub_out.is_none());
                 // Must be incremented EXACTLY once by panic_hook (not double-counted).
                 assert_eq!(recovered_panic_count(), 1);

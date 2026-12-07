@@ -469,10 +469,8 @@ fn setup_json_layers(
         vec![default_layer_info.boxed(), default_layer_debug.boxed()];
     for (index, route) in routes.iter().cloned().enumerate() {
         let route_file = route.basename_for(base_name);
-        let (writer, guard) = non_blocking_file_writer(DailyRollingWriter::new(
-            log_dir.to_path_buf(),
-            route_file,
-        ));
+        let (writer, guard) =
+            non_blocking_file_writer(DailyRollingWriter::new(log_dir.to_path_buf(), route_file));
         guards.push(guard);
         let prior_routes_info = routes[..index].to_vec();
         let prior_routes_debug = routes[..index].to_vec();
@@ -538,10 +536,8 @@ fn setup_pretty_layers(
     let mut file_layers: Vec<Box<dyn Layer<Registry> + Send + Sync>> = vec![default_layer.boxed()];
     for (index, route) in routes.iter().cloned().enumerate() {
         let route_file = route.basename_for(base_name);
-        let (writer, guard) = non_blocking_file_writer(DailyRollingWriter::new(
-            log_dir.to_path_buf(),
-            route_file,
-        ));
+        let (writer, guard) =
+            non_blocking_file_writer(DailyRollingWriter::new(log_dir.to_path_buf(), route_file));
         guards.push(guard);
         let prior_routes = routes[..index].to_vec();
         let route_filter = route.clone();
@@ -566,6 +562,7 @@ fn setup_pretty_layers(
 }
 const LOG_BUF_WRITER_CAPACITY: usize = 64 * 1024;
 const MAX_LOG_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_FALLBACK_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const ROTATED_LOG_RETENTION_SECS: u64 = 24 * 3600;
 const ROTATED_LOG_DIR_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -659,8 +656,7 @@ impl io::Write for DailyRollingWriter {
             .write(buf)?;
         self.current_size = self.current_size.saturating_add(written as u64);
         // Only rotate at a complete newline boundary so multi-write JSON lines are never split.
-        if (self.pending_rotate || self.current_size >= MAX_LOG_FILE_BYTES)
-            && buf.ends_with(b"\n")
+        if (self.pending_rotate || self.current_size >= MAX_LOG_FILE_BYTES) && buf.ends_with(b"\n")
         {
             let today = chrono::Local::now().format("%Y-%m-%d").to_string();
             let _ = self.rotate_current_file(today);
@@ -760,9 +756,28 @@ fn check_and_rotate_log(log_dir: &Path, basename: &str) {
         }
     }
 }
-fn is_rotated_log_shard(file_name: &str) -> bool {
-    if file_name.ends_with("-audit-fallback.jsonl") || file_name.ends_with("-panic.jsonl") {
+fn is_active_fallback_jsonl(file_name: &str) -> bool {
+    file_name.ends_with("-audit-fallback.jsonl") || file_name.ends_with("-panic.jsonl")
+}
+
+fn is_rotated_fallback_shard(file_name: &str) -> bool {
+    let Some(stem) = file_name.strip_suffix(".jsonl") else {
         return false;
+    };
+    let Some((prefix, last_seg)) = stem.rsplit_once('.') else {
+        return false;
+    };
+    (prefix.ends_with("-audit-fallback") || prefix.ends_with("-panic"))
+        && last_seg.len() >= 10
+        && last_seg.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
+}
+
+fn is_rotated_log_shard(file_name: &str) -> bool {
+    if is_active_fallback_jsonl(file_name) {
+        return false;
+    }
+    if is_rotated_fallback_shard(file_name) {
+        return true;
     }
     let Some(stem) = file_name.strip_suffix(".log") else {
         return false;
@@ -774,13 +789,10 @@ fn is_rotated_log_shard(file_name: &str) -> bool {
     last_seg.len() >= 10 && last_seg.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
 }
 
-fn cleanup_rotated_logs(log_dir: &Path) {
+fn rotate_oversized_fallback_files(log_dir: &Path, max_fallback_bytes: u64) {
     let Ok(entries) = fs::read_dir(log_dir) else {
         return;
     };
-    let now = SystemTime::now();
-    let max_age = Duration::from_secs(ROTATED_LOG_RETENTION_SECS);
-    let mut kept: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -789,12 +801,70 @@ fn cleanup_rotated_logs(log_dir: &Path) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if !is_rotated_log_shard(name) {
+        if !is_active_fallback_jsonl(name) {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
             continue;
         };
+        if meta.len() < max_fallback_bytes {
+            continue;
+        }
+        let Some(stem) = name.strip_suffix(".jsonl") else {
+            continue;
+        };
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+        let rotated_path = log_dir.join(format!("{stem}.{stamp}.jsonl"));
+        if fs::rename(&path, &rotated_path).is_ok() {
+            tracing::info!(
+                from = %path.display(),
+                to = %rotated_path.display(),
+                bytes = meta.len(),
+                "Archived oversized fallback JSONL file"
+            );
+        }
+    }
+}
+
+fn cleanup_rotated_logs(log_dir: &Path) {
+    cleanup_rotated_logs_with_limits(
+        log_dir,
+        ROTATED_LOG_RETENTION_SECS,
+        ROTATED_LOG_DIR_MAX_BYTES,
+        MAX_FALLBACK_FILE_BYTES,
+    );
+}
+
+fn cleanup_rotated_logs_with_limits(
+    log_dir: &Path,
+    retention_secs: u64,
+    dir_max_bytes: u64,
+    max_fallback_bytes: u64,
+) {
+    rotate_oversized_fallback_files(log_dir, max_fallback_bytes);
+    let Ok(entries) = fs::read_dir(log_dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let max_age = Duration::from_secs(retention_secs);
+    let mut kept: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    let mut active_bytes: u64 = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !is_rotated_log_shard(name) {
+            // 计入当前活动日志文件大小，但不删除活动文件。
+            active_bytes = active_bytes.saturating_add(meta.len());
+            continue;
+        }
         let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         if now.duration_since(mtime).unwrap_or_default() > max_age {
             let _ = fs::remove_file(&path);
@@ -802,11 +872,12 @@ fn cleanup_rotated_logs(log_dir: &Path) {
         }
         kept.push((mtime, meta.len(), path));
     }
-    let mut total_bytes: u64 = kept.iter().map(|(_, sz, _)| *sz).sum();
-    if total_bytes > ROTATED_LOG_DIR_MAX_BYTES {
+    let rotated_bytes: u64 = kept.iter().map(|(_, sz, _)| *sz).sum();
+    let mut total_bytes = active_bytes.saturating_add(rotated_bytes);
+    if total_bytes > dir_max_bytes {
         kept.sort_by_key(|(mtime, _, _)| *mtime);
         for (_, sz, path) in kept {
-            if total_bytes <= ROTATED_LOG_DIR_MAX_BYTES {
+            if total_bytes <= dir_max_bytes {
                 break;
             }
             if fs::remove_file(&path).is_ok() {
@@ -825,4 +896,52 @@ fn collect_log_basenames(base_name: &str, routes: &[LogRoute]) -> Vec<String> {
         }
     }
     basenames
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_counts_active_logs_without_deleting_them_and_rotates_oversized_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "mazbri-telemetry-cleanup-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        // Active log (600B) + rotated shard (500B) > 1000B limit -> rotated shard must be deleted, active preserved.
+        let active = dir.join("mazbri-gateway.log");
+        let rotated = dir.join("mazbri-gateway.2026-12-06.log");
+        let fallback = dir.join("mazbri-gateway-panic.jsonl");
+        fs::write(&active, vec![b'a'; 600]).expect("write active");
+        fs::write(&rotated, vec![b'r'; 500]).expect("write rotated");
+        fs::write(&fallback, vec![b'p'; 200]).expect("write fallback");
+
+        cleanup_rotated_logs_with_limits(&dir, 86_400, 1_000, 150);
+
+        assert!(active.exists(), "active log must never be deleted");
+        assert!(
+            !rotated.exists(),
+            "rotated shard must be evicted because active + rotated exceeded cap"
+        );
+        assert!(
+            !fallback.exists(),
+            "oversized fallback jsonl must be archive-rotated"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fallback_shard_classifier_distinguishes_active_and_archived() {
+        assert!(!is_rotated_log_shard("mgmt-audit-fallback.jsonl"));
+        assert!(!is_rotated_log_shard("mazbri-gateway-panic.jsonl"));
+        assert!(is_rotated_log_shard(
+            "mgmt-audit-fallback.20261206-120000-001.jsonl"
+        ));
+        assert!(is_rotated_log_shard(
+            "mazbri-gateway-panic.20261206-120000-001.jsonl"
+        ));
+    }
 }

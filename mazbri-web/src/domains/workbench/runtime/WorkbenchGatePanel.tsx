@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { AlertTriangle, ShieldCheck } from "lucide-react";
 import { useT } from "@/locales";
 import { Badge, Button, cn, EmptyState, Switch, Tooltip } from "@/components/ui";

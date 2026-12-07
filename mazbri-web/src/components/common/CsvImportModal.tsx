@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -10,6 +10,7 @@ import {
 import { Badge, Button, IconButton, InfoHint, Modal } from "@/components/ui";
 import { ErrorCodes } from "@/constants/error-codes";
 import { useT } from "@/locales";
+import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import {
   hasResourceCsvImportRows,
   parseResourceCsvImportPreview,
@@ -180,6 +181,7 @@ export function CsvImportModal({
       resetAll();
       onClose();
     } catch (error) {
+      if (isMfaStepUpCancelled(error)) return;
       logger.error("Import failed", {
         service: "mazbri-mgmt-web",
         event: "import_dialog_import_failed",

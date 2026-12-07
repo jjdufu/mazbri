@@ -9,7 +9,6 @@ import type {
   MfaStatus,
   MfaBackupCodesResponse,
   MfaSessionRefresh,
-  MfaCategory,
   MfaStepUpEndResponse,
   MfaStepUpRequest,
   MfaStepUpResponse,
@@ -70,6 +69,29 @@ export function logout(
   return request.post<void>({
     url: `${AUTH_PATH}/logout`,
     data: {},
+    signal,
+    showErrorMessage: false,
+  });
+}
+export function lockSession(signal?: AbortSignal) {
+  return request.post<{ locked: boolean }>({
+    url: `${AUTH_PATH}/lock`,
+    data: {},
+    signal,
+    showErrorMessage: false,
+  });
+}
+export function unlockSession(password: string, signal?: AbortSignal) {
+  return request.post<{ locked: boolean }>({
+    url: `${AUTH_PATH}/unlock`,
+    data: { password },
+    signal,
+    showErrorMessage: false,
+  });
+}
+export function fetchLockStatus(signal?: AbortSignal) {
+  return request.get<{ locked: boolean }>({
+    url: `${AUTH_PATH}/lock-status`,
     signal,
     showErrorMessage: false,
   });

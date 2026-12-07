@@ -65,6 +65,8 @@ export interface AlertEventQuery {
   severity?: AlertSeverity;
   rule_id?: string;
   event_id?: string;
+  q?: string;
+  rule_name?: string;
   page?: number;
   page_size?: number;
   /** 默认 false；仅超管诊断可 true。业务页不要传。 */

@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import DOMPurify from "dompurify";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart, ScatterChart } from "echarts/charts";
 import {
@@ -30,6 +31,11 @@ echarts.use([
 export type EChartsInstance = ReturnType<typeof echarts.init>;
 import { useThemeStore } from "@/stores/theme";
 import {
+  getChartThemeTokens,
+  type ChartThemeTokens,
+} from "./chartTokens";
+export { getChartThemeTokens, type ChartThemeTokens } from "./chartTokens";
+import {
   formatBytes,
   formatDateTime,
   formatIntervalHuman,
@@ -48,22 +54,6 @@ export type OpsChartUnitType =
   | "durationSec"
   | "amount"
   | "raw";
-
-export interface ChartThemeTokens {
-  readonly isDark: boolean;
-  readonly textColor: string;
-  readonly titleColor: string;
-  readonly axisLineColor: string;
-  readonly splitLineColor: string;
-  readonly tooltipBg: string;
-  readonly tooltipBorder: string;
-  readonly tooltipText: string;
-  readonly primaryColor: string;
-  readonly successColor: string;
-  readonly warningColor: string;
-  readonly dangerColor: string;
-  readonly palette: readonly string[];
-}
 
 export const OPS_CHART_GRID = {
   left: 12,
@@ -106,44 +96,6 @@ export function formatChartAxisTime(ms: number, spanMs: number): string {
 export function formatChartTooltipTime(ms: number): string {
   if (!Number.isFinite(ms)) return "—";
   return formatDateTime(ms);
-}
-
-export function getChartThemeTokens(isDark: boolean): ChartThemeTokens {
-  return {
-    isDark,
-    textColor: isDark ? "#949ca9" : "#475569",
-    titleColor: isDark ? "#eceff4" : "#0f172a",
-    axisLineColor: isDark ? "rgba(255, 255, 255, 0.14)" : "#cbd5e1",
-    splitLineColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#e5ebf2",
-    tooltipBg: isDark ? "#1b1f27" : "#ffffff",
-    tooltipBorder: isDark ? "rgba(255, 255, 255, 0.14)" : "#cbd5e1",
-    tooltipText: isDark ? "#eceff4" : "#0f172a",
-    primaryColor: isDark ? "#6b9af2" : "#2563eb",
-    successColor: isDark ? "#6ee7a8" : "#047857",
-    warningColor: isDark ? "#eab84b" : "#d97706",
-    dangerColor: isDark ? "#f08a83" : "#dc2626",
-    palette: isDark
-      ? [
-          "#6b9af2",
-          "#6ee7a8",
-          "#eab84b",
-          "#f08a83",
-          "#a78bfa",
-          "#5eead4",
-          "#f59e0b",
-          "#94a3b8",
-        ]
-      : [
-          "#2563eb",
-          "#0d9488",
-          "#d97706",
-          "#dc2626",
-          "#7c3aed",
-          "#0284c7",
-          "#ea580c",
-          "#059669",
-        ],
-  };
 }
 
 export function inferChartUnitType(
@@ -340,8 +292,29 @@ function applyThemeDefaults(
             : {}),
         }
       : undefined;
+    const sanitizeTooltipHtml = (html: string): string =>
+      DOMPurify.sanitize(html, {
+        ALLOWED_TAGS: ["div", "span", "b", "strong", "br"],
+        ALLOWED_ATTR: ["style", "class"],
+      });
+    const rawFormatter = rawTooltip.formatter;
+    const safeFormatter =
+      typeof rawFormatter === "function"
+        ? (...args: unknown[]) => {
+            const result = (rawFormatter as (...a: unknown[]) => unknown)(
+              ...args,
+            );
+            return typeof result === "string"
+              ? sanitizeTooltipHtml(result)
+              : result;
+          }
+        : typeof rawFormatter === "string"
+          ? sanitizeTooltipHtml(rawFormatter)
+          : rawFormatter;
+
     next.tooltip = {
       ...rawTooltip,
+      ...(rawFormatter !== undefined ? { formatter: safeFormatter } : {}),
       ...(nextAxisPointer ? { axisPointer: nextAxisPointer } : {}),
       confine: true,
       transitionDuration: 0,

@@ -202,10 +202,10 @@ fn log_infra_failure(
     );
 }
 
-fn estimate_cost(product_detail: &TenantProductDetail) -> Decimal {
+fn estimate_cost(product_detail: &TenantProductDetail) -> Result<Decimal, BalanceRejection> {
     build_billing_calculator(Some(product_detail))
-        .calculate_call()
-        .amount
+        .map(|calc| calc.calculate_call().amount)
+        .map_err(|err| ProxyError::InternalError(err).into())
 }
 
 async fn lookup_product_detail(
@@ -240,32 +240,28 @@ async fn lookup_product_detail(
     }
 }
 
-/// L1/L2 缓存 → L3 billing 的余额判定（带硬超时与 `>1s` 单飞复核）；返回 `(是否足够, 来源)`。
-async fn check_available_balance(
+/// L1/L2 原子比较扣减 → L3 单飞回源重试的余额预检（带硬超时）；
+/// 返回 `(是否放行, 来源, 是否已在缓存中原子预占)`。
+async fn check_and_reserve_balance(
     state: &AppState,
     billing_state: &mazbri_billing::BillingMiddlewareState,
     tenant_id: Uuid,
     required: Decimal,
     estimated_cost: Decimal,
     timeout_ms: u64,
-) -> Result<(bool, &'static str), String> {
+) -> Result<(bool, &'static str, bool), String> {
     let check_fut = async {
         if let Some(cache) = state.balance_cache.as_ref() {
-            if let Some((available, source)) = cache.get_available(tenant_id).await {
-                let src = match source {
-                    crate::balance_cache::BalanceCacheSource::L1 => "l1",
-                    crate::balance_cache::BalanceCacheSource::L2 => "l2",
-                };
-                if available >= required {
-                    return Ok::<(bool, &'static str), String>((true, src));
+            // Fast path: atomic L1 compare-and-reserve (`fetch_update` CAS).
+            if let Some(reserved) = cache.try_reserve_l1(tenant_id, required, estimated_cost) {
+                if reserved {
+                    return Ok::<(bool, &'static str, bool), String>((true, "l1", true));
                 }
-                // L1/L2 says insufficient: if last L3 authoritative fetch was > 1s ago,
-                // perform a detached singleflight L3 recheck before returning 402.
                 if !cache.should_recheck_l3(tenant_id) {
-                    return Ok((false, src));
+                    return Ok((false, "l1", false));
                 }
                 let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
-                return cache
+                let available = cache
                     .fetch_l3_singleflight(tenant_id, move || async move {
                         billing_service
                             .get_balance(tenant_id)
@@ -273,11 +269,32 @@ async fn check_available_balance(
                             .map(|b| b.available)
                             .map_err(|e| e.to_string())
                     })
-                    .await
-                    .map(|available| (available >= required, "l3"));
+                    .await?;
+                if let Some(ok) = cache.try_reserve_l1(tenant_id, required, estimated_cost) {
+                    return Ok((ok, "l3", ok));
+                }
+                if available >= required {
+                    cache.reserve(tenant_id, estimated_cost);
+                    return Ok((true, "l3", true));
+                }
+                return Ok((false, "l3", false));
             }
+
+            // L1 miss: per-tenant singleflight L2 Hash lookup -> atomic L1 CAS.
+            if cache.load_l2_into_l1_singleflight(tenant_id).await
+                && let Some(reserved) = cache.try_reserve_l1(tenant_id, required, estimated_cost)
+            {
+                if reserved {
+                    return Ok((true, "l2", true));
+                }
+                if !cache.should_recheck_l3(tenant_id) {
+                    return Ok((false, "l2", false));
+                }
+            }
+
+            // L2 miss or insufficient needing L3 recheck: detached singleflight L3 refresh -> atomic CAS once.
             let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
-            cache
+            let available = cache
                 .fetch_l3_singleflight(tenant_id, move || async move {
                     billing_service
                         .get_balance(tenant_id)
@@ -285,14 +302,22 @@ async fn check_available_balance(
                         .map(|b| b.available)
                         .map_err(|e| e.to_string())
                 })
-                .await
-                .map(|available| (available >= required, "l3"))
+                .await?;
+            if let Some(ok) = cache.try_reserve_l1(tenant_id, required, estimated_cost) {
+                return Ok((ok, "l3", ok));
+            }
+            if available >= required {
+                cache.reserve(tenant_id, estimated_cost);
+                Ok((true, "l3", true))
+            } else {
+                Ok((false, "l3", false))
+            }
         } else {
             billing_state
                 .billing_service
                 .check_balance(tenant_id, estimated_cost)
                 .await
-                .map(|v| (v, "l3"))
+                .map(|v| (v, "l3", false))
                 .map_err(|error| error.to_string())
         }
     };
@@ -371,12 +396,12 @@ async fn enforce_product_and_balance_gate_inner(
         return Ok((product_detail, BalanceReservationGuard::none(tenant_id)));
     };
 
-    let estimated_cost = estimate_cost(&product_detail);
+    let estimated_cost = estimate_cost(&product_detail)?;
     let required = crate::balance_cache::required_available(estimated_cost);
     let timeout_ms = state.balance_check_timeout_ms.max(50);
     let fail_open = state.balance_check_fail_open;
 
-    let decision = check_available_balance(
+    let decision = check_and_reserve_balance(
         state,
         billing_state,
         tenant_id,
@@ -387,22 +412,23 @@ async fn enforce_product_and_balance_gate_inner(
     .await;
 
     match decision {
-        Ok((true, cache_source)) => {
+        Ok((true, cache_source, reserved_in_cache)) => {
             BALANCE_PRECHECK_TOTAL
                 .with_label_values(&[cache_source, "allowed"])
                 .inc();
-            if let Some(cache) = state.balance_cache.as_ref() {
-                cache.reserve(tenant_id, estimated_cost);
-            }
-            let guard = BalanceReservationGuard::reserved(
-                state.balance_cache.clone(),
-                tenant_id,
-                estimated_cost,
-            );
+            let guard = if reserved_in_cache {
+                BalanceReservationGuard::reserved(
+                    state.balance_cache.clone(),
+                    tenant_id,
+                    estimated_cost,
+                )
+            } else {
+                BalanceReservationGuard::none(tenant_id)
+            };
             timing.balance_check_us = mazbri_core::num::micros_u64(stage_start.elapsed());
             Ok((product_detail, guard))
         }
-        Ok((false, cache_source)) => {
+        Ok((false, cache_source, _)) => {
             reject_insufficient(
                 bal_span,
                 tenant_id,
@@ -441,7 +467,7 @@ pub async fn balance_check_middleware(
         .get::<GatewayRequestTiming>()
         .cloned()
         .unwrap_or_else(|| GatewayRequestTiming::new(stage_start));
-    if state.billing_state.is_none() {
+    if !state.balance_check_enabled || state.billing_state.is_none() {
         return Ok(skip_check(next, request, timing, stage_start).await);
     }
     let Some(tenant_context) = request.extensions().get::<TenantContext>().cloned() else {
@@ -457,7 +483,7 @@ pub async fn balance_check_middleware(
         mazbri_core::current_request_trace().map_or_default(|trace| trace.request_id.to_string());
     let tenant_code = request
         .extensions()
-        .get::< crate::auth::claims::MazbriClaims>()
+        .get::<crate::auth::claims::MazbriClaims>()
         .map_or("", |claims| claims.tenant_code.as_str())
         .to_string();
     let (product_detail, guard) = enforce_product_and_balance_gate(

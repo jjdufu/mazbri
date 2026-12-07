@@ -86,11 +86,31 @@ pub fn validate_clickhouse_table_ident(table: &str) -> Result<&str, String> {
     Ok(table)
 }
 
+const SCHEDULE_WATERMARK_SQL: &str = "SELECT max(window_end) FROM billing_reconcile_runs \
+     WHERE trigger = 'schedule' AND status = 'done'";
+
+const SCHEDULE_UPSERT_SQL: &str = "INSERT INTO billing_reconcile_runs (window_start, window_end, trigger, status) \
+     VALUES ($1, $2, 'schedule', 'requested') \
+     ON CONFLICT (window_start, window_end) WHERE trigger = 'schedule' \
+     DO UPDATE SET status = 'requested', error = NULL \
+     WHERE billing_reconcile_runs.status = 'failed' \
+       AND billing_reconcile_runs.finished_at < NOW() - INTERVAL '5 minutes'";
+
+const FORWARD_USAGE_PRUNED_SQL: &str = "SELECT event_id FROM usage_records \
+     WHERE recorded_at >= $2 AND recorded_at <= $3 AND event_id = ANY($1)";
+
+const RESET_ORPHAN_PROCESSED_OUTBOX_SQL: &str = "UPDATE usage_outbox \
+     SET status = 'pending', next_attempt_at = NOW(), processed_at = NULL, \
+         error_message = 'reconcile: reset orphan processed row', updated_at = NOW() \
+     WHERE event_id = $1 AND status = 'processed' \
+       AND NOT EXISTS (SELECT 1 FROM usage_records WHERE event_id = $1 AND recorded_at = $2)";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ForwardDisposition {
     AlreadyRecorded,
     OutboxDeadLetter,
     OutboxInFlight,
+    OutboxOrphanProcessed,
     MissingReenqueue,
 }
 
@@ -104,7 +124,7 @@ fn classify_forward_event(
     match outbox_status {
         Some("dead_letter") => ForwardDisposition::OutboxDeadLetter,
         Some("pending" | "processing" | "failed") => ForwardDisposition::OutboxInFlight,
-        // Absent from outbox (or anomalously marked 'processed' without usage_records): re-enqueue
+        Some("processed") => ForwardDisposition::OutboxOrphanProcessed,
         _ => ForwardDisposition::MissingReenqueue,
     }
 }
@@ -204,14 +224,16 @@ pub fn next_due_window(
 }
 
 impl ReconcileJob {
-    #[must_use]
-    pub fn new(cfg: ReconcileConfig, db: PgPool) -> Self {
+    /// # Errors
+    ///
+    /// Fails fast during startup assembly if the `ClickHouse` HTTP client cannot be constructed.
+    pub fn new(cfg: ReconcileConfig, db: PgPool) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_default();
-        Self { cfg, db, http }
+            .map_err(|e| format!("failed to build reconcile HTTP client: {e}"))?;
+        Ok(Self { cfg, db, http })
     }
 
     #[must_use]
@@ -300,12 +322,10 @@ impl ReconcileJob {
     }
 
     async fn schedule_due(&self) -> Result<(), String> {
-        let last: Option<DateTime<Utc>> = sqlx::query_scalar(
-            "SELECT max(window_end) FROM billing_reconcile_runs WHERE trigger = 'schedule'",
-        )
-        .fetch_one(&self.db)
-        .await
-        .map_err(|e| e.to_string())?;
+        let last: Option<DateTime<Utc>> = sqlx::query_scalar(SCHEDULE_WATERMARK_SQL)
+            .fetch_one(&self.db)
+            .await
+            .map_err(|e| e.to_string())?;
         let now = Utc::now().timestamp();
         if let Some((s, e)) = next_due_window(
             last.map(|t| t.timestamp()),
@@ -313,8 +333,12 @@ impl ReconcileJob {
             self.cfg.window_secs,
             self.cfg.close_lag_secs,
         ) {
-            sqlx::query("INSERT INTO billing_reconcile_runs (window_start, window_end, trigger) VALUES ($1, $2, 'schedule') ON CONFLICT DO NOTHING")
-                .bind(ts(s)).bind(ts(e)).execute(&self.db).await.map_err(|e| e.to_string())?;
+            sqlx::query(SCHEDULE_UPSERT_SQL)
+                .bind(ts(s))
+                .bind(ts(e))
+                .execute(&self.db)
+                .await
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -399,13 +423,27 @@ impl ReconcileJob {
             .iter()
             .filter_map(|r| Uuid::parse_str(&r.event_id).ok())
             .collect();
-        let found: Vec<Uuid> =
-            sqlx::query_scalar("SELECT event_id FROM usage_records WHERE event_id = ANY($1)")
+        let found: HashSet<Uuid> = if ids.is_empty() {
+            HashSet::new()
+        } else {
+            let mut min_recorded_at: Option<DateTime<Utc>> = None;
+            let mut max_recorded_at: Option<DateTime<Utc>> = None;
+            for id in &ids {
+                let rec_at = crate::repository::queries::deterministic_recorded_at(*id);
+                min_recorded_at = Some(min_recorded_at.map_or(rec_at, |cur| cur.min(rec_at)));
+                max_recorded_at = Some(max_recorded_at.map_or(rec_at, |cur| cur.max(rec_at)));
+            }
+            let min_ts = min_recorded_at.expect("non-empty ids");
+            let max_ts = max_recorded_at.expect("non-empty ids");
+            let found_rows: Vec<Uuid> = sqlx::query_scalar(FORWARD_USAGE_PRUNED_SQL)
                 .bind(&ids)
+                .bind(min_ts)
+                .bind(max_ts)
                 .fetch_all(&self.db)
                 .await
                 .map_err(|e| e.to_string())?;
-        let found: HashSet<Uuid> = found.into_iter().collect();
+            found_rows.into_iter().collect()
+        };
 
         let missing_candidates: Vec<Uuid> =
             ids.into_iter().filter(|id| !found.contains(id)).collect();
@@ -427,47 +465,87 @@ impl ReconcileJob {
                 warn!(event_id = %r.event_id, "access row not rebuildable; skipped");
                 continue;
             };
-            match classify_forward_event(
+            let disposition = classify_forward_event(
                 found.contains(&event.event_id),
                 outbox_statuses.get(&event.event_id).map(String::as_str),
-            ) {
-                ForwardDisposition::AlreadyRecorded | ForwardDisposition::OutboxInFlight => {}
-                ForwardDisposition::OutboxDeadLetter => {
-                    stats.dead_letter += 1;
+            );
+            self.apply_forward_disposition(run_id, &event, disposition, stats)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn apply_forward_disposition(
+        &self,
+        run_id: i64,
+        event: &UsageOutboxEvent,
+        disposition: ForwardDisposition,
+        stats: &mut RunStats,
+    ) -> Result<(), String> {
+        match disposition {
+            ForwardDisposition::AlreadyRecorded | ForwardDisposition::OutboxInFlight => {}
+            ForwardDisposition::OutboxDeadLetter => {
+                stats.dead_letter += 1;
+                warn!(
+                    event_id = %event.event_id,
+                    tenant_id = %event.tenant_id,
+                    "reconcile: billable event in usage_outbox dead_letter (awaiting manual resolution)"
+                );
+                sqlx::query(
+                    "INSERT INTO billing_reconcile_anomalies (run_id, kind, event_id, usage_record_id) \
+                     VALUES ($1, 'outbox_dead_letter', $2, NULL) \
+                     ON CONFLICT (kind, event_id) DO NOTHING",
+                )
+                .bind(run_id)
+                .bind(event.event_id)
+                .execute(&self.db)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+            ForwardDisposition::OutboxOrphanProcessed => {
+                stats.missing += 1;
+                warn!(
+                    event_id = %event.event_id,
+                    tenant_id = %event.tenant_id,
+                    "reconcile: orphan processed usage_outbox row without usage_records; recording anomaly and resetting to pending"
+                );
+                sqlx::query(
+                    "INSERT INTO billing_reconcile_anomalies (run_id, kind, event_id, usage_record_id) \
+                     VALUES ($1, 'outbox_orphan_processed', $2, NULL) \
+                     ON CONFLICT (kind, event_id) DO NOTHING",
+                )
+                .bind(run_id)
+                .bind(event.event_id)
+                .execute(&self.db)
+                .await
+                .map_err(|e| e.to_string())?;
+                let rec_at = crate::repository::queries::deterministic_recorded_at(event.event_id);
+                let n = sqlx::query(RESET_ORPHAN_PROCESSED_OUTBOX_SQL)
+                    .bind(event.event_id)
+                    .bind(rec_at)
+                    .execute(&self.db)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .rows_affected();
+                stats.reenqueued += i64::try_from(n).unwrap_or(0);
+            }
+            ForwardDisposition::MissingReenqueue => {
+                stats.missing += 1;
+                let q = crate::repository::queries::outbox_insert_query(event)
+                    .map_err(|e| e.to_string())?;
+                let n = q
+                    .execute(&self.db)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .rows_affected();
+                stats.reenqueued += i64::try_from(n).unwrap_or(0);
+                if n > 0 {
                     warn!(
                         event_id = %event.event_id,
                         tenant_id = %event.tenant_id,
-                        "reconcile: billable event in usage_outbox dead_letter (awaiting manual resolution)"
+                        amount = %event.billing_result.amount,
+                        "reconcile: billable request missing in billing; re-enqueued to usage_outbox"
                     );
-                    sqlx::query(
-                        "INSERT INTO billing_reconcile_anomalies (run_id, kind, event_id, usage_record_id) \
-                         VALUES ($1, 'outbox_dead_letter', $2, NULL) \
-                         ON CONFLICT (kind, event_id) DO NOTHING",
-                    )
-                    .bind(run_id)
-                    .bind(event.event_id)
-                    .execute(&self.db)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                }
-                ForwardDisposition::MissingReenqueue => {
-                    stats.missing += 1;
-                    let q = crate::repository::queries::outbox_insert_query(&event)
-                        .map_err(|e| e.to_string())?;
-                    let n = q
-                        .execute(&self.db)
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .rows_affected();
-                    stats.reenqueued += i64::try_from(n).unwrap_or(0);
-                    if n > 0 {
-                        warn!(
-                            event_id = %event.event_id,
-                            tenant_id = %event.tenant_id,
-                            amount = %event.billing_result.amount,
-                            "reconcile: billable request missing in billing; re-enqueued to usage_outbox"
-                        );
-                    }
                 }
             }
         }
@@ -506,8 +584,37 @@ impl ReconcileJob {
             .into_iter()
             .map(|r| r.event_id)
             .collect();
+        let mut unmatched: Vec<(i64, Uuid)> = Vec::new();
         for (usage_id, event_id) in recs {
-            if seen.contains(&event_id.to_string()) {
+            if !seen.contains(&event_id.to_string()) {
+                unmatched.push((usage_id, event_id));
+            }
+        }
+        if unmatched.is_empty() {
+            return Ok(());
+        }
+        // Secondary 72h ClickHouse check for backlog recovery skew before flagging anomalies.
+        let mut seen_wide: HashSet<String> = HashSet::new();
+        let wide_start = ch_ts(s - ChronoDuration::hours(72));
+        let wide_end = ch_ts((e + skew).max(Utc::now()));
+        for chunk in unmatched.chunks(200) {
+            let id_list = chunk
+                .iter()
+                .map(|(_, ev)| format!("'{ev}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let wide_sql = format!(
+                "SELECT event_id FROM {table} WHERE service = 'mazbri-gateway' \
+                 AND timestamp >= toDateTime64('{wide_start}', 9, 'UTC') \
+                 AND timestamp < toDateTime64('{wide_end}', 9, 'UTC') \
+                 AND event_id IN ({id_list}) FORMAT JSONEachRow"
+            );
+            for row in self.ch_query::<Id>(wide_sql).await? {
+                seen_wide.insert(row.event_id);
+            }
+        }
+        for (usage_id, event_id) in unmatched {
+            if seen_wide.contains(&event_id.to_string()) {
                 continue;
             }
             stats.reverse += 1;
@@ -663,8 +770,23 @@ mod tests {
         );
         assert_eq!(
             classify_forward_event(false, Some("processed")),
-            ForwardDisposition::MissingReenqueue
+            ForwardDisposition::OutboxOrphanProcessed
         );
+    }
+
+    #[test]
+    fn reconcile_sql_invariants_cover_done_watermark_pruning_and_orphan_reset() {
+        assert!(SCHEDULE_WATERMARK_SQL.contains("status = 'done'"));
+        assert!(SCHEDULE_UPSERT_SQL.contains("billing_reconcile_runs.status = 'failed'"));
+        assert!(SCHEDULE_UPSERT_SQL.contains("INTERVAL '5 minutes'"));
+        assert!(FORWARD_USAGE_PRUNED_SQL.contains("recorded_at >= $2 AND recorded_at <= $3"));
+        assert!(
+            RESET_ORPHAN_PROCESSED_OUTBOX_SQL
+                .contains("WHERE event_id = $1 AND status = 'processed'")
+        );
+        assert!(RESET_ORPHAN_PROCESSED_OUTBOX_SQL.contains(
+            "NOT EXISTS (SELECT 1 FROM usage_records WHERE event_id = $1 AND recorded_at = $2)"
+        ));
     }
 
     #[test]
@@ -672,5 +794,27 @@ mod tests {
         assert!(RECLAIM_STALE_RUNNING_SQL.contains("WHERE status = 'running'"));
         assert!(RECLAIM_STALE_RUNNING_SQL.contains("INTERVAL '15 minutes'"));
         assert!(RECLAIM_STALE_RUNNING_SQL.contains("SET status = 'requested'"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live PostgreSQL and ClickHouse via MAZBRI_BILLING_TEST_DATABASE_URL / MAZBRI_TEST_CLICKHOUSE_URL"]
+    async fn reconcile_job_l1_l2_l3_closure_end_to_end() {
+        let pg_url = std::env::var("MAZBRI_BILLING_TEST_DATABASE_URL").unwrap_or_else(|_| {
+            "postgres://postgres:postgres@127.0.0.1:5432/mazbri_billing".to_string()
+        });
+        let ch_url = std::env::var("MAZBRI_TEST_CLICKHOUSE_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:8123".to_string());
+        let pool = sqlx::PgPool::connect(&pg_url)
+            .await
+            .expect("connect billing postgres");
+        let cfg = ReconcileConfig {
+            enabled: true,
+            clickhouse_url: ch_url,
+            ..ReconcileConfig::default()
+        };
+        let job = ReconcileJob::new(cfg, pool).expect("construct ReconcileJob");
+        job.tick()
+            .await
+            .expect("run reconcile tick against live PG + CH");
     }
 }

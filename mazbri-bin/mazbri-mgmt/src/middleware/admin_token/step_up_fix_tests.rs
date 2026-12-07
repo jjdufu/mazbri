@@ -76,6 +76,7 @@ fn claims_for(user_id: uuid::Uuid, role: &str, sid: &str, sxp: i64) -> AdminClai
         sid: sid.to_string(),
         sxp: Some(sxp),
         auth_epoch: 0,
+        revoked_epoch: 0,
     }
 }
 
@@ -160,6 +161,7 @@ async fn disable_rotates_refresh_and_rejects_the_old_one() {
             user_id: &user_id.to_string(),
             role: "R_FINANCE",
             auth_epoch: 0,
+            revoked_epoch: 0,
             binding: &binding,
         },
         SECRET,

@@ -3,7 +3,7 @@ use super::{
     TenantProductDetail, Uuid, authorization_detail_from_row, tenant_product_detail_from_row,
 };
 
-fn escape_ilike_pattern(raw: &str) -> String {
+pub(super) fn escape_ilike_pattern(raw: &str) -> String {
     let mut escaped = String::with_capacity(raw.len() + 2);
     escaped.push('%');
     for ch in raw.chars() {
@@ -163,7 +163,10 @@ impl ProductService {
         list_builder.push(" OFFSET ");
         list_builder.push_bind(offset);
         let rows = list_builder.build().fetch_all(&self.db).await?;
-        let authorizations = rows.iter().map(authorization_detail_from_row).collect();
+        let authorizations = rows
+            .iter()
+            .map(authorization_detail_from_row)
+            .collect::<Result<Vec<_>>>()?;
         Ok((authorizations, total))
     }
 
@@ -280,14 +283,12 @@ impl ProductService {
 
         let rows = list_builder.build().fetch_all(&self.db).await?;
         let cache_enabled = self.cache_enabled_lookup.is_enabled(tenant_id).await;
-        let products = rows
-            .iter()
-            .map(|row| {
-                let mut detail = tenant_product_detail_from_row(row);
-                detail.response_cache.enabled = cache_enabled;
-                detail
-            })
-            .collect();
+        let mut products = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut detail = tenant_product_detail_from_row(row)?;
+            detail.response_cache.enabled = cache_enabled;
+            products.push(detail);
+        }
         Ok((products, total))
     }
 }
@@ -324,10 +325,20 @@ mod tests {
         let count_with_q = build_product_tenants_count_query("8000000001", pat.as_deref());
         let list_with_q = build_product_tenants_list_query("8000000001", pat.as_deref(), 10, 20);
         assert!(count_with_q.sql().as_str().contains("t.name ILIKE $2"));
-        assert!(count_with_q.sql().as_str().contains("t.tenant_code ILIKE $3"));
+        assert!(
+            count_with_q
+                .sql()
+                .as_str()
+                .contains("t.tenant_code ILIKE $3")
+        );
         assert!(count_with_q.sql().as_str().contains("t.tenant_id ILIKE $4"));
         assert!(list_with_q.sql().as_str().contains("t.name AS tenant_name"));
-        assert!(list_with_q.sql().as_str().contains("t.enabled AS tenant_enabled"));
+        assert!(
+            list_with_q
+                .sql()
+                .as_str()
+                .contains("t.enabled AS tenant_enabled")
+        );
         assert!(
             list_with_q
                 .sql()

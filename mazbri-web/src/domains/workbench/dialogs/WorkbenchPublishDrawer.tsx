@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   AlertCircle,
@@ -12,6 +12,7 @@ import { fetchProductList } from "@/api/product";
 import type { Product } from "@/types/api/product";
 import { useT } from "@/locales";
 import { copyWithFeedback } from "@/utils/ui/copy-feedback";
+import { showErrorToast } from "@/utils/ui/message-guard";
 import {
   Badge,
   Button,
@@ -65,13 +66,7 @@ function WorkbenchPublishDrawerBody() {
   const [productLoading, setProductLoading] = useState(false);
 
   const gateAllMet = gate.total === 0 || gate.ok === gate.total;
-  const showForce = canForcePublish && form.require_gate && !gateAllMet;
-
-  useEffect(() => {
-    if (!form.require_gate && (form.force_publish || form.force_reason)) {
-      state.updatePublishForm({ force_publish: false, force_reason: "" });
-    }
-  }, [form.require_gate, form.force_publish, form.force_reason, state]);
+  const showForce = canForcePublish && !gateAllMet;
 
   useEffect(() => {
     if (!showForce && (form.force_publish || form.force_reason)) {
@@ -87,6 +82,11 @@ function WorkbenchPublishDrawerBody() {
       .then((res) => {
         if (!cancelled) {
           setProducts(res.products || []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          showErrorToast(t("common.table.fetchFailed"));
         }
       })
       .finally(() => {
@@ -105,7 +105,6 @@ function WorkbenchPublishDrawerBody() {
   const missingAdapterSummary = useMemo<MissingRow[]>(() => {
     const out: MissingRow[] = [];
     endpoints.forEach((ep, i) => {
-      if (ep.gate === false) return;
       const fields = listMissingAdapterFields(ep);
       if (!fields.length) return;
       const id = ep.id || `ep-${i + 1}`;
@@ -549,49 +548,37 @@ function WorkbenchPublishDrawerBody() {
         />
       </FormField>
 
-      <div className="space-y-3 pt-0.5">
-        <SwitchGrid
-          columns={showForce ? 2 : 1}
-          items={[
-            {
-              key: "requireGate",
-              id: "workbench-publish-require-gate",
-              label: t("upstreamConnector.requireGate"),
-              checked: form.require_gate,
-              onCheckedChange: (checked) =>
-                state.updatePublishForm({ require_gate: checked }),
-            },
-            showForce
-              ? {
-                  key: "forcePublish",
-                  id: "workbench-publish-force",
-                  label: t("upstreamConnector.forcePublish"),
-                  tone: "warning",
-                  checked: form.force_publish,
-                  onCheckedChange: (checked) =>
-                    state.updatePublishForm({ force_publish: checked }),
-                }
-              : null,
-          ]}
-        />
+      {showForce && (
+        <div className="space-y-3 pt-0.5">
+          <SwitchGrid
+            columns={1}
+            items={[
+              {
+                key: "forcePublish",
+                id: "workbench-publish-force",
+                label: t("upstreamConnector.forcePublish"),
+                tone: "warning",
+                checked: form.force_publish,
+                onCheckedChange: (checked) =>
+                  state.updatePublishForm({ force_publish: checked }),
+              },
+            ]}
+          />
 
-        {showForce && (
-          <>
-            {form.force_publish && (
-              <FormField label={t("upstreamConnector.forceReason")}>
-                <Textarea
-                  value={form.force_reason}
-                  rows={3}
-                  aria-label={t("upstreamConnector.forceReason")}
-                  onChange={(e) =>
-                    state.updatePublishForm({ force_reason: e.target.value })
-                  }
-                />
-              </FormField>
-            )}
-          </>
-        )}
-      </div>
+          {form.force_publish && (
+            <FormField label={t("upstreamConnector.forceReason")}>
+              <Textarea
+                value={form.force_reason}
+                rows={3}
+                aria-label={t("upstreamConnector.forceReason")}
+                onChange={(e) =>
+                  state.updatePublishForm({ force_reason: e.target.value })
+                }
+              />
+            </FormField>
+          )}
+        </div>
+      )}
     </FormDrawer>
   );
 }

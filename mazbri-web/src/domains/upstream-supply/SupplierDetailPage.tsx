@@ -36,7 +36,7 @@ import {
   Textarea,
   cn,
 } from "@/components/ui";
-import { useT } from "@/locales";
+import { $t, useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
@@ -84,6 +84,8 @@ export function SupplierDetailPage() {
 
   const initialUpstreamUrlRef = useRef("");
   const initialTokenUrlRef = useRef("");
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   const [originClearedKeys, setOriginClearedKeys] = useState<Set<string>>(
     () => new Set(),
   );
@@ -94,23 +96,25 @@ export function SupplierDetailPage() {
     setOriginClearedKeys(new Set());
   }, []);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (options?: { force?: boolean }) => {
     if (!supplierId) return;
     setLoading(true);
     try {
       const data = await fetchSupplierById(supplierId);
       setSupplier(data);
-      const nextForm = supplierToForm(data);
-      setForm(nextForm);
-      setEditBaseline(JSON.stringify(nextForm));
-      captureOriginBaseline(nextForm);
+      if (options?.force || !editingRef.current) {
+        const nextForm = supplierToForm(data);
+        setForm(nextForm);
+        setEditBaseline(JSON.stringify(nextForm));
+        captureOriginBaseline(nextForm);
+      }
     } catch (error) {
       logger.error("Failed to load supplier:", error);
-      showErrorToast(t("supplier.detail.loadFailed"));
+      showErrorToast($t("supplier.detail.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [supplierId, captureOriginBaseline, t]);
+  }, [supplierId, captureOriginBaseline]);
 
   useEffect(() => {
     void loadData();

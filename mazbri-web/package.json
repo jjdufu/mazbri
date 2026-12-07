@@ -5,14 +5,14 @@
   "type": "module",
   "engines": {
     "node": ">=20.19.0",
-    "pnpm": ">=8.8.0"
+    "pnpm": ">=9.0.0"
   },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "build:fast": "vite build",
     "preview": "vite preview",
-    "test": "node --import tsx --test 'src/**/*.test.ts'"
+    "test": "node --import tsx --import ./src/test/setup-dom.ts --test 'src/**/*.test.{ts,tsx}'"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",
@@ -23,7 +23,6 @@
     "@codemirror/state": "^6.6.0",
     "@codemirror/view": "^6.40.0",
     "@lezer/highlight": "^1.2.5",
-    "@tanstack/react-query": "^5.107.1",
     "@tanstack/react-table": "^9.3.1",
     "axios": "^1.12.2",
     "clsx": "^2.1.1",
@@ -31,7 +30,6 @@
     "diff2html": "^3.4.56",
     "dompurify": "^3.3.3",
     "echarts": "^6.1.0",
-    "file-saver": "^2.0.5",
     "lucide-react": "^0.475.0",
     "qrcode.react": "^4.2.0",
     "react": "^19.0.0",
@@ -45,11 +43,11 @@
     "@tailwindcss/vite": "^4.1.14",
     "@types/diff": "^8.0.0",
     "@types/dompurify": "^3.2.0",
-    "@types/file-saver": "^2.0.7",
     "@types/node": "^24.0.5",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "happy-dom": "^21.0.4",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.20.3",
     "typescript": "~5.7.2",

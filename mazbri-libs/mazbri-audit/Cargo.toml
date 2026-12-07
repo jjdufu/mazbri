@@ -27,7 +27,6 @@ base64 = { workspace = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
 zeroize = { workspace = true }
-ed25519-dalek = { workspace = true, features = ["zeroize"] }
 thiserror = { workspace = true }
 
 [lints]

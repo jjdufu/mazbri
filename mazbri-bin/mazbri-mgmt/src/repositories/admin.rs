@@ -25,6 +25,7 @@ pub struct AdminUserFullRow {
     pub login_attempts: i32,
     pub locked_until: Option<DateTime<Utc>>,
     pub auth_epoch: i64,
+    pub revoked_epoch: i64,
 }
 /// 刷新令牌时复核会话所需的账号状态（只读当前值，不含口令哈希）。
 #[derive(Debug, sqlx::FromRow)]
@@ -37,7 +38,9 @@ pub struct AdminSessionStateRow {
     pub password_changed_at: DateTime<Utc>,
     pub mfa_enabled: bool,
     pub mfa_changed_at: Option<DateTime<Utc>>,
+    pub mfa_locked_until: Option<DateTime<Utc>>,
     pub auth_epoch: i64,
+    pub revoked_epoch: i64,
 }
 /// 访问令牌短缓存复核所需的账号状态（不含口令哈希）。
 #[derive(Debug, sqlx::FromRow)]
@@ -46,7 +49,10 @@ pub struct AdminSubjectStateRow {
     pub is_active: bool,
     pub locked_until: Option<DateTime<Utc>>,
     pub force_password_reset: bool,
+    pub password_changed_at: DateTime<Utc>,
+    pub mfa_locked_until: Option<DateTime<Utc>>,
     pub auth_epoch: i64,
+    pub revoked_epoch: i64,
 }
 #[derive(Debug, sqlx::FromRow)]
 pub struct AdminUserPasswordRow {
@@ -58,6 +64,7 @@ pub struct AdminUserPasswordRow {
     pub force_password_reset: bool,
     pub created_at: DateTime<Utc>,
     pub auth_epoch: i64,
+    pub revoked_epoch: i64,
 }
 #[derive(Debug, sqlx::FromRow)]
 pub struct AdminUserBasicRow {
@@ -76,7 +83,7 @@ pub async fn get_admin_user_by_username(
         r"
         SELECT id, username, password_hash, role, is_active, created_at, password_changed_at,
                force_password_reset, mfa_enabled, mfa_required, mfa_locked_until,
-               login_attempts, locked_until, auth_epoch
+               login_attempts, locked_until, auth_epoch, revoked_epoch
         FROM admin_users
         WHERE username = $1
     ",
@@ -155,7 +162,8 @@ pub async fn get_admin_session_state(
     sqlx::query_as::<_, AdminSessionStateRow>(
         r"
         SELECT username, role, is_active, locked_until, force_password_reset,
-               password_changed_at, mfa_enabled, mfa_changed_at, auth_epoch
+               password_changed_at, mfa_enabled, mfa_changed_at, mfa_locked_until,
+               auth_epoch, revoked_epoch
         FROM admin_users
         WHERE id = $1
     ",
@@ -175,7 +183,8 @@ pub async fn get_admin_subject_state(
 ) -> Result<Option<AdminSubjectStateRow>, sqlx::Error> {
     sqlx::query_as::<_, AdminSubjectStateRow>(
         r"
-        SELECT role, is_active, locked_until, force_password_reset, auth_epoch
+        SELECT role, is_active, locked_until, force_password_reset, password_changed_at,
+               mfa_locked_until, auth_epoch, revoked_epoch
         FROM admin_users
         WHERE id = $1
     ",
@@ -193,7 +202,8 @@ pub async fn get_admin_user_by_id(
 ) -> Result<Option<AdminUserPasswordRow>, sqlx::Error> {
     sqlx::query_as::<_, AdminUserPasswordRow>(
         r"
-        SELECT id, username, password_hash, role, is_active, force_password_reset, created_at, auth_epoch
+        SELECT id, username, password_hash, role, is_active, force_password_reset, created_at,
+               auth_epoch, revoked_epoch
         FROM admin_users
         WHERE id = $1
     ",
@@ -349,6 +359,7 @@ pub async fn update_password(
             password_changed_at = NOW(),
             force_password_reset = false,
             auth_epoch = auth_epoch + 1,
+            revoked_epoch = revoked_epoch + 1,
             updated_at = NOW()
         WHERE id = $3
     ";
@@ -382,6 +393,7 @@ pub async fn complete_first_login_password_reset(
             password_changed_at = NOW(),
             force_password_reset = false,
             auth_epoch = auth_epoch + 1,
+            revoked_epoch = revoked_epoch + 1,
             updated_at = NOW()
         WHERE id = $3
           AND force_password_reset = true

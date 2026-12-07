@@ -120,6 +120,7 @@ pub struct FencedChargeItem {
     pub lease_seq: i64,
     pub usage_record_id: i64,
     pub amount: Decimal,
+    pub recorded_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +156,7 @@ pub struct ChargeQueueItem {
     pub error_message: Option<String>,
     pub scheduled_at: DateTime<Utc>,
     pub transaction_id: Option<Uuid>,
+    pub recorded_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     /// 产生该扣费的请求侧 span（W3C traceparent），批量扣费 span 以 link 关联。
     pub trace_parent: Option<String>,

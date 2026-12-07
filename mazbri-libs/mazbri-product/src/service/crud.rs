@@ -229,16 +229,19 @@ impl ProductService {
     where
         F: FnMut(&mut QueryBuilder<Postgres>) -> Result<(), String>,
     {
-        let search_pattern = search.map(|value| format!("%{value}%"));
+        let search_pattern = search
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(super::authorizations::escape_ilike_pattern);
 
         let mut count_builder: QueryBuilder<Postgres> =
             QueryBuilder::new("SELECT COUNT(*) FROM products WHERE 1=1");
         if let Some(ref p) = search_pattern {
             count_builder.push(" AND (name ILIKE ");
             count_builder.push_bind(p.clone());
-            count_builder.push(" OR product_id ILIKE ");
+            count_builder.push(" ESCAPE '\\' OR product_id ILIKE ");
             count_builder.push_bind(p.clone());
-            count_builder.push(")");
+            count_builder.push(" ESCAPE '\\')");
         }
         apply_extra(&mut count_builder).map_err(|e| anyhow::anyhow!(e))?;
         let total: i64 = count_builder.build().fetch_one(&self.db).await?.get(0);
@@ -253,9 +256,9 @@ impl ProductService {
         if let Some(ref p) = search_pattern {
             list_builder.push(" AND (name ILIKE ");
             list_builder.push_bind(p.clone());
-            list_builder.push(" OR product_id ILIKE ");
+            list_builder.push(" ESCAPE '\\' OR product_id ILIKE ");
             list_builder.push_bind(p.clone());
-            list_builder.push(")");
+            list_builder.push(" ESCAPE '\\')");
         }
         apply_extra(&mut list_builder).map_err(|e| anyhow::anyhow!(e))?;
         list_builder.push(" ORDER BY created_at DESC LIMIT ");

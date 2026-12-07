@@ -4,6 +4,7 @@ use tokio::sync::RwLock;
 #[derive(Default)]
 enum ConnectionState {
     #[default]
+    Disconnected,
     WebSocketConnected,
     Polling,
     Reconnecting {
@@ -12,6 +13,7 @@ enum ConnectionState {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionStateView {
+    Disconnected,
     WebSocketConnected,
     Polling,
     Reconnecting { attempt: u32 },
@@ -28,6 +30,7 @@ impl ConnectionManager {
     }
     pub async fn state(&self) -> ConnectionStateView {
         match *self.state.read().await {
+            ConnectionState::Disconnected => ConnectionStateView::Disconnected,
             ConnectionState::WebSocketConnected => ConnectionStateView::WebSocketConnected,
             ConnectionState::Polling => ConnectionStateView::Polling,
             ConnectionState::Reconnecting { attempt } => {
@@ -46,8 +49,17 @@ impl ConnectionManager {
     }
     pub async fn on_disconnect(&self) {
         let mut state = self.state.write().await;
-        if matches!(*state, ConnectionState::WebSocketConnected) {
-            *state = ConnectionState::Reconnecting { attempt: 1 };
+        match *state {
+            ConnectionState::Reconnecting { attempt } => {
+                *state = ConnectionState::Reconnecting {
+                    attempt: attempt.saturating_add(1),
+                };
+            }
+            ConnectionState::Disconnected
+            | ConnectionState::WebSocketConnected
+            | ConnectionState::Polling => {
+                *state = ConnectionState::Reconnecting { attempt: 1 };
+            }
         }
     }
     pub async fn on_ws_connected(&self) {

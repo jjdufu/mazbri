@@ -15,9 +15,10 @@ use axum::{
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn list_subscriptions(
     State(state): State<AppState>,
+    Extension(claims): Extension<AdminClaims>,
     Query(query): Query<svc::CallbackListQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let data = svc::list_subscriptions(
+    let mut data = svc::list_subscriptions(
         &state.db,
         query.q.as_deref(),
         query.filters.as_deref(),
@@ -25,6 +26,10 @@ pub async fn list_subscriptions(
         query.page_size,
     )
     .await?;
+    let projection = crate::middleware::role_projection::RoleDataProjection::for_claims(&claims);
+    for item in &mut data.data {
+        projection.project_callback_url(&mut item.callback_url);
+    }
     Ok(ApiResponse::ok(data))
 }
 /// # Errors
@@ -40,15 +45,22 @@ pub async fn create_subscription(
     if !is_business_admin(&claims) {
         return Err(ApiError::Forbidden);
     }
+    svc::validate_callback_secret_key(&payload.secret_key)?;
+    let keyring = crate::services::root_package::ensure_root_material_keyring_for_write_raw(
+        &state.cert_http_client,
+        &state.cert_service.url,
+        &state.cert_service.token,
+    )
+    .await?;
     let client_ip = extract_client_ip(&headers, Some(addr));
     let user_id = extract_user_id(&claims)?;
     let data = svc::create_subscription(
         &state.db,
         &state.audit,
         state.connector_runtime.ssrf(),
+        &keyring,
         payload,
         user_id,
-        &claims.sub,
         client_ip,
     )
     .await?;
@@ -79,9 +91,10 @@ pub async fn delete_subscription(
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn list_delivery_logs(
     State(state): State<AppState>,
+    Extension(claims): Extension<AdminClaims>,
     Query(query): Query<svc::CallbackListQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let data = svc::list_delivery_logs(
+    let mut data = svc::list_delivery_logs(
         &state.db,
         query.q.as_deref(),
         query.filters.as_deref(),
@@ -89,6 +102,10 @@ pub async fn list_delivery_logs(
         query.page_size,
     )
     .await?;
+    let projection = crate::middleware::role_projection::RoleDataProjection::for_claims(&claims);
+    for item in &mut data.data {
+        projection.project_callback_url(&mut item.callback_url);
+    }
     Ok(ApiResponse::ok(data))
 }
 /// # Errors

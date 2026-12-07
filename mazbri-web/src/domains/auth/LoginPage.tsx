@@ -36,6 +36,7 @@ import {
 import { LanguageEnum } from "@/enums/appEnum";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
+import { useLockScreenStore } from "@/stores/lockscreen";
 import { useMfaStepUpStore } from "@/stores/mfa-step-up";
 import { formatThemeTooltip, useThemeStore } from "@/stores/theme";
 import { useWatermarkStore } from "@/stores/watermark";
@@ -91,6 +92,7 @@ export function LoginPage() {
 
   const setToken = useAuthStore((s) => s.setToken);
   const setLoginStatus = useAuthStore((s) => s.setLoginStatus);
+  const setSessionVerified = useAuthStore((s) => s.setSessionVerified);
   const setUserInfo = useAuthStore((s) => s.setUserInfo);
   const theme = useThemeStore((s) => s.theme);
   const toggleTheme = useThemeStore((s) => s.toggleTheme);
@@ -222,6 +224,8 @@ export function LoginPage() {
       );
       setLoginStatus(true);
       setUserInfo(response.user);
+      setSessionVerified(true);
+      useLockScreenStore.getState().setLocked(false, { broadcast: false });
 
       void useMfaStepUpStore
         .getState()
@@ -247,7 +251,7 @@ export function LoginPage() {
       );
       navigate(target, { replace: true });
     },
-    [navigate, searchParams, setLoginStatus, setToken, setUserInfo, t],
+    [navigate, searchParams, setLoginStatus, setSessionVerified, setToken, setUserInfo, t],
   );
 
   const fetchMfaSetupData = useCallback(

@@ -71,7 +71,11 @@ impl SlotBags {
     /// # Errors
     ///
     /// [`SlotError::Conflict`]。
-    pub fn write_spec(&mut self, spec: &SlotSpec, value: impl Into<String>) -> Result<(), SlotError> {
+    pub fn write_spec(
+        &mut self,
+        spec: &SlotSpec,
+        value: impl Into<String>,
+    ) -> Result<(), SlotError> {
         self.write(spec.location, &spec.name, value.into())
     }
 
@@ -145,12 +149,10 @@ impl SlotBags {
             .ok_or_else(|| SlotError::MissingRole {
                 role: role.to_owned(),
             })?;
-        let value = self
-            .read_spec(spec)
-            .ok_or_else(|| SlotError::EmptyValue {
-                role: role.to_owned(),
-                name: spec.name.clone(),
-            })?;
+        let value = self.read_spec(spec).ok_or_else(|| SlotError::EmptyValue {
+            role: role.to_owned(),
+            name: spec.name.clone(),
+        })?;
         if value.is_empty() {
             return Err(SlotError::EmptyValue {
                 role: role.to_owned(),
@@ -213,7 +215,7 @@ pub fn write_role(
 
 #[cfg(test)]
 mod tests {
-    use super::{role, write_role, SlotBags, SlotError};
+    use super::{SlotBags, SlotError, role, write_role};
     use mazbri_crypto::{SlotLocation, SlotSpec};
 
     fn slots() -> Vec<SlotSpec> {
@@ -248,10 +250,7 @@ mod tests {
         let (spec, val) = bags.read_role(&specs, role::SIGN).unwrap();
         assert_eq!(spec.name, "X-Sign");
         assert_eq!(val, "sig");
-        assert_eq!(
-            bags.read_role(&specs, role::CIPHER).unwrap().1,
-            "ct"
-        );
+        assert_eq!(bags.read_role(&specs, role::CIPHER).unwrap().1, "ct");
 
         let err = bags
             .write(SlotLocation::Header, "X-Sign", "again".into())

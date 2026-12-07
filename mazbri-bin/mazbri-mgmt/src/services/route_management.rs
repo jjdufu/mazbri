@@ -5,7 +5,8 @@ use crate::repositories::route_management as repo;
 use crate::repositories::supplier as supplier_repo;
 use crate::services::ssrf;
 use crate::services::upstream_connector::{
-    guard_channel_origin_pinning, guard_channel_tls_privilege, reject_client_enc_in_channel_config,
+    guard_channel_origin_pinning, guard_privileged_tls_mutation,
+    reject_client_enc_in_channel_config,
 };
 use mazbri_core::{
     mask_channel_config_secrets, merge_channel_config_secrets, upsert_egress_in_channel_config,
@@ -15,6 +16,21 @@ use mazbri_upstream_runtime::SsrfChecker;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 const MAX_PAGE_SIZE: u32 = 100;
+/// 读取平台全局路由版本（供管理台与网关对比落后实例）。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回错误。
+pub async fn get_gateway_route_version(pool: &PgPool) -> Result<serde_json::Value, ApiError> {
+    let row = repo::get_global_route_version(pool)
+        .await
+        .map_err(|e| ApiError::internal(format!("读取路由版本失败: {e}")))?;
+    Ok(serde_json::json!({
+        "version": row.version,
+        "updated_at": row.updated_at,
+    }))
+}
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteRuleListParams {
@@ -419,7 +435,7 @@ pub async fn list_channels(
     params: &ListParams,
 ) -> Result<serde_json::Value, ApiError> {
     let page_size = params.page_size.min(MAX_PAGE_SIZE);
-    let offset = (params.page.saturating_sub(1)) * page_size;
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(params.page, page_size);
     let search_pattern = params
         .q
         .as_ref()
@@ -445,7 +461,7 @@ pub async fn list_channels(
         search_pattern.as_deref(),
         &filters,
         i64::from(page_size),
-        i64::from(offset),
+        offset,
     )
     .await
     .map_err(|e| ApiError::internal(format!("获取通道列表失败: {e}")))?;
@@ -471,7 +487,7 @@ pub async fn create_channel(
 ) -> Result<serde_json::Value, ApiError> {
     reject_client_enc_in_channel_config(&payload.config)?;
     payload.validate()?;
-    guard_channel_tls_privilege(&payload.config, None, is_super_admin)?;
+    guard_privileged_tls_mutation(Some(&payload.config), None, is_super_admin)?;
     let stored_config =
         validate_and_encrypt_channel_config_if_egress(ssrf_checker, &payload.config).await?;
     ensure_supplier_active(pool, payload.supplier_id).await?;
@@ -553,6 +569,7 @@ pub async fn update_channel(args: UpdateChannelArgs<'_>) -> Result<serde_json::V
         .await
         .map_err(|e| ApiError::internal(format!("获取通道失败: {e}")))?
         .ok_or_else(|| ApiError::not_found("channel".to_string(), id_uuid.to_string()))?;
+    guard_privileged_tls_mutation(payload.config.as_ref(), Some(&old.config), is_super_admin)?;
     let mut patched = UpdateChannelRequest {
         supplier_id: payload.supplier_id,
         channel_code: payload.channel_code.clone(),
@@ -566,7 +583,7 @@ pub async fn update_channel(args: UpdateChannelArgs<'_>) -> Result<serde_json::V
     if let Some(ref mut new_cfg) = patched.config {
         guard_channel_origin_pinning(new_cfg, &old.config)?;
         merge_channel_config_secrets(new_cfg, &old.config);
-        guard_channel_tls_privilege(new_cfg, Some(&old.config), is_super_admin)?;
+        guard_privileged_tls_mutation(Some(new_cfg), Some(&old.config), is_super_admin)?;
     }
     patched.validate()?;
     let stored_config = match patched.config.as_ref() {
@@ -614,6 +631,7 @@ pub async fn delete_channel(
     audit: &AuditService,
     id: &str,
     user_id: uuid::Uuid,
+    is_super_admin: bool,
     client_ip: Option<String>,
 ) -> Result<serde_json::Value, ApiError> {
     let id = parse_uuid(id, "channel")?;
@@ -621,6 +639,7 @@ pub async fn delete_channel(
         .await
         .map_err(|e| ApiError::internal(format!("获取通道失败: {e}")))?
         .ok_or_else(|| ApiError::not_found("channel".to_string(), id.to_string()))?;
+    guard_privileged_tls_mutation(None, Some(&old.config), is_super_admin)?;
     let binding_count = repo::count_route_bindings_for_channel(pool, id)
         .await
         .map_err(|e| ApiError::internal(format!("检查路由绑定失败: {e}")))?;
@@ -664,7 +683,7 @@ pub async fn list_route_rules(
     params: &RouteRuleListParams,
 ) -> Result<serde_json::Value, ApiError> {
     let page_size = params.page_size.min(MAX_PAGE_SIZE);
-    let offset = (params.page.saturating_sub(1)) * page_size;
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(params.page, page_size);
     let filters = crate::list_query::parse_and_validate_filters(
         params.filters.as_deref(),
         &crate::list_query::routes_catalog(),
@@ -689,7 +708,7 @@ pub async fn list_route_rules(
             status: params.status.as_deref(),
             filters: &filters,
             page_size: i64::from(page_size),
-            offset: i64::from(offset),
+            offset,
         },
     )
     .await
@@ -716,14 +735,14 @@ pub async fn create_route_rule(
         .map_err(|e| ApiError::internal(format!("Failed to begin transaction: {e}")))?;
 
     let row = sqlx::query_as::<_, repo::RouteRuleRow>(repo::INSERT_ROUTE_RULE_SQL)
-    .bind(payload.tenant_id)
-    .bind(payload.product_id)
-    .bind(payload.priority)
-    .bind(&payload.status)
-    .bind(&payload.metadata)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| ApiError::internal(format!("Failed to create route rule: {e}")))?;
+        .bind(payload.tenant_id)
+        .bind(payload.product_id)
+        .bind(payload.priority)
+        .bind(&payload.status)
+        .bind(&payload.metadata)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to create route rule: {e}")))?;
 
     let switch_cond = serde_json::json!({
         "max_retries": payload.max_retries,
@@ -731,13 +750,13 @@ pub async fn create_route_rule(
     });
 
     sqlx::query_as::<_, repo::RouteChannelBindingRow>(repo::INSERT_ROUTE_BINDING_SQL)
-    .bind(row.id)
-    .bind(payload.channel_id)
-    .bind(1)
-    .bind(&switch_cond)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| ApiError::internal(format!("Failed to bind initial channel: {e}")))?;
+        .bind(row.id)
+        .bind(payload.channel_id)
+        .bind(1)
+        .bind(&switch_cond)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to bind initial channel: {e}")))?;
 
     tx.commit()
         .await
@@ -846,43 +865,78 @@ async fn lock_route_for_switch(
     route_rule_id: uuid::Uuid,
 ) -> Result<(repo::RouteRuleRow, Vec<repo::RouteChannelBindingRow>), ApiError> {
     let old_rule = sqlx::query_as::<_, repo::RouteRuleRow>(repo::LOCK_ROUTE_RULE_SQL)
-    .bind(route_rule_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|e| ApiError::internal(format!("Failed to lock route rule: {e}")))?
-    .ok_or_else(|| ApiError::not_found("route_rule".to_string(), route_rule_id.to_string()))?;
-    let old_bindings = sqlx::query_as::<_, repo::RouteChannelBindingRow>(repo::LOCK_ROUTE_BINDINGS_SQL)
         .bind(route_rule_id)
-        .fetch_all(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| ApiError::internal(
-            format!("Failed to lock route bindings: {e}"),
-        ))?;
+        .map_err(|e| ApiError::internal(format!("Failed to lock route rule: {e}")))?
+        .ok_or_else(|| ApiError::not_found("route_rule".to_string(), route_rule_id.to_string()))?;
+    let old_bindings =
+        sqlx::query_as::<_, repo::RouteChannelBindingRow>(repo::LOCK_ROUTE_BINDINGS_SQL)
+            .bind(route_rule_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| ApiError::internal(format!("Failed to lock route bindings: {e}")))?;
     Ok((old_rule, old_bindings))
 }
 
-/// 紧急切换：选中渠道置首并标记 fail-fast，其余渠道顺延。
+/// 移除非目标渠道 `switch_condition` 中的紧急切流临时键，完整保留其余路由条件字段。
+fn strip_emergency_switch_condition(raw: &serde_json::Value) -> serde_json::Value {
+    let mut cloned = raw.clone();
+    if let Some(obj) = cloned.as_object_mut() {
+        obj.remove("emergency");
+        obj.remove("fail_fast");
+        obj.remove("reason");
+    }
+    cloned
+}
+
+/// 紧急切换两阶段无冲突重排：
+/// 第一阶段将当前规则下所有绑定暂置负序号避开 `UNIQUE(route_rule_id, channel_order)` 冲突；
+/// 第二阶段将目标渠道置为 `1`、其余渠道按原相对顺序紧凑赋值为 `2..=N`，并清除非目标渠道的紧急元数据键。
 async fn apply_emergency_binding_order(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    route_rule_id: uuid::Uuid,
     old_bindings: &[repo::RouteChannelBindingRow],
     payload: &EmergencySwitchRequest,
 ) -> Result<(), ApiError> {
-    for binding in old_bindings {
-        let new_order = if binding.channel_id == payload.channel_id {
-            1
-        } else {
-            binding.channel_order.saturating_add(100)
-        };
-        let switch_condition = if binding.channel_id == payload.channel_id {
-            merge_route_metadata(
+    sqlx::query(
+        "WITH numbered AS (
+             SELECT id, row_number() OVER (ORDER BY channel_order ASC, id ASC) AS rn
+             FROM route_channel_bindings
+             WHERE route_rule_id = $1
+         )
+         UPDATE route_channel_bindings b
+         SET channel_order = -numbered.rn::int
+         FROM numbered
+         WHERE b.id = numbered.id",
+    )
+    .bind(route_rule_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| ApiError::internal(format!("Failed to stage route binding order: {e}")))?;
+
+    let mut ordered: Vec<&repo::RouteChannelBindingRow> = old_bindings.iter().collect();
+    ordered.sort_by_key(|b| (b.channel_order, b.id));
+
+    let mut next_non_target_order: i32 = 2;
+    for binding in ordered {
+        let (new_order, switch_condition) = if binding.channel_id == payload.channel_id {
+            let cond = merge_route_metadata(
                 &binding.switch_condition,
-                &serde_json::json!(
-                    { "emergency" : true, "fail_fast" : true, "reason" : payload.reason
-                    .trim() }
-                ),
-            )
+                &serde_json::json!({
+                    "emergency": true,
+                    "fail_fast": true,
+                    "reason": payload.reason.trim()
+                }),
+            );
+            (1, cond)
         } else {
-            binding.switch_condition.clone()
+            let order = next_non_target_order;
+            next_non_target_order = next_non_target_order.saturating_add(1);
+            (
+                order,
+                strip_emergency_switch_condition(&binding.switch_condition),
+            )
         };
         sqlx::query(
             "UPDATE route_channel_bindings
@@ -930,21 +984,21 @@ pub async fn emergency_switch_route(
         actor_name, "operator_id" : user_id, "switched_at" : chrono::Utc::now(), } }
     );
     let merged_metadata = merge_route_metadata(&old_rule.metadata, &emergency_metadata);
-    let new_rule =
-        sqlx::query_as::<_, repo::RouteRuleRow>(repo::UPDATE_EMERGENCY_ROUTE_RULE_SQL)
-    .bind(route_rule_id)
-    .bind(&merged_metadata)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| ApiError::internal(format!("Failed to update route rule: {e}")))?;
-    apply_emergency_binding_order(&mut tx, &old_bindings, payload).await?;
-    let new_bindings = sqlx::query_as::<_, repo::RouteChannelBindingRow>(
-        repo::SELECT_ROUTE_BINDINGS_BY_RULE_SQL,
-    )
-    .bind(route_rule_id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|e| ApiError::internal(format!("Failed to load updated route bindings: {e}")))?;
+    let new_rule = sqlx::query_as::<_, repo::RouteRuleRow>(repo::UPDATE_EMERGENCY_ROUTE_RULE_SQL)
+        .bind(route_rule_id)
+        .bind(&merged_metadata)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to update route rule: {e}")))?;
+    apply_emergency_binding_order(&mut tx, route_rule_id, &old_bindings, payload).await?;
+    let new_bindings =
+        sqlx::query_as::<_, repo::RouteChannelBindingRow>(repo::SELECT_ROUTE_BINDINGS_BY_RULE_SQL)
+            .bind(route_rule_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| {
+                ApiError::internal(format!("Failed to load updated route bindings: {e}"))
+            })?;
     tx.commit()
         .await
         .map_err(|e| ApiError::internal(format!("Failed to commit emergency switch: {e}")))?;
@@ -1205,5 +1259,26 @@ mod tests {
         assert!(is_unique_violation_code(Some("23505")));
         assert!(!is_unique_violation_code(Some("23503")));
         assert!(!is_unique_violation_code(None));
+    }
+
+    #[test]
+    fn strip_emergency_switch_condition_preserves_routing_fields() {
+        let raw = serde_json::json!({
+            "emergency": true,
+            "fail_fast": true,
+            "reason": "upstream outage",
+            "max_retries": 2,
+            "timeout_ms": 5000,
+            "switch_on_timeout": true,
+            "switch_on_status": [502, 503]
+        });
+        let cleaned = strip_emergency_switch_condition(&raw);
+        assert!(cleaned.get("emergency").is_none());
+        assert!(cleaned.get("fail_fast").is_none());
+        assert!(cleaned.get("reason").is_none());
+        assert_eq!(cleaned["max_retries"], 2);
+        assert_eq!(cleaned["timeout_ms"], 5000);
+        assert_eq!(cleaned["switch_on_timeout"], true);
+        assert_eq!(cleaned["switch_on_status"], serde_json::json!([502, 503]));
     }
 }

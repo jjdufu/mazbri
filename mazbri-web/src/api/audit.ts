@@ -1,6 +1,5 @@
 import request from "@/utils/http";
 import type {
-  AuditLog,
   AuditLogListResponse,
   AuditLogListQuery,
   AuditLogDetail,
@@ -9,26 +8,26 @@ import type { PasswordPolicy } from "@/types/api/settings";
 import { API_BASE_PATH, API_PATHS } from "@/config/api";
 const BASE_PATH = `${API_BASE_PATH}${API_PATHS.AUDIT_LOGS}`;
 const SETTINGS_PATH = `${API_BASE_PATH}${API_PATHS.SETTINGS}`;
-export function fetchAuditLogList(params?: AuditLogListQuery) {
+export function fetchAuditLogList(
+  params?: AuditLogListQuery,
+  signal?: AbortSignal,
+) {
   return request.get<AuditLogListResponse>({
     url: BASE_PATH,
     params,
+    signal,
   });
 }
-export function fetchAuditLogById(id: string) {
+export function fetchAuditLogById(id: string, signal?: AbortSignal) {
   return request.get<AuditLogDetail>({
     url: `${BASE_PATH}/${id}`,
+    signal,
   });
 }
 export function exportAuditLogs(params?: AuditLogListQuery) {
   return request.get<string>({
     url: `${BASE_PATH}/export`,
     params,
-  });
-}
-export function fetchPasswordPolicy() {
-  return request.get<PasswordPolicy>({
-    url: `${SETTINGS_PATH}/password-policy`,
   });
 }
 export interface UpdatePasswordPolicyRequest {

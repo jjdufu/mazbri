@@ -22,7 +22,6 @@ import {
   FormModal,
   Modal,
   NumberInput,
-  SettingRow,
   SettingsSectionCard,
   StatusBadge,
   Textarea,

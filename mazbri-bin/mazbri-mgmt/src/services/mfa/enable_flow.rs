@@ -79,8 +79,8 @@ pub async fn enable(params: EnableParams<'_>) -> axum::response::Response {
     };
     let changed_at =
         chrono::DateTime::from_timestamp(issued_at, 0).unwrap_or_else(chrono::Utc::now);
-    let new_epoch = match commit_voluntary_enable(pool, user_id, step_at, changed_at).await {
-        Ok(epoch) => epoch,
+    let new_epochs = match commit_voluntary_enable(pool, user_id, step_at, changed_at).await {
+        Ok(epochs) => epochs,
         Err(response) => return *response,
     };
     crate::middleware::auth::invalidate_admin_subject_state(redis, user_id).await;
@@ -89,7 +89,7 @@ pub async fn enable(params: EnableParams<'_>) -> axum::response::Response {
         redis,
         audit,
         claims,
-        auth_epoch: new_epoch,
+        epochs: new_epochs,
         jwt_secret,
         access_ttl_fallback,
         old_refresh: &rotation.old_refresh,
@@ -108,7 +108,7 @@ struct FinishEnable<'a> {
     redis: &'a mazbri_core::redis::RedisClient,
     audit: &'a AuditService,
     claims: &'a crate::middleware::auth::AdminClaims,
-    auth_epoch: i64,
+    epochs: crate::middleware::admin_token::SessionEpochs,
     jwt_secret: &'a str,
     access_ttl_fallback: u64,
     old_refresh: &'a crate::middleware::auth::AdminClaims,
@@ -124,7 +124,7 @@ async fn finish_enabled_session(params: FinishEnable<'_>) -> axum::response::Res
     let resigned = match resign_bound_session(
         params.pool,
         params.claims,
-        params.auth_epoch,
+        params.epochs,
         params.jwt_secret,
         params.access_ttl_fallback,
         params.sxp,

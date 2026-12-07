@@ -25,6 +25,10 @@ import type { AdminUser } from "@/types/api/admin";
 import { getRoleLabel } from "@/utils/display-labels";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { isAdminRole } from "@/utils/ops/roles";
 import { logger } from "@/utils/sys/logger";
 import { showSuccessToast } from "@/utils/ui/message-guard";
@@ -72,21 +76,29 @@ export function UserDetailDrawer({
   const [pendingStatus, setPendingStatus] = useState<boolean | null>(null);
   const [confirmMfaOpen, setConfirmMfaOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const detailReq = useAbortableRequest();
 
-  const loadUser = useCallback(async (id: string) => {
-    setLoading(true);
-    try {
-      const detail = await fetchAdminById(id);
-      setUser(detail);
-    } catch (error) {
-      logger.error("Failed to load admin detail:", error);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadUser = useCallback(
+    async (id: string) => {
+      const { signal, isCurrent } = detailReq.begin();
+      setLoading(true);
+      try {
+        const detail = await fetchAdminById(id, signal);
+        if (!isCurrent()) return;
+        setUser(detail);
+      } catch (error) {
+        if (isRequestCancelled(error)) return;
+        logger.error("Failed to load admin detail:", error);
+      } finally {
+        if (isCurrent()) setLoading(false);
+      }
+    },
+    [detailReq],
+  );
 
   useEffect(() => {
     if (!open) {
+      detailReq.abort();
       setEditOpen(false);
       setResetPwOpen(false);
       setChangeSelfPwOpen(false);
@@ -101,7 +113,7 @@ export function UserDetailDrawer({
     if (adminId) {
       void loadUser(adminId);
     }
-  }, [open, adminId, initialAdmin, loadUser]);
+  }, [open, adminId, initialAdmin, loadUser, detailReq]);
 
   const isSuperAdminTarget = user?.role === "R_ADMIN";
   const isSelf = Boolean(user?.id) && user?.id === currentUserId;

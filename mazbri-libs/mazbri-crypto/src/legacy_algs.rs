@@ -338,8 +338,10 @@ pub fn rsa_pkcs1v15_private_encrypt(
     let k = sk.size();
     let em = pkcs1_type1_pad(k, plaintext)?;
     let m = uint_below_modulus(&em, sk.n().as_ref())?;
-    let c = rsa_decrypt(Some(&mut rand::rngs::SysRng), &sk, &m).map_err(|e| CryptoError::OperationFailed {
-        reason: format!("rsa private-encrypt: {e}"),
+    let c = rsa_decrypt(Some(&mut rand::rngs::SysRng), &sk, &m).map_err(|e| {
+        CryptoError::OperationFailed {
+            reason: format!("rsa private-encrypt: {e}"),
+        }
     })?;
     be_pad(&c, k)
 }
@@ -359,10 +361,7 @@ pub fn rsa_pkcs1v15_public_decrypt(
     let k = pk.size();
     if ciphertext.len() != k {
         return Err(CryptoError::InvalidInput {
-            reason: format!(
-                "RSA ciphertext must be {k} bytes, got {}",
-                ciphertext.len()
-            ),
+            reason: format!("RSA ciphertext must be {k} bytes, got {}", ciphertext.len()),
         });
     }
     let c = uint_below_modulus(ciphertext, pk.n().as_ref())?;
@@ -372,4 +371,3 @@ pub fn rsa_pkcs1v15_public_decrypt(
     let em = be_pad(&m, k)?;
     pkcs1_type1_unpad(&em)
 }
-

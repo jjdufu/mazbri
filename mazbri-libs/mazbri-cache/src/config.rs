@@ -38,21 +38,6 @@ impl CacheConfig {
         }
         std::time::Duration::from_secs(self.default_ttl)
     }
-    #[must_use]
-    pub fn should_cache(&self, endpoint: &str) -> bool {
-        if self.api_ttl.contains_key(endpoint) {
-            return true;
-        }
-        for pattern in self.api_ttl.keys() {
-            if pattern.ends_with('*') {
-                let prefix = &pattern[..pattern.len() - 1];
-                if endpoint.starts_with(prefix) {
-                    return true;
-                }
-            }
-        }
-        true
-    }
     /// Returns `true` when `endpoint` matches an explicit non-wildcard path rule in `api_ttl`
     /// (excluding catch-all `"*"` or `"/*"` rules and zero-TTL entries).
     #[must_use]

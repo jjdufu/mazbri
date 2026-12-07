@@ -7,8 +7,8 @@ use crate::services::product as service;
 use axum::{
     Extension, Json,
     extract::{ConnectInfo, Path, Query, State},
-    http::HeaderMap,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
 };
 use mazbri_product::service::TenantProductConfig;
 use serde::Deserialize;
@@ -36,7 +36,7 @@ pub async fn grant_tenant_access(
     let tenant_id =
         match crate::services::tenant::resolve_tenant_id(&state.db, &req.tenant_code).await {
             Ok(uuid) => uuid,
-            Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+            Err(e) => return e.into_response(),
         };
     let Ok(operator_id) = uuid::Uuid::parse_str(&claims.user_id) else {
         return ApiResponse::err(StatusCode::BAD_REQUEST, "Invalid operator ID format");
@@ -76,7 +76,7 @@ pub async fn revoke_tenant_access(
     let tenant_id =
         match crate::services::tenant::resolve_tenant_id(&state.db, &req.tenant_code).await {
             Ok(uuid) => uuid,
-            Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+            Err(e) => return e.into_response(),
         };
     let Ok(operator_id) = uuid::Uuid::parse_str(&claims.user_id) else {
         return ApiResponse::err(StatusCode::BAD_REQUEST, "Invalid operator ID format");
@@ -111,7 +111,7 @@ pub async fn update_tenant_product_config(
     }
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
     let Ok(operator_id) = uuid::Uuid::parse_str(&claims.user_id) else {
         return ApiResponse::err(StatusCode::BAD_REQUEST, "Invalid operator ID format");
@@ -134,13 +134,16 @@ pub async fn update_tenant_product_config(
 
 pub async fn get_tenant_product_config(
     State(state): State<AppState>,
+    Extension(claims): Extension<AdminClaims>,
     Path((code, product_id)): Path<(String, String)>,
 ) -> axum::response::Response {
     let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
         Ok(uuid) => uuid,
-        Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => return e.into_response(),
     };
-    service::get_tenant_product_config(&state.product_service, tenant_id, &product_id).await
+    let projection = crate::middleware::role_projection::RoleDataProjection::for_claims(&claims);
+    service::get_tenant_product_config(&state.product_service, tenant_id, &product_id, projection)
+        .await
 }
 const PRODUCT_TENANTS_MAX_PAGE_SIZE: u32 = 100;
 
@@ -175,8 +178,11 @@ impl ProductTenantsQuery {
     }
 
     #[must_use]
-    pub fn offset(&self) -> u32 {
-        (self.normalized_page() - 1) * self.capped_page_size()
+    pub fn offset(&self) -> u64 {
+        mazbri_core::validation::limits::pagination_offset(
+            self.normalized_page(),
+            self.capped_page_size(),
+        )
     }
 }
 
@@ -189,9 +195,11 @@ pub async fn list_product_tenants(
 }
 pub async fn list_authorizations(
     State(state): State<AppState>,
+    Extension(claims): Extension<AdminClaims>,
     Query(params): Query<ListParams>,
 ) -> axum::response::Response {
-    service::list_authorizations(&state.product_service, &params).await
+    let projection = crate::middleware::role_projection::RoleDataProjection::for_claims(&claims);
+    service::list_authorizations(&state.product_service, &params, projection).await
 }
 
 #[cfg(test)]

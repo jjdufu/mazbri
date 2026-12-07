@@ -318,12 +318,7 @@ mod tests {
             ScopeDecision::Allow
         );
         assert_eq!(
-            check(
-                bypass,
-                "GET",
-                "/authorizations/root/current/materials",
-                &[]
-            ),
+            check(bypass, "GET", "/authorizations/root/current/materials", &[]),
             ScopeDecision::Allow
         );
         assert_eq!(

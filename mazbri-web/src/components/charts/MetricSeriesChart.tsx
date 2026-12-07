@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import type { EChartsCoreOption } from "echarts/core";
 import { useT } from "@/locales";
 import type { MetricSeries } from "@/types/api/monitoring";

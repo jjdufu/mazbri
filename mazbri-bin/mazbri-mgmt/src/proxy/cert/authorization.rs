@@ -94,12 +94,8 @@ pub async fn import_license_proxy(
     if let Some(ip) = extract_client_ip(&headers, Some(addr)) {
         req = req.header("x-forwarded-for", ip);
     }
-    if let Some(admin_id) = headers
-        .get("x-mazbri-admin-id")
-        .and_then(|value| value.to_str().ok())
-    {
-        req = req.header("x-mazbri-admin-id", admin_id);
-    }
+    // 忽略客户端伪造的 x-mazbri-admin-id，强制以已验签令牌中的 claims.user_id 覆盖
+    req = req.header("x-mazbri-admin-id", &claims.user_id);
     req = super::client::forward_request_id(req, &headers);
     req = req.bearer_auth(&config.cert_service_token);
     let form = ReqwestMultipartForm::new().part(

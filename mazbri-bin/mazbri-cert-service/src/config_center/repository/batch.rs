@@ -8,8 +8,7 @@ impl super::super::ConfigRepository {
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn query_by_filters(&self, filters: &BatchFilters) -> ConfigResult<Vec<ConfigEntry>> {
-        let mut builder =
-            sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT * FROM config_entries");
+        let mut builder = sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT * FROM config_entries");
         if let Some(ref service_names) = filters.service_names
             && !service_names.is_empty()
         {

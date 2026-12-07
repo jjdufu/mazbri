@@ -26,6 +26,7 @@ import { useT } from "@/locales";
 import type { Product } from "@/types/api/product";
 import { EMPTY_PLACEHOLDER } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import { fetchAllPages } from "@/utils/paginationFetch";
 import { stripUrlScheme } from "@/utils/sensitive";
 import { showErrorToast, showSuccessToast } from "@/utils/ui/message-guard";
 
@@ -83,8 +84,11 @@ export function UpstreamAccessWizardDrawer({
 
   const loadProducts = useCallback(async () => {
     try {
-      const res = await fetchProductList({ page: 1, page_size: 100 });
-      setProductOptions((res.products ?? []).filter((item) => item.enabled));
+      const items = await fetchAllPages(async (pageNum, size) => {
+        const res = await fetchProductList({ page: pageNum, page_size: size });
+        return { items: res.products ?? [], total: res.pagination?.total };
+      });
+      setProductOptions(items.filter((item) => item.enabled));
     } catch {
       setProductOptions([]);
     }

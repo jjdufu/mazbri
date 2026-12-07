@@ -32,7 +32,7 @@ pub async fn list_admins(
     }
     let page = params.page.max(1);
     let page_size = params.page_size.clamp(1, helpers::MAX_PAGE_SIZE);
-    let offset = (page - 1) * page_size;
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(page, page_size);
     let search_pattern = params
         .q
         .as_ref()
@@ -64,7 +64,7 @@ pub async fn list_admins(
         search_ref,
         &filters,
         i64::from(page_size),
-        i64::from(offset),
+        offset,
     )
     .await
     .map_err(|e| {
@@ -253,6 +253,15 @@ pub fn auth_epoch_should_bump(
     role_changed || mfa_required_changed || force_reset_raised
 }
 
+/// 这次编辑是否会递增安全吊销代 `revoked_epoch`（仅强制改密抬升为 true 时吊销刷新令牌；仅改角色或 `mfa_required` 不递增）。
+#[must_use]
+pub fn revoked_epoch_should_bump(
+    current_force_password_reset: bool,
+    requested_force_password_reset: Option<bool>,
+) -> bool {
+    requested_force_password_reset == Some(true) && !current_force_password_reset
+}
+
 /// # Errors
 ///
 /// 无权限、校验失败或数据库更新失败时返回错误。
@@ -310,6 +319,8 @@ pub async fn update_admin(
         req.mfa_required,
         req.force_password_reset,
     );
+    let bump_revoked_epoch =
+        revoked_epoch_should_bump(current_flags.force_password_reset, req.force_password_reset);
     let lifts_mfa_requirement = current_flags.mfa_required && req.mfa_required == Some(false);
     if lifts_mfa_requirement && !fresh_for_lift {
         return Err(ApiError::validation(
@@ -326,6 +337,7 @@ pub async fn update_admin(
             mfa_required: req.mfa_required,
             force_password_reset: req.force_password_reset,
             bump_epoch,
+            bump_revoked_epoch,
         },
     )
     .await

@@ -6,7 +6,6 @@ use mazbri_core::config::ValidateConfig;
 use parking_lot::RwLock;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
-use std::any::Any;
 use std::sync::Arc;
 pub struct TomlConfigHandler<T> {
     current_config: Arc<RwLock<Option<T>>>,
@@ -45,11 +44,6 @@ fn compute_hash(content: &str) -> String {
 impl<T: DeserializeOwned + Clone + ValidateConfig + Send + Sync + 'static> ConfigHandler
     for TomlConfigHandler<T>
 {
-    fn parse_config(&self, content: &str) -> RegistryResult<Box<dyn Any + Send>> {
-        let config: T = toml::from_str(content)
-            .map_err(|e| RegistryError::ConfigInvalid(format!("TOML 解析失败: {e}")))?;
-        Ok(Box::new(config))
-    }
     async fn validate(&self, content: &str) -> RegistryResult<ValidatedConfig> {
         let config: T = toml::from_str(content)
             .map_err(|e| RegistryError::ConfigInvalid(format!("TOML 解析失败: {e}")))?;

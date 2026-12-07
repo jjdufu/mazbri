@@ -308,16 +308,15 @@ pub async fn list_trace_services(
     State(state): State<AppState>,
     Query(q): Query<DependencyQuery>,
 ) -> Response {
-    let (start, end) = match window(
-        q.start,
-        q.end,
-        DEFAULT_WINDOW_SECS,
-        TRACE_RETENTION_SECS,
-    ) {
+    let (start, end) = match window(q.start, q.end, DEFAULT_WINDOW_SECS, TRACE_RETENTION_SECS) {
         Ok(w) => w,
         Err(e) => return bad_request(e),
     };
-    match state.clickhouse_client.list_trace_services(start, end).await {
+    match state
+        .clickhouse_client
+        .list_trace_services(start, end)
+        .await
+    {
         Ok(services) => Json(services).into_response(),
         Err(e) => failed("trace 服务列表查询失败", &e),
     }

@@ -129,48 +129,6 @@ pub mod mfa {
         rust_i18n::t!("api.mfa.required_setup_needed").to_string()
     }
 }
-pub mod auth {
-    #[must_use]
-    pub fn missing_header() -> String {
-        rust_i18n::t!("api.auth.missing_header").to_string()
-    }
-    #[must_use]
-    pub fn invalid_key() -> String {
-        rust_i18n::t!("api.auth.invalid_key").to_string()
-    }
-    #[must_use]
-    pub fn service_error() -> String {
-        rust_i18n::t!("api.auth.service_error").to_string()
-    }
-    #[must_use]
-    pub fn service_unavailable() -> String {
-        rust_i18n::t!("api.auth.service_unavailable").to_string()
-    }
-    #[must_use]
-    pub fn tenant_not_found() -> String {
-        rust_i18n::t!("api.auth.tenant_not_found").to_string()
-    }
-}
-pub mod rate_limit {
-    #[must_use]
-    pub fn exceeded(seconds: i32) -> String {
-        rust_i18n::t!("api.rate_limit.exceeded", seconds = seconds).to_string()
-    }
-    #[must_use]
-    pub fn denied() -> String {
-        rust_i18n::t!("api.rate_limit.denied").to_string()
-    }
-}
-pub mod error {
-    #[must_use]
-    pub fn tls_required() -> String {
-        rust_i18n::t!("error.tls_required").to_string()
-    }
-    #[must_use]
-    pub fn config_required() -> String {
-        rust_i18n::t!("error.config_required").to_string()
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -183,12 +141,21 @@ mod tests {
         vec![
             ("api.mfa.database_error", mfa::database_error()),
             ("api.mfa.user_not_found", mfa::user_not_found()),
-            ("api.mfa.already_enabled_disable", mfa::already_enabled_disable()),
-            ("api.mfa.server_not_configured", mfa::server_not_configured()),
+            (
+                "api.mfa.already_enabled_disable",
+                mfa::already_enabled_disable(),
+            ),
+            (
+                "api.mfa.server_not_configured",
+                mfa::server_not_configured(),
+            ),
             ("api.mfa.internal_error", mfa::internal_error()),
             ("api.mfa.failed_setup", mfa::failed_setup()),
             ("api.mfa.failed_store", mfa::failed_store()),
-            ("api.mfa.already_enabled_simple", mfa::already_enabled_simple()),
+            (
+                "api.mfa.already_enabled_simple",
+                mfa::already_enabled_simple(),
+            ),
             ("api.mfa.not_setup", mfa::not_setup()),
             ("api.mfa.failed_verify", mfa::failed_verify()),
             ("api.mfa.invalid_totp", mfa::invalid_totp()),
@@ -196,7 +163,10 @@ mod tests {
             ("api.mfa.step_up_required", mfa::step_up_required()),
             ("api.mfa.check_unavailable", mfa::check_unavailable()),
             ("api.mfa.invalid_request", mfa::invalid_request()),
-            ("api.mfa.settings_rebind_warning", mfa::settings_rebind_warning()),
+            (
+                "api.mfa.settings_rebind_warning",
+                mfa::settings_rebind_warning(),
+            ),
             ("api.mfa.failed_enable", mfa::failed_enable()),
             ("api.mfa.enabled_success", mfa::enabled_success()),
             ("api.mfa.not_enabled", mfa::not_enabled()),
@@ -206,22 +176,22 @@ mod tests {
             ("api.mfa.not_enabled_for_user", mfa::not_enabled_for_user()),
             ("api.mfa.locked", mfa::locked()),
             ("api.mfa.invalid_code", mfa::invalid_code()),
-            ("api.mfa.failed_generate_token", mfa::failed_generate_token()),
+            (
+                "api.mfa.failed_generate_token",
+                mfa::failed_generate_token(),
+            ),
             ("api.mfa.failed_backup_codes", mfa::failed_backup_codes()),
             ("api.mfa.failed_update_backup", mfa::failed_update_backup()),
-            ("api.mfa.required_cannot_disable", mfa::required_cannot_disable()),
+            (
+                "api.mfa.required_cannot_disable",
+                mfa::required_cannot_disable(),
+            ),
             ("api.mfa.already_enabled", mfa::already_enabled()),
             ("api.mfa.not_required", mfa::not_required()),
-            ("api.mfa.required_setup_needed", mfa::required_setup_needed()),
-            ("api.auth.missing_header", auth::missing_header()),
-            ("api.auth.invalid_key", auth::invalid_key()),
-            ("api.auth.service_error", auth::service_error()),
-            ("api.auth.service_unavailable", auth::service_unavailable()),
-            ("api.auth.tenant_not_found", auth::tenant_not_found()),
-            ("api.rate_limit.exceeded", rate_limit::exceeded(42)),
-            ("api.rate_limit.denied", rate_limit::denied()),
-            ("error.tls_required", error::tls_required()),
-            ("error.config_required", error::config_required()),
+            (
+                "api.mfa.required_setup_needed",
+                mfa::required_setup_needed(),
+            ),
         ]
     }
 
@@ -246,23 +216,6 @@ mod tests {
             assert_ne!(en_val, key, "{key} fell back to raw key in en-US");
             assert_ne!(zh_val, en_val, "{key} identical between zh-CN and en-US");
         }
-
-        assert!(
-            en.iter()
-                .find(|(k, _)| *k == "api.rate_limit.exceeded")
-                .expect("exceeded")
-                .1
-                .contains("42"),
-            "en-US rate_limit::exceeded did not interpolate seconds: {en:?}"
-        );
-        assert!(
-            zh.iter()
-                .find(|(k, _)| *k == "api.rate_limit.exceeded")
-                .expect("exceeded")
-                .1
-                .contains("42"),
-            "zh-CN rate_limit::exceeded did not interpolate seconds: {zh:?}"
-        );
 
         rust_i18n::set_locale("zh-CN");
     }

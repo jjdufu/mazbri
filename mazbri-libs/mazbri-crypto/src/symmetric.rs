@@ -127,27 +127,28 @@ fn expect_raw_key(key: &KeyRef, expected_len: usize) -> Result<&[u8], CryptoErro
 fn expect_iv(iv: &[u8]) -> Result<&[u8], CryptoError> {
     if iv.len() != AES_BLOCK_LEN {
         return Err(CryptoError::InvalidNonce {
-            reason: format!("AES IV/nonce must be {AES_BLOCK_LEN} bytes, got {}", iv.len()),
+            reason: format!(
+                "AES IV/nonce must be {AES_BLOCK_LEN} bytes, got {}",
+                iv.len()
+            ),
         });
     }
     Ok(iv)
 }
 
 fn encrypt_cbc_128(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let encryptor = CbcEncryptor::<Aes128>::new_from_slices(key, iv).map_err(|_| {
-        CryptoError::InvalidKey {
+    let encryptor =
+        CbcEncryptor::<Aes128>::new_from_slices(key, iv).map_err(|_| CryptoError::InvalidKey {
             reason: "aes-128-cbc key/iv init failed".to_owned(),
-        }
-    })?;
+        })?;
     Ok(encryptor.encrypt_padded_vec::<Pkcs7>(plaintext))
 }
 
 fn decrypt_cbc_128(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let decryptor = CbcDecryptor::<Aes128>::new_from_slices(key, iv).map_err(|_| {
-        CryptoError::InvalidKey {
+    let decryptor =
+        CbcDecryptor::<Aes128>::new_from_slices(key, iv).map_err(|_| CryptoError::InvalidKey {
             reason: "aes-128-cbc key/iv init failed".to_owned(),
-        }
-    })?;
+        })?;
     decryptor
         .decrypt_padded_vec::<Pkcs7>(ciphertext)
         .map_err(|_| CryptoError::InvalidInput {
@@ -156,20 +157,18 @@ fn decrypt_cbc_128(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, 
 }
 
 fn encrypt_cbc_256(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let encryptor = CbcEncryptor::<Aes256>::new_from_slices(key, iv).map_err(|_| {
-        CryptoError::InvalidKey {
+    let encryptor =
+        CbcEncryptor::<Aes256>::new_from_slices(key, iv).map_err(|_| CryptoError::InvalidKey {
             reason: "aes-256-cbc key/iv init failed".to_owned(),
-        }
-    })?;
+        })?;
     Ok(encryptor.encrypt_padded_vec::<Pkcs7>(plaintext))
 }
 
 fn decrypt_cbc_256(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let decryptor = CbcDecryptor::<Aes256>::new_from_slices(key, iv).map_err(|_| {
-        CryptoError::InvalidKey {
+    let decryptor =
+        CbcDecryptor::<Aes256>::new_from_slices(key, iv).map_err(|_| CryptoError::InvalidKey {
             reason: "aes-256-cbc key/iv init failed".to_owned(),
-        }
-    })?;
+        })?;
     decryptor
         .decrypt_padded_vec::<Pkcs7>(ciphertext)
         .map_err(|_| CryptoError::InvalidInput {
@@ -179,22 +178,20 @@ fn decrypt_cbc_256(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, 
 
 fn apply_ctr_128(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let mut out = data.to_vec();
-    let mut cipher = Ctr128BE::<Aes128>::new_from_slices(key, iv).map_err(|_| {
-        CryptoError::InvalidKey {
+    let mut cipher =
+        Ctr128BE::<Aes128>::new_from_slices(key, iv).map_err(|_| CryptoError::InvalidKey {
             reason: "aes-128-ctr key/iv init failed".to_owned(),
-        }
-    })?;
+        })?;
     cipher.apply_keystream(&mut out);
     Ok(out)
 }
 
 fn apply_ctr_256(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let mut out = data.to_vec();
-    let mut cipher = Ctr128BE::<Aes256>::new_from_slices(key, iv).map_err(|_| {
-        CryptoError::InvalidKey {
+    let mut cipher =
+        Ctr128BE::<Aes256>::new_from_slices(key, iv).map_err(|_| CryptoError::InvalidKey {
             reason: "aes-256-ctr key/iv init failed".to_owned(),
-        }
-    })?;
+        })?;
     cipher.apply_keystream(&mut out);
     Ok(out)
 }
@@ -340,12 +337,7 @@ pub fn decrypt_cfb(
 }
 
 impl BlockCipher for SymmetricAlgorithm {
-    fn encrypt(
-        &self,
-        key: &KeyRef,
-        iv: &[u8],
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
+    fn encrypt(&self, key: &KeyRef, iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let key_bytes = expect_raw_key(key, self.key_len())?;
         let iv = expect_iv(iv)?;
         match self {
@@ -358,12 +350,7 @@ impl BlockCipher for SymmetricAlgorithm {
         }
     }
 
-    fn decrypt(
-        &self,
-        key: &KeyRef,
-        iv: &[u8],
-        ciphertext: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
+    fn decrypt(&self, key: &KeyRef, iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let key_bytes = expect_raw_key(key, self.key_len())?;
         let iv = expect_iv(iv)?;
         match self {

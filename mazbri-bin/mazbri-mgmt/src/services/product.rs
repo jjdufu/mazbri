@@ -22,7 +22,7 @@ pub async fn list_products(
 ) -> axum::response::Response {
     let search = params.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let page_size = params.capped_page_size().max(1);
-    let offset = (params.page.saturating_sub(1)) * page_size;
+    let offset = mazbri_core::validation::limits::pagination_offset_i64(params.page, page_size);
     let filters = match crate::list_query::parse_and_validate_filters(
         params.filters.as_deref(),
         &crate::list_query::products_catalog(),
@@ -34,7 +34,7 @@ pub async fn list_products(
         }
     };
     match product_service
-        .list_products_page(search, i64::from(page_size), i64::from(offset), |qb| {
+        .list_products_page(search, i64::from(page_size), offset, |qb| {
             crate::list_query::apply_pg_filters(qb, &filters).map_err(|e| e.message)
         })
         .await
@@ -60,10 +60,11 @@ pub async fn list_products(
 pub async fn list_authorizations(
     product_service: &mazbri_product::ProductService,
     params: &ListParams,
+    projection: crate::middleware::role_projection::RoleDataProjection,
 ) -> axum::response::Response {
     let search = params.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let page_size = params.capped_page_size().max(1);
-    let offset = (params.page.saturating_sub(1)) * page_size;
+    let offset = params.offset();
     let filters = match crate::list_query::parse_and_validate_filters(
         params.filters.as_deref(),
         &crate::list_query::authorizations_catalog(),
@@ -75,9 +76,12 @@ pub async fn list_authorizations(
         }
     };
     match product_service
-        .list_authorizations_page(search, i64::from(page_size), i64::from(offset), |qb| {
-            crate::list_query::apply_pg_filters(qb, &filters).map_err(|e| e.message)
-        })
+        .list_authorizations_page(
+            search,
+            i64::from(page_size),
+            i64::try_from(offset).unwrap_or(i64::MAX),
+            |qb| crate::list_query::apply_pg_filters(qb, &filters).map_err(|e| e.message),
+        )
         .await
     {
         Ok((page, total)) => {
@@ -85,12 +89,13 @@ pub async fn list_authorizations(
             let total_pages = mazbri_core::num::f64_to_u64(
                 (mazbri_core::num::u64_to_f64(total) / f64::from(page_size)).ceil(),
             );
-            crate::response::ApiResponse::ok(serde_json::json!(
+            let mut body = serde_json::json!(
                 { "authorizations" : page, "pagination" : { "page" : params.page,
                 "page_size" : page_size, "total" : total, "total_pages" :
                 total_pages, } }
-            ))
-            .into_response()
+            );
+            projection.project_pricing_value(&mut body);
+            crate::response::ApiResponse::ok(body).into_response()
         }
         Err(e) => crate::response::ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -490,19 +495,23 @@ pub async fn get_tenant_product_config(
     product_service: &mazbri_product::ProductService,
     tenant_id: uuid::Uuid,
     product_id: &str,
+    projection: crate::middleware::role_projection::RoleDataProjection,
 ) -> axum::response::Response {
     match product_service
         .get_tenant_product_config(tenant_id, product_id)
         .await
     {
-        Ok(Some(product)) => crate::response::ApiResponse::ok(serde_json::json!(
-            { "product_id" : product.product_id, "product_code" : product
-            .product_code, "product_name" : product.product_name,
-            "description" : product.description, "enabled" : product.enabled,
-            "cb_pro_enabled" : product.cb_pro_enabled, "config" : product.config,
-            "created_at" : product.created_at, "updated_at" : product.updated_at, }
-        ))
-        .into_response(),
+        Ok(Some(product)) => {
+            let mut body = serde_json::json!(
+                { "product_id" : product.product_id, "product_code" : product
+                .product_code, "product_name" : product.product_name,
+                "description" : product.description, "enabled" : product.enabled,
+                "cb_pro_enabled" : product.cb_pro_enabled, "config" : product.config,
+                "created_at" : product.created_at, "updated_at" : product.updated_at, }
+            );
+            projection.project_pricing_value(&mut body);
+            crate::response::ApiResponse::ok(body).into_response()
+        }
         Ok(None) => crate::response::ApiResponse::err(
             StatusCode::NOT_FOUND,
             "Tenant product access not found",
@@ -526,7 +535,7 @@ pub async fn list_product_tenants(
             product_id,
             params.q.as_deref(),
             i64::from(page_size),
-            i64::from(offset),
+            i64::try_from(offset).unwrap_or(mazbri_core::validation::limits::MAX_OFFSET_I64),
         )
         .await
     {
@@ -556,6 +565,7 @@ pub async fn list_tenant_products(
     tenant_code: &str,
     params: &ListParams,
     can_write: bool,
+    projection: crate::middleware::role_projection::RoleDataProjection,
 ) -> axum::response::Response {
     let page_size = params.capped_page_size();
     let offset = params.offset();
@@ -564,7 +574,7 @@ pub async fn list_tenant_products(
             tenant_id,
             params.q.as_deref(),
             i64::from(page_size),
-            i64::from(offset),
+            i64::try_from(offset).unwrap_or(i64::MAX),
         )
         .await
     {
@@ -586,12 +596,13 @@ pub async fn list_tenant_products(
             } else {
                 total_u64.div_ceil(u64::from(page_size))
             };
-            crate::response::ApiResponse::ok(serde_json::json!(
+            let mut body = serde_json::json!(
                 { "tenant_code" : tenant_code, "products" : page_json, "pagination" : { "page" : params.page.max(1),
                 "page_size" : page_size, "total" : total_u64, "total_pages" :
                 total_pages, }, "actions" : { "grant" : can_write, "revoke" : can_write } }
-            ))
-            .into_response()
+            );
+            projection.project_pricing_value(&mut body);
+            crate::response::ApiResponse::ok(body).into_response()
         }
         Err(e) => crate::response::ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -629,12 +640,24 @@ pub async fn get_tenant_account(
     match repo::get_tenant_account(billing_db, tenant_id).await {
         Ok(Some(account)) => {
             let can_refund = can_write && account.balance > Decimal::ZERO;
-            account_response(&account, &tenant_code, &tenant_id_str, can_write, can_refund)
+            account_response(
+                &account,
+                &tenant_code,
+                &tenant_id_str,
+                can_write,
+                can_refund,
+            )
         }
         Ok(None) => match repo::create_tenant_account(billing_db, tenant_id).await {
             Ok(account) => {
                 let can_refund = can_write && account.balance > Decimal::ZERO;
-                account_response(&account, &tenant_code, &tenant_id_str, can_write, can_refund)
+                account_response(
+                    &account,
+                    &tenant_code,
+                    &tenant_id_str,
+                    can_write,
+                    can_refund,
+                )
             }
             Err(e) => crate::response::ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -883,26 +906,23 @@ pub async fn list_tenant_transactions(
     )
     .await
     {
-        Ok(rows) => {
-            let mut transactions = Vec::new();
-            let mut total = 0u64;
-            for row in &rows {
-                if total == 0 {
-                    total = u64::try_from(row.total_count.max(0)).unwrap_or(0);
-                }
-                transactions.push(Transaction {
+        Ok((rows, total_count)) => {
+            let total = u64::try_from(total_count.max(0)).unwrap_or(0);
+            let transactions: Vec<Transaction> = rows
+                .into_iter()
+                .map(|row| Transaction {
                     id: row.id,
-                    transaction_type: row.transaction_type.clone(),
+                    transaction_type: row.transaction_type,
                     amount: row.amount.to_string(),
                     balance_before: row.balance_before.to_string(),
                     balance_after: row.balance_after.to_string(),
-                    description: row.description.clone(),
-                    payment_method: row.payment_method.clone(),
+                    description: row.description,
+                    payment_method: row.payment_method,
                     operator_id: row.operator_id,
-                    operator_name: row.operator_name.clone(),
+                    operator_name: row.operator_name,
                     created_at: row.created_at,
-                });
-            }
+                })
+                .collect();
             let total_pages = if total == 0 {
                 0
             } else {

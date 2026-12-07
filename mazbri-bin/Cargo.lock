@@ -2371,6 +2371,7 @@ dependencies = [
  "lettre",
  "mazbri-admin",
  "mazbri-core",
+ "mazbri-service",
  "moka",
  "prometheus",
  "reqwest",
@@ -2393,7 +2394,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
- "ed25519-dalek",
  "hex",
  "hkdf",
  "hmac 0.13.0",
@@ -2437,6 +2437,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2453,6 +2454,7 @@ dependencies = [
  "mazbri-rpc",
  "mazbri-service",
  "mazbri-tls",
+ "moka",
  "serde",
  "sqlx",
  "tarpc",
@@ -2564,9 +2566,8 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dashmap",
- "lru",
- "mazbri-auth",
  "mazbri-core",
+ "moka",
  "prometheus",
  "serde",
  "serde_json",
@@ -2604,6 +2605,7 @@ name = "mazbri-callback"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "chrono",
  "hex",
  "hmac 0.13.0",
@@ -2711,6 +2713,7 @@ name = "mazbri-cert-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arc-swap",
  "axum",
  "base64 0.23.1",
  "chrono",
@@ -2731,6 +2734,7 @@ dependencies = [
  "prometheus",
  "rand 0.10.1",
  "rcgen",
+ "reqwest",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2856,12 +2860,12 @@ dependencies = [
  "hex",
  "http",
  "http-body",
+ "hyper-util",
  "ipnetwork",
  "jsonwebtoken",
  "mazbri-admin",
  "mazbri-auth",
  "mazbri-billing",
- "mazbri-cache",
  "mazbri-callback",
  "mazbri-core",
  "mazbri-product",
@@ -2925,7 +2929,7 @@ dependencies = [
  "mazbri-audit",
  "mazbri-auth",
  "mazbri-billing",
- "mazbri-cache",
+ "mazbri-callback",
  "mazbri-core",
  "mazbri-crypto",
  "mazbri-i18n",
@@ -2968,8 +2972,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "mazbri-auth",
- "mazbri-core",
  "moka",
  "serde",
  "serde_json",
@@ -3017,6 +3019,7 @@ dependencies = [
  "hostname",
  "mazbri-core",
  "mazbri-rpc",
+ "mazbri-tls",
  "parking_lot",
  "rand 0.10.1",
  "reqwest",
@@ -3038,6 +3041,7 @@ dependencies = [
  "rand 0.10.1",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -3154,6 +3158,7 @@ dependencies = [
  "tracing",
  "url",
  "urlencoding",
+ "webpki-roots",
 ]
 
 [[package]]

@@ -1,11 +1,9 @@
 pub mod alerting;
 pub mod anomaly;
-pub mod call_semantics;
 pub mod clickhouse;
 pub mod config;
 pub mod error;
 pub mod greptimedb;
-pub mod list_query;
 pub mod log_writer_metrics;
 pub mod metrics;
 pub mod models;

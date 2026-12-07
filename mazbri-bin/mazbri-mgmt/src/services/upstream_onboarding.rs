@@ -444,7 +444,13 @@ async fn prepare(
         tenant_id: req.route.tenant_id,
         priority: req.route.priority,
         weight: req.route.weight,
-        version_tag: req.route.version_tag.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        version_tag: req
+            .route
+            .version_tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         switch_condition,
         auth_tenant_ids: req.authorization.tenant_ids.clone(),
         auth_enabled: req.authorization.enabled,

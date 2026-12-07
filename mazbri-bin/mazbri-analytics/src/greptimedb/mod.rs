@@ -14,8 +14,6 @@ pub use metrics::{
     ServiceNodeInstance, TrafficKpis, default_service_targets, resolve_timeseries_step,
 };
 pub use sanitization::{
-    SanitizationError, sanitize_identifier_value, sanitize_like_value, sanitize_uuid_value,
-    validate_identifier_param, validate_like_param, validate_numeric_param,
-    validate_timestamp_param, validate_uuid_param,
+    SanitizationError, validate_like_param, validate_numeric_param, validate_uuid_param,
 };
 pub use types::*;

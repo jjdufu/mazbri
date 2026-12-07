@@ -63,7 +63,6 @@ export interface PublishFormState {
   supplier_code: string;
   supplier_name: string;
   product_id: string;
-  require_gate: boolean;
   force_publish: boolean;
   force_reason: string;
   comment: string;

@@ -3,7 +3,7 @@ use mazbri_core::metrics::RpcMetricsChannel;
 use mazbri_core::{CoreError, DEFAULT_RETRY_CONFIG, retry_rpc};
 use mazbri_rpc::{
     CBProServiceClient, CBProServiceRequest, CBProServiceResponse, FallbackRequest,
-    FallbackResponse, FallbackSource, RpcError, StoreRequest, StoreResponse,
+    FallbackResponse, FallbackSource, RpcError,
 };
 use mazbri_tls::ManagedCertHandle;
 use std::sync::Arc;
@@ -126,46 +126,6 @@ impl CBProClient {
                     data: None,
                     source: FallbackSource::None,
                     age_secs: None,
-                    error: Some(RpcError::ServiceUnavailable {
-                        service: mazbri_core::ServiceName::Cbpro.as_str().into(),
-                        message: format!("CBPro connection failed: {error}"),
-                    }),
-                }
-            }
-        }
-    }
-
-    pub async fn store_response(&self, request: StoreRequest) -> StoreResponse {
-        match self.get_client().await {
-            Ok(client) => {
-                let rpc_result = retry_rpc(&DEFAULT_RETRY_CONFIG, || {
-                    let c = client.clone();
-                    let r = request.clone();
-                    let ctx = self.rpc_context();
-                    async move { c.store_response(ctx, r).await }
-                })
-                .await;
-                match rpc_result {
-                    Ok(response) => response,
-                    Err(error) => {
-                        self.evict_client().await;
-                        warn!(error = %error, "CBPro store_response failed; evicted cached client");
-                        StoreResponse {
-                            success: false,
-                            cache_key: String::new(),
-                            error: Some(RpcError::ServiceUnavailable {
-                                service: mazbri_core::ServiceName::Cbpro.as_str().into(),
-                                message: format!("CBPro service error: {error}"),
-                            }),
-                        }
-                    }
-                }
-            }
-            Err(error) => {
-                warn!(error = %error, "Failed to connect to CBPro service");
-                StoreResponse {
-                    success: false,
-                    cache_key: String::new(),
                     error: Some(RpcError::ServiceUnavailable {
                         service: mazbri_core::ServiceName::Cbpro.as_str().into(),
                         message: format!("CBPro connection failed: {error}"),

@@ -33,10 +33,7 @@ pub(crate) fn profile_with_slots(
 }
 
 /// 缺槽位时按适配器惯例补齐（envelope/json → JSON `cipher`/`sign`/`iv`；`sign_form` → form）。
-pub(crate) fn ensure_profile_slots(
-    profile: &mut UpstreamCryptoProfile,
-    form_style: bool,
-) {
+pub(crate) fn ensure_profile_slots(profile: &mut UpstreamCryptoProfile, form_style: bool) {
     if !profile.slots.is_empty() {
         return;
     }
@@ -113,9 +110,8 @@ fn derive_canon_fields_from_body(
         CanonStyle::SortedKv | CanonStyle::Concat => {}
         _ => return Ok(Vec::new()),
     }
-    let value: Value = serde_json::from_slice(body).map_err(|e| {
-        ExecuteError::AdapterFailed(format!("crypto canon from json body: {e}"))
-    })?;
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|e| ExecuteError::AdapterFailed(format!("crypto canon from json body: {e}")))?;
     let obj = value.as_object().ok_or_else(|| {
         ExecuteError::AdapterFailed("crypto sorted_kv/concat 需要 JSON 对象 body".into())
     })?;
@@ -288,7 +284,10 @@ pub(crate) fn open_response_body_strict(
     let open_profile = profile_for_response_open(profile);
     let derived;
     let fields: &[(String, String)] = if canon_fields.is_empty() {
-        if matches!(open_profile.canon, CanonStyle::SortedKv | CanonStyle::Concat) {
+        if matches!(
+            open_profile.canon,
+            CanonStyle::SortedKv | CanonStyle::Concat
+        ) {
             derived = derive_canon_fields_from_body(body, &open_profile)?;
             derived.as_slice()
         } else {
@@ -328,17 +327,23 @@ pub(crate) fn verify_signed_object_strict(
         .slots
         .iter()
         .find(|s| s.role == crate::slots::role::SIGN);
-    let (sign_location, sign_name) = sign_spec.map_or(
-        (SlotLocation::Json, "sign"),
-        |s| (s.location, s.name.as_str()),
-    );
+    let (sign_location, sign_name) = sign_spec.map_or((SlotLocation::Json, "sign"), |s| {
+        (s.location, s.name.as_str())
+    });
     let sig = match sign_location {
         SlotLocation::Header => headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(sign_name))
             .map(|(_, v)| v.clone())
-            .or_else(|| map.get(sign_name).and_then(Value::as_str).map(str::to_owned)),
-        _ => map.get(sign_name).and_then(Value::as_str).map(str::to_owned),
+            .or_else(|| {
+                map.get(sign_name)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            }),
+        _ => map
+            .get(sign_name)
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     }
     .filter(|s| !s.is_empty())
     .ok_or_else(|| {
@@ -426,16 +431,9 @@ mod tests {
             ..PipelineKeys::empty()
         };
         let raw = br#"{"payload":"plain-upstream-field","code":0}"#;
-        let out = open_response_body_strict(
-            raw,
-            &HashMap::new(),
-            &profile,
-            &keys,
-            &registry,
-            &[],
-            false,
-        )
-        .expect("passthrough when response crypto disabled");
+        let out =
+            open_response_body_strict(raw, &HashMap::new(), &profile, &keys, &registry, &[], false)
+                .expect("passthrough when response crypto disabled");
         assert_eq!(out, raw);
     }
 
@@ -487,20 +485,10 @@ mod tests {
 
         let sealed = seal_body(body, &profile, &keys, &registry, &[], false).expect("seal");
         let mut resp_headers = HashMap::new();
-        resp_headers.insert(
-            "x-sign".to_owned(),
-            sealed.slots.headers["X-Sign"].clone(),
-        );
-        let verified = open_response_body_strict(
-            body,
-            &resp_headers,
-            &profile,
-            &keys,
-            &registry,
-            &[],
-            false,
-        )
-        .expect("valid header signature");
+        resp_headers.insert("x-sign".to_owned(), sealed.slots.headers["X-Sign"].clone());
+        let verified =
+            open_response_body_strict(body, &resp_headers, &profile, &keys, &registry, &[], false)
+                .expect("valid header signature");
         assert_eq!(verified, body);
     }
 }

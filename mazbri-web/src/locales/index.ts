@@ -1,22 +1,50 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { LanguageEnum } from "@/enums/appEnum";
 import { useLocaleStore } from "@/stores/locale";
-import enMessages from "./langs/en.json";
 import zhMessages from "./langs/zh.json";
 
 type MessageDict = Record<string, unknown>;
 
-const dictionaries: Record<LanguageEnum, MessageDict> = {
+const dictionaries: Partial<Record<LanguageEnum, MessageDict>> = {
   [LanguageEnum.ZH]: zhMessages as MessageDict,
-  [LanguageEnum.EN]: enMessages as MessageDict,
 };
+
+let enLoadPromise: Promise<void> | null = null;
+
+function ensureLocaleLoaded(locale: LanguageEnum): Promise<void> {
+  if (locale === LanguageEnum.ZH || dictionaries[locale]) {
+    return Promise.resolve();
+  }
+  if (!enLoadPromise) {
+    enLoadPromise = import("./langs/en.json")
+      .then((mod) => {
+        dictionaries[LanguageEnum.EN] = (mod.default ?? mod) as MessageDict;
+        useLocaleStore.getState().bumpDictVersion();
+      })
+      .catch(() => {
+        enLoadPromise = null;
+      });
+  }
+  return enLoadPromise;
+}
+
+if (useLocaleStore.getState().locale === LanguageEnum.EN) {
+  void ensureLocaleLoaded(LanguageEnum.EN);
+}
+
+useLocaleStore.subscribe((state) => {
+  if (state.locale === LanguageEnum.EN && !dictionaries[LanguageEnum.EN]) {
+    void ensureLocaleLoaded(LanguageEnum.EN);
+  }
+});
 
 export const languageOptions = [
   { value: LanguageEnum.ZH, labelKey: "common.languages.zh" },
   { value: LanguageEnum.EN, labelKey: "common.languages.en" },
 ] as const;
 
-function resolvePath(dict: MessageDict, key: string): string | undefined {
+function resolvePath(dict: MessageDict | undefined, key: string): string | undefined {
+  if (!dict) return undefined;
   let cursor: unknown = dict;
   for (const part of key.split(".")) {
     if (cursor && typeof cursor === "object" && !Array.isArray(cursor)) {
@@ -45,7 +73,7 @@ export function translate(
   key: string,
   named?: Record<string, unknown>,
 ): string {
-  const primary = resolvePath(dictionaries[locale] ?? dictionaries[LanguageEnum.ZH], key);
+  const primary = resolvePath(dictionaries[locale], key);
   const resolved =
     primary ?? resolvePath(dictionaries[LanguageEnum.ZH], key) ?? key;
   return interpolate(resolved, named);
@@ -63,18 +91,29 @@ export function getLocale(): LanguageEnum {
 }
 
 export function setLocale(locale: LanguageEnum): void {
+  void ensureLocaleLoaded(locale);
   useLocaleStore.getState().setLocale(locale);
 }
 
 /** Reactive React hook for hot-switching zh/en without page reload (U4). */
 export function useT() {
   const locale = useLocaleStore((s) => s.locale);
+  const dictVersion = useLocaleStore((s) => s.dictVersion);
   const setLocaleFn = useLocaleStore((s) => s.setLocale);
   const toggleLocale = useLocaleStore((s) => s.toggleLocale);
+
+  useEffect(() => {
+    if (locale !== LanguageEnum.ZH && !dictionaries[locale]) {
+      void ensureLocaleLoaded(locale);
+    }
+  }, [locale]);
+
   const boundT = useCallback(
-    (key: string, named?: Record<string, unknown>) =>
-      translate(locale, key, named),
-    [locale],
+    (key: string, named?: Record<string, unknown>) => {
+      void dictVersion;
+      return translate(locale, key, named);
+    },
+    [locale, dictVersion],
   );
   return {
     t: boundT,
@@ -89,7 +128,7 @@ export function mergeLocaleMessages(
   locale: LanguageEnum,
   extra: MessageDict,
 ): void {
-  const target = dictionaries[locale];
+  const target = (dictionaries[locale] ??= {});
   const merge = (dst: MessageDict, src: MessageDict) => {
     for (const [k, v] of Object.entries(src)) {
       if (

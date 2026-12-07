@@ -179,7 +179,10 @@ mod tests {
         assert!(!rt.contains_key("billing_pipeline"));
         assert!(!rt.contains_key("cert_min_expiry_days"));
         assert_eq!(body["window"]["lookback_secs"], 3600, "时间窗原样保留");
-        assert_eq!(body["components"][0]["key"], "redis", "组件健康对所有角色可见");
+        assert_eq!(
+            body["components"][0]["key"], "redis",
+            "组件健康对所有角色可见"
+        );
     }
 
     #[test]

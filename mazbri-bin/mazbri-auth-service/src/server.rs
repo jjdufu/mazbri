@@ -34,6 +34,7 @@ pub async fn serve(
     if let Some(platform) = platform {
         let whitelist = service.ip_whitelist();
         let validator = service.api_key_validator();
+        let tenant_service = service.clone();
         let platform_pool = (*platform.pool).clone();
         let platform_db_cfg = platform.database;
         mazbri_core::config_watch::spawn_config_watch(
@@ -58,12 +59,14 @@ pub async fn serve(
             "auth-api-key",
             move || {
                 let validator = validator.clone();
+                let tenant_service = tenant_service.clone();
                 async move {
                     validator.invalidate_all_validation_cache();
+                    tenant_service.invalidate_all_tenant_cache();
                 }
             },
         );
-        info!("API key validation cache config watch started");
+        info!("API key & tenant cache config watch started");
     }
 
     mazbri_service::run_tarpc_server!(

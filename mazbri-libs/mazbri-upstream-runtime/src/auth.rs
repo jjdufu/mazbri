@@ -386,7 +386,9 @@ async fn fetch_token(
     wire_clock: Option<&WireClock>,
 ) -> Result<String, ExecuteError> {
     if let Err(e) = fetch.ssrf.validate_url_syntax_and_literal(&fetch.token_url) {
-        return Err(ExecuteError::SsrfBlocked(format!("Auth SSRF Violation: {e}")));
+        return Err(ExecuteError::SsrfBlocked(format!(
+            "Auth SSRF Violation: {e}"
+        )));
     }
     let started = std::time::Instant::now();
     let outcome = token_cache
@@ -445,10 +447,7 @@ async fn fetch_gettoken(fetch: &TokenFetch) -> Result<CachedToken, String> {
     };
     let mut builder = client.request(Method::GET, &url);
     builder = apply_auth_headers(builder, &auth.headers, request_id);
-    let resp = builder
-        .send()
-        .await
-        .map_err(|e| map_token_send_error(&e))?;
+    let resp = builder.send().await.map_err(|e| map_token_send_error(&e))?;
     parse_token_response(resp, auth, expiry).await
 }
 
@@ -484,16 +483,13 @@ async fn fetch_oauth_cc_form(fetch: &TokenFetch) -> Result<CachedToken, String> 
     if let Some(tpl) = tpl {
         let form_ct = auth.headers.iter().any(|(k, v)| {
             k.eq_ignore_ascii_case("content-type")
-                && v.to_ascii_lowercase().contains("application/x-www-form-urlencoded")
+                && v.to_ascii_lowercase()
+                    .contains("application/x-www-form-urlencoded")
         });
         let mut body = tpl.to_string();
         for (k, v) in credentials {
             let placeholder = format!("{{{{{k}}}}}");
-            let repl = if form_ct {
-                url_encode(v)
-            } else {
-                v.clone()
-            };
+            let repl = if form_ct { url_encode(v) } else { v.clone() };
             body = body.replace(&placeholder, &repl);
         }
         builder = apply_auth_headers(builder, &auth.headers, request_id);
@@ -503,10 +499,7 @@ async fn fetch_oauth_cc_form(fetch: &TokenFetch) -> Result<CachedToken, String> 
             }
             builder = builder.body(body);
         }
-        let resp = builder
-            .send()
-            .await
-            .map_err(|e| map_token_send_error(&e))?;
+        let resp = builder.send().await.map_err(|e| map_token_send_error(&e))?;
         return parse_token_response(resp, auth, expiry).await;
     }
     let mut form: Vec<(String, String)> = vec![("grant_type".into(), "client_credentials".into())];
@@ -533,10 +526,7 @@ async fn fetch_oauth_cc_form(fetch: &TokenFetch) -> Result<CachedToken, String> 
         .collect::<Vec<_>>()
         .join("&");
     builder = builder.body(body);
-    let resp = builder
-        .send()
-        .await
-        .map_err(|e| map_token_send_error(&e))?;
+    let resp = builder.send().await.map_err(|e| map_token_send_error(&e))?;
     parse_token_response(resp, auth, expiry).await
 }
 
@@ -672,7 +662,7 @@ mod tests {
     ) -> TokenFetch {
         TokenFetch {
             client,
-            ssrf: crate::ssrf::SsrfChecker::with_allow_private(true),
+            ssrf: crate::ssrf::SsrfChecker::with_allow_private_and_loopback(true, true),
             auth,
             token_url,
             credentials,
@@ -805,7 +795,7 @@ mod tests {
             ..Default::default()
         };
         let client = test_client();
-        let ssrf = SsrfChecker::with_allow_private(true);
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
         let cache = Arc::new(TokenCache::new(Duration::from_secs(30)));
         let creds = HashMap::new();
         let key = super::issued_token_key("s:c:k", &spec).unwrap().unwrap();

@@ -110,16 +110,7 @@ impl CertAudit {
         base_dir: Option<&Path>,
         tokens: Arc<TokenTable>,
     ) -> anyhow::Result<(Arc<Self>, Option<AuditWriterHandle>)> {
-        let v1 = if let Some(path) = config.verify_key_file() {
-            tracing::warn!("v1 Ed25519 已废弃，mgmt 全部升级到 v2 后请移除");
-            Some(
-                mazbri_audit::actor::load_ed25519_verifying_key_file(Path::new(path))
-                    .map_err(|error| anyhow::anyhow!("audit.actor_verify_key_file: {error}"))?,
-            )
-        } else {
-            None
-        };
-        let verifier = Some(ActorVerifier::new(AUDIENCE_CERT, v1, &tokens.masters()));
+        let verifier = Some(ActorVerifier::new(AUDIENCE_CERT, &tokens.masters()));
         let fallback_path = config
             .fallback_file
             .as_ref()
@@ -200,7 +191,6 @@ impl CertAudit {
             .map_or_else(|| uri.path(), |value| value.as_str());
         match verifier.verify(token, request.method().as_str(), path_and_query) {
             Ok(claims) => ActorCheck::Verified(Box::new(claims)),
-            Err(ActorError::UnknownKey) => ActorCheck::Unverifiable,
             Err(error) => ActorCheck::Invalid(error),
         }
     }
@@ -447,6 +437,10 @@ fn rejection_response(check: &ActorCheck) -> Response {
         .into_response()
 }
 
+/// 经过 `audit_middleware` 验签通过的操作人声明扩展（供业务 handler 优先采信）。
+#[derive(Debug, Clone)]
+pub struct VerifiedActor(pub ActorClaims);
+
 /// 审计中间件；放在 `request_id_middleware` 之后、`error_handler_middleware` 之前。
 pub async fn audit_middleware(
     State(audit): State<Arc<CertAudit>>,
@@ -460,6 +454,11 @@ pub async fn audit_middleware(
         request.extensions_mut().insert(resolved);
     }
     let check = audit.check_actor(&request);
+    if let ActorCheck::Verified(ref claims) = check {
+        request
+            .extensions_mut()
+            .insert(VerifiedActor(claims.as_ref().clone()));
+    }
     let caller = identified.map(|resolved| resolved.caller);
     if let ActorCheck::Invalid(error) = &check {
         tracing::warn!(

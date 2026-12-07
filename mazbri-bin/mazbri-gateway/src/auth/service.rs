@@ -1,5 +1,5 @@
 use super::claims::{AccountType, MazbriClaims};
-use super::jwt_keys::JwtHs256Keyring;
+use super::jwt_keys::SharedJwtKeyring;
 use super::tenant_security::{TenantAccessError, TenantStatusAndWhitelistCache};
 use crate::config::{MAX_TOKEN_EXPIRATION_SECS, MIN_TOKEN_EXPIRATION_SECS, ServiceEndpoint};
 use crate::tarpc_client::TarpcClientPool;
@@ -52,7 +52,9 @@ impl IpRateBucket {
     }
 
     fn try_acquire(&mut self, now: Instant) -> Result<(), u64> {
-        let elapsed = now.saturating_duration_since(self.last_refill).as_secs_f64();
+        let elapsed = now
+            .saturating_duration_since(self.last_refill)
+            .as_secs_f64();
         if elapsed > 0.0 {
             self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
             self.last_refill = now;
@@ -98,9 +100,9 @@ impl TokenIpRateLimiter {
         let now = Instant::now();
         let burst = self.burst;
         let qps = self.qps;
-        let cell = self
-            .buckets
-            .get_with(client_ip, || Arc::new(Mutex::new(IpRateBucket::new(burst, qps, now))));
+        let cell = self.buckets.get_with(client_ip, || {
+            Arc::new(Mutex::new(IpRateBucket::new(burst, qps, now)))
+        });
         let mut guard = cell.lock();
         guard.try_acquire(now)
     }
@@ -225,7 +227,7 @@ pub fn clamp_token_expiration_secs(secs: usize) -> usize {
 }
 
 pub struct AuthServiceInit {
-    pub keyring: JwtHs256Keyring,
+    pub keyring: SharedJwtKeyring,
     pub token_expiration_secs: usize,
     pub token_rate_limit_qps: u64,
     pub token_rate_limit_burst: u64,
@@ -237,7 +239,7 @@ pub struct AuthServiceInit {
 
 #[derive(Clone)]
 pub struct AuthService {
-    keyring: JwtHs256Keyring,
+    keyring: SharedJwtKeyring,
     token_expiration_secs: usize,
     tarpc_pool: TarpcClientPool,
     auth_endpoint: ServiceEndpoint,
@@ -308,10 +310,10 @@ impl AuthService {
             account_type,
             scopes: normalize_scopes(scopes)?,
         };
+        let keyring = self.keyring.load();
         let mut header = Header::new(jsonwebtoken::Algorithm::HS256);
-        header.kid = Some(self.keyring.current_kid().to_string());
-        let key = self
-            .keyring
+        header.kid = Some(keyring.current_kid().to_string());
+        let key = keyring
             .encoding_key()
             .map_err(|e| TokenError::InternalError(format!("invalid JWT key: {e}")))?;
         encode(&header, &claims, &key)
@@ -338,20 +340,19 @@ impl AuthService {
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
                 .value(),
         );
-        let result = {
-            let _guard = gate.lock().await;
-            if let Some(cached) = self.cached_token(&key_digest).await {
-                self.verify_tenant_access(cached.tenant_uuid, client_ip)
-                    .await?;
-                Ok(cached.response)
-            } else {
-                self.authenticate_uncached(api_key, key_digest, client_ip)
-                    .await
-            }
+        let inflight_guard = TokenInflightGuard {
+            map: Arc::clone(&self.token_inflight),
+            key: key_digest,
+            gate,
         };
-        self.token_inflight
-            .remove_if(&key_digest, |_, g| Arc::strong_count(g) <= 2);
-        result
+        let _lock = inflight_guard.gate.lock().await;
+        if let Some(cached) = self.cached_token(&key_digest).await {
+            self.verify_tenant_access(cached.tenant_uuid, client_ip)
+                .await?;
+            return Ok(cached.response);
+        }
+        self.authenticate_uncached(api_key, key_digest, client_ip)
+            .await
     }
 
     async fn cached_token(&self, key_digest: &[u8; 32]) -> Option<CachedTokenResponse> {
@@ -560,6 +561,20 @@ impl AuthService {
     }
 }
 
+struct TokenInflightGuard {
+    map: Arc<DashMap<[u8; 32], Arc<tokio::sync::Mutex<()>>>>,
+    key: [u8; 32],
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Drop for TokenInflightGuard {
+    fn drop(&mut self) {
+        self.map.remove_if(&self.key, |_, g| {
+            Arc::ptr_eq(g, &self.gate) && Arc::strong_count(g) <= 2
+        });
+    }
+}
+
 /// Validate DB scopes: non-empty, only `api:read` | `api:write` | `api:admin` (deduplicated).
 pub(crate) fn normalize_scopes(raw: Vec<String>) -> Result<Vec<String>, TokenError> {
     let mut out: Vec<String> = Vec::with_capacity(raw.len());
@@ -592,7 +607,7 @@ pub async fn token_handler(
     let client_ip = state.ip_extractor.extract(&headers, Some(peer_addr));
     let rate_limit_ip = client_ip.unwrap_or_else(|| peer_addr.ip());
 
-    let auth_service = state.auth_service.read().await;
+    let auth_service = &state.auth_service;
     if let Err(retry_after_secs) = auth_service.ip_rate_limiter().check(rate_limit_ip) {
         let resp = TokenResponse {
             success: false,
@@ -621,7 +636,6 @@ pub async fn token_handler(
             Err(e)
         }
     };
-    drop(auth_service);
 
     match result {
         Ok(resp) => {
@@ -691,5 +705,30 @@ mod scope_tests {
 
         let internal = TokenError::InternalError("SELECT * FROM tenants failed: boom".into());
         assert_eq!(internal.sanitized_client_message(), "Internal server error");
+    }
+
+    #[test]
+    fn token_inflight_guard_cleans_up_entry_on_drop() {
+        let map: std::sync::Arc<
+            dashmap::DashMap<[u8; 32], std::sync::Arc<tokio::sync::Mutex<()>>>,
+        > = std::sync::Arc::new(dashmap::DashMap::new());
+        let key = [7u8; 32];
+        let gate = std::sync::Arc::clone(
+            map.entry(key)
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+                .value(),
+        );
+        {
+            let _guard = super::TokenInflightGuard {
+                map: std::sync::Arc::clone(&map),
+                key,
+                gate,
+            };
+            assert!(map.contains_key(&key));
+        }
+        assert!(
+            !map.contains_key(&key),
+            "canceled/dropped caller must remove idle token_inflight entry"
+        );
     }
 }

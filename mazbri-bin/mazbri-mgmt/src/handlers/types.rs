@@ -40,10 +40,8 @@ impl ListParams {
         self.page_size.clamp(1, MAX_PAGE_SIZE)
     }
     #[must_use]
-    pub fn offset(&self) -> u32 {
-        let page = if self.page == 0 { 1 } else { self.page };
-        let page_size = self.capped_page_size();
-        (page - 1) * page_size
+    pub fn offset(&self) -> u64 {
+        limits::pagination_offset(self.page, self.capped_page_size())
     }
 }
 fn default_page() -> u32 {
@@ -151,13 +149,6 @@ pub struct GrantAccessRequest {
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AnalyticsParams {
-    pub start_time: Option<i64>,
-    pub end_time: Option<i64>,
-    pub group_by: Option<String>,
-}
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AdminLoginRequest {
     pub username: String,
     pub password: String,
@@ -205,6 +196,11 @@ pub struct AdminLogoutRequest {
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AdminUnlockRequest {
+    pub password: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UserSettingsUpdate {
     pub language: Option<String>,
     pub email: Option<String>,
@@ -245,10 +241,8 @@ impl AdminListParams {
         self.page_size.clamp(1, MAX_PAGE_SIZE)
     }
     #[must_use]
-    pub fn offset(&self) -> u32 {
-        let page = if self.page == 0 { 1 } else { self.page };
-        let page_size = self.capped_page_size();
-        (page - 1) * page_size
+    pub fn offset(&self) -> u64 {
+        limits::pagination_offset(self.page, self.capped_page_size())
     }
 }
 #[derive(Debug, Deserialize)]
@@ -349,7 +343,7 @@ pub struct RegenerateBackupCodesResponse {
 }
 
 /// 查询时间窗（相对当前时刻），与 OLAP 模板的 `range` 取值一致。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize, Serialize, TS)]
 #[ts(export_to = "billing_ops.ts")]
 pub enum OpsRange {
     #[serde(rename = "15m")]
@@ -391,4 +385,31 @@ pub struct OpsFailuresQuery {
     pub dlq_offset: Option<u32>,
     #[serde(default)]
     pub queue: Option<FailureQueueKind>,
+}
+
+/// 告警事件列表查询参数。
+#[derive(Debug, Clone, Default, Deserialize, TS)]
+#[ts(export_to = "alerts.ts", optional_fields)]
+#[serde(deny_unknown_fields)]
+pub struct EventListQuery {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub rule_id: Option<mazbri_core::sqlx::types::Uuid>,
+    #[serde(default)]
+    pub event_id: Option<mazbri_core::sqlx::types::Uuid>,
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub rule_name: Option<String>,
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(default)]
+    pub page_size: Option<u32>,
+    /// 默认 false：业务列表剔除 `labels.seed`（dev19-mock 等演示种子）。
+    /// 仅超级管理员诊断可在 handler 层置 true。
+    #[serde(default)]
+    pub include_seed: bool,
 }

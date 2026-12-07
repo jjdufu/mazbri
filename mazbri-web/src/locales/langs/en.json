@@ -718,18 +718,19 @@
     "backBtnText": "Back"
   },
   "lockScreen": {
-    "pwdError": "Password error",
-    "initFailed": "Failed to initialize screen lock, please try again",
+    "pwdError": "Incorrect password",
+    "initFailed": "Lock failed",
+    "sessionLocked": "Session locked",
     "lock": {
-      "inputPlaceholder": "Please input lock screen password",
+      "inputPlaceholder": "Login password",
       "btnText": "Lock",
-      "passwordLabel": "Lock password"
+      "passwordLabel": "Login password"
     },
     "unlock": {
-      "inputPlaceholder": "Please input unlock password",
+      "inputPlaceholder": "Login password",
       "btnText": "Unlock",
       "backBtnText": "Back to login",
-      "passwordLabel": "Unlock password"
+      "passwordLabel": "Login password"
     }
   },
   "greeting": {
@@ -1497,6 +1498,8 @@
       "userMfaRequiredEnable": "Required MFA Enable",
       "userMfaStepUp": "MFA step-up",
       "userMfaStepUpEnd": "End MFA step-up",
+      "userSessionLock": "Lock session",
+      "userSessionUnlock": "Unlock session",
       "userTokenRefresh": "Refresh Token",
       "tenantCryptoKeyList": "View Tenant Transport Encryption",
       "tenantEnabledChange": "Enable/Disable Tenant",
@@ -1866,10 +1869,13 @@
       "mfaCodeReused": "Verification code already used",
       "mfaCheckUnavailable": "MFA status temporarily unavailable",
       "mfaStepUpInvalidated": "Step-up window invalidated",
+      "sessionLocked": "Session locked",
       "mfaFreshRequired": "Fresh MFA verification required",
       "mfaBackupRestoreFailed": "Backup code restore failed",
       "mfaInvalidRequest": "Invalid MFA request",
       "sessionStale": "Session is stale and must be refreshed",
+      "sessionRevoked": "Session revoked",
+      "csrfHeaderRequired": "Missing CSRF protection header",
       "insufficientPermissions": "Insufficient role permissions",
       "routeNotAuthorized": "Route has no access policy (denied by default)",
       "passwordResetNotRequired": "Password reset not required",

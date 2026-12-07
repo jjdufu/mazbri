@@ -35,6 +35,12 @@ impl CaManager {
         Some(SerialNumber::from_slice(cert.raw_serial()))
     }
 
+    /// 返回 CA 证书到期时间（若成功解析）。
+    #[must_use]
+    pub fn ca_expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.ca_expires_at
+    }
+
     /// 返回自 `from` 时刻起 CA 证书剩余的有效整天数上限（若已过期则返回 `0`）。
     #[must_use]
     pub fn ca_remaining_days(&self, from: chrono::DateTime<chrono::Utc>) -> Option<i64> {
@@ -325,8 +331,7 @@ mod hkdf_golden_tests {
             )
             .expect("issue leaf");
         let (_, leaf_obj) = x509_parser::pem::parse_x509_pem(leaf_pem.as_bytes()).expect("pem");
-        let (_, leaf_x509) =
-            x509_parser::parse_x509_certificate(&leaf_obj.contents).expect("x509");
+        let (_, leaf_x509) = x509_parser::parse_x509_certificate(&leaf_obj.contents).expect("x509");
         assert_eq!(
             leaf_x509.validity().not_after.timestamp(),
             target_exp.timestamp()

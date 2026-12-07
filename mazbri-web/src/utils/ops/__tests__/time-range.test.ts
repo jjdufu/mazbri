@@ -5,7 +5,6 @@ import {
   formatAxisTime,
   formatClockHm,
   resolveRange,
-  pickerRangeOf,
   PRESET_SECONDS,
   rangeFromQuery,
   sameRange,
@@ -25,13 +24,6 @@ test("rangeFromQuery rejects NaN, inverted or unknown presets", () => {
   assert.equal(rangeFromQuery({ tr_preset: "custom", tr_start: "5", tr_end: "4" }), null);
   assert.equal(rangeFromQuery({ tr_preset: "2h", tr_start: "1", tr_end: "4" }), null);
   assert.equal(rangeFromQuery({}), null);
-});
-
-test("pickerRangeOf yields epoch-ms numbers that land in 2026", () => {
-  const [a, b] = pickerRangeOf({ start: 1793504100, end: 1793505000 });
-  assert.equal(typeof a, "number");
-  assert.equal(new Date(a).getUTCFullYear(), 2026);
-  assert.equal(new Date(b).toISOString(), "2026-11-01T03:50:00.000Z");
 });
 
 test("sameRange compares preset and bounds", () => {

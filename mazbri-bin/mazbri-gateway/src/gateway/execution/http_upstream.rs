@@ -146,7 +146,8 @@ impl TransparentInvokeSpec<'_> {
         force_full: bool,
     ) -> upstream_proto::InvokeRequest {
         let _ = self.adapter;
-        let send_egress_full = force_full || !slot.is_synced(self.egress_sync_key, self.egress_hash);
+        let send_egress_full =
+            force_full || !slot.is_synced(self.egress_sync_key, self.egress_hash);
         let send_supplier_full =
             force_full || !slot.is_synced(self.supplier_sync_key, self.supplier_hash);
         upstream_proto::InvokeRequest {
@@ -185,8 +186,10 @@ impl TransparentInvokeSpec<'_> {
 }
 
 fn current_attempt_span_id(trace_context: &TraceContext) -> String {
-    mazbri_core::trace_propagation::current_span_context()
-        .map_or_else(|| trace_context.span_id.to_string(), |sc| sc.span_id().to_string())
+    mazbri_core::trace_propagation::current_span_context().map_or_else(
+        || trace_context.span_id.to_string(),
+        |sc| sc.span_id().to_string(),
+    )
 }
 
 fn client_or_trace_request_id(req: &GatewayRequest, trace_context: &TraceContext) -> String {
@@ -217,7 +220,7 @@ fn build_microservice_headers(
     trace_context: &TraceContext,
     contract_id: &str,
 ) -> HashMap<String, String> {
-    let mut headers = sanitize_client_ip_headers(req.headers.clone().unwrap_or_default());
+    let mut headers = sanitize_microservice_client_headers(req.headers.clone().unwrap_or_default());
     trace_context.write_propagate_headers(&mut headers);
     if let Some(span_context) = mazbri_core::trace_propagation::current_span_context() {
         headers.insert(
@@ -484,13 +487,57 @@ pub(super) fn proxy_body_to_upstream_body_proto(
     }
 }
 
-pub(super) fn sanitize_client_ip_headers(
+fn sanitize_microservice_client_headers(
     headers: HashMap<String, String>,
 ) -> HashMap<String, String> {
+    let connection_tokens: Vec<String> = headers
+        .iter()
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("connection"))
+        .flat_map(|(_, v)| v.split(','))
+        .map(|tok| tok.trim().to_ascii_lowercase())
+        .filter(|tok| !tok.is_empty())
+        .collect();
     headers
         .into_iter()
-        .filter(|(key, _)| !is_client_ip_header(key))
+        .filter(|(key, _)| {
+            let trimmed = key.trim();
+            !is_client_ip_header(trimmed)
+                && !is_forbidden_microservice_client_header(trimmed)
+                && !connection_tokens
+                    .iter()
+                    .any(|tok| trimmed.eq_ignore_ascii_case(tok))
+        })
         .collect()
+}
+
+fn is_forbidden_microservice_client_header(header_name: &str) -> bool {
+    const BLOCKED: &[&str] = &[
+        "host",
+        "traceparent",
+        "tracestate",
+        "x-span-id",
+        "x-parent-span-id",
+        "x-request-id",
+        "x-trace-id",
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ];
+    if header_name.starts_with(':') {
+        return true;
+    }
+    if header_name.len() >= 9 && header_name[..9].eq_ignore_ascii_case("x-mazbri-") {
+        return true;
+    }
+    BLOCKED
+        .iter()
+        .any(|blocked| header_name.eq_ignore_ascii_case(blocked))
 }
 
 pub(super) fn is_client_ip_header(header_name: &str) -> bool {
@@ -580,5 +627,70 @@ mod internal_retries_tests {
         assert!(is_retry_safe_request(&get_req));
         assert!(!is_retry_safe_request(&post_no_fp));
         assert!(is_retry_safe_request(&post_with_fp));
+    }
+
+    #[test]
+    fn microservice_headers_strip_internal_trace_hop_by_hop_and_pseudo_headers() {
+        let req: super::GatewayRequest = serde_json::from_str(
+            r#"{
+                "product_id":"p1",
+                "path":"/v1",
+                "method":"POST",
+                "headers":{
+                    "X-Mazbri-Tenant-Id":"spoof",
+                    "x-mazbri-contract-id":"evil",
+                    "Host":"evil.internal",
+                    "TraceParent":"00-bad-bad-01",
+                    "TraceState":"vendor=spoof",
+                    "X-Span-Id":"spoof-span",
+                    "X-Request-Id":"spoof-req",
+                    "X-Trace-Id":"spoof-trace",
+                    "Connection":"keep-alive, X-Custom-Hop",
+                    "X-Custom-Hop":"drop-me",
+                    "Transfer-Encoding":"chunked",
+                    ":authority":"evil",
+                    "X-Forwarded-For":"1.2.3.4",
+                    "X-Api-Version":"v2"
+                }
+            }"#,
+        )
+        .unwrap();
+        let trace = super::TraceContext {
+            request_id: super::Arc::from("req-real"),
+            ..super::TraceContext::current()
+        };
+        let out = super::build_microservice_headers(&req, &trace, "HTTP-CUSTOM");
+        assert_eq!(out.get("X-Api-Version").map(String::as_str), Some("v2"));
+        assert_eq!(
+            out.get("x-mazbri-contract-id").map(String::as_str),
+            Some("HTTP-CUSTOM")
+        );
+        assert_eq!(
+            out.get("x-mazbri-upstream-mode").map(String::as_str),
+            Some("microservice")
+        );
+        assert_eq!(
+            out.get("x-request-id").map(String::as_str),
+            Some("req-real")
+        );
+        for forbidden in [
+            "X-Mazbri-Tenant-Id",
+            "Host",
+            "TraceParent",
+            "TraceState",
+            "X-Span-Id",
+            "X-Request-Id",
+            "X-Trace-Id",
+            "Connection",
+            "X-Custom-Hop",
+            "Transfer-Encoding",
+            ":authority",
+            "X-Forwarded-For",
+        ] {
+            assert!(
+                !out.contains_key(forbidden),
+                "header must be stripped: {forbidden}"
+            );
+        }
     }
 }

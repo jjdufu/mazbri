@@ -133,18 +133,15 @@ impl TarpcClientPool {
         tls_config: &mazbri_tls::TlsConfig,
         tarpc_config: &TarpcConfig,
         auth_timeout_ms: u64,
-        upstream_timeout_ms: u64,
     ) -> Result<Self, CoreError> {
         let tls_connector = mazbri_tls::TlsConnector::from_cert_handle(cert_handle, tls_config)
             .map_err(|e| CoreError::Tls(e.to_string()))?;
         let client_ttl_secs = tarpc_config.client_ttl_secs.max(1);
         let auth_timeout = Duration::from_millis(auth_timeout_ms.max(100));
-        let upstream_timeout = Duration::from_millis(upstream_timeout_ms.max(100));
         info!(
             "Dynamic TLS connector created for tarpc client pool (mTLS mandatory) \
-             - timeouts: auth={}ms, upstream={}ms, ttl={}s",
+             - timeouts: auth={}ms, ttl={}s",
             auth_timeout.as_millis(),
-            upstream_timeout.as_millis(),
             client_ttl_secs
         );
         Ok(Self {
@@ -206,6 +203,22 @@ impl TarpcClientPool {
         "Cache",
         ServiceName::Cache.as_str()
     );
+
+    /// 无阻塞快路径：命中未过期的缓存客户端直接返回，否则触发后台异步建连并立即返回 `None`（fail-open）。
+    #[must_use]
+    pub fn try_get_ready_cache_client(&self, addr: &str) -> Option<CacheClient> {
+        if let Some(entry) = self.cache_clients.get(addr)
+            && !self.is_client_expired(entry.created_at)
+        {
+            return Some(entry.client.clone());
+        }
+        let pool = self.clone();
+        let endpoint = addr.to_string();
+        tokio::spawn(async move {
+            let _ = pool.get_cache_client(&endpoint).await;
+        });
+        None
+    }
     impl_get_client!(
         get_billing_client,
         BillingClient,

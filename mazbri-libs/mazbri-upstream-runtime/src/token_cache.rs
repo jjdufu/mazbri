@@ -437,7 +437,10 @@ mod tests {
             }));
         }
 
-        assert!(caller1.await.expect("join c1").is_err(), "caller 1 timed out");
+        assert!(
+            caller1.await.expect("join c1").is_err(),
+            "caller 1 timed out"
+        );
         for f in followers {
             let res = f.await.expect("join follower");
             assert_eq!(res.as_deref(), Ok("FRESH-TOK"));

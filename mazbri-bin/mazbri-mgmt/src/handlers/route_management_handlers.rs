@@ -11,7 +11,6 @@ use axum::{
     http::HeaderMap,
     response::{IntoResponse, Response},
 };
-use sqlx::Row;
 
 /// 平台全局路由版本（供 Web 与网关 admin status 对比落后实例）。
 /// GET /api/v1/mgmt/gateway/route-version
@@ -22,22 +21,8 @@ use sqlx::Row;
 pub async fn get_gateway_route_version(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let row = sqlx::query(
-        "SELECT version, updated_at FROM route_sync_metadata WHERE key = 'global_route_version'",
-    )
-    .fetch_one(state.db.as_ref())
-    .await
-    .map_err(|e| ApiError::internal(format!("读取路由版本失败: {e}")))?;
-    let version: i64 = row
-        .try_get("version")
-        .map_err(|e| ApiError::internal(format!("读取 version 失败: {e}")))?;
-    let updated_at: chrono::DateTime<chrono::Utc> = row
-        .try_get("updated_at")
-        .map_err(|e| ApiError::internal(format!("读取 updated_at 失败: {e}")))?;
-    Ok(ApiResponse::ok(serde_json::json!({
-        "version": version,
-        "updated_at": updated_at,
-    })))
+    let data = svc::get_gateway_route_version(state.db.as_ref()).await?;
+    Ok(ApiResponse::ok(data))
 }
 
 /// # Errors
@@ -165,6 +150,7 @@ pub async fn delete_channel(
         &state.audit,
         &id,
         extract_user_id(&claims)?,
+        is_admin(&claims),
         extract_client_ip(&headers, Some(addr)),
     )
     .await?;

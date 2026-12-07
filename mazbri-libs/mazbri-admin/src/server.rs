@@ -139,9 +139,7 @@ mod tests {
 
         let raw_after = http_get(bound_addr, "/routes/status").await;
         assert!(raw_after.starts_with("HTTP/1.1 200"), "{raw_after}");
-        let body = raw_after
-            .split_once("\r\n\r\n")
-            .map_or("", |(_, b)| b);
+        let body = raw_after.split_once("\r\n\r\n").map_or("", |(_, b)| b);
         let payload: serde_json::Value = serde_json::from_str(body).expect("json");
         assert_eq!(payload["routes_loaded"], 12);
         assert_eq!(payload["ok"], true);

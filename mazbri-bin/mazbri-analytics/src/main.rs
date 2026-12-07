@@ -4,13 +4,13 @@ use crate::handlers::AppState;
 use anyhow::Result;
 use mazbri_admin::readiness::{CheckStatus, ReadinessResult};
 use mazbri_admin::{AdminServerBuilder, AdminState};
-use mazbri_core::metrics::{HealthMetricsUpdater, register_health_metrics, set_rpc_ready};
 use mazbri_analytics::clickhouse::ClickHouseClient;
 use mazbri_analytics::greptimedb::GreptimeDBClient;
 use mazbri_analytics::log_writer_metrics::register_log_writer_metrics;
 use mazbri_analytics::{AnalyticsConfig, register_analytics_metrics};
 use mazbri_core::ServiceName;
-use mazbri_core::config::{build_log_routes, load_toml};
+use mazbri_core::config::{ValidateConfig, build_log_routes, load_toml};
+use mazbri_core::metrics::{HealthMetricsUpdater, register_health_metrics, set_rpc_ready};
 use mazbri_core::{REGISTRY, init_tracing_with_routes};
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,7 +102,6 @@ async fn init_greptimedb(config: &AnalyticsConfig) -> Option<Arc<GreptimeDBClien
     }
 }
 
-
 async fn init_clickhouse(config: &AnalyticsConfig) -> Result<Arc<ClickHouseClient>> {
     match ClickHouseClient::new(&config.clickhouse) {
         Ok(client) => match client.test_connection().await {
@@ -119,11 +118,84 @@ async fn init_clickhouse(config: &AnalyticsConfig) -> Result<Arc<ClickHouseClien
     }
 }
 
+fn spawn_background_tasks(
+    config: &AnalyticsConfig,
+    greptimedb_client: Option<&Arc<GreptimeDBClient>>,
+    clickhouse_client: &Arc<ClickHouseClient>,
+) -> Result<()> {
+    // alerting / anomaly / slo / security 共用一条 mazbri_admin 连接池，避免各建一池
+    // 把角色 CONNECTION LIMIT 打满后拖死 mgmt 登录。
+    let admin_pool = if let Some(ref alerting) = config.alerting {
+        Some(mazbri_core::create_lazy_pool(&alerting.database, None)?)
+    } else {
+        None
+    };
+    if let (Some(alerting), Some(admin_pool)) = (config.alerting.as_ref(), admin_pool.as_ref()) {
+        mazbri_analytics::alerting::spawn(
+            alerting,
+            greptimedb_client.cloned(),
+            Arc::clone(clickhouse_client),
+            Arc::clone(admin_pool),
+        )?;
+    }
+    if let Some(ref security) = config.security {
+        mazbri_analytics::security::spawn(
+            security,
+            Arc::clone(clickhouse_client),
+            admin_pool.clone(),
+        )?;
+    } else {
+        // 未配置时默认启用，便于本地链路验证
+        let default_sec = mazbri_analytics::security::SecurityConfig {
+            enabled: true,
+            interval_secs: 60,
+            key_spike_ratio: 10.0,
+            ip_fail_threshold: 50,
+        };
+        mazbri_analytics::security::spawn(
+            &default_sec,
+            Arc::clone(clickhouse_client),
+            admin_pool.clone(),
+        )?;
+    }
+
+    if let Some(ref admin_pool) = admin_pool {
+        let anom = config
+            .anomaly
+            .clone()
+            .unwrap_or(mazbri_analytics::anomaly::AnomalyConfig {
+                enabled: true,
+                interval_secs: 300,
+                yoy_ratio: 5.0,
+                sigma: 3.0,
+            });
+        mazbri_analytics::anomaly::spawn(
+            &anom,
+            Arc::clone(clickhouse_client),
+            Arc::clone(admin_pool),
+        )?;
+        let slo = config
+            .slo
+            .clone()
+            .unwrap_or(mazbri_analytics::slo::SloConfig {
+                enabled: true,
+                interval_secs: 300,
+            });
+        mazbri_analytics::slo::spawn(&slo, greptimedb_client.cloned(), Arc::clone(admin_pool))?;
+    }
+    mazbri_analytics::pipeline_freshness::spawn(
+        greptimedb_client.cloned(),
+        Arc::clone(clickhouse_client),
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     mazbri_core::metrics::init_service_metrics("mazbri-analytics");
     let bootstrap_path = mazbri_core::config::resolve_bootstrap_path_mandatory()?;
     let config: AnalyticsConfig = load_toml(&bootstrap_path)?;
+    config.validate()?;
     if config.service_name.name() != ServiceName::Analytics {
         anyhow::bail!(
             "service_name 必须为 {}（当前 {}）",
@@ -158,56 +230,16 @@ async fn main() -> Result<()> {
             config.admin.clone(),
         ));
     }
-    // alerting / anomaly / slo 共用一条 mazbri_admin 连接池，避免各建一池
-    // 把角色 CONNECTION LIMIT 打满后拖死 mgmt 登录。
-    let admin_pool = if let Some(ref alerting) = config.alerting {
-        Some(mazbri_core::create_lazy_pool(&alerting.database, None)?)
+    spawn_background_tasks(&config, greptimedb_client.as_ref(), &clickhouse_client)?;
+    let internal_auth = if mazbri_core::is_dev_flag() && config.auth.internal_token.is_empty() {
+        router::InternalAuthMode::DevBypass
     } else {
-        None
+        router::InternalAuthMode::Required(Arc::from(config.auth.internal_token.as_str()))
     };
-    if let (Some(alerting), Some(admin_pool)) = (config.alerting.as_ref(), admin_pool.as_ref()) {
-        mazbri_analytics::alerting::spawn(
-            alerting,
-            greptimedb_client.clone(),
-            Arc::clone(&clickhouse_client),
-            Arc::clone(admin_pool),
-        )?;
-    }
-    if let Some(ref security) = config.security {
-        mazbri_analytics::security::spawn(security, Arc::clone(&clickhouse_client))?;
-    } else {
-        // 未配置时默认启用，便于本地链路验证
-        let default_sec = mazbri_analytics::security::SecurityConfig {
-            enabled: true,
-            interval_secs: 60,
-            key_spike_ratio: 10.0,
-            ip_fail_threshold: 50,
-        };
-        mazbri_analytics::security::spawn(&default_sec, Arc::clone(&clickhouse_client))?;
-    }
-
-    if let Some(ref admin_pool) = admin_pool {
-        let anom = config.anomaly.clone().unwrap_or(mazbri_analytics::anomaly::AnomalyConfig {
-            enabled: true,
-            interval_secs: 300,
-            yoy_ratio: 5.0,
-            sigma: 3.0,
-        });
-        mazbri_analytics::anomaly::spawn(&anom, Arc::clone(&clickhouse_client), Arc::clone(admin_pool))?;
-        let slo = config.slo.clone().unwrap_or(mazbri_analytics::slo::SloConfig {
-            enabled: true,
-            interval_secs: 300,
-        });
-        mazbri_analytics::slo::spawn(&slo, greptimedb_client.clone(), Arc::clone(admin_pool))?;
-    }
-    mazbri_analytics::pipeline_freshness::spawn(
-        greptimedb_client.clone(),
-        Arc::clone(&clickhouse_client),
-    );
     let app_state = AppState {
         greptimedb_client,
         clickhouse_client,
-        internal_token: Arc::from(config.auth.internal_token.as_str()),
+        internal_auth,
     };
     let app = router::create_router(app_state);
     let addr = config.server.socket_addr()?;
@@ -215,7 +247,10 @@ async fn main() -> Result<()> {
     info!("分析服务监听于 {}", addr);
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {},
+                () = mazbri_service::wait_for_termination_signal() => {},
+            }
             info!("收到关闭信号，开始优雅关闭...");
         })
         .await?;

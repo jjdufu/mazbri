@@ -49,14 +49,12 @@ fn seed_mock_cert_data() -> MockCertData {
         "mazbri-gateway".to_string(),
         "[cors]\nallowed_origins = [\"*\"]\n".to_string(),
     );
-    initial.configs.insert(
-        "custom-active-ext".to_string(),
-        "port = 9001\n".to_string(),
-    );
-    initial.configs.insert(
-        "custom-idle-ext".to_string(),
-        "port = 9002\n".to_string(),
-    );
+    initial
+        .configs
+        .insert("custom-active-ext".to_string(), "port = 9001\n".to_string());
+    initial
+        .configs
+        .insert("custom-idle-ext".to_string(), "port = 9002\n".to_string());
     initial.histories.insert(
         "mazbri-gateway".to_string(),
         vec![json!({
@@ -311,6 +309,7 @@ impl TestRouterState {
             sid: uuid::Uuid::new_v4().to_string(),
             sxp: Some(now + 3600),
             auth_epoch: 0,
+            revoked_epoch: 0,
         }
     }
 
@@ -915,7 +914,10 @@ async fn custom_extension_config_lifecycle_and_delete_digest_audit() {
         .find(|r| r.action == "config_center.create")
         .expect("missing config_center.create audit");
     assert_eq!(
-        create_rec.details.as_ref().and_then(|d| d["after_hash"].as_str()),
+        create_rec
+            .details
+            .as_ref()
+            .and_then(|d| d["after_hash"].as_str()),
         Some(super::sha256_hex("port = 9100\n").as_str())
     );
     let delete_rec = records
@@ -923,7 +925,10 @@ async fn custom_extension_config_lifecycle_and_delete_digest_audit() {
         .find(|r| r.action == "config_center.delete")
         .expect("missing config_center.delete audit");
     assert_eq!(
-        delete_rec.details.as_ref().and_then(|d| d["before_hash"].as_str()),
+        delete_rec
+            .details
+            .as_ref()
+            .and_then(|d| d["before_hash"].as_str()),
         Some(super::sha256_hex("port = 9100\n").as_str())
     );
 }
@@ -1084,6 +1089,29 @@ async fn zip_06_golden_archive_imports_and_export_uses_standard_deflate() {
     handle.shutdown(Duration::from_secs(1)).await;
 }
 
+const IMPORT_SAMPLE_TOML_PARTS: &[(&str, &str, &[u8])] = &[
+    (
+        "files",
+        "mazbri-auth.toml",
+        b"[auth]\napi_key_prefix_length = 8\n",
+    ),
+    (
+        "files",
+        "mazbri-billing.toml",
+        b"[billing]\nenabled = true\n",
+    ),
+    (
+        "files",
+        "mazbri-ratelimit.toml",
+        b"[rate_limit]\nenabled = true\n",
+    ),
+    (
+        "files",
+        "mazbri-gateway.toml",
+        b"[cors]\nallowed_origins = [\"https://console.example.com\"]\n",
+    ),
+];
+
 #[tokio::test]
 async fn multipart_toml_and_zip_import_upserts_missing_core_services_with_mfa() {
     let mock = MockCertServer::start().await;
@@ -1117,17 +1145,11 @@ async fn multipart_toml_and_zip_import_upserts_missing_core_services_with_mfa() 
     assert_eq!(mfa_calls.load(Ordering::SeqCst), 0);
 
     // Valid brand-new core service TOMLs prompt Platform MFA first, then upsert cleanly.
-    let toml_parts: Vec<(&str, &str, &[u8])> = vec![
-        ("files", "mazbri-auth.toml", b"[auth]\napi_key_prefix_length = 8\n"),
-        ("files", "mazbri-billing.toml", b"[billing]\nenabled = true\n"),
-        ("files", "mazbri-ratelimit.toml", b"[rate_limit]\nenabled = true\n"),
-        ("files", "mazbri-gateway.toml", b"[cors]\nallowed_origins = [\"https://console.example.com\"]\n"),
-    ];
     let (status, body) = send_multipart(
         &app,
         "/api/v1/mgmt/config-center/import",
         boundary,
-        &toml_parts,
+        IMPORT_SAMPLE_TOML_PARTS,
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -1139,7 +1161,7 @@ async fn multipart_toml_and_zip_import_upserts_missing_core_services_with_mfa() 
         &app,
         "/api/v1/mgmt/config-center/import",
         boundary,
-        &toml_parts,
+        IMPORT_SAMPLE_TOML_PARTS,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "toml import failed: {body}");

@@ -81,9 +81,8 @@ impl TenantCacheEnabledLookup {
                 warn!(
                     error = %error,
                     tenant_id = %tenant_id,
-                    "cache_configs.enabled lookup failed; treating as disabled"
+                    "cache_configs.enabled lookup failed; returning false without negative-caching"
                 );
-                self.cache.insert(tenant_id, false);
                 false
             }
         }
@@ -109,7 +108,11 @@ mod tests {
         let lookup = TenantCacheEnabledLookup::new(None);
         let tenant = Uuid::nil();
         assert!(!lookup.is_enabled(tenant).await);
-        assert_eq!(lookup.db_fetch_count(), 0, "no pool must not query Postgres");
+        assert_eq!(
+            lookup.db_fetch_count(),
+            0,
+            "no pool must not query Postgres"
+        );
     }
 
     #[tokio::test]
@@ -124,8 +127,8 @@ mod tests {
     #[tokio::test]
     async fn negative_cache_avoids_second_db_fetch() {
         // Lazy pool: cache-hit path never opens a connection.
-        let db = PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-            .expect("lazy pool");
+        let db =
+            PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool");
         let lookup = TenantCacheEnabledLookup::new(Some(db));
         let tenant = Uuid::from_u128(2);
 
@@ -169,6 +172,23 @@ mod tests {
         let tenant = Uuid::from_u128(43);
         let enabled = lookup.is_enabled(tenant).await;
         let snapshot = crate::model::TenantResponseCache { enabled };
-        assert!(!snapshot.enabled, "missing cache_configs must keep gate closed");
+        assert!(
+            !snapshot.enabled,
+            "missing cache_configs must keep gate closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn db_error_does_not_write_negative_cache() {
+        let db =
+            PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool");
+        let lookup = TenantCacheEnabledLookup::new(Some(db));
+        let tenant = Uuid::from_u128(99);
+        assert!(!lookup.is_enabled(tenant).await);
+        assert_eq!(lookup.db_fetch_count(), 1);
+        assert!(
+            lookup.cache.get(&tenant).is_none(),
+            "DB lookup failure must not populate negative cache"
+        );
     }
 }

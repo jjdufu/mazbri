@@ -35,6 +35,9 @@ pub const DEFAULT_SECRET_ALGORITHM: &str = "aes-256-gcm";
 /// 供应商凭据落库派生域标签（与租户传输层、配置中心、MFA 正交隔离）。
 pub const SUPPLIER_SECRETS_HKDF_INFO: &[u8] = b"mazbri-supplier-secrets-v3";
 
+/// 网关出进程共享存储（响应缓存 / 幂等 / 熔断降级快照）HKDF 盐值。
+pub const SHARED_STORE_HKDF_SALT: &[u8] = b"mazbri-gw-shared-store-v1";
+
 const DEFAULT_UNSCOPED_OWNER_KIND: &str = "unscoped";
 const DEFAULT_UNSCOPED_OWNER_ID: &str = "global";
 const DEFAULT_UNSCOPED_FIELD: &str = "secret";
@@ -95,9 +98,10 @@ impl RootMaterialKeyring {
                 decode_configured_key(&item.master_key)
                     .map_err(|e| SupplierSecretsError::msg(format!("invalid master_key: {e}")))?,
             );
-            let i_vec = Zeroizing::new(decode_configured_key(&item.integrity_key).map_err(
-                |e| SupplierSecretsError::msg(format!("invalid integrity_key: {e}")),
-            )?);
+            let i_vec =
+                Zeroizing::new(decode_configured_key(&item.integrity_key).map_err(|e| {
+                    SupplierSecretsError::msg(format!("invalid integrity_key: {e}"))
+                })?);
             let mut m_arr = Zeroizing::new([0u8; 32]);
             m_arr.copy_from_slice(&m_vec);
             let mut i_arr = Zeroizing::new([0u8; 32]);
@@ -203,10 +207,109 @@ impl RootMaterialKeyring {
     }
 
     #[must_use]
+    pub fn has_key_version(&self, version: &str) -> bool {
+        self.master_keys.contains_key(version)
+    }
+
+    #[must_use]
     pub fn versions(&self) -> Vec<&str> {
         let mut out: Vec<&str> = self.master_keys.keys().map(String::as_str).collect();
         out.sort_unstable();
         out
+    }
+
+    /// 选取用于网关共享存储（响应缓存 / 幂等 / 熔断降级快照）密封的密钥版本：
+    /// 优先取 `current_key_version()`；许可证宽限期返回 `None` 时回退取字典序最新可用版本。
+    ///
+    /// # Errors
+    ///
+    /// 密钥环中没有任何可用主密钥版本时返回错误。
+    pub fn seal_version_for_shared_store(&self) -> Result<(&str, &[u8; 32]), SupplierSecretsError> {
+        if let Some(cur) = self.current_key_version.as_deref()
+            && let Some(master) = self.master_key_for_version(cur)
+        {
+            return Ok((cur, master));
+        }
+        let latest = self.versions().into_iter().next_back().ok_or_else(|| {
+            SupplierSecretsError::msg(
+                "no available root material key_version for shared store sealing",
+            )
+        })?;
+        let master = self.master_key_for_version(latest).ok_or_else(|| {
+            SupplierSecretsError::msg(format!("root material version '{latest}' not loaded"))
+        })?;
+        Ok((latest, master))
+    }
+
+    /// 使用商业根材料密钥环按 `(domain, tenant_id)` 派生按租户 AES-256-GCM 密钥密封共享存储载荷。
+    /// 返回 `(key_version, nonce || ciphertext || tag)`。
+    ///
+    /// # Errors
+    ///
+    /// 密钥环无可用版本、HKDF 派生或 AEAD 密封失败时返回错误。
+    pub fn seal_shared_store(
+        &self,
+        domain: &str,
+        tenant_id: &str,
+        storage_key: &str,
+        plaintext: &[u8],
+    ) -> Result<(String, Vec<u8>), SupplierSecretsError> {
+        let (key_version, master_key) = self.seal_version_for_shared_store()?;
+        let derived = derive_shared_store_key(master_key, domain, tenant_id)?;
+        let (_, sealer) = resolve_aead(AlgorithmRegistry::global(), DEFAULT_SECRET_ALGORITHM)?;
+        let key_ref = KeyRef::raw(KeyPurpose::KeyWrap, derived.to_vec());
+        let mut nonce = [0u8; AEAD_NONCE_LEN];
+        rand::rng().fill_bytes(&mut nonce);
+        let aad = build_shared_store_aad(domain, tenant_id, storage_key);
+        let packed = sealer
+            .seal(&key_ref, &nonce, aad.as_bytes(), plaintext)
+            .map_err(|e| SupplierSecretsError::msg(format!("seal shared store failed: {e}")))?;
+        if packed.len() < AEAD_TAG_LEN {
+            return Err(SupplierSecretsError::msg(
+                "seal shared store produced short ciphertext",
+            ));
+        }
+        let mut blob = Vec::with_capacity(AEAD_NONCE_LEN + packed.len());
+        blob.extend_from_slice(&nonce);
+        blob.extend_from_slice(&packed);
+        Ok((key_version.to_string(), blob))
+    }
+
+    /// 按 `key_version`、`domain`、`tenant_id` 与 `storage_key` 解封网关共享存储载荷。
+    ///
+    /// # Errors
+    ///
+    /// `key_version` 不存在、密文过短、AAD 不匹配或认证标签校验失败时返回错误。
+    pub fn open_shared_store(
+        &self,
+        key_version: &str,
+        domain: &str,
+        tenant_id: &str,
+        storage_key: &str,
+        blob: &[u8],
+    ) -> Result<Vec<u8>, SupplierSecretsError> {
+        let master_key = self.master_key_for_version(key_version).ok_or_else(|| {
+            SupplierSecretsError::msg(format!(
+                "root material key_version '{key_version}' not found in keyring"
+            ))
+        })?;
+        if blob.len() < AEAD_NONCE_LEN + AEAD_TAG_LEN {
+            return Err(SupplierSecretsError::msg(
+                "shared store ciphertext too short",
+            ));
+        }
+        let derived = derive_shared_store_key(master_key, domain, tenant_id)?;
+        let (_, opener) = resolve_aead(AlgorithmRegistry::global(), DEFAULT_SECRET_ALGORITHM)?;
+        let key_ref = KeyRef::raw(KeyPurpose::KeyWrap, derived.to_vec());
+        let (nonce, ct) = blob.split_at(AEAD_NONCE_LEN);
+        let aad = build_shared_store_aad(domain, tenant_id, storage_key);
+        opener
+            .open(&key_ref, nonce, aad.as_bytes(), ct)
+            .map_err(|_| {
+                SupplierSecretsError::msg(
+                    "open shared store failed (wrong key_version, AAD mismatch, or tampered ciphertext)",
+                )
+            })
     }
 
     fn require_encryption_version(&self) -> Result<(&str, &[u8; 32]), SupplierSecretsError> {
@@ -326,6 +429,23 @@ fn derive_secret_key(
     hkdf.expand(SUPPLIER_SECRETS_HKDF_INFO, &mut *subkey)
         .map_err(|e| SupplierSecretsError::msg(format!("HKDF expand failed: {e}")))?;
     Ok(subkey)
+}
+
+fn derive_shared_store_key(
+    master_key: &[u8; 32],
+    domain: &str,
+    tenant_id: &str,
+) -> Result<Zeroizing<[u8; 32]>, SupplierSecretsError> {
+    let hkdf = Hkdf::<Sha256>::new(Some(SHARED_STORE_HKDF_SALT), master_key);
+    let info = format!("{domain}:{tenant_id}");
+    let mut subkey = Zeroizing::new([0u8; 32]);
+    hkdf.expand(info.as_bytes(), &mut *subkey)
+        .map_err(|e| SupplierSecretsError::msg(format!("HKDF expand failed: {e}")))?;
+    Ok(subkey)
+}
+
+fn build_shared_store_aad(domain: &str, tenant_id: &str, storage_key: &str) -> String {
+    format!("{domain}:{tenant_id}:{storage_key}")
 }
 
 /// 构造 `enc:v3:` 规范化 AAD：`supplier_secret|{owner_kind}|{owner_id}|{field_name}|{alg}`。
@@ -471,9 +591,7 @@ pub fn decrypt_secret_with_aad<'a>(
         .decode(b64.as_bytes())
         .map_err(|e| SupplierSecretsError::msg(format!("invalid credential ciphertext: {e}")))?;
     if blob.len() < AEAD_NONCE_LEN + AEAD_TAG_LEN {
-        return Err(SupplierSecretsError::msg(
-            "credential ciphertext too short",
-        ));
+        return Err(SupplierSecretsError::msg("credential ciphertext too short"));
     }
     let (nonce, ct) = blob.split_at(AEAD_NONCE_LEN);
     let derived = derive_secret_key(master_key, key_version)?;
@@ -731,5 +849,73 @@ mod tests {
             assert!(decrypt_secret(legacy, &kr).is_err(), "{legacy}");
             assert!(encrypt_secret(legacy, &kr).is_err(), "{legacy}");
         }
+    }
+
+    #[test]
+    fn shared_store_sealing_roundtrips_across_replicas_and_grace_fallback() {
+        let kr_v1 = test_keyring_v1();
+        let tenant_a = "11111111-1111-1111-1111-111111111111";
+        let tenant_b = "22222222-2222-2222-2222-222222222222";
+        let payload = br#"{"secret":"id-card-1234"}"#;
+
+        let (ver, blob) = kr_v1
+            .seal_shared_store("idempotency", tenant_a, "k1", payload)
+            .expect("seal v1");
+        assert_eq!(ver, "v1");
+        assert!(!String::from_utf8_lossy(&blob).contains("id-card-1234"));
+
+        // Separate replica with v1 + v2 keyring unseals historical v1 payload.
+        let kr_v2 = RootMaterialKeyring::from_raw_keys(
+            Some("v2".to_string()),
+            true,
+            [
+                ("v1".to_string(), [0x11u8; 32]),
+                ("v2".to_string(), [0x22u8; 32]),
+            ],
+        )
+        .expect("v2 keyring");
+        let opened = kr_v2
+            .open_shared_store(&ver, "idempotency", tenant_a, "k1", &blob)
+            .expect("cross-replica open");
+        assert_eq!(opened, payload);
+
+        // Cross-tenant, cross-domain, and cross-key AAD mismatches must fail.
+        assert!(
+            kr_v2
+                .open_shared_store(&ver, "idempotency", tenant_b, "k1", &blob)
+                .is_err()
+        );
+        assert!(
+            kr_v2
+                .open_shared_store(&ver, "response_cache", tenant_a, "k1", &blob)
+                .is_err()
+        );
+        assert!(
+            kr_v2
+                .open_shared_store(&ver, "idempotency", tenant_a, "k2", &blob)
+                .is_err()
+        );
+
+        // Grace period (issuance_allowed=false => current_key_version=None) falls back to latest lexicographical version.
+        let kr_grace = RootMaterialKeyring::from_raw_keys(
+            Some("v2".to_string()),
+            false,
+            [
+                ("v1".to_string(), [0x11u8; 32]),
+                ("v2".to_string(), [0x22u8; 32]),
+            ],
+        )
+        .expect("grace keyring");
+        assert_eq!(kr_grace.current_key_version(), None);
+        let (grace_ver, grace_blob) = kr_grace
+            .seal_shared_store("cbpro_fallback", tenant_a, "fb-1", payload)
+            .expect("grace seal");
+        assert_eq!(grace_ver, "v2");
+        assert_eq!(
+            kr_v2
+                .open_shared_store(&grace_ver, "cbpro_fallback", tenant_a, "fb-1", &grace_blob)
+                .expect("open grace blob"),
+            payload
+        );
     }
 }

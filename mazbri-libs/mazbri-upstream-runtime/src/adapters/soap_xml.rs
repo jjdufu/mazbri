@@ -8,6 +8,8 @@ use crate::types::{BizError, BodyKind, ExecuteError};
 
 use super::{AdapterCtx, AdapterOutcome, require_object};
 
+const MAX_XML_DEPTH: usize = 64;
+
 fn validate_xml_ncname(name: &str) -> Result<(), ExecuteError> {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
@@ -15,9 +17,8 @@ fn validate_xml_ncname(name: &str) -> Result<(), ExecuteError> {
             "SOAP XML element name must not be empty".into(),
         ));
     };
-    let is_start = first.is_ascii_alphabetic()
-        || first == '_'
-        || (!first.is_ascii() && first.is_alphabetic());
+    let is_start =
+        first.is_ascii_alphabetic() || first == '_' || (!first.is_ascii() && first.is_alphabetic());
     if !is_start {
         return Err(ExecuteError::SpecInvalid(format!(
             "invalid SOAP XML NCName '{name}'"
@@ -120,7 +121,7 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
         });
     }
 
-    let payload = xml_body_to_json(&text, operation, &field_map);
+    let payload = xml_body_to_json(&text, operation, &field_map)?;
     Ok(AdapterOutcome {
         auth_rejection: None,
         response,
@@ -186,7 +187,9 @@ fn scalar_xml(v: &serde_json::Value) -> Result<String, ExecuteError> {
         serde_json::Value::Null => Err(ExecuteError::SpecInvalid(
             "SOAP array item must not be null".into(),
         )),
-        _ => serde_json::to_string(v).map_err(|e| ExecuteError::AdapterFailed(e.to_string())),
+        _ => serde_json::to_string(v)
+            .map(|s| xml_escape(&s))
+            .map_err(|e| ExecuteError::AdapterFailed(e.to_string())),
     }
 }
 
@@ -215,15 +218,15 @@ fn xml_body_to_json(
     xml: &str,
     operation: &str,
     field_map: &std::collections::HashMap<String, String>,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, ExecuteError> {
     let response_tag = format!("{operation}Response");
-    let roots = parse_fragment(xml);
+    let roots = parse_fragment(xml)?;
     let Some(root) = find_named(&roots, &response_tag)
         .or_else(|| find_named(&roots, "Body").and_then(|body| first_element(&body)))
     else {
-        return serde_json::Value::Object(serde_json::Map::new());
+        return Ok(serde_json::Value::Object(serde_json::Map::new()));
     };
-    element_to_value(&root, field_map)
+    Ok(element_to_value(&root, field_map))
 }
 
 fn find_named(elems: &[XmlElem], name: &str) -> Option<XmlElem> {
@@ -372,7 +375,7 @@ fn unescape_xml(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-fn parse_fragment(input: &str) -> Vec<XmlElem> {
+fn parse_fragment(input: &str) -> Result<Vec<XmlElem>, ExecuteError> {
     let mut rest = input;
     let mut out = Vec::new();
     loop {
@@ -380,57 +383,84 @@ fn parse_fragment(input: &str) -> Vec<XmlElem> {
         if rest.is_empty() {
             break;
         }
-        let Some((elem, next)) = parse_element(rest) else {
+        let Some((elem, next)) = parse_element(rest, 0)? else {
             break;
         };
         out.push(elem);
         rest = next;
     }
-    out
+    Ok(out)
 }
 
-fn parse_element(input: &str) -> Option<(XmlElem, &str)> {
-    let rest = input.strip_prefix('<')?;
-    if rest.starts_with('/') || rest.starts_with('!') || rest.starts_with('?') {
-        return None;
+fn parse_element(input: &str, depth: usize) -> Result<Option<(XmlElem, &str)>, ExecuteError> {
+    if depth >= MAX_XML_DEPTH {
+        return Err(ExecuteError::AdapterFailed(format!(
+            "SOAP XML response exceeded maximum nesting depth ({MAX_XML_DEPTH})"
+        )));
     }
-    let (raw_name, after_name) = read_name(rest)?;
+    let Some(rest) = input.strip_prefix('<') else {
+        return Ok(None);
+    };
+    if rest.starts_with('/') || rest.starts_with('!') || rest.starts_with('?') {
+        return Ok(None);
+    }
+    let Some((raw_name, after_name)) = read_name(rest) else {
+        return Ok(None);
+    };
     let name = local_name(raw_name).to_string();
-    let after_attrs = skip_to_tag_end(after_name)?;
+    let Some(after_attrs) = skip_to_tag_end(after_name) else {
+        return Ok(None);
+    };
     if let Some(rest) = after_attrs.strip_prefix("/>") {
-        return Some((
+        return Ok(Some((
             XmlElem {
                 name,
                 children: Vec::new(),
             },
             rest,
-        ));
+        )));
     }
-    let mut rest = after_attrs.strip_prefix('>')?;
+    let Some(mut rest) = after_attrs.strip_prefix('>') else {
+        return Ok(None);
+    };
     let mut children = Vec::new();
     loop {
         if rest.is_empty() {
-            return None;
+            return Ok(None);
         }
         if rest.starts_with("</") {
-            let after = rest.strip_prefix("</")?;
-            let (end_name, after_end) = read_name(after)?;
+            let Some(after) = rest.strip_prefix("</") else {
+                return Ok(None);
+            };
+            let Some((end_name, after_end)) = read_name(after) else {
+                return Ok(None);
+            };
             if local_name(end_name) != name {
-                return None;
+                return Ok(None);
             }
-            let after_end = skip_ascii_ws(after_end).strip_prefix('>')?;
-            return Some((XmlElem { name, children }, after_end));
+            let Some(after_end) = skip_ascii_ws(after_end).strip_prefix('>') else {
+                return Ok(None);
+            };
+            return Ok(Some((XmlElem { name, children }, after_end)));
         }
         if rest.starts_with("<!--") {
-            rest = skip_comment(rest)?;
+            let Some(next) = skip_comment(rest) else {
+                return Ok(None);
+            };
+            rest = next;
             continue;
         }
         if rest.starts_with("<?") {
-            rest = skip_until(rest, "?>")?;
+            let Some(next) = skip_until(rest, "?>") else {
+                return Ok(None);
+            };
+            rest = next;
             continue;
         }
         if rest.starts_with('<') {
-            let (child, next) = parse_element(rest)?;
+            let Some((child, next)) = parse_element(rest, depth + 1)? else {
+                return Ok(None);
+            };
             children.push(XmlNode::Elem(child));
             rest = next;
             continue;
@@ -541,7 +571,7 @@ mod tests {
     </SearchPostsResponse>
   </soap:Body>
 </soap:Envelope>"#;
-        let value = xml_body_to_json(xml, "SearchPosts", &empty_map());
+        let value = xml_body_to_json(xml, "SearchPosts", &empty_map()).expect("parse soap xml");
         assert_eq!(value["total"], 1);
         assert_eq!(value["page_size"], 10);
         assert!(
@@ -556,7 +586,7 @@ mod tests {
     #[test]
     fn render_photo_keeps_nested_image() {
         let xml = r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><RenderPhotoResponse><scene>article_cover</scene><width>400</width><height>300</height><format>jpeg</format><image><filename>img_001.png</filename><mime>image/jpeg</mime><size>12</size><base64>QUJD</base64></image></RenderPhotoResponse></soap:Body></soap:Envelope>"#;
-        let value = xml_body_to_json(xml, "RenderPhoto", &empty_map());
+        let value = xml_body_to_json(xml, "RenderPhoto", &empty_map()).expect("parse soap xml");
         assert!(
             value.get("base64").is_none(),
             "base64 must stay inside image"
@@ -569,10 +599,35 @@ mod tests {
     #[test]
     fn compare_image_parses_bool_and_number() {
         let xml = r"<soap:Body><CompareImageResponse><matched>true</matched><filename>img_001.png</filename><distance>0</distance><threshold>10</threshold></CompareImageResponse></soap:Body>";
-        let value = xml_body_to_json(xml, "CompareImage", &empty_map());
+        let value = xml_body_to_json(xml, "CompareImage", &empty_map()).expect("parse soap xml");
         assert_eq!(value["matched"], true);
         assert_eq!(value["distance"], 0);
         assert_eq!(value["threshold"], 10);
         assert_eq!(value["filename"], "img_001.png");
+    }
+
+    #[test]
+    fn scalar_xml_escapes_non_scalar_json_array_items() {
+        let item = serde_json::json!({"inject": "</item><evil>1</evil><item>"});
+        let escaped = super::scalar_xml(&item).expect("escape object item");
+        assert!(!escaped.contains('<'));
+        assert!(!escaped.contains('>'));
+        assert!(escaped.contains("&lt;/item&gt;&lt;evil&gt;1&lt;/evil&gt;&lt;item&gt;"));
+    }
+
+    #[test]
+    fn xml_parser_rejects_excessive_nesting_depth() {
+        let depth = super::MAX_XML_DEPTH + 4;
+        let mut xml = String::new();
+        for _ in 0..depth {
+            xml.push_str("<a>");
+        }
+        xml.push('x');
+        for _ in 0..depth {
+            xml.push_str("</a>");
+        }
+        let err = xml_body_to_json(&xml, "DeepOp", &empty_map())
+            .expect_err("deeply nested XML must fail with AdapterFailed");
+        assert!(matches!(err, crate::types::ExecuteError::AdapterFailed(_)));
     }
 }

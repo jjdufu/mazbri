@@ -92,22 +92,53 @@ async fn main() -> Result<()> {
         &bootstrap,
         &tls_config.cert_service_token,
     ));
+    let (bg_shutdown_tx, bg_shutdown_rx) = tokio::sync::watch::channel(false);
     let app = Box::pin(router::create_router(router::RouterInit {
         service_name: service_name.clone(),
         config: config.clone(),
         db,
         tls_ca_cert,
         client_cert: cert,
-        cert_handle,
+        cert_handle: cert_handle.clone(),
         tls_config: &tls_config,
         jwt_secret,
         admin_state: admin_state.clone(),
         service_health_cache,
+        shutdown_rx: bg_shutdown_rx,
     }))
     .await?;
     let _shutdown_handle = create_shutdown_manager();
-    let registry = start_registry(&bootstrap, service, &service_name, &config).await?;
-    let (addr, listener, configure) = bind_listener(&config.server).await?;
+    let registry = start_registry(
+        &bootstrap,
+        service,
+        &service_name,
+        &config,
+        cert_handle,
+        &tls_config,
+    )
+    .await?;
+    serve_with_graceful_drain(
+        &config.server,
+        app,
+        admin_state,
+        service_name,
+        registry,
+        renewal_task,
+        bg_shutdown_tx,
+    )
+    .await
+}
+
+async fn serve_with_graceful_drain(
+    server_config: &mazbri_core::ServerConfig,
+    app: axum::Router,
+    admin_state: Option<Arc<mazbri_admin::AdminState>>,
+    service_name: String,
+    registry: Option<Arc<ConfigCenterRegistry>>,
+    renewal_task: mazbri_tls::RenewalTaskHandle,
+    bg_shutdown_tx: tokio::sync::watch::Sender<bool>,
+) -> Result<()> {
+    let (addr, listener, configure) = bind_listener(server_config).await?;
     let listener = listener.tap_io(configure);
     if let Some(ref state) = admin_state {
         state.set_ready(true);
@@ -116,24 +147,60 @@ async fn main() -> Result<()> {
     set_gateway_startup_ready(true);
     set_rpc_ready(&service_name, true);
     info!("Server listening on {}", addr);
-    let registry_for_shutdown = registry.clone();
-    let shutdown_timeout = config.server.graceful_shutdown_timeout();
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(graceful_shutdown(
-        renewal_task,
-        registry_for_shutdown,
-        shutdown_timeout,
-    ))
-    .await?;
+    let shutdown_timeout = server_config.graceful_shutdown_timeout();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let serve_fut = std::future::IntoFuture::into_future(
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            wait_for_gateway_shutdown_signal().await;
+            let _ = bg_shutdown_tx.send(true);
+            if let Some(ref state) = admin_state {
+                state.set_ready(false);
+            }
+            set_gateway_startup_ready(false);
+            set_rpc_ready(&service_name, false);
+            let _ = shutdown_tx.send(());
+            info!("Gateway marked not ready; stopping listener accept and draining connections");
+        }),
+    );
+    tokio::pin!(serve_fut);
+    let serve_result = tokio::select! {
+        res = &mut serve_fut => Some(res),
+        _ = shutdown_rx => {
+            info!(
+                timeout_secs = shutdown_timeout.as_secs(),
+                "Draining in-flight HTTP requests before billing flush"
+            );
+            if let Ok(res) = tokio::time::timeout(shutdown_timeout, &mut serve_fut).await {
+                Some(res)
+            } else {
+                tracing::warn!(
+                    timeout_secs = shutdown_timeout.as_secs(),
+                    "In-flight HTTP connection drain timed out; proceeding to billing flush"
+                );
+                None
+            }
+        }
+    };
+    if let Some(res) = serve_result {
+        res?;
+    }
     // Server no longer accepts or serves requests: flush post-response billing and interaction events.
-    // Keep (graceful_shutdown_timeout + this) below the container stop grace period.
+    // Keep (graceful_shutdown_timeout + this) below the container stop grace period (25s).
     tokio::join!(
         gateway::post_response::drain_on_shutdown(USAGE_CHARGE_DRAIN_TIMEOUT),
         interaction_store::drain_on_shutdown(USAGE_CHARGE_DRAIN_TIMEOUT),
     );
+    if let Some(ref reg) = registry
+        && let Err(e) = reg.shutdown().await
+    {
+        tracing::warn!("注册中心关闭失败: {}", e);
+    }
+    renewal_task.shutdown().await;
+    info!("Graceful shutdown complete");
     Ok(())
 }
 
@@ -183,31 +250,13 @@ fn init_service_health_cache(
     cache
 }
 
-async fn graceful_shutdown(
-    renewal_task: mazbri_tls::RenewalTaskHandle,
-    registry_for_shutdown: Option<Arc<ConfigCenterRegistry>>,
-    shutdown_timeout: std::time::Duration,
-) {
+async fn wait_for_gateway_shutdown_signal() {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => { info!("Received Ctrl+C"); }
         () = mazbri_service::wait_for_termination_signal() => {
             info!("Received termination signal");
         }
     }
-    renewal_task.shutdown().await;
-    if let Some(ref reg) = registry_for_shutdown
-        && let Err(e) = reg.shutdown().await
-    {
-        tracing::warn!("注册中心关闭失败: {}", e);
-    }
-    // Drain in-flight requests up to graceful_shutdown_timeout (axum already
-    // stops accepting; sleep allows handlers to finish before process exit).
-    info!(
-        timeout_secs = shutdown_timeout.as_secs(),
-        "Draining in-flight requests before exit"
-    );
-    tokio::time::sleep(shutdown_timeout).await;
-    info!("Graceful shutdown complete");
 }
 
 fn register_all_metrics() -> Result<()> {
@@ -230,6 +279,8 @@ async fn start_registry(
     service: mazbri_core::ServiceName,
     service_name: &str,
     config: &GatewayConfig,
+    cert_handle: mazbri_tls::ManagedCertHandle,
+    tls_config: &mazbri_tls::TlsConfig,
 ) -> Result<Option<Arc<ConfigCenterRegistry>>> {
     let registry = if let Some(ref registration) = bootstrap.registration {
         if registration.enabled {
@@ -245,11 +296,14 @@ async fn start_registry(
                 config.server.port,
                 config.admin_health(),
             );
-            let registry = Arc::new(ConfigCenterRegistry::new(
-                http_client,
-                handler as Arc<dyn ConfigHandler>,
-                metadata,
+            let cert_client = Arc::new(mazbri_tls::CertClient::new(
+                &tls_config.cert_service_url,
+                &tls_config.cert_service_token,
             ));
+            let registry = Arc::new(
+                ConfigCenterRegistry::new(http_client, handler as Arc<dyn ConfigHandler>, metadata)
+                    .with_revocation_sync(cert_handle, cert_client),
+            );
             registry
                 .register(&registry.metadata())
                 .await

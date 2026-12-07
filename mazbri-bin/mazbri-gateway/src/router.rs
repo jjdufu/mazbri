@@ -22,7 +22,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use mazbri_admin::AdminState;
 use mazbri_billing::{BillingMiddlewareState, BillingService, BillingServiceConfig, ChargeQueue};
-use mazbri_cache::RedisPermissionCache;
 use mazbri_callback::CallbackWorker;
 use mazbri_core::TrustedProxyIpExtractor;
 use mazbri_product::{ProductConfig, ProductService};
@@ -31,7 +30,7 @@ use sqlx::PgPool;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower::ServiceBuilder;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -43,10 +42,14 @@ use tower_http::{
 pub struct AppState {
     pub proxy_state: ProxyState,
     pub auth_state: AuthState,
-    pub auth_service: Arc<RwLock<AuthService>>,
+    pub auth_service: Arc<AuthService>,
     pub tenant_security: TenantStatusAndWhitelistCache,
     pub ip_extractor: Arc<TrustedProxyIpExtractor>,
     pub billing_state: Option<BillingMiddlewareState>,
+    /// 计费余额预检总开关（`!config.billing.enabled` 或计费库不可用时强制 `false`）。
+    pub balance_check_enabled: bool,
+    /// 计费用量扣费事件投递总开关（`!config.billing.enabled` 或计费库不可用时强制 `false`）。
+    pub usage_record_enabled: bool,
     /// 余额预检 L1+L2 缓存（可选）
     pub balance_cache: Option<SharedBalancePrecheckCache>,
     /// Balance precheck hard timeout (ms). Never block proxy for tens of seconds.
@@ -69,6 +72,7 @@ pub struct RouterInit<'a> {
     pub jwt_secret: String,
     pub admin_state: Option<Arc<AdminState>>,
     pub service_health_cache: Option<crate::service_health_cache::ServiceHealthCache>,
+    pub shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 /// # Errors
 ///
@@ -117,6 +121,7 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
         jwt_secret,
         admin_state,
         service_health_cache,
+        shutdown_rx,
     } = init;
     let ip_extractor = Arc::new(
         TrustedProxyIpExtractor::parse(&config.server.trusted_proxies)
@@ -126,7 +131,7 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
         .await
         .map_err(|error| anyhow::anyhow!("Failed to connect to Redis: {error}"))?;
     let (product_service, cache_policy_lookup) =
-        init_product_service(&db, &redis, config.cache_database.as_ref()).await;
+        init_product_service(&db, config.cache_database.as_ref()).await;
     let (tarpc_pool, upstream_http2_pool) = init_client_pools(
         &config,
         &tls_ca_cert,
@@ -169,12 +174,20 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
         &route_engine,
         admin_state.as_ref(),
         &proxy_state,
-    );
+        shutdown_rx,
+    )?;
     let (auth_state, auth_service, tenant_security) =
         init_auth(&config, &db, jwt_secret, tarpc_pool).await;
     let billing_state = create_billing_state(&config, &db).await;
+    let billing_active = config.billing.enabled && billing_state.is_some();
+    let balance_check_enabled = billing_active && config.billing.balance_check.enabled;
+    let usage_record_enabled = billing_active && config.billing.usage_record_enabled;
     let balance_cache = build_balance_cache(&config, &redis);
-    let usage_event_producer = build_usage_event_producer(&config, billing_state.as_ref()).await;
+    let usage_event_producer = if usage_record_enabled {
+        build_usage_event_producer(&config, billing_state.as_ref()).await
+    } else {
+        None
+    };
     Ok(AppState {
         proxy_state,
         auth_state,
@@ -182,6 +195,8 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
         tenant_security,
         ip_extractor,
         billing_state,
+        balance_check_enabled,
+        usage_record_enabled,
         balance_cache,
         balance_check_timeout_ms: config.billing.balance_check.timeout_ms.max(50),
         balance_check_fail_open: config.billing.balance_check.fail_open,
@@ -205,14 +220,9 @@ where
 }
 async fn init_product_service(
     db: &PgPool,
-    redis: &mazbri_core::redis::RedisClient,
     cache_database: Option<&mazbri_core::DatabaseConfig>,
 ) -> (Arc<ProductService>, Arc<TenantCachePolicyLookup>) {
     let product_config = ProductConfig::default();
-    let permission_cache = Arc::new(RedisPermissionCache::new(
-        redis.clone(),
-        Duration::from_secs(product_config.cache_ttl_secs),
-    ));
     let cache_db = if let Some(cfg) = cache_database {
         match mazbri_core::create_pool(cfg, None).await {
             Ok(pool) => {
@@ -232,12 +242,7 @@ async fn init_product_service(
         None
     };
     let cache_policy_lookup = Arc::new(TenantCachePolicyLookup::new(cache_db.clone()));
-    let product_service = Arc::new(ProductService::new(
-        db.clone(),
-        product_config,
-        permission_cache,
-        cache_db,
-    ));
+    let product_service = Arc::new(ProductService::new(db.clone(), product_config, cache_db));
     if let Err(error) = product_service.warm_tenant_product_detail_cache().await {
         tracing::warn!(error = %error, "Product tenant detail cache warmup failed");
     }
@@ -257,7 +262,6 @@ fn init_client_pools(
         tls_config,
         &config.tarpc,
         config.services.auth.timeout_ms,
-        30_000,
     )
     .map_err(|e| anyhow::anyhow!("Failed to create TarpcClientPool: {e}"))?;
     drop(tarpc_pool.spawn_cleanup_task());
@@ -265,6 +269,7 @@ fn init_client_pools(
     let upstream_http2_pool =
         UpstreamHttp2ClientPool::new(client_cert, config.tarpc.client_ttl_secs)
             .with_cert_handle(cert_handle.clone())
+            .with_tls_config(tls_config.clone())
             .with_channels_per_endpoint(config.tarpc.upstream_h2_channels);
     drop(upstream_http2_pool.spawn_cleanup_task());
     tracing::info!("UpstreamHttp2ClientPool background cleanup task started");
@@ -276,19 +281,48 @@ async fn init_auth(
     db: &Arc<PgPool>,
     jwt_secret: String,
     tarpc_pool: TarpcClientPool,
-) -> (
-    AuthState,
-    Arc<RwLock<AuthService>>,
-    TenantStatusAndWhitelistCache,
-) {
+) -> (AuthState, Arc<AuthService>, TenantStatusAndWhitelistCache) {
     let extra_jwt_keys = crate::crypto::load_platform_hs256_jwt_keys(db)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(error = %error, "Failed to load extra platform HS256 JWT keys");
             Vec::new()
         });
-    let jwt_keyring = crate::auth::JwtHs256Keyring::new(config.auth.jwt_kid.clone(), jwt_secret)
-        .with_extra_keys(extra_jwt_keys);
+    let base_jwt_kid = config.auth.jwt_kid.clone();
+    let base_jwt_secret = jwt_secret.clone();
+    let jwt_keyring: crate::auth::SharedJwtKeyring = Arc::new(arc_swap::ArcSwap::from_pointee(
+        crate::auth::JwtHs256Keyring::new(base_jwt_kid.clone(), base_jwt_secret.clone())
+            .with_timed_keys(extra_jwt_keys),
+    ));
+    {
+        let db_reload = Arc::clone(db);
+        let keyring_reload = Arc::clone(&jwt_keyring);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Skip immediate first tick since we just loaded above.
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                match crate::crypto::load_platform_hs256_jwt_keys(&db_reload).await {
+                    Ok(keys) => {
+                        let updated = crate::auth::JwtHs256Keyring::new(
+                            base_jwt_kid.clone(),
+                            base_jwt_secret.clone(),
+                        )
+                        .with_timed_keys(keys);
+                        keyring_reload.store(Arc::new(updated));
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            "Periodic reload of platform HS256 JWT keys failed; keeping existing keyring"
+                        );
+                    }
+                }
+            }
+        });
+    }
     let tenant_security = TenantStatusAndWhitelistCache::new(Arc::clone(db));
     match tenant_security.warm_all_tenants().await {
         Ok(count) => {
@@ -325,7 +359,7 @@ async fn init_auth(
         listen_notify = config.config_watch.listen_notify,
         "API key & IP whitelist config watches started"
     );
-    let auth_service = Arc::new(RwLock::new(service));
+    let auth_service = Arc::new(service);
     let auth_state = AuthState::new(jwt_keyring);
     (auth_state, auth_service, tenant_security)
 }
@@ -489,23 +523,43 @@ fn spawn_ratelimit_health_monitor(
     });
 }
 
+struct GatewayCallbackSecretResolver {
+    crypto_state: crate::crypto::TenantCryptoState,
+}
+
+#[async_trait::async_trait]
+impl mazbri_callback::CallbackSecretResolver for GatewayCallbackSecretResolver {
+    async fn resolve_secret(
+        &self,
+        subscription_id: uuid::Uuid,
+        stored_secret: &str,
+    ) -> Result<String, mazbri_callback::SecretResolveError> {
+        self.crypto_state
+            .decrypt_callback_secret(subscription_id, stored_secret)
+            .await
+    }
+}
+
 fn spawn_background_workers(
     config: &GatewayConfig,
     db: &PgPool,
     route_engine: &Arc<arc_swap::ArcSwap<crate::route_source::GatewayRouteEngine>>,
     admin_state: Option<&Arc<AdminState>>,
     proxy_state: &ProxyState,
-) {
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<()> {
     if let Some(client) = proxy_state.cbpro_client.clone() {
         crate::warmup::spawn_cbpro_warmup(client);
     }
-    spawn_supervised("callback-worker", {
-        let cb_cfg = config.callback.to_runtime();
-        let ssrf = mazbri_core::net::ssrf::SsrfChecker::from_config(&config.ssrf);
-        let worker = CallbackWorker::with_ssrf(db.clone(), &cb_cfg, ssrf);
-        async move {
-            worker.run().await;
-        }
+    let cb_cfg = config.callback.to_runtime();
+    let ssrf = mazbri_core::net::ssrf::SsrfChecker::from_config(&config.ssrf);
+    let worker = CallbackWorker::with_ssrf(db.clone(), &cb_cfg, ssrf)?.with_secret_resolver(
+        Arc::new(GatewayCallbackSecretResolver {
+            crypto_state: proxy_state.crypto_state.clone(),
+        }),
+    );
+    spawn_supervised("callback-worker", async move {
+        worker.run_until_shutdown(shutdown_rx).await;
     });
     tracing::info!(
         worker_count = config.callback.worker_count,
@@ -593,6 +647,7 @@ fn spawn_background_workers(
         listen_notify = config.config_watch.listen_notify,
         "Product detail, cache L1, and callback subscription config watches started"
     );
+    Ok(())
 }
 
 fn build_balance_cache(
@@ -624,9 +679,9 @@ fn build_balance_cache(
     }
 }
 
-fn build_protected_routes(app_state: &AppState, config: &GatewayConfig) -> Router<AppState> {
+fn build_protected_routes(app_state: &AppState, _config: &GatewayConfig) -> Router<AppState> {
     if app_state.billing_state.is_some() {
-        let balance_check_middleware = if config.billing.balance_check.enabled {
+        let balance_check_middleware = if app_state.balance_check_enabled {
             Some(axum::middleware::from_fn_with_state(
                 app_state.clone(),
                 crate::gateway::balance_check_middleware,
@@ -655,8 +710,8 @@ fn build_protected_routes(app_state: &AppState, config: &GatewayConfig) -> Route
         let router = Router::new().route("/api/v1/gateway", proxy_route);
         tracing::info!(
             "Billing hooks enabled: balance_check={}, proxy_usage_record={}",
-            config.billing.balance_check.enabled,
-            config.billing.usage_record_enabled
+            app_state.balance_check_enabled,
+            app_state.usage_record_enabled
         );
         router
     } else {
@@ -941,9 +996,6 @@ async fn drain_failed_usage_events(
     while let Some(event) = failed_rx.recv().await {
         match crate::gateway::post_response::deliver_usage_event(&service, event, 4).await {
             crate::gateway::post_response::Delivery::Done => {}
-            crate::gateway::post_response::Delivery::AccountNotFound => {
-                tracing::warn!("background usage event outbox skipped: account not found");
-            }
             crate::gateway::post_response::Delivery::Transient(event, error) => {
                 tracing::warn!(
                     event_id = %event.event_id,

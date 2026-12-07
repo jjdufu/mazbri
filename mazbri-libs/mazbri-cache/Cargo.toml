@@ -6,7 +6,6 @@ rust-version.workspace = true
 
 [dependencies]
 mazbri-core = { workspace = true }
-mazbri-auth = { workspace = true }
 
 tokio = { workspace = true }
 
@@ -23,7 +22,7 @@ base64 = "0.22"
 
 async-trait = { workspace = true }
 
-lru = { workspace = true }
+moka = { workspace = true }
 
 prometheus = { workspace = true }
 dashmap = { workspace = true }

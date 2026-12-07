@@ -21,8 +21,7 @@ pub(crate) struct GreptimeCaches {
     pub(super) services_health: moka::future::Cache<(), Arc<Vec<super::metrics::ServiceHealthRow>>>,
     pub(super) timeseries_short: moka::future::Cache<String, Arc<super::metrics::MetricSeries>>,
     pub(super) timeseries_long: moka::future::Cache<String, Arc<super::metrics::MetricSeries>>,
-    pub(crate) topology:
-        moka::future::Cache<(i64, i64), Arc<crate::topology::TopologyGraph>>,
+    pub(crate) topology: moka::future::Cache<(i64, i64), Arc<crate::topology::TopologyGraph>>,
 }
 
 impl std::fmt::Debug for GreptimeCaches {

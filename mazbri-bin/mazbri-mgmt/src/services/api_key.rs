@@ -326,7 +326,8 @@ pub async fn revoke_api_key(params: RevokeApiKeyParams<'_>) -> Result<serde_json
             params.key_prefix.to_string(),
         ));
     }
-    if let Err(e) = repo::deactivate_credential_by_prefix(&mut tx, tenant_id, params.key_prefix).await
+    if let Err(e) =
+        repo::deactivate_credential_by_prefix(&mut tx, tenant_id, params.key_prefix).await
     {
         let _ = tx.rollback().await;
         return Err(ApiError::internal(format!(
@@ -401,23 +402,27 @@ pub async fn update_api_key(params: UpdateApiKeyParams<'_>) -> Result<serde_json
     let base_time = current_expires_at.filter(|&exp| exp > now).unwrap_or(now);
     let days_to_add = params.payload.expires_days.unwrap_or(365);
     let new_expires_at = base_time + TimeDelta::days(days_to_add);
-    let key_info =
-        match repo::update_api_key_expiration(&mut tx, tenant_id, params.key_prefix, new_expires_at)
-            .await
-        {
-            Ok(Some(info)) => info,
-            Ok(None) => {
-                let _ = tx.rollback().await;
-                return Err(ApiError::not_found(
-                    "api_key".to_string(),
-                    params.key_prefix.to_string(),
-                ));
-            }
-            Err(e) => {
-                let _ = tx.rollback().await;
-                return Err(ApiError::internal(format!("Failed to update API key: {e}")));
-            }
-        };
+    let key_info = match repo::update_api_key_expiration(
+        &mut tx,
+        tenant_id,
+        params.key_prefix,
+        new_expires_at,
+    )
+    .await
+    {
+        Ok(Some(info)) => info,
+        Ok(None) => {
+            let _ = tx.rollback().await;
+            return Err(ApiError::not_found(
+                "api_key".to_string(),
+                params.key_prefix.to_string(),
+            ));
+        }
+        Err(e) => {
+            let _ = tx.rollback().await;
+            return Err(ApiError::internal(format!("Failed to update API key: {e}")));
+        }
+    };
     if let Err(e) =
         repo::update_credential_expiration(&mut tx, tenant_id, params.key_prefix, new_expires_at)
             .await
@@ -487,7 +492,9 @@ async fn rotate_api_key_in_tx(
     }
     repo::deactivate_credential_by_prefix(tx, tenant_id, old_prefix)
         .await
-        .map_err(|e| ApiError::internal(format!("Failed to deactivate previous credential: {e}")))?;
+        .map_err(|e| {
+            ApiError::internal(format!("Failed to deactivate previous credential: {e}"))
+        })?;
     let inherited_expires_at = compute_rotated_expiration(locked.expires_at, Utc::now());
     let credential_id = uuid::Uuid::now_v7();
     let metadata_json = serde_json::json!({

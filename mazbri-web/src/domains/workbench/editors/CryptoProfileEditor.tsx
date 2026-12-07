@@ -9,7 +9,6 @@ import {
 import {
   Button,
   IconButton,
-  InfoHint,
   SettingRow,
   SwitchGrid,
   Input,

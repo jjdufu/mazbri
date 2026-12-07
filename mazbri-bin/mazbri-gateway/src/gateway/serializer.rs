@@ -73,14 +73,13 @@ pub(crate) fn proxy_body_to_json_value(body: &ProxyBody) -> serde_json::Value {
     match body {
         ProxyBody::Empty => serde_json::Value::Null,
         ProxyBody::JsonValue(value) => value.clone(),
-        ProxyBody::JsonRawStr(raw) => {
-            serde_json::from_str::<serde_json::Value>(raw).unwrap_or_else(|_| {
+        ProxyBody::JsonRawStr(raw) => serde_json::from_str::<serde_json::Value>(raw)
+            .unwrap_or_else(|_| {
                 serde_json::json!({
                     "raw": raw.as_ref(),
                     "body_encoding": "json_raw_invalid"
                 })
-            })
-        }
+            }),
         ProxyBody::JsonRaw(raw) => {
             serde_json::from_slice::<serde_json::Value>(raw).unwrap_or_else(|_| {
                 serde_json::json!({
@@ -130,7 +129,9 @@ fn serialize_success_response(
     content_type: Option<&str>,
 ) -> Result<Vec<u8>, ProxyError> {
     match body {
-        ProxyBody::Empty => encode_envelope(status, request_id, serde_json::Value::Null, None, None),
+        ProxyBody::Empty => {
+            encode_envelope(status, request_id, serde_json::Value::Null, None, None)
+        }
         ProxyBody::JsonValue(value) => encode_envelope(status, request_id, value, None, None),
         ProxyBody::JsonRawStr(raw) => {
             if let Ok(rv) = serde_json::from_str::<&RawValue>(raw) {
@@ -163,7 +164,13 @@ fn serialize_success_response(
         ProxyBody::Binary(bin) => {
             let ct = content_type.unwrap_or("application/octet-stream");
             let encoded = STANDARD.encode(bin);
-            encode_envelope(status, request_id, encoded.as_str(), Some(ct), Some("base64"))
+            encode_envelope(
+                status,
+                request_id,
+                encoded.as_str(),
+                Some(ct),
+                Some("base64"),
+            )
         }
     }
 }

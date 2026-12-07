@@ -1,7 +1,7 @@
 use crate::router::AppState;
-use mazbri_core::metrics::set_rpc_ready;
 use crate::service_health_cache::{CachedServiceHealth, ServiceHealthState};
 use axum::{Json, extract::State, http::StatusCode};
+use mazbri_core::metrics::set_rpc_ready;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -121,10 +121,8 @@ async fn redis_health(state: &AppState) -> ServiceHealth {
 pub async fn health_check(
     State(state): State<AppState>,
 ) -> (StatusCode, Json<HealthCheckResponse>) {
-    let auth_guard = state.auth_service.read().await;
-    let db = auth_guard.get_db();
+    let db = state.auth_service.get_db();
     let db_health = check_database_health(db).await;
-    drop(auth_guard);
     let cache = state.service_health_cache.as_ref();
     let startup_ready = state
         .admin_state
@@ -154,8 +152,7 @@ pub async fn health_check(
     (status_code, Json(response))
 }
 pub async fn ready_check(State(state): State<AppState>) -> (StatusCode, Json<serde_json::Value>) {
-    let auth_guard = state.auth_service.read().await;
-    let db = auth_guard.get_db();
+    let db = state.auth_service.get_db();
     let db_health = check_database_health(db).await;
     let redis_health = redis_health(&state).await;
     let startup_ready = state

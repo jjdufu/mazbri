@@ -31,6 +31,7 @@ import {
 import type { TenantProduct } from "@/types/api/tenant";
 import type { ListFilter } from "@/types/list-query";
 import { EMPTY_PLACEHOLDER, formatDateTime, formatMoney } from "@/utils/format";
+import { parseBoolean } from "@/utils/parseBoolean";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { isBizRole } from "@/utils/ops/roles";
@@ -61,18 +62,6 @@ interface AuthorizationExportRow extends Record<string, unknown> {
   cb_pro_fallback: boolean;
   enabled: boolean;
   created_at: string;
-}
-
-function parseBoolean(value?: string): boolean | undefined {
-  const normalized = value?.trim().toLowerCase();
-  if (!normalized) return undefined;
-  if (["true", "1", "yes", "y", "on", "enabled"].includes(normalized)) {
-    return true;
-  }
-  if (["false", "0", "no", "n", "off", "disabled"].includes(normalized)) {
-    return false;
-  }
-  return undefined;
 }
 
 function parseUnitPrice(value?: string): string {
