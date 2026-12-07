@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.9](https://github.com/jjdufu/mazbri/compare/v0.7.8...v0.7.9) (2026-12-07)
+
+
+### Features
+
+* **gateway,bypass,analytics,cert,web:** 优化数据面缓存防雪崩与非阻塞欠费复检，完善节点 RED 能力矩阵 ([56161cf](https://github.com/jjdufu/mazbri/commit/56161cfd1cc82dd85467afec08477b70c7711643))
+
 ## [0.7.8](https://github.com/jjdufu/mazbri/compare/v0.7.7...v0.7.8) (2026-12-07)
 
 
