@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.8](https://github.com/jjdufu/mazbri/compare/v0.7.7...v0.7.8) (2026-12-07)
+
+
+### Features
+
+* **billing,gateway,auth,mgmt,analytics,web,ci:** 完成八步全栈重构、计费原子直入账、数据面密封与安全边界治理 ([4b55ff7](https://github.com/jjdufu/mazbri/commit/4b55ff78a03cf30e9c4541593ff4206590d266ce))
+
+
+### Bug Fixes
+
+* **ci:** 改为 SHA-256 校验直装 actionlint v1.7.12（taiki-e/install-action 仅装 cargo-deny） ([f6e0d96](https://github.com/jjdufu/mazbri/commit/f6e0d96076f0ba51e53054afbed1e2cbe4466430))
+
 ## [0.7.7](https://github.com/jjdufu/mazbri/compare/v0.7.6...v0.7.7) (2026-12-07)
 
 
