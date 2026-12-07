@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.7](https://github.com/jjdufu/mazbri/compare/v0.7.6...v0.7.7) (2026-12-07)
+
+
+### Features
+
+* **ops,gateway,billing,web:** 落地阶段日志下线、存储与账单批处理瘦身及监控大盘查询合并治理 ([adf36f9](https://github.com/jjdufu/mazbri/commit/adf36f9ff936bdcfacc3bdeabc70dfde9afba8e4))
+
 ## [0.7.6](https://github.com/jjdufu/mazbri/compare/v0.7.5...v0.7.6) (2026-12-05)
 
 
