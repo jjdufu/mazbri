@@ -58,7 +58,8 @@ impl ProductService {
             "Granted tenant {} access to product {} with config {:?}",
             tenant_id, product_id, config
         );
-        self.invalidate_tenant_product_detail_cache(tenant_id, product_id);
+        self.invalidate_tenant_product_detail_cache(tenant_id, product_id)
+            .await;
         Ok(TenantProduct {
             id: row.get("id"),
             tenant_id: row.get("tenant_id"),
@@ -104,7 +105,8 @@ impl ProductService {
             result.rows_affected()
         );
         if affected {
-            self.invalidate_tenant_product_detail_cache(tenant_id, product_id);
+            self.invalidate_tenant_product_detail_cache(tenant_id, product_id)
+                .await;
             info!(
                 "Revoked tenant {} access to product {}",
                 tenant_id, product_id
@@ -176,7 +178,8 @@ impl ProductService {
             }
         };
         if let Some(row) = row {
-            self.invalidate_tenant_product_detail_cache(tenant_id, product_id);
+            self.invalidate_tenant_product_detail_cache(tenant_id, product_id)
+                .await;
             return Ok(UpdateTenantProductConfigResult::Updated(TenantProduct {
                 id: row.get("id"),
                 tenant_id: row.get("tenant_id"),

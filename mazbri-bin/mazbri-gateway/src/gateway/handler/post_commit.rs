@@ -153,8 +153,7 @@ pub(super) fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'
     let timing = &*done.timing;
     let elapsed = timing.started_at.elapsed();
     let duration_us = mazbri_core::num::micros_u64(elapsed);
-    let dependency_wait_us =
-        timing.ratelimit_us + timing.balance_check_us + timing.product_detail_lookup_us;
+    let dependency_wait_us = timing.dependency_wait_us();
     let live_upstream = !(fetched.from_cache || fetched.from_cbpro_fallback);
     let ledger_wire_us = super::super::retry_ledger::current_upstream_wire_us();
     let raw_wire_us = if ledger_wire_us > 0 {

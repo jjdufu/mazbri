@@ -9,7 +9,7 @@ pub use super::model::{
 use crate::ProductConfig;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use moka::sync::Cache;
+use moka::future::Cache;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction, postgres::PgRow};
 use std::fmt;
 use std::time::Duration;

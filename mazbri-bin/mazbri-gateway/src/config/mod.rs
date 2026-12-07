@@ -150,6 +150,9 @@ pub struct GatewayConfig {
     /// 产品详情缓存：数据库通知叫醒，轮询保底。
     #[serde(default)]
     pub config_watch: mazbri_core::config_watch::ConfigWatchConfig,
+    /// 租户产品详情缓存（容量与基础 TTL，支持通过 `[product_cache]` 覆盖）。
+    #[serde(default)]
+    pub product_cache: mazbri_product::ProductConfig,
     /// 通道总限流（`channels.qps_limit`，跨租户；与租户限流无关）。
     #[serde(default)]
     pub channel_rate_limit: ChannelRateLimitConfig,
@@ -216,6 +219,11 @@ impl ValidateConfig for GatewayConfig {
         self.redis.validate()?;
         self.route_reload.validate()?;
         self.config_watch.validate()?;
+        if self.product_cache.cache_size == 0 || self.product_cache.cache_ttl_secs == 0 {
+            anyhow::bail!(
+                "product_cache.cache_size and product_cache.cache_ttl_secs must be at least 1"
+            );
+        }
         self.channel_rate_limit.validate()?;
         TrustedProxyIpExtractor::parse(&self.server.trusted_proxies)
             .map_err(|err| anyhow::anyhow!("server.trusted_proxies invalid: {err}"))?;

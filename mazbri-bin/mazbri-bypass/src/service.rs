@@ -17,10 +17,14 @@ use mazbri_upstream_runtime::{
     RuntimeOptions, SsrfChecker, StageResult, decode_grpc_descriptor_pool,
     pipeline_keys_from_credentials,
 };
+use moka::Expiry;
+use moka::future::Cache as FutureCache;
 use moka::sync::Cache;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasher, Hash};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -94,7 +98,7 @@ pub struct MazbriBypassServiceImpl {
     db: Arc<PgPool>,
     supplier_config_cache: Cache<String, CachedSupplierConfig>,
     egress_spec_cache: Cache<String, CachedEgressSpec>,
-    artifact_cache: Cache<String, CachedArtifact>,
+    artifact_cache: FutureCache<String, CachedArtifact>,
     /// 出站 HTTP 客户端的 User-Agent（`upstream.user_agent`），记入访问日志。
     user_agent: Arc<str>,
     log_tx: Option<mpsc::Sender<BypassLogSnapshot>>,
@@ -103,6 +107,59 @@ pub struct MazbriBypassServiceImpl {
 /// bypass 侧配置缓存的空闲过期时间：命中即续期。网关只在首次或收到 `CONFIG_CACHE_MISS`
 /// 后才发全量配置，按写入时间过期会让每个活跃渠道周期性地多一次未命中重发。
 const CONFIG_CACHE_IDLE: Duration = Duration::from_secs(600);
+const ARTIFACT_CACHE_TTL: Duration = Duration::from_secs(600);
+const ARTIFACT_CACHE_CAPACITY: u64 = 512;
+
+/// Per-entry ±15% TTL jitter for cached artifacts (protobuf descriptors / WSDL / schemas).
+struct ArtifactTtlExpiry {
+    base_ttl: Duration,
+    hasher: RandomState,
+}
+
+impl ArtifactTtlExpiry {
+    fn new(base_ttl: Duration) -> Self {
+        Self {
+            base_ttl,
+            hasher: RandomState::new(),
+        }
+    }
+
+    fn compute_ttl<K: Hash + ?Sized>(&self, key: &K) -> Duration {
+        let base_ms = u64::try_from(self.base_ttl.as_millis()).unwrap_or(u64::MAX);
+        if base_ms <= 1_000 {
+            return self.base_ttl.max(Duration::from_millis(1));
+        }
+        let jitter_span_ms = (base_ms * 3) / 10;
+        let offset_ms = if jitter_span_ms == 0 {
+            0
+        } else {
+            self.hasher.hash_one(key) % (jitter_span_ms + 1)
+        };
+        let min_ms = base_ms.saturating_sub(jitter_span_ms / 2);
+        Duration::from_millis(min_ms.saturating_add(offset_ms).max(1_000))
+    }
+}
+
+impl Expiry<String, CachedArtifact> for ArtifactTtlExpiry {
+    fn expire_after_create(
+        &self,
+        key: &String,
+        _value: &CachedArtifact,
+        _created_at: Instant,
+    ) -> Option<Duration> {
+        Some(self.compute_ttl(key))
+    }
+
+    fn expire_after_update(
+        &self,
+        key: &String,
+        _value: &CachedArtifact,
+        _updated_at: Instant,
+        _duration_until_expiry: Option<Duration>,
+    ) -> Option<Duration> {
+        Some(self.compute_ttl(key))
+    }
+}
 
 /// bypass 返回给网关、要求带全量配置重发的错误前缀。
 const CONFIG_CACHE_MISS_PREFIX: &str = "CONFIG_CACHE_MISS";
@@ -171,9 +228,9 @@ impl MazbriBypassServiceImpl {
                 .max_capacity(4_096)
                 .time_to_idle(CONFIG_CACHE_IDLE)
                 .build(),
-            artifact_cache: Cache::builder()
-                .max_capacity(32)
-                .time_to_live(Duration::from_secs(600))
+            artifact_cache: FutureCache::builder()
+                .max_capacity(ARTIFACT_CACHE_CAPACITY)
+                .expire_after(ArtifactTtlExpiry::new(ARTIFACT_CACHE_TTL))
                 .build(),
             user_agent: Arc::from(""),
             log_tx: spawn_bypass_log_worker(),
@@ -298,32 +355,38 @@ impl MazbriBypassServiceImpl {
         if id.is_empty() {
             return Ok(None);
         }
-        if let Some(cached) = self.artifact_cache.get(id) {
-            return Ok(Some(cached));
-        }
         let uuid = Uuid::parse_str(id)
             .map_err(|_| format!("ARTIFACT_INVALID: artifact_id '{id}' is not a UUID"))?;
-        let row: Option<(Vec<u8>,)> =
-            sqlx::query_as("SELECT content FROM upstream_artifacts WHERE id = $1")
-                .bind(uuid)
-                .fetch_optional(self.db.as_ref())
-                .await
-                .map_err(|e| format!("ARTIFACT_LOAD_FAILED: {e}"))?;
-        match row {
-            Some((bytes,)) => {
+        let db = Arc::clone(&self.db);
+        let id_owned = id.to_string();
+        self.artifact_cache
+            .try_get_with(id_owned.clone(), async move {
+                let row: Option<(Vec<u8>,)> =
+                    sqlx::query_as("SELECT content FROM upstream_artifacts WHERE id = $1")
+                        .bind(uuid)
+                        .fetch_optional(db.as_ref())
+                        .await
+                        .map_err(|e| format!("ARTIFACT_LOAD_FAILED: {e}"))?;
+                let Some((bytes,)) = row else {
+                    return Err(format!(
+                        "ARTIFACT_MISSING: upstream_artifacts id={id_owned} not found"
+                    ));
+                };
                 let bytes: Arc<[u8]> = Arc::from(bytes);
-                let descriptor_pool = decode_grpc_descriptor_pool(&bytes).ok();
-                let cached = CachedArtifact {
+                let bytes_for_decode = Arc::clone(&bytes);
+                let descriptor_pool = tokio::task::spawn_blocking(move || {
+                    decode_grpc_descriptor_pool(&bytes_for_decode).ok()
+                })
+                .await
+                .map_err(|e| format!("ARTIFACT_DECODE_TASK_FAILED: {e}"))?;
+                Ok(CachedArtifact {
                     bytes,
                     descriptor_pool,
-                };
-                self.artifact_cache.insert(id.to_string(), cached.clone());
-                Ok(Some(cached))
-            }
-            None => Err(format!(
-                "ARTIFACT_MISSING: upstream_artifacts id={id} not found"
-            )),
-        }
+                })
+            })
+            .await
+            .map(Some)
+            .map_err(|e| e.as_ref().clone())
     }
 }
 
@@ -1151,5 +1214,21 @@ mod retry_passthrough_tests {
         assert!(Arc::ptr_eq(&first.config, &second.config));
 
         drain_pending_logs(Duration::from_millis(50)).await;
+    }
+
+    #[test]
+    fn artifact_ttl_expiry_spreads_keys_within_fifteen_percent() {
+        let expiry = ArtifactTtlExpiry::new(ARTIFACT_CACHE_TTL);
+        let mut distinct = std::collections::HashSet::new();
+        for idx in 0..32_u32 {
+            let key = format!("artifact-{idx}");
+            let ttl = expiry.compute_ttl(&key);
+            assert!(
+                ttl >= Duration::from_secs(510) && ttl <= Duration::from_secs(690),
+                "ttl {ttl:?} out of ±15% range [510s, 690s]"
+            );
+            distinct.insert(ttl);
+        }
+        assert!(distinct.len() > 8);
     }
 }

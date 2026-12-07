@@ -257,27 +257,17 @@ async fn check_and_reserve_balance(
                 if reserved {
                     return Ok::<(bool, &'static str, bool), String>((true, "l1", true));
                 }
-                if !cache.should_recheck_l3(tenant_id) {
-                    return Ok((false, "l1", false));
-                }
-                let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
-                let available = cache
-                    .fetch_l3_singleflight(tenant_id, move || async move {
+                if cache.should_recheck_l3(tenant_id) {
+                    let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
+                    cache.trigger_l3_recheck_background(tenant_id, move || async move {
                         billing_service
                             .get_balance(tenant_id)
                             .await
                             .map(|b| b.available)
                             .map_err(|e| e.to_string())
-                    })
-                    .await?;
-                if let Some(ok) = cache.try_reserve_l1(tenant_id, required, estimated_cost) {
-                    return Ok((ok, "l3", ok));
+                    });
                 }
-                if available >= required {
-                    cache.reserve(tenant_id, estimated_cost);
-                    return Ok((true, "l3", true));
-                }
-                return Ok((false, "l3", false));
+                return Ok((false, "l1", false));
             }
 
             // L1 miss: per-tenant singleflight L2 Hash lookup -> atomic L1 CAS.
@@ -287,12 +277,20 @@ async fn check_and_reserve_balance(
                 if reserved {
                     return Ok((true, "l2", true));
                 }
-                if !cache.should_recheck_l3(tenant_id) {
-                    return Ok((false, "l2", false));
+                if cache.should_recheck_l3(tenant_id) {
+                    let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
+                    cache.trigger_l3_recheck_background(tenant_id, move || async move {
+                        billing_service
+                            .get_balance(tenant_id)
+                            .await
+                            .map(|b| b.available)
+                            .map_err(|e| e.to_string())
+                    });
                 }
+                return Ok((false, "l2", false));
             }
 
-            // L2 miss or insufficient needing L3 recheck: detached singleflight L3 refresh -> atomic CAS once.
+            // Cold L1+L2 miss: detached singleflight L3 refresh -> atomic CAS once.
             let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
             let available = cache
                 .fetch_l3_singleflight(tenant_id, move || async move {
@@ -365,7 +363,6 @@ async fn enforce_product_and_balance_gate_inner(
     tenant_code: &str,
     timing: &mut GatewayRequestTiming,
 ) -> Result<(TenantProductDetail, BalanceReservationGuard), BalanceRejection> {
-    let stage_start = Instant::now();
     let product_detail_lookup_started_at = Instant::now();
     let prod_span = tracing::info_span!(
         "product_detail_lookup",
@@ -382,6 +379,8 @@ async fn enforce_product_and_balance_gate_inner(
             detail
         }
         Err(rejection) => {
+            timing.product_detail_lookup_us =
+                mazbri_core::num::micros_u64(product_detail_lookup_started_at.elapsed());
             super::stage_log::mark_stage_span_failed(&prod_span, "product_detail_lookup");
             drop(prod_span);
             super::stage_log::mark_stage_span_failed(bal_span, "balance_check");
@@ -392,10 +391,11 @@ async fn enforce_product_and_balance_gate_inner(
     timing.product_detail_lookup_us = mazbri_core::num::micros_u64(product_detail_lookup_elapsed);
 
     let Some(billing_state) = state.billing_state.as_ref() else {
-        timing.balance_check_us = mazbri_core::num::micros_u64(stage_start.elapsed());
+        timing.balance_check_us = 0;
         return Ok((product_detail, BalanceReservationGuard::none(tenant_id)));
     };
 
+    let balance_stage_start = Instant::now();
     let estimated_cost = estimate_cost(&product_detail)?;
     let required = crate::balance_cache::required_available(estimated_cost);
     let timeout_ms = state.balance_check_timeout_ms.max(50);
@@ -410,6 +410,7 @@ async fn enforce_product_and_balance_gate_inner(
         timeout_ms,
     )
     .await;
+    timing.balance_check_us = mazbri_core::num::micros_u64(balance_stage_start.elapsed());
 
     match decision {
         Ok((true, cache_source, reserved_in_cache)) => {
@@ -425,7 +426,6 @@ async fn enforce_product_and_balance_gate_inner(
             } else {
                 BalanceReservationGuard::none(tenant_id)
             };
-            timing.balance_check_us = mazbri_core::num::micros_u64(stage_start.elapsed());
             Ok((product_detail, guard))
         }
         Ok((false, cache_source, _)) => {
@@ -444,7 +444,6 @@ async fn enforce_product_and_balance_gate_inner(
                 BALANCE_PRECHECK_TOTAL
                     .with_label_values(&["l3", "fail_open"])
                     .inc();
-                timing.balance_check_us = mazbri_core::num::micros_u64(stage_start.elapsed());
                 Ok((product_detail, BalanceReservationGuard::none(tenant_id)))
             } else {
                 Err(ProxyError::ServiceUnavailable("balance check unavailable".to_string()).into())
@@ -486,7 +485,11 @@ pub async fn balance_check_middleware(
         .get::<crate::auth::claims::MazbriClaims>()
         .map_or("", |claims| claims.tenant_code.as_str())
         .to_string();
-    let (product_detail, guard) = enforce_product_and_balance_gate(
+    let rejection_slot = request
+        .extensions()
+        .get::<super::rejection_log::RejectionSlot>()
+        .cloned();
+    let (product_detail, guard) = match enforce_product_and_balance_gate(
         &state,
         tenant_context.tenant_id,
         &product_id,
@@ -494,7 +497,16 @@ pub async fn balance_check_middleware(
         &tenant_code,
         &mut timing,
     )
-    .await?;
+    .await
+    {
+        Ok(pair) => pair,
+        Err(rejection) => {
+            if let Some(slot) = rejection_slot {
+                slot.set_dependency_wait_us(timing.dependency_wait_us());
+            }
+            return Err(rejection);
+        }
+    };
     request
         .extensions_mut()
         .insert(PrecheckedProductGate::new(product_detail.clone(), guard));

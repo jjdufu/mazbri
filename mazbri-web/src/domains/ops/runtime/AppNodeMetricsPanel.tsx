@@ -3,7 +3,6 @@ import {
   fetchMetricTimeseries,
   fetchMetricsCatalog,
 } from "@/api/monitoring";
-import { fetchOpsChanges, type ChangeEvent } from "@/api/opsChanges";
 import {
   ChartCard,
   MetricSeriesChart,
@@ -17,11 +16,7 @@ import type {
   MetricSeries,
   ServiceNodeInstance,
 } from "@/types/api/monitoring";
-import {
-  buildChangeAnnotations,
-  normalizeChangeEvents,
-  takeChangeTop,
-} from "@/utils/ops/changes";
+import { getServiceMetricCapabilities } from "@/utils/ops/service-metrics-matrix";
 import type { TimeRangeValue } from "@/utils/ops/time-range";
 import { resolveStep, useOpsRole } from "../shared/opsHelpers";
 
@@ -43,6 +38,16 @@ export interface AppNodeMetricsPanelProps {
   reloadTick: number;
 }
 
+function resolveMetricsByKeys(
+  catalog: readonly MetricCatalogItem[],
+  keys: readonly string[],
+): MetricCatalogItem[] {
+  const byKey = new Map(catalog.map((item) => [item.key, item]));
+  return keys
+    .map((key) => byKey.get(key))
+    .filter((item): item is MetricCatalogItem => item !== undefined);
+}
+
 export function AppNodeMetricsPanel({
   selectedService,
   selectedInstance = null,
@@ -52,24 +57,20 @@ export function AppNodeMetricsPanel({
   reloadTick,
 }: AppNodeMetricsPanelProps) {
   const { t } = useT();
-  const { isAdmin, isBiz } = useOpsRole();
+  const { isAdmin } = useOpsRole();
 
-  // Control-plane metrics (shown for BIZ/ADMIN)
-  const [cpLoading, setCpLoading] = useState(false);
-  const [routeSeries, setRouteSeries] = useState<MetricSeries | null>(null);
-  const [publishSeries, setPublishSeries] = useState<MetricSeries | null>(null);
-  const [changeEvents, setChangeEvents] = useState<ChangeEvent[]>([]);
-  const cpSeqRef = useRef(0);
-
-  // Per-service inline RED / USE / Specific metrics (when a hexagon is selected by Admin)
   const [redLoading, setRedLoading] = useState(false);
   const [secondaryLoading, setSecondaryLoading] = useState(false);
   const [catalogMetrics, setCatalogMetrics] = useState<MetricCatalogItem[]>([]);
   const [qpsSeries, setQpsSeries] = useState<MetricSeries | null>(null);
   const [errorSeries, setErrorSeries] = useState<MetricSeries | null>(null);
   const [latencySeries, setLatencySeries] = useState<MetricSeries | null>(null);
-  const [useSeries, setUseSeries] = useState<Record<string, MetricSeries | null>>({});
-  const [specificSeries, setSpecificSeries] = useState<Record<string, MetricSeries | null>>({});
+  const [useSeries, setUseSeries] = useState<
+    Record<string, MetricSeries | null>
+  >({});
+  const [specificSeries, setSpecificSeries] = useState<
+    Record<string, MetricSeries | null>
+  >({});
   const catalogCacheRef = useRef<MetricCatalogItem[] | null>(null);
   const srvSeqRef = useRef(0);
 
@@ -78,77 +79,27 @@ export function AppNodeMetricsPanel({
     [timeRange.start, timeRange.end],
   );
 
-  const changeAnnotations = useMemo(
-    () => buildChangeAnnotations(changeEvents),
-    [changeEvents],
-  );
-
-  useEffect(() => {
-    if (!isBiz) return;
-    const mine = ++cpSeqRef.current;
-    const ctrl = new AbortController();
-    const start = timeRange.start;
-    const end = timeRange.end;
-    const step = resolveStep(Math.max(60, end - start));
-
-    setCpLoading(true);
-    Promise.all([
-      fetchOpsChanges({ start, end, limit: 50 }, ctrl.signal).catch(() => null),
-      fetchMetricTimeseries(
-        { metric: "route_reload_total", start, end, step },
-        ctrl.signal,
-      ).catch(() => null),
-      fetchMetricTimeseries(
-        { metric: "connector_publish_total", start, end, step },
-        ctrl.signal,
-      ).catch(() => null),
-    ])
-      .then(([changesRes, route, publish]) => {
-        if (mine !== cpSeqRef.current || ctrl.signal.aborted) return;
-        setChangeEvents(
-          takeChangeTop(normalizeChangeEvents(changesRes?.events), 50),
-        );
-        setRouteSeries(route);
-        setPublishSeries(publish);
-      })
-      .finally(() => {
-        if (mine === cpSeqRef.current && !ctrl.signal.aborted) {
-          setCpLoading(false);
-        }
-      });
-
-    return () => ctrl.abort();
-  }, [isBiz, timeRange.start, timeRange.end, reloadTick]);
-
   const serviceKey = (selectedService ?? "").trim();
   const instanceParam = (selectedInstance ?? "").trim() || undefined;
-
-  const specificPrefix = useMemo(() => {
-    const key = serviceKey.replace(/^mazbri-/, "").replace(/-/g, "_");
-    if (key === "gateway") return "gateway_";
-    if (key === "auth") return "auth_";
-    if (key === "cert") return "cert_";
-    if (key === "billing") return "billing_";
-    if (key === "cache") return "cache_";
-    if (key === "bypass") return "bypass_";
-    if (key.startsWith("cbpro")) return "cbpro_";
-    return `${key}_`;
-  }, [serviceKey]);
+  const capabilities = useMemo(
+    () => getServiceMetricCapabilities(serviceKey),
+    [serviceKey],
+  );
 
   const useMetrics = useMemo(
-    () =>
-      USE_METRIC_KEYS.map((key) =>
-        catalogMetrics.find((m) => m.key === key),
-      ).filter((m): m is MetricCatalogItem => m !== undefined),
+    () => resolveMetricsByKeys(catalogMetrics, USE_METRIC_KEYS),
     [catalogMetrics],
   );
 
-  const specificMetrics = useMemo(
+  const alwaysOnSpecificMetrics = useMemo(
     () =>
-      catalogMetrics
-        .filter((m) => m.key.startsWith(specificPrefix))
-        .slice(0, 9),
-    [catalogMetrics, specificPrefix],
+      resolveMetricsByKeys(catalogMetrics, capabilities.alwaysOnSpecific),
+    [catalogMetrics, capabilities.alwaysOnSpecific],
+  );
+
+  const sparseSpecificMetrics = useMemo(
+    () => resolveMetricsByKeys(catalogMetrics, capabilities.sparseSpecific),
+    [catalogMetrics, capabilities.sparseSpecific],
   );
 
   useEffect(() => {
@@ -158,50 +109,61 @@ export function AppNodeMetricsPanel({
     const start = timeRange.start;
     const end = timeRange.end;
     const step = resolveStep(Math.max(60, end - start));
+    const shouldFetchRed = capabilities.redMode !== "none";
 
-    setRedLoading(true);
+    setRedLoading(shouldFetchRed);
     setSecondaryLoading(true);
+    if (!shouldFetchRed) {
+      setQpsSeries(null);
+      setErrorSeries(null);
+      setLatencySeries(null);
+    }
 
     void (async () => {
       try {
-        const [catalogRes, qps, errors, latency] = await Promise.all([
-          catalogCacheRef.current
-            ? Promise.resolve({ metrics: catalogCacheRef.current })
-            : fetchMetricsCatalog().catch(() => ({ metrics: [] })),
-          fetchMetricTimeseries(
-            {
-              metric: "service_qps",
-              start,
-              end,
-              step,
-              service: serviceKey,
-              instance: instanceParam,
-            },
-            ctrl.signal,
-          ).catch(() => null),
-          fetchMetricTimeseries(
-            {
-              metric: "service_error_rate",
-              start,
-              end,
-              step,
-              service: serviceKey,
-              instance: instanceParam,
-            },
-            ctrl.signal,
-          ).catch(() => null),
-          fetchMetricTimeseries(
-            {
-              metric: "p95_latency_ms",
-              start,
-              end,
-              step,
-              service: serviceKey,
-              instance: instanceParam,
-            },
-            ctrl.signal,
-          ).catch(() => null),
-        ]);
+        const catalogPromise = catalogCacheRef.current
+          ? Promise.resolve({ metrics: catalogCacheRef.current })
+          : fetchMetricsCatalog().catch(() => ({ metrics: [] }));
+
+        const [catalogRes, qps, errors, latency] = shouldFetchRed
+          ? await Promise.all([
+              catalogPromise,
+              fetchMetricTimeseries(
+                {
+                  metric: "service_qps",
+                  start,
+                  end,
+                  step,
+                  service: serviceKey,
+                  instance: instanceParam,
+                },
+                ctrl.signal,
+              ).catch(() => null),
+              fetchMetricTimeseries(
+                {
+                  metric: "service_error_rate",
+                  start,
+                  end,
+                  step,
+                  service: serviceKey,
+                  instance: instanceParam,
+                },
+                ctrl.signal,
+              ).catch(() => null),
+              fetchMetricTimeseries(
+                {
+                  metric: "p95_latency_ms",
+                  start,
+                  end,
+                  step,
+                  service: serviceKey,
+                  instance: instanceParam,
+                },
+                ctrl.signal,
+              ).catch(() => null),
+            ])
+          : [await catalogPromise, null, null, null];
+
         if (mine !== srvSeqRef.current || ctrl.signal.aborted) return;
 
         const metricsList = catalogRes.metrics ?? [];
@@ -214,13 +176,11 @@ export function AppNodeMetricsPanel({
         setLatencySeries(latency);
         setRedLoading(false);
 
-        const resolvedUse = USE_METRIC_KEYS.map((key) =>
-          metricsList.find((m) => m.key === key),
-        ).filter((m): m is MetricCatalogItem => m !== undefined);
-
-        const resolvedSpecific = metricsList
-          .filter((m) => m.key.startsWith(specificPrefix))
-          .slice(0, 9);
+        const resolvedUse = resolveMetricsByKeys(metricsList, USE_METRIC_KEYS);
+        const resolvedSpecific = resolveMetricsByKeys(metricsList, [
+          ...capabilities.alwaysOnSpecific,
+          ...capabilities.sparseSpecific,
+        ]);
 
         const allSecondary = [...resolvedUse, ...resolvedSpecific];
         const results = new Map<string, MetricSeries | null>();
@@ -275,7 +235,7 @@ export function AppNodeMetricsPanel({
     isAdmin,
     timeRange.start,
     timeRange.end,
-    specificPrefix,
+    capabilities,
     reloadTick,
   ]);
 
@@ -283,6 +243,12 @@ export function AppNodeMetricsPanel({
     isMetricSeriesZeroOrEmpty(qpsSeries) &&
     isMetricSeriesEmpty(errorSeries) &&
     isMetricSeriesEmpty(latencySeries);
+
+  const showRedSection =
+    capabilities.redMode === "always" ||
+    (capabilities.redMode === "on_traffic" &&
+      !redLoading &&
+      !isMetricSeriesEmpty(qpsSeries));
 
   const redPanels = useMemo(
     () => [
@@ -308,190 +274,176 @@ export function AppNodeMetricsPanel({
     [t, qpsSeries, errorSeries, latencySeries, redHasNoTraffic],
   );
 
+  const visibleSpecificMetrics = useMemo(() => {
+    if (secondaryLoading) {
+      return alwaysOnSpecificMetrics;
+    }
+    const activeSparse = sparseSpecificMetrics.filter(
+      (item) => !isMetricSeriesEmpty(specificSeries[item.key]),
+    );
+    return [...alwaysOnSpecificMetrics, ...activeSparse];
+  }, [
+    alwaysOnSpecificMetrics,
+    sparseSpecificMetrics,
+    secondaryLoading,
+    specificSeries,
+  ]);
+
+  if (!serviceKey || !isAdmin) {
+    return null;
+  }
+
+  const instanceSelector =
+    instances.length > 0 && onSelectInstance ? (
+      <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-xs">
+        <button
+          type="button"
+          onClick={() => onSelectInstance(null)}
+          className={cn(
+            "rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer",
+            !selectedInstance
+              ? "bg-card text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {t("ops.services.instanceFilterAll")}
+        </button>
+        {instances.length > 1 && (
+          <button
+            type="button"
+            onClick={() => onSelectInstance("*")}
+            className={cn(
+              "rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer",
+              selectedInstance === "*"
+                ? "bg-card text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {t("ops.services.instanceCompare")}
+          </button>
+        )}
+        {instances.map((inst) => {
+          const active = selectedInstance === inst.instance;
+          const label = inst.node_ip
+            ? `${inst.node_ip} (${inst.instance})`
+            : inst.instance;
+          return (
+            <button
+              key={inst.instance}
+              type="button"
+              onClick={() => onSelectInstance(active ? null : inst.instance)}
+              className={cn(
+                "rounded-md px-2.5 py-1 font-mono-tech text-[11px] transition-colors cursor-pointer",
+                active
+                  ? "bg-card text-xblue font-semibold shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    ) : null;
+
   return (
     <div className="space-y-4 min-w-0">
-      {serviceKey && isAdmin && (
-        <>
+      {showRedSection && (
+        <section className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-foreground">
+              {t("ops.services.detail.redTitle")} · {serviceKey}
+            </h2>
+            {instanceSelector}
+          </div>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            {redPanels.map((red) => (
+              <ChartCard
+                key={red.key}
+                title={red.title}
+                loading={redLoading}
+                empty={!redLoading && red.empty}
+                emptyText={t("ops.services.detail.noTraffic")}
+                height={210}
+              >
+                <MetricSeriesChart
+                  series={red.series}
+                  window={chartWindow}
+                  height={210}
+                />
+              </ChartCard>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {useMetrics.length > 0 && (
+        <LazyMountSection minHeight={220}>
           <section className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">
-                {t("ops.services.detail.redTitle")} · {serviceKey}
+                {showRedSection
+                  ? t("ops.services.detail.useTitle")
+                  : `${t("ops.services.detail.useTitle")} · ${serviceKey}`}
               </h2>
-              {instances.length > 0 && onSelectInstance && (
-                <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => onSelectInstance(null)}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer",
-                      !selectedInstance
-                        ? "bg-card text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {t("ops.services.instanceFilterAll")}
-                  </button>
-                  {instances.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectInstance("*")}
-                      className={cn(
-                        "rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer",
-                        selectedInstance === "*"
-                          ? "bg-card text-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {t("ops.services.instanceCompare")}
-                    </button>
-                  )}
-                  {instances.map((inst) => {
-                    const active = selectedInstance === inst.instance;
-                    const label = inst.node_ip
-                      ? `${inst.node_ip} (${inst.instance})`
-                      : inst.instance;
-                    return (
-                      <button
-                        key={inst.instance}
-                        type="button"
-                        onClick={() =>
-                          onSelectInstance(active ? null : inst.instance)
-                        }
-                        className={cn(
-                          "rounded-md px-2.5 py-1 font-mono-tech text-[11px] transition-colors cursor-pointer",
-                          active
-                            ? "bg-card text-xblue font-semibold shadow-xs"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              {!showRedSection && instanceSelector}
             </div>
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {redPanels.map((red) => (
-                <ChartCard
-                  key={red.key}
-                  title={red.title}
-                  loading={redLoading}
-                  empty={!redLoading && red.empty}
-                  emptyText={t("ops.services.detail.noTraffic")}
-                  height={210}
-                >
-                  <MetricSeriesChart
-                    series={red.series}
-                    window={chartWindow}
-                    height={210}
-                  />
-                </ChartCard>
-              ))}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {useMetrics.map((item) => {
+                const data = useSeries[item.key] ?? null;
+                return (
+                  <ChartCard
+                    key={item.key}
+                    title={item.label}
+                    loading={secondaryLoading}
+                    empty={!secondaryLoading && isMetricSeriesEmpty(data)}
+                    emptyText={t("ops.charts.empty")}
+                    height={200}
+                  >
+                    <MetricSeriesChart
+                      series={data}
+                      window={chartWindow}
+                      unitType={
+                        item.key === "process_cpu_cores" ? "cores" : undefined
+                      }
+                      height={200}
+                    />
+                  </ChartCard>
+                );
+              })}
             </div>
           </section>
-
-          {useMetrics.length > 0 && (
-            <LazyMountSection minHeight={220}>
-              <section className="space-y-2.5">
-                <h2 className="text-sm font-semibold text-foreground">
-                  {t("ops.services.detail.useTitle")}
-                </h2>
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                  {useMetrics.map((item) => {
-                    const data = useSeries[item.key] ?? null;
-                    return (
-                      <ChartCard
-                        key={item.key}
-                        title={item.label}
-                        loading={secondaryLoading}
-                        empty={!secondaryLoading && isMetricSeriesEmpty(data)}
-                        emptyText={t("ops.charts.empty")}
-                        height={200}
-                      >
-                        <MetricSeriesChart
-                          series={data}
-                          window={chartWindow}
-                          unitType={
-                            item.key === "process_cpu_cores"
-                              ? "cores"
-                              : undefined
-                          }
-                          height={200}
-                        />
-                      </ChartCard>
-                    );
-                  })}
-                </div>
-              </section>
-            </LazyMountSection>
-          )}
-
-          {specificMetrics.length > 0 && (
-            <LazyMountSection minHeight={220}>
-              <section className="space-y-2.5">
-                <h2 className="text-sm font-semibold text-foreground">
-                  {t("ops.services.detail.specific")}
-                </h2>
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                  {specificMetrics.map((item) => {
-                    const data = specificSeries[item.key] ?? null;
-                    return (
-                      <ChartCard
-                        key={item.key}
-                        title={item.label}
-                        loading={secondaryLoading}
-                        empty={!secondaryLoading && isMetricSeriesEmpty(data)}
-                        emptyText={t("ops.charts.empty")}
-                        height={200}
-                      >
-                        <MetricSeriesChart
-                          series={data}
-                          window={chartWindow}
-                          height={200}
-                        />
-                      </ChartCard>
-                    );
-                  })}
-                </div>
-              </section>
-            </LazyMountSection>
-          )}
-        </>
+        </LazyMountSection>
       )}
 
-      {isBiz && (
+      {visibleSpecificMetrics.length > 0 && (
         <LazyMountSection minHeight={220}>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <ChartCard
-              title={t("ops.assets.routeReload")}
-              info={t("ops.infra.controlPlaneNote")}
-              loading={cpLoading}
-              empty={!cpLoading && isMetricSeriesEmpty(routeSeries)}
-              height={220}
-            >
-              <MetricSeriesChart
-                series={routeSeries}
-                annotations={changeAnnotations}
-                window={chartWindow}
-                height={220}
-              />
-            </ChartCard>
-
-            <ChartCard
-              title={t("ops.assets.connectorPublish")}
-              loading={cpLoading}
-              empty={!cpLoading && isMetricSeriesEmpty(publishSeries)}
-              height={220}
-            >
-              <MetricSeriesChart
-                series={publishSeries}
-                annotations={changeAnnotations}
-                window={chartWindow}
-                height={220}
-              />
-            </ChartCard>
-          </div>
+          <section className="space-y-2.5">
+            <h2 className="text-sm font-semibold text-foreground">
+              {t("ops.services.detail.specific")}
+            </h2>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {visibleSpecificMetrics.map((item) => {
+                const data = specificSeries[item.key] ?? null;
+                return (
+                  <ChartCard
+                    key={item.key}
+                    title={item.label}
+                    loading={secondaryLoading}
+                    empty={!secondaryLoading && isMetricSeriesEmpty(data)}
+                    emptyText={t("ops.charts.empty")}
+                    height={200}
+                  >
+                    <MetricSeriesChart
+                      series={data}
+                      window={chartWindow}
+                      height={200}
+                    />
+                  </ChartCard>
+                );
+              })}
+            </div>
+          </section>
         </LazyMountSection>
       )}
     </div>

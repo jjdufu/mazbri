@@ -247,12 +247,6 @@ pub(super) const FLOW_CACHE_CATALOG: &[(&str, &str, &str, &str)] = &[
         "line",
     ),
     (
-        "ratelimit_snapshot_age_seconds",
-        "限流快照年龄",
-        "s",
-        "line",
-    ),
-    (
         "ratelimit_snapshot_refresh",
         "限流快照刷新速率",
         "ops/s",
@@ -295,38 +289,54 @@ pub(super) fn metric_catalog_flow_cache() -> Vec<MetricCatalogItem> {
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn flow_cache_query(metric: &str, window: u64) -> Option<String> {
+    flow_cache_query_with_filter(metric, window, "")
+}
+
+pub(super) fn flow_cache_query_with_filter(
+    metric: &str,
+    window: u64,
+    filter: &str,
+) -> Option<String> {
+    let suffix = label_filter_suffix(filter);
     Some(match metric {
         "ratelimit_decisions" => format!(
-            "sum by (decision, reason, source, degraded) (rate(gateway_ratelimit_decisions_total[{window}s]))"
+            "sum by (decision, reason, source, degraded) (rate(gateway_ratelimit_decisions_total{filter}[{window}s]))"
         ),
         "ratelimit_channel_decisions" => format!(
-            "sum by (decision, reason) (rate(gateway_channel_ratelimit_decisions_total[{window}s]))"
+            "sum by (decision, reason) (rate(gateway_channel_ratelimit_decisions_total{filter}[{window}s]))"
         ),
         "ratelimit_snapshot_age_seconds" => {
-            "max(gateway_ratelimit_snapshot_age_seconds)".to_string()
+            format!("max(gateway_ratelimit_snapshot_age_seconds{filter})")
         }
         "ratelimit_snapshot_refresh" => {
-            format!("sum by (result) (rate(gateway_ratelimit_snapshot_refresh_total[{window}s]))")
+            format!(
+                "sum by (result) (rate(gateway_ratelimit_snapshot_refresh_total{filter}[{window}s]))"
+            )
         }
         "ratelimit_usage_flush" => {
-            format!("sum by (result) (rate(gateway_ratelimit_usage_flush_total[{window}s]))")
+            format!(
+                "sum by (result) (rate(gateway_ratelimit_usage_flush_total{filter}[{window}s]))"
+            )
         }
-        "gateway_quota_usage_ratio" => "max by (dimension) (gateway_quota_usage_ratio)".to_string(),
+        "gateway_quota_usage_ratio" => {
+            format!("max by (dimension) (gateway_quota_usage_ratio{filter})")
+        }
         "cache_hit_ratio" => format!(
-            r#"100 * sum(rate(cache_operations_total{{result="hit"}}[{window}s])) / (sum(rate(cache_operations_total{{result=~"hit|miss"}}[{window}s])) > 0)"#
+            r#"100 * sum(rate(cache_operations_total{{result="hit"{suffix}}}[{window}s])) / (sum(rate(cache_operations_total{{result=~"hit|miss"{suffix}}}[{window}s])) > 0)"#
         ),
         "cache_operations" => {
-            format!("sum by (operation, result) (rate(cache_operations_total[{window}s]))")
+            format!("sum by (operation, result) (rate(cache_operations_total{filter}[{window}s]))")
         }
         "cache_operation_p95_ms" => format!(
-            "histogram_quantile(0.95, sum by (le, operation) (rate(cache_operation_duration_seconds_bucket[{window}s]))) * 1000"
+            "histogram_quantile(0.95, sum by (le, operation) (rate(cache_operation_duration_seconds_bucket{filter}[{window}s]))) * 1000"
         ),
         "gateway_crypto_cache" => {
-            format!("sum by (result) (rate(gateway_crypto_cache_total[{window}s]))")
+            format!("sum by (result) (rate(gateway_crypto_cache_total{filter}[{window}s]))")
         }
         "bypass_config_cache" => {
-            format!("sum by (result) (rate(bypass_config_cache_total[{window}s]))")
+            format!("sum by (result) (rate(bypass_config_cache_total{filter}[{window}s]))")
         }
         _ => return None,
     })
@@ -371,26 +381,37 @@ pub(super) fn metric_catalog_assets() -> Vec<MetricCatalogItem> {
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn assets_query(metric: &str, window: u64) -> Option<String> {
+    assets_query_with_filter(metric, window, "")
+}
+
+pub(super) fn assets_query_with_filter(metric: &str, window: u64, filter: &str) -> Option<String> {
     Some(match metric {
-        "cert_active_count" => "max(cert_active_count)".to_string(),
-        "cert_issuance" => format!("sum by (result, type) (rate(cert_issuance_total[{window}s]))"),
+        "cert_active_count" => format!("max(cert_active_count{filter})"),
+        "cert_issuance" => {
+            format!("sum by (result, type) (rate(cert_issuance_total{filter}[{window}s]))")
+        }
         "tls_cert_expiry_days" => {
-            "(max by (service) (mazbri_tls_cert_expiry_timestamp) - time()) / 86400".to_string()
+            format!(
+                "(max by (service) (mazbri_tls_cert_expiry_timestamp{filter}) - time()) / 86400"
+            )
         }
         "route_reload_total" => {
-            format!("sum by (result) (rate(gateway_route_reload_total[{window}s]))")
+            format!("sum by (result) (rate(gateway_route_reload_total{filter}[{window}s]))")
         }
-        "route_version" => "max(gateway_route_version)".to_string(),
+        "route_version" => format!("max(gateway_route_version{filter})"),
         "connector_publish_total" => {
-            format!("sum by (result) (rate(connector_publish_total[{window}s]))")
+            format!("sum by (result) (rate(connector_publish_total{filter}[{window}s]))")
         }
-        "build_info" => "max by (service, version, git_sha) (mazbri_build_info)".to_string(),
+        "build_info" => {
+            format!("max by (service, version, git_sha) (mazbri_build_info{filter})")
+        }
         _ => return None,
     })
 }
 
-/// 步骤 12 业务埋点：网关超时 / 重试、鉴权失败、缓存、License、管道新鲜度。
+/// 步骤 12 业务埋点：网关超时 / 重试、鉴权、缓存、License、管道新鲜度。
 const BUSINESS_CATALOG: &[(&str, &str, &str, &str)] = &[
     (
         "gateway_upstream_timeouts",
@@ -401,6 +422,18 @@ const BUSINESS_CATALOG: &[(&str, &str, &str, &str)] = &[
     (
         "gateway_retries",
         "网关重试速率（按 mode / reason）",
+        "ops/s",
+        "line",
+    ),
+    (
+        "auth_key_validation",
+        "API Key 校验速率（按 result）",
+        "ops/s",
+        "line",
+    ),
+    (
+        "auth_token_issuance",
+        "令牌签发速率（按 operation）",
         "ops/s",
         "line",
     ),
@@ -440,23 +473,33 @@ pub(super) fn metric_catalog_business() -> Vec<MetricCatalogItem> {
         .collect()
 }
 
-fn business_query(metric: &str, window: u64) -> Option<String> {
+fn business_query_with_filter(metric: &str, window: u64, filter: &str) -> Option<String> {
     Some(match metric {
         "gateway_upstream_timeouts" => format!(
-            "sum by (mode, phase) (rate(gateway_upstream_timeouts_total[{window}s]))"
+            "sum by (mode, phase) (rate(gateway_upstream_timeouts_total{filter}[{window}s]))"
         ),
         "gateway_retries" => {
-            format!("sum by (mode, reason) (rate(gateway_retry_total[{window}s]))")
+            format!("sum by (mode, reason) (rate(gateway_retry_total{filter}[{window}s]))")
         }
-        "auth_failures" => format!("sum by (reason) (rate(auth_failures_total[{window}s]))"),
-        "cache_entries" => "sum(cache_entries)".to_string(),
-        "cache_memory_mb" => "sum(cache_memory_bytes) / 1048576".to_string(),
+        "auth_key_validation" => {
+            format!("sum by (result) (rate(auth_key_validation_total{filter}[{window}s]))")
+        }
+        "auth_token_issuance" => {
+            format!("sum by (operation) (rate(auth_token_issuance_total{filter}[{window}s]))")
+        }
+        "auth_failures" => {
+            format!("sum by (reason) (rate(auth_failures_total{filter}[{window}s]))")
+        }
+        "cache_entries" => format!("sum(cache_entries{filter})"),
+        "cache_memory_mb" => format!("sum(cache_memory_bytes{filter}) / 1048576"),
         "license_expiry_days" => {
-            "(max(mazbri_license_expiry_timestamp) - time()) / 86400".to_string()
+            format!("(max(mazbri_license_expiry_timestamp{filter}) - time()) / 86400")
         }
-        "license_usage_ratio" => "100 * max by (resource) (mazbri_license_usage) / (max by (resource) (mazbri_license_limit) > 0)".to_string(),
+        "license_usage_ratio" => format!(
+            "100 * max by (resource) (mazbri_license_usage{filter}) / (max by (resource) (mazbri_license_limit{filter}) > 0)"
+        ),
         "pipeline_freshness_seconds" => {
-            "max by (store, table) (mazbri_pipeline_freshness_seconds)".to_string()
+            format!("max by (store, table) (mazbri_pipeline_freshness_seconds{filter})")
         }
         _ => return None,
     })
@@ -788,21 +831,16 @@ pub(super) fn build_metric_query_with_instance(
     } else {
         "service"
     };
+    let service_key = service.map(str::trim).filter(|s| !s.is_empty());
     Ok(match metric {
         // 业务口径只来自网关代理请求，与 service 过滤无关。
         "qps" => business_qps_query(window),
         "error_rate" => business_error_rate_query(ErrorClass::All, window),
         "error_rate_4xx" => business_error_rate_query(ErrorClass::Client, window),
         "error_rate_5xx" => business_error_rate_query(ErrorClass::Server, window),
-        "service_qps" => format!(
-            "sum by ({group_by}) (rate(http_requests_total{{{PROBE_EXCLUSION}{}}}[{window}s]))",
-            label_filter_suffix(&filter)
-        ),
+        "service_qps" => service_red_qps_query(service_key, group_by, &filter, window),
         "service_error_rate" => {
-            let suffix = label_filter_suffix(&filter);
-            format!(
-                r#"100 * sum by ({group_by}) (rate(http_requests_total{{{PROBE_EXCLUSION},status=~"5.."{suffix}}}[{window}s])) / (sum by ({group_by}) (rate(http_requests_total{{{PROBE_EXCLUSION}{suffix}}}[{window}s])) > 0)"#
-            )
+            service_red_error_rate_query(service_key, group_by, &filter, window)
         }
         "p50_latency_ms" | "p95_latency_ms" | "p99_latency_ms" => {
             let q = match metric {
@@ -812,14 +850,8 @@ pub(super) fn build_metric_query_with_instance(
             };
             if filter.is_empty() {
                 business_latency_quantile_query(q, window)
-            } else if split_by_instance {
-                format!(
-                    "histogram_quantile({q}, sum(rate(http_request_duration_seconds_bucket{filter}[{window}s])) by (le, instance))"
-                )
             } else {
-                format!(
-                    "histogram_quantile({q}, sum(rate(http_request_duration_seconds_bucket{filter}[{window}s])) by (le))"
-                )
+                service_red_latency_query(service_key, q, split_by_instance, &filter, window)
             }
         }
         "active_connections" => format!("sum(active_connections{filter})"),
@@ -856,61 +888,142 @@ pub(super) fn build_metric_query_with_instance(
             "histogram_quantile(0.95, sum by (le, mode) (rate(api_proxy_duration_seconds_bucket[{window}s]))) * 1000"
         ),
         "gateway_platform_local_ms" => format!(
-            "histogram_quantile(0.95, sum by (le, product_id) (rate(gateway_platform_local_seconds_bucket[{window}s]))) * 1000"
+            "histogram_quantile(0.95, sum by (le, product_id) (rate(gateway_platform_local_seconds_bucket{filter}[{window}s]))) * 1000"
         ),
         other => {
-            return upstream_billing_query(other, window)
-                .or_else(|| flow_cache_query(other, window))
-                .or_else(|| business_query(other, window))
-                .or_else(|| assets_query(other, window))
+            return upstream_billing_query_with_filter(other, window, &filter)
+                .or_else(|| flow_cache_query_with_filter(other, window, &filter))
+                .or_else(|| business_query_with_filter(other, window, &filter))
+                .or_else(|| assets_query_with_filter(other, window, &filter))
                 .or_else(|| infra_query(other, window, scope))
                 .ok_or_else(|| AnalyticsError::Config(format!("Unsupported metric: {other}")));
         }
     })
 }
 
+fn service_red_qps_query(
+    service: Option<&str>,
+    group_by: &str,
+    filter: &str,
+    window: u64,
+) -> String {
+    match service {
+        Some("mazbri-bypass") => {
+            format!("sum by ({group_by}) (rate(bypass_upstream_requests_total{filter}[{window}s]))")
+        }
+        Some("mazbri-auth") => {
+            format!("sum by ({group_by}) (rate(auth_key_validation_total{filter}[{window}s]))")
+        }
+        Some("mazbri-cache") => {
+            format!("sum by ({group_by}) (rate(cache_operations_total{filter}[{window}s]))")
+        }
+        _ => format!(
+            "sum by ({group_by}) (rate(http_requests_total{{{PROBE_EXCLUSION}{}}}[{window}s]))",
+            label_filter_suffix(filter)
+        ),
+    }
+}
+
+fn service_red_error_rate_query(
+    service: Option<&str>,
+    group_by: &str,
+    filter: &str,
+    window: u64,
+) -> String {
+    let suffix = label_filter_suffix(filter);
+    match service {
+        Some("mazbri-bypass") => format!(
+            r#"100 * (sum by ({group_by}) (rate(bypass_upstream_requests_total{{result!="ok"{suffix}}}[{window}s])) or (0 * sum by ({group_by}) (rate(bypass_upstream_requests_total{filter}[{window}s])))) / (sum by ({group_by}) (rate(bypass_upstream_requests_total{filter}[{window}s])) > 0)"#
+        ),
+        Some("mazbri-auth") => format!(
+            r#"100 * (sum by ({group_by}) (rate(auth_key_validation_total{{result!="valid"{suffix}}}[{window}s])) or (0 * sum by ({group_by}) (rate(auth_key_validation_total{filter}[{window}s])))) / (sum by ({group_by}) (rate(auth_key_validation_total{filter}[{window}s])) > 0)"#
+        ),
+        Some("mazbri-cache") => format!(
+            r#"100 * (sum by ({group_by}) (rate(cache_operations_total{{result="error"{suffix}}}[{window}s])) or (0 * sum by ({group_by}) (rate(cache_operations_total{filter}[{window}s])))) / (sum by ({group_by}) (rate(cache_operations_total{filter}[{window}s])) > 0)"#
+        ),
+        _ => format!(
+            r#"100 * (sum by ({group_by}) (rate(http_requests_total{{{PROBE_EXCLUSION},status=~"5.."{suffix}}}[{window}s])) or (0 * sum by ({group_by}) (rate(http_requests_total{{{PROBE_EXCLUSION}{suffix}}}[{window}s])))) / (sum by ({group_by}) (rate(http_requests_total{{{PROBE_EXCLUSION}{suffix}}}[{window}s])) > 0)"#
+        ),
+    }
+}
+
+fn service_red_latency_query(
+    service: Option<&str>,
+    q: f64,
+    split_by_instance: bool,
+    filter: &str,
+    window: u64,
+) -> String {
+    let bucket_metric = match service {
+        Some("mazbri-bypass") => "bypass_upstream_duration_seconds_bucket",
+        Some("mazbri-auth") => "auth_validation_duration_seconds_bucket",
+        Some("mazbri-cache") => "cache_operation_duration_seconds_bucket",
+        _ => "http_request_duration_seconds_bucket",
+    };
+    let by_clause = if split_by_instance {
+        "le, instance"
+    } else {
+        "le"
+    };
+    format!(
+        "histogram_quantile({q}, sum(rate({bucket_metric}{filter}[{window}s])) by ({by_clause}))"
+    )
+}
+
 /// 上游、熔断与计费链路指标（步骤 07 页面 3.2 / 6.1）。
-fn upstream_billing_query(metric: &str, window: u64) -> Option<String> {
+fn upstream_billing_query_with_filter(metric: &str, window: u64, filter: &str) -> Option<String> {
     Some(match metric {
-        "breaker_state" => "max by (channel_code, name) (circuit_breaker_state)".to_string(),
-        "cbpro_state" => "max(cbpro_current_state)".to_string(),
+        "breaker_state" => format!("max by (channel_code, name) (circuit_breaker_state{filter})"),
+        "cbpro_state" => format!("max(cbpro_current_state{filter})"),
         "cbpro_transitions" => {
-            format!("sum by (to_state) (increase(cbpro_state_transitions_total[{window}s]))")
+            format!(
+                "sum by (to_state) (increase(cbpro_state_transitions_total{filter}[{window}s]))"
+            )
         }
         "cbpro_protection_triggers" => {
-            format!("sum by (trigger_type) (rate(cbpro_protection_triggers_total[{window}s]))")
+            format!(
+                "sum by (trigger_type) (rate(cbpro_protection_triggers_total{filter}[{window}s]))"
+            )
         }
         "upstream_attempts" => {
-            format!("sum by (mode, result) (rate(gateway_upstream_attempts_total[{window}s]))")
+            format!(
+                "sum by (mode, result) (rate(gateway_upstream_attempts_total{filter}[{window}s]))"
+            )
         }
         "upstream_wait_p95_ms" => format!(
-            "histogram_quantile(0.95, sum by (le, product_id) (rate(gateway_upstream_wait_seconds_bucket[{window}s]))) * 1000"
+            "histogram_quantile(0.95, sum by (le, product_id) (rate(gateway_upstream_wait_seconds_bucket{filter}[{window}s]))) * 1000"
         ),
-        "h2_streams_in_use" => "sum by (endpoint) (gateway_upstream_h2_streams_in_use)".to_string(),
+        "h2_streams_in_use" => {
+            format!("sum by (endpoint) (gateway_upstream_h2_streams_in_use{filter})")
+        }
         "h2_connects" => format!(
-            "sum by (reason, result) (increase(gateway_upstream_h2_connects_total[{window}s]))"
+            "sum by (reason, result) (increase(gateway_upstream_h2_connects_total{filter}[{window}s]))"
         ),
-        "h2_errors" => format!("sum by (kind) (rate(gateway_upstream_h2_errors_total[{window}s]))"),
+        "h2_errors" => {
+            format!("sum by (kind) (rate(gateway_upstream_h2_errors_total{filter}[{window}s]))")
+        }
         "h2_ready_wait_p95_ms" => format!(
-            "histogram_quantile(0.95, sum by (le, endpoint) (rate(gateway_upstream_h2_ready_wait_seconds_bucket[{window}s]))) * 1000"
+            "histogram_quantile(0.95, sum by (le, endpoint) (rate(gateway_upstream_h2_ready_wait_seconds_bucket{filter}[{window}s]))) * 1000"
         ),
         "bypass_upstream_qps" => {
-            format!("sum by (method, result) (rate(bypass_upstream_requests_total[{window}s]))")
+            format!(
+                "sum by (method, result) (rate(bypass_upstream_requests_total{filter}[{window}s]))"
+            )
         }
         "billing_charge_batches" => {
-            format!("sum by (result) (rate(billing_charge_batch_total[{window}s]))")
+            format!("sum by (result) (rate(billing_charge_batch_total{filter}[{window}s]))")
         }
         "billing_charge_items" => {
-            format!("sum by (result) (rate(billing_charge_batch_items_total[{window}s]))")
+            format!("sum by (result) (rate(billing_charge_batch_items_total{filter}[{window}s]))")
         }
-        "billing_outbox_pending" => "sum by (stage) (billing_outbox_pending)".to_string(),
+        "billing_outbox_pending" => format!("sum by (stage) (billing_outbox_pending{filter})"),
         "billing_oldest_pending_age" => {
-            "max by (stage) (billing_oldest_pending_age_seconds)".to_string()
+            format!("max by (stage) (billing_oldest_pending_age_seconds{filter})")
         }
         "billing_charge_failures" => {
-            format!("sum by (reason) (rate(billing_charge_failures_total[{window}s]))")
+            format!("sum by (reason) (rate(billing_charge_failures_total{filter}[{window}s]))")
         }
-        "billing_dead_letters" => "sum by (stage) (billing_dead_letters)".to_string(),
+        "billing_dead_letters" => format!("sum by (stage) (billing_dead_letters{filter})"),
         "billing_charge_lag_p50_ms" | "billing_charge_lag_p99_ms" => {
             let q = if metric == "billing_charge_lag_p50_ms" {
                 0.50
@@ -918,14 +1031,16 @@ fn upstream_billing_query(metric: &str, window: u64) -> Option<String> {
                 0.99
             };
             format!(
-                "histogram_quantile({q}, sum by (le) (rate(billing_charge_lag_seconds_bucket[{window}s]))) * 1000"
+                "histogram_quantile({q}, sum by (le) (rate(billing_charge_lag_seconds_bucket{filter}[{window}s]))) * 1000"
             )
         }
         "billing_deductions" => {
-            format!("sum by (result) (rate(billing_deductions_total[{window}s]))")
+            format!("sum by (result) (rate(billing_deductions_total{filter}[{window}s]))")
         }
         "balance_precheck" => {
-            format!("sum by (source, result) (rate(gateway_balance_precheck_total[{window}s]))")
+            format!(
+                "sum by (source, result) (rate(gateway_balance_precheck_total{filter}[{window}s]))"
+            )
         }
         _ => return None,
     })

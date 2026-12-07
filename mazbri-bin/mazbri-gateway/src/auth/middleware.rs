@@ -465,6 +465,12 @@ pub async fn ratelimit_middleware(
             quota,
             ..
         } => {
+            if let Some(slot) = req
+                .extensions()
+                .get::<crate::gateway::rejection_log::RejectionSlot>()
+            {
+                slot.set_dependency_wait_us(timing.dependency_wait_us());
+            }
             let rejection = build_ratelimit_deny_rejection(
                 &rl_span,
                 &state,
@@ -550,6 +556,7 @@ fn record_caller_rejection_scope_with_bytes(
         method: None,
         path: None,
         request_bytes,
+        dependency_wait_us: 0,
     });
 }
 
@@ -579,6 +586,7 @@ fn record_rejection_scope(
         method,
         path,
         request_bytes: Some(request_bytes),
+        dependency_wait_us: 0,
     });
 }
 

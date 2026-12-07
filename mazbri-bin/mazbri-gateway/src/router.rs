@@ -131,7 +131,7 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
         .await
         .map_err(|error| anyhow::anyhow!("Failed to connect to Redis: {error}"))?;
     let (product_service, cache_policy_lookup) =
-        init_product_service(&db, config.cache_database.as_ref()).await;
+        init_product_service(&db, config.product_cache, config.cache_database.as_ref()).await;
     let (tarpc_pool, upstream_http2_pool) = init_client_pools(
         &config,
         &tls_ca_cert,
@@ -220,9 +220,9 @@ where
 }
 async fn init_product_service(
     db: &PgPool,
+    product_config: ProductConfig,
     cache_database: Option<&mazbri_core::DatabaseConfig>,
 ) -> (Arc<ProductService>, Arc<TenantCachePolicyLookup>) {
-    let product_config = ProductConfig::default();
     let cache_db = if let Some(cfg) = cache_database {
         match mazbri_core::create_pool(cfg, None).await {
             Ok(pool) => {
@@ -603,13 +603,13 @@ fn spawn_background_workers(
             let cache_policy = cache_policy_for_watch.clone();
             let circuit_breakers = circuit_breakers_for_watch.clone();
             async move {
-                product_service.clear_cache();
                 cache_policy.invalidate_all();
                 circuit_breakers.invalidate_all();
                 if let Err(error) = product_service.warm_tenant_product_detail_cache().await {
+                    product_service.clear_cache();
                     tracing::warn!(
                         error = %error,
-                        "Product detail cache warm after config watch failed; next request reads the database"
+                        "Product detail cache warm after config watch failed; cleared cache so next request reads the database"
                     );
                 }
             }
@@ -627,7 +627,7 @@ fn spawn_background_workers(
             let product_service = product_service_for_cache_l1.clone();
             let cache_policy = cache_policy_for_cache_l1.clone();
             async move {
-                product_service.clear_cache();
+                product_service.invalidate_all_cache_enabled();
                 cache_policy.invalidate_all();
             }
         },

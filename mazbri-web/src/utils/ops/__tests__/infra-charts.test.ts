@@ -50,5 +50,10 @@ test("filterMiddlewareChartsByService filters charts when a middleware hexagon i
   const vector = filterMiddlewareChartsByService(base, "vector");
   assert.ok(vector.length > 0 && vector.every((c) => c.metric.startsWith("vector_")));
 
+  const cadvisor = filterMiddlewareChartsByService(base, "cadvisor");
+  assert.ok(
+    cadvisor.length > 0 && cadvisor.every((c) => c.metric.startsWith("container_")),
+  );
+
   assert.equal(filterMiddlewareChartsByService(base, null).length, base.length);
 });

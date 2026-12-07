@@ -19,5 +19,5 @@ fn default_cache_ttl() -> u64 {
     300
 }
 fn default_cache_size() -> usize {
-    1000
+    50_000
 }

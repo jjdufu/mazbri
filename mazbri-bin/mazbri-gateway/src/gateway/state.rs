@@ -57,6 +57,14 @@ impl GatewayRequestTiming {
             bandwidth_prepaid: None,
         }
     }
+
+    /// Total non-overlapping dependency wait microseconds recorded before upstream dispatch.
+    #[must_use]
+    pub const fn dependency_wait_us(&self) -> u64 {
+        self.ratelimit_us
+            .saturating_add(self.balance_check_us)
+            .saturating_add(self.product_detail_lookup_us)
+    }
 }
 pub struct ProxyStateInit<'a> {
     pub service_name: String,

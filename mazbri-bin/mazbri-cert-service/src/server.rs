@@ -200,6 +200,9 @@ where
 {
     isolate_request_panics(router).layer(
         ServiceBuilder::new()
+            .layer(axum::middleware::from_fn(
+                mazbri_service::metrics_middleware,
+            ))
             .layer(mazbri_service::http_trace_layer())
             .layer(axum::middleware::from_fn(
                 mazbri_service::request_id_middleware,

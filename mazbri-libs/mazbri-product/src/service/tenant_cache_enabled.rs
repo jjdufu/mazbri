@@ -5,19 +5,44 @@
 //! means disabled. Results (including negatives) are remembered for 30s, matching
 //! `mazbri-cache` `store.rs` `CONFIG_RESOLVE_CACHE_TTL`.
 
+use super::core::JitteredTtlExpiry;
+use moka::Expiry;
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::warn;
 use uuid::Uuid;
 
 /// Align with `mazbri_cache::store::CONFIG_RESOLVE_CACHE_TTL`.
 const CACHE_ENABLED_RESOLVE_TTL: Duration = Duration::from_secs(30);
 
-/// Per-tenant `cache_configs.enabled` lookup with short TTL (incl. negative).
+struct CacheEnabledExpiry(JitteredTtlExpiry);
+
+impl Expiry<Uuid, bool> for CacheEnabledExpiry {
+    fn expire_after_create(
+        &self,
+        key: &Uuid,
+        _value: &bool,
+        _created_at: Instant,
+    ) -> Option<Duration> {
+        Some(self.0.compute_ttl(key))
+    }
+
+    fn expire_after_update(
+        &self,
+        key: &Uuid,
+        _value: &bool,
+        _updated_at: Instant,
+        _duration_until_expiry: Option<Duration>,
+    ) -> Option<Duration> {
+        Some(self.0.compute_ttl(key))
+    }
+}
+
+/// Per-tenant `cache_configs.enabled` lookup with singleflight + jittered short TTL (incl. negative).
 pub(crate) struct TenantCacheEnabledLookup {
     cache_db: Option<PgPool>,
-    cache: moka::sync::Cache<Uuid, bool>,
+    cache: moka::future::Cache<Uuid, bool>,
     db_fetches: AtomicU64,
 }
 
@@ -25,17 +50,19 @@ impl TenantCacheEnabledLookup {
     pub(crate) fn new(cache_db: Option<PgPool>) -> Self {
         Self {
             cache_db,
-            cache: moka::sync::Cache::builder()
+            cache: moka::future::Cache::builder()
                 .max_capacity(10_000)
-                .time_to_live(CACHE_ENABLED_RESOLVE_TTL)
+                .expire_after(CacheEnabledExpiry(JitteredTtlExpiry::new(
+                    CACHE_ENABLED_RESOLVE_TTL,
+                )))
                 .build(),
             db_fetches: AtomicU64::new(0),
         }
     }
 
     /// Drop one tenant so the next call reloads from Postgres.
-    pub(crate) fn invalidate(&self, tenant_id: Uuid) {
-        self.cache.invalidate(&tenant_id);
+    pub(crate) async fn invalidate(&self, tenant_id: Uuid) {
+        self.cache.invalidate(&tenant_id).await;
     }
 
     pub(crate) fn invalidate_all(&self) {
@@ -51,32 +78,36 @@ impl TenantCacheEnabledLookup {
 
     /// Seed memory cache without hitting Postgres (unit tests).
     #[cfg(test)]
-    pub(crate) fn seed_for_test(&self, tenant_id: Uuid, enabled: bool) {
-        self.cache.insert(tenant_id, enabled);
+    pub(crate) async fn seed_for_test(&self, tenant_id: Uuid, enabled: bool) {
+        self.cache.insert(tenant_id, enabled).await;
     }
 
     /// Resolve whether response caching is enabled for `tenant_id`.
     ///
     /// No cache DB / no row / `enabled=false` / lookup error → `false` (fail-open
-    /// to the skip-RPC path). Successful results are cached for
-    /// [`CACHE_ENABLED_RESOLVE_TTL`].
+    /// to the skip-RPC path). Concurrent misses for the same tenant share a single
+    /// Postgres query via `try_get_with`; lookup errors are never negative-cached.
     pub(crate) async fn is_enabled(&self, tenant_id: Uuid) -> bool {
-        if let Some(enabled) = self.cache.get(&tenant_id) {
+        if let Some(enabled) = self.cache.get(&tenant_id).await {
             return enabled;
         }
 
         let Some(ref pool) = self.cache_db else {
             // No cache DB wired → treat as disabled; remember briefly.
-            self.cache.insert(tenant_id, false);
+            self.cache.insert(tenant_id, false).await;
             return false;
         };
 
-        self.db_fetches.fetch_add(1, Ordering::Relaxed);
-        match fetch_enabled_from_db(pool, tenant_id).await {
-            Ok(enabled) => {
-                self.cache.insert(tenant_id, enabled);
-                enabled
-            }
+        let pool = pool.clone();
+        match self
+            .cache
+            .try_get_with(tenant_id, async move {
+                self.db_fetches.fetch_add(1, Ordering::Relaxed);
+                fetch_enabled_from_db(&pool, tenant_id).await
+            })
+            .await
+        {
+            Ok(enabled) => enabled,
             Err(error) => {
                 warn!(
                     error = %error,
@@ -119,7 +150,7 @@ mod tests {
     async fn seeded_true_reports_enabled() {
         let lookup = TenantCacheEnabledLookup::new(None);
         let tenant = Uuid::from_u128(1);
-        lookup.seed_for_test(tenant, true);
+        lookup.seed_for_test(tenant, true).await;
         assert!(lookup.is_enabled(tenant).await);
         assert_eq!(lookup.db_fetch_count(), 0);
     }
@@ -133,7 +164,7 @@ mod tests {
         let tenant = Uuid::from_u128(2);
 
         // Seed negative as if DB said "no row / disabled".
-        lookup.seed_for_test(tenant, false);
+        lookup.seed_for_test(tenant, false).await;
         let before = lookup.db_fetch_count();
         assert!(!lookup.is_enabled(tenant).await);
         assert_eq!(lookup.db_fetch_count(), before);
@@ -145,9 +176,9 @@ mod tests {
     async fn invalidate_clears_memory_entry() {
         let lookup = TenantCacheEnabledLookup::new(None);
         let tenant = Uuid::from_u128(3);
-        lookup.seed_for_test(tenant, true);
+        lookup.seed_for_test(tenant, true).await;
         assert!(lookup.is_enabled(tenant).await);
-        lookup.invalidate(tenant);
+        lookup.invalidate(tenant).await;
         // No cache DB → after invalidate, resolve again as disabled without Postgres.
         assert!(!lookup.is_enabled(tenant).await);
         assert_eq!(lookup.db_fetch_count(), 0);
@@ -156,7 +187,7 @@ mod tests {
     async fn enabled_true_fills_snapshot_gate() {
         let lookup = TenantCacheEnabledLookup::new(None);
         let tenant = Uuid::from_u128(42);
-        lookup.seed_for_test(tenant, true);
+        lookup.seed_for_test(tenant, true).await;
         let enabled = lookup.is_enabled(tenant).await;
         let snapshot = crate::model::TenantResponseCache { enabled };
         // Gateway `should_attempt_cache_rpc` is identity on this flag.
@@ -187,7 +218,7 @@ mod tests {
         assert!(!lookup.is_enabled(tenant).await);
         assert_eq!(lookup.db_fetch_count(), 1);
         assert!(
-            lookup.cache.get(&tenant).is_none(),
+            lookup.cache.get(&tenant).await.is_none(),
             "DB lookup failure must not populate negative cache"
         );
     }

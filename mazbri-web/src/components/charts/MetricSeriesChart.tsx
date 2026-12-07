@@ -47,16 +47,14 @@ export function isMetricSeriesZeroOrEmpty(
   series: MetricSeries | null | undefined,
 ): boolean {
   const list = series?.series ?? [];
-  let count = 0;
   for (const s of list) {
     for (const p of s.points ?? []) {
       if (typeof p.value === "number" && Number.isFinite(p.value)) {
-        count += 1;
         if (Math.abs(p.value) > 0) return false;
       }
     }
   }
-  return count === 0 || count > 0;
+  return true;
 }
 
 function spanOfPoints(points: readonly { timestamp: number }[]): number {

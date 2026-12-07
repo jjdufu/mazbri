@@ -18,7 +18,7 @@ anyhow = { workspace = true }
 
 chrono = { workspace = true }
 
-moka = { workspace = true, features = ["sync"] }
+moka = { workspace = true, features = ["sync", "future"] }
 
 tracing = { workspace = true }
 

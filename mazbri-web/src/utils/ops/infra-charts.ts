@@ -131,6 +131,9 @@ export function filterMiddlewareChartsByService(
   if (key === "vector") {
     return PIPELINE_CHARTS.filter((c) => c.metric.startsWith("vector_"));
   }
+  if (key === "cadvisor") {
+    return HOSTS_CHARTS.filter((c) => c.metric.startsWith("container_"));
+  }
   const prefixes = SERVICE_METRIC_PREFIX_MAP[key] ?? [`${key}_`];
   const matched = charts.filter((c) =>
     prefixes.some((prefix) => c.metric.startsWith(prefix)),

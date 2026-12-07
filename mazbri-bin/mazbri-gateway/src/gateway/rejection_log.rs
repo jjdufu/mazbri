@@ -36,6 +36,7 @@ pub struct RejectionScope {
     pub method: Option<String>,
     pub path: Option<String>,
     pub request_bytes: Option<u64>,
+    pub dependency_wait_us: u64,
 }
 
 /// Shared slot inserted into request extensions; the auth layer fills it once the caller
@@ -53,6 +54,13 @@ impl RejectionSlot {
         guard.product_id = Some(product_id);
         guard.method = Some(method);
         guard.path = Some(path);
+    }
+
+    pub fn set_dependency_wait_us(&self, dependency_wait_us: u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .dependency_wait_us = dependency_wait_us;
     }
 
     fn take(&self) -> RejectionScope {
@@ -200,7 +208,7 @@ fn emit_rejection_log(log: &RejectionLog<'_>) {
         .timing(AccessTimingFields {
             duration_us: log.duration_us,
             upstream_service_time_us: Some(log.upstream_service_time_us),
-            dependency_wait_us: 0,
+            dependency_wait_us: log.scope.dependency_wait_us,
             internal_us: log.internal_us,
             post_response_us: 0,
         })
@@ -264,9 +272,11 @@ mod tests {
             ..RejectionScope::default()
         });
         slot.update_inner_request("8000000001".into(), "POST".into(), "/v1".into());
+        slot.set_dependency_wait_us(4_321);
         let taken = slot.take();
         assert_eq!(taken.tenant_code.as_deref(), Some("T"));
         assert_eq!(taken.product_id.as_deref(), Some("8000000001"));
+        assert_eq!(taken.dependency_wait_us, 4_321);
         assert!(slot.take().tenant_code.is_none());
     }
 

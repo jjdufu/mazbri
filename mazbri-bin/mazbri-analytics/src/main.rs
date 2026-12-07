@@ -210,6 +210,8 @@ async fn main() -> Result<()> {
     info!("Mazbri 分析服务启动中...");
     info!("使用内置配置（不依赖配置中心）");
     info!(host = % config.server.host, port = % config.server.port, "服务器配置");
+    mazbri_core::register_metrics()
+        .map_err(|e| anyhow::anyhow!("Failed to register core HTTP metrics: {e}"))?;
     register_analytics_metrics()
         .map_err(|e| anyhow::anyhow!("Failed to register analytics metrics: {e}"))?;
     register_log_writer_metrics()

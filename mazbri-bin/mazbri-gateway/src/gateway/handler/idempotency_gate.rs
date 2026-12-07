@@ -85,9 +85,7 @@ pub(super) async fn build_idempotency_replay_response(
 pub(super) fn emit_replay_access_log(ctx: &HandlerCtx<'_>, args: &ReplayResponseArgs<'_>) {
     let serialized = &args.replayed.serialized;
     let elapsed_us = mazbri_core::num::micros_u64(args.timing.started_at.elapsed());
-    let dependency_wait_us = args.timing.ratelimit_us
-        + args.timing.balance_check_us
-        + args.timing.product_detail_lookup_us;
+    let dependency_wait_us = args.timing.dependency_wait_us();
     let header_str = |name: &str| {
         args.headers
             .get(name)

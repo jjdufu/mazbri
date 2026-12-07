@@ -85,6 +85,9 @@ pub(super) async fn run_request_prepare_stage(
         args.source_ip,
         args.request_size,
     ) {
+        if let Some(slot) = args.rejection_slot {
+            slot.set_dependency_wait_us(args.timing.dependency_wait_us());
+        }
         super::super::stage_log::mark_stage_span_failed(prepare_span, "request_prepare");
         return Ok(Err(resp));
     }
@@ -95,12 +98,21 @@ pub(super) async fn run_request_prepare_stage(
         args.tenant_product_detail_ext,
         args.timing,
     )
-    .await?
+    .await
     {
-        Ok(pair) => pair,
-        Err(resp) => {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(resp)) => {
+            if let Some(slot) = args.rejection_slot {
+                slot.set_dependency_wait_us(args.timing.dependency_wait_us());
+            }
             super::super::stage_log::mark_stage_span_failed(prepare_span, "request_prepare");
             return Ok(Err(resp));
+        }
+        Err(err) => {
+            if let Some(slot) = args.rejection_slot {
+                slot.set_dependency_wait_us(args.timing.dependency_wait_us());
+            }
+            return Err(err);
         }
     };
     match idempotency_stage(&ctx, tenant_uuid).await? {
@@ -295,6 +307,8 @@ async fn resolve_product_detail(
         {
             Ok(detail) => detail,
             Err(e) => {
+                timing.product_detail_lookup_us =
+                    mazbri_core::num::micros_u64(product_detail_lookup_started_at.elapsed());
                 super::super::stage_log::mark_stage_span_failed(
                     &prod_span,
                     "product_detail_lookup",

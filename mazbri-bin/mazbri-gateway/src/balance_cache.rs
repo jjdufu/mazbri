@@ -520,24 +520,16 @@ impl BalancePrecheckCache {
             .is_none_or(|fetched_at| fetched_at.elapsed() > L3_RECHECK_MIN_INTERVAL)
     }
 
-    /// Singleflight L3 回源（后台 `tokio::spawn` 执行，不随调用方 500ms 超时取消）。
-    ///
-    /// 避免调用方 `tokio::time::timeout` 中断 `sqlx` 正在建立的 PG 连接导致连接池永远空池 + `TIME_WAIT` 雪崩：
-    /// 调用方超时后可立即 fail-open 返回，后台任务继续把连接放回池并回填 L1/L2，后续请求立刻命中缓存。
-    ///
-    /// # Errors
-    ///
-    /// 当 L3 回源返回错误、超过 5s 硬上限或 singleflight 通道意外关闭时返回错误描述。
-    pub async fn fetch_l3_singleflight<F, Fut>(
+    fn spawn_l3_singleflight<F, Fut>(
         &self,
         tenant_id: Uuid,
         fetch: F,
-    ) -> Result<Decimal, String>
+    ) -> watch::Receiver<Option<Result<Decimal, String>>>
     where
         F: FnOnce() -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<Decimal, String>> + Send + 'static,
     {
-        let mut rx = match self.inner.l3_inflight.entry(tenant_id) {
+        match self.inner.l3_inflight.entry(tenant_id) {
             dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().clone(),
             dashmap::mapref::entry::Entry::Vacant(entry) => {
                 let (tx, rx) = watch::channel(None);
@@ -563,17 +555,55 @@ impl BalancePrecheckCache {
                                 cache.put_available(tenant_id, available).await;
                                 Ok(available)
                             }
-                            Ok(Err(err)) => Err(err),
-                            Err(_) => Err(format!(
-                                "l3 balance fetch timed out after {}s",
-                                L3_SINGLEFLIGHT_HARD_TIMEOUT.as_secs()
-                            )),
+                            Ok(Err(err)) => {
+                                cache.inner.last_l3_fetch.insert(tenant_id, Instant::now());
+                                Err(err)
+                            }
+                            Err(_) => {
+                                cache.inner.last_l3_fetch.insert(tenant_id, Instant::now());
+                                Err(format!(
+                                    "l3 balance fetch timed out after {}s",
+                                    L3_SINGLEFLIGHT_HARD_TIMEOUT.as_secs()
+                                ))
+                            }
                         };
                     let _ = tx.send(Some(outcome));
                 });
                 rx
             }
-        };
+        }
+    }
+
+    /// 触发非阻塞的后台单飞 L3 余额刷新（若该租户已有在途回源则直接复用，不阻塞调用方）。
+    ///
+    /// 用于 L1/L2 已判定余额不足且距上次权威回源超过 1s 的场景：立即向调用方返回 `402`，
+    /// 同时后台单飞刷新 L1/L2，避免欠费洪峰每 1s 同步阻塞在 PG 回源与 500ms 超时上。
+    pub fn trigger_l3_recheck_background<F, Fut>(&self, tenant_id: Uuid, fetch: F)
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<Decimal, String>> + Send + 'static,
+    {
+        let _ = self.spawn_l3_singleflight(tenant_id, fetch);
+    }
+
+    /// Singleflight L3 回源（后台 `tokio::spawn` 执行，不随调用方 500ms 超时取消）。
+    ///
+    /// 避免调用方 `tokio::time::timeout` 中断 `sqlx` 正在建立的 PG 连接导致连接池永远空池 + `TIME_WAIT` 雪崩：
+    /// 调用方超时后可立即 fail-open 返回，后台任务继续把连接放回池并回填 L1/L2，后续请求立刻命中缓存。
+    ///
+    /// # Errors
+    ///
+    /// 当 L3 回源返回错误、超过 5s 硬上限或 singleflight 通道意外关闭时返回错误描述。
+    pub async fn fetch_l3_singleflight<F, Fut>(
+        &self,
+        tenant_id: Uuid,
+        fetch: F,
+    ) -> Result<Decimal, String>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<Decimal, String>> + Send + 'static,
+    {
+        let mut rx = self.spawn_l3_singleflight(tenant_id, fetch);
         match rx.wait_for(Option::is_some).await {
             Ok(guard) => guard
                 .as_ref()
@@ -990,5 +1020,36 @@ mod tests {
             .expect("detached singleflight populated L1");
         assert_eq!(source, BalanceCacheSource::L1);
         assert_eq!(cached, Decimal::from_str_exact("42.500000").unwrap());
+    }
+
+    #[tokio::test]
+    async fn trigger_l3_recheck_background_is_non_blocking_and_deduplicated() {
+        let cache = disconnected_cache();
+        let tenant = Uuid::new_v4();
+        let calls = Arc::new(AtomicU64::new(0));
+        let started = Instant::now();
+
+        for _ in 0..8 {
+            let calls_clone = Arc::clone(&calls);
+            cache.trigger_l3_recheck_background(tenant, move || async move {
+                calls_clone.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                Ok(Decimal::from_str_exact("12.340000").unwrap())
+            });
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(20),
+            "background trigger must return immediately without awaiting L3"
+        );
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let (cached, source) = cache
+            .get_available(tenant)
+            .await
+            .expect("background recheck populated L1");
+        assert_eq!(source, BalanceCacheSource::L1);
+        assert_eq!(cached, Decimal::from_str_exact("12.340000").unwrap());
+        assert!(!cache.should_recheck_l3(tenant));
     }
 }

@@ -641,6 +641,63 @@ mod tests {
     }
 
     #[test]
+    fn metric_catalog_has_no_duplicate_keys() {
+        let mut seen = std::collections::HashSet::new();
+        for item in metric_catalog() {
+            assert!(
+                seen.insert(item.key),
+                "duplicate metric catalog key: {}",
+                item.key
+            );
+        }
+    }
+
+    #[test]
+    fn protocol_native_red_routes_bypass_auth_and_cache() -> Result<()> {
+        let t = default_service_targets();
+        let bp_qps = build_metric_query("service_qps", Some("mazbri-bypass"), &t, 60)?;
+        assert!(bp_qps.contains("bypass_upstream_requests_total"));
+        assert!(bp_qps.contains(r#"service="mazbri-bypass""#));
+        let bp_err = build_metric_query("service_error_rate", Some("mazbri-bypass"), &t, 60)?;
+        assert!(bp_err.contains(r#"result!="ok""#));
+        assert!(bp_err.contains("or (0 *"));
+        let bp_lat = build_metric_query("p95_latency_ms", Some("mazbri-bypass"), &t, 60)?;
+        assert!(bp_lat.contains("bypass_upstream_duration_seconds_bucket"));
+
+        let auth_qps = build_metric_query("service_qps", Some("mazbri-auth"), &t, 60)?;
+        assert!(auth_qps.contains("auth_key_validation_total"));
+        let auth_err = build_metric_query("service_error_rate", Some("mazbri-auth"), &t, 60)?;
+        assert!(auth_err.contains(r#"result!="valid""#));
+        let auth_lat = build_metric_query("p95_latency_ms", Some("mazbri-auth"), &t, 60)?;
+        assert!(auth_lat.contains("auth_validation_duration_seconds_bucket"));
+
+        let cache_qps = build_metric_query("service_qps", Some("mazbri-cache"), &t, 60)?;
+        assert!(cache_qps.contains("cache_operations_total"));
+        let cache_lat = build_metric_query("p95_latency_ms", Some("mazbri-cache"), &t, 60)?;
+        assert!(cache_lat.contains("cache_operation_duration_seconds_bucket"));
+
+        let gw_err = build_metric_query("service_error_rate", Some("mazbri-gateway"), &t, 60)?;
+        assert!(gw_err.contains("or (0 *"), "{gw_err}");
+        Ok(())
+    }
+
+    #[test]
+    fn specific_service_metrics_apply_service_and_instance_filter() -> Result<()> {
+        let t = default_service_targets();
+        let q = super::gateway::build_metric_query_with_instance(
+            "auth_key_validation",
+            Some("mazbri-auth"),
+            Some("mazbri-auth:9000"),
+            &t,
+            60,
+            &ContainerScope::default(),
+        )?;
+        assert!(q.contains(r#"service="mazbri-auth""#), "{q}");
+        assert!(q.contains(r#"instance="mazbri-auth:9000""#), "{q}");
+        Ok(())
+    }
+
+    #[test]
     fn filesystem_query_filters_virtual_mounts() -> Result<()> {
         let t = default_service_targets();
         let q = build_metric_query("host_filesystem_usage_ratio", None, &t, 60)?;

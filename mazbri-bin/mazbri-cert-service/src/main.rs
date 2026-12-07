@@ -141,6 +141,8 @@ async fn main() -> Result<()> {
         tracing::warn!("[auth].static_tokens 已废弃，忽略");
     }
     warn_on_mode_combination(&config);
+    mazbri_core::register_metrics()
+        .map_err(|e| anyhow::anyhow!("Failed to register core HTTP metrics: {e}"))?;
     mazbri_tls::register_cert_metrics()?;
     mazbri_cert_service::token::register_token_scope_metrics()?;
     mazbri_cert_service::license_metrics::register_license_metrics()?;

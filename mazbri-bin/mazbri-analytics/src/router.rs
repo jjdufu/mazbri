@@ -89,6 +89,9 @@ where
         .layer(axum::middleware::from_fn(
             mazbri_core::panic_policy::request_id_scope_middleware,
         ))
+        .layer(axum::middleware::from_fn(
+            mazbri_service::metrics_middleware,
+        ))
 }
 
 pub fn create_router(app_state: AppState) -> Router {

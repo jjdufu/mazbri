@@ -41,7 +41,7 @@ tower = { workspace = true }
 url = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-moka = { workspace = true }
+moka = { workspace = true, features = ["future"] }
 sqlx = { workspace = true }
 uuid = { workspace = true }
 
