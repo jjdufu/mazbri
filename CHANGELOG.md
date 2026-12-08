@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.12](https://github.com/jjdufu/mazbri/compare/v0.7.11...v0.7.12) (2026-12-08)
+
+
+### Performance Improvements
+
+* **gateway,product,cache,core,bypass,mgmt:** 收敛网关热路径缓存 SWR、连接池护栏、零扫描透传与访问日志去重 ([5e2ce5c](https://github.com/jjdufu/mazbri/commit/5e2ce5c4692faf6d0a2c4fa0c40465d4a63fd3e9))
+
 ## [0.7.11](https://github.com/jjdufu/mazbri/compare/v0.7.10...v0.7.11) (2026-12-08)
 
 
