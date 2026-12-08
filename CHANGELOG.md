@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.11](https://github.com/jjdufu/mazbri/compare/v0.7.10...v0.7.11) (2026-12-08)
+
+
+### Features
+
+* **gateway,bypass,billing,analytics,mgmt,cert,cache,web:** 全栈统一治理、链路压平与高并发热路径优化 ([14af876](https://github.com/jjdufu/mazbri/commit/14af876a419d34b29d38c3e8f1adc88fc1fe715a))
+
+
+### Bug Fixes
+
+* **deps:** 升级 serde_json 至 1.0.157 修复 RUSTSEC-2026-0649/0650/0659 ([4d8960b](https://github.com/jjdufu/mazbri/commit/4d8960bf99c0c42c1021940d7e89b3dd204e5f44))
+
 ## [0.7.10](https://github.com/jjdufu/mazbri/compare/v0.7.9...v0.7.10) (2026-12-08)
 
 
