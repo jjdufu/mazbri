@@ -13,6 +13,7 @@ use axum::{
 };
 use mazbri_auth::TenantContext;
 use mazbri_product::model::TenantProductDetail;
+use mazbri_product::{ProductLookupError, ProductLookupOutcome, ProductLookupSource};
 use parking_lot::Mutex;
 use rust_decimal::Decimal;
 use std::sync::Arc;
@@ -208,25 +209,65 @@ fn estimate_cost(product_detail: &TenantProductDetail) -> Result<Decimal, Balanc
         .map_err(|err| ProxyError::InternalError(err).into())
 }
 
+pub(crate) fn map_product_lookup_error(error: &ProductLookupError) -> ProxyError {
+    match error {
+        ProductLookupError::Timeout { .. } | ProductLookupError::Unavailable { .. } => {
+            ProxyError::ServiceUnavailable(
+                "product configuration temporarily unavailable".to_string(),
+            )
+        }
+        ProductLookupError::InvalidData { .. } => {
+            ProxyError::InternalError("invalid tenant product configuration".to_string())
+        }
+    }
+}
+
 async fn lookup_product_detail(
     state: &AppState,
     tenant_id: Uuid,
     product_id: &str,
+    request_id: &str,
+    tenant_code: &str,
+    timing: &mut GatewayRequestTiming,
 ) -> Result<TenantProductDetail, BalanceRejection> {
-    match state
+    let started_at = Instant::now();
+    let result = state
         .proxy_state
         .product_service
-        .get_tenant_product_config(tenant_id, product_id)
-        .await
-    {
-        Ok(Some(detail)) => Ok(detail),
-        Ok(None) => {
+        .get_tenant_product_config_with_source(tenant_id, product_id)
+        .await;
+    let elapsed = started_at.elapsed();
+    timing.product_detail_lookup_us = mazbri_core::num::micros_u64(elapsed);
+
+    match result {
+        Ok(ProductLookupOutcome {
+            detail: Some(detail),
+            source,
+        }) => {
+            if source == ProductLookupSource::ColdFetched {
+                super::stage_log::stage_span("product_detail_lookup", elapsed)
+                    .product(product_id)
+                    .tenant(tenant_code)
+                    .request_id(request_id)
+                    .record();
+            }
+            Ok(detail)
+        }
+        Ok(ProductLookupOutcome { detail: None, .. }) => {
             warn!(
                 tenant_id = %tenant_id,
                 product_id = %product_id,
                 "Balance check rejected request because the tenant has no such product"
             );
-            Err(ProxyError::Forbidden(PRODUCT_ACCESS_DENIED.to_string()).into())
+            let err = ProxyError::Forbidden(PRODUCT_ACCESS_DENIED.to_string());
+            super::stage_log::stage_span("product_detail_lookup", elapsed)
+                .product(product_id)
+                .tenant(tenant_code)
+                .request_id(request_id)
+                .error_code(err.error_code())
+                .failed()
+                .record();
+            Err(err.into())
         }
         Err(error) => {
             warn!(
@@ -235,7 +276,15 @@ async fn lookup_product_detail(
                 error = %error,
                 "Balance check failed because tenant product pricing lookup errored"
             );
-            Err(ProxyError::InternalError(error.to_string()).into())
+            let err = map_product_lookup_error(&error);
+            super::stage_log::stage_span("product_detail_lookup", elapsed)
+                .product(product_id)
+                .tenant(tenant_code)
+                .request_id(request_id)
+                .error_code(err.error_code())
+                .failed()
+                .record();
+            Err(err.into())
         }
     }
 }
@@ -335,14 +384,7 @@ pub(crate) async fn enforce_product_and_balance_gate(
     tenant_code: &str,
     timing: &mut GatewayRequestTiming,
 ) -> Result<(TenantProductDetail, BalanceReservationGuard), BalanceRejection> {
-    let bal_span = tracing::info_span!(
-        "balance_check",
-        request_id = %request_id,
-        product_id = %product_id,
-        tenant_code = %tenant_code,
-    );
-    enforce_product_and_balance_gate_inner(
-        &bal_span,
+    let product_detail = lookup_product_detail(
         state,
         tenant_id,
         product_id,
@@ -350,37 +392,41 @@ pub(crate) async fn enforce_product_and_balance_gate(
         tenant_code,
         timing,
     )
-    .instrument(bal_span.clone())
-    .await
-}
-
-async fn enforce_product_and_balance_gate_inner(
-    bal_span: &tracing::Span,
-    state: &AppState,
-    tenant_id: Uuid,
-    product_id: &str,
-    _request_id: &str,
-    _tenant_code: &str,
-    timing: &mut GatewayRequestTiming,
-) -> Result<(TenantProductDetail, BalanceReservationGuard), BalanceRejection> {
-    let product_detail_lookup_started_at = Instant::now();
-    let product_detail = match lookup_product_detail(state, tenant_id, product_id).await {
-        Ok(detail) => detail,
-        Err(rejection) => {
-            timing.product_detail_lookup_us =
-                mazbri_core::num::micros_u64(product_detail_lookup_started_at.elapsed());
-            super::stage_log::mark_stage_span_failed(bal_span, "balance_check");
-            return Err(rejection);
-        }
-    };
-    let product_detail_lookup_elapsed = product_detail_lookup_started_at.elapsed();
-    timing.product_detail_lookup_us = mazbri_core::num::micros_u64(product_detail_lookup_elapsed);
+    .await?;
 
     let Some(billing_state) = state.billing_state.as_ref() else {
         timing.balance_check_us = 0;
         return Ok((product_detail, BalanceReservationGuard::none(tenant_id)));
     };
 
+    let bal_span = tracing::info_span!(
+        "balance_check",
+        request_id = %request_id,
+        product_id = %product_id,
+        tenant_code = %tenant_code,
+    );
+    enforce_balance_gate_inner(
+        &bal_span,
+        state,
+        billing_state,
+        tenant_id,
+        product_id,
+        product_detail,
+        timing,
+    )
+    .instrument(bal_span.clone())
+    .await
+}
+
+async fn enforce_balance_gate_inner(
+    bal_span: &tracing::Span,
+    state: &AppState,
+    billing_state: &mazbri_billing::BillingMiddlewareState,
+    tenant_id: Uuid,
+    product_id: &str,
+    product_detail: TenantProductDetail,
+    timing: &mut GatewayRequestTiming,
+) -> Result<(TenantProductDetail, BalanceReservationGuard), BalanceRejection> {
     let balance_stage_start = Instant::now();
     let estimated_cost = estimate_cost(&product_detail)?;
     let required = crate::balance_cache::required_available(estimated_cost);
@@ -530,5 +576,42 @@ mod rejection_tests {
         let response = BalanceRejection::Insufficient.into_response();
         assert_eq!(response.status(), StatusCode::PAYMENT_REQUIRED);
         assert_eq!(code(&response), Some("E4020"));
+    }
+
+    #[tokio::test]
+    async fn t3_1_product_lookup_errors_map_to_sanitized_503_and_500() {
+        for err in [
+            ProductLookupError::Timeout {
+                cause: "sqlx pool timed out at 10.0.0.1".to_string(),
+            },
+            ProductLookupError::Unavailable {
+                cause: "sqlx connection refused 192.168.50.51".to_string(),
+            },
+        ] {
+            let proxy_err = map_product_lookup_error(&err);
+            let resp = BalanceRejection::from(proxy_err).into_response();
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(code(&resp), Some("E5030"));
+            let body = axum::body::to_bytes(resp.into_body(), 8192)
+                .await
+                .expect("read body");
+            let text = String::from_utf8_lossy(&body);
+            assert!(!text.contains("sqlx"));
+            assert!(!text.contains("10.0.0.1"));
+            assert!(!text.contains("192.168"));
+        }
+
+        let invalid = ProductLookupError::InvalidData {
+            cause: "bad unit_price '-9' in sqlx row".to_string(),
+        };
+        let resp = BalanceRejection::from(map_product_lookup_error(&invalid)).into_response();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(code(&resp), Some("E5000"));
+        let body = axum::body::to_bytes(resp.into_body(), 8192)
+            .await
+            .expect("read body");
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("sqlx"));
+        assert!(!text.contains("-9"));
     }
 }

@@ -1,8 +1,6 @@
-use super::tenant_cache_enabled::TenantCacheEnabledLookup;
-use super::{
-    Cache, DateTime, PgPool, ProductIdValidationError, TenantProduct, TenantProductDetail, Utc,
-    Uuid, fmt,
-};
+use super::product_detail_store::ProductDetailStore;
+use super::tenant_cache_config::TenantCacheConfigLookup;
+use super::{DateTime, PgPool, ProductIdValidationError, TenantProduct, Utc, Uuid, fmt};
 
 #[derive(Debug)]
 pub enum UpdateTenantProductConfigResult {
@@ -101,7 +99,7 @@ impl std::error::Error for ProductDeleteError {
 }
 pub struct ProductService {
     pub(crate) db: PgPool,
-    pub(crate) tenant_product_detail_cache: Cache<String, Option<TenantProductDetail>>,
-    /// Fills `TenantResponseCache.enabled` from cache DB `cache_configs`.
-    pub(crate) cache_enabled_lookup: TenantCacheEnabledLookup,
+    pub(crate) product_detail_store: ProductDetailStore,
+    /// Unified per-tenant `cache_configs` snapshot lookup (bounded SWR + detached singleflight).
+    pub(crate) cache_config_lookup: TenantCacheConfigLookup,
 }

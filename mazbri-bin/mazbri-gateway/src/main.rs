@@ -68,6 +68,12 @@ async fn main() -> Result<()> {
     info!("Mazbri API Gateway starting...");
     info!("Configuration loaded from config center");
     info!("Server configuration: {:?}", config.server);
+    if config.server.graceful_shutdown_timeout_secs > 15 {
+        tracing::warn!(
+            graceful_shutdown_timeout_secs = config.server.graceful_shutdown_timeout_secs,
+            "server.graceful_shutdown_timeout_secs exceeds 15s; total shutdown drain (including 8s billing flush) may exceed container 25s stop_grace_period"
+        );
+    }
     config.ssrf.log_startup("mazbri-gateway");
     register_all_metrics()?;
     mazbri_core::metrics::init_service_metrics("mazbri-gateway");

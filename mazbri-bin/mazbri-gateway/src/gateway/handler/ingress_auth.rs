@@ -4,6 +4,7 @@ use crate::auth::claims::MazbriClaims;
 use crate::crypto::TenantCryptoProfile;
 use crate::gateway::balance::{
     BalanceReservationGuard, PrecheckedProductGate, enforce_product_and_balance_gate,
+    map_product_lookup_error,
 };
 use crate::gateway::idempotency::{IdempotencyInFlightGuard, ReplayedIdempotencyResponse};
 use crate::gateway::rejection_log::RejectionSlot;
@@ -16,6 +17,7 @@ use axum::{extract::Extension, response::IntoResponse as _, response::Response};
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::validate_tenant_id;
 use mazbri_product::service::TenantProductDetail;
+use mazbri_product::{ProductLookupOutcome, ProductLookupSource};
 use std::time::{Duration, Instant};
 use tracing::{Instrument as _, warn};
 use uuid::Uuid;
@@ -311,55 +313,67 @@ async fn resolve_product_detail(
     from_extension: Option<Extension<TenantProductDetail>>,
     timing: &mut GatewayRequestTiming,
 ) -> Result<TenantProductDetail, ProxyError> {
-    let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
-    let product_detail_lookup_started_at = Instant::now();
-    let prod_span = tracing::info_span!(
-        "product_detail_lookup",
-        request_id = %request_id,
-        product_id = %req.product_id,
-        tenant_code = %claims.tenant_code,
-    );
-    let tenant_product_detail = match from_extension {
-        Some(Extension(detail)) => Some(detail),
-        None => match ctx
-            .state
-            .proxy_state
-            .product_service
-            .get_tenant_product_config(tenant_uuid, &req.product_id)
-            .instrument(prod_span.clone())
-            .await
-        {
-            Ok(detail) => detail,
-            Err(e) => {
-                timing.product_detail_lookup_us =
-                    mazbri_core::num::micros_u64(product_detail_lookup_started_at.elapsed());
-                super::super::stage_log::mark_stage_span_failed(
-                    &prod_span,
-                    "product_detail_lookup",
-                );
-                return Err(ProxyError::InternalError(format!(
-                    "查找租户产品配置失败: {e}"
-                )));
-            }
-        },
-    };
-    let product_detail_lookup_elapsed = product_detail_lookup_started_at.elapsed();
-    timing.product_detail_lookup_us = mazbri_core::num::micros_u64(product_detail_lookup_elapsed);
-    if tenant_product_detail.is_none() {
-        super::super::stage_log::mark_stage_span_failed_with_code(
-            &prod_span,
-            "product_detail_lookup",
-            PRODUCT_ACCESS_DENIED,
-        );
+    if let Some(Extension(detail)) = from_extension {
+        return Ok(detail);
     }
-    drop(prod_span);
-    tenant_product_detail.ok_or_else(|| {
-        warn!(
-            "[{}] Tenant [{}] attempted to access unauthorized or disabled product: {}",
-            request_id,
-            claims.tenant_code,
-            sanitize_input(&req.product_id)
-        );
-        ProxyError::Forbidden(PRODUCT_ACCESS_DENIED.to_string())
-    })
+    let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
+    let started_at = Instant::now();
+    let result = ctx
+        .state
+        .proxy_state
+        .product_service
+        .get_tenant_product_config_with_source(tenant_uuid, &req.product_id)
+        .await;
+    let elapsed = started_at.elapsed();
+    timing.product_detail_lookup_us = mazbri_core::num::micros_u64(elapsed);
+
+    match result {
+        Ok(ProductLookupOutcome {
+            detail: Some(detail),
+            source,
+        }) => {
+            if source == ProductLookupSource::ColdFetched {
+                super::super::stage_log::stage_span("product_detail_lookup", elapsed)
+                    .product(&req.product_id)
+                    .tenant(&claims.tenant_code)
+                    .request_id(request_id)
+                    .record();
+            }
+            Ok(detail)
+        }
+        Ok(ProductLookupOutcome { detail: None, .. }) => {
+            warn!(
+                "[{}] Tenant [{}] attempted to access unauthorized or disabled product: {}",
+                request_id,
+                claims.tenant_code,
+                sanitize_input(&req.product_id)
+            );
+            let err = ProxyError::Forbidden(PRODUCT_ACCESS_DENIED.to_string());
+            super::super::stage_log::stage_span("product_detail_lookup", elapsed)
+                .product(&req.product_id)
+                .tenant(&claims.tenant_code)
+                .request_id(request_id)
+                .error_code(err.error_code())
+                .failed()
+                .record();
+            Err(err)
+        }
+        Err(error) => {
+            warn!(
+                tenant_id = %tenant_uuid,
+                product_id = %sanitize_input(&req.product_id),
+                error = %error,
+                "Gateway failed to resolve tenant product configuration"
+            );
+            let err = map_product_lookup_error(&error);
+            super::super::stage_log::stage_span("product_detail_lookup", elapsed)
+                .product(&req.product_id)
+                .tenant(&claims.tenant_code)
+                .request_id(request_id)
+                .error_code(err.error_code())
+                .failed()
+                .record();
+            Err(err)
+        }
+    }
 }

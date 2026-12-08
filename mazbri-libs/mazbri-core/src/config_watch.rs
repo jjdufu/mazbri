@@ -137,24 +137,59 @@ pub fn spawn_config_watch<F, Fut>(
     F: Fn() -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
+    spawn_config_watch_fallible(
+        pool,
+        listen_database,
+        cfg,
+        version_key,
+        label,
+        move |_version| {
+            let fut = on_change();
+            async move {
+                fut.await;
+                true
+            }
+        },
+    );
+}
+
+/// 启动可失败重试的配置版本监听：回调接收当前版本号，返回 `false` 时保留状态并按指数退避重试。
+pub fn spawn_config_watch_fallible<F, Fut>(
+    pool: PgPool,
+    listen_database: DatabaseConfig,
+    cfg: ConfigWatchConfig,
+    version_key: &'static str,
+    label: &'static str,
+    on_change: F,
+) where
+    F: Fn(i64) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = bool> + Send + 'static,
+{
     tokio::spawn(async move {
-        run_config_watch(pool, listen_database, cfg, version_key, label, on_change).await;
+        run_config_watch_fallible(pool, listen_database, cfg, version_key, label, on_change).await;
     });
 }
 
-/// 启动时对齐当前版本；返回 (已见版本, 是否已告警缺失)。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct WatchLoopState {
+    last_seen: Option<i64>,
+    missing_warned: bool,
+    initial_fetch_failed: bool,
+    consecutive_failures: u32,
+}
+
+/// 启动时对齐当前版本；返回初始监听状态。
 async fn initial_config_version(
     pool: &PgPool,
     version_key: &'static str,
     label: &'static str,
     interval_secs: u64,
     listen_notify: bool,
-) -> (Option<i64>, bool) {
-    let mut last_seen: Option<i64> = None;
-    let mut missing_warned = false;
+) -> WatchLoopState {
+    let mut state = WatchLoopState::default();
     match fetch_config_version(pool, version_key).await {
         Ok(Some(version)) => {
-            last_seen = Some(version);
+            state.last_seen = Some(version);
             tracing::info!(
                 label,
                 version,
@@ -164,7 +199,7 @@ async fn initial_config_version(
             );
         }
         Ok(None) => {
-            missing_warned = true;
+            state.missing_warned = true;
             tracing::warn!(
                 label,
                 key = version_key,
@@ -172,6 +207,7 @@ async fn initial_config_version(
             );
         }
         Err(error) => {
+            state.initial_fetch_failed = true;
             tracing::warn!(
                 label,
                 error = %error,
@@ -179,10 +215,92 @@ async fn initial_config_version(
             );
         }
     }
-    (last_seen, missing_warned)
+    state
 }
 
-async fn run_config_watch<F, Fut>(
+async fn apply_poll_outcome<F, Fut>(
+    state: &mut WatchLoopState,
+    outcome: Result<Option<i64>, String>,
+    version_key: &'static str,
+    label: &'static str,
+    interval_secs: u64,
+    max_backoff: u64,
+    on_change: &F,
+) -> Option<u64>
+where
+    F: Fn(i64) -> Fut + Send + Sync,
+    Fut: Future<Output = bool> + Send,
+{
+    match outcome {
+        Ok(None) => {
+            if !state.missing_warned {
+                state.missing_warned = true;
+                tracing::warn!(
+                    label,
+                    key = version_key,
+                    "Config watch version row is missing; cache stays until the row exists"
+                );
+            }
+            None
+        }
+        Ok(Some(version)) => {
+            let appeared_after_missing =
+                state.last_seen.is_none() && (state.missing_warned || state.initial_fetch_failed);
+            if should_reload(state.last_seen, version) || appeared_after_missing {
+                tracing::info!(
+                    label,
+                    old_version = state.last_seen,
+                    new_version = version,
+                    "Config version changed; reloading local cache"
+                );
+                if on_change(version).await {
+                    state.missing_warned = false;
+                    state.initial_fetch_failed = false;
+                    state.consecutive_failures = 0;
+                    state.last_seen = Some(version);
+                    Some(interval_secs)
+                } else {
+                    state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+                    let backoff_secs = (interval_secs
+                        * (1u64 << state.consecutive_failures.min(6)))
+                    .min(max_backoff);
+                    tracing::warn!(
+                        label,
+                        version,
+                        consecutive_failures = state.consecutive_failures,
+                        next_retry_secs = backoff_secs,
+                        "Config watch reload callback failed; keeping version cursor and scheduling retry"
+                    );
+                    Some(backoff_secs)
+                }
+            } else {
+                state.missing_warned = false;
+                state.initial_fetch_failed = false;
+                state.consecutive_failures = 0;
+                if state.last_seen.is_none() {
+                    state.last_seen = Some(version);
+                    tracing::info!(label, version, "Config watch aligned to current version");
+                }
+                Some(interval_secs)
+            }
+        }
+        Err(error) => {
+            state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+            let backoff_secs =
+                (interval_secs * (1u64 << state.consecutive_failures.min(6))).min(max_backoff);
+            tracing::error!(
+                label,
+                error = %error,
+                consecutive_failures = state.consecutive_failures,
+                next_retry_secs = backoff_secs,
+                "Config watch version check failed; keeping previous cache"
+            );
+            Some(backoff_secs)
+        }
+    }
+}
+
+async fn run_config_watch_fallible<F, Fut>(
     pool: PgPool,
     listen_database: DatabaseConfig,
     cfg: ConfigWatchConfig,
@@ -190,13 +308,12 @@ async fn run_config_watch<F, Fut>(
     label: &'static str,
     on_change: F,
 ) where
-    F: Fn() -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = ()> + Send + 'static,
+    F: Fn(i64) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = bool> + Send + 'static,
 {
     let interval_secs = cfg.interval_secs.max(1);
     let max_backoff = cfg.max_backoff_secs.max(interval_secs);
-    let mut consecutive_failures: u32 = 0;
-    let (mut last_seen, mut missing_warned) =
+    let mut state =
         initial_config_version(&pool, version_key, label, interval_secs, cfg.listen_notify).await;
 
     let (notify_tx, mut notify_rx) = tokio::sync::mpsc::channel::<()>(8);
@@ -225,53 +342,23 @@ async fn run_config_watch<F, Fut>(
             }
         }
 
-        match fetch_config_version(&pool, version_key).await {
-            Ok(None) => {
-                if !missing_warned {
-                    missing_warned = true;
-                    tracing::warn!(
-                        label,
-                        key = version_key,
-                        "Config watch version row is missing; cache stays until the row exists"
-                    );
-                }
-            }
-            Ok(Some(version)) => {
-                let appeared_after_missing = last_seen.is_none() && missing_warned;
-                missing_warned = false;
-                consecutive_failures = 0;
-                if should_reload(last_seen, version) || appeared_after_missing {
-                    tracing::info!(
-                        label,
-                        old_version = last_seen,
-                        new_version = version,
-                        "Config version changed; reloading local cache"
-                    );
-                    on_change().await;
-                    last_seen = Some(version);
-                } else if last_seen.is_none() {
-                    last_seen = Some(version);
-                    tracing::info!(label, version, "Config watch aligned to current version");
-                }
-                ticker = tokio::time::interval(Duration::from_secs(interval_secs));
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                ticker.tick().await;
-            }
-            Err(error) => {
-                consecutive_failures = consecutive_failures.saturating_add(1);
-                let backoff_secs =
-                    (interval_secs * (1u64 << consecutive_failures.min(6))).min(max_backoff);
-                tracing::error!(
-                    label,
-                    error = %error,
-                    consecutive_failures,
-                    next_retry_secs = backoff_secs,
-                    "Config watch version check failed; keeping previous cache"
-                );
-                ticker = tokio::time::interval(Duration::from_secs(backoff_secs));
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                ticker.tick().await;
-            }
+        let outcome = fetch_config_version(&pool, version_key)
+            .await
+            .map_err(|err| err.to_string());
+        if let Some(next_secs) = apply_poll_outcome(
+            &mut state,
+            outcome,
+            version_key,
+            label,
+            interval_secs,
+            max_backoff,
+            &on_change,
+        )
+        .await
+        {
+            ticker = tokio::time::interval(Duration::from_secs(next_secs));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
         }
     }
 }
@@ -353,5 +440,93 @@ mod tests {
             ..ConfigWatchConfig::default()
         };
         assert!(cfg.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn fallible_poll_retries_without_advancing_cursor_until_success() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut state = WatchLoopState {
+            last_seen: Some(1),
+            missing_warned: false,
+            initial_fetch_failed: false,
+            consecutive_failures: 0,
+        };
+        let seen_versions = Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
+        let attempts = Arc::new(AtomicUsize::new(0));
+
+        let on_change = {
+            let seen_versions = Arc::clone(&seen_versions);
+            let attempts = Arc::clone(&attempts);
+            move |version: i64| {
+                let seen_versions = Arc::clone(&seen_versions);
+                let attempts = Arc::clone(&attempts);
+                async move {
+                    seen_versions.lock().expect("lock").push(version);
+                    let n = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                    n >= 3
+                }
+            }
+        };
+
+        let next1 =
+            apply_poll_outcome(&mut state, Ok(Some(2)), "k", "test", 5, 60, &on_change).await;
+        assert_eq!(next1, Some(10));
+        assert_eq!(state.last_seen, Some(1));
+        assert_eq!(state.consecutive_failures, 1);
+
+        let next2 =
+            apply_poll_outcome(&mut state, Ok(Some(2)), "k", "test", 5, 60, &on_change).await;
+        assert_eq!(next2, Some(20));
+        assert_eq!(state.last_seen, Some(1));
+        assert_eq!(state.consecutive_failures, 2);
+
+        let next3 =
+            apply_poll_outcome(&mut state, Ok(Some(2)), "k", "test", 5, 60, &on_change).await;
+        assert_eq!(next3, Some(5));
+        assert_eq!(state.last_seen, Some(2));
+        assert_eq!(state.consecutive_failures, 0);
+        assert_eq!(*seen_versions.lock().expect("lock"), vec![2, 2, 2]);
+    }
+
+    #[tokio::test]
+    async fn initial_fetch_failure_triggers_reload_on_first_recovered_version() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        let mut state = WatchLoopState {
+            last_seen: None,
+            missing_warned: false,
+            initial_fetch_failed: true,
+            consecutive_failures: 0,
+        };
+        let reloaded = Arc::new(AtomicI64::new(0));
+        let on_change_fail = |v: i64| async move {
+            let _ = v;
+            false
+        };
+        let next_retry =
+            apply_poll_outcome(&mut state, Ok(Some(7)), "k", "test", 5, 60, &on_change_fail).await;
+        assert_eq!(next_retry, Some(10));
+        assert_eq!(state.last_seen, None);
+        assert!(state.initial_fetch_failed);
+
+        let on_change_ok = {
+            let reloaded = Arc::clone(&reloaded);
+            move |v: i64| {
+                let reloaded = Arc::clone(&reloaded);
+                async move {
+                    reloaded.store(v, Ordering::SeqCst);
+                    true
+                }
+            }
+        };
+        let next_ok =
+            apply_poll_outcome(&mut state, Ok(Some(7)), "k", "test", 5, 60, &on_change_ok).await;
+        assert_eq!(next_ok, Some(5));
+        assert_eq!(state.last_seen, Some(7));
+        assert!(!state.initial_fetch_failed);
+        assert_eq!(reloaded.load(Ordering::SeqCst), 7);
     }
 }

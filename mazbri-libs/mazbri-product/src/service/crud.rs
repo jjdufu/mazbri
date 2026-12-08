@@ -155,7 +155,7 @@ impl ProductService {
             .fetch_optional(&self.db)
             .await
             .map_err(|error| classify_product_write_error(error, product_id))?;
-        self.tenant_product_detail_cache.invalidate_all();
+        self.clear_cache();
         if let Some(row) = row {
             info!("Updated product: {}", product_id);
             Ok(Some(product_from_row(&row)))
@@ -310,7 +310,7 @@ impl ProductService {
         .fetch_optional(&self.db)
         .await
         .map_err(ProductDeleteError::Database)?;
-        self.tenant_product_detail_cache.invalidate_all();
+        self.clear_cache();
         Ok(result.is_some())
     }
 }

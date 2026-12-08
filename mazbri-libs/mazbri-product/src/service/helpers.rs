@@ -73,8 +73,6 @@ pub(crate) fn tenant_product_detail_from_row(row: &PgRow) -> Result<TenantProduc
         unit_price,
         currency: row.try_get("currency")?,
         cb_pro_fallback: row.try_get("cb_pro_fallback")?,
-        // Filled by ProductService from cache DB `cache_configs` (not platform SQL).
-        response_cache: crate::model::TenantResponseCache::default(),
         config,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,

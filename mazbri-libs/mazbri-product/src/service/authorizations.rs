@@ -282,11 +282,9 @@ impl ProductService {
         list_builder.push_bind(offset);
 
         let rows = list_builder.build().fetch_all(&self.db).await?;
-        let cache_enabled = self.cache_enabled_lookup.is_enabled(tenant_id).await;
         let mut products = Vec::with_capacity(rows.len());
         for row in &rows {
-            let mut detail = tenant_product_detail_from_row(row)?;
-            detail.response_cache.enabled = cache_enabled;
+            let detail = tenant_product_detail_from_row(row)?;
             products.push(detail);
         }
         Ok((products, total))

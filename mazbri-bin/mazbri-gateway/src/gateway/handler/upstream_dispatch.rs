@@ -1,5 +1,7 @@
 use super::{FetchedResponse, HandlerCtx};
-use crate::gateway::execution::execute_gateway_request_with_event;
+use crate::gateway::execution::{
+    GatewayExecutionOptions, ProductBreakerThresholds, execute_gateway_request_with_event,
+};
 use crate::gateway::metrics::API_PROXY_DURATION_SECONDS;
 use crate::gateway::response::ProxyError;
 use crate::gateway::state::GatewayRequestTiming;
@@ -12,13 +14,11 @@ use uuid::Uuid;
 pub(super) async fn run_route_match_stage(
     ctx: &HandlerCtx<'_>,
     tenant_uuid: Uuid,
-    snapshot_enabled: bool,
     is_encrypted_tenant: bool,
     timing: &mut GatewayRequestTiming,
 ) -> (bool, String) {
     let started_at = Instant::now();
-    let out =
-        resolve_request_cache_key(ctx, tenant_uuid, snapshot_enabled, is_encrypted_tenant).await;
+    let out = resolve_request_cache_key(ctx, tenant_uuid, is_encrypted_tenant).await;
     timing.route_match_us = mazbri_core::num::micros_u64(started_at.elapsed());
     out
 }
@@ -27,6 +27,7 @@ pub(super) struct UpstreamStageArgs<'a> {
     pub(super) tenant_uuid: Uuid,
     pub(super) encryption_mode: &'a str,
     pub(super) fallback_enabled: bool,
+    pub(super) breaker_thresholds: ProductBreakerThresholds,
     pub(super) cache_allowed: bool,
     pub(super) cache_key: String,
     pub(super) trace_context: &'a TraceContext,
@@ -42,33 +43,53 @@ pub(super) async fn run_upstream_stage(
     Ok(fetched)
 }
 
-async fn resolve_request_cache_key(
-    ctx: &HandlerCtx<'_>,
-    tenant_uuid: Uuid,
-    snapshot_enabled: bool,
+fn evaluate_cache_decision(
+    cache_policy: &super::super::response_cache::TenantCachePolicy,
+    tenant_id: &str,
+    req: &super::super::validation::GatewayRequest,
     is_encrypted_tenant: bool,
+    has_override: impl FnOnce() -> bool,
 ) -> (bool, String) {
-    let cache_policy = ctx
-        .state
-        .proxy_state
-        .cache_policy_lookup
-        .resolve(tenant_uuid, snapshot_enabled)
-        .await;
-    let cache_allowed = cache_policy.is_request_cacheable(&ctx.req.method, &ctx.req.path);
-    let has_route_override = ctx
-        .state
-        .proxy_state
-        .route_engine
-        .load()
-        .has_tenant_override(&ctx.claims.tenant_id, &ctx.req.product_id);
+    let cache_allowed = cache_policy.is_request_cacheable(&req.method, &req.path);
+    if !cache_allowed {
+        return (false, String::new());
+    }
+    let has_route_override = has_override();
     let cache_key = super::super::response_cache::build_proxy_cache_key(
-        &ctx.claims.tenant_id,
-        ctx.req,
+        tenant_id,
+        req,
         cache_policy.tenant_isolated,
         has_route_override,
         is_encrypted_tenant,
     );
-    (cache_allowed, cache_key)
+    (true, cache_key)
+}
+
+async fn resolve_request_cache_key(
+    ctx: &HandlerCtx<'_>,
+    tenant_uuid: Uuid,
+    is_encrypted_tenant: bool,
+) -> (bool, String) {
+    let cache_policy = super::super::response_cache::TenantCachePolicy::from(
+        ctx.state
+            .proxy_state
+            .product_service
+            .get_tenant_cache_config(tenant_uuid)
+            .await,
+    );
+    evaluate_cache_decision(
+        &cache_policy,
+        &ctx.claims.tenant_id,
+        ctx.req,
+        is_encrypted_tenant,
+        || {
+            ctx.state
+                .proxy_state
+                .route_engine
+                .load()
+                .has_tenant_override(&ctx.claims.tenant_id, &ctx.req.product_id)
+        },
+    )
 }
 
 fn record_fetched_timing(fetched: &FetchedResponse, timing: &mut GatewayRequestTiming) {
@@ -95,6 +116,7 @@ async fn fetch_response(
         tenant_uuid,
         encryption_mode,
         fallback_enabled,
+        breaker_thresholds,
         cache_allowed,
         cache_key,
         trace_context,
@@ -134,7 +156,7 @@ async fn fetch_response(
         let matched_route =
             super::super::execution::match_primary_route_metadata(&state.proxy_state, claims, req);
         return Ok(FetchedResponse {
-            response: cached.into_upstream(),
+            response: cached.into_upstream(is_encrypted_tenant),
             interaction_event_id: Uuid::now_v7(),
             upstream_route: matched_route,
             from_cache: true,
@@ -148,8 +170,11 @@ async fn fetch_response(
         req,
         claims,
         request_id,
-        fallback_enabled,
-        is_encrypted_tenant,
+        GatewayExecutionOptions {
+            fallback_enabled,
+            is_encrypted_tenant,
+            breaker_thresholds,
+        },
         trace_context,
     )
     .await
@@ -227,4 +252,35 @@ pub(super) fn spawn_cache_populate(
             .await;
         },
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::response_cache::TenantCachePolicy;
+    use crate::gateway::validation::GatewayRequest;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn uncacheable_request_short_circuits_override_and_cache_key() {
+        let override_called = AtomicBool::new(false);
+        let req: GatewayRequest = serde_json::from_value(serde_json::json!({
+            "product_id": "8000000001",
+            "method": "POST",
+            "path": "/v1/query",
+            "body": {"a": 1}
+        }))
+        .expect("gateway request");
+        let policy = TenantCachePolicy::default();
+        let (allowed, key) = evaluate_cache_decision(&policy, "t-1", &req, false, || {
+            override_called.store(true, Ordering::SeqCst);
+            false
+        });
+        assert!(!allowed);
+        assert_eq!(key, "");
+        assert!(
+            !override_called.load(Ordering::SeqCst),
+            "uncacheable requests must skip route override lookup and SHA-256 key generation"
+        );
+    }
 }

@@ -13,6 +13,27 @@ use mazbri_core::num::SaturatingFrom;
 /// 发布成功后返回的调用示例（网关地址默认占位，配置 `tenant_gateway_url` 后自动填充）。
 const DEFAULT_GATEWAY_HOST_PLACEHOLDER: &str = "https://<gateway-host>";
 
+async fn notify_product_detail_if_granted(pool: &PgPool, supplier_id: Uuid, req: &PublishRequest) {
+    let granted_tenants = req.mode == "full_onboarding"
+        && req
+            .authorization
+            .as_ref()
+            .is_some_and(|auth| auth.enabled && !auth.tenant_ids.is_empty());
+    if granted_tenants
+        && let Err(error) = mazbri_core::config_watch::bump_config_version_and_notify(
+            pool,
+            mazbri_core::config_watch::PRODUCT_DETAIL_VERSION_KEY,
+        )
+        .await
+    {
+        tracing::warn!(
+            error = %error,
+            supplier_id = %supplier_id,
+            "Failed to bump product_detail_version after connector publish authorization grant"
+        );
+    }
+}
+
 fn build_sample_curl(tenant_gateway_url: Option<&str>) -> String {
     let base = tenant_gateway_url
         .map(|s| s.trim().trim_end_matches('/'))
@@ -128,6 +149,8 @@ pub async fn publish_draft(
     tx.commit()
         .await
         .map_err(|e| ApiError::internal(format!("commit: {e}")))?;
+
+    notify_product_detail_if_granted(pool, supplier_id, &req).await;
 
     let route_version = current_route_version(pool).await;
     let warnings = force_publish_warnings(&req);

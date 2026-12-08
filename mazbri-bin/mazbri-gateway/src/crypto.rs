@@ -18,12 +18,17 @@ use mazbri_core::metrics::{MetricsBuilder, REGISTRY, register_collector_once};
 use prometheus::{CounterVec, HistogramOpts, HistogramVec};
 use serde::Deserialize;
 use sqlx::PgPool;
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 use tracing::{info, warn};
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+const CRYPTO_PROFILE_COLD_WAIT_BUDGET: Duration = Duration::from_millis(400);
+const CRYPTO_PROFILE_BG_HARD_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub static GATEWAY_CRYPTO_CACHE_TOTAL: std::sync::LazyLock<CounterVec> =
     std::sync::LazyLock::new(|| {
@@ -163,10 +168,42 @@ pub struct TenantCryptoTiming {
     pub nonce: u64,
 }
 
+struct ProfileInflightSlot {
+    slot_id: u64,
+    rx: watch::Receiver<Option<Result<TenantCryptoProfile, String>>>,
+}
+
+struct ProfileCleanupGuard {
+    inflight: Arc<Mutex<HashMap<Uuid, ProfileInflightSlot>>>,
+    tenant_id: Uuid,
+    slot_id: u64,
+    tx: watch::Sender<Option<Result<TenantCryptoProfile, String>>>,
+    sent: bool,
+}
+
+impl Drop for ProfileCleanupGuard {
+    fn drop(&mut self) {
+        {
+            let mut map = self.inflight.lock().unwrap_or_else(PoisonError::into_inner);
+            if map
+                .get(&self.tenant_id)
+                .is_some_and(|slot| slot.slot_id == self.slot_id)
+            {
+                map.remove(&self.tenant_id);
+            }
+        }
+        if !self.sent {
+            let _ = self.tx.send(Some(Err("cancelled".to_string())));
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct TenantCryptoState {
     db: Arc<PgPool>,
     profile_cache: moka::future::Cache<Uuid, TenantCryptoProfile>,
+    profile_inflight: Arc<Mutex<HashMap<Uuid, ProfileInflightSlot>>>,
+    profile_next_slot_id: Arc<AtomicU64>,
     key_cache: moka::sync::Cache<Uuid, Arc<Zeroizing<Vec<u8>>>>,
     root_material_cache: moka::sync::Cache<String, Arc<RootMaterialKeyring>>,
     root_material_refresh_lock: Arc<tokio::sync::Mutex<()>>,
@@ -197,6 +234,8 @@ impl TenantCryptoState {
                 .support_invalidation_closures()
                 .time_to_live(Duration::from_mins(15))
                 .build(),
+            profile_inflight: Arc::new(Mutex::new(HashMap::new())),
+            profile_next_slot_id: Arc::new(AtomicU64::new(1)),
             key_cache: moka::sync::Cache::builder()
                 .max_capacity(100_000)
                 .support_invalidation_closures()
@@ -357,49 +396,146 @@ impl TenantCryptoState {
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn profile(&self, tenant_id: Uuid) -> Result<TenantCryptoProfile, ProxyError> {
         let lookup_started_at = Instant::now();
-        let missed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let missed_flag = Arc::clone(&missed);
-        let profile = self
-            .profile_cache
-            .try_get_with(tenant_id, async move {
-                missed_flag.store(true, std::sync::atomic::Ordering::Release);
-                let snapshot = self
-                    .load_profile_snapshot(tenant_id)
-                    .await
-                    .map_err(|err| err.to_string())?;
-                let Some(snapshot) = snapshot else {
-                    return Ok(TenantCryptoProfile {
-                        encryption_mode: "none".to_string(),
-                        suite: None,
-                        data_alg: None,
-                        mac_alg: None,
-                        require_signature: false,
-                        allow_insecure: false,
-                        nonce_ttl_seconds: 660,
-                        clock_skew_seconds: 300,
-                    });
-                };
-                let profile = Self::profile_from_snapshot(&snapshot);
-                if let Some(key_row) = Self::key_from_snapshot(&snapshot)
-                    && let Err(error) = self.materialize_key_row_with_root(&key_row).await
-                {
+        if let Some(profile) = self.profile_cache.get(&tenant_id).await {
+            record_crypto_cache_result("profile", "hit");
+            record_crypto_lookup_duration("profile", "hit", lookup_started_at.elapsed());
+            return Ok(profile);
+        }
+
+        let mut rx = self.spawn_profile_singleflight(tenant_id);
+        let result = if let Ok(Ok(guard)) = tokio::time::timeout(
+            CRYPTO_PROFILE_COLD_WAIT_BUDGET,
+            rx.wait_for(Option::is_some),
+        )
+        .await
+        {
+            match guard.as_ref() {
+                Some(Ok(profile)) => Ok(profile.clone()),
+                Some(Err(err)) => {
                     warn!(
                         tenant_id = %tenant_id,
-                        error = %error,
-                        "Tenant crypto key warmup failed"
+                        error = %err,
+                        "Tenant crypto profile lookup failed"
                     );
+                    Err(ProxyError::ServiceUnavailable(
+                        "tenant crypto profile temporarily unavailable".to_string(),
+                    ))
                 }
-                Ok::<TenantCryptoProfile, String>(profile)
-            })
-            .await
-            .map_err(|err| ProxyError::InternalError(err.to_string()))?;
-        let result_label = if missed.load(std::sync::atomic::Ordering::Acquire) {
-            "miss"
+                None => Err(ProxyError::ServiceUnavailable(
+                    "tenant crypto profile temporarily unavailable".to_string(),
+                )),
+            }
         } else {
-            "hit"
+            warn!(
+                tenant_id = %tenant_id,
+                budget_ms = CRYPTO_PROFILE_COLD_WAIT_BUDGET.as_millis(),
+                "Tenant crypto profile lookup timed out"
+            );
+            Err(ProxyError::ServiceUnavailable(
+                "tenant crypto profile temporarily unavailable".to_string(),
+            ))
         };
-        record_crypto_cache_result("profile", result_label);
-        record_crypto_lookup_duration("profile", result_label, lookup_started_at.elapsed());
+        record_crypto_cache_result("profile", "miss");
+        record_crypto_lookup_duration("profile", "miss", lookup_started_at.elapsed());
+        result
+    }
+
+    fn spawn_profile_singleflight(
+        &self,
+        tenant_id: Uuid,
+    ) -> watch::Receiver<Option<Result<TenantCryptoProfile, String>>> {
+        let (slot_id, tx, rx) = {
+            let mut map = self
+                .profile_inflight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = map.get(&tenant_id) {
+                return existing.rx.clone();
+            }
+            let slot_id = self.profile_next_slot_id.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = watch::channel(None);
+            map.insert(
+                tenant_id,
+                ProfileInflightSlot {
+                    slot_id,
+                    rx: rx.clone(),
+                },
+            );
+            (slot_id, tx, rx)
+        };
+
+        let mut guard = ProfileCleanupGuard {
+            inflight: Arc::clone(&self.profile_inflight),
+            tenant_id,
+            slot_id,
+            tx,
+            sent: false,
+        };
+        let state = self.clone();
+        tokio::spawn(async move {
+            let fetched = match tokio::time::timeout(
+                CRYPTO_PROFILE_BG_HARD_TIMEOUT,
+                state.fetch_and_materialize_profile(tenant_id),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => Err(format!(
+                    "tenant crypto profile DB lookup timed out after {}ms",
+                    CRYPTO_PROFILE_BG_HARD_TIMEOUT.as_millis()
+                )),
+            };
+            if let Ok(ref profile) = fetched {
+                state.profile_cache.insert(tenant_id, profile.clone()).await;
+            }
+            {
+                let mut map = guard
+                    .inflight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if map
+                    .get(&tenant_id)
+                    .is_some_and(|slot| slot.slot_id == slot_id)
+                {
+                    map.remove(&tenant_id);
+                }
+            }
+            guard.sent = true;
+            let _ = guard.tx.send(Some(fetched));
+        });
+        rx
+    }
+
+    async fn fetch_and_materialize_profile(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<TenantCryptoProfile, String> {
+        let snapshot = self
+            .load_profile_snapshot(tenant_id)
+            .await
+            .map_err(|err| err.to_string())?;
+        let Some(snapshot) = snapshot else {
+            return Ok(TenantCryptoProfile {
+                encryption_mode: "none".to_string(),
+                suite: None,
+                data_alg: None,
+                mac_alg: None,
+                require_signature: false,
+                allow_insecure: false,
+                nonce_ttl_seconds: 660,
+                clock_skew_seconds: 300,
+            });
+        };
+        let profile = Self::profile_from_snapshot(&snapshot);
+        if let Some(key_row) = Self::key_from_snapshot(&snapshot)
+            && let Err(error) = self.materialize_key_row_with_root(&key_row).await
+        {
+            warn!(
+                tenant_id = %tenant_id,
+                error = %error,
+                "Tenant crypto key warmup failed"
+            );
+        }
         Ok(profile)
     }
 

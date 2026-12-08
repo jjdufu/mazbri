@@ -43,7 +43,7 @@ struct GatewayServerConfigRaw {
 }
 
 fn default_shutdown_timeout() -> u64 {
-    30
+    5
 }
 fn default_max_server_connections() -> u32 {
     10_000
@@ -131,9 +131,9 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub cors: CorsConfig,
     pub billing_database: Option<mazbri_core::DatabaseConfig>,
-    /// Cache DB (`mazbri_cache`) for filling product snapshot `response_cache.enabled`
-    /// from `cache_configs`. Same shape as cache-service `[database]`. When absent,
-    /// the snapshot stays disabled and the gateway skips cache RPC.
+    /// Cache DB (`mazbri_cache`) directly driving per-tenant response cache policy (`cache_configs`)
+    /// lookup. Same shape as cache-service `[database]`. When absent, response caching stays
+    /// disabled and the gateway skips cache RPC.
     #[serde(default)]
     pub cache_database: Option<mazbri_core::DatabaseConfig>,
     #[serde(default)]
@@ -221,6 +221,16 @@ impl ValidateConfig for GatewayConfig {
                 "product_cache.cache_size and product_cache.cache_ttl_secs must be at least 1"
             );
         }
+        if self
+            .product_cache
+            .stale_grace_secs
+            .is_some_and(|secs| secs > 60)
+        {
+            anyhow::bail!("product_cache.stale_grace_secs must not exceed 60");
+        }
+        if self.product_cache.lookup_wait_budget_ms == Some(0) {
+            anyhow::bail!("product_cache.lookup_wait_budget_ms must be at least 1");
+        }
         self.channel_rate_limit.validate()?;
         TrustedProxyIpExtractor::parse(&self.server.trusted_proxies)
             .map_err(|err| anyhow::anyhow!("server.trusted_proxies invalid: {err}"))?;
@@ -239,6 +249,181 @@ impl ValidateConfig for GatewayConfig {
         if self.auth.jwt_kid.trim().is_empty() {
             anyhow::bail!("auth.jwt_kid must not be empty");
         }
+        validate_database_config("database", &self.database)?;
+        if self.billing.enabled
+            && let Some(ref billing_db) = self.billing_database
+        {
+            validate_database_config("billing_database", billing_db)?;
+        }
+        if let Some(ref cache_db) = self.cache_database {
+            validate_database_config("cache_database", cache_db)?;
+        }
         Ok(())
+    }
+}
+
+fn validate_database_config(section: &str, cfg: &mazbri_core::DatabaseConfig) -> Result<()> {
+    if cfg.host.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        anyhow::bail!("{section}.host is required and must not be empty");
+    }
+    if cfg.name.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        anyhow::bail!("{section}.name is required and must not be empty");
+    }
+    let has_direct_creds = cfg
+        .username
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        && cfg.password.as_deref().is_some_and(|p| !p.is_empty());
+    let has_creds_file = cfg
+        .credentials_file
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if !has_direct_creds && !has_creds_file {
+        anyhow::bail!(
+            "{section} must specify non-empty username+password or a non-empty credentials_file"
+        );
+    }
+    if cfg.max_connections == 0 {
+        anyhow::bail!("{section}.max_connections must be at least 1");
+    }
+    if cfg.min_connections > cfg.max_connections {
+        anyhow::bail!(
+            "{section}.min_connections ({}) must not exceed max_connections ({})",
+            cfg.min_connections,
+            cfg.max_connections
+        );
+    }
+    if cfg.acquire_timeout_ms == Some(0) {
+        anyhow::bail!("{section}.acquire_timeout_ms must be at least 1");
+    }
+    if cfg.acquire_timeout_secs == Some(0) {
+        anyhow::bail!("{section}.acquire_timeout_secs must be at least 1");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_gateway_toml(extra: &str) -> String {
+        format!(
+            r#"
+[server]
+host = "0.0.0.0"
+port = 8888
+
+[database]
+host = "main.pgsql.local"
+name = "mazbri_platform"
+username = "mazbri_platform"
+password = "secret"
+
+[services]
+auth_url = "mazbri-auth:8888"
+ratelimit_url = "mazbri-ratelimit:8888"
+cache_url = "mazbri-cache:8888"
+billing_url = "mazbri-billing:8888"
+cbpro_url = "mazbri-cbpro:8888"
+bypass_url = "mazbri-bypass:8888"
+
+[redis]
+url = "redis://127.0.0.1:6379/0"
+
+[auth]
+token_expiration_secs = 1800
+
+{extra}
+"#
+        )
+    }
+
+    #[test]
+    fn t2_2_database_pool_validation_rules() {
+        let valid: GatewayConfig =
+            toml::from_str(&minimal_gateway_toml("")).expect("parse valid config");
+        valid.validate().expect("valid config must pass");
+
+        // credentials_file mode passes.
+        let creds_file_cfg: GatewayConfig = toml::from_str(&minimal_gateway_toml(
+            r#"
+[cache_database]
+host = "main.pgsql.local"
+name = "mazbri_cache"
+credentials_file = "/run/secrets/db.creds"
+min_connections = 2
+max_connections = 8
+acquire_timeout_ms = 500
+"#,
+        ))
+        .expect("parse creds_file");
+        creds_file_cfg
+            .validate()
+            .expect("credentials_file config must pass");
+
+        // billing.enabled = false does not fail on invalid billing_database.
+        let billing_off: GatewayConfig = toml::from_str(&minimal_gateway_toml(
+            r#"
+[billing]
+enabled = false
+
+[billing_database]
+host = ""
+name = ""
+"#,
+        ))
+        .expect("parse billing off");
+        billing_off
+            .validate()
+            .expect("disabled billing must not block startup");
+
+        // Missing host, name, creds, blank username, min > max, max = 0, zero timeouts all fail.
+        for bad_section in [
+            "[cache_database]\nhost = \" \"\nname = \"c\"\nusername = \"u\"\npassword = \"p\"",
+            "[cache_database]\nhost = \"h\"\nname = \"\"\nusername = \"u\"\npassword = \"p\"",
+            "[cache_database]\nhost = \"h\"\nname = \"c\"\nusername = \"   \"\npassword = \"p\"",
+            "[cache_database]\nhost = \"h\"\nname = \"c\"\nusername = \"u\"\npassword = \"\"",
+            "[cache_database]\nhost = \"h\"\nname = \"c\"\nusername = \"u\"\npassword = \"p\"\nmin_connections = 5\nmax_connections = 2",
+            "[cache_database]\nhost = \"h\"\nname = \"c\"\nusername = \"u\"\npassword = \"p\"\nmin_connections = 0\nmax_connections = 0",
+            "[cache_database]\nhost = \"h\"\nname = \"c\"\nusername = \"u\"\npassword = \"p\"\nacquire_timeout_ms = 0",
+            "[cache_database]\nhost = \"h\"\nname = \"c\"\nusername = \"u\"\npassword = \"p\"\nacquire_timeout_secs = 0",
+        ] {
+            let cfg: GatewayConfig =
+                toml::from_str(&minimal_gateway_toml(bad_section)).expect("parse bad section");
+            assert!(
+                cfg.validate().is_err(),
+                "expected validation failure for:\n{bad_section}"
+            );
+        }
+    }
+
+    #[test]
+    fn t3_5_product_cache_swr_config_validation() {
+        let ok_cfg: GatewayConfig = toml::from_str(&minimal_gateway_toml(
+            "\n[product_cache]\nstale_grace_secs = 60\nlookup_wait_budget_ms = 400\n",
+        ))
+        .expect("parse valid product_cache");
+        ok_cfg.validate().expect("valid product_cache must pass");
+
+        let too_large_grace: GatewayConfig = toml::from_str(&minimal_gateway_toml(
+            "\n[product_cache]\nstale_grace_secs = 61\n",
+        ))
+        .expect("parse grace > 60");
+        assert!(too_large_grace.validate().is_err());
+
+        let zero_budget: GatewayConfig = toml::from_str(&minimal_gateway_toml(
+            "\n[product_cache]\nlookup_wait_budget_ms = 0\n",
+        ))
+        .expect("parse budget = 0");
+        assert!(zero_budget.validate().is_err());
+    }
+
+    #[test]
+    fn t4_3_default_graceful_shutdown_timeout_is_5_secs() {
+        let cfg: GatewayConfig =
+            toml::from_str(&minimal_gateway_toml("")).expect("parse minimal config");
+        assert_eq!(cfg.server.graceful_shutdown_timeout_secs, 5);
     }
 }

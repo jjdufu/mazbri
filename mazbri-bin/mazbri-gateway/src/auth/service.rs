@@ -472,52 +472,23 @@ impl AuthService {
         listen_database: mazbri_core::DatabaseConfig,
         config_watch: mazbri_core::config_watch::ConfigWatchConfig,
     ) {
-        let token_cache_for_keys = self.token_cache.clone();
-        let tenant_security_for_keys = self.tenant_security.clone();
-        mazbri_core::config_watch::spawn_config_watch(
+        spawn_tenant_security_config_watch(
             db.clone(),
             listen_database.clone(),
             config_watch.clone(),
             mazbri_core::config_watch::AUTH_API_KEY_VERSION_KEY,
             "gateway-api-key",
-            move || {
-                let token_cache = token_cache_for_keys.clone();
-                let tenant_security = tenant_security_for_keys.clone();
-                async move {
-                    token_cache.invalidate_all();
-                    if let Err(error) = tenant_security.warm_all_tenants().await {
-                        warn!(
-                            error = %error,
-                            "Tenant security cache reload failed after API key update; falling back to invalidate_all"
-                        );
-                        tenant_security.invalidate_all();
-                    }
-                }
-            },
+            self.token_cache.clone(),
+            self.tenant_security.clone(),
         );
-
-        let token_cache_for_wl = self.token_cache.clone();
-        let tenant_security_for_wl = self.tenant_security.clone();
-        mazbri_core::config_watch::spawn_config_watch(
+        spawn_tenant_security_config_watch(
             db,
             listen_database,
             config_watch,
             mazbri_core::config_watch::AUTH_WHITELIST_VERSION_KEY,
             "gateway-ip-whitelist",
-            move || {
-                let token_cache = token_cache_for_wl.clone();
-                let tenant_security = tenant_security_for_wl.clone();
-                async move {
-                    token_cache.invalidate_all();
-                    if let Err(error) = tenant_security.warm_all_tenants().await {
-                        warn!(
-                            error = %error,
-                            "Tenant security cache reload failed after IP whitelist update; falling back to invalidate_all"
-                        );
-                        tenant_security.invalidate_all();
-                    }
-                }
-            },
+            self.token_cache.clone(),
+            self.tenant_security.clone(),
         );
     }
 
@@ -659,6 +630,73 @@ pub async fn token_handler(
             (status, Json(resp)).into_response()
         }
     }
+}
+
+fn spawn_tenant_security_config_watch(
+    db: PgPool,
+    listen_database: mazbri_core::DatabaseConfig,
+    config_watch: mazbri_core::config_watch::ConfigWatchConfig,
+    version_key: &'static str,
+    label: &'static str,
+    token_cache: moka::future::Cache<[u8; 32], CachedTokenResponse>,
+    tenant_security: TenantStatusAndWhitelistCache,
+) {
+    let watch_state = Arc::new(std::sync::Mutex::new((None::<i64>, None::<i64>)));
+    mazbri_core::config_watch::spawn_config_watch_fallible(
+        db,
+        listen_database,
+        config_watch,
+        version_key,
+        label,
+        move |version| {
+            let token_cache = token_cache.clone();
+            let tenant_security = tenant_security.clone();
+            let watch_state = Arc::clone(&watch_state);
+            async move {
+                let should_clear_tokens = {
+                    let mut guard = watch_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.0 == Some(version) {
+                        false
+                    } else {
+                        guard.0 = Some(version);
+                        true
+                    }
+                };
+                if should_clear_tokens {
+                    token_cache.invalidate_all();
+                }
+                match tenant_security.warm_all_tenants().await {
+                    Ok(_) => true,
+                    Err(error) => {
+                        let should_invalidate = {
+                            let mut guard = watch_state
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if guard.1 == Some(version) {
+                                false
+                            } else {
+                                guard.1 = Some(version);
+                                true
+                            }
+                        };
+                        if should_invalidate {
+                            tenant_security.invalidate_all();
+                        }
+                        warn!(
+                            label,
+                            version,
+                            invalidated = should_invalidate,
+                            error = %error,
+                            "Tenant security cache warm failed; scheduling backoff retry"
+                        );
+                        false
+                    }
+                }
+            }
+        },
+    );
 }
 
 #[cfg(test)]

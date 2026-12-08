@@ -4,7 +4,7 @@
 //! cache keys, and inner HTTP method cacheability rules (wildcard caches `GET`/`HEAD` only;
 //! `POST` requires an explicit non-wildcard `api_ttl` endpoint rule).
 
-use super::execution::{ProxyBody, UpstreamResponse};
+use super::execution::{ProxyBody, UpstreamResponse, ValidatedJsonStr};
 use super::validation::{GatewayRequest, canonical_request_sha256};
 use crate::config::ServiceEndpoint;
 use crate::crypto::TenantCryptoState;
@@ -14,7 +14,6 @@ use mazbri_core::num::SaturatingFrom;
 use mazbri_rpc::{CacheGetRequest, CacheSetRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +26,6 @@ const MAX_CACHEABLE_BODY_BYTES: usize = 512 * 1024;
 /// Short fail-open timeout for cache get RPC when the snapshot says caching is on.
 const CACHE_GET_TIMEOUT: Duration = Duration::from_millis(8);
 
-const POLICY_CACHE_TTL: Duration = Duration::from_secs(30);
 const PUBLIC_CACHE_PARTITION: &str = "__public__";
 const RESPONSE_CACHE_SEAL_DOMAIN: &str = "response_cache";
 
@@ -42,7 +40,7 @@ struct SealedCacheEnvelope {
 pub struct TenantCachePolicy {
     pub enabled: bool,
     pub tenant_isolated: bool,
-    pub api_ttl: HashMap<String, u64>,
+    pub api_ttl: Arc<HashMap<String, u64>>,
 }
 
 impl Default for TenantCachePolicy {
@@ -50,7 +48,17 @@ impl Default for TenantCachePolicy {
         Self {
             enabled: false,
             tenant_isolated: true,
-            api_ttl: HashMap::new(),
+            api_ttl: Arc::new(HashMap::new()),
+        }
+    }
+}
+
+impl From<mazbri_product::TenantCacheConfigSnapshot> for TenantCachePolicy {
+    fn from(snapshot: mazbri_product::TenantCacheConfigSnapshot) -> Self {
+        Self {
+            enabled: snapshot.enabled,
+            tenant_isolated: snapshot.tenant_isolated,
+            api_ttl: snapshot.api_ttl,
         }
     }
 }
@@ -62,7 +70,7 @@ impl TenantCachePolicy {
         if self.api_ttl.get(path).is_some_and(|ttl| *ttl > 0) {
             return true;
         }
-        for (pattern, ttl) in &self.api_ttl {
+        for (pattern, ttl) in self.api_ttl.as_ref() {
             if *ttl == 0 {
                 continue;
             }
@@ -91,78 +99,6 @@ impl TenantCachePolicy {
             "GET" | "HEAD" => true,
             "POST" => self.has_explicit_api_ttl(path),
             _ => false,
-        }
-    }
-}
-
-pub struct TenantCachePolicyLookup {
-    cache_db: Option<PgPool>,
-    cache: moka::sync::Cache<Uuid, TenantCachePolicy>,
-}
-
-impl TenantCachePolicyLookup {
-    #[must_use]
-    pub fn new(cache_db: Option<PgPool>) -> Self {
-        let cache = moka::sync::Cache::builder()
-            .max_capacity(10_000)
-            .time_to_live(POLICY_CACHE_TTL)
-            .build();
-        Self { cache_db, cache }
-    }
-
-    pub fn invalidate_all(&self) {
-        self.cache.invalidate_all();
-    }
-
-    pub fn invalidate(&self, tenant_id: Uuid) {
-        self.cache.invalidate(&tenant_id);
-    }
-
-    pub async fn resolve(&self, tenant_id: Uuid, snapshot_enabled: bool) -> TenantCachePolicy {
-        if !snapshot_enabled {
-            return TenantCachePolicy::default();
-        }
-        if let Some(policy) = self.cache.get(&tenant_id) {
-            return policy;
-        }
-        let policy = self.fetch_from_db(tenant_id, snapshot_enabled).await;
-        self.cache.insert(tenant_id, policy.clone());
-        policy
-    }
-
-    async fn fetch_from_db(&self, tenant_id: Uuid, fallback_enabled: bool) -> TenantCachePolicy {
-        let Some(ref pool) = self.cache_db else {
-            return TenantCachePolicy {
-                enabled: fallback_enabled,
-                tenant_isolated: true,
-                api_ttl: HashMap::new(),
-            };
-        };
-        let row = match sqlx::query(
-            "SELECT enabled, tenant_isolated, api_ttl FROM cache_configs WHERE tenant_id = $1",
-        )
-        .bind(tenant_id)
-        .fetch_optional(pool)
-        .await
-        {
-            Ok(Some(row)) => row,
-            Ok(None) => return TenantCachePolicy::default(),
-            Err(err) => {
-                warn!(error = %err, %tenant_id, "Failed to load tenant cache_configs policy; treating as disabled");
-                return TenantCachePolicy::default();
-            }
-        };
-        let enabled = row.try_get::<bool, _>("enabled").unwrap_or(false);
-        let tenant_isolated = row.try_get::<bool, _>("tenant_isolated").unwrap_or(true);
-        let api_ttl = row
-            .try_get::<serde_json::Value, _>("api_ttl")
-            .ok()
-            .and_then(|v| serde_json::from_value::<HashMap<String, u64>>(v).ok())
-            .unwrap_or_default();
-        TenantCachePolicy {
-            enabled,
-            tenant_isolated,
-            api_ttl,
         }
     }
 }
@@ -196,6 +132,13 @@ impl CachedUpstreamResponse {
         let body = match &response.body {
             ProxyBody::Empty => CachedBody::Empty,
             ProxyBody::JsonValue(v) => CachedBody::Json(v.clone()),
+            ProxyBody::ValidatedJsonRawStr(validated) => {
+                let s = validated.as_str();
+                if s.len() > MAX_CACHEABLE_BODY_BYTES || s.trim_ascii().is_empty() {
+                    return None;
+                }
+                CachedBody::JsonRaw(s.to_string())
+            }
             ProxyBody::JsonRawStr(raw) => {
                 if raw.len() > MAX_CACHEABLE_BODY_BYTES
                     || serde_json::from_str::<&RawValue>(raw).is_err()
@@ -233,17 +176,28 @@ impl CachedUpstreamResponse {
         })
     }
 
-    pub(crate) fn into_upstream(self) -> UpstreamResponse {
+    pub(crate) fn into_upstream(self, verified_integrity: bool) -> UpstreamResponse {
         let (body, body_bytes_len) = match self.body {
             CachedBody::Empty => (ProxyBody::Empty, 0),
             CachedBody::Json(v) => {
                 let raw = serde_json::to_string(&v).unwrap_or_else(|_| "null".into());
                 let len = raw.len() as u64;
-                (ProxyBody::JsonRawStr(Arc::from(raw)), len)
+                let body = ValidatedJsonStr::from_trusted(raw.as_str()).map_or_else(
+                    || ProxyBody::JsonRawStr(Arc::from(raw)),
+                    ProxyBody::ValidatedJsonRawStr,
+                );
+                (body, len)
             }
             CachedBody::JsonRaw(raw) => {
                 let len = raw.len() as u64;
-                (ProxyBody::JsonRawStr(Arc::from(raw)), len)
+                let body = if verified_integrity
+                    && let Some(validated) = ValidatedJsonStr::from_trusted(raw.as_str())
+                {
+                    ProxyBody::ValidatedJsonRawStr(validated)
+                } else {
+                    ProxyBody::JsonRawStr(Arc::from(raw))
+                };
+                (body, len)
             }
             CachedBody::Text(s) => {
                 let len = s.len() as u64;
@@ -536,6 +490,7 @@ mod skip_disabled_cache_tests {
         GatewayRequest, TenantCachePolicy, build_proxy_cache_key, should_attempt_cache_rpc,
     };
     use std::collections::HashMap;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -644,7 +599,7 @@ mod skip_disabled_cache_tests {
         let wildcard = TenantCachePolicy {
             enabled: true,
             tenant_isolated: true,
-            api_ttl: HashMap::from([("/*".to_string(), 60)]),
+            api_ttl: Arc::new(HashMap::from([("/*".to_string(), 60)])),
         };
         assert!(wildcard.is_request_cacheable("GET", "/v1/items"));
         assert!(wildcard.is_request_cacheable("HEAD", "/v1/items"));
@@ -654,7 +609,7 @@ mod skip_disabled_cache_tests {
         let explicit = TenantCachePolicy {
             enabled: true,
             tenant_isolated: true,
-            api_ttl: HashMap::from([("/dev19-mock".to_string(), 60)]),
+            api_ttl: Arc::new(HashMap::from([("/dev19-mock".to_string(), 60)])),
         };
         assert!(explicit.is_request_cacheable("POST", "/dev19-mock"));
         assert!(!explicit.is_request_cacheable("POST", "/v1/orders"));
@@ -675,6 +630,47 @@ mod skip_disabled_cache_tests {
             "fail-open timeout must stay near {} ms, elapsed={:?}",
             super::CACHE_GET_TIMEOUT.as_millis(),
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn t5_3_response_cache_trust_boundary_for_plaintext_vs_aead() {
+        let tampered = super::CachedUpstreamResponse {
+            status: 200,
+            error: String::new(),
+            content_type: Some("application/json".to_string()),
+            body: super::CachedBody::JsonRaw("bad{json".to_string()),
+        };
+        let plain_upstream = tampered.clone().into_upstream(false);
+        assert!(
+            matches!(plain_upstream.body, super::ProxyBody::JsonRawStr(_)),
+            "unverified plaintext cache hit must stay on JsonRawStr"
+        );
+        let serialized = crate::gateway::serializer::serialize_proxy_response(
+            plain_upstream.status,
+            "req-tampered",
+            &plain_upstream.body,
+            None,
+            plain_upstream.content_type.as_deref(),
+        )
+        .expect("serialize fallback");
+        let v: serde_json::Value =
+            serde_json::from_slice(&serialized.bytes).expect("valid fallback envelope");
+        assert_eq!(v["data"]["body_encoding"], "json_raw_invalid");
+
+        let valid_cached = super::CachedUpstreamResponse {
+            status: 200,
+            error: String::new(),
+            content_type: Some("application/json".to_string()),
+            body: super::CachedBody::JsonRaw(r#"{"ok":1}"#.to_string()),
+        };
+        let sealed_upstream = valid_cached.into_upstream(true);
+        assert!(
+            matches!(
+                sealed_upstream.body,
+                super::ProxyBody::ValidatedJsonRawStr(_)
+            ),
+            "AEAD-verified encrypted cache hit must upgrade to ValidatedJsonRawStr"
         );
     }
 }

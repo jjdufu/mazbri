@@ -142,6 +142,31 @@ where
         .with_writer(writer)
         .with_ansi(false)
 }
+/// Lightweight JSON log layer for dedicated target routes (e.g. `*.access`):
+/// skips active span stack traversal and `OtelIdsJson` post-processing because
+/// structured access log events already carry explicit `trace_id`/`span_id` fields.
+fn json_target_route_layer<S, W>(
+    writer: W,
+    with_location: bool,
+) -> fmt::Layer<S, fmt::format::JsonFields, fmt::format::Format<fmt::format::Json>, W>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    W: for<'w> fmt::MakeWriter<'w> + 'static,
+{
+    fmt::layer()
+        .fmt_fields(fmt::format::JsonFields::new())
+        .event_format(
+            fmt::format()
+                .json()
+                .with_target(true)
+                .with_file(with_location)
+                .with_line_number(with_location)
+                .with_current_span(false)
+                .with_span_list(false),
+        )
+        .with_writer(writer)
+        .with_ansi(false)
+}
 static SERVICE_NAME: OnceLock<String> = OnceLock::new();
 const LOG_INSTANCE_ENV: &str = "MAZBRI_LOG_INSTANCE_ID";
 const POD_NAME_ENV: &str = "POD_NAME";
@@ -417,8 +442,18 @@ fn setup_file_logging(
 /// process-wide `Stdout` lock and blocks them in `write(2)` whenever the docker
 /// log pipe applies backpressure (observed: all 8 workers parked 130-250ms).
 /// The appender is lossy, so a slow consumer drops lines instead of stalling.
+fn is_excluded_from_json_console(
+    dedicated_target_routes: &[LogRoute],
+    metadata: &tracing::Metadata<'_>,
+) -> bool {
+    dedicated_target_routes
+        .iter()
+        .any(|route| route.matches(metadata))
+}
+
 fn json_console_layers(
     env_filter: &EnvFilter,
+    routes: &[LogRoute],
     guards: &mut Vec<WorkerGuard>,
 ) -> Vec<Box<dyn Layer<Registry> + Send + Sync>> {
     let (stdout_writer, stdout_guard) =
@@ -427,12 +462,20 @@ fn json_console_layers(
             .thread_name("stdout-log-appender")
             .finish(io::stdout());
     guards.push(stdout_guard);
-    let console_info_filter = env_filter
-        .clone()
-        .and(filter_fn(|metadata| *metadata.level() <= Level::INFO));
-    let console_debug_filter = env_filter
-        .clone()
-        .and(filter_fn(|metadata| *metadata.level() >= Level::DEBUG));
+    let dedicated_info: Vec<LogRoute> = routes
+        .iter()
+        .filter(|route| !route.include_targets.is_empty())
+        .cloned()
+        .collect();
+    let dedicated_debug = dedicated_info.clone();
+    let console_info_filter = env_filter.clone().and(filter_fn(move |metadata| {
+        *metadata.level() <= Level::INFO
+            && !is_excluded_from_json_console(&dedicated_info, metadata)
+    }));
+    let console_debug_filter = env_filter.clone().and(filter_fn(move |metadata| {
+        *metadata.level() >= Level::DEBUG
+            && !is_excluded_from_json_console(&dedicated_debug, metadata)
+    }));
 
     let console_layer_info =
         json_layer(stdout_writer.clone(), false).with_filter(console_info_filter);
@@ -496,30 +539,53 @@ fn setup_json_layers(
         let route_filter_info = route.clone();
         let route_filter_debug = route.clone();
 
-        let layer_info = json_layer(writer.clone(), false)
-            .with_filter(env_filter.clone())
-            .with_filter(filter_fn(move |metadata| {
-                *metadata.level() <= Level::INFO
-                    && route_filter_info.matches(metadata)
-                    && !prior_routes_info
-                        .iter()
-                        .any(|prior| prior.matches(metadata))
-            }));
+        let is_dedicated_target_route = !route.include_targets.is_empty();
+        let info_filter = filter_fn(move |metadata| {
+            *metadata.level() <= Level::INFO
+                && route_filter_info.matches(metadata)
+                && !prior_routes_info
+                    .iter()
+                    .any(|prior| prior.matches(metadata))
+        });
+        let debug_filter = filter_fn(move |metadata| {
+            *metadata.level() >= Level::DEBUG
+                && route_filter_debug.matches(metadata)
+                && !prior_routes_debug
+                    .iter()
+                    .any(|prior| prior.matches(metadata))
+        });
 
-        let layer_debug = json_layer(writer, true)
-            .with_filter(env_filter.clone())
-            .with_filter(filter_fn(move |metadata| {
-                *metadata.level() >= Level::DEBUG
-                    && route_filter_debug.matches(metadata)
-                    && !prior_routes_debug
-                        .iter()
-                        .any(|prior| prior.matches(metadata))
-            }));
+        let (layer_info, layer_debug): (
+            Box<dyn Layer<Registry> + Send + Sync>,
+            Box<dyn Layer<Registry> + Send + Sync>,
+        ) = if is_dedicated_target_route {
+            (
+                json_target_route_layer(writer.clone(), false)
+                    .with_filter(env_filter.clone())
+                    .with_filter(info_filter)
+                    .boxed(),
+                json_target_route_layer(writer, true)
+                    .with_filter(env_filter.clone())
+                    .with_filter(debug_filter)
+                    .boxed(),
+            )
+        } else {
+            (
+                json_layer(writer.clone(), false)
+                    .with_filter(env_filter.clone())
+                    .with_filter(info_filter)
+                    .boxed(),
+                json_layer(writer, true)
+                    .with_filter(env_filter.clone())
+                    .with_filter(debug_filter)
+                    .boxed(),
+            )
+        };
 
-        file_layers.push(layer_info.boxed());
-        file_layers.push(layer_debug.boxed());
+        file_layers.push(layer_info);
+        file_layers.push(layer_debug);
     }
-    file_layers.extend(json_console_layers(env_filter, &mut guards));
+    file_layers.extend(json_console_layers(env_filter, routes, &mut guards));
     let otel_layer = otlp_tracer.map(build_filtered_otel_layer);
     let subscriber = Registry::default().with(file_layers).with(otel_layer);
     subscriber.try_init()?;
@@ -962,5 +1028,164 @@ mod rotation_tests {
         assert!(is_rotated_log_shard(
             "mazbri-gateway-panic.20261206-120000-001.jsonl"
         ));
+    }
+
+    #[derive(Clone, Default)]
+    struct VecMakeWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    struct VecWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl io::Write for VecWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> fmt::MakeWriter<'a> for VecMakeWriter {
+        type Writer = VecWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            VecWriter(std::sync::Arc::clone(&self.0))
+        }
+    }
+
+    /// T4-1 & T4-2: Console layer excludes dedicated target routes (e.g. `gateway.access`),
+    /// dedicated target route layer emits clean Vector-compatible JSON without `span`/`spans`,
+    /// while normal logs on the default layer keep `spans` and `OtelIdsJson`.
+    #[test]
+    fn t4_1_and_t4_2_console_dedup_and_target_route_json_contract() {
+        let routes = vec![
+            LogRoute::new("access").include_target("gateway.access"),
+            LogRoute::new("error")
+                .include_level(Level::ERROR)
+                .exclude_target("gateway.access"),
+        ];
+        let dedicated: Vec<LogRoute> = routes
+            .iter()
+            .filter(|r| !r.include_targets.is_empty())
+            .cloned()
+            .collect();
+
+        let console_buf = VecMakeWriter::default();
+        let access_buf = VecMakeWriter::default();
+        let default_buf = VecMakeWriter::default();
+
+        let console_dedicated = dedicated.clone();
+        let access_route = routes[0].clone();
+        let default_routes = routes.clone();
+
+        let subscriber = Registry::default()
+            .with(
+                json_layer(console_buf.clone(), false).with_filter(filter_fn(move |m| {
+                    !is_excluded_from_json_console(&console_dedicated, m)
+                })),
+            )
+            .with(
+                json_target_route_layer(access_buf.clone(), false)
+                    .with_filter(filter_fn(move |m| access_route.matches(m))),
+            )
+            .with(
+                json_layer(default_buf.clone(), false).with_filter(filter_fn(move |m| {
+                    !default_routes.iter().any(|r| r.matches(m))
+                })),
+            );
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("gateway_req", request_id = "req-t4", tenant = "t1");
+            let _entered = span.enter();
+
+            let mut event = crate::logging::AccessLogEvent::builder("mazbri-gateway").build();
+            event.request_id = "req-t4".to_string();
+            event.trace_id = "0123456789abcdef0123456789abcdef".to_string();
+            event.span_id = "0123456789abcdef".to_string();
+            event.method = "POST".to_string();
+            event.path = "/api/v1/gateway".to_string();
+            event.status_code = 200;
+            event.internal_us = 420;
+            crate::logging::emit_access_log("gateway.access", &event);
+            tracing::info!(biz = "hello", "normal info log");
+            tracing::error!(biz = "boom", "normal error log");
+        });
+
+        let console_text = String::from_utf8(
+            console_buf
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("utf8");
+        assert!(
+            !console_text.contains("gateway.access"),
+            "dedicated access log must not be duplicated to console stdout"
+        );
+        assert!(console_text.contains("normal info log"));
+        assert!(console_text.contains("normal error log"));
+
+        let access_text = take_written_utf8(&access_buf);
+        assert_access_route_json(&access_text);
+
+        let default_text = take_written_utf8(&default_buf);
+        let default_json: serde_json::Value =
+            serde_json::from_str(default_text.trim()).expect("valid default JSON");
+        assert!(
+            default_json.get("spans").is_some(),
+            "normal logs on default layer must retain spans"
+        );
+    }
+
+    fn take_written_utf8(buf: &VecMakeWriter) -> String {
+        String::from_utf8(
+            buf.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("utf8")
+    }
+
+    fn assert_access_route_json(access_text: &str) {
+        let access_json: serde_json::Value =
+            serde_json::from_str(access_text.trim()).expect("valid access JSON");
+        assert!(access_json.get("timestamp").is_some());
+        assert_eq!(
+            access_json.get("level").and_then(|v| v.as_str()),
+            Some("INFO")
+        );
+        assert_eq!(
+            access_json.get("target").and_then(|v| v.as_str()),
+            Some("gateway.access")
+        );
+        assert!(
+            access_json.get("span").is_none() && access_json.get("spans").is_none(),
+            "dedicated target route layer must omit redundant span/spans stack"
+        );
+        let fields = access_json.get("fields").expect("fields");
+        assert_eq!(
+            fields.get("trace_id").and_then(|v| v.as_str()),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(
+            fields.get("span_id").and_then(|v| v.as_str()),
+            Some("0123456789abcdef")
+        );
+        assert_eq!(
+            fields.get("request_id").and_then(|v| v.as_str()),
+            Some("req-t4")
+        );
+        assert_eq!(
+            fields
+                .get("internal_us")
+                .and_then(serde_json::Value::as_u64),
+            Some(420)
+        );
     }
 }

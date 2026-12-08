@@ -1,9 +1,8 @@
-use super::tenant_cache_enabled::TenantCacheEnabledLookup;
-use super::{Cache, Duration, PgPool, ProductConfig, ProductService, TenantProductDetail};
-use moka::Expiry;
+use super::product_detail_store::ProductDetailStore;
+use super::tenant_cache_config::{TenantCacheConfigLookup, TenantCacheConfigSnapshot};
+use super::{Duration, PgPool, ProductConfig, ProductService};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hash};
-use std::time::Instant;
 
 /// Per-entry ±15% TTL jitter so bulk-warmed entries do not expire on the exact same millisecond.
 pub(super) struct JitteredTtlExpiry {
@@ -36,54 +35,37 @@ impl JitteredTtlExpiry {
     }
 }
 
-impl Expiry<String, Option<TenantProductDetail>> for JitteredTtlExpiry {
-    fn expire_after_create(
-        &self,
-        key: &String,
-        _value: &Option<TenantProductDetail>,
-        _created_at: Instant,
-    ) -> Option<Duration> {
-        Some(self.compute_ttl(key))
-    }
-
-    fn expire_after_update(
-        &self,
-        key: &String,
-        _value: &Option<TenantProductDetail>,
-        _updated_at: Instant,
-        _duration_until_expiry: Option<Duration>,
-    ) -> Option<Duration> {
-        Some(self.compute_ttl(key))
-    }
-}
-
 impl ProductService {
     /// Build a product service.
     ///
     /// `cache_db` is the cache-service Postgres pool (`cache_configs`). When
-    /// `None`, snapshot `response_cache.enabled` stays false (skip cache RPC).
+    /// `None`, `get_tenant_cache_config` returns the disabled default snapshot.
     #[must_use]
     pub fn new(db: PgPool, config: ProductConfig, cache_db: Option<PgPool>) -> Self {
-        let base_ttl = Duration::from_secs(config.cache_ttl_secs.max(1));
+        let product_detail_store = ProductDetailStore::new(db.clone(), config);
         Self {
             db,
-            tenant_product_detail_cache: Cache::builder()
-                .max_capacity(config.cache_size.max(1) as u64)
-                .expire_after(JitteredTtlExpiry::new(base_ttl))
-                .build(),
-            cache_enabled_lookup: TenantCacheEnabledLookup::new(cache_db),
+            product_detail_store,
+            cache_config_lookup: TenantCacheConfigLookup::new(cache_db),
         }
     }
 
-    /// Drop a tenant's remembered `cache_configs.enabled` so the next snapshot
-    /// reload hits Postgres (mgmt write path).
-    pub async fn invalidate_cache_enabled(&self, tenant_id: uuid::Uuid) {
-        self.cache_enabled_lookup.invalidate(tenant_id).await;
+    /// Resolve the tenant's `cache_configs` snapshot using bounded SWR + detached singleflight.
+    pub async fn get_tenant_cache_config(
+        &self,
+        tenant_id: uuid::Uuid,
+    ) -> TenantCacheConfigSnapshot {
+        self.cache_config_lookup.get(tenant_id).await
     }
 
-    /// Drop all remembered `cache_configs.enabled` entries without clearing product details.
-    pub fn invalidate_all_cache_enabled(&self) {
-        self.cache_enabled_lookup.invalidate_all();
+    /// Soft-invalidate all cached `cache_configs` snapshots without touching product details.
+    pub fn mark_all_cache_config_stale(&self) {
+        self.cache_config_lookup.mark_all_stale();
+    }
+
+    /// Soft-invalidate a single tenant's cached `cache_configs` snapshot.
+    pub fn mark_tenant_cache_config_stale(&self, tenant_id: uuid::Uuid) {
+        self.cache_config_lookup.mark_tenant_stale(tenant_id);
     }
 }
 

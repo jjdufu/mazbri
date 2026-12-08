@@ -498,6 +498,18 @@ pub async fn delete_tenant(params: DeleteTenantParams<'_>) -> Result<serde_json:
         ));
     }
     notify_tenant_auth_invalidation(pool).await;
+    if let Err(error) = mazbri_core::config_watch::bump_config_version_and_notify(
+        pool,
+        mazbri_core::config_watch::PRODUCT_DETAIL_VERSION_KEY,
+    )
+    .await
+    {
+        tracing::warn!(
+            error = %error,
+            tenant_id = %tenant_id,
+            "Failed to bump product_detail_version after tenant hard delete"
+        );
+    }
 
     info!(
         "Deleted tenant: [{}] {} ({})",

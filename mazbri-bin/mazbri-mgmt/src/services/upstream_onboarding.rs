@@ -629,6 +629,21 @@ pub async fn onboard(
         .await
         .map_err(|e| ApiError::internal(format!("提交事务失败: {e}")))?;
 
+    if prepared.auth_enabled
+        && !prepared.auth_tenant_ids.is_empty()
+        && let Err(error) = mazbri_core::config_watch::bump_config_version_and_notify(
+            pool,
+            mazbri_core::config_watch::PRODUCT_DETAIL_VERSION_KEY,
+        )
+        .await
+    {
+        tracing::warn!(
+            error = %error,
+            supplier_id = %supplier_id,
+            "Failed to bump product_detail_version after upstream onboarding authorization grant"
+        );
+    }
+
     let route_version: i64 = sqlx::query_scalar(
         "SELECT version FROM route_sync_metadata WHERE key = 'global_route_version'",
     )

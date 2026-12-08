@@ -119,11 +119,15 @@ pub async fn update_cache_config(
     };
     match svc::update_cache_config(&state.db, &state.cache_db, tenant_id, &payload).await {
         Ok(data) => {
-            // Drop mgmt-local snapshot of cache_configs.enabled; gateway still relies on TTL.
-            state
-                .product_service
-                .invalidate_cache_enabled(tenant_id)
-                .await;
+            let inv_channel = state.redis.cache_l1_invalidation_channel();
+            let tenant_id_str = tenant_id.to_string();
+            if let Err(err) = state.redis.publish(&inv_channel, &tenant_id_str).await {
+                tracing::warn!(
+                    tenant_id = %tenant_id,
+                    error = %err,
+                    "Failed to publish per-tenant cache_l1_inv after update_cache_config"
+                );
+            }
             let client_ip = extract_client_ip(&headers, Some(addr));
             state.audit.log(create_audit_log(
                 operator_id,

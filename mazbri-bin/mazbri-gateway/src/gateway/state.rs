@@ -66,7 +66,6 @@ impl GatewayRequestTiming {
 pub struct ProxyStateInit<'a> {
     pub service_name: String,
     pub product_service: Arc<ProductService>,
-    pub cache_policy_lookup: Arc<super::response_cache::TenantCachePolicyLookup>,
     pub tarpc_pool: TarpcClientPool,
     pub upstream_http2_pool: UpstreamHttp2ClientPool,
     pub circuit_breaker_config: crate::config::CircuitBreakerCacheConfig,
@@ -85,7 +84,6 @@ pub struct ProxyStateInit<'a> {
 pub struct ProxyState {
     pub service_name: Arc<str>,
     pub product_service: Arc<ProductService>,
-    pub cache_policy_lookup: Arc<super::response_cache::TenantCachePolicyLookup>,
     pub circuit_breakers: moka::sync::Cache<Arc<str>, Arc<CircuitBreaker>>,
     pub circuit_breaker_config: crate::config::CircuitBreakerCacheConfig,
     pub tarpc_pool: TarpcClientPool,
@@ -140,7 +138,6 @@ impl ProxyState {
         let state = Self {
             service_name: service_name.into(),
             product_service: init.product_service,
-            cache_policy_lookup: init.cache_policy_lookup,
             circuit_breakers,
             circuit_breaker_config: init.circuit_breaker_config,
             tarpc_pool: init.tarpc_pool,
@@ -185,22 +182,23 @@ impl ProxyState {
     }
 }
 
+fn apply_l1_invalidation_payload(product_service: &ProductService, payload: &str) {
+    let trimmed = payload.trim();
+    if trimmed == "*" || trimmed.is_empty() {
+        product_service.mark_all_cache_config_stale();
+    } else if let Ok(tenant_uuid) = Uuid::parse_str(trimmed) {
+        product_service.mark_tenant_cache_config_stale(tenant_uuid);
+    }
+}
+
 fn spawn_l1_invalidation_listener(state: &ProxyState) {
     let inv_channel = state.redis.cache_l1_invalidation_channel();
     let product_service = Arc::clone(&state.product_service);
-    let cache_policy = Arc::clone(&state.cache_policy_lookup);
     drop(state.redis.spawn_pubsub_listener(
         inv_channel,
         "gateway-cache-l1-inv",
         move |payload: String| {
-            let trimmed = payload.trim();
-            if trimmed == "*" || trimmed.is_empty() {
-                product_service.clear_cache();
-                cache_policy.invalidate_all();
-            } else if let Ok(tenant_uuid) = Uuid::parse_str(trimmed) {
-                product_service.clear_cache();
-                cache_policy.invalidate(tenant_uuid);
-            }
+            apply_l1_invalidation_payload(&product_service, &payload);
         },
     ));
 }

@@ -1,11 +1,12 @@
 use super::{
     API_PROXY_REQUESTS_TOTAL, Arc, AttemptCtx, CBPRO_FALLBACK_TTL_SECS, CircuitResult, Duration,
     FallbackSnapshot, GatewayCandidateChannel, GatewayRequest, MazbriClaims,
-    ObservationRequestParts, ProxyError, ProxyState, StoreRequest, SwitchCondition, TimeoutPhase,
-    TraceContext, UpstreamResponse, build_fallback_cache_key, build_observation_request,
-    classify_proxy_result, debug, enqueue_cbpro_observation, execute_http_upstream_request,
-    get_or_create_breaker, is_cbpro_fallback_eligible, is_retry_safe_request,
-    proxy_body_to_json_value, record_upstream_timeout, seal_fallback_snapshot_value, warn,
+    ObservationRequestParts, ProductBreakerThresholds, ProxyError, ProxyState, StoreRequest,
+    SwitchCondition, TimeoutPhase, TraceContext, UpstreamResponse, build_fallback_cache_key,
+    build_observation_request, classify_proxy_result, debug, enqueue_cbpro_observation,
+    execute_http_upstream_request, get_or_create_breaker, is_cbpro_fallback_eligible,
+    is_retry_safe_request, proxy_body_to_json_value, record_upstream_timeout,
+    seal_fallback_snapshot_value, warn,
 };
 use mazbri_upstream_contracts::UPSTREAM_AUTH_REJECTED_PREFIX;
 use tracing::Instrument;
@@ -27,16 +28,25 @@ pub(super) fn should_switch_status(status: u16, condition: &SwitchCondition) -> 
         || (condition.switch_on_internal_error && status == 500)
 }
 
-/// 一次候选通道尝试：通道与其在本请求内的尝试序号（从 1 起）。
+/// 一次候选通道尝试：通道、本请求尝试序号（从 1 起）及产品熔断阈值。
 #[derive(Clone, Copy)]
 pub(super) struct ChannelAttempt<'a> {
     pub(super) channel: &'a GatewayCandidateChannel,
     pub(super) order: usize,
+    pub(super) breaker_thresholds: ProductBreakerThresholds,
 }
 
 impl<'a> ChannelAttempt<'a> {
-    pub(super) fn new(channel: &'a GatewayCandidateChannel, order: usize) -> Self {
-        Self { channel, order }
+    pub(super) fn new(
+        channel: &'a GatewayCandidateChannel,
+        order: usize,
+        breaker_thresholds: ProductBreakerThresholds,
+    ) -> Self {
+        Self {
+            channel,
+            order,
+            breaker_thresholds,
+        }
     }
 }
 
@@ -122,7 +132,8 @@ async fn run_channel_attempt(
         "[{}] Attempting channel {} at {} for tenant [{}] mode={}",
         request_id, channel.channel_id, addr, claims.tenant_code, mode
     );
-    let breaker = get_or_create_breaker(state, &req.product_id, channel).await;
+    let breaker =
+        get_or_create_breaker(state, &req.product_id, channel, attempt.breaker_thresholds);
     let product_id = req.product_id.as_str();
     let method = req.method.as_str();
     let retry_safe = is_retry_safe_request(req);

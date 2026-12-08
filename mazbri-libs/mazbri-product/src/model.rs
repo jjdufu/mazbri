@@ -346,14 +346,6 @@ pub struct GrantAccessRequest {
     #[serde(default)]
     pub config: Option<TenantProductConfig>,
 }
-/// Tenant response-cache switch for the gateway snapshot gate (off ⇒ skip cache RPC).
-/// Filled from cache DB `cache_configs.enabled` (short TTL / negative cache);
-/// missing row or `enabled=false` keeps this off so the gateway skips cache RPC.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
-pub struct TenantResponseCache {
-    pub enabled: bool,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantProductDetail {
     pub id: Uuid,
@@ -375,9 +367,6 @@ pub struct TenantProductDetail {
     pub currency: String,
     #[serde(default)]
     pub cb_pro_fallback: bool,
-    /// Tenant-level response cache switch (default off; see `TenantResponseCache`).
-    #[serde(default)]
-    pub response_cache: TenantResponseCache,
     #[serde(default)]
     pub config: TenantProductConfig,
     pub created_at: DateTime<Utc>,

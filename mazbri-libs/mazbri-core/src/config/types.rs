@@ -99,10 +99,10 @@ pub struct DatabaseConfig {
     pub min_connections: u32,
     #[serde(default = "default_max_db_connections")]
     pub max_connections: u32,
-    #[serde(default = "default_acquire_timeout")]
-    pub acquire_timeout_secs: u64,
+    #[serde(default)]
+    pub acquire_timeout_secs: Option<u64>,
     /// Optional millisecond precision for pool acquire timeout.
-    /// When set (including `0`), overrides `acquire_timeout_secs`.
+    /// Overrides `acquire_timeout_secs` when set; gateway config validation rejects `0`.
     /// Use for hot-path read pools that must fail fast instead of waiting tens of seconds.
     #[serde(default)]
     pub acquire_timeout_ms: Option<u64>,
@@ -168,6 +168,8 @@ pub fn contains_ilike_pattern(raw: &str) -> String {
 fn default_database_port() -> u16 {
     5432
 }
+const DEFAULT_ACQUIRE_TIMEOUT_SECS: u64 = 30;
+
 impl DatabaseConfig {
     /// Effective pool acquire timeout (prefers `acquire_timeout_ms` when present).
     #[must_use]
@@ -175,7 +177,10 @@ impl DatabaseConfig {
         if let Some(ms) = self.acquire_timeout_ms {
             Duration::from_millis(ms)
         } else {
-            Duration::from_secs(self.acquire_timeout_secs)
+            Duration::from_secs(
+                self.acquire_timeout_secs
+                    .unwrap_or(DEFAULT_ACQUIRE_TIMEOUT_SECS),
+            )
         }
     }
 }
@@ -184,9 +189,6 @@ fn default_min_connections() -> u32 {
 }
 fn default_max_db_connections() -> u32 {
     10
-}
-fn default_acquire_timeout() -> u64 {
-    30
 }
 fn default_idle_timeout() -> u64 {
     120

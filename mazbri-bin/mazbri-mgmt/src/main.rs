@@ -180,13 +180,9 @@ async fn connect_redis(config: &MgmtApiConfig) -> Result<Arc<mazbri_core::redis:
     Ok(redis)
 }
 
-fn build_product_service(db: &PgArc, cache_db: &PgArc) -> Arc<ProductService> {
+fn build_product_service(db: &PgArc) -> Arc<ProductService> {
     let product_config = ProductConfig::default();
-    Arc::new(ProductService::new(
-        (**db).clone(),
-        product_config,
-        Some((**cache_db).clone()),
-    ))
+    Arc::new(ProductService::new((**db).clone(), product_config, None))
 }
 
 /// 产品详情配置变更时清空产品缓存。
@@ -680,7 +676,7 @@ async fn main() -> Result<()> {
     info!("Connected to database");
     let redis = connect_redis(&config).await?;
     let dbs = connect_mgmt_databases(&config, config_dir).await?;
-    let product_service = build_product_service(&db, &dbs.cache);
+    let product_service = build_product_service(&db);
     spawn_product_detail_watch(&db, &config, &product_service);
     let password_policy_cache = Arc::new(mazbri_mgmt::services::PasswordPolicyCache::new(
         dbs.admin.clone(),

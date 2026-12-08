@@ -27,12 +27,47 @@ pub(crate) struct UpstreamResponse {
     pub(crate) upstream_request_id: String,
 }
 
+/// Controlled wrapper guaranteeing the inner UTF-8 string is non-empty after `trim_ascii()`
+/// and has already been validated as syntactically valid JSON (via `RawValue`, trusted internal
+/// `serde_json::to_string`, mTLS Bypass `payload_validated_json`, or AEAD-verified cache entry).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedJsonStr(Arc<str>);
+
+impl ValidatedJsonStr {
+    #[must_use]
+    pub(crate) fn empty_object() -> Self {
+        Self(Arc::from("{}"))
+    }
+
+    pub(crate) fn try_parse(raw: String) -> Result<Self, String> {
+        if !raw.trim_ascii().is_empty()
+            && serde_json::from_str::<&serde_json::value::RawValue>(&raw).is_ok()
+        {
+            Ok(Self(Arc::from(raw)))
+        } else {
+            Err(raw)
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn from_trusted(raw: impl Into<Arc<str>>) -> Option<Self> {
+        let arc: Arc<str> = raw.into();
+        (!arc.trim_ascii().is_empty()).then_some(Self(arc))
+    }
+
+    #[must_use]
+    pub(crate) fn as_str(&self) -> &str {
+        self.0.as_ref()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum ProxyBody {
     Empty,
     JsonValue(serde_json::Value),
     JsonRaw(Arc<[u8]>),
     JsonRawStr(Arc<str>),
+    ValidatedJsonRawStr(ValidatedJsonStr),
     Text(String),
     Binary(Vec<u8>),
 }
@@ -112,28 +147,51 @@ pub(crate) fn match_primary_route_metadata(
         .map(|channel| upstream_route_from_channel(channel, 0))
 }
 
-pub(crate) async fn get_or_create_breaker(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProductBreakerThresholds {
+    pub failure_threshold: i32,
+    pub success_threshold: i32,
+    pub cooldown_secs: i32,
+}
+
+impl ProductBreakerThresholds {
+    #[must_use]
+    pub(crate) const fn from_detail(detail: &mazbri_product::service::TenantProductDetail) -> Self {
+        Self {
+            failure_threshold: detail.cb_failure_threshold,
+            success_threshold: detail.cb_success_threshold,
+            cooldown_secs: detail.cb_cooldown_secs,
+        }
+    }
+}
+
+pub(crate) fn get_or_create_breaker(
     state: &ProxyState,
     product_id: &str,
     channel: &GatewayCandidateChannel,
+    thresholds: ProductBreakerThresholds,
 ) -> Arc<CircuitBreaker> {
     if let Some(breaker) = state.circuit_breakers.get(channel.channel_id.as_str()) {
         return breaker;
     }
     let cb_cfg = &state.circuit_breaker_config;
-    let cb_config = match state.product_service.get_product_by_id(product_id).await {
-        Ok(Some(product)) => CircuitBreakerConfig {
-            failure_threshold: u64::saturating_from(product.cb_failure_threshold),
-            success_threshold: u64::saturating_from(product.cb_success_threshold),
-            cooldown_duration: Duration::from_secs(u64::saturating_from(product.cb_cooldown_secs)),
-            half_open_max_calls: 2,
+    let cb_config = CircuitBreakerConfig {
+        failure_threshold: if thresholds.failure_threshold > 0 {
+            u64::saturating_from(thresholds.failure_threshold)
+        } else {
+            u64::from(cb_cfg.failure_threshold)
         },
-        _ => CircuitBreakerConfig {
-            failure_threshold: u64::from(cb_cfg.failure_threshold),
-            success_threshold: u64::from(cb_cfg.success_threshold),
-            cooldown_duration: Duration::from_secs(cb_cfg.cooldown_secs),
-            half_open_max_calls: 2,
+        success_threshold: if thresholds.success_threshold > 0 {
+            u64::saturating_from(thresholds.success_threshold)
+        } else {
+            u64::from(cb_cfg.success_threshold)
         },
+        cooldown_duration: if thresholds.cooldown_secs > 0 {
+            Duration::from_secs(u64::saturating_from(thresholds.cooldown_secs))
+        } else {
+            Duration::from_secs(cb_cfg.cooldown_secs)
+        },
+        half_open_max_calls: 2,
     };
     let cache_key: Arc<str> = Arc::from(channel.channel_id.as_str());
     state.circuit_breakers.get_with(cache_key, || {
@@ -321,15 +379,27 @@ async fn check_channel_rate_limit(
     }
 }
 
+/// Execution options derived from the resolved tenant product and encryption profile.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GatewayExecutionOptions {
+    pub(crate) fallback_enabled: bool,
+    pub(crate) is_encrypted_tenant: bool,
+    pub(crate) breaker_thresholds: ProductBreakerThresholds,
+}
+
 pub(crate) async fn execute_gateway_request_with_event(
     state: &ProxyState,
     req: &GatewayRequest,
     claims: &MazbriClaims,
     request_id: &str,
-    fallback_enabled: bool,
-    is_encrypted_tenant: bool,
+    options: GatewayExecutionOptions,
     trace_context: &TraceContext,
 ) -> Result<ProxyExecutionOutcome, ProxyError> {
+    let GatewayExecutionOptions {
+        fallback_enabled,
+        is_encrypted_tenant,
+        breaker_thresholds,
+    } = options;
     let interaction_event_id = Uuid::now_v7();
 
     let match_ctx = build_route_match_ctx(claims, req);
@@ -369,7 +439,7 @@ pub(crate) async fn execute_gateway_request_with_event(
             continue;
         }
 
-        let attempt = ChannelAttempt::new(channel, index + 1);
+        let attempt = ChannelAttempt::new(channel, index + 1, breaker_thresholds);
         match execute_channel_attempt(state, req, attempt, claims, request_id, trace_context).await
         {
             Ok(response) => {

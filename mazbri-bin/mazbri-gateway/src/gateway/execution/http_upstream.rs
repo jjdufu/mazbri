@@ -6,7 +6,6 @@ use super::{
 };
 use crate::http2_upstream_client::PooledChannel;
 use mazbri_core::num::SaturatingFrom;
-use serde_json::value::RawValue;
 
 pub(super) async fn execute_http_upstream_request(
     state: &ProxyState,
@@ -388,11 +387,17 @@ fn invoke_response_to_upstream(response: upstream_proto::InvokeResponse) -> Upst
         .unwrap_or(200);
     let body_bytes_len = response.payload_json.len() as u64;
     let body = if response.payload_json.is_empty() {
-        ProxyBody::JsonRawStr(Arc::from("{}"))
-    } else if serde_json::from_str::<&RawValue>(&response.payload_json).is_ok() {
-        ProxyBody::JsonRawStr(Arc::from(response.payload_json))
+        ProxyBody::ValidatedJsonRawStr(super::ValidatedJsonStr::empty_object())
+    } else if meta.is_some_and(|m| m.payload_validated_json)
+        && let Some(validated) =
+            super::ValidatedJsonStr::from_trusted(response.payload_json.as_str())
+    {
+        ProxyBody::ValidatedJsonRawStr(validated)
     } else {
-        ProxyBody::JsonValue(serde_json::Value::String(response.payload_json))
+        match super::ValidatedJsonStr::try_parse(response.payload_json) {
+            Ok(validated) => ProxyBody::ValidatedJsonRawStr(validated),
+            Err(raw) => ProxyBody::JsonValue(serde_json::Value::String(raw)),
+        }
     };
 
     UpstreamResponse {
@@ -471,10 +476,9 @@ async fn execute_plain_request(
 pub(super) fn map_proto_upstream_body(body: upstream_proto::UpstreamResponseBody) -> ProxyBody {
     match body.kind {
         Some(upstream_proto::upstream_response_body::Kind::JsonValue(value)) => {
-            if serde_json::from_str::<&RawValue>(&value).is_ok() {
-                ProxyBody::JsonRawStr(Arc::from(value))
-            } else {
-                ProxyBody::JsonValue(serde_json::Value::String(value))
+            match super::ValidatedJsonStr::try_parse(value) {
+                Ok(validated) => ProxyBody::ValidatedJsonRawStr(validated),
+                Err(raw) => ProxyBody::JsonValue(serde_json::Value::String(raw)),
             }
         }
         Some(upstream_proto::upstream_response_body::Kind::JsonRaw(raw)) => {
@@ -617,8 +621,8 @@ mod internal_retries_tests {
         assert_eq!(upstream.upstream_wire_duration, Duration::from_micros(750));
         assert_eq!(upstream.upstream_request_id, "up-1");
         match upstream.body {
-            ProxyBody::JsonRawStr(s) => assert_eq!(s.as_ref(), r#"{"hello":"world"}"#),
-            other => panic!("expected JsonRawStr, got {other:?}"),
+            ProxyBody::ValidatedJsonRawStr(s) => assert_eq!(s.as_str(), r#"{"hello":"world"}"#),
+            other => panic!("expected ValidatedJsonRawStr, got {other:?}"),
         }
     }
 

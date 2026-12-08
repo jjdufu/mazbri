@@ -186,6 +186,7 @@ impl From<InvokeUpstreamMeta> for ProbeUpstreamMeta {
             path,
             protocol,
             upstream_wire_us,
+            payload_validated_json: _,
         } = m;
         Self {
             status,
@@ -278,6 +279,7 @@ mod tests {
                 path: "/x".into(),
                 protocol: "HTTP/1.1".into(),
                 upstream_wire_us: 59_120,
+                payload_validated_json: true,
             }),
             internal_retries: 1,
             retry_reasons: vec!["auth_rejected:jsonrpc_code".into()],
@@ -290,6 +292,13 @@ mod tests {
         let text = serde_json::to_string(&req).unwrap();
         let back: ProbeInvokeRequest = serde_json::from_str(&text).unwrap();
         assert_eq!(back, req);
+
+        let probe_resp = ProbeInvokeResponse::from(sample_proto_response());
+        let probe_json = serde_json::to_string(&probe_resp).unwrap();
+        assert!(
+            !probe_json.contains("payload_validated_json"),
+            "internal payload_validated_json flag must not leak into mgmt probe JSON"
+        );
 
         let proto = InvokeRequest::from(back);
         assert_eq!(proto.channel_id, "c");

@@ -700,7 +700,7 @@ fn finalize_invoke_response(
             .upstream_meta
             .clone()
             .filter(|m| m.status > 0 || m.latency_us > 0 || m.latency_ms > 0)
-            .map(proto_upstream_meta);
+            .map(|m| proto_upstream_meta(m, false));
         failed
     } else {
         invoke_success(result, adapter, duration)
@@ -784,13 +784,26 @@ fn invoke_success(
         UpstreamMetricsRecorder::record_token_fetch("ok");
     }
 
-    let payload_json = result.raw_payload_json.unwrap_or_else(|| {
-        result
-            .payload
-            .as_ref()
-            .and_then(|v| serde_json::to_string(v).ok())
-            .unwrap_or_default()
-    });
+    let (payload_json, payload_validated_json) = if let Some(raw) = result.raw_payload_json {
+        let valid = !raw.trim_ascii().is_empty();
+        if valid {
+            debug_assert!(
+                serde_json::from_str::<&serde_json::value::RawValue>(&raw).is_ok(),
+                "raw_payload_json must be valid JSON"
+            );
+        }
+        (raw, valid)
+    } else if let Some(value) = result.payload.as_ref() {
+        match serde_json::to_string(value) {
+            Ok(s) => {
+                let valid = !s.trim_ascii().is_empty();
+                (s, valid)
+            }
+            Err(_) => (String::new(), false),
+        }
+    } else {
+        (String::new(), false)
+    };
     let biz_error = result.biz_error.map(|b| upstream_proto::InvokeBizError {
         code: b.code,
         message: b.message,
@@ -813,7 +826,7 @@ fn invoke_success(
         error: String::new(),
         biz_error,
         payload_json,
-        upstream_meta: Some(proto_upstream_meta(meta)),
+        upstream_meta: Some(proto_upstream_meta(meta, payload_validated_json)),
         internal_retries: 0,
         retry_reasons: Vec::new(),
     }
@@ -829,6 +842,7 @@ fn parse_payload(payload_json: &str) -> Result<serde_json::Value, String> {
 
 fn proto_upstream_meta(
     meta: mazbri_upstream_runtime::UpstreamMeta,
+    payload_validated_json: bool,
 ) -> upstream_proto::InvokeUpstreamMeta {
     let upstream_wire_us = if meta.latency_us > 0 {
         meta.latency_us
@@ -845,6 +859,7 @@ fn proto_upstream_meta(
         path: meta.path,
         protocol: meta.protocol,
         upstream_wire_us,
+        payload_validated_json,
     }
 }
 
@@ -1223,5 +1238,30 @@ mod retry_passthrough_tests {
             distinct.insert(ttl);
         }
         assert!(distinct.len() > 8);
+    }
+
+    #[test]
+    fn t5_1_invoke_success_sets_payload_validated_json_strictly() {
+        let mut with_raw = result(true);
+        with_raw.raw_payload_json = Some(r#"{"a":1}"#.to_string());
+        let r1 = super::invoke_success(with_raw, "http_json", 0.01);
+        assert!(r1.upstream_meta.expect("meta").payload_validated_json);
+
+        let mut with_val = result(true);
+        with_val.payload = Some(serde_json::json!({"b": 2}));
+        let r2 = super::invoke_success(with_val, "http_json", 0.01);
+        assert!(r2.upstream_meta.expect("meta").payload_validated_json);
+
+        let mut with_blank = result(true);
+        with_blank.raw_payload_json = Some("  \n ".to_string());
+        let r3 = super::invoke_success(with_blank, "http_json", 0.01);
+        assert!(!r3.upstream_meta.expect("meta").payload_validated_json);
+
+        let empty = result(true);
+        let r4 = super::invoke_success(empty, "http_json", 0.01);
+        assert!(!r4.upstream_meta.expect("meta").payload_validated_json);
+
+        let err = super::invoke_error("boom".to_string());
+        assert!(err.upstream_meta.is_none());
     }
 }

@@ -23,12 +23,21 @@ fn build_connect_options_from_fields(
     config: &DatabaseConfig,
     base_dir: Option<&Path>,
 ) -> Result<PgConnectOptions> {
-    let (username, password) = if config.username.is_some() && config.password.is_some() {
-        (
-            config.username.clone().unwrap(),
-            config.password.clone().unwrap(),
-        )
-    } else if let Some(ref creds_file) = config.credentials_file {
+    let (username, password) = if let (Some(user), Some(pass)) = (
+        config
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        config.password.as_deref(),
+    ) {
+        (user.to_string(), pass.to_string())
+    } else if let Some(creds_file) = config
+        .credentials_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let creds_path = if let Some(base) = base_dir {
             base.join(creds_file)
         } else {
@@ -337,6 +346,76 @@ mod tests {
         let parsed: Result<DatabaseConfig, _> =
             toml::from_str(r#"url = "postgresql://u:p@h:5432/d""#);
         assert!(parsed.is_err());
+    }
+
+    #[test]
+    fn t2_1_acquire_timeout_precedence_and_defaults() {
+        let default_cfg = config_from(
+            r#"
+            host = "db.example"
+            name = "mazbri_cache"
+            username = "u"
+            password = "p"
+            "#,
+        );
+        assert_eq!(default_cfg.acquire_timeout_secs, None);
+        assert_eq!(default_cfg.acquire_timeout(), Duration::from_secs(30));
+
+        let secs_cfg = config_from(
+            r#"
+            host = "db.example"
+            name = "mazbri_cache"
+            username = "u"
+            password = "p"
+            acquire_timeout_secs = 5
+            "#,
+        );
+        assert_eq!(secs_cfg.acquire_timeout_secs, Some(5));
+        assert_eq!(secs_cfg.acquire_timeout(), Duration::from_secs(5));
+
+        let ms_override_cfg = config_from(
+            r#"
+            host = "db.example"
+            name = "mazbri_cache"
+            username = "u"
+            password = "p"
+            acquire_timeout_secs = 30
+            acquire_timeout_ms = 500
+            "#,
+        );
+        assert_eq!(
+            ms_override_cfg.acquire_timeout(),
+            Duration::from_millis(500)
+        );
+    }
+
+    #[test]
+    fn blank_username_falls_back_to_credentials_file() {
+        let dir =
+            std::env::temp_dir().join(format!("mazbri-core-pool-creds-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let creds_path = dir.join("db.creds");
+        std::fs::write(
+            &creds_path,
+            "username = \"file_user\"\npassword = \"file_pass\"\n",
+        )
+        .expect("write creds");
+
+        let config = config_from(&format!(
+            r#"
+            host = "db.example"
+            name = "mazbri_cache"
+            username = "   "
+            password = "ignored"
+            credentials_file = "{}"
+            "#,
+            creds_path.display()
+        ));
+        let options = build_connect_options(&config, None).expect("fallback to credentials_file");
+        assert_eq!(options.get_username(), "file_user");
+
+        let _ = std::fs::remove_file(&creds_path);
+        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]

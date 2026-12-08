@@ -89,6 +89,8 @@ message InvokeUpstreamMeta {
   string protocol = 8;
   // 本次调用累计全部外部上游网络 I/O 微秒耗时（含换票、Digest 挑战、重试与业务收发）。
   uint64 upstream_wire_us = 9;
+  // true 表示 `payload_json` 已由 bypass 确认是合法且去空白后非空的 JSON 文本。
+  bool payload_validated_json = 10;
 }
 
 message InvokeRequest {

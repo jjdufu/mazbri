@@ -7,7 +7,6 @@ use crate::config::GatewayConfig;
 use crate::gateway::disconnect::client_disconnect_middleware;
 use crate::gateway::metrics::{GATEWAY_OVERLOAD_REJECT_TOTAL, GATEWAY_PANIC_TOTAL};
 use crate::gateway::response::ProxyError;
-use crate::gateway::response_cache::TenantCachePolicyLookup;
 use crate::gateway::{ProxyState, unified_gateway_handler};
 use crate::health::{health_check, ready_check};
 use crate::http2_upstream_client::UpstreamHttp2ClientPool;
@@ -149,8 +148,8 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
     let redis = mazbri_core::redis::RedisClient::connect_with_config(&config.redis)
         .await
         .map_err(|error| anyhow::anyhow!("Failed to connect to Redis: {error}"))?;
-    let (product_service, cache_policy_lookup) =
-        init_product_service(&db, config.product_cache, config.cache_database.as_ref()).await;
+    let product_service =
+        init_product_service(&db, config.product_cache, config.cache_database.as_ref()).await?;
     let (tarpc_pool, upstream_http2_pool) = init_client_pools(
         &config,
         &tls_ca_cert,
@@ -164,7 +163,6 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
     let proxy_state = ProxyState::new(crate::gateway::ProxyStateInit {
         service_name,
         product_service,
-        cache_policy_lookup,
         tarpc_pool: tarpc_pool.clone(),
         upstream_http2_pool: upstream_http2_pool.clone(),
         circuit_breaker_config: config.circuit_breaker.clone(),
@@ -193,10 +191,10 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
         &route_engine,
         admin_state.as_ref(),
         &proxy_state,
-        shutdown_rx,
+        shutdown_rx.clone(),
     )?;
     let (auth_state, auth_service, tenant_security) =
-        init_auth(&config, &db, jwt_secret, tarpc_pool).await;
+        init_auth(&config, &db, jwt_secret, tarpc_pool, shutdown_rx).await;
     let (billing_state, billing_db_independent) = create_billing_state(&config, &db).await?;
     let billing_active = config.billing.enabled && billing_state.is_some();
     let balance_check_enabled = billing_active && config.billing.balance_check.enabled;
@@ -240,35 +238,61 @@ where
         ))
         .layer(CatchPanicLayer::custom(handle_panic))
 }
+fn resolve_effective_cache_db_config(
+    cfg: &mazbri_core::DatabaseConfig,
+) -> mazbri_core::DatabaseConfig {
+    let mut effective = cfg.clone();
+    if effective.acquire_timeout_ms.is_none() && effective.acquire_timeout_secs.is_none() {
+        effective.acquire_timeout_ms = Some(500);
+    } else if effective.acquire_timeout() > Duration::from_secs(5) {
+        tracing::warn!(
+            acquire_timeout_ms = effective.acquire_timeout().as_millis(),
+            "cache_database acquire timeout exceeds 5s; consider setting acquire_timeout_ms = 500"
+        );
+    }
+    effective
+}
+
+fn build_cache_db_lazy_pool(
+    cache_database: Option<&mazbri_core::DatabaseConfig>,
+) -> anyhow::Result<Option<PgPool>> {
+    let Some(cfg) = cache_database else {
+        tracing::info!("No cache_database configured; response cache policy lookup stays disabled");
+        return Ok(None);
+    };
+    let effective_cfg = resolve_effective_cache_db_config(cfg);
+    let pool = mazbri_core::create_lazy_pool(&effective_cfg, None)?;
+    tracing::info!(
+        min_connections = effective_cfg.min_connections,
+        max_connections = effective_cfg.max_connections,
+        acquire_timeout_ms = effective_cfg.acquire_timeout().as_millis(),
+        "Initialized lazy cache_database pool for response cache policy lookup"
+    );
+    Ok(Some((*pool).clone()))
+}
+
+fn apply_gateway_product_cache_defaults(mut product_config: ProductConfig) -> ProductConfig {
+    product_config.stale_grace_secs.get_or_insert(30);
+    product_config.lookup_wait_budget_ms.get_or_insert(400);
+    product_config
+}
+
 async fn init_product_service(
     db: &PgPool,
     product_config: ProductConfig,
     cache_database: Option<&mazbri_core::DatabaseConfig>,
-) -> (Arc<ProductService>, Arc<TenantCachePolicyLookup>) {
-    let cache_db = if let Some(cfg) = cache_database {
-        match mazbri_core::create_pool(cfg, None).await {
-            Ok(pool) => {
-                tracing::info!("Connected to cache database for product snapshot cache_enabled");
-                Some((*pool).clone())
-            }
-            Err(error) => {
-                tracing::error!(
-                    error = %error,
-                    "Failed to connect cache database; product snapshot cache_enabled stays false"
-                );
-                None
-            }
-        }
-    } else {
-        tracing::info!("No cache_database configured; product snapshot cache_enabled stays false");
-        None
-    };
-    let cache_policy_lookup = Arc::new(TenantCachePolicyLookup::new(cache_db.clone()));
-    let product_service = Arc::new(ProductService::new(db.clone(), product_config, cache_db));
+) -> anyhow::Result<Arc<ProductService>> {
+    let cache_db = build_cache_db_lazy_pool(cache_database)?;
+    let effective_product_config = apply_gateway_product_cache_defaults(product_config);
+    let product_service = Arc::new(ProductService::new(
+        db.clone(),
+        effective_product_config,
+        cache_db,
+    ));
     if let Err(error) = product_service.warm_tenant_product_detail_cache().await {
         tracing::warn!(error = %error, "Product tenant detail cache warmup failed");
     }
-    (product_service, cache_policy_lookup)
+    Ok(product_service)
 }
 
 fn init_client_pools(
@@ -303,6 +327,7 @@ async fn init_auth(
     db: &Arc<PgPool>,
     jwt_secret: String,
     tarpc_pool: TarpcClientPool,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> (AuthState, Arc<AuthService>, TenantStatusAndWhitelistCache) {
     let extra_jwt_keys = crate::crypto::load_platform_hs256_jwt_keys(db)
         .await
@@ -361,6 +386,7 @@ async fn init_auth(
             crate::warmup::spawn_tenant_security_warmup(tenant_security.clone());
         }
     }
+    spawn_periodic_tenant_security_refresh(tenant_security.clone(), shutdown_rx);
     let service = AuthService::new(AuthServiceInit {
         keyring: jwt_keyring.clone(),
         token_expiration_secs: config.auth.token_expiration_secs,
@@ -580,9 +606,15 @@ fn spawn_background_workers(
             crypto_state: proxy_state.crypto_state.clone(),
         }),
     );
+    let callback_shutdown_rx = shutdown_rx.clone();
     spawn_supervised("callback-worker", async move {
-        worker.run_until_shutdown(shutdown_rx).await;
+        worker.run_until_shutdown(callback_shutdown_rx).await;
     });
+    spawn_periodic_product_detail_refresh(
+        proxy_state.product_service.clone(),
+        config.product_cache.cache_ttl_secs,
+        shutdown_rx,
+    );
     tracing::info!(
         worker_count = config.callback.worker_count,
         batch_size = config.callback.batch_size,
@@ -611,34 +643,37 @@ fn spawn_background_workers(
         listen_notify = config.route_reload.listen_notify,
         "Route hot-reload background task started"
     );
+    spawn_config_watches(config, db, proxy_state);
+    Ok(())
+}
+
+fn spawn_config_watches(config: &GatewayConfig, db: &PgPool, proxy_state: &ProxyState) {
     let product_service_for_watch = proxy_state.product_service.clone();
-    let cache_policy_for_watch = proxy_state.cache_policy_lookup.clone();
     let circuit_breakers_for_watch = proxy_state.circuit_breakers.clone();
-    mazbri_core::config_watch::spawn_config_watch(
+    let product_watch_state = Arc::new(std::sync::Mutex::new(ProductWatchState::default()));
+    mazbri_core::config_watch::spawn_config_watch_fallible(
         db.clone(),
         config.database.clone(),
         config.config_watch.clone(),
         mazbri_core::config_watch::PRODUCT_DETAIL_VERSION_KEY,
         "gateway-product-detail",
-        move || {
+        move |version| {
             let product_service = product_service_for_watch.clone();
-            let cache_policy = cache_policy_for_watch.clone();
             let circuit_breakers = circuit_breakers_for_watch.clone();
+            let watch_state = Arc::clone(&product_watch_state);
             async move {
-                cache_policy.invalidate_all();
-                circuit_breakers.invalidate_all();
-                if let Err(error) = product_service.warm_tenant_product_detail_cache().await {
-                    product_service.clear_cache();
-                    tracing::warn!(
-                        error = %error,
-                        "Product detail cache warm after config watch failed; cleared cache so next request reads the database"
-                    );
-                }
+                handle_product_detail_version_change(
+                    version,
+                    &watch_state,
+                    || circuit_breakers.invalidate_all(),
+                    || product_service.clear_cache(),
+                    async { product_service.warm_tenant_product_detail_cache().await },
+                )
+                .await
             }
         },
     );
     let product_service_for_cache_l1 = proxy_state.product_service.clone();
-    let cache_policy_for_cache_l1 = proxy_state.cache_policy_lookup.clone();
     mazbri_core::config_watch::spawn_config_watch(
         db.clone(),
         config.database.clone(),
@@ -647,10 +682,8 @@ fn spawn_background_workers(
         "gateway-cache-l1",
         move || {
             let product_service = product_service_for_cache_l1.clone();
-            let cache_policy = cache_policy_for_cache_l1.clone();
             async move {
-                product_service.invalidate_all_cache_enabled();
-                cache_policy.invalidate_all();
+                product_service.mark_all_cache_config_stale();
             }
         },
     );
@@ -669,7 +702,100 @@ fn spawn_background_workers(
         listen_notify = config.config_watch.listen_notify,
         "Product detail, cache L1, and callback subscription config watches started"
     );
-    Ok(())
+}
+
+fn periodic_product_refresh_interval(cache_ttl_secs: u64) -> Option<Duration> {
+    if cache_ttl_secs == 0 {
+        return None;
+    }
+    Some(Duration::from_secs((cache_ttl_secs / 2).clamp(1, 180)))
+}
+
+fn spawn_periodic_product_detail_refresh(
+    product_service: Arc<ProductService>,
+    cache_ttl_secs: u64,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    let Some(refresh_interval) = periodic_product_refresh_interval(cache_ttl_secs) else {
+        return;
+    };
+    spawn_supervised("product-detail-periodic-refresh", async move {
+        let mut interval = tokio::time::interval(refresh_interval);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Skip immediate first tick because startup already warmed the cache.
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    match product_service.warm_tenant_product_detail_cache().await {
+                        Ok(count) => {
+                            tracing::debug!(
+                                entry_count = count,
+                                "Periodic product detail cache refresh succeeded"
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %error,
+                                "Periodic product detail cache refresh failed; retaining existing entries"
+                            );
+                        }
+                    }
+                }
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    tracing::info!(
+        interval_secs = refresh_interval.as_secs(),
+        "Periodic product detail cache refresh task started"
+    );
+}
+
+fn spawn_periodic_tenant_security_refresh(
+    tenant_security: TenantStatusAndWhitelistCache,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    const REFRESH_INTERVAL: Duration = Duration::from_secs(150);
+    spawn_supervised("tenant-security-periodic-refresh", async move {
+        let mut interval = tokio::time::interval(REFRESH_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Skip immediate first tick because startup already warmed the cache.
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    match tenant_security.warm_all_tenants().await {
+                        Ok(count) => {
+                            tracing::debug!(
+                                tenant_count = count,
+                                "Periodic tenant security & IP whitelist cache refresh succeeded"
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %error,
+                                "Periodic tenant security cache refresh failed; retaining existing entries"
+                            );
+                        }
+                    }
+                }
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    tracing::info!(
+        interval_secs = REFRESH_INTERVAL.as_secs(),
+        "Periodic tenant security & IP whitelist cache refresh task started"
+    );
 }
 
 fn build_balance_cache(
@@ -1024,6 +1150,224 @@ async fn drain_failed_usage_events(
         }
     }
 }
+#[derive(Debug, Default)]
+struct ProductWatchState {
+    last_breaker_reset_version: Option<i64>,
+    last_cleared_version: Option<i64>,
+}
+
+async fn handle_product_detail_version_change<B, C, W>(
+    version: i64,
+    watch_state: &std::sync::Mutex<ProductWatchState>,
+    reset_breakers: B,
+    clear_products: C,
+    warm_fut: W,
+) -> bool
+where
+    B: FnOnce(),
+    C: FnOnce(),
+    W: Future<Output = anyhow::Result<usize>>,
+{
+    let should_reset_breakers = {
+        let mut guard = watch_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.last_breaker_reset_version == Some(version) {
+            false
+        } else {
+            guard.last_breaker_reset_version = Some(version);
+            true
+        }
+    };
+    if should_reset_breakers {
+        reset_breakers();
+    }
+
+    match warm_fut.await {
+        Ok(_) => true,
+        Err(error) => {
+            let should_clear = {
+                let mut guard = watch_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.last_cleared_version == Some(version) {
+                    false
+                } else {
+                    guard.last_cleared_version = Some(version);
+                    true
+                }
+            };
+            if should_clear {
+                clear_products();
+            }
+            tracing::warn!(
+                version,
+                cleared = should_clear,
+                error = %error,
+                "Product detail cache warm after config watch failed; scheduling backoff retry"
+            );
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "router_panic_tests.rs"]
 mod panic_isolation_tests;
+
+#[cfg(test)]
+mod watch_dedup_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn product_detail_watch_deduplicates_breaker_reset_and_clear_per_version() {
+        let state = std::sync::Mutex::new(ProductWatchState::default());
+        let breaker_resets = AtomicUsize::new(0);
+        let cache_clears = AtomicUsize::new(0);
+
+        // Version 10 fails twice -> breaker reset & clear happen only once.
+        let ok1 = handle_product_detail_version_change(
+            10,
+            &state,
+            || {
+                breaker_resets.fetch_add(1, Ordering::SeqCst);
+            },
+            || {
+                cache_clears.fetch_add(1, Ordering::SeqCst);
+            },
+            async { Err(anyhow::anyhow!("db transient")) },
+        )
+        .await;
+        assert!(!ok1);
+        assert_eq!(breaker_resets.load(Ordering::SeqCst), 1);
+        assert_eq!(cache_clears.load(Ordering::SeqCst), 1);
+
+        let ok2 = handle_product_detail_version_change(
+            10,
+            &state,
+            || {
+                breaker_resets.fetch_add(1, Ordering::SeqCst);
+            },
+            || {
+                cache_clears.fetch_add(1, Ordering::SeqCst);
+            },
+            async { Err(anyhow::anyhow!("db transient retry")) },
+        )
+        .await;
+        assert!(!ok2);
+        assert_eq!(breaker_resets.load(Ordering::SeqCst), 1);
+        assert_eq!(cache_clears.load(Ordering::SeqCst), 1);
+
+        // Version advances to 11 and fails -> reset & clear run once more for v11.
+        let ok3 = handle_product_detail_version_change(
+            11,
+            &state,
+            || {
+                breaker_resets.fetch_add(1, Ordering::SeqCst);
+            },
+            || {
+                cache_clears.fetch_add(1, Ordering::SeqCst);
+            },
+            async { Err(anyhow::anyhow!("db transient v11")) },
+        )
+        .await;
+        assert!(!ok3);
+        assert_eq!(breaker_resets.load(Ordering::SeqCst), 2);
+        assert_eq!(cache_clears.load(Ordering::SeqCst), 2);
+
+        // Version 11 succeeds on retry -> no extra reset or clear.
+        let ok4 = handle_product_detail_version_change(
+            11,
+            &state,
+            || {
+                breaker_resets.fetch_add(1, Ordering::SeqCst);
+            },
+            || {
+                cache_clears.fetch_add(1, Ordering::SeqCst);
+            },
+            async { Ok(42) },
+        )
+        .await;
+        assert!(ok4);
+        assert_eq!(breaker_resets.load(Ordering::SeqCst), 2);
+        assert_eq!(cache_clears.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn t2_3_cache_database_guardrails_and_lazy_pool() {
+        let default_cfg: mazbri_core::DatabaseConfig = toml::from_str(
+            r#"
+            host = "127.0.0.1"
+            port = 1
+            name = "mazbri_cache"
+            username = "u"
+            password = "p"
+            "#,
+        )
+        .expect("parse");
+        let effective = resolve_effective_cache_db_config(&default_cfg);
+        assert_eq!(effective.acquire_timeout(), Duration::from_millis(500));
+
+        let explicit_cfg: mazbri_core::DatabaseConfig = toml::from_str(
+            r#"
+            host = "127.0.0.1"
+            port = 1
+            name = "mazbri_cache"
+            username = "u"
+            password = "p"
+            acquire_timeout_secs = 30
+            "#,
+        )
+        .expect("parse");
+        let effective_explicit = resolve_effective_cache_db_config(&explicit_cfg);
+        assert_eq!(
+            effective_explicit.acquire_timeout(),
+            Duration::from_secs(30)
+        );
+
+        // Unreachable port succeeds lazily (returns Ok(Some(pool)), never degrades to None).
+        let lazy = build_cache_db_lazy_pool(Some(&default_cfg)).expect("lazy pool");
+        assert!(lazy.is_some());
+
+        // Missing credentials_file fails fast at startup.
+        let bad_creds: mazbri_core::DatabaseConfig = toml::from_str(
+            r#"
+            host = "127.0.0.1"
+            port = 5432
+            name = "mazbri_cache"
+            credentials_file = "/nonexistent/path/to/missing.creds"
+            "#,
+        )
+        .expect("parse");
+        assert!(build_cache_db_lazy_pool(Some(&bad_creds)).is_err());
+    }
+
+    #[test]
+    fn t3_5_gateway_product_cache_defaults_fill_30s_and_400ms() {
+        let effective = apply_gateway_product_cache_defaults(ProductConfig::default());
+        assert_eq!(effective.stale_grace_secs, Some(30));
+        assert_eq!(effective.lookup_wait_budget_ms, Some(400));
+    }
+
+    #[test]
+    fn periodic_product_refresh_interval_bounds() {
+        assert_eq!(periodic_product_refresh_interval(0), None);
+        assert_eq!(
+            periodic_product_refresh_interval(1),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            periodic_product_refresh_interval(60),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            periodic_product_refresh_interval(300),
+            Some(Duration::from_secs(150))
+        );
+        assert_eq!(
+            periodic_product_refresh_interval(600),
+            Some(Duration::from_secs(180))
+        );
+    }
+}

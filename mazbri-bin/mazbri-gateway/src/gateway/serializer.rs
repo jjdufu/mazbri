@@ -80,6 +80,14 @@ pub(crate) fn proxy_body_to_json_value(body: &ProxyBody) -> serde_json::Value {
                     "body_encoding": "json_raw_invalid"
                 })
             }),
+        ProxyBody::ValidatedJsonRawStr(validated) => {
+            serde_json::from_str::<serde_json::Value>(validated.as_str()).unwrap_or_else(|_| {
+                serde_json::json!({
+                    "raw": validated.as_str(),
+                    "body_encoding": "json_raw_invalid"
+                })
+            })
+        }
         ProxyBody::JsonRaw(raw) => {
             serde_json::from_slice::<serde_json::Value>(raw).unwrap_or_else(|_| {
                 serde_json::json!({
@@ -96,7 +104,10 @@ pub(crate) fn proxy_body_to_json_value(body: &ProxyBody) -> serde_json::Value {
 pub(crate) fn proxy_body_encoding(body: &ProxyBody) -> &'static str {
     match body {
         ProxyBody::Empty => "empty",
-        ProxyBody::JsonValue(_) | ProxyBody::JsonRaw(_) | ProxyBody::JsonRawStr(_) => "json",
+        ProxyBody::JsonValue(_)
+        | ProxyBody::JsonRaw(_)
+        | ProxyBody::JsonRawStr(_)
+        | ProxyBody::ValidatedJsonRawStr(_) => "json",
         ProxyBody::Text(_) => "text",
         ProxyBody::Binary(_) => "base64",
     }
@@ -133,6 +144,31 @@ fn serialize_success_response(
             encode_envelope(status, request_id, serde_json::Value::Null, None, None)
         }
         ProxyBody::JsonValue(value) => encode_envelope(status, request_id, value, None, None),
+        ProxyBody::ValidatedJsonRawStr(validated) => {
+            use std::io::Write as _;
+            let trimmed = validated.as_str().trim_ascii();
+            if trimmed.is_empty() {
+                let fallback = serde_json::json!({
+                    "raw": validated.as_str(),
+                    "body_encoding": "json_raw_invalid"
+                });
+                encode_envelope(status, request_id, &fallback, None, None)
+            } else {
+                let mut buf = Vec::with_capacity(trimmed.len() + request_id.len() + 64);
+                buf.extend_from_slice(b"{\"success\":true,\"data\":");
+                buf.extend_from_slice(trimmed.as_bytes());
+                buf.extend_from_slice(b",\"status\":");
+                let _ = write!(&mut buf, "{status}");
+                buf.extend_from_slice(b",\"request_id\":");
+                serde_json::to_writer(&mut buf, request_id).map_err(|error| {
+                    ProxyError::InternalError(format!(
+                        "failed to serialize proxy response: {error}"
+                    ))
+                })?;
+                buf.push(b'}');
+                Ok(buf)
+            }
+        }
         ProxyBody::JsonRawStr(raw) => {
             if let Ok(rv) = serde_json::from_str::<&RawValue>(raw) {
                 encode_envelope(status, request_id, rv, None, None)
@@ -228,5 +264,39 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&out.bytes).unwrap();
         assert_eq!(v["data"]["body_encoding"], "json_raw_invalid");
         assert_eq!(v["data"]["raw"], "not-json");
+    }
+
+    #[test]
+    fn t5_2_and_t5_4_validated_json_envelope_matches_raw_value_byte_for_byte() {
+        use crate::gateway::execution::ValidatedJsonStr;
+
+        let payloads = [
+            ("  {\"z\":1,\"a\":[true,\"ok\"]} \n ", "req-plain"),
+            (r#"{"k":"v"}"#, "req-\"quoted\"\\ctrl\n\t"),
+            ("{}", "req-empty"),
+            ("[1, 2, 3]\r\n", "req-array"),
+        ];
+        for (raw, req_id) in payloads {
+            let validated = ValidatedJsonStr::try_parse(raw.to_string()).expect("valid json");
+            let body = ProxyBody::ValidatedJsonRawStr(validated.clone());
+            assert_eq!(proxy_body_encoding(&body), "json");
+            assert_eq!(
+                proxy_body_to_json_value(&body),
+                proxy_body_to_json_value(&ProxyBody::JsonRawStr(Arc::from(raw)))
+            );
+
+            let fast = serialize_proxy_response(201, req_id, &body, None, Some("application/json"))
+                .expect("fast serialize");
+            let rv = serde_json::from_str::<&RawValue>(raw).expect("raw value");
+            let baseline = encode_envelope(201, req_id, rv, None, None).expect("baseline");
+            assert_eq!(
+                fast.bytes, baseline,
+                "fast splice must match RawValue envelope byte-for-byte for payload={raw:?} req_id={req_id:?}"
+            );
+        }
+
+        // Blank string is rejected by both try_parse and from_trusted.
+        assert!(ValidatedJsonStr::try_parse("   \n\t ".to_string()).is_err());
+        assert!(ValidatedJsonStr::from_trusted("   \n ").is_none());
     }
 }
