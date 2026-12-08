@@ -6,28 +6,19 @@ pub mod cbpro_ext;
 pub mod code;
 pub mod common;
 pub mod error;
-pub mod http_upstream;
 pub mod ratelimit;
 pub mod serde_json_value_as_text;
 pub use auth::{
-    AuthService, AuthServiceClient, AuthServiceRequest, AuthServiceResponse, GetTenantInfoRequest,
-    GetTenantInfoResponse, ResourceQuota, TenantContext, ValidateApiKeyRequest,
-    ValidateApiKeyResponse, ValidateTokenRequest, ValidateTokenResponse,
+    AuthService, AuthServiceClient, AuthServiceRequest, AuthServiceResponse, TenantContext,
+    ValidateApiKeyRequest, ValidateApiKeyResponse,
 };
 pub use billing::{
-    AddFundsRequest, AddFundsResponse, Amount, Bill, BillLineItem, BillStatus, BillingCycle,
-    BillingPeriod, BillingService, BillingServiceClient, BillingServiceRequest,
-    BillingServiceResponse, CheckBalanceRequest, CheckBalanceResponse, GetBalanceRequest,
-    GetBalanceResponse, GetBillRequest, GetBillResponse, GetUsageSummaryRequest,
-    GetUsageSummaryResponse, ListBillsRequest, ListBillsResponse, RecordUsageRequest,
-    RecordUsageResponse, UsageBreakdown, UsageSummary,
+    BillingService, BillingServiceClient, BillingServiceRequest, BillingServiceResponse,
 };
 pub use cache::{
-    CacheEntry, CacheService, CacheServiceClient, CacheServiceRequest, CacheServiceResponse,
-    CacheStats, ClearRequest, ClearResponse, DeleteRequest, DeleteResponse, ExistsRequest,
-    ExistsResponse, GetMultiRequest, GetMultiResponse, GetRequest as CacheGetRequest,
-    GetResponse as CacheGetResponse, GetStatsRequest, GetStatsResponse, SetMultiRequest,
-    SetMultiResponse, SetRequest as CacheSetRequest, SetResponse as CacheSetResponse,
+    CacheService, CacheServiceClient, CacheServiceRequest, CacheServiceResponse,
+    GetRequest as CacheGetRequest, GetResponse as CacheGetResponse, SetRequest as CacheSetRequest,
+    SetResponse as CacheSetResponse,
 };
 pub use cbpro::{
     CBProService, CBProServiceClient, CBProServiceRequest, CBProServiceResponse, FallbackRequest,
@@ -36,17 +27,11 @@ pub use cbpro::{
 pub use cbpro_ext::{
     CBProExtService, CBProExtServiceClient, CBProExtServiceRequest, CBProExtServiceResponse,
     HealthResponse as CBProExtHealthResponse, ObservationRequest, ObservationResponse,
-    RuntimeDecision, RuntimeDecisionRequest, RuntimeDecisionResponse, ValidationEnqueueRequest,
-    ValidationEnqueueResponse, ValidationResultRequest, ValidationResultResponse,
+    RuntimeDecision, RuntimeDecisionRequest, RuntimeDecisionResponse,
 };
-pub use code::{BillingCode, BillingInfo, CodeMeta, ServiceResponse};
+pub use code::BillingCode;
 pub use common::HealthResponse;
 pub use error::RpcError;
-pub use http_upstream::{
-    HttpUpstreamData, HttpUpstreamRequest, HttpUpstreamResponse, HttpUpstreamService,
-    HttpUpstreamServiceClient, HttpUpstreamServiceRequest, HttpUpstreamServiceResponse,
-    UpstreamBody, UpstreamResponseBody,
-};
 pub use ratelimit::{
     AckControlCommandsRequest, AckControlCommandsResponse, ControlCommand,
     GetControlCommandsRequest, GetControlCommandsResponse, GetPolicySnapshotsRequest,

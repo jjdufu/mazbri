@@ -8,6 +8,7 @@ import {
 import { fetchGetUserInfo } from "@/api/auth";
 import { AppShell, resolveDefaultHomePath } from "@/components/layout";
 import { LockScreen } from "@/components/layout/LockScreen";
+import { WatermarkOverlay } from "@/components/layout/WatermarkOverlay";
 import { NotFoundPage } from "@/domains/auth/ExceptionPage";
 import { authRoutes } from "@/domains/auth/routes";
 import { billingRoutes } from "@/domains/billing/routes";
@@ -101,10 +102,20 @@ export function RequireAuth() {
   }
 
   if (isLocked) {
-    return <LockScreen />;
+    return (
+      <>
+        <LockScreen />
+        <WatermarkOverlay />
+      </>
+    );
   }
 
-  return <Outlet />;
+  return (
+    <>
+      <Outlet />
+      <WatermarkOverlay />
+    </>
+  );
 }
 
 function IndexRedirect() {

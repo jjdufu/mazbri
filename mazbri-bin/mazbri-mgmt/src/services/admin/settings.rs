@@ -1,5 +1,5 @@
 use crate::error::ApiError;
-use crate::handlers::types::{SystemSettingsUpdate, UserSettingsUpdate};
+use crate::handlers::types::SystemSettingsUpdate;
 use crate::repositories::admin as repo;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -14,12 +14,10 @@ pub async fn get_system_settings(db: &PgPool) -> Result<serde_json::Value, ApiEr
 
     let allowed_keys = [
         "site_name",
-        "site_url",
         "tenant_gateway_url",
         "enable_audit_log",
         "watermark_visible",
         "session_timeout",
-        "max_upload_size",
     ];
     settings.retain(|key, _| allowed_keys.contains(&key.as_str()));
     settings
@@ -30,13 +28,11 @@ pub async fn get_system_settings(db: &PgPool) -> Result<serde_json::Value, ApiEr
         .map_err(|e| ApiError::internal(format!("Failed to serialize settings: {e}")))
 }
 
-/// 规范化租户网关 URL：去空白、去尾 `/`，强制 http(s)。
+/// 规范化租户网关 URL：允许空串清空回默认占位态；非空时去空白、去尾 `/`，强制 http(s)。
 fn normalize_tenant_gateway_url(raw: &str) -> Result<String, ApiError> {
     let url = raw.trim().trim_end_matches('/').to_string();
     if url.is_empty() {
-        return Err(ApiError::validation(
-            "tenant_gateway_url 不能为空".to_string(),
-        ));
+        return Ok(String::new());
     }
     if url.len() > 500 {
         return Err(ApiError::validation(
@@ -64,9 +60,6 @@ fn collect_system_setting_entries(
     if let Some(ref site_name) = req.site_name {
         entries.push(("site_name", serde_json::json!(site_name), "general"));
     }
-    if let Some(ref site_url) = req.site_url {
-        entries.push(("site_url", serde_json::json!(site_url), "general"));
-    }
     if let Some(ref tenant_gateway_url) = req.tenant_gateway_url {
         let normalized = normalize_tenant_gateway_url(tenant_gateway_url)?;
         entries.push((
@@ -93,13 +86,6 @@ fn collect_system_setting_entries(
         entries.push((
             "session_timeout",
             serde_json::json!(session_timeout),
-            "security",
-        ));
-    }
-    if let Some(max_upload_size) = req.max_upload_size {
-        entries.push((
-            "max_upload_size",
-            serde_json::json!(max_upload_size),
             "security",
         ));
     }
@@ -139,65 +125,4 @@ pub async fn update_system_settings(
     }
     info!("System settings updated successfully");
     Ok(serde_json::json!({ "message" : "设置已更新" }))
-}
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-///
-/// 只读取调用者本人（令牌中的 `user_id`）的个人设置。
-pub async fn get_user_settings(
-    db: &PgPool,
-    user_id: uuid::Uuid,
-) -> Result<serde_json::Value, ApiError> {
-    let mut settings = repo::get_user_settings(db, user_id)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to fetch user settings: {e}")))?;
-    if !settings.contains_key("language") {
-        settings.insert("language".to_string(), serde_json::json!("zh"));
-    }
-    Ok(serde_json::json!({ "settings" : settings }))
-}
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-///
-/// 只更新调用者本人（令牌中的 `user_id`）的个人设置，不再固定写入 `admin` 账号。
-pub async fn update_user_settings(
-    db: Arc<PgPool>,
-    user_id: uuid::Uuid,
-    req: &UserSettingsUpdate,
-) -> Result<serde_json::Value, ApiError> {
-    info!("Updating user settings");
-    let mut tx = db
-        .begin()
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to begin transaction: {e}")))?;
-    let mut errors = Vec::new();
-    if let Some(ref language) = req.language
-        && let Err(e) =
-            repo::upsert_user_setting(&mut tx, user_id, "language", &serde_json::json!(language))
-                .await
-    {
-        errors.push(format!("language: {e}"));
-    }
-    if let Some(ref email) = req.email
-        && let Err(e) =
-            repo::upsert_user_setting(&mut tx, user_id, "email", &serde_json::json!(email)).await
-    {
-        errors.push(format!("email: {e}"));
-    }
-    if !errors.is_empty() {
-        let _ = tx.rollback().await;
-        return Err(ApiError::internal(format!(
-            "Failed to update some settings: {}",
-            errors.join(", ")
-        )));
-    }
-    if let Err(e) = tx.commit().await {
-        return Err(ApiError::internal(format!(
-            "Failed to commit transaction: {e}"
-        )));
-    }
-    info!("User settings updated successfully");
-    Ok(serde_json::json!({ "message" : "用户设置已更新" }))
 }

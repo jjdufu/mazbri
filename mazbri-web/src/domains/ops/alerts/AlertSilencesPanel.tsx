@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus, Search, X } from "lucide-react";
 import {
-  DEFAULT_PAGE_SIZE,
   Button,
   ConfirmDialog,
   DataTablePage,
@@ -55,8 +54,6 @@ export function AlertSilencesPanel() {
 
   const [subMode, setSubMode] = useState<SilenceSubMode>("silences");
   const [keyword, setKeyword] = useState("");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   const [loadingSilences, setLoadingSilences] = useState(false);
   const [loadingInhibits, setLoadingInhibits] = useState(false);
@@ -281,16 +278,6 @@ export function AlertSilencesPanel() {
     );
   }, [inhibits, keyword]);
 
-  const pagedSilences = useMemo(
-    () => filteredSilences.slice((page - 1) * pageSize, page * pageSize),
-    [filteredSilences, page, pageSize],
-  );
-
-  const pagedInhibits = useMemo(
-    () => filteredInhibits.slice((page - 1) * pageSize, page * pageSize),
-    [filteredInhibits, page, pageSize],
-  );
-
   const silenceColumns = useMemo<DataTableColumn<AlertSilence>[]>(() => {
     const cols: DataTableColumn<AlertSilence>[] = [
       {
@@ -430,10 +417,7 @@ export function AlertSilencesPanel() {
     <div className="flex flex-wrap items-center gap-2">
       <SegmentedControl<SilenceSubMode>
         value={subMode}
-        onChange={(next) => {
-          setSubMode(next);
-          setPage(1);
-        }}
+        onChange={setSubMode}
         items={[
           {
             key: "silences",
@@ -452,20 +436,14 @@ export function AlertSilencesPanel() {
         <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
         <Input
           value={keyword}
-          onChange={(e) => {
-            setKeyword(e.target.value);
-            setPage(1);
-          }}
+          onChange={(e) => setKeyword(e.target.value)}
           placeholder={t("common.search")}
           className="pl-8 pr-7"
         />
         {keyword && (
           <button
             type="button"
-            onClick={() => {
-              setKeyword("");
-              setPage(1);
-            }}
+            onClick={() => setKeyword("")}
             aria-label={t("common.reset")}
             className="absolute right-2 inline-flex h-4 w-4 items-center justify-center rounded text-muted-foreground hover:text-foreground cursor-pointer"
           >
@@ -510,18 +488,10 @@ export function AlertSilencesPanel() {
         <DataTablePage
           toolbarInHeader
           columns={silenceColumns}
-          data={pagedSilences}
+          data={filteredSilences}
           getRowId={(r) => r.id}
           loading={loadingSilences}
           emptyText={t("ops.charts.empty")}
-          page={page}
-          pageSize={pageSize}
-          total={filteredSilences.length}
-          onPageChange={setPage}
-          onPageSizeChange={(next) => {
-            setPageSize(next);
-            setPage(1);
-          }}
           filters={filterBarNode}
           actions={actionsNode}
         />
@@ -529,18 +499,10 @@ export function AlertSilencesPanel() {
         <DataTablePage
           toolbarInHeader
           columns={inhibitColumns}
-          data={pagedInhibits}
+          data={filteredInhibits}
           getRowId={(r) => r.id}
           loading={loadingInhibits}
           emptyText={t("ops.charts.empty")}
-          page={page}
-          pageSize={pageSize}
-          total={filteredInhibits.length}
-          onPageChange={setPage}
-          onPageSizeChange={(next) => {
-            setPageSize(next);
-            setPage(1);
-          }}
           filters={filterBarNode}
           actions={actionsNode}
         />

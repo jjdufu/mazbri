@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { Plus } from "lucide-react";
 import {
-  DEFAULT_PAGE_SIZE,
   ActionChip,
   Button,
   ConfirmDialog,
@@ -113,8 +112,6 @@ export function AlertRulesPanel() {
   const [toggling, setToggling] = useState(false);
   const [keyword, setKeyword] = useState("");
   const [listFilters, setListFilters] = useState<ListFilter[]>([]);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -155,7 +152,6 @@ export function AlertRulesPanel() {
         ? rest
         : [...rest, { field: "enabled", op: "eq", value: "enabled" }];
     });
-    setPage(1);
   };
 
   const filteredRules = useMemo(() => {
@@ -170,9 +166,19 @@ export function AlertRulesPanel() {
           if (val === "disabled" && r.enabled) return false;
         }
         if (f.field === "name") {
-          const needle = val.toLowerCase();
-          if (f.op === "eq" && r.name.toLowerCase() !== needle) return false;
-          if (!r.name.toLowerCase().includes(needle)) return false;
+          const target = r.name.toLowerCase();
+          if (f.op === "in") {
+            const values = Array.isArray(f.value)
+              ? f.value.map((v) => String(v).toLowerCase())
+              : [val.toLowerCase()];
+            if (!values.includes(target)) return false;
+          } else {
+            const needle = val.toLowerCase();
+            if (f.op === "eq" && target !== needle) return false;
+            else if (f.op === "starts_with" && !target.startsWith(needle)) return false;
+            else if (f.op === "ends_with" && !target.endsWith(needle)) return false;
+            else if (f.op !== "eq" && f.op !== "starts_with" && f.op !== "ends_with" && !target.includes(needle)) return false;
+          }
         }
       }
       if (
@@ -185,11 +191,6 @@ export function AlertRulesPanel() {
       return true;
     });
   }, [rules, keyword, listFilters]);
-
-  const pagedRules = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return filteredRules.slice(start, start + pageSize);
-  }, [filteredRules, page, pageSize]);
 
   const drillRouteOf = useCallback(
     (rule: AlertRule) =>
@@ -460,33 +461,19 @@ export function AlertRulesPanel() {
       <DataTablePage
         toolbarInHeader
         columns={columns}
-        data={pagedRules}
+        data={filteredRules}
         getRowId={(r) => r.id}
         loading={loading}
         emptyText={t("ops.charts.empty")}
-        page={page}
-        pageSize={pageSize}
-        total={filteredRules.length}
-        onPageChange={setPage}
-        onPageSizeChange={(next) => {
-          setPageSize(next);
-          setPage(1);
-        }}
         filters={
           <div className="flex flex-wrap items-center gap-2">
             <ListQueryBar
               q={keyword}
-              onQChange={(next) => {
-                setKeyword(next);
-                setPage(1);
-              }}
+              onQChange={setKeyword}
               filters={listFilters}
-              onFiltersChange={(next) => {
-                setListFilters(next);
-                setPage(1);
-              }}
+              onFiltersChange={setListFilters}
               catalog={alertRulesCatalog}
-              onSearch={() => setPage(1)}
+              onSearch={() => {}}
             />
             <ActionChip
               size="sm"

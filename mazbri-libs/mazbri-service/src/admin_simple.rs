@@ -141,6 +141,9 @@ pub fn start_simple_admin_server(
     let cert_for_check = Arc::clone(&cert_handle);
     let server = AdminServerBuilder::new(service_name, admin_config.port)
         .bind_addr(&admin_config.bind_addr)
+        .health_path(&admin_config.health_path)
+        .ready_path(&admin_config.ready_path)
+        .metrics_path(&admin_config.metrics_path)
         .registry(Arc::new(REGISTRY.clone()))
         .readiness_check_with_state(move |state| {
             let ready = state.is_ready();

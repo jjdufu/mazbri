@@ -146,19 +146,6 @@ pub async fn services(
     .await
 }
 
-pub async fn dependencies(
-    client: &AnalyticsHttpClient,
-    params: &TraceWindowParams,
-) -> axum::response::Response {
-    forward(
-        client,
-        "/dependencies",
-        &window_params(params),
-        "服务依赖查询",
-    )
-    .await
-}
-
 /// `GET /stats/traces/billing` 参数：逗号分隔的 `request_id`，可选 `tenant_ids`（UUID 列表）与 `[start, end]` Unix 秒窗口。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

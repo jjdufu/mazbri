@@ -77,14 +77,12 @@ const GATEWAY_STAGE_NAMES: &[&str] = &[
     "auth",
     "ratelimit",
     "ratelimit_inner",
+    "check_channel_rate_limit",
     "balance_check",
     "idempotency",
     "transport",
-    "request_prepare",
     "product_detail_lookup",
-    "route_match",
     "response_cache",
-    "upstream",
     "egress_build",
     "egress_build#retry",
     "upstream_auth",
@@ -394,6 +392,27 @@ impl ShouldSample for IngressParentBasedSampler {
                 };
             }
         }
+        if let Some(sampled) = attributes.iter().find_map(|kv| {
+            (kv.key.as_str() == "linked_sampled")
+                .then_some(&kv.value)
+                .and_then(|v| match v {
+                    opentelemetry::Value::Bool(b) => Some(*b),
+                    _ => None,
+                })
+        }) {
+            let decision = if sampled {
+                SamplingDecision::RecordAndSample
+            } else if self.root.preserves_errors() {
+                SamplingDecision::RecordOnly
+            } else {
+                SamplingDecision::Drop
+            };
+            return SamplingResult {
+                decision,
+                attributes: Vec::new(),
+                trace_state: opentelemetry::trace::TraceState::default(),
+            };
+        }
         self.root
             .should_sample(parent_context, trace_id, name, span_kind, attributes, links)
     }
@@ -647,9 +666,13 @@ mod tests {
             wire_retry.metadata().expect("meta")
         ));
 
-        let route_stage = info_span!(target: "external_stage", "route_match");
+        let channel_rl = info_span!(target: "external_stage", "check_channel_rate_limit");
         assert!(should_export_otlp_span(
-            route_stage.metadata().expect("meta")
+            channel_rl.metadata().expect("meta")
+        ));
+        let dropped_stage = info_span!(target: "external_stage", "route_match");
+        assert!(!should_export_otlp_span(
+            dropped_stage.metadata().expect("meta")
         ));
 
         let unknown = info_span!(target: "sqlx::query", "fetch");

@@ -14,7 +14,6 @@ pub struct AnalyticsClientConfig {
     pub internal_token: String,
     pub connect_timeout_secs: u64,
     pub read_timeout_secs: u64,
-    pub write_timeout_secs: u64,
     /// analytics 不可达时返回给前端的 `Retry-After`（秒）。
     pub retry_after_secs: u64,
 }
@@ -32,7 +31,6 @@ impl std::fmt::Debug for AnalyticsClientConfig {
             )
             .field("connect_timeout_secs", &self.connect_timeout_secs)
             .field("read_timeout_secs", &self.read_timeout_secs)
-            .field("write_timeout_secs", &self.write_timeout_secs)
             .field("retry_after_secs", &self.retry_after_secs)
             .finish()
     }
@@ -44,7 +42,6 @@ impl Default for AnalyticsClientConfig {
             internal_token: String::new(),
             connect_timeout_secs: 5,
             read_timeout_secs: 35,
-            write_timeout_secs: 5,
             retry_after_secs: 5,
         }
     }
@@ -562,7 +559,6 @@ mod tests {
             internal_token: String::new(),
             connect_timeout_secs: 1,
             read_timeout_secs: 1,
-            write_timeout_secs: 1,
             retry_after_secs: 7,
         })
         .expect("client");
@@ -612,7 +608,6 @@ mod tests {
             internal_token: "mgmt-to-analytics-secret".to_string(),
             connect_timeout_secs: 2,
             read_timeout_secs: 2,
-            write_timeout_secs: 2,
             retry_after_secs: 5,
         };
         assert!(!format!("{cfg:?}").contains("mgmt-to-analytics-secret"));

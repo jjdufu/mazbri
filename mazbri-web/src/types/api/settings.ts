@@ -1,21 +1,16 @@
 export interface SystemSettings {
   [key: string]: any;
   site_name?: string;
-  site_url?: string;
   tenant_gateway_url?: string;
   session_timeout?: number;
-  max_upload_size?: number;
   enable_audit_log?: boolean;
   watermark_visible?: boolean;
 }
 export interface UpdateSystemSettingsRequest {
   site_name?: string;
-  site_url?: string;
   tenant_gateway_url?: string;
   session_timeout_minutes?: number;
   session_timeout?: number;
-  max_upload_size_mb?: number;
-  max_upload_size?: number;
   enable_audit_log?: boolean;
   watermark_visible?: boolean;
 }

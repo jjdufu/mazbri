@@ -130,8 +130,8 @@ fn classify_forward_event(
 }
 
 /// `[reconcile]` in the billing config.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ReconcileConfig {
     pub enabled: bool,
     /// Scheduled window length and cadence.
@@ -146,6 +146,30 @@ pub struct ReconcileConfig {
     pub clickhouse_user: String,
     pub clickhouse_password: String,
     pub clickhouse_table: String,
+}
+
+impl std::fmt::Debug for ReconcileConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReconcileConfig")
+            .field("enabled", &self.enabled)
+            .field("window_secs", &self.window_secs)
+            .field("close_lag_secs", &self.close_lag_secs)
+            .field("chunk_secs", &self.chunk_secs)
+            .field("skew_secs", &self.skew_secs)
+            .field("poll_secs", &self.poll_secs)
+            .field("clickhouse_url", &self.clickhouse_url)
+            .field("clickhouse_user", &self.clickhouse_user)
+            .field(
+                "clickhouse_password",
+                if self.clickhouse_password.is_empty() {
+                    &""
+                } else {
+                    &"<REDACTED>"
+                },
+            )
+            .field("clickhouse_table", &self.clickhouse_table)
+            .finish()
+    }
 }
 
 impl Default for ReconcileConfig {

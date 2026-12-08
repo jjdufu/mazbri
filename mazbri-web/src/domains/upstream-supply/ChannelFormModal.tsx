@@ -84,10 +84,13 @@ export function ChannelFormModal({
         return { items: res.suppliers ?? [], total: res.pagination?.total };
       });
       setSupplierOptions(prependCurrentSupplierIfMissing(items));
-    } catch {
+    } catch (error) {
       setSupplierOptions(prependCurrentSupplierIfMissing([]));
+      showErrorToast(
+        getUserFacingErrorMessage(error, t("supplier.messages.loadFailed")),
+      );
     }
-  }, [prependCurrentSupplierIfMissing]);
+  }, [prependCurrentSupplierIfMissing, t]);
 
   useEffect(() => {
     if (!open) return;

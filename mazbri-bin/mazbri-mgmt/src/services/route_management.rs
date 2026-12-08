@@ -16,20 +16,6 @@ use mazbri_upstream_runtime::SsrfChecker;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 const MAX_PAGE_SIZE: u32 = 100;
-/// 读取平台全局路由版本（供管理台与网关对比落后实例）。
-///
-/// # Errors
-///
-/// 数据库查询失败时返回错误。
-pub async fn get_gateway_route_version(pool: &PgPool) -> Result<serde_json::Value, ApiError> {
-    let row = repo::get_global_route_version(pool)
-        .await
-        .map_err(|e| ApiError::internal(format!("读取路由版本失败: {e}")))?;
-    Ok(serde_json::json!({
-        "version": row.version,
-        "updated_at": row.updated_at,
-    }))
-}
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,13 +99,124 @@ pub struct UpdateRouteRuleRequest {
     #[serde(default)]
     pub metadata: Option<serde_json::Value>,
 }
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchConditionPayload {
+    #[serde(default = "default_switch_max_retries")]
+    pub max_retries: u32,
+    #[serde(default = "default_switch_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_switch_true")]
+    pub switch_on_timeout: bool,
+    #[serde(default = "default_switch_true")]
+    pub switch_on_bad_gateway: bool,
+    #[serde(default)]
+    pub switch_on_internal_error: bool,
+    #[serde(default)]
+    pub switch_on_status_codes: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Default for SwitchConditionPayload {
+    fn default() -> Self {
+        Self {
+            max_retries: default_switch_max_retries(),
+            timeout_ms: default_switch_timeout_ms(),
+            switch_on_timeout: true,
+            switch_on_bad_gateway: true,
+            switch_on_internal_error: false,
+            switch_on_status_codes: Vec::new(),
+            description: None,
+        }
+    }
+}
+
+impl SwitchConditionPayload {
+    /// # Errors
+    ///
+    /// 参数越界时返回校验错误。
+    pub fn validate(&self) -> Result<(), ApiError> {
+        if self.timeout_ms == 0 {
+            return Err(ApiError::validation(
+                "Switch condition timeout_ms must be greater than 0".to_string(),
+            ));
+        }
+        if self
+            .switch_on_status_codes
+            .iter()
+            .any(|code| !(100..=599).contains(code))
+        {
+            return Err(ApiError::validation(
+                "Switch condition switch_on_status_codes must be valid HTTP status codes (100-599)"
+                    .to_string(),
+            ));
+        }
+        if let Some(desc) = &self.description
+            && desc.len() > 500
+        {
+            return Err(ApiError::validation(
+                "Switch condition description must be at most 500 characters".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// 序列化失败时返回内部错误。
+    pub fn to_json_value(&self) -> Result<serde_json::Value, ApiError> {
+        serde_json::to_value(self)
+            .map_err(|e| ApiError::internal(format!("Failed to serialize switch_condition: {e}")))
+    }
+}
+
+const fn default_switch_max_retries() -> u32 {
+    1
+}
+const fn default_switch_timeout_ms() -> u64 {
+    3000
+}
+const fn default_switch_true() -> bool {
+    true
+}
+
+#[derive(Debug, Default)]
+pub enum PatchField<T> {
+    #[default]
+    Unchanged,
+    Set(Option<T>),
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for PatchField<T> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Option::<T>::deserialize(deserializer).map(Self::Set)
+    }
+}
+
+impl<T> PatchField<T> {
+    fn as_value(&self) -> Option<&T> {
+        match self {
+            Self::Unchanged => None,
+            Self::Set(v) => v.as_ref(),
+        }
+    }
+}
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRouteBindingRequest {
     pub channel_id: uuid::Uuid,
     pub channel_order: i32,
-    #[serde(default = "default_switch_condition")]
-    pub switch_condition: serde_json::Value,
+    #[serde(default)]
+    pub switch_condition: SwitchConditionPayload,
+    #[serde(default)]
+    pub weight: PatchField<i32>,
+    #[serde(default)]
+    pub version_tag: PatchField<String>,
 }
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,13 +226,25 @@ pub struct UpdateRouteBindingRequest {
     #[serde(default)]
     pub channel_order: Option<i32>,
     #[serde(default)]
-    pub switch_condition: Option<serde_json::Value>,
+    pub switch_condition: Option<SwitchConditionPayload>,
+    #[serde(default)]
+    pub weight: PatchField<i32>,
+    #[serde(default)]
+    pub version_tag: PatchField<String>,
 }
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmergencySwitchRequest {
     pub channel_id: uuid::Uuid,
     pub reason: String,
+}
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmergencyRecoverRequest {
+    #[serde(default)]
+    pub primary_channel_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 fn default_page() -> u32 {
     1
@@ -151,9 +260,6 @@ fn default_active_status() -> String {
 }
 fn empty_json_object() -> serde_json::Value {
     serde_json::json!({})
-}
-fn default_switch_condition() -> serde_json::Value {
-    serde_json::json!({ "max_retries" : 1, "timeout_ms" : 3000 })
 }
 fn default_initial_timeout_ms() -> i32 {
     3000
@@ -232,32 +338,6 @@ fn validate_channel_values(
     {
         return Err(ApiError::validation(
             "QPS limit must be greater than or equal to 0".to_string(),
-        ));
-    }
-    Ok(())
-}
-fn validate_switch_condition(value: &serde_json::Value) -> Result<(), ApiError> {
-    if !value.is_object() {
-        return Err(ApiError::validation(
-            "Switch condition must be a JSON object".to_string(),
-        ));
-    }
-    if value
-        .get("max_retries")
-        .and_then(serde_json::Value::as_i64)
-        .is_some_and(|v| v < 0)
-    {
-        return Err(ApiError::validation(
-            "Switch condition max_retries must be greater than or equal to 0".to_string(),
-        ));
-    }
-    if value
-        .get("timeout_ms")
-        .and_then(serde_json::Value::as_i64)
-        .is_some_and(|v| v <= 0)
-    {
-        return Err(ApiError::validation(
-            "Switch condition timeout_ms must be greater than 0".to_string(),
         ));
     }
     Ok(())
@@ -343,7 +423,42 @@ impl UpdateRouteRuleRequest {
         Ok(())
     }
 }
+fn validate_binding_weight_and_tag(
+    weight: Option<i32>,
+    version_tag: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(w) = weight
+        && !(0..=100).contains(&w)
+    {
+        return Err(ApiError::validation(
+            "Weight must be between 0 and 100".to_string(),
+        ));
+    }
+    if let Some(tag) = version_tag
+        && tag.trim().len() > 50
+    {
+        return Err(ApiError::validation(
+            "Version tag must be at most 50 characters".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 impl CreateRouteBindingRequest {
+    fn resolved_weight(&self) -> Option<i32> {
+        match self.weight {
+            PatchField::Unchanged => Some(100),
+            PatchField::Set(v) => v,
+        }
+    }
+
+    fn resolved_version_tag(&self) -> Option<&str> {
+        match &self.version_tag {
+            PatchField::Unchanged => Some("v1.0"),
+            PatchField::Set(v) => v.as_deref(),
+        }
+    }
+
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -353,7 +468,8 @@ impl CreateRouteBindingRequest {
                 "Channel order must be greater than or equal to 1".to_string(),
             ));
         }
-        validate_switch_condition(&self.switch_condition)
+        validate_binding_weight_and_tag(self.resolved_weight(), self.resolved_version_tag())?;
+        self.switch_condition.validate()
     }
 }
 impl UpdateRouteBindingRequest {
@@ -368,8 +484,12 @@ impl UpdateRouteBindingRequest {
                 "Channel order must be greater than or equal to 1".to_string(),
             ));
         }
+        validate_binding_weight_and_tag(
+            self.weight.as_value().copied(),
+            self.version_tag.as_value().map(String::as_str),
+        )?;
         if let Some(value) = &self.switch_condition {
-            validate_switch_condition(value)?;
+            value.validate()?;
         }
         Ok(())
     }
@@ -754,6 +874,8 @@ pub async fn create_route_rule(
         .bind(payload.channel_id)
         .bind(1)
         .bind(&switch_cond)
+        .bind(Some(100_i32))
+        .bind(Some("v1.0"))
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| ApiError::internal(format!("Failed to bind initial channel: {e}")))?;
@@ -978,11 +1100,41 @@ pub async fn emergency_switch_route(
         .ok_or_else(|| {
             ApiError::validation("channel_id is not bound to this route rule".to_string())
         })?;
-    let emergency_metadata = serde_json::json!(
-        { "emergency_switch" : { "enabled" : true, "channel_id" : payload.channel_id,
-        "binding_id" : target_binding.id, "reason" : payload.reason.trim(), "operator" :
-        actor_name, "operator_id" : user_id, "switched_at" : chrono::Utc::now(), } }
-    );
+    let existing_previous_orders = old_rule
+        .metadata
+        .get("emergency_switch")
+        .filter(|v| v.get("enabled").and_then(serde_json::Value::as_bool) == Some(true))
+        .and_then(|v| v.get("previous_orders"))
+        .filter(|v| v.is_array())
+        .cloned();
+    let previous_orders = existing_previous_orders.unwrap_or_else(|| {
+        let mut sorted: Vec<&repo::RouteChannelBindingRow> = old_bindings.iter().collect();
+        sorted.sort_by_key(|b| (b.channel_order, b.id));
+        serde_json::Value::Array(
+            sorted
+                .into_iter()
+                .map(|b| {
+                    serde_json::json!({
+                        "binding_id": b.id,
+                        "channel_id": b.channel_id,
+                        "channel_order": b.channel_order,
+                    })
+                })
+                .collect(),
+        )
+    });
+    let emergency_metadata = serde_json::json!({
+        "emergency_switch": {
+            "enabled": true,
+            "channel_id": payload.channel_id,
+            "binding_id": target_binding.id,
+            "reason": payload.reason.trim(),
+            "operator": actor_name,
+            "operator_id": user_id,
+            "switched_at": chrono::Utc::now(),
+            "previous_orders": previous_orders,
+        }
+    });
     let merged_metadata = merge_route_metadata(&old_rule.metadata, &emergency_metadata);
     let new_rule = sqlx::query_as::<_, repo::RouteRuleRow>(repo::UPDATE_EMERGENCY_ROUTE_RULE_SQL)
         .bind(route_rule_id)
@@ -1029,6 +1181,212 @@ pub async fn emergency_switch_route(
         "selected_channel_id" : payload.channel_id, "route" : new_value, }
     ))
 }
+
+fn is_route_emergency_active(metadata: &serde_json::Value) -> bool {
+    metadata
+        .get("emergency_switch")
+        .and_then(|v| v.get("enabled"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
+fn strip_emergency_route_metadata(raw: &serde_json::Value) -> serde_json::Value {
+    let mut cloned = raw.clone();
+    if let Some(obj) = cloned.as_object_mut() {
+        obj.remove("emergency_switch");
+    }
+    cloned
+}
+
+fn parse_saved_emergency_orders(
+    metadata: &serde_json::Value,
+) -> (
+    std::collections::HashMap<uuid::Uuid, i32>,
+    std::collections::HashMap<uuid::Uuid, i32>,
+) {
+    let mut saved_by_binding = std::collections::HashMap::<uuid::Uuid, i32>::new();
+    let mut saved_by_channel = std::collections::HashMap::<uuid::Uuid, i32>::new();
+    let Some(items) = metadata
+        .get("emergency_switch")
+        .and_then(|v| v.get("previous_orders"))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return (saved_by_binding, saved_by_channel);
+    };
+    for item in items {
+        let Some(order) = item
+            .get("channel_order")
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+        else {
+            continue;
+        };
+        if let Some(bid) = item
+            .get("binding_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        {
+            saved_by_binding.insert(bid, order);
+        }
+        if let Some(cid) = item
+            .get("channel_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        {
+            saved_by_channel.entry(cid).or_insert(order);
+        }
+    }
+    (saved_by_binding, saved_by_channel)
+}
+
+fn order_bindings_for_recovery<'a>(
+    old_bindings: &'a [repo::RouteChannelBindingRow],
+    saved_by_binding: &std::collections::HashMap<uuid::Uuid, i32>,
+    saved_by_channel: &std::collections::HashMap<uuid::Uuid, i32>,
+    primary_channel_id: Option<uuid::Uuid>,
+) -> Vec<&'a repo::RouteChannelBindingRow> {
+    let mut ordered: Vec<&repo::RouteChannelBindingRow> = old_bindings.iter().collect();
+    if !saved_by_binding.is_empty() || !saved_by_channel.is_empty() {
+        ordered.sort_by_key(|b| {
+            let saved = saved_by_binding
+                .get(&b.id)
+                .copied()
+                .or_else(|| saved_by_channel.get(&b.channel_id).copied())
+                .unwrap_or(i32::MAX);
+            (saved, b.channel_order, b.id)
+        });
+    } else if let Some(primary_id) = primary_channel_id {
+        ordered.sort_by_key(|b| (i32::from(b.channel_id != primary_id), b.channel_order, b.id));
+    } else {
+        ordered.sort_by_key(|b| (b.channel_order, b.id));
+    }
+    ordered
+}
+
+async fn stage_and_restore_bindings(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    route_rule_id: uuid::Uuid,
+    ordered: &[&repo::RouteChannelBindingRow],
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "WITH numbered AS (
+             SELECT id, row_number() OVER (ORDER BY channel_order ASC, id ASC) AS rn
+             FROM route_channel_bindings
+             WHERE route_rule_id = $1
+         )
+         UPDATE route_channel_bindings b
+         SET channel_order = -numbered.rn::int
+         FROM numbered
+         WHERE b.id = numbered.id",
+    )
+    .bind(route_rule_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| ApiError::internal(format!("Failed to stage route binding order: {e}")))?;
+
+    for (idx, binding) in ordered.iter().enumerate() {
+        let new_order = i32::try_from(idx + 1).unwrap_or(i32::MAX);
+        let cleaned_condition = strip_emergency_switch_condition(&binding.switch_condition);
+        sqlx::query(
+            "UPDATE route_channel_bindings
+             SET channel_order = $2, switch_condition = $3, updated_at = NOW()
+             WHERE id = $1",
+        )
+        .bind(binding.id)
+        .bind(new_order)
+        .bind(&cleaned_condition)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to restore route binding: {e}")))?;
+    }
+    Ok(())
+}
+
+/// # Errors
+///
+/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+pub async fn emergency_recover_route(
+    pool: &PgPool,
+    audit: &AuditService,
+    route_rule_id: &str,
+    payload: &EmergencyRecoverRequest,
+    user_id: uuid::Uuid,
+    actor_name: &str,
+    client_ip: Option<String>,
+) -> Result<serde_json::Value, ApiError> {
+    let route_rule_id = parse_uuid(route_rule_id, "route rule")?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to start emergency recover: {e}")))?;
+    let (old_rule, old_bindings) = lock_route_for_switch(&mut tx, route_rule_id).await?;
+    if !is_route_emergency_active(&old_rule.metadata) {
+        return Err(ApiError::validation(
+            "该路由未处于紧急切流状态，无需恢复".to_string(),
+        ));
+    }
+    if let Some(primary_id) = payload.primary_channel_id
+        && !old_bindings.iter().any(|b| b.channel_id == primary_id)
+    {
+        return Err(ApiError::validation(
+            "primary_channel_id is not bound to this route rule".to_string(),
+        ));
+    }
+    let (saved_by_binding, saved_by_channel) = parse_saved_emergency_orders(&old_rule.metadata);
+    let ordered = order_bindings_for_recovery(
+        &old_bindings,
+        &saved_by_binding,
+        &saved_by_channel,
+        payload.primary_channel_id,
+    );
+    stage_and_restore_bindings(&mut tx, route_rule_id, &ordered).await?;
+
+    let cleaned_metadata = strip_emergency_route_metadata(&old_rule.metadata);
+    let new_rule = sqlx::query_as::<_, repo::RouteRuleRow>(repo::UPDATE_EMERGENCY_ROUTE_RULE_SQL)
+        .bind(route_rule_id)
+        .bind(&cleaned_metadata)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to recover route rule: {e}")))?;
+    let new_bindings =
+        sqlx::query_as::<_, repo::RouteChannelBindingRow>(repo::SELECT_ROUTE_BINDINGS_BY_RULE_SQL)
+            .bind(route_rule_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| {
+                ApiError::internal(format!("Failed to load recovered route bindings: {e}"))
+            })?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to commit emergency recover: {e}")))?;
+
+    let old_value = serde_json::json!({ "route_rule": old_rule, "bindings": old_bindings });
+    let new_value = serde_json::json!({ "route_rule": new_rule, "bindings": new_bindings });
+    audit.log(AuditLogRequest {
+        user_id: Some(user_id),
+        action: AuditAction::RouteEmergencyRecover,
+        resource_type: AuditResourceType::RouteRule,
+        resource_id: Some(route_rule_id.to_string()),
+        details: Some(serde_json::json!({
+            "reason": payload.reason.as_deref().map(str::trim),
+            "operator": actor_name,
+            "operator_id": user_id,
+            "ip_address": client_ip,
+            "primary_channel_id": payload.primary_channel_id,
+            "old_route": old_value,
+            "new_route": new_value,
+        })),
+        ip_address: client_ip,
+        old_value: Some(old_value),
+        new_value: Some(new_value.clone()),
+        ..Default::default()
+    });
+    Ok(serde_json::json!({
+        "message": "Emergency switch recovered",
+        "route_rule_id": route_rule_id,
+        "route": new_value,
+    }))
+}
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -1055,13 +1413,20 @@ pub async fn create_route_binding(
 ) -> Result<serde_json::Value, ApiError> {
     payload.validate()?;
     let route_rule_id = parse_uuid(route_rule_id, "route rule")?;
+    let switch_condition = payload.switch_condition.to_json_value()?;
+    let normalized_tag = payload
+        .resolved_version_tag()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let row = repo::insert_route_binding(
         pool,
         repo::RouteBindingInsert {
             route_rule_id,
             channel_id: payload.channel_id,
             channel_order: payload.channel_order,
-            switch_condition: &payload.switch_condition,
+            switch_condition: &switch_condition,
+            weight: payload.resolved_weight(),
+            version_tag: normalized_tag,
         },
     )
     .await
@@ -1095,13 +1460,39 @@ pub async fn update_route_binding(
         .await
         .map_err(|e| ApiError::internal(format!("Failed to get route binding: {e}")))?
         .ok_or_else(|| ApiError::not_found("route_channel_binding".to_string(), id.to_string()))?;
+    let parent_rule = repo::find_route_rule_by_id(pool, old.route_rule_id)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to get route rule: {e}")))?;
+    if parent_rule
+        .as_ref()
+        .is_some_and(|rule| is_route_emergency_active(&rule.metadata))
+    {
+        return Err(ApiError::validation(
+            "路由当前处于紧急切流状态，请先执行“恢复常规”后再修改绑定".to_string(),
+        ));
+    }
+    let switch_condition_json = payload
+        .switch_condition
+        .as_ref()
+        .map(SwitchConditionPayload::to_json_value)
+        .transpose()?;
+    let weight_patch = match payload.weight {
+        PatchField::Unchanged => None,
+        PatchField::Set(v) => Some(v),
+    };
+    let normalized_tag = match &payload.version_tag {
+        PatchField::Unchanged => None,
+        PatchField::Set(opt) => Some(opt.as_deref().map(str::trim).filter(|s| !s.is_empty())),
+    };
     let row = repo::update_route_binding(
         pool,
         id,
         repo::RouteBindingUpdate {
             channel_id: payload.channel_id,
             channel_order: payload.channel_order,
-            switch_condition: payload.switch_condition.as_ref(),
+            switch_condition: switch_condition_json.as_ref(),
+            weight: weight_patch,
+            version_tag: normalized_tag,
         },
     )
     .await

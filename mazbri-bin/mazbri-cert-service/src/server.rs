@@ -278,7 +278,6 @@ fn cert_routes(state: &AppState) -> Router<AppState> {
             "/revoke/{id}",
             post(handlers::certificate::revoke_certificate),
         )
-        .route("/verify", post(handlers::certificate::verify_certificate))
         .route(
             "/certificates",
             get(handlers::certificate::list_certificates),
@@ -331,6 +330,10 @@ fn config_routes(state: &AppState) -> Router<AppState> {
         crate::auth::license_write_middleware,
     );
     let config_write_routes = Router::new()
+        .route(
+            "/configs/batch/upsert",
+            post(handlers::config::batch_upsert_configs),
+        )
         .route("/configs/{service}", put(handlers::config::upsert_config))
         .route(
             "/configs/{service}",

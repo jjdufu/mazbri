@@ -20,17 +20,6 @@ pub struct AdminState {
     pub routes_status: Arc<RwLock<Option<RoutesStatusProvider>>>,
 }
 impl AdminState {
-    #[must_use]
-    pub fn new(service_name: String, registry: Arc<Registry>) -> Self {
-        Self {
-            registry,
-            service_name,
-            ready: Arc::new(AtomicBool::new(false)),
-            health_check: Arc::new(|| true),
-            readiness_check: Arc::new(|| Box::pin(async { ReadinessResult::healthy(vec![]) })),
-            routes_status: Arc::new(RwLock::new(None)),
-        }
-    }
     pub fn set_ready(&self, ready: bool) {
         self.ready.store(ready, Ordering::SeqCst);
     }

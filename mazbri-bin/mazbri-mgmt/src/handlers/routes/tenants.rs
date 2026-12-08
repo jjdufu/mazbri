@@ -49,8 +49,7 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/tenants/{code}/config/ratelimit",
             get(config_handlers::get_ratelimit_config)
-                .put(config_handlers::update_ratelimit_config)
-                .delete(config_handlers::delete_ratelimit_config),
+                .put(config_handlers::update_ratelimit_config),
         )
         .route(
             "/tenants/{code}/ratelimit/commands",
@@ -64,10 +63,6 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/tenants/{code}/config/cache",
             get(config_handlers::get_cache_config).put(config_handlers::update_cache_config),
-        )
-        .route(
-            "/config/ratelimit",
-            get(config_handlers::get_global_ratelimit_settings),
         )
 }
 
@@ -90,14 +85,6 @@ fn crypto_routes() -> Router<AppState> {
         .route(
             "/tenants/{code}/crypto-keys/rotate",
             post(tenant_crypto_handlers::rotate_crypto_key),
-        )
-        .route(
-            "/tenant-crypto/export",
-            get(tenant_crypto_handlers::export_crypto_data),
-        )
-        .route(
-            "/tenant-crypto/verify",
-            post(tenant_crypto_handlers::verify_crypto_keys),
         )
 }
 

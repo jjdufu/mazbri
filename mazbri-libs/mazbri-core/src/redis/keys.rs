@@ -16,16 +16,6 @@ pub fn sha256_hex(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
-#[must_use]
-pub fn nonce_key(prefix: &str, tenant_id: Uuid, nonce: &str) -> String {
-    let nonce_hash = sha256_hex(nonce);
-    redis_key(
-        prefix,
-        "crypto:nonce",
-        &[&tenant_id.to_string(), &nonce_hash],
-    )
-}
-
 /// 按租户与签名时间戳分桶的防重放 Hash 键（每桶 60 秒），将百万级顶层 key 折叠为数百个 Hash。
 #[must_use]
 pub fn nonce_bucket_key(prefix: &str, tenant_id: Uuid, bucket_id: i64) -> String {

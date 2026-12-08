@@ -153,13 +153,13 @@ export function TrafficTracesPanel({
         {
           field: "min_duration_ms",
           value_type: "int",
-          ops: ["gte", "eq"],
+          ops: ["gte"],
           label_key: "ops.traces.form.minDuration",
         },
         {
           field: "max_duration_ms",
           value_type: "int",
-          ops: ["lte", "eq"],
+          ops: ["lte"],
           label_key: "ops.traces.form.maxDuration",
         },
       ],

@@ -10,71 +10,10 @@ pub struct CBProExtServiceConfig {
     #[serde(default)]
     pub platform_database: Option<mazbri_core::DatabaseConfig>,
     #[serde(default)]
-    pub greptime: GreptimeConfig,
-    #[serde(default)]
     pub runtime: RuntimeConfig,
-    #[serde(default)]
-    pub validation: ValidationConfig,
     pub clients: ClientsConfig,
     #[serde(default)]
     pub admin: mazbri_admin::AdminConfig,
-}
-
-#[derive(Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GreptimeConfig {
-    #[serde(default = "default_greptime_enabled")]
-    pub enabled: bool,
-    #[serde(default = "default_greptime_http_url")]
-    pub http_url: String,
-    #[serde(default = "default_greptime_username")]
-    pub username: String,
-    #[serde(default = "default_greptime_password")]
-    pub password: String,
-    #[serde(default = "default_greptime_query_interval_secs")]
-    pub query_interval_secs: u64,
-}
-
-impl std::fmt::Debug for GreptimeConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GreptimeConfig")
-            .field("enabled", &self.enabled)
-            .field("http_url", &self.http_url)
-            .field(
-                "username",
-                if self.username.is_empty() {
-                    &""
-                } else {
-                    &"***"
-                },
-            )
-            .field(
-                "password",
-                if self.password.is_empty() {
-                    &""
-                } else {
-                    &"***"
-                },
-            )
-            .field("query_interval_secs", &self.query_interval_secs)
-            .finish()
-    }
-}
-
-fn default_greptime_enabled() -> bool {
-    true
-}
-fn default_greptime_http_url() -> String {
-    "http://logs.greptimedb.local:4000".to_string()
-}
-fn default_greptime_username() -> String {
-    String::new()
-}
-fn default_greptime_password() -> String {
-    String::new()
-}
-fn default_greptime_query_interval_secs() -> u64 {
-    30
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -96,42 +35,6 @@ fn default_max_runtime_entries() -> usize {
 }
 fn default_latency_baseline_ms() -> u64 {
     120
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ValidationConfig {
-    #[serde(default = "default_validation_enabled")]
-    pub enabled: bool,
-    #[serde(default = "default_worker_count")]
-    pub worker_count: usize,
-    #[serde(default = "default_max_inflight")]
-    pub max_inflight: usize,
-    #[serde(default = "default_job_poll_interval_ms")]
-    pub job_poll_interval_ms: u64,
-    #[serde(default = "default_lock_ttl_secs")]
-    pub lock_ttl_secs: u64,
-    #[serde(default = "default_validation_timeout_secs")]
-    pub default_timeout_secs: u64,
-}
-
-fn default_validation_enabled() -> bool {
-    true
-}
-fn default_worker_count() -> usize {
-    8
-}
-fn default_max_inflight() -> usize {
-    64
-}
-fn default_job_poll_interval_ms() -> u64 {
-    500
-}
-fn default_lock_ttl_secs() -> u64 {
-    60
-}
-fn default_validation_timeout_secs() -> u64 {
-    10
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -183,11 +86,6 @@ impl<'de> Deserialize<'de> for ServiceEndpoint {
 
 impl ServiceEndpoint {
     #[must_use]
-    pub fn url(&self) -> &str {
-        &self.url
-    }
-
-    #[must_use]
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms)
     }
@@ -233,24 +131,6 @@ impl ValidateConfig for CBProExtServiceConfig {
         }
         if self.runtime.default_latency_baseline_ms == 0 {
             anyhow::bail!("runtime.default_latency_baseline_ms must be greater than 0");
-        }
-        if self.validation.worker_count == 0 {
-            anyhow::bail!("validation.worker_count must be greater than 0");
-        }
-        if self.validation.max_inflight == 0 {
-            anyhow::bail!("validation.max_inflight must be greater than 0");
-        }
-        if self.validation.job_poll_interval_ms == 0 {
-            anyhow::bail!("validation.job_poll_interval_ms must be greater than 0");
-        }
-        if self.validation.lock_ttl_secs == 0 {
-            anyhow::bail!("validation.lock_ttl_secs must be greater than 0");
-        }
-        if self.validation.default_timeout_secs == 0 {
-            anyhow::bail!("validation.default_timeout_secs must be greater than 0");
-        }
-        if self.greptime.enabled && self.greptime.http_url.trim().is_empty() {
-            anyhow::bail!("greptime.http_url must not be empty when greptime is enabled");
         }
         if self.clients.cbpro.url.trim().is_empty() || !self.clients.cbpro.url.contains(':') {
             anyhow::bail!("clients.cbpro must be in host:port format");

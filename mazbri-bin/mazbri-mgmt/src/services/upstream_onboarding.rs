@@ -72,7 +72,7 @@ pub struct OnboardingRoute {
     #[serde(default)]
     pub version_tag: Option<String>,
     #[serde(default)]
-    pub switch_condition: Option<serde_json::Value>,
+    pub switch_condition: Option<crate::services::route_management::SwitchConditionPayload>,
 }
 
 fn default_priority() -> i32 {
@@ -407,16 +407,15 @@ async fn prepare(
         return Err(ApiError::validation("weight 必须在 0..=100".to_string()));
     }
 
-    let switch_condition = req.route.switch_condition.clone().unwrap_or_else(|| {
-        serde_json::json!({
-            "max_retries": 1,
-            "timeout_ms": 3000,
-            "switch_on_timeout": true,
-            "switch_on_bad_gateway": true,
-            "switch_on_internal_error": false,
-            "switch_on_status_codes": []
-        })
-    });
+    let switch_condition = match &req.route.switch_condition {
+        Some(sc) => {
+            sc.validate()?;
+            sc.to_json_value()?
+        }
+        None => {
+            crate::services::route_management::SwitchConditionPayload::default().to_json_value()?
+        }
+    };
 
     let status = req.supplier.status.trim();
     if !["active", "inactive", "suspended"].contains(&status) {

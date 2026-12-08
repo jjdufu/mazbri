@@ -11,6 +11,7 @@ import {
 import { fetchProductList } from "@/api/product";
 import type { Product } from "@/types/api/product";
 import { useT } from "@/locales";
+import { fetchAllPages } from "@/utils/paginationFetch";
 import { copyWithFeedback } from "@/utils/ui/copy-feedback";
 import { showErrorToast } from "@/utils/ui/message-guard";
 import {
@@ -78,10 +79,16 @@ function WorkbenchPublishDrawerBody() {
     if (form.mode !== "full_onboarding" || products.length > 0) return;
     let cancelled = false;
     setProductLoading(true);
-    void fetchProductList({ page_size: 50 })
-      .then((res) => {
+    void fetchAllPages<Product>(async (pageNum, size) => {
+      const res = await fetchProductList({ page: pageNum, page_size: size });
+      return {
+        items: res.products || [],
+        total: res.pagination?.total ?? (res.products?.length ?? 0),
+      };
+    })
+      .then((allProducts) => {
         if (!cancelled) {
-          setProducts(res.products || []);
+          setProducts(allProducts);
         }
       })
       .catch(() => {

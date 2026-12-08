@@ -5,7 +5,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rustls::sign::CertifiedKey;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::RwLock;
 use tokio::sync::oneshot;
@@ -83,6 +83,8 @@ pub struct CertManager {
     revoked_serials: Arc<ArcSwap<HashSet<Vec<u8>>>>,
     revoked_digest: Arc<Mutex<String>>,
     expires_at_unix: Arc<AtomicI64>,
+    renewal_threshold_days: Arc<AtomicI64>,
+    auto_renewal_enabled: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for CertManager {
@@ -98,6 +100,7 @@ impl CertManager {
     #[must_use]
     pub fn new(config: TlsConfig) -> Self {
         let client = CertClient::new(&config.cert_service_url, &config.cert_service_token);
+        let initial_threshold = config.renewal_threshold_days;
         Self {
             config,
             client,
@@ -107,6 +110,34 @@ impl CertManager {
             revoked_serials: Arc::new(ArcSwap::from_pointee(HashSet::new())),
             revoked_digest: Arc::new(Mutex::new(String::new())),
             expires_at_unix: Arc::new(AtomicI64::new(NO_CERT_EXPIRES_AT)),
+            renewal_threshold_days: Arc::new(AtomicI64::new(initial_threshold)),
+            auto_renewal_enabled: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    #[must_use]
+    pub fn effective_renewal_threshold_days(&self) -> i64 {
+        let v = self.renewal_threshold_days.load(Ordering::Acquire);
+        if v > 0 {
+            v
+        } else {
+            self.config.renewal_threshold_days
+        }
+    }
+
+    #[must_use]
+    pub fn is_auto_renewal_enabled(&self) -> bool {
+        self.auto_renewal_enabled.load(Ordering::Acquire)
+    }
+
+    fn apply_policy_from_response(&self, response: &crate::cert_client::CertificateResponse) {
+        if let Some(days) = response.renewal_threshold_days
+            && days > 0
+        {
+            self.renewal_threshold_days.store(days, Ordering::Release);
+        }
+        if let Some(enabled) = response.auto_renewal_enabled {
+            self.auto_renewal_enabled.store(enabled, Ordering::Release);
         }
     }
 
@@ -120,9 +151,23 @@ impl CertManager {
         );
         let cert = self.fetch_from_cert_service().await?;
         let _ = self.refresh_revoked_serials().await;
-        if cert.needs_renewal(self.config.renewal_threshold_days) {
+        let threshold = self.effective_renewal_threshold_days();
+        if !self.is_auto_renewal_enabled() {
+            if cert.needs_renewal(threshold) {
+                info!(
+                    subject = %cert.subject,
+                    cert_id = %cert.id,
+                    threshold_days = threshold,
+                    "Certificate is within renewal threshold but auto-renewal is disabled; skipping startup self-renewal"
+                );
+            }
+            return Ok(cert);
+        }
+        if cert.needs_renewal(threshold) {
             info!(
-                subject = %cert.subject, cert_id = %cert.id,
+                subject = %cert.subject,
+                cert_id = %cert.id,
+                threshold_days = threshold,
                 "Certificate needs renewal, renewing..."
             );
             return self.renew_certificate(&cert).await;
@@ -156,6 +201,7 @@ impl CertManager {
             .client
             .get_by_subject(&self.config.service_identity)
             .await?;
+        self.apply_policy_from_response(&response);
         let cert = ManagedCertificate {
             id: response.id,
             subject: response.subject,
@@ -174,6 +220,45 @@ impl CertManager {
         Ok(cert)
     }
 
+    async fn sync_from_cert_service(&self) -> TlsResult<ManagedCertificate> {
+        let response = self
+            .client
+            .get_by_subject(&self.config.service_identity)
+            .await?;
+        self.apply_policy_from_response(&response);
+        let remote = ManagedCertificate {
+            id: response.id,
+            subject: response.subject,
+            cert_pem: response.cert_pem,
+            key_pem: response.key_pem,
+            ca_cert_pem: response.ca_cert_pem,
+            issued_at: response.issued_at,
+            expires_at: response.expires_at,
+            updated_at: Utc::now(),
+        };
+        let needs_swap = {
+            let guard = self.cert.read().await;
+            match guard.as_ref() {
+                Some(local) => {
+                    local.id != remote.id
+                        || local.expires_at != remote.expires_at
+                        || local.cert_pem != remote.cert_pem
+                }
+                None => true,
+            }
+        };
+        if needs_swap {
+            self.store_active_certificate(remote.clone()).await?;
+            info!(
+                subject = %remote.subject,
+                cert_id = %remote.id,
+                expires_at = %remote.expires_at,
+                "Synced newer certificate from cert-service and atomically activated"
+            );
+        }
+        Ok(remote)
+    }
+
     async fn renew_certificate(
         &self,
         current: &ManagedCertificate,
@@ -182,6 +267,7 @@ impl CertManager {
             subject = %current.subject, cert_id = %current.id, "Renewing certificate"
         );
         let response = self.client.renew(current.id).await?;
+        self.apply_policy_from_response(&response);
         let cert = ManagedCertificate {
             id: response.id,
             subject: response.subject,
@@ -223,6 +309,8 @@ impl CertManager {
             revoked_serials: Arc::clone(&self.revoked_serials),
             revoked_digest: Arc::clone(&self.revoked_digest),
             expires_at_unix: Arc::clone(&self.expires_at_unix),
+            renewal_threshold_days: Arc::clone(&self.renewal_threshold_days),
+            auto_renewal_enabled: Arc::clone(&self.auto_renewal_enabled),
         };
         let handle = tokio::spawn(async move {
             let poll_interval = std::time::Duration::from_secs(30);
@@ -240,30 +328,46 @@ impl CertManager {
                         {
                             debug!(error = %e, "Background revoked serials sync skipped");
                         }
-                        // 每 60 个周期（30 分钟）或证书已进入续期窗口时执行续期检查。
+                        // 每 60 个周期（30 分钟）或证书已进入续期窗口时先同步远端证书与策略，再按需续期。
+                        let current_threshold = manager.effective_renewal_threshold_days();
                         let should_check_renewal = ticks.is_multiple_of(60)
-                            || manager.cert_handle().is_near_expiry_now(manager.config.renewal_threshold_days);
-                        if should_check_renewal
-                            && let Some(cert) = manager.cert.read().await.clone()
-                            && cert.needs_renewal(manager.config.renewal_threshold_days)
-                        {
-                            info!(
-                                subject = %cert.subject,
-                                "Certificate needs renewal, renewing in background"
-                            );
-                            match manager.renew_certificate(&cert).await {
-                                Ok(new_cert) => {
-                                    info!(
-                                        subject = %new_cert.subject,
-                                        expires_at = %new_cert.expires_at,
-                                        "Certificate renewed in background"
-                                    );
+                            || manager.cert_handle().is_near_expiry_now(current_threshold);
+                        if should_check_renewal {
+                            let active_cert = if manager.config.cert_service_url.trim().is_empty() {
+                                manager.cert.read().await.clone()
+                            } else {
+                                match manager.sync_from_cert_service().await {
+                                    Ok(synced) => Some(synced),
+                                    Err(e) => {
+                                        debug!(error = %e, "Failed to sync certificate policy from cert-service before renewal check");
+                                        manager.cert.read().await.clone()
+                                    }
                                 }
-                                Err(e) => {
-                                    warn!(
-                                        error = %e,
-                                        "Failed to renew certificate in background"
-                                    );
+                            };
+                            let effective_threshold = manager.effective_renewal_threshold_days();
+                            if manager.is_auto_renewal_enabled()
+                                && let Some(cert) = active_cert
+                                && cert.needs_renewal(effective_threshold)
+                            {
+                                info!(
+                                    subject = %cert.subject,
+                                    threshold_days = effective_threshold,
+                                    "Certificate needs renewal, renewing in background"
+                                );
+                                match manager.renew_certificate(&cert).await {
+                                    Ok(new_cert) => {
+                                        info!(
+                                            subject = %new_cert.subject,
+                                            expires_at = %new_cert.expires_at,
+                                            "Certificate renewed in background"
+                                        );
+                                    }
+                                    Err(e) => {
+                                        warn!(
+                                            error = %e,
+                                            "Failed to renew certificate in background"
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -301,6 +405,7 @@ impl CertManager {
             revoked_serials: Arc::clone(&self.revoked_serials),
             revoked_digest: Arc::clone(&self.revoked_digest),
             expires_at_unix: Arc::clone(&self.expires_at_unix),
+            renewal_threshold_days: Arc::clone(&self.renewal_threshold_days),
         }
     }
 }
@@ -313,6 +418,7 @@ pub struct ManagedCertHandle {
     revoked_serials: Arc<ArcSwap<HashSet<Vec<u8>>>>,
     revoked_digest: Arc<Mutex<String>>,
     expires_at_unix: Arc<AtomicI64>,
+    renewal_threshold_days: Arc<AtomicI64>,
 }
 
 impl std::fmt::Debug for ManagedCertHandle {
@@ -334,6 +440,7 @@ impl ManagedCertHandle {
             revoked_serials: Arc::new(ArcSwap::from_pointee(HashSet::new())),
             revoked_digest: Arc::new(Mutex::new(String::new())),
             expires_at_unix: Arc::new(AtomicI64::new(NO_CERT_EXPIRES_AT)),
+            renewal_threshold_days: Arc::new(AtomicI64::new(0)),
         }
     }
 
@@ -353,7 +460,14 @@ impl ManagedCertHandle {
             revoked_serials: Arc::new(ArcSwap::from_pointee(HashSet::new())),
             revoked_digest: Arc::new(Mutex::new(String::new())),
             expires_at_unix: Arc::new(AtomicI64::new(ts)),
+            renewal_threshold_days: Arc::new(AtomicI64::new(0)),
         }
+    }
+
+    #[must_use]
+    pub fn effective_renewal_threshold_days(&self, fallback: i64) -> i64 {
+        let configured = self.renewal_threshold_days.load(Ordering::Acquire);
+        if configured > 0 { configured } else { fallback }
     }
 
     /// 原子热替换当前进程的证书与私钥，新连接立即生效，存量连接不受影响。

@@ -199,6 +199,53 @@ async fn mock_put_config(
     .into_response()
 }
 
+async fn mock_batch_upsert_configs(
+    State(st): State<MockCertState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let items = body["items"].as_array().cloned().unwrap_or_default();
+    let updated_by = body["updated_by"].as_str().unwrap_or("admin").to_string();
+    let mut guard = st.data.lock().expect("lock");
+    let mut imported: u64 = 0;
+    let mut skipped: u64 = 0;
+    let mut imported_services = Vec::new();
+    for item in items {
+        let Some(service) = item["service_name"].as_str().map(str::to_string) else {
+            continue;
+        };
+        let content = item["content"].as_str().unwrap_or_default().to_string();
+        if let Some(prev) = guard.configs.get(&service).cloned() {
+            if prev == content {
+                skipped += 1;
+                continue;
+            }
+            let list = guard.histories.entry(service.clone()).or_default();
+            let next_ver = i32::try_from(list.len()).unwrap_or(0) + 1;
+            list.insert(
+                0,
+                json!({
+                    "id": uuid::Uuid::new_v4(),
+                    "service_name": service,
+                    "content": prev,
+                    "version_number": next_ver,
+                    "updated_by": updated_by,
+                    "created_at": "2026-11-14T01:00:00Z",
+                }),
+            );
+        }
+        st.put_calls.fetch_add(1, Ordering::SeqCst);
+        guard.configs.insert(service.clone(), content);
+        imported += 1;
+        imported_services.push(service);
+    }
+    Json(json!({
+        "imported": imported,
+        "skipped": skipped,
+        "imported_services": imported_services,
+    }))
+    .into_response()
+}
+
 async fn mock_delete_config(
     State(st): State<MockCertState>,
     Path(service): Path<String>,
@@ -247,6 +294,7 @@ impl MockCertServer {
         let router = Router::new()
             .route("/configs", get(mock_list_configs))
             .route("/configs/search", get(mock_search_configs))
+            .route("/configs/batch/upsert", post(mock_batch_upsert_configs))
             .route(
                 "/configs/{service}",
                 get(mock_get_config)
@@ -1133,7 +1181,7 @@ async fn multipart_toml_and_zip_import_upserts_missing_core_services_with_mfa() 
     let app = build_test_router(state);
     let boundary = "----MazbriConfigImportBoundary";
 
-    // Invalid service name / invalid TOML must fail with 400 BEFORE prompting MFA.
+    // Invalid service name / invalid TOML must fail with 422 BEFORE prompting MFA.
     let (status, _) = send_multipart(
         &app,
         "/api/v1/mgmt/config-center/import",
@@ -1141,7 +1189,7 @@ async fn multipart_toml_and_zip_import_upserts_missing_core_services_with_mfa() 
         &[("files", "mazbri-cert-service.toml", b"port = 8888\n")],
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(mfa_calls.load(Ordering::SeqCst), 0);
 
     // Valid brand-new core service TOMLs prompt Platform MFA first, then upsert cleanly.

@@ -103,7 +103,6 @@ export const useAuthStore = create<AuthState>()(
             ...newInfo,
             userName: newInfo.username,
             roles: [newInfo.role],
-            buttons: [],
             isSuperAdmin: newInfo.role === "R_ADMIN",
           },
         });

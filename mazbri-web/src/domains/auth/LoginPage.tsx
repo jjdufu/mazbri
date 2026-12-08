@@ -22,8 +22,8 @@ import {
 } from "@/components/ui";
 import { resolveDefaultHomePath } from "@/components/layout/menuConfig";
 import {
+  fetchLogin,
   firstLoginChangePassword,
-  login,
   mfaRequiredEnable,
   mfaRequiredSetup,
   verifyMfa,
@@ -335,7 +335,7 @@ export function LoginPage() {
     setLoginError({});
     setLoading(true);
     try {
-      const response = await login({ username: trimmedUser, password });
+      const response = await fetchLogin({ username: trimmedUser, password });
       await handleLoginResponse(response, password, true);
     } catch (error) {
       handleLoginError(error);

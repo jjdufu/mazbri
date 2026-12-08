@@ -1,9 +1,7 @@
 use crate::config::WorkerConfig;
 use crate::tarpc_service::BillingTarpcService;
 use anyhow::Result;
-use mazbri_billing::{
-    BillingService, BillingServiceConfig, ChargeWorker, QueueConfig, UsageOutboxWorker,
-};
+use mazbri_billing::{QueueConfig, UsageOutboxWorker};
 use mazbri_rpc::billing::BillingService as BillingServiceTrait;
 use mazbri_tls::TlsAcceptor;
 use sqlx::PgPool;
@@ -22,22 +20,16 @@ pub struct Durability {
 pub async fn serve(
     addr: SocketAddr,
     db: Arc<PgPool>,
-    db_read: Arc<PgPool>,
-    service_name: String,
     tls_acceptor: Option<TlsAcceptor>,
     durability: Durability,
     max_connections: u32,
+    shutdown_token: mazbri_service::CancellationToken,
 ) -> Result<()> {
     let worker_config = durability.worker.clone();
     info!(
         "Starting tarpc billing server on {} (max connections: {})",
         addr, max_connections
     );
-    let billing_service = Arc::new(BillingService::with_pgpools(
-        db.clone(),
-        db_read,
-        BillingServiceConfig::default(),
-    ));
     let node_id = hostname::get().map_or_else(
         |_| "unknown".to_string(),
         |h| h.to_string_lossy().to_string(),
@@ -53,31 +45,16 @@ pub async fn serve(
         worker_node_id: node_id,
     }
     .sanitized();
-    let worker = if worker_config.enabled {
-        let worker =
-            ChargeWorker::with_config((*db).clone(), billing_service.clone(), queue_config.clone());
-        worker.start().await;
-        info!(
-            batch_size = queue_config.batch_size,
-            max_concurrency = queue_config.max_concurrency,
-            worker_loops = queue_config.worker_loops,
-            idle_poll_ms = queue_config.idle_poll_ms,
-            "ChargeWorker started (draining legacy usage_charge_queue)"
-        );
-        Some(worker)
-    } else {
-        info!("ChargeWorker disabled by configuration");
-        None
-    };
     let usage_outbox_worker = if worker_config.enabled {
-        let worker = UsageOutboxWorker::with_config((*db).clone(), queue_config.clone());
+        let batch_size = queue_config.batch_size;
+        let max_concurrency = queue_config.max_concurrency;
+        let worker_loops = queue_config.worker_loops;
+        let idle_poll_ms = queue_config.idle_poll_ms;
+        let worker = UsageOutboxWorker::with_config((*db).clone(), queue_config);
         worker.start().await;
         info!(
-            batch_size = queue_config.batch_size,
-            max_concurrency = queue_config.max_concurrency,
-            worker_loops = queue_config.worker_loops,
-            idle_poll_ms = queue_config.idle_poll_ms,
-            "UsageOutboxWorker started"
+            batch_size,
+            max_concurrency, worker_loops, idle_poll_ms, "UsageOutboxWorker started"
         );
         Some(worker)
     } else {
@@ -85,12 +62,13 @@ pub async fn serve(
         None
     };
     let (bg_shutdown_tx, bg_tasks) = spawn_durability_tasks(&durability, &db)?;
-    let service = BillingTarpcService::new(service_name, billing_service);
+    let service = BillingTarpcService::new();
     mazbri_service::run_tarpc_server!(
         addr,
         service,
         tls_acceptor,
         max_connections,
+        shutdown_token,
         |svc: BillingTarpcService, ch| {
             mazbri_core::tarpc_middleware::trace::execute_traced(ch, svc.serve())
         }
@@ -102,9 +80,6 @@ pub async fn serve(
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), t).await;
     }
     if let Some(w) = usage_outbox_worker {
-        w.stop().await;
-    }
-    if let Some(w) = worker {
         w.stop().await;
     }
     info!("计费服务关闭完成");

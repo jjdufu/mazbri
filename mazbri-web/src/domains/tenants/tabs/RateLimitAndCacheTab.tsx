@@ -74,17 +74,21 @@ type IssueCommandKind = "deny" | "quota" | "refresh";
 type CacheScopeKind = "isolated" | "shared";
 
 const BYTES_PER_MB = 1_048_576;
-const MAX_CACHE_SIZE_BYTES = 2_147_483_647;
+const MAX_CACHE_SIZE_MB = 1_048_576; // 1 TiB (aligned with BIGINT storage)
 
 function bytesToMb(bytes: number): number {
-  return Math.min(2047, Math.max(1, Math.round(bytes / BYTES_PER_MB)));
+  return Math.min(
+    MAX_CACHE_SIZE_MB,
+    Math.max(1, Math.round(bytes / BYTES_PER_MB)),
+  );
 }
 
 function mbToBytes(mb: number): number {
-  return Math.min(
-    MAX_CACHE_SIZE_BYTES,
-    Math.max(1, Math.round(Number.isFinite(mb) ? mb : 100)) * BYTES_PER_MB,
+  const clampedMb = Math.min(
+    MAX_CACHE_SIZE_MB,
+    Math.max(1, Math.round(Number.isFinite(mb) ? mb : 100)),
   );
+  return clampedMb * BYTES_PER_MB;
 }
 
 export function RateLimitAndCacheTab({
@@ -123,7 +127,6 @@ export function RateLimitAndCacheTab({
   const [cacheUpdatedAt, setCacheUpdatedAt] = useState<string | undefined>(
     undefined,
   );
-  const [warmupKeys, setWarmupKeys] = useState<string[]>([]);
   const [cacheOverrides, setCacheOverrides] = useState<
     Array<{ path: string; ttl: number }>
   >([]);
@@ -179,7 +182,6 @@ export function RateLimitAndCacheTab({
     setCacheSizeMb(bytesToMb(res.max_cache_size ?? 100 * BYTES_PER_MB));
     setTenantIsolated(res.tenant_isolated ?? true);
     setCacheUpdatedAt(res.updated_at);
-    setWarmupKeys([...(res.warmup_keys ?? [])]);
     setCacheOverrides(
       Object.entries(res.api_ttl ?? {}).map(([path, ttl]) => ({
         path,
@@ -255,7 +257,6 @@ export function RateLimitAndCacheTab({
       cacheBaseline?.max_cache_size ?? 100 * BYTES_PER_MB,
     );
     const baseIsolated = cacheBaseline?.tenant_isolated ?? true;
-    const baseWarmup = [...(cacheBaseline?.warmup_keys ?? [])];
     const baseOverrides = Object.entries(cacheBaseline?.api_ttl ?? {}).map(
       ([path, ttl]) => ({ path, ttl: Number(ttl) || 0 }),
     );
@@ -272,7 +273,6 @@ export function RateLimitAndCacheTab({
       tenantIsolated,
       defaultTtl,
       cacheSizeMb,
-      warmupKeys,
       cacheOverrides,
     };
     const baseSnap = {
@@ -287,7 +287,6 @@ export function RateLimitAndCacheTab({
       tenantIsolated: baseIsolated,
       defaultTtl: baseTtl,
       cacheSizeMb: baseSizeMb,
-      warmupKeys: baseWarmup,
       cacheOverrides: baseOverrides,
     };
     return JSON.stringify(curSnap) !== JSON.stringify(baseSnap);
@@ -305,7 +304,6 @@ export function RateLimitAndCacheTab({
     tenantIsolated,
     defaultTtl,
     cacheSizeMb,
-    warmupKeys,
     cacheOverrides,
   ]);
 
@@ -409,21 +407,19 @@ export function RateLimitAndCacheTab({
         api_ttl[trimmed] = item.ttl;
       }
     }
-    const cleanedWarmup = warmupKeys.map((k) => k.trim()).filter(Boolean);
-
     setSaving(true);
+    let step: "ratelimit" | "cache" = "ratelimit";
     try {
       const savedRl = await updateTenantRateLimitConfig(tenantCode, rlPayload);
       applyRateLimit(savedRl);
 
+      step = "cache";
       const savedCache = await updateTenantCacheConfig(tenantCode, {
         enabled: cacheEnabled,
         default_ttl: defaultTtl,
         max_cache_size: mbToBytes(cacheSizeMb),
         tenant_isolated: tenantIsolated,
         api_ttl,
-        warmup_enabled: cleanedWarmup.length > 0,
-        warmup_keys: cleanedWarmup,
         expected_updated_at: cacheUpdatedAt,
       });
       if (savedCache) applyCacheConfig(savedCache);
@@ -433,9 +429,15 @@ export function RateLimitAndCacheTab({
       if (isMfaStepUpCancelled(error)) return;
       if (error instanceof HttpError && error.code === 409) {
         try {
-          const latest = await fetchTenantRateLimitConfig(tenantCode);
-          applyRateLimit(latest);
-          setConflictText(summarizeRateLimitConflict(rlPayload, latest));
+          if (step === "ratelimit") {
+            const latest = await fetchTenantRateLimitConfig(tenantCode);
+            applyRateLimit(latest);
+            setConflictText(summarizeRateLimitConflict(rlPayload, latest));
+          } else {
+            const latestCache = await fetchTenantCacheConfig(tenantCode);
+            if (latestCache) applyCacheConfig(latestCache);
+            setConflictText(t("tenant.cachePolicy.conflictRefreshed"));
+          }
         } catch {
           // ignore secondary fetch error
         }
@@ -890,7 +892,7 @@ export function RateLimitAndCacheTab({
                 value={cacheSizeMb}
                 onChange={setCacheSizeMb}
                 min={1}
-                max={2047}
+                max={MAX_CACHE_SIZE_MB}
                 step={64}
                 disabled={!cacheEnabled || !canWrite}
                 className="w-36"
@@ -1002,82 +1004,6 @@ export function RateLimitAndCacheTab({
                         </IconButton>
                       ) : (
                         <span />
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </DetailSection>
-
-          {/* Data Warmup */}
-          <DetailSection
-            divider
-            testId="tenant-cache-warmup-section"
-            title={
-              <span className="inline-flex items-center gap-1.5">
-                <span>{t("tenant.cachePolicy.warmupList")}</span>
-                {warmupKeys.length > 0 && (
-                  <Badge variant="neutral">{warmupKeys.length}</Badge>
-                )}
-              </span>
-            }
-            info={t("tenant.cachePolicy.warmupHint")}
-            extra={
-              canWrite && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={!cacheEnabled}
-                  onClick={() => setWarmupKeys((prev) => [...prev, ""])}
-                >
-                  <Plus className="h-3 w-3" />
-                  {t("tenant.cachePolicy.newWarmupKeyPlaceholder")}
-                </Button>
-              )
-            }
-          >
-            <div
-              className={cn(
-                "transition-opacity",
-                (!cacheEnabled || !canWrite) && "opacity-50",
-              )}
-            >
-              {warmupKeys.length === 0 ? (
-                <div className="text-xs text-muted-foreground">
-                  {t("common.feedback.noData")}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {warmupKeys.map((val, idx) => (
-                    <div key={idx} className="flex items-center gap-2">
-                      <Input
-                        value={val}
-                        disabled={!cacheEnabled || !canWrite}
-                        onChange={(e) =>
-                          setWarmupKeys((prev) =>
-                            prev.map((k, i) => (i === idx ? e.target.value : k)),
-                          )
-                        }
-                        placeholder={t("tenant.cachePolicy.fields.warmupKeys")}
-                        aria-label={t("tenant.cachePolicy.fields.warmupKeys")}
-                        className="font-mono-tech"
-                      />
-                      {canWrite && (
-                        <IconButton
-                          size="sm"
-                          disabled={!cacheEnabled}
-                          aria-label={t("common.actions.delete")}
-                          onClick={() =>
-                            setWarmupKeys((prev) =>
-                              prev.filter((_, i) => i !== idx),
-                            )
-                          }
-                          className="text-danger-fg hover:text-danger-fg"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </IconButton>
                       )}
                     </div>
                   ))}

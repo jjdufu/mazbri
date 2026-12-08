@@ -23,6 +23,8 @@ pub struct AdminBriefRow {
     pub id: uuid::Uuid,
     pub username: String,
     pub role: String,
+    #[serde(skip_serializing)]
+    pub password_hash: String,
 }
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct AdminRoleRow {
@@ -191,10 +193,12 @@ pub async fn find_brief_by_id(
     pool: &PgPool,
     id: uuid::Uuid,
 ) -> Result<Option<AdminBriefRow>, sqlx::Error> {
-    sqlx::query_as::<_, AdminBriefRow>("SELECT id, username, role FROM admin_users WHERE id = $1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
+    sqlx::query_as::<_, AdminBriefRow>(
+        "SELECT id, username, role, password_hash FROM admin_users WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
 }
 /// # Errors
 ///

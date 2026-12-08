@@ -3,7 +3,9 @@ use super::{
     NOT_FOUND_MESSAGE, VALIDATION_ERROR_MESSAGE, is_core_protected_config, log_config_error,
 };
 use crate::config_center::ConfigError;
-use crate::config_center::models::{CreateConfigRequest, UpdateConfigRequest};
+use crate::config_center::models::{
+    BatchUpsertConfigRequest, CreateConfigRequest, UpdateConfigRequest,
+};
 use crate::handlers::helpers::request_context;
 use axum::{
     Json,
@@ -253,6 +255,86 @@ pub async fn upsert_config(
             .await
         }
         Err(e) => upsert_internal_error("config_upsert_lookup_failed", &request_context, &e),
+    }
+}
+
+pub async fn batch_upsert_configs(
+    State(state): State<ConfigState>,
+    headers: HeaderMap,
+    Json(req): Json<BatchUpsertConfigRequest>,
+) -> Response {
+    let request_context = request_context(&headers);
+    if req.items.is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": mazbri_core::error_codes::VALIDATION_ERROR,
+                "message": "批量导入条目不能为空",
+            })),
+        )
+            .into_response();
+    }
+    let mut errors = Vec::new();
+    let mut seen = std::collections::HashSet::with_capacity(req.items.len());
+    for item in &req.items {
+        let svc = item.service_name.trim();
+        if !seen.insert(svc.to_string()) {
+            errors.push(format!("{svc}.toml: 重复的服务配置条目"));
+            continue;
+        }
+        if let Err(e) = mazbri_core::validate_config_entry_name(svc) {
+            errors.push(format!("{svc}.toml: {e}"));
+            continue;
+        }
+        if item.content.trim_start().starts_with("enc:") {
+            errors.push(format!("{svc}.toml: 禁止提交裸密文前缀 enc:"));
+            continue;
+        }
+        if let Err(errs) = validate_service_config(&item.content) {
+            let details = errs
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            errors.push(format!("{svc}.toml: {details}"));
+        }
+    }
+    if !errors.is_empty() {
+        let message = errors.join("；");
+        log_config_error(
+            "config_batch_upsert_validation_failed",
+            mazbri_core::error_codes::VALIDATION_ERROR,
+            &request_context.request_id,
+            &request_context.trace_id,
+            &message,
+        );
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": mazbri_core::error_codes::VALIDATION_ERROR,
+                "message": message,
+                "errors": errors,
+            })),
+        )
+            .into_response();
+    }
+    match state
+        .repo
+        .batch_upsert_tx(&req.items, &req.updated_by)
+        .await
+    {
+        Ok(res) => {
+            info!(
+                imported = res.imported,
+                skipped = res.skipped,
+                updated_by = %req.updated_by,
+                request_id = %request_context.request_id,
+                trace_id = %request_context.trace_id,
+                "单事务批量 Upsert 配置完成"
+            );
+            (StatusCode::OK, Json(res)).into_response()
+        }
+        Err(e) => upsert_internal_error("config_batch_upsert_failed", &request_context, &e),
     }
 }
 

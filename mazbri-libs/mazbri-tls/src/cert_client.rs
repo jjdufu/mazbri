@@ -26,6 +26,10 @@ pub struct CertificateResponse {
     pub ca_cert_pem: String,
     #[serde(default)]
     pub status: Option<String>,
+    #[serde(default)]
+    pub renewal_threshold_days: Option<i64>,
+    #[serde(default)]
+    pub auto_renewal_enabled: Option<bool>,
 }
 
 impl std::fmt::Debug for CertificateResponse {

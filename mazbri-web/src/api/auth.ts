@@ -16,7 +16,6 @@ import type {
 } from "@/types/api";
 import { API_BASE_PATH, API_PATHS } from "@/config/api";
 const AUTH_PATH = `${API_BASE_PATH}${API_PATHS.AUTH}`;
-export { refreshAccessToken as refreshAdminSession } from "@/utils/http";
 export interface LoginParams {
   username: string;
   password: string;
@@ -28,14 +27,12 @@ export function fetchLogin(params: LoginParams, signal?: AbortSignal) {
     signal,
   });
 }
-export const login = fetchLogin;
 export function fetchGetUserInfo(signal?: AbortSignal): Promise<AdminUser> {
   return request.get<AdminUser>({
     url: `${AUTH_PATH}/me`,
     signal,
   });
 }
-export const getCurrentUser = fetchGetUserInfo;
 export function firstLoginChangePassword(
   data: FirstLoginChangePasswordRequest,
   tempToken?: string,

@@ -73,6 +73,7 @@ async fn main() -> Result<()> {
             audit_enabled,
             audit_sink,
             runtime.ctx.config.server.max_connections,
+            runtime.shutdown_token(),
         );
         let server_future = async move {
             let result = serve.await;
@@ -81,7 +82,7 @@ async fn main() -> Result<()> {
             }
             result
         };
-        Ok(runtime.into_output(admin_state, server_future))
+        Ok(runtime.into_graceful_output(admin_state, server_future))
     })
     .await
 }

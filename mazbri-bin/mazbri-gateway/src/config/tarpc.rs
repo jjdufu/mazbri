@@ -33,8 +33,6 @@ pub struct CircuitBreakerCacheConfig {
     pub success_threshold: u32,
     #[serde(default = "default_cooldown_secs")]
     pub cooldown_secs: u64,
-    #[serde(default = "default_request_timeout_secs")]
-    pub request_timeout_secs: u64,
 }
 fn default_max_cache_size() -> usize {
     10_000
@@ -48,9 +46,6 @@ fn default_success_threshold() -> u32 {
 fn default_cooldown_secs() -> u64 {
     30
 }
-fn default_request_timeout_secs() -> u64 {
-    30
-}
 impl Default for CircuitBreakerCacheConfig {
     fn default() -> Self {
         Self {
@@ -58,7 +53,6 @@ impl Default for CircuitBreakerCacheConfig {
             failure_threshold: default_failure_threshold(),
             success_threshold: default_success_threshold(),
             cooldown_secs: default_cooldown_secs(),
-            request_timeout_secs: default_request_timeout_secs(),
         }
     }
 }

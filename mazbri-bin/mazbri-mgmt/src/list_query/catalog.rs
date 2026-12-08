@@ -945,7 +945,7 @@ const CONFIG_CENTER_FIELDS: &[FilterFieldDef] = &[
     FilterFieldDef {
         field: "service_name",
         value_type: FilterValueType::String,
-        ops: STRING_OPS,
+        ops: &[FilterOp::Eq, FilterOp::Contains],
         in_q: true,
         requires_time_window: false,
         sql_expr: "service_name",
@@ -953,7 +953,7 @@ const CONFIG_CENTER_FIELDS: &[FilterFieldDef] = &[
     FilterFieldDef {
         field: "updated_by",
         value_type: FilterValueType::String,
-        ops: STRING_OPS,
+        ops: &[FilterOp::Contains],
         in_q: true,
         requires_time_window: false,
         sql_expr: "updated_by",
@@ -961,7 +961,7 @@ const CONFIG_CENTER_FIELDS: &[FilterFieldDef] = &[
     FilterFieldDef {
         field: "updated_at",
         value_type: FilterValueType::Datetime,
-        ops: DATETIME_OPS,
+        ops: &[FilterOp::Gte, FilterOp::Lte, FilterOp::Between],
         in_q: false,
         requires_time_window: false,
         sql_expr: "updated_at",

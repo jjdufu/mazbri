@@ -457,31 +457,33 @@ impl MazbriBypassServiceImpl {
             channel_id = %req.channel_id
         );
         let trace_context = bypass_trace_context(&req, &span);
-        let (outcome, spec) = async {
-            match self.resolve_egress_spec(&req.egress_spec_hash, &req.egress_spec_json) {
-                Ok(spec) => {
-                    let out = self.execute_once(&req, &spec, mode, options).await;
-                    (out, Some(spec))
-                }
-                Err(error) => (OnceOutcome::error(error), None),
+        let trace_id = trace_context.trace_id.to_string();
+        let outcome = async {
+            let (outcome, spec) =
+                match self.resolve_egress_spec(&req.egress_spec_hash, &req.egress_spec_json) {
+                    Ok(spec) => {
+                        let out = self.execute_once(&req, &spec, mode, options).await;
+                        (out, Some(spec))
+                    }
+                    Err(error) => (OnceOutcome::error(error), None),
+                };
+            if outcome.response.error.starts_with(CONFIG_CACHE_MISS_PREFIX) {
+                emit_config_cache_miss(&req, &trace_context, &outcome.response.error);
+                return outcome;
             }
+            let duration_us = mazbri_core::num::micros_u64(start_time.elapsed());
+            let snapshot = self.capture_log_snapshot(
+                req,
+                trace_context,
+                spec.as_deref(),
+                &outcome.response,
+                duration_us,
+            );
+            self.enqueue_log_snapshot(snapshot);
+            outcome
         }
         .instrument(span)
         .await;
-        let trace_id = trace_context.trace_id.to_string();
-        if outcome.response.error.starts_with(CONFIG_CACHE_MISS_PREFIX) {
-            emit_config_cache_miss(&req, &trace_context, &outcome.response.error);
-            return (outcome, trace_id);
-        }
-        let duration_us = mazbri_core::num::micros_u64(start_time.elapsed());
-        let snapshot = self.capture_log_snapshot(
-            req,
-            trace_context,
-            spec.as_deref(),
-            &outcome.response,
-            duration_us,
-        );
-        self.enqueue_log_snapshot(snapshot);
         (outcome, trace_id)
     }
 
@@ -575,16 +577,7 @@ impl MazbriBypassServiceImpl {
         let collect_probe_meta = options.collect_trace;
         let input =
             build_invoke_input(req, spec, cached_supplier, payload, artifact, mode, options);
-        let mut result = {
-            let span = tracing::info_span!(
-                "upstream.http",
-                request_id = %req.request_id,
-                attempt_order = i64::from(req.attempt_order),
-                channel_id = %req.channel_id,
-                adapter = %spec.adapter,
-            );
-            self.engine.invoke(input).instrument(span).await
-        };
+        let mut result = self.engine.invoke(input).await;
         let duration = start_time.elapsed().as_secs_f64();
         let retries = InternalRetries::of(&result);
         let trace_stages = if collect_probe_meta {

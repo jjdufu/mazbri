@@ -2,14 +2,11 @@ import type { BillingFailuresQuery, OpsRange } from "@/types/api/billing-ops";
 
 export type PipelineStageI18nKey =
   | "ops.billing.stages.outbox"
-  | "ops.billing.stages.queue"
   | "ops.billing.stages.ledger";
 
 const STAGE_KEY_MAP: Record<string, PipelineStageI18nKey> = {
   outbox: "ops.billing.stages.outbox",
   usage_outbox: "ops.billing.stages.outbox",
-  queue: "ops.billing.stages.queue",
-  usage_charge_queue: "ops.billing.stages.queue",
   ledger: "ops.billing.stages.ledger",
   ledger_entries: "ops.billing.stages.ledger",
 };

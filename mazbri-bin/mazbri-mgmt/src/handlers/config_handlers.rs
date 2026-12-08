@@ -82,58 +82,6 @@ pub async fn update_ratelimit_config(
         }
     }
 }
-pub async fn get_global_ratelimit_settings(
-    State(state): State<AppState>,
-) -> axum::response::Response {
-    match svc::get_global_ratelimit_settings(&state.db, &state.ratelimit_db).await {
-        Ok(data) => ApiResponse::ok(data).into_response(),
-        Err(e) => {
-            error!(error = %e, "Config operation failed");
-            ApiError::internal(e).into_response()
-        }
-    }
-}
-pub async fn delete_ratelimit_config(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
-    Extension(claims): Extension<AdminClaims>,
-    headers: HeaderMap,
-    Path(code): Path<String>,
-) -> axum::response::Response {
-    if !can_manage_tenants(&claims) {
-        return ApiResponse::err(StatusCode::FORBIDDEN, "Insufficient permissions");
-    }
-    let Ok(operator_id) = uuid::Uuid::parse_str(&claims.user_id) else {
-        return ApiResponse::err(StatusCode::BAD_REQUEST, "Invalid operator ID format");
-    };
-    let tenant_id = match crate::services::tenant::resolve_tenant_id(&state.db, &code).await {
-        Ok(uuid) => uuid,
-        Err(e) => return e.into_response(),
-    };
-    match svc::delete_ratelimit_config(&state.ratelimit_db, tenant_id).await {
-        Ok(true) => {
-            let client_ip = extract_client_ip(&headers, Some(addr));
-            state.audit.log(create_audit_log(
-                operator_id,
-                AuditAction::TenantRateLimitDelete,
-                AuditResourceType::Tenant,
-                tenant_id.to_string(),
-                Some(serde_json::json!({ "tenant_code" : code, "tenant_id" : tenant_id })),
-                client_ip,
-            ));
-            ApiResponse::ok(serde_json::json!({ "message" : "Rate limit configuration deleted" }))
-                .into_response()
-        }
-        Ok(false) => ApiResponse::err(
-            StatusCode::NOT_FOUND,
-            "No rate limit configuration found for this tenant",
-        ),
-        Err(e) => {
-            error!(error = %e, "Config operation failed");
-            ApiError::internal(e).into_response()
-        }
-    }
-}
 pub async fn get_cache_config(
     State(state): State<AppState>,
     Path(code): Path<String>,
@@ -186,9 +134,7 @@ pub async fn update_cache_config(
                     { "tenant_code" : code, "tenant_id" : tenant_id, "enabled" :
                     payload.enabled, "default_ttl" : payload.default_ttl,
                     "max_cache_size" : payload.max_cache_size, "api_ttl" :
-                    &payload.api_ttl, "tenant_isolated" : payload
-                    .tenant_isolated, "warmup_enabled" : payload
-                    .warmup_enabled, "warmup_keys" : &payload.warmup_keys,
+                    &payload.api_ttl, "tenant_isolated" : payload.tenant_isolated,
                     "expected_updated_at" : payload.expected_updated_at }
                 )),
                 client_ip,

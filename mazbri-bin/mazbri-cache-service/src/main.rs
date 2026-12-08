@@ -45,16 +45,17 @@ async fn main() -> Result<()> {
             .await
             .map_err(|error| anyhow::anyhow!("Failed to connect to Redis: {error}"))?;
         tracing::info!("tarpc server listening on {} (mTLS mandatory)", addr);
-        let server_future = server::serve(
+        let server_future = server::serve(server::CacheServeOptions {
             addr,
             db,
             platform_watch,
             cache_config,
             redis,
-            Some(runtime.ctx.tls_acceptor.clone()),
-            runtime.ctx.config.server.max_connections,
-        );
-        Ok(runtime.into_output(admin_state, server_future))
+            tls_acceptor: Some(runtime.ctx.tls_acceptor.clone()),
+            max_connections: runtime.ctx.config.server.max_connections,
+            shutdown_token: runtime.shutdown_token(),
+        });
+        Ok(runtime.into_graceful_output(admin_state, server_future))
     })
     .await
 }

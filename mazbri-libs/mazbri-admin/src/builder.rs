@@ -13,18 +13,12 @@ type StatefulReadinessCheck = Arc<
     dyn Fn(Arc<AdminState>) -> Pin<Box<dyn Future<Output = ReadinessResult> + Send>> + Send + Sync,
 >;
 
-enum ReadinessSource {
-    Stateless(BoxedReadinessCheck),
-    WithState(StatefulReadinessCheck),
-}
-
 pub struct AdminServerBuilder {
     config: AdminConfig,
     listen_override: Option<(IpAddr, u16)>,
     service_name: String,
     registry: Option<Arc<Registry>>,
-    health_check: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    readiness_source: Option<ReadinessSource>,
+    readiness_check: Option<StatefulReadinessCheck>,
 }
 impl AdminServerBuilder {
     pub fn new(service_name: impl Into<String>, port: u16) -> Self {
@@ -40,8 +34,7 @@ impl AdminServerBuilder {
             listen_override: None,
             service_name: service_name.into(),
             registry: None,
-            health_check: None,
-            readiness_source: None,
+            readiness_check: None,
         }
     }
     #[must_use]
@@ -58,27 +51,23 @@ impl AdminServerBuilder {
         self
     }
     #[must_use]
+    pub fn health_path(mut self, path: impl Into<String>) -> Self {
+        self.config.health_path = path.into();
+        self
+    }
+    #[must_use]
+    pub fn ready_path(mut self, path: impl Into<String>) -> Self {
+        self.config.ready_path = path.into();
+        self
+    }
+    #[must_use]
+    pub fn metrics_path(mut self, path: impl Into<String>) -> Self {
+        self.config.metrics_path = path.into();
+        self
+    }
+    #[must_use]
     pub fn registry(mut self, registry: Arc<Registry>) -> Self {
         self.registry = Some(registry);
-        self
-    }
-    #[must_use]
-    pub fn health_check<F>(mut self, check: F) -> Self
-    where
-        F: Fn() -> bool + Send + Sync + 'static,
-    {
-        self.health_check = Some(Arc::new(check));
-        self
-    }
-    #[must_use]
-    pub fn readiness_check<F, Fut>(mut self, check: F) -> Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = ReadinessResult> + Send + 'static,
-    {
-        self.readiness_source = Some(ReadinessSource::Stateless(Arc::new(move || {
-            Box::pin(check())
-        })));
         self
     }
     #[must_use]
@@ -87,9 +76,7 @@ impl AdminServerBuilder {
         F: Fn(Arc<AdminState>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ReadinessResult> + Send + 'static,
     {
-        self.readiness_source = Some(ReadinessSource::WithState(Arc::new(move |state| {
-            Box::pin(check(state))
-        })));
+        self.readiness_check = Some(Arc::new(move |state| Box::pin(check(state))));
         self
     }
     ///
@@ -102,13 +89,12 @@ impl AdminServerBuilder {
             None => self.config.socket_addr()?,
         };
         let registry = self.registry.unwrap_or_else(|| Arc::new(Registry::new()));
-        let health_check = self.health_check.unwrap_or_else(|| Arc::new(|| true));
-        let readiness_source = self.readiness_source;
+        let health_check: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
+        let readiness_source = self.readiness_check;
         let service_name = self.service_name;
         let state = Arc::new_cyclic(|weak_state| {
             let readiness_check: BoxedReadinessCheck = match readiness_source {
-                Some(ReadinessSource::Stateless(check)) => check,
-                Some(ReadinessSource::WithState(check)) => {
+                Some(check) => {
                     let weak = weak_state.clone();
                     Arc::new(move || {
                         if let Some(st) = weak.upgrade() {

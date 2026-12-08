@@ -366,8 +366,6 @@ fn build_route_map(rows: Vec<RouteSourceRow>) -> anyhow::Result<RouteMapPair> {
             supplier_code: row.supplier_code,
             supplier_name: row.supplier_name,
             supplier_upstream_url: row.supplier_upstream_url,
-            supplier_config: row.supplier_config,
-            channel_config: row.channel_config,
             path_prefix: row.path_prefix,
             switch_condition,
             order: u32::saturating_from(row.channel_order.max(0)),

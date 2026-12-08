@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::str::FromStr;
-use tracing::{debug, error};
+use tracing::debug;
 use uuid::Uuid;
 const fn default_limit() -> u32 {
     20
@@ -69,6 +69,8 @@ pub struct GenerateBillRequest {
     pub upstream_scope_id: Option<String>,
     pub period_start: DateTime<Utc>,
     pub period_end: DateTime<Utc>,
+    #[serde(default)]
+    pub force_ignore_discrepancies: bool,
 }
 /// # Errors
 ///
@@ -237,82 +239,6 @@ pub async fn list_accounts(
     .await?;
     Ok(ApiResponse::ok(result).into_response())
 }
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn create_adjustment(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
-    Extension(claims): Extension<AdminClaims>,
-    headers: HeaderMap,
-    Json(payload): Json<AdjustmentRequest>,
-) -> Result<axum::response::Response, svc::BillingError> {
-    if !is_business_admin(&claims) {
-        return Ok(ApiResponse::err(
-            axum::http::StatusCode::FORBIDDEN,
-            "Only super administrators or administrators can create adjustments",
-        )
-        .into_response());
-    }
-    if let Err(response) = require_category(&state, &claims, Category::Finance).await {
-        return Ok(*response);
-    }
-    let amount_text = payload.amount.to_string();
-    let direction = payload.direction.clone();
-    let description = payload.description.clone();
-    let Ok(operator_id) = uuid::Uuid::parse_str(&claims.user_id) else {
-        return Ok(ApiResponse::err(
-            axum::http::StatusCode::BAD_REQUEST,
-            "Invalid operator ID format",
-        )
-        .into_response());
-    };
-    let client_ip = extract_client_ip(&headers, Some(addr));
-    let transaction_id = state
-        .billing_service
-        .create_adjustment(
-            payload.tenant_id,
-            payload.amount,
-            &payload.direction,
-            &payload.description,
-        )
-        .await
-        .map_err(|e| match e {
-            mazbri_billing::BillingError::AccountNotFound(id) => {
-                svc::BillingError::AccountNotFound(id)
-            }
-            mazbri_billing::BillingError::InsufficientBalance { .. } => {
-                svc::BillingError::InsufficientBalance(e.to_string())
-            }
-            mazbri_billing::BillingError::InvalidAmount(msg)
-            | mazbri_billing::BillingError::InvalidConfig(msg) => {
-                svc::BillingError::Validation(msg)
-            }
-            other => {
-                error!("Adjustment failed: {}", other);
-                svc::BillingError::Database
-            }
-        })?;
-    crate::services::billing::invalidate_tenant_balance_cache(&state.redis, payload.tenant_id)
-        .await;
-    state.audit.log(create_audit_log(
-        operator_id,
-        AuditAction::AccountAdjustment,
-        AuditResourceType::Account,
-        payload.tenant_id.to_string(),
-        Some(serde_json::json!(
-            { "tenant_id" : payload.tenant_id, "amount" : amount_text,
-            "direction" : direction, "description" : description,
-            "transaction_id" : transaction_id }
-        )),
-        client_ip,
-    ));
-    Ok(ApiResponse::ok(serde_json::json!(
-        { "transaction_id" : transaction_id, "message" :
-        "Adjustment successful" }
-    ))
-    .into_response())
-}
 fn bad_request(message: &str) -> axum::response::Response {
     ApiResponse::err(axum::http::StatusCode::BAD_REQUEST, message).into_response()
 }
@@ -407,6 +333,42 @@ async fn generate_upstream_bill(
     )))
 }
 
+async fn check_open_discrepancies_gate(
+    state: &AppState,
+    period_start: DateTime<Utc>,
+    period_end: DateTime<Utc>,
+    force_ignore_discrepancies: bool,
+) -> Result<Option<axum::response::Response>, svc::BillingError> {
+    if force_ignore_discrepancies {
+        return Ok(None);
+    }
+    let recon_runtime = state.billing_reconciliation_settings.get().await;
+    if !recon_runtime.warn_on_open_discrepancies_before_bill {
+        return Ok(None);
+    }
+    let Some(summary) =
+        svc::open_discrepancy_summary_for_period(&state.billing_db, period_start, period_end)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let response = (
+        axum::http::StatusCode::CONFLICT,
+        axum::Json(serde_json::json!({
+            "error": format!(
+                "账期 {} 至 {} 存在 {} 条未解决对账差异，请确认后继续出账",
+                summary.from, summary.to, summary.count
+            ),
+            "code": "OPEN_DISCREPANCIES_CONFIRM_REQUIRED",
+            "discrepancy_count": summary.count,
+            "period_from": summary.from.to_string(),
+            "period_to": summary.to.to_string(),
+        })),
+    )
+        .into_response();
+    Ok(Some(response))
+}
+
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -438,12 +400,34 @@ pub async fn generate_bill(
     let bill_kind = payload.bill_kind.trim().to_lowercase();
     let period_start = payload.period_start;
     let period_end = payload.period_end;
-    let generated = if bill_kind.is_empty() || bill_kind == "customer" {
+    if period_end <= period_start {
+        return Ok(bad_request("period_end must be after period_start"));
+    }
+    let is_customer = bill_kind.is_empty() || bill_kind == "customer";
+    let is_upstream = bill_kind == "upstream";
+    if !is_customer && !is_upstream {
+        return Ok(bad_request("bill_kind must be customer or upstream"));
+    }
+    if is_customer && non_empty(payload.tenant_code.as_deref()).is_none() {
+        return Ok(bad_request("Customer bill requires tenant_code"));
+    }
+    if is_upstream && let Err(message) = parse_upstream_scope(&payload) {
+        return Ok(bad_request(message));
+    }
+    if let Some(gate_response) = check_open_discrepancies_gate(
+        &state,
+        period_start,
+        period_end,
+        payload.force_ignore_discrepancies,
+    )
+    .await?
+    {
+        return Ok(gate_response);
+    }
+    let generated = if is_customer {
         generate_customer_bill(&state, &payload).await?
-    } else if bill_kind == "upstream" {
-        generate_upstream_bill(&state, &payload).await?
     } else {
-        Err(bad_request("bill_kind must be customer or upstream"))
+        generate_upstream_bill(&state, &payload).await?
     };
     let (bill_id, audit_details) = match generated {
         Ok(generated) => generated,
@@ -1010,6 +994,20 @@ pub async fn generate_bill_async(
             },
             None => None,
         };
+
+        if period_end <= period_start {
+            return Ok(bad_request("period_end must be after period_start"));
+        }
+        if let Some(gate_response) = check_open_discrepancies_gate(
+            &state,
+            period_start,
+            period_end,
+            payload.force_ignore_discrepancies,
+        )
+        .await?
+        {
+            return Ok(gate_response);
+        }
 
         let summary = svc::execute_upstream_billing_job(
             &state.billing_db,

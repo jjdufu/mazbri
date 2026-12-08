@@ -450,9 +450,35 @@ function isGatewayStructuredTrace(
     (c) =>
       PRE_UPSTREAM_STAGES.has(c.span_name) ||
       c.span_name === "upstream" ||
+      c.span_name === "upstream.attempt" ||
+      c.span_name === "check_channel_rate_limit" ||
       c.span_name === "response_cache" ||
       EGRESS_STAGES.has(c.span_name),
   );
+}
+
+function appendAsyncItems(
+  items: JourneyItem[],
+  linkedFrom: TraceDetail["linked_from"],
+  idPrefix: string,
+) {
+  if (linkedFrom.length === 0) return;
+  const groups = new Map<string, TraceDetail["linked_from"]>();
+  for (const link of linkedFrom) {
+    const existing = groups.get(link.service_name);
+    if (existing) existing.push(link);
+    else groups.set(link.service_name, [link]);
+  }
+  for (const [serviceName, links] of groups.entries()) {
+    const first = links[0]!;
+    items.push({
+      type: "async",
+      id: `${idPrefix}-${serviceName}-${first.linked_span_id}`,
+      serviceName,
+      sourceSpanId: first.linked_span_id,
+      links,
+    });
+  }
 }
 
 function buildGenericJourney(detail: TraceDetail): JourneyItem[] {
@@ -500,15 +526,7 @@ function buildGenericJourney(detail: TraceDetail): JourneyItem[] {
   }
   flush();
 
-  if (detail.linked_from.length > 0) {
-    items.push({
-      type: "async",
-      id: "async-billing",
-      serviceName: detail.linked_from[0]!.service_name,
-      sourceSpanId: detail.linked_from[0]!.linked_span_id,
-      links: detail.linked_from,
-    });
-  }
+  appendAsyncItems(items, detail.linked_from, "async");
   return items;
 }
 
@@ -568,6 +586,71 @@ export function buildTraceJourney(detail: TraceDetail): JourneyItem[] {
     });
   };
 
+  const pushUpstreamAttemptCards = (
+    attempts: TraceSpan[],
+    extraSpansByAttemptIndex?: Map<number, TraceSpan[]>,
+  ) => {
+    attempts.forEach((attempt, aIdx) => {
+      const prefixSpans = extraSpansByAttemptIndex?.get(aIdx) ?? [];
+      const attemptSubtree = [
+        ...prefixSpans,
+        ...collectSubtree(attempt, childrenMap),
+      ];
+      const attemptSummary = extractSpanSummary(attempt);
+      const remoteServer = (childrenMap.get(attempt.span_id) ?? []).find(
+        (s) => s.service_name !== attempt.service_name,
+      );
+      const downstreamService = remoteServer?.service_name ?? "mazbri-bypass";
+
+      const wireSpan = attemptSubtree.find((s) => isUpstreamWireSpan(s));
+      const wireSummary = wireSpan
+        ? extractSpanSummary(wireSpan)
+        : attemptSummary;
+      const httpStatus = wireSummary.httpStatus || attemptSummary.httpStatus;
+      const supplier = attemptSummary.supplierCode;
+      const channel = attemptSummary.channelCode;
+
+      const primary =
+        attemptSubtree.find((s) => s.error) ?? wireSpan ?? attempt;
+      const displayDurNs = wireSpan
+        ? wireSpan.duration_ns
+        : remoteServer
+          ? remoteServer.duration_ns
+          : attempt.duration_ns;
+
+      const attemptError = attemptSubtree.some((s) => s.error);
+      const errorSpan = attemptSubtree.find(
+        (s) => s.error && s.status_message,
+      );
+
+      items.push({
+        type: "step",
+        id: `upstream-${seq++}-${attempt.span_id}`,
+        kind: "upstream",
+        titleKey: "upstream",
+        titleSuffix: supplier || undefined,
+        subtitle: channel || undefined,
+        serviceName: wireSpan?.service_name ?? downstreamService,
+        bucket: wireSpan ? "upstream" : "bypass",
+        primarySpanId: primary.span_id,
+        spanIds: attemptSubtree.map((s) => s.span_id),
+        spans: attemptSubtree,
+        durationNs: displayDurNs,
+        sharePct: Math.min(100, (displayDurNs / totalNs) * 100),
+        attemptOrder:
+          attempts.length > 1
+            ? attemptSummary.attemptOrder || String(aIdx + 1)
+            : undefined,
+        httpStatus: httpStatus || undefined,
+        transitReqNs: attempt.transit_req_ns,
+        transitRespNs: attempt.transit_resp_ns,
+        error: attemptError,
+        errorMessage: errorSpan?.status_message || undefined,
+        critical: attemptSubtree.some((s) => s.critical),
+      });
+    });
+  };
+
   let idx = 0;
   let seq = 0;
   while (idx < rootChildren.length) {
@@ -600,7 +683,49 @@ export function buildTraceJourney(detail: TraceDetail): JourneyItem[] {
       continue;
     }
 
-    // 3. Upstream attempts (1 per attempt; failover attempts stack sequentially)
+    // 3a. Flattened top-level upstream.attempt (and interleaved check_channel_rate_limit)
+    if (
+      child.span_name === "upstream.attempt" ||
+      child.span_name === "check_channel_rate_limit"
+    ) {
+      const attempts: TraceSpan[] = [];
+      const extraByIdx = new Map<number, TraceSpan[]>();
+      let pendingChannelRl: TraceSpan[] = [];
+      while (
+        idx < rootChildren.length &&
+        (rootChildren[idx]!.span_name === "upstream.attempt" ||
+          rootChildren[idx]!.span_name === "check_channel_rate_limit")
+      ) {
+        const cur = rootChildren[idx]!;
+        if (cur.span_name === "check_channel_rate_limit") {
+          pendingChannelRl.push(...collectSubtree(cur, childrenMap));
+        } else {
+          if (pendingChannelRl.length > 0) {
+            extraByIdx.set(attempts.length, pendingChannelRl);
+            pendingChannelRl = [];
+          }
+          attempts.push(cur);
+        }
+        idx += 1;
+      }
+      if (attempts.length > 0) {
+        if (pendingChannelRl.length > 0) {
+          const lastIdx = attempts.length - 1;
+          extraByIdx.set(lastIdx, [
+            ...(extraByIdx.get(lastIdx) ?? []),
+            ...pendingChannelRl,
+          ]);
+        }
+        pushUpstreamAttemptCards(attempts, extraByIdx);
+      } else if (pendingChannelRl.length > 0) {
+        pushStageStep(`upstream-${seq++}`, "upstream", pendingChannelRl, {
+          bucket: "gateway",
+        });
+      }
+      continue;
+    }
+
+    // 3b. Legacy upstream wrapper (3-day TTL backwards compatibility)
     if (child.span_name === "upstream") {
       const directKids = childrenMap.get(child.span_id) ?? [];
       const cacheKids = directKids.filter(
@@ -619,62 +744,7 @@ export function buildTraceJourney(detail: TraceDetail): JourneyItem[] {
         (k) => k.span_name === "upstream.attempt",
       );
       if (attempts.length > 0) {
-        attempts.forEach((attempt, aIdx) => {
-          const attemptSubtree = collectSubtree(attempt, childrenMap);
-          const attemptSummary = extractSpanSummary(attempt);
-          const remoteServer = (childrenMap.get(attempt.span_id) ?? []).find(
-            (s) => s.service_name !== attempt.service_name,
-          );
-          const downstreamService =
-            remoteServer?.service_name ?? "mazbri-bypass";
-
-          const wireSpan = attemptSubtree.find((s) => isUpstreamWireSpan(s));
-          const wireSummary = wireSpan
-            ? extractSpanSummary(wireSpan)
-            : attemptSummary;
-          const httpStatus = wireSummary.httpStatus || attemptSummary.httpStatus;
-          const supplier = attemptSummary.supplierCode;
-          const channel = attemptSummary.channelCode;
-
-          const primary =
-            attemptSubtree.find((s) => s.error) ?? wireSpan ?? attempt;
-          const displayDurNs = wireSpan
-            ? wireSpan.duration_ns
-            : remoteServer
-              ? remoteServer.duration_ns
-              : attempt.duration_ns;
-
-          const attemptError = attemptSubtree.some((s) => s.error);
-          const errorSpan = attemptSubtree.find(
-            (s) => s.error && s.status_message,
-          );
-
-          items.push({
-            type: "step",
-            id: `upstream-${seq++}-${attempt.span_id}`,
-            kind: "upstream",
-            titleKey: "upstream",
-            titleSuffix: supplier || undefined,
-            subtitle: channel || undefined,
-            serviceName: wireSpan?.service_name ?? downstreamService,
-            bucket: wireSpan ? "upstream" : "bypass",
-            primarySpanId: primary.span_id,
-            spanIds: attemptSubtree.map((s) => s.span_id),
-            spans: attemptSubtree,
-            durationNs: displayDurNs,
-            sharePct: Math.min(100, (displayDurNs / totalNs) * 100),
-            attemptOrder:
-              attempts.length > 1
-                ? attemptSummary.attemptOrder || String(aIdx + 1)
-                : undefined,
-            httpStatus: httpStatus || undefined,
-            transitReqNs: attempt.transit_req_ns,
-            transitRespNs: attempt.transit_resp_ns,
-            error: attemptError,
-            errorMessage: errorSpan?.status_message || undefined,
-            critical: attemptSubtree.some((s) => s.critical),
-          });
-        });
+        pushUpstreamAttemptCards(attempts);
       } else {
         const subtree = collectSubtree(child, childrenMap);
         pushStageStep(`upstream-${seq++}`, "upstream", subtree, {
@@ -729,17 +799,8 @@ export function buildTraceJourney(detail: TraceDetail): JourneyItem[] {
     idx += 1;
   }
 
-  // 6. Async billing tail
-  if (detail.linked_from.length > 0) {
-    const first = detail.linked_from[0]!;
-    items.push({
-      type: "async",
-      id: `async-${first.linked_span_id}`,
-      serviceName: first.service_name,
-      sourceSpanId: first.linked_span_id,
-      links: detail.linked_from,
-    });
-  }
+  // 6. Async linked tasks (billing / post_response)
+  appendAsyncItems(items, detail.linked_from, "async");
 
   return items;
 }

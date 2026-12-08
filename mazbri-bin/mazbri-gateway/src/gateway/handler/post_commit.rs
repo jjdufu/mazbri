@@ -6,7 +6,7 @@ use crate::gateway::metrics::{
     classify_error_class,
 };
 use crate::gateway::post_response::{
-    PostResponseTaskArgs, UsageChargeContext, spawn_post_response_tasks,
+    PostResponseTaskArgs, UsageChargeContext, is_callback_known_absent, spawn_post_response_tasks,
 };
 use crate::gateway::response::ProxyError;
 use crate::gateway::serializer::{SerializedProxyResponse, serialize_proxy_response};
@@ -30,29 +30,26 @@ pub(super) fn serialize_stage(
     response_error: Option<&str>,
 ) -> Result<SerializedProxyResponse, ProxyError> {
     let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
-    let ser_span = tracing::info_span!(
-        "response_serialize",
-        request_id = %request_id,
-        product_id = %req.product_id,
-        tenant_code = %claims.tenant_code,
-    );
-    let serialized_response = match ser_span.in_scope(|| {
-        serialize_proxy_response(
-            response.status,
-            request_id,
-            &response.body,
-            response_error,
-            response.content_type.as_deref(),
-        )
-    }) {
-        Ok(s) => s,
+    match serialize_proxy_response(
+        response.status,
+        request_id,
+        &response.body,
+        response_error,
+        response.content_type.as_deref(),
+    ) {
+        Ok(s) => Ok(s),
         Err(err) => {
+            let ser_span = tracing::info_span!(
+                "response_serialize",
+                request_id = %request_id,
+                product_id = %req.product_id,
+                tenant_code = %claims.tenant_code,
+            );
+            let _entered = ser_span.enter();
             super::super::stage_log::mark_stage_span_failed(&ser_span, "response_serialize");
-            return Err(err);
+            Err(err)
         }
-    };
-    drop(ser_span);
-    Ok(serialized_response)
+    }
 }
 
 pub(super) fn record_bandwidth(
@@ -125,31 +122,42 @@ pub(super) fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'
         prepare_usage_event(ctx, done, service_total_ms);
     done.timing.billing_enqueue_us =
         mazbri_core::num::micros_u64(billing_enqueue_started.elapsed());
-    spawn_post_response_tasks(
-        ctx.state,
-        PostResponseTaskArgs {
-            request_id: ctx.request_id.to_string(),
-            trace_context: done.trace_context.clone(),
-            tenant_id: done.tenant_uuid,
-            req: req.clone(),
-            request_size: done.request_size,
-            body: fetched.response.body.clone(),
-            status: fetched.response.status,
-            error: done.response_error.clone(),
-            response_bytes: done.serialized.response_bytes,
-            content_type: done.serialized.content_type.clone(),
-            tenant_product_detail: Some(done.tenant_product_detail.clone()),
-            tenant_product_id: done.tenant_product_detail.product_id,
-            interaction_event_id: fetched.interaction_event_id,
-            idempotency_epoch_id: done.idempotency_epoch_id,
-            from_cbpro_fallback: fetched.from_cbpro_fallback,
-            reserved_amount: done.reserved_amount,
-            service_total_ms,
-            upstream_route: fetched.upstream_route.clone(),
-            usage_event,
-            usage_event_produced,
-        },
-    );
+    let needs_callback =
+        !is_callback_known_absent(done.tenant_uuid, done.tenant_product_detail.product_id);
+    let needs_async_billing = usage_event.is_some() && !usage_event_produced;
+    if !needs_callback && !needs_async_billing {
+        let post_started = Instant::now();
+        let reserved_amount = done.balance_guard.take_reserved();
+        if let Some(cache) = ctx.state.balance_cache.as_ref() {
+            if let Some(ev) = usage_event.as_ref() {
+                cache.settle(done.tenant_uuid, reserved_amount, ev.billing_result.amount);
+            } else {
+                cache.release(done.tenant_uuid, reserved_amount);
+            }
+        }
+        done.timing.post_response_us = mazbri_core::num::micros_u64(post_started.elapsed());
+    } else {
+        let reserved_amount = done.balance_guard.take_reserved();
+        spawn_post_response_tasks(
+            ctx.state,
+            PostResponseTaskArgs {
+                request_id: ctx.request_id.to_string(),
+                trace_context: done.trace_context.clone(),
+                tenant_id: done.tenant_uuid,
+                product_code: req.product_id.clone(),
+                body: fetched.response.body.clone(),
+                status: fetched.response.status,
+                error: done.response_error.clone(),
+                response_bytes: done.serialized.response_bytes,
+                content_type: done.serialized.content_type.clone(),
+                tenant_product_id: done.tenant_product_detail.product_id,
+                reserved_amount,
+                upstream_route: fetched.upstream_route.clone(),
+                usage_event,
+                usage_event_produced,
+            },
+        );
+    }
     let timing = &*done.timing;
     let elapsed = timing.started_at.elapsed();
     let duration_us = mazbri_core::num::micros_u64(elapsed);
@@ -165,6 +173,7 @@ pub(super) fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'
     };
     let upstream_service_time_us = raw_wire_us.min(duration_us);
     let internal_us = duration_us.saturating_sub(upstream_service_time_us);
+    record_root_span_timing(timing, upstream_service_time_us);
     let upstream_mode = fetched
         .upstream_route
         .as_ref()
@@ -188,6 +197,26 @@ pub(super) fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'
         },
         billing_fields,
     );
+}
+
+fn record_root_span_timing(timing: &GatewayRequestTiming, upstream_service_time_us: u64) {
+    let root_span = tracing::Span::current();
+    let set_us = |key: &'static str, val: u64| {
+        mazbri_core::trace_spans::set_span_attr(
+            &root_span,
+            key,
+            i64::try_from(val).unwrap_or(i64::MAX),
+        );
+    };
+    set_us("ratelimit_us", timing.ratelimit_us);
+    set_us("nonce_check_us", timing.nonce_check_us);
+    set_us("balance_check_us", timing.balance_check_us);
+    set_us("product_detail_lookup_us", timing.product_detail_lookup_us);
+    set_us("route_match_us", timing.route_match_us);
+    set_us("cache_lookup_us", timing.cache_lookup_us);
+    set_us("billing_enqueue_us", timing.billing_enqueue_us);
+    set_us("post_response_us", timing.post_response_us);
+    set_us("upstream_wire_us", upstream_service_time_us);
 }
 
 fn observe_proxy_histograms(
@@ -238,21 +267,18 @@ fn prepare_usage_event(
             },
         );
     }
-    let enqueue_span = tracing::info_span!("billing.enqueue", product_id = %req.product_id);
-    let built = enqueue_span.in_scope(|| {
-        super::super::post_response::build_usage_event(&UsageChargeContext {
-            request_id: ctx.request_id,
-            tenant_id: done.tenant_uuid,
-            product_detail: Some(done.tenant_product_detail),
-            req,
-            request_size: done.request_size,
-            status: fetched.response.status,
-            response_bytes: done.serialized.response_bytes,
-            service_total_ms,
-            interaction_event_id: fetched.interaction_event_id,
-            idempotency_epoch_id: done.idempotency_epoch_id,
-            from_cbpro_fallback: fetched.from_cbpro_fallback,
-        })
+    let built = super::super::post_response::build_usage_event(&UsageChargeContext {
+        request_id: ctx.request_id,
+        tenant_id: done.tenant_uuid,
+        product_detail: Some(done.tenant_product_detail),
+        req,
+        request_size: done.request_size,
+        status: fetched.response.status,
+        response_bytes: done.serialized.response_bytes,
+        service_total_ms,
+        interaction_event_id: fetched.interaction_event_id,
+        idempotency_epoch_id: done.idempotency_epoch_id,
+        from_cbpro_fallback: fetched.from_cbpro_fallback,
     });
     let (usage_event, billable) = match built {
         Ok(pair) => pair,
@@ -264,7 +290,6 @@ fn prepare_usage_event(
                 error = %err,
                 "Failed to build usage event due to invalid product unit_price"
             );
-            drop(enqueue_span);
             let billing_code =
                 super::super::post_response::billing_code_for_status(fetched.response.status);
             let event_id = done
@@ -284,11 +309,10 @@ fn prepare_usage_event(
         }
     };
     let usage_event_produced = if billable {
-        enqueue_span.in_scope(|| produce_usage_event(ctx, usage_event.clone()))
+        produce_usage_event(ctx, usage_event.clone())
     } else {
         false
     };
-    drop(enqueue_span);
     let billing_fields = AccessBillingFields {
         event_id: usage_event.event_id.to_string(),
         billable,

@@ -44,6 +44,10 @@ pub struct CertificateResponse {
     pub ca_cert_pem: String,
     #[serde(default)]
     pub dns_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal_threshold_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_renewal_enabled: Option<bool>,
 }
 #[derive(Debug, Clone, FromRow)]
 pub struct CertificateSummaryRow {
@@ -159,6 +163,17 @@ pub struct FullCertificateResponse {
     pub issued_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal_threshold_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_renewal_enabled: Option<bool>,
+}
+#[derive(Debug, Clone, FromRow)]
+pub struct DueAutoRenewalCertificate {
+    pub id: Uuid,
+    pub subject: String,
+    pub expires_at: DateTime<Utc>,
+    pub validity_days: i32,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

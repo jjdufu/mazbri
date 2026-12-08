@@ -63,6 +63,12 @@ where
         mut writer: fmt::format::Writer<'_>,
         event: &tracing::Event<'_>,
     ) -> std::fmt::Result {
+        const INIT_CAP: usize = 2048;
+        const MAX_KEEP_CAP: usize = 16 * 1024;
+        thread_local! {
+            static LOG_LINE_BUF: std::cell::RefCell<Option<String>> =
+                std::cell::RefCell::new(Some(String::with_capacity(INIT_CAP)));
+        }
         let ids = ctx
             .event_scope()
             .and_then(|scope| crate::trace_spans::otel_ids_of(scope))
@@ -76,20 +82,40 @@ where
         let Some((trace_id, span_id)) = ids else {
             return self.0.format_event(ctx, writer, event);
         };
-        let mut line = String::with_capacity(512);
-        self.0
-            .format_event(ctx, fmt::format::Writer::new(&mut line), event)?;
-        match line.rfind('}') {
-            Some(end) => {
-                writer.write_str(&line[..end])?;
-                write!(
-                    writer,
-                    ",\"trace_id\":\"{trace_id}\",\"span_id\":\"{span_id}\""
-                )?;
-                writer.write_str(&line[end..])
+        let mut line = LOG_LINE_BUF
+            .with(|slot| slot.borrow_mut().take())
+            .unwrap_or_else(|| String::with_capacity(INIT_CAP));
+        line.clear();
+        let format_res = self
+            .0
+            .format_event(ctx, fmt::format::Writer::new(&mut line), event);
+        let write_res = if format_res.is_ok() {
+            match line.rfind('}') {
+                Some(end) => writer
+                    .write_str(&line[..end])
+                    .and_then(|()| {
+                        write!(
+                            writer,
+                            ",\"trace_id\":\"{trace_id}\",\"span_id\":\"{span_id}\""
+                        )
+                    })
+                    .and_then(|()| writer.write_str(&line[end..])),
+                None => writer.write_str(&line),
             }
-            None => writer.write_str(&line),
+        } else {
+            format_res
+        };
+        line.clear();
+        if line.capacity() > MAX_KEEP_CAP {
+            line.shrink_to(INIT_CAP);
         }
+        LOG_LINE_BUF.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(line);
+            }
+        });
+        write_res
     }
 }
 
@@ -280,13 +306,6 @@ pub fn init_tracing_with_routes(
         _cleanup_shutdown: cleanup_shutdown,
         _otlp: otlp_guard,
     })
-}
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub fn init_tracing(config: &crate::config::TracingConfig) -> anyhow::Result<()> {
-    let _guard = init_tracing_with_service(config, "mazbri")?;
-    Ok(())
 }
 fn resolve_log_instance_id() -> Option<String> {
     resolve_log_instance_id_with(|key| std::env::var(key).ok(), Some(std::process::id()))

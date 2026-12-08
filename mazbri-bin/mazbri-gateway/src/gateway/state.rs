@@ -22,19 +22,15 @@ pub struct GatewayHttpPath(pub String);
 #[derive(Debug, Clone)]
 pub struct GatewayRequestTiming {
     pub started_at: Instant,
-    pub auth_us: u64,
     pub ratelimit_us: u64,
     pub nonce_check_us: u64,
     pub balance_check_us: u64,
-    pub tenant_validation_us: u64,
     pub product_detail_lookup_us: u64,
     /// Pure upstream wire time from bypass / ledger (`upstream_wire_us`); 0 on cache hit.
     pub upstream_us: u64,
     pub post_response_us: u64,
     pub cache_lookup_us: u64,
     pub route_match_us: u64,
-    /// gateway↔bypass RTT minus `upstream_us`.
-    pub bypass_hop_us: u64,
     pub billing_enqueue_us: u64,
     /// Populated by ratelimit middleware for egress bandwidth settle + usage bytes.
     pub bandwidth_prepaid: Option<BandwidthPrepaid>,
@@ -44,17 +40,14 @@ impl GatewayRequestTiming {
     pub fn new(started_at: Instant) -> Self {
         Self {
             started_at,
-            auth_us: 0,
             ratelimit_us: 0,
             nonce_check_us: 0,
             balance_check_us: 0,
-            tenant_validation_us: 0,
             product_detail_lookup_us: 0,
             upstream_us: 0,
             post_response_us: 0,
             cache_lookup_us: 0,
             route_match_us: 0,
-            bypass_hop_us: 0,
             billing_enqueue_us: 0,
             bandwidth_prepaid: None,
         }
@@ -67,6 +60,7 @@ impl GatewayRequestTiming {
             .saturating_add(self.nonce_check_us)
             .saturating_add(self.balance_check_us)
             .saturating_add(self.product_detail_lookup_us)
+            .saturating_add(self.cache_lookup_us)
     }
 }
 pub struct ProxyStateInit<'a> {
@@ -92,7 +86,7 @@ pub struct ProxyState {
     pub service_name: Arc<str>,
     pub product_service: Arc<ProductService>,
     pub cache_policy_lookup: Arc<super::response_cache::TenantCachePolicyLookup>,
-    pub circuit_breakers: moka::sync::Cache<String, Arc<CircuitBreaker>>,
+    pub circuit_breakers: moka::sync::Cache<Arc<str>, Arc<CircuitBreaker>>,
     pub circuit_breaker_config: crate::config::CircuitBreakerCacheConfig,
     pub tarpc_pool: TarpcClientPool,
     pub upstream_http2_pool: UpstreamHttp2ClientPool,

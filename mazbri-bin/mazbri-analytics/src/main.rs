@@ -22,6 +22,9 @@ fn start_admin_server(
     let admin_state = if config.admin.enabled {
         let server = AdminServerBuilder::new(service_name, config.admin.port)
             .bind_addr(&config.admin.bind_addr)
+            .health_path(&config.admin.health_path)
+            .ready_path(&config.admin.ready_path)
+            .metrics_path(&config.admin.metrics_path)
             .registry(Arc::new(REGISTRY.clone()))
             .readiness_check_with_state(|st| async move {
                 if st.is_ready() {
@@ -125,14 +128,19 @@ fn spawn_background_tasks(
 ) -> Result<()> {
     // alerting / anomaly / slo / security 共用一条 mazbri_admin 连接池，避免各建一池
     // 把角色 CONNECTION LIMIT 打满后拖死 mgmt 登录。
-    let admin_pool = if let Some(ref alerting) = config.alerting {
-        Some(mazbri_core::create_lazy_pool(&alerting.database, None)?)
+    let admin_db_cfg = config
+        .admin_database
+        .as_ref()
+        .or_else(|| config.alerting.as_ref().and_then(|a| a.database.as_ref()));
+    let admin_pool = if let Some(db_cfg) = admin_db_cfg {
+        Some(mazbri_core::create_lazy_pool(db_cfg, None)?)
     } else {
         None
     };
     if let (Some(alerting), Some(admin_pool)) = (config.alerting.as_ref(), admin_pool.as_ref()) {
         mazbri_analytics::alerting::spawn(
             alerting,
+            &config.ssrf,
             greptimedb_client.cloned(),
             Arc::clone(clickhouse_client),
             Arc::clone(admin_pool),
@@ -196,6 +204,7 @@ async fn main() -> Result<()> {
     let bootstrap_path = mazbri_core::config::resolve_bootstrap_path_mandatory()?;
     let config: AnalyticsConfig = load_toml(&bootstrap_path)?;
     config.validate()?;
+    config.ssrf.log_startup("mazbri-analytics");
     if config.service_name.name() != ServiceName::Analytics {
         anyhow::bail!(
             "service_name 必须为 {}（当前 {}）",

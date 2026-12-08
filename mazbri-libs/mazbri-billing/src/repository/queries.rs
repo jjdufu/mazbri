@@ -3,10 +3,9 @@ use super::mapping::{
     map_usage_summary,
 };
 use super::transactions;
-use super::{BillingRepository, DeductAndRecordResult, PgBillingRepository};
-use crate::queue::ChargeQueue;
+use super::{BillingRepository, PgBillingRepository};
 use crate::service::{UsageOutboxEvent, UsageRecord};
-use crate::types::{AdjustmentDirection, FencedChargeItem, RecordUsageOutcome};
+use crate::types::{AdjustmentDirection, RecordUsageOutcome};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use mazbri_core::CoreError;
@@ -180,9 +179,8 @@ impl BillingRepository for PgBillingRepository {
     async fn record_usage_and_charge(
         &self,
         record: &UsageRecord,
-        async_queue: Option<&ChargeQueue>,
     ) -> Result<RecordUsageOutcome, CoreError> {
-        transactions::record_usage_and_charge(self, record, async_queue).await
+        transactions::record_usage_and_charge(self, record).await
     }
     async fn insert_usage_outbox(&self, event: &UsageOutboxEvent) -> Result<(), CoreError> {
         outbox_insert_query(event)?
@@ -389,22 +387,6 @@ impl BillingRepository for PgBillingRepository {
         period_end: DateTime<Utc>,
     ) -> Result<Uuid, CoreError> {
         transactions::generate_bill(self, tenant_id, period_start, period_end).await
-    }
-    async fn deduct_and_record(
-        &self,
-        tenant_id: Uuid,
-        account_id: Uuid,
-        item: FencedChargeItem,
-    ) -> Result<DeductAndRecordResult, CoreError> {
-        transactions::deduct_and_record(self, tenant_id, account_id, item).await
-    }
-    async fn deduct_and_record_batch(
-        &self,
-        tenant_id: Uuid,
-        account_id: Uuid,
-        items: &[FencedChargeItem],
-    ) -> Result<DeductAndRecordResult, CoreError> {
-        transactions::deduct_and_record_batch(self, tenant_id, account_id, items).await
     }
     async fn create_adjustment(
         &self,

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 #[derive(Debug, Clone)]
 pub struct PasswordPolicy {
     pub min_length: usize,
@@ -99,6 +99,20 @@ impl PasswordPolicy {
             Self::default()
         }
     }
+    /// 计算管理员密码临期提醒字段 `(password_expiry_warning, password_expires_in_days)`。
+    #[must_use]
+    pub fn expiry_warning_hint(
+        &self,
+        password_changed_at: Option<DateTime<Utc>>,
+    ) -> (Option<bool>, Option<i64>) {
+        let (_expired, days_until_expiry, should_warn) =
+            self.check_password_expiry(password_changed_at);
+        if should_warn && days_until_expiry >= 0 {
+            (Some(true), Some(days_until_expiry))
+        } else {
+            (Some(false), None)
+        }
+    }
     #[must_use]
     pub fn check_password_expiry(
         &self,
@@ -124,44 +138,65 @@ impl PasswordPolicy {
             (false, days_until_expiry, false)
         }
     }
+    /// # Errors
+    ///
+    /// 密码历史查询失败、校验任务异常或新密码命中近期已用密码时返回错误。
     pub async fn check_password_reuse(
         &self,
         db: &PgPool,
         user_id: uuid::Uuid,
-        new_password_hash: &str,
-    ) -> Option<String> {
+        new_password: &str,
+        current_password_hash: Option<&str>,
+    ) -> Result<(), crate::error::ApiError> {
         if self.prevent_reuse_count <= 0 {
-            return None;
+            return Ok(());
         }
-        match repo::get_recent_password_hashes(db, user_id, self.prevent_reuse_count).await {
-            Ok(hashes) => {
-                for old_hash in &hashes {
-                    if Self::hashes_match(old_hash, new_password_hash) {
-                        return Some(format!(
-                            "密码不能是最近 {} 个使用过的密码",
-                            self.prevent_reuse_count
-                        ));
-                    }
+        let history_hashes =
+            repo::get_recent_password_hashes(db, user_id, self.prevent_reuse_count)
+                .await
+                .map_err(|e| {
+                    error!("Failed to check password history: {}", e);
+                    crate::error::ApiError::internal("校验密码历史失败".to_string())
+                })?;
+        let max_count = usize::saturating_from(self.prevent_reuse_count);
+        let mut candidates = Vec::with_capacity(max_count);
+        if let Some(current) = current_password_hash.filter(|h| !h.is_empty()) {
+            candidates.push(current.to_string());
+        }
+        for old_hash in history_hashes {
+            if candidates.len() >= max_count {
+                break;
+            }
+            if !old_hash.is_empty() && !candidates.iter().any(|existing| existing == &old_hash) {
+                candidates.push(old_hash);
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let plain = new_password.to_string();
+        let reused = mazbri_core::panic_policy::spawn_blocking_recoverable(move || {
+            use argon2::{Argon2, PasswordHash, PasswordVerifier};
+            let verifier = Argon2::default();
+            for stored in &candidates {
+                if let Ok(parsed) = PasswordHash::new(stored)
+                    && verifier.verify_password(plain.as_bytes(), &parsed).is_ok()
+                {
+                    return true;
                 }
-                None
             }
-            Err(e) => {
-                warn!("Failed to check password history: {}", e);
-                None
-            }
+            false
+        })
+        .await
+        .map_err(|e| crate::error::ApiError::internal(format!("密码历史校验任务异常: {e}")))?
+        .map_err(|e| crate::error::ApiError::internal(format!("密码历史校验异常: {e}")))?;
+        if reused {
+            return Err(crate::error::ApiError::validation(format!(
+                "密码不能是最近 {} 个使用过的密码",
+                self.prevent_reuse_count
+            )));
         }
-    }
-    fn hashes_match(stored_hash: &str, new_hash: &str) -> bool {
-        if stored_hash.starts_with("$argon2")
-            && new_hash.starts_with("$argon2")
-            && let (Ok(parsed_stored), Ok(parsed_new)) = (
-                argon2::PasswordHash::new(stored_hash),
-                argon2::PasswordHash::new(new_hash),
-            )
-        {
-            return parsed_stored.hash == parsed_new.hash;
-        }
-        false
+        Ok(())
     }
     /// # Errors
     ///
@@ -293,7 +328,6 @@ pub struct UpdatePasswordPolicyInput {
     pub require_lowercase: Option<bool>,
     pub require_digit: Option<bool>,
     pub require_special_char: Option<bool>,
-    pub special_chars: Option<String>,
     pub max_age_days: Option<i32>,
     pub warning_days: Option<i32>,
     pub prevent_reuse_count: Option<i32>,
@@ -323,12 +357,36 @@ fn validate_update_fields(input: &UpdatePasswordPolicyInput) -> Option<axum::res
             "最大长度必须在 32-256 之间",
         ));
     }
+    if let (Some(min), Some(max)) = (input.min_length, input.max_length)
+        && min > max
+    {
+        return Some(ApiResponse::err(
+            StatusCode::BAD_REQUEST,
+            "最小长度不能大于最大长度",
+        ));
+    }
     if let Some(max_age) = input.max_age_days
         && !(0..=365).contains(&max_age)
     {
         return Some(ApiResponse::err(
             StatusCode::BAD_REQUEST,
             "最大年龄必须在 0-365 天之间",
+        ));
+    }
+    if let Some(warning) = input.warning_days
+        && !(0..=365).contains(&warning)
+    {
+        return Some(ApiResponse::err(
+            StatusCode::BAD_REQUEST,
+            "过期提醒天数必须在 0-365 天之间",
+        ));
+    }
+    if let Some(prevent_reuse) = input.prevent_reuse_count
+        && !(0..=24).contains(&prevent_reuse)
+    {
+        return Some(ApiResponse::err(
+            StatusCode::BAD_REQUEST,
+            "历史密码防重用次数必须在 0-24 之间",
         ));
     }
     if let Some(attempts) = input.max_login_attempts

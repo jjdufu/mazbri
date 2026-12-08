@@ -18,36 +18,16 @@ use mazbri_auth::{
     AuthFailureReason, CredentialType, TenantContext, TokenRecorder, record_auth_failure,
 };
 use mazbri_core::crypto::transport::TransportEnvelope;
-use mazbri_core::metrics::{REGISTRY, register_collector_once};
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::rate_limited_log::RateLimitedLog;
 use mazbri_core::{parse_trace_context, validate_tenant_id};
-use prometheus::{IntCounterVec, Opts};
 use std::net::SocketAddr;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use tracing::{Instrument as _, error, warn};
 
-pub static RATELIMIT_FAIL_CLOSED_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "gateway_ratelimit_fail_closed_total",
-            "Total gateway requests rejected when rate limit service is unavailable",
-        ),
-        &["tenant_id"],
-    )
-    .expect("valid metric definition for gateway ratelimit fail-closed counter")
-});
-
 static UNTRUSTED_FORWARDED_HEADER_LOG: LazyLock<RateLimitedLog> =
     LazyLock::new(|| RateLimitedLog::new(Duration::from_secs(60)));
-
-/// # Errors
-///
-/// 指标注册失败时返回错误。
-pub fn register_auth_middleware_metrics() -> Result<(), prometheus::Error> {
-    register_collector_once(&REGISTRY, Box::new(RATELIMIT_FAIL_CLOSED_TOTAL.clone()))
-}
 
 #[derive(Debug)]
 pub enum JwtAuthError {
@@ -60,7 +40,7 @@ pub enum JwtAuthError {
 impl std::fmt::Display for JwtAuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InsufficientScope => write!(f, "权限不足：缺少 api:write 作用域"),
+            Self::InsufficientScope => write!(f, "权限不足：缺少所需的接口调用作用域"),
             Self::AccessDenied => write!(f, "访问被拒绝"),
             Self::InvalidToken | Self::InvalidRequestBody => {
                 write!(f, "Token 验证失败")
@@ -254,7 +234,7 @@ fn prepare_gateway_invoke_request(
         warn!(
             tenant_id = %claims.tenant_id,
             scopes = ?claims.scopes,
-            "Gateway invoke denied: JWT missing api:write scope"
+            "Gateway invoke denied: JWT missing api:read/api:write scope"
         );
         return Err(JwtAuthError::InsufficientScope.into_response().into());
     }
@@ -335,9 +315,6 @@ async fn jwt_auth_stage(
     } else {
         parts.extensions.insert(tenant_context);
     }
-    if let Some(timing) = parts.extensions.get_mut::<GatewayRequestTiming>() {
-        timing.auth_us = mazbri_core::num::micros_u64(started_at.elapsed());
-    }
     mazbri_core::trace_spans::set_span_attr(auth_span, "tenant_code", claims.tenant_code.clone());
     Ok(Request::from_parts(parts, Body::from(body_bytes)))
 }
@@ -359,6 +336,15 @@ fn prepare_gateway_invoke_extensions(
     record_rejection_scope(&parts.extensions, claims, &payload, body_bytes.len() as u64);
     match &payload {
         GatewayRequestPayload::Plain(gateway_req) => {
+            if !claims.can_invoke_method(&gateway_req.method) {
+                warn!(
+                    tenant_id = %claims.tenant_id,
+                    method = %gateway_req.method,
+                    scopes = ?claims.scopes,
+                    "Gateway invoke denied: insufficient scope for method"
+                );
+                return Err(JwtAuthError::InsufficientScope.into_response().into());
+            }
             parts
                 .extensions
                 .insert(ctx.with_product_id(gateway_req.product_id.clone()));
@@ -423,11 +409,7 @@ pub async fn ratelimit_middleware(
         .get::<GatewayRequestTiming>()
         .cloned()
         .unwrap_or_else(|| GatewayRequestTiming::new(stage_start));
-    let rl_span = tracing::info_span!("ratelimit", request_id = %request_id);
-    if let Some(product_id) = tenant_context.product_id.as_deref() {
-        mazbri_core::trace_spans::set_span_attr(&rl_span, "product_id", product_id.to_string());
-    }
-    let decision = rl_span.in_scope(|| {
+    let decision =
         state
             .proxy_state
             .local_ratelimiter
@@ -437,8 +419,7 @@ pub async fn ratelimit_middleware(
                 api_endpoint: api_endpoint.clone(),
                 client_ip: client_ip.clone(),
                 request_bytes,
-            })
-    });
+            });
     timing.ratelimit_us = mazbri_core::num::micros_u64(stage_start.elapsed());
     match decision {
         LocalRateLimitDecision::Allow {
@@ -448,7 +429,19 @@ pub async fn ratelimit_middleware(
             quota,
         } => {
             if degraded {
-                mazbri_core::trace_spans::set_span_attr(&rl_span, "degraded", "true".to_string());
+                let rl_span = tracing::info_span!(
+                    "ratelimit",
+                    request_id = %request_id,
+                    degraded = "true",
+                );
+                if let Some(product_id) = tenant_context.product_id.as_deref() {
+                    mazbri_core::trace_spans::set_span_attr(
+                        &rl_span,
+                        "product_id",
+                        product_id.to_string(),
+                    );
+                }
+                let _entered = rl_span.enter();
             }
             let prepaid = BandwidthPrepaid {
                 prepaid_request_bytes,
@@ -456,7 +449,6 @@ pub async fn ratelimit_middleware(
             };
             timing.bandwidth_prepaid = Some(prepaid);
             req.extensions_mut().insert(timing);
-            drop(rl_span);
             Ok(with_ratelimit_headers(next.run(req).await, quota))
         }
         LocalRateLimitDecision::Deny {
@@ -465,6 +457,14 @@ pub async fn ratelimit_middleware(
             quota,
             ..
         } => {
+            let rl_span = tracing::info_span!("ratelimit", request_id = %request_id);
+            if let Some(product_id) = tenant_context.product_id.as_deref() {
+                mazbri_core::trace_spans::set_span_attr(
+                    &rl_span,
+                    "product_id",
+                    product_id.to_string(),
+                );
+            }
             if let Some(slot) = req
                 .extensions()
                 .get::<crate::gateway::rejection_log::RejectionSlot>()

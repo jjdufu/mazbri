@@ -198,28 +198,6 @@ impl MfaKeyManager {
         self.cached_hash = Some(current_hash);
         Ok(key)
     }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn rotate_salt(&self) -> Result<String, MfaError> {
-        let mut new_salt = [0u8; 32];
-        SysRng
-            .try_fill_bytes(&mut new_salt)
-            .map_err(|e| MfaError::Encryption(format!("system rng: {e}")))?;
-        let new_salt_hex = hex::encode(new_salt);
-        let query = r"
-            UPDATE system_settings
-            SET value = $1, updated_at = NOW()
-            WHERE key = 'mfa_salt'
-        ";
-        sqlx::query(query)
-            .bind(serde_json::json!(new_salt_hex))
-            .execute(&*self.pool)
-            .await?;
-        info!("MFA salt rotated successfully");
-        warn!("All existing MFA secrets are now unreadable");
-        Ok(new_salt_hex)
-    }
 }
 pub struct MfaService {
     config: MfaConfig,

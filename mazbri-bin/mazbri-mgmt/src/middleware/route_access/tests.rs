@@ -30,7 +30,7 @@ const SENSITIVE_READS_OPEN_TO_ALL_ROLES: &[&str] = &[
 
 /// 允许 `SelfService` 的路由：只能作用于调用者本人。
 fn is_self_service_path(path: &str) -> bool {
-    path.starts_with("/auth/") || path == "/settings/user"
+    path.starts_with("/auth/")
 }
 
 #[test]
@@ -180,8 +180,6 @@ fn previously_unguarded_routes_are_now_restricted() {
             rule.path
         );
     }
-    assert_eq!(access_of("GET", "/settings/user"), Access::SelfService);
-    assert_eq!(access_of("PUT", "/settings/user"), Access::SelfService);
     // 自助停用仅超管可操作（他人解绑走 /admins/{id}/reset-mfa）；本人重发备用码开放给全部角色（内部校验本人 TOTP）。
     assert_eq!(access_of("POST", "/auth/mfa/disable"), Access::Roles(ADMIN));
     assert_eq!(
@@ -206,16 +204,9 @@ fn table_mirrors_existing_handler_checks() {
         ("POST", "/tenants/{code}/ratelimit/commands", BIZ),
         ("GET", "/tenants/{code}/ratelimit/commands", BIZ),
         ("POST", "/upstream-connectors/drafts/{id}/publish", BIZ),
-        (
-            "POST",
-            "/upstream-connectors/suppliers/{supplier_id}/rollback",
-            BIZ,
-        ),
         ("GET", "/certificates/{id}/full", ADMIN),
-        ("PUT", "/settings/mfa", ADMIN),
         ("PUT", "/settings/system", ADMIN),
         ("POST", "/products", BIZ),
-        ("GET", "/tenant-crypto/export", BIZ),
     ] {
         assert_eq!(
             access_of(method, path),
@@ -277,9 +268,7 @@ fn system_routes_stay_super_admin_only() {
         let system = rule.path.starts_with("/admins")
             || rule.path.starts_with("/certificates")
             || rule.path.starts_with("/config-center/")
-            || (rule.path.starts_with("/settings/")
-                && rule.path != "/settings/user"
-                && rule.method != "GET");
+            || (rule.path.starts_with("/settings/") && rule.method != "GET");
         if system {
             assert_eq!(
                 rule.access,
@@ -401,7 +390,7 @@ fn test_app(hits: &Arc<AtomicUsize>) -> Router {
             get(counter(hits)).post(counter(hits)),
         )
         .route("/tenants", get(counter(hits)))
-        .route("/settings/user", get(counter(hits)))
+        .route("/auth/me", get(counter(hits)))
         .route("/auth/login", post(counter(hits)))
         .route("/config-center/configs", get(counter(hits)))
         .route("/unregistered-test-route", get(counter(hits)))
@@ -454,7 +443,7 @@ async fn middleware_enforces_table_and_denies_by_default() {
         StatusCode::OK
     );
     assert_eq!(
-        call(&app, "GET", "/api/v1/mgmt/settings/user", Some("R_VIEWER"))
+        call(&app, "GET", "/api/v1/mgmt/auth/me", Some("R_VIEWER"))
             .await
             .0,
         StatusCode::OK
@@ -567,11 +556,9 @@ fn ops_stats_and_alerts_follow_role_matrix() {
     for (method, path) in [
         ("GET", "/stats/metrics/topology"),
         ("GET", "/stats/traces/search"),
-        ("GET", "/stats/traces/dependencies"),
         ("GET", "/stats/traces/{trace_id}"),
         ("GET", "/stats/traces/billing"),
         ("GET", "/stats/traces/services"),
-        ("GET", "/stats/ops/slos"),
         ("GET", "/alerts/rules"),
         ("POST", "/alerts/rules"),
         ("PUT", "/alerts/rules/{id}"),
@@ -620,7 +607,6 @@ fn viewer_is_denied_on_biz_write_routes() {
         ("PUT", "/channels/{id}"),
         ("PUT", "/tenants/{code}/config/cache"),
         ("PUT", "/tenants/{code}/config/ratelimit"),
-        ("DELETE", "/tenants/{code}/config/ratelimit"),
         ("DELETE", "/tenants/{code}/crypto-keys"),
         ("POST", "/tenants/{code}/crypto-keys"),
         ("PUT", "/tenants/{code}/crypto-profile"),
@@ -675,10 +661,6 @@ fn upstream_connector_writes_allow_biz_and_deny_viewer() {
             "/upstream-connectors/drafts/from-supplier/{supplier_id}",
         ),
         ("POST", "/upstream-connectors/artifacts"),
-        (
-            "POST",
-            "/upstream-connectors/suppliers/{supplier_id}/rollback",
-        ),
         ("POST", "/upstream-connectors/suppliers/{supplier_id}/runs"),
         ("GET", "/upstream-connectors/drafts/{id}/export/postman"),
     ] {
@@ -711,16 +693,6 @@ fn upstream_connector_writes_allow_biz_and_deny_viewer() {
         ),
         ("GET", "/upstream-connectors/drafts/{id}"),
         ("GET", "/upstream-connectors/drafts/{id}/runs"),
-        ("GET", "/upstream-connectors/runs/{run_id}"),
-        ("GET", "/upstream-connectors/artifacts/{id}"),
-        (
-            "GET",
-            "/upstream-connectors/suppliers/{supplier_id}/versions",
-        ),
-        (
-            "GET",
-            "/upstream-connectors/suppliers/{supplier_id}/versions/{vid}/diff",
-        ),
     ] {
         assert_eq!(
             access_of(method, path),

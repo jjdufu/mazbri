@@ -287,7 +287,10 @@ impl CertExpiryInfoProvider for CertInfoBridge {
         !self.handle.is_expired_now()
     }
     fn is_cert_near_expiry(&self) -> bool {
-        self.handle.is_near_expiry_now(self.renewal_threshold_days)
+        let threshold = self
+            .handle
+            .effective_renewal_threshold_days(self.renewal_threshold_days);
+        self.handle.is_near_expiry_now(threshold)
     }
 }
 
@@ -296,7 +299,23 @@ async fn run_admin_readiness_checks(
     cert: Option<ManagedCertHandle>,
     threshold: i64,
     state: Arc<AdminState>,
+    shutdown_token: Option<CancellationToken>,
 ) -> ReadinessResult {
+    let shutting_down_result = |state: &AdminState| {
+        state.set_ready(false);
+        set_rpc_ready(&state.service_name, false);
+        ReadinessResult::healthy(vec![ReadinessCheckResult {
+            name: "shutdown".to_string(),
+            status: CheckStatus::Failed,
+            message: Some("service is shutting down".to_string()),
+        }])
+    };
+    if shutdown_token
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        return shutting_down_result(&state);
+    }
     let mut checks = Vec::new();
     if let Some(ref pool) = db {
         match tokio::time::timeout(Duration::from_secs(2), pool.acquire()).await {
@@ -325,7 +344,8 @@ async fn run_admin_readiness_checks(
         }
     }
     if let Some(ref handle) = cert {
-        let info = handle.check_expiry(threshold).await;
+        let effective_threshold = handle.effective_renewal_threshold_days(threshold);
+        let info = handle.check_expiry(effective_threshold).await;
         if info.is_expired {
             checks.push(ReadinessCheckResult {
                 name: "certificate".to_string(),
@@ -362,6 +382,12 @@ async fn run_admin_readiness_checks(
             });
         }
     }
+    if shutdown_token
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        return shutting_down_result(&state);
+    }
     let result = ReadinessResult::healthy(checks);
     let ready = result.status == CheckStatus::Ok;
     state.set_ready(ready);
@@ -376,15 +402,20 @@ pub(crate) fn build_configured_admin_server(
     db_pool: Option<Arc<PgPool>>,
     cert_handle: Option<ManagedCertHandle>,
     renewal_threshold_days: i64,
+    shutdown_token: Option<CancellationToken>,
 ) -> Result<mazbri_admin::AdminServer> {
     AdminServerBuilder::new(service_name, admin_config.port)
         .bind_addr(&admin_config.bind_addr)
+        .health_path(&admin_config.health_path)
+        .ready_path(&admin_config.ready_path)
+        .metrics_path(&admin_config.metrics_path)
         .registry(Arc::new(REGISTRY.clone()))
         .readiness_check_with_state(move |state| {
             let db = db_pool.clone();
             let cert = cert_handle.clone();
             let threshold = renewal_threshold_days;
-            async move { run_admin_readiness_checks(db, cert, threshold, state).await }
+            let token = shutdown_token.clone();
+            async move { run_admin_readiness_checks(db, cert, threshold, state, token).await }
         })
         .build()
 }
@@ -408,6 +439,7 @@ pub(crate) fn start_admin_server(
         db_pool.clone(),
         cert_handle.clone(),
         renewal_threshold_days,
+        shutdown_token.clone(),
     )?;
     let state = server.state();
     let _handle = server.spawn();
@@ -450,6 +482,7 @@ async fn init_mtls(tls_config: &TlsConfig) -> Result<MtlsInitResult> {
     tracing::info!("Initializing mTLS...");
     let cert_manager = CertManager::new(tls_config.clone());
     let cert = cert_manager.initialize().await?;
+    let effective_threshold = cert_manager.effective_renewal_threshold_days();
     let cert_handle = cert_manager.cert_handle();
     let renewal_task = cert_manager.spawn_renewal_task_managed();
     let tls_acceptor = TlsAcceptor::from_cert_handle(&cert_handle, tls_config)?;
@@ -459,7 +492,7 @@ async fn init_mtls(tls_config: &TlsConfig) -> Result<MtlsInitResult> {
         renewal_task,
         cert_handle,
         managed_certificate: cert,
-        renewal_threshold_days: tls_config.renewal_threshold_days,
+        renewal_threshold_days: effective_threshold,
     })
 }
 async fn init_registry<C: ServiceConfig>(
@@ -541,6 +574,18 @@ mod tests {
         })
     }
 
+    async fn oneshot_get(router: axum::Router, uri: &str) -> axum::response::Response {
+        router
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp")
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn current_thread_probes_never_panic_and_distinguish_near_expiry_from_expired() {
         let admin_cfg = AdminConfig {
@@ -557,36 +602,20 @@ mod tests {
             None,
             Some(cert_15d.clone()),
             30,
+            None,
         )
         .expect("build server");
         let state_15d = server_15d.state();
         state_15d.set_routes_status_provider(|| serde_json::json!({"active_routes": 7}));
 
         let router_15d = server_15d.router();
-        let ready_resp = router_15d
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/ready")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
+        let ready_resp = oneshot_get(router_15d.clone(), "/ready").await;
         assert_eq!(ready_resp.status(), StatusCode::OK);
         assert!(state_15d.is_ready());
         assert_eq!(RPC_READY.with_label_values(&["svc-ready-15d"]).get(), 1);
 
         // Verify single AdminState instance serves /routes/status 200 OK
-        let routes_resp = router_15d
-            .oneshot(
-                Request::builder()
-                    .uri("/routes/status")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
+        let routes_resp = oneshot_get(router_15d, "/routes/status").await;
         assert_eq!(routes_resp.status(), StatusCode::OK);
         let routes_bytes = to_bytes(routes_resp.into_body(), 4096).await.expect("body");
         let routes_json: serde_json::Value = serde_json::from_slice(&routes_bytes).expect("json");
@@ -613,18 +642,10 @@ mod tests {
             None,
             Some(cert_expired.clone()),
             30,
+            None,
         )
         .expect("build server");
-        let exp_resp = server_exp
-            .router()
-            .oneshot(
-                Request::builder()
-                    .uri("/ready")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
+        let exp_resp = oneshot_get(server_exp.router(), "/ready").await;
         assert_eq!(exp_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(!server_exp.state().is_ready());
         assert_eq!(RPC_READY.with_label_values(&["svc-ready-expired"]).get(), 0);

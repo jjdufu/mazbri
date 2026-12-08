@@ -44,6 +44,10 @@ pub fn routes() -> Router<AppState> {
             post(route_management_handlers::emergency_switch_route),
         )
         .route(
+            "/route-rules/{id}/emergency-recover",
+            post(route_management_handlers::emergency_recover_route),
+        )
+        .route(
             "/route-rules/{route_rule_id}/bindings",
             get(route_management_handlers::list_route_bindings)
                 .post(route_management_handlers::create_route_binding),
@@ -54,19 +58,11 @@ pub fn routes() -> Router<AppState> {
                 .delete(route_management_handlers::delete_route_binding),
         )
         .route(
-            "/gateway/route-version",
-            get(route_management_handlers::get_gateway_route_version),
-        )
-        .route(
             "/upstreams/onboarding",
             post(upstream_onboarding_handlers::onboard_upstream),
         )
         .route(
             "/upstreams/onboarding/dry-run",
             post(upstream_onboarding_handlers::onboard_upstream_dry_run),
-        )
-        .route(
-            "/suppliers/{id}/validate-config",
-            post(upstream_onboarding_handlers::validate_supplier_config),
         )
 }

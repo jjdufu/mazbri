@@ -95,13 +95,6 @@ pub fn classify(method: &Method, path: &str) -> Option<(RouteSpec, Option<String
             critical(spec("certificate.view_full", CERT, true)),
             id(cert_id),
         ),
-        ("POST", ["verify"]) => (
-            RouteSpec {
-                failures_only: true,
-                ..spec("certificate.verify", CERT, false)
-            },
-            None,
-        ),
         ("POST", ["authorizations", "license", "request"]) => {
             (spec("authorization.license_request", AUTHZ, true), None)
         }
@@ -116,6 +109,9 @@ pub fn classify(method: &Method, path: &str) -> Option<(RouteSpec, Option<String
             let mut s = spec("authorization.root_material_read", AUTHZ, false);
             s.failures_only = true;
             (s, None)
+        }
+        ("POST", ["configs", "batch", "upsert"]) => {
+            (spec("config_center.import", CONFIG, true), None)
         }
         ("PUT", ["configs", service]) => (spec("config_center.update", CONFIG, true), id(service)),
         ("DELETE", ["configs", service]) => {
@@ -165,14 +161,12 @@ mod tests {
         let (issue, _) = classify(&Method::POST, "/issue").expect("issue");
         assert!(issue.mgmt_only(), "/issue must be mgmt_only");
         for (method, path) in [
-            (Method::POST, "/verify"),
             (Method::GET, "/authorizations/root/current/materials"),
+            (Method::GET, "/authorizations/root/materials/keyring"),
         ] {
             let (route, _) = classify(&method, path).expect(path);
             assert!(!route.mgmt_only(), "{path}");
         }
-        let (verify, _) = classify(&Method::POST, "/verify").expect("verify");
-        assert!(verify.failures_only);
         let (root_materials, _) = classify(&Method::GET, "/authorizations/root/current/materials")
             .expect("root materials");
         assert!(root_materials.failures_only);
@@ -202,11 +196,11 @@ mod tests {
         ("POST", "/revoke/1"),
         ("PUT", "/certificates/1/auto-renewal"),
         ("GET", "/certificates/1/full"),
-        ("POST", "/verify"),
         ("POST", "/authorizations/license/request"),
         ("POST", "/authorizations/license/import"),
         ("GET", "/authorizations/root/current/materials"),
         ("GET", "/authorizations/root/materials/keyring"),
+        ("POST", "/configs/batch/upsert"),
         ("PUT", "/configs/s"),
         ("DELETE", "/configs/s"),
         ("POST", "/configs/s/rollback"),

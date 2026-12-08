@@ -37,11 +37,13 @@ async fn get_auto_renewal_config_inner(
     } else {
         AutoRenewalConfigResponse {
             certificate_id: id,
-            enabled: false,
+            enabled: true,
             threshold_days: 30,
             validity_days: 365,
             last_renewal_at: None,
-            next_renewal_at: None,
+            next_renewal_at: cert
+                .expires_at
+                .checked_sub_signed(chrono::TimeDelta::days(30)),
             certificate_expires_at: cert.expires_at,
         }
     };

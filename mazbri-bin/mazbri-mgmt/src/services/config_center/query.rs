@@ -36,36 +36,31 @@ pub async fn list_configs(
 
     // Map structured filters onto cert-service search query params (server-side).
     let mut service_name = params.service_name.clone();
+    let mut service_name_eq: Option<String> = None;
     let mut updated_by: Option<String> = None;
-    let mut updated_after: Option<String> = None;
-    let mut updated_before: Option<String> = None;
+    let mut updated_from: Option<String> = None;
+    let mut updated_to: Option<String> = None;
     for f in &filters {
         match (f.field.as_str(), f.op, f.value.as_ref()) {
             ("service_name", crate::list_query::FilterOp::Contains, Some(v)) => {
                 service_name = Some(filter_value_as_string(v));
             }
             ("service_name", crate::list_query::FilterOp::Eq, Some(v)) => {
-                // Exact: pass without wrapping; cert still ILIKE — use exact by
-                // relying on full string match when user chooses eq.
-                service_name = Some(filter_value_as_string(v));
+                service_name_eq = Some(filter_value_as_string(v));
             }
-            (
-                "updated_by",
-                crate::list_query::FilterOp::Contains | crate::list_query::FilterOp::Eq,
-                Some(v),
-            ) => {
+            ("updated_by", crate::list_query::FilterOp::Contains, Some(v)) => {
                 updated_by = Some(filter_value_as_string(v));
             }
             ("updated_at", crate::list_query::FilterOp::Gte, Some(v)) => {
-                updated_after = Some(filter_value_as_string(v));
+                updated_from = Some(filter_value_as_string(v));
             }
             ("updated_at", crate::list_query::FilterOp::Lte, Some(v)) => {
-                updated_before = Some(filter_value_as_string(v));
+                updated_to = Some(filter_value_as_string(v));
             }
             ("updated_at", crate::list_query::FilterOp::Between, Some(v)) => {
                 if let Some((a, b)) = filter_value_as_pair(v) {
-                    updated_after = Some(a);
-                    updated_before = Some(b);
+                    updated_from = Some(a);
+                    updated_to = Some(b);
                 }
             }
             _ => {
@@ -82,19 +77,20 @@ pub async fn list_configs(
     if let Some(ref sn) = service_name {
         let _ = write!(url_path, "&service_name={}", urlencoding::encode(sn));
     }
-    if let Some(ref search) = params.q
-        && service_name.is_none()
-    {
+    if let Some(ref sn_eq) = service_name_eq {
+        let _ = write!(url_path, "&service_name_eq={}", urlencoding::encode(sn_eq));
+    }
+    if let Some(ref search) = params.q {
         let _ = write!(url_path, "&q={}", urlencoding::encode(search));
     }
     if let Some(ref ub) = updated_by {
         let _ = write!(url_path, "&updated_by={}", urlencoding::encode(ub));
     }
-    if let Some(ref gte) = updated_after {
-        let _ = write!(url_path, "&updated_after={}", urlencoding::encode(gte));
+    if let Some(ref gte) = updated_from {
+        let _ = write!(url_path, "&updated_at_gte={}", urlencoding::encode(gte));
     }
-    if let Some(ref lte) = updated_before {
-        let _ = write!(url_path, "&updated_before={}", urlencoding::encode(lte));
+    if let Some(ref lte) = updated_to {
+        let _ = write!(url_path, "&updated_at_lte={}", urlencoding::encode(lte));
     }
     let resp = cert_service_request(
         ctx,

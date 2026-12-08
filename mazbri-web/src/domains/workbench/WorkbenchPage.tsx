@@ -3,10 +3,8 @@ import { useNavigate, useSearchParams } from "react-router";
 import { Loader2, Plus } from "lucide-react";
 import "./engine/workbench-tokens.css";
 import {
-  LockScreen,
   MfaStepUpHost,
   PersonalSecurityDrawer,
-  WatermarkOverlay,
 } from "@/components/layout";
 import { Button, EmptyState } from "@/components/ui";
 import { useT } from "@/locales";
@@ -236,8 +234,6 @@ export function WorkbenchPage() {
       <WorkbenchConfirmHost />
 
       <PersonalSecurityDrawer />
-      <LockScreen />
-      <WatermarkOverlay />
       <MfaStepUpHost />
     </>
   );

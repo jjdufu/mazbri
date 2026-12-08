@@ -19,6 +19,7 @@ async fn main() -> Result<()> {
             Some(server::PlatformListen {
                 pool: create_pool(&platform_database, None).await?,
                 database: platform_database,
+                config_watch: runtime.ctx.config.config_watch.clone(),
             })
         } else {
             None
@@ -42,9 +43,9 @@ async fn main() -> Result<()> {
             Some(runtime.ctx.tls_acceptor.clone()),
             runtime.ctx.config.server.max_connections,
             platform,
-            runtime.ctx.config.config_watch.clone(),
+            runtime.shutdown_token(),
         );
-        Ok(runtime.into_output(admin_state, server_future))
+        Ok(runtime.into_graceful_output(admin_state, server_future))
     })
     .await
 }

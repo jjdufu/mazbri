@@ -1,18 +1,19 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { Outlet, useLocation } from "react-router";
+import { AlertTriangle } from "lucide-react";
+import { Button } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import { useLockScreenStore } from "@/stores/lockscreen";
 import { useMfaStepUpStore } from "@/stores/mfa-step-up";
+import { usePersonalSecurityStore } from "@/stores/personal-security";
 import { useWatermarkStore } from "@/stores/watermark";
 import { GlobalCommandPalette } from "./GlobalCommandPalette";
-import { LockScreen } from "./LockScreen";
 import { MfaStepUpHost } from "./MfaStepUpHost";
 import { PageHeaderSlotContext } from "./PageHeaderActions";
 import { PersonalSecurityDrawer } from "./PersonalSecurityDrawer";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
-import { WatermarkOverlay } from "./WatermarkOverlay";
 import { resolveActiveMenuItem, resolveMenuPageHeader } from "./menuConfig";
 
 const SIDEBAR_COLLAPSED_KEY = "mazbri-sidebar-collapsed";
@@ -30,6 +31,12 @@ export function AppShell() {
   const location = useLocation();
   const { t } = useT();
   const isLogin = useAuthStore((s) => s.isLogin);
+  const passwordExpiryWarning = useAuthStore(
+    (s) => s.info.password_expiry_warning,
+  );
+  const passwordExpiresInDays = useAuthStore(
+    (s) => s.info.password_expires_in_days,
+  );
   const isLocked = useLockScreenStore((s) => s.isLocked);
   const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
   const [cmdkOpen, setCmdkOpen] = useState(false);
@@ -133,6 +140,33 @@ export function AppShell() {
           }}
           className="relative z-10 flex flex-col flex-1 overflow-auto scroll-pt-14 px-5 pb-5 pt-[56px] md:px-6 md:pb-6 md:pt-[58px] min-w-0"
         >
+          {passwordExpiryWarning && (
+            <div
+              role="alert"
+              data-testid="password-expiry-warning"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/35 bg-warning-bg/70 px-3 py-2 text-xs text-warning-fg shrink-0"
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                {typeof passwordExpiresInDays === "number" &&
+                passwordExpiresInDays > 0
+                  ? t("accountSecurity.password.expiryWarningDays", {
+                      days: passwordExpiresInDays,
+                    })
+                  : t("accountSecurity.password.expiryWarningSoon")}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  usePersonalSecurityStore.getState().openDrawer("password")
+                }
+              >
+                {t("accountSecurity.password.changeAction")}
+              </Button>
+            </div>
+          )}
           {pageHeader && (
             <div
               data-testid="page-sub-header"
@@ -162,8 +196,6 @@ export function AppShell() {
 
       <GlobalCommandPalette open={cmdkOpen} onOpenChange={setCmdkOpen} />
       <PersonalSecurityDrawer />
-      <LockScreen />
-      <WatermarkOverlay />
       <MfaStepUpHost />
     </div>
   );

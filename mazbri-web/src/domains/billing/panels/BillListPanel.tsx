@@ -145,6 +145,12 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
   // Generate Bill Modal
   const [genOpen, setGenOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [discrepancyConfirm, setDiscrepancyConfirm] = useState<{
+    payload: GenerateBillRequest;
+    count: number;
+    periodFrom: string;
+    periodTo: string;
+  } | null>(null);
   const [billKind, setBillKind] = useState<"customer" | "upstream">("customer");
   const [genTenantCode, setGenTenantCode] = useState("");
   const [upstreamScopeType, setUpstreamScopeType] = useState<
@@ -583,19 +589,76 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
       payload.upstream_scope_id = upstreamScopeId;
     }
 
+    const submitGenerate = async (reqPayload: GenerateBillRequest) => {
+      setGenerating(true);
+      try {
+        if (reqPayload.bill_kind === "upstream") {
+          await generateBillAsync(reqPayload);
+        } else {
+          await generateBill(reqPayload);
+        }
+        showSuccessToast(t("billing.messages.generateSuccess"));
+        setDiscrepancyConfirm(null);
+        setGenOpen(false);
+        void loadData();
+      } catch (error) {
+        if (isMfaStepUpCancelled(error)) return;
+        const resp = (
+          error as {
+            response?: {
+              status?: number;
+              data?: {
+                code?: string;
+                discrepancy_count?: number;
+                period_from?: string;
+                period_to?: string;
+              };
+            };
+          }
+        )?.response;
+        if (
+          resp?.status === 409 &&
+          resp.data?.code === "OPEN_DISCREPANCIES_CONFIRM_REQUIRED" &&
+          !reqPayload.force_ignore_discrepancies
+        ) {
+          setDiscrepancyConfirm({
+            payload: reqPayload,
+            count: resp.data.discrepancy_count ?? 1,
+            periodFrom: resp.data.period_from ?? periodStart,
+            periodTo: resp.data.period_to ?? periodEnd,
+          });
+          return;
+        }
+        logger.error("Failed to generate bill:", error);
+        showErrorToast(resolveGenerateError(error));
+      } finally {
+        setGenerating(false);
+      }
+    };
+
+    await submitGenerate(payload);
+  };
+
+  const handleConfirmIgnoreDiscrepancies = async () => {
+    if (!discrepancyConfirm || generating) return;
+    const forcedPayload: GenerateBillRequest = {
+      ...discrepancyConfirm.payload,
+      force_ignore_discrepancies: true,
+    };
     setGenerating(true);
     try {
-      if (billKind === "upstream") {
-        await generateBillAsync(payload);
+      if (forcedPayload.bill_kind === "upstream") {
+        await generateBillAsync(forcedPayload);
       } else {
-        await generateBill(payload);
+        await generateBill(forcedPayload);
       }
       showSuccessToast(t("billing.messages.generateSuccess"));
+      setDiscrepancyConfirm(null);
       setGenOpen(false);
       void loadData();
     } catch (error) {
       if (isMfaStepUpCancelled(error)) return;
-      logger.error("Failed to generate bill:", error);
+      logger.error("Failed to force generate bill:", error);
       showErrorToast(resolveGenerateError(error));
     } finally {
       setGenerating(false);
@@ -1384,6 +1447,26 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         title={t("billing.adjustments.void")}
         confirmLabel={t("common.confirm")}
         description={t("billing.adjustments.voidConfirm")}
+      />
+
+      <ConfirmDialog
+        open={Boolean(discrepancyConfirm)}
+        onClose={() => setDiscrepancyConfirm(null)}
+        onConfirm={() => void handleConfirmIgnoreDiscrepancies()}
+        loading={generating}
+        danger={false}
+        title={t("billing.discrepancyGate.title")}
+        confirmLabel={t("billing.discrepancyGate.confirm")}
+        cancelLabel={t("common.cancel")}
+        description={
+          discrepancyConfirm
+            ? t("billing.discrepancyGate.description", {
+                count: discrepancyConfirm.count,
+                from: discrepancyConfirm.periodFrom,
+                to: discrepancyConfirm.periodTo,
+              })
+            : ""
+        }
       />
     </div>
   );

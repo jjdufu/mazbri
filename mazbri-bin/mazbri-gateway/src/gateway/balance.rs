@@ -359,30 +359,16 @@ async fn enforce_product_and_balance_gate_inner(
     state: &AppState,
     tenant_id: Uuid,
     product_id: &str,
-    request_id: &str,
-    tenant_code: &str,
+    _request_id: &str,
+    _tenant_code: &str,
     timing: &mut GatewayRequestTiming,
 ) -> Result<(TenantProductDetail, BalanceReservationGuard), BalanceRejection> {
     let product_detail_lookup_started_at = Instant::now();
-    let prod_span = tracing::info_span!(
-        "product_detail_lookup",
-        request_id = %request_id,
-        product_id = %product_id,
-        tenant_code = %tenant_code,
-    );
-    let product_detail = match lookup_product_detail(state, tenant_id, product_id)
-        .instrument(prod_span.clone())
-        .await
-    {
-        Ok(detail) => {
-            drop(prod_span);
-            detail
-        }
+    let product_detail = match lookup_product_detail(state, tenant_id, product_id).await {
+        Ok(detail) => detail,
         Err(rejection) => {
             timing.product_detail_lookup_us =
                 mazbri_core::num::micros_u64(product_detail_lookup_started_at.elapsed());
-            super::stage_log::mark_stage_span_failed(&prod_span, "product_detail_lookup");
-            drop(prod_span);
             super::stage_log::mark_stage_span_failed(bal_span, "balance_check");
             return Err(rejection);
         }
@@ -399,7 +385,10 @@ async fn enforce_product_and_balance_gate_inner(
     let estimated_cost = estimate_cost(&product_detail)?;
     let required = crate::balance_cache::required_available(estimated_cost);
     let timeout_ms = state.balance_check_timeout_ms.max(50);
-    let fail_open = state.balance_check_fail_open;
+    let fail_open = matches!(
+        state.balance_check_failure_mode,
+        crate::router::BalanceFailureMode::FailOpen
+    );
 
     let decision = check_and_reserve_balance(
         state,

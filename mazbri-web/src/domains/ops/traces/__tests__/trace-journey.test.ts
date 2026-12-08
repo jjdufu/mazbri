@@ -285,6 +285,142 @@ test("buildTraceJourney renders multiple failover attempts sequentially", () => 
   assert.equal(upstreams[1]?.type === "step" && upstreams[1].attemptOrder, "2");
 });
 
+test("buildTraceJourney renders flattened top-level upstream.attempt with interleaved check_channel_rate_limit and dual async cards", () => {
+  const base = 1_000_000_000;
+  const ms = (v: number) => base + Math.round(v * 1e6);
+  const detail: TraceDetail = {
+    trace_id: "11111111111111111111111111111111",
+    start_ns: ms(0),
+    end_ns: ms(50),
+    duration_ms: 50,
+    upstream_wire_ns: 40_000_000,
+    platform_overhead_ns: 10_000_000,
+    services: ["mazbri-gateway", "mazbri-bypass"],
+    critical_path: ["root", "attempt2", "bypass2", "wire2"],
+    spans: [
+      makeSpan({
+        span_id: "root",
+        span_name: "request",
+        span_kind: "SPAN_KIND_SERVER",
+        start_ns: ms(0),
+        end_ns: ms(50),
+        depth: 0,
+        child_count: 5,
+        critical: true,
+        attributes: { method: "POST", path: "/api/v1/gateway" },
+      }),
+      makeSpan({
+        span_id: "auth",
+        parent_span_id: "root",
+        span_name: "auth",
+        start_ns: ms(0.1),
+        end_ns: ms(0.3),
+        depth: 1,
+      }),
+      makeSpan({
+        span_id: "attempt1",
+        parent_span_id: "root",
+        span_name: "upstream.attempt",
+        span_kind: "SPAN_KIND_CLIENT",
+        start_ns: ms(1),
+        end_ns: ms(5),
+        depth: 1,
+        error: true,
+        status_code: "STATUS_CODE_ERROR",
+        status_message: "502 Bad Gateway",
+        attributes: {
+          attempt_order: "1",
+          supplier_code: "SUP-A",
+          channel_code: "CH-1",
+          "http.status_code": 502,
+        },
+      }),
+      makeSpan({
+        span_id: "crl",
+        parent_span_id: "root",
+        span_name: "check_channel_rate_limit",
+        start_ns: ms(5.1),
+        end_ns: ms(6),
+        depth: 1,
+        attributes: { channel_code: "CH-2", queue_wait_ms: 1 },
+      }),
+      makeSpan({
+        span_id: "attempt2",
+        parent_span_id: "root",
+        span_name: "upstream.attempt",
+        span_kind: "SPAN_KIND_CLIENT",
+        start_ns: ms(6.1),
+        end_ns: ms(48),
+        depth: 1,
+        child_count: 1,
+        critical: true,
+        attributes: {
+          attempt_order: "2",
+          supplier_code: "SUP-B",
+          channel_code: "CH-2",
+          "http.status_code": 200,
+        },
+      }),
+      makeSpan({
+        span_id: "bypass2",
+        parent_span_id: "attempt2",
+        service_name: "mazbri-bypass",
+        span_name: "BypassHttpProxyService.Execute",
+        span_kind: "SPAN_KIND_SERVER",
+        start_ns: ms(7),
+        end_ns: ms(47.5),
+        depth: 2,
+        child_count: 1,
+        critical: true,
+      }),
+      makeSpan({
+        span_id: "wire2",
+        parent_span_id: "bypass2",
+        service_name: "mazbri-bypass",
+        span_name: "upstream_wire",
+        span_kind: "SPAN_KIND_CLIENT",
+        start_ns: ms(7.2),
+        end_ns: ms(47.2),
+        depth: 3,
+        critical: true,
+        attributes: { "http.status_code": 200 },
+      }),
+    ],
+    linked_from: [
+      {
+        trace_id: "22222222222222222222222222222222",
+        span_id: "post1",
+        service_name: "mazbri-gateway",
+        span_name: "post_response",
+        linked_span_id: "root",
+      },
+      {
+        trace_id: "33333333333333333333333333333333",
+        span_id: "bill1",
+        service_name: "mazbri-billing",
+        span_name: "billing.outbox_batch",
+        linked_span_id: "root",
+      },
+    ],
+  };
+  const items = buildTraceJourney(detail);
+  assert.deepEqual(
+    items.map((it) => (it.type === "step" ? it.kind : `${it.type}:${it.serviceName}`)),
+    ["ingress", "upstream", "upstream", "async:mazbri-gateway", "async:mazbri-billing"],
+  );
+  const upstreams = items.filter(
+    (it) => it.type === "step" && it.kind === "upstream",
+  );
+  assert.equal(upstreams.length, 2);
+  assert.equal(upstreams[0]?.type === "step" && upstreams[0].attemptOrder, "1");
+  assert.equal(upstreams[1]?.type === "step" && upstreams[1].attemptOrder, "2");
+  assert.equal(
+    upstreams[1]?.type === "step" &&
+      upstreams[1].spanIds.includes("crl"),
+    true,
+  );
+});
+
 test("buildTraceJourney falls back cleanly for non-gateway traces", () => {
   const detail: TraceDetail = {
     trace_id: "00000000000000000000000000000001",

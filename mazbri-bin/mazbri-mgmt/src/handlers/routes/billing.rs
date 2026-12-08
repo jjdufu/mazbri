@@ -82,8 +82,4 @@ pub fn routes() -> Router<AppState> {
             "/billing/adjustments/{id}/void",
             post(billing_handlers::void_bill_adjustment),
         )
-        .route(
-            "/billing/adjustment",
-            post(billing_handlers::create_adjustment),
-        )
 }

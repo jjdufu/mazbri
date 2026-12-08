@@ -583,21 +583,34 @@ fn finalize_prepared_import(
     request_id: &str,
     trace_id: &str,
 ) -> Result<PreparedImport, ApiError> {
+    if !prepared.errors.is_empty() {
+        let message = prepared.errors.join("；");
+        log_config_center_error(
+            "config_center_import_validation_failed",
+            "UNPROCESSABLE_ENTITY",
+            request_id,
+            trace_id,
+            &message,
+        );
+        return Err(ApiError::UnprocessableEntity(message));
+    }
     if prepared.files.is_empty() {
-        if !prepared.errors.is_empty() {
-            return Err(validation_error(
-                "config_center_import_invalid",
-                prepared.errors.join("；"),
-                request_id,
-                trace_id,
-            ));
-        }
         return Err(validation_error(
             "config_center_import_empty",
             "未找到可导入的 TOML 配置文件",
             request_id,
             trace_id,
         ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut duplicates = Vec::new();
+    for (svc_name, _) in &prepared.files {
+        if !seen.insert(svc_name.clone()) {
+            duplicates.push(format!("{svc_name}.toml: 导入包中存在重复的服务配置"));
+        }
+    }
+    if !duplicates.is_empty() {
+        return Err(ApiError::UnprocessableEntity(duplicates.join("；")));
     }
     Ok(prepared)
 }
@@ -611,75 +624,6 @@ fn extract_cert_error_detail(error_text: &str) -> String {
                 .map(str::to_string)
         })
         .unwrap_or_else(|| error_text.to_string())
-}
-
-struct ImportUpsertItem<'a> {
-    svc_name: &'a str,
-    content: String,
-    is_sensitive: Option<bool>,
-}
-
-/// 把单个配置通过 `PUT /configs/{svc_name}` Upsert 写入 `cert` 配置中心；失败时返回错误描述。
-async fn upsert_import_file(
-    ctx: ConfigCenterCtx<'_>,
-    updated_by: &str,
-    client_ip: Option<String>,
-    item: ImportUpsertItem<'_>,
-    request_id: &str,
-    trace_id: &str,
-) -> Result<(), String> {
-    let svc_name = item.svc_name;
-    let url_path = format!("/configs/{}", urlencoding::encode(svc_name));
-    let mut body = serde_json::json!({
-        "content": item.content,
-        "updated_by": updated_by,
-    });
-    if let Some(sens) = item.is_sensitive
-        && let Some(obj) = body.as_object_mut()
-    {
-        obj.insert("is_sensitive".to_string(), serde_json::Value::Bool(sens));
-    }
-    let upsert_res = cert_service_request(
-        ctx,
-        reqwest::Method::PUT,
-        &url_path,
-        Some(body),
-        client_ip,
-        request_id,
-        trace_id,
-    )
-    .await;
-    match upsert_res {
-        Ok(resp) if resp.status().is_success() => Ok(()),
-        Ok(resp) => {
-            let status = resp.status();
-            let error_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "unknown error".to_string());
-            log_config_center_error(
-                "config_center_import_upsert_failed",
-                "DEPENDENCY_ERROR",
-                request_id,
-                trace_id,
-                &format!("Status: {status}, Body: {error_text}"),
-            );
-            let detail = extract_cert_error_detail(&error_text);
-            Err(format!("{svc_name}.toml: {detail}"))
-        }
-        Err(e) => {
-            log_config_center_error(
-                "config_center_import_upsert_request_failed",
-                "DEPENDENCY_ERROR",
-                request_id,
-                trace_id,
-                &e,
-            );
-            Err(format!(
-                "Failed to connect to cert-service for {svc_name}.toml"
-            ))
-        }
-    }
 }
 
 pub async fn precheck_import_configs(
@@ -744,6 +688,27 @@ pub async fn precheck_import_configs(
     finalize_prepared_import(prepared, request_id, trace_id)
 }
 
+fn build_import_batch_items(
+    files: Vec<(String, String)>,
+    manifest_sensitive: &std::collections::HashMap<String, bool>,
+) -> Vec<serde_json::Value> {
+    files
+        .into_iter()
+        .map(|(svc_name, content)| {
+            let mut item = serde_json::json!({
+                "service_name": svc_name,
+                "content": content,
+            });
+            if let Some(sens) = manifest_sensitive.get(&svc_name).copied()
+                && let Some(obj) = item.as_object_mut()
+            {
+                obj.insert("is_sensitive".to_string(), serde_json::Value::Bool(sens));
+            }
+            item
+        })
+        .collect()
+}
+
 pub async fn import_configs(
     ctx: ConfigCenterCtx<'_>,
     claims: &auth::AdminClaims,
@@ -753,45 +718,75 @@ pub async fn import_configs(
     request_id: &str,
     trace_id: &str,
 ) -> Result<serde_json::Value, ApiError> {
-    info!("Importing configs (by {})", claims.sub);
+    info!("Importing configs atomically (by {})", claims.sub);
     let user_id = auth::extract_user_id(claims)?;
     let total_extracted_size = prepared.total_bytes;
-    let manifest_sensitive = prepared.manifest_sensitive;
-    let mut imported = 0u32;
-    let mut skipped = 0u32;
-    let mut imported_services: Vec<String> = Vec::with_capacity(prepared.files.len());
-    let mut errors = prepared.errors;
-    for (svc_name, content) in prepared.files {
-        let is_sensitive = manifest_sensitive.get(&svc_name).copied();
-        match upsert_import_file(
-            ctx,
-            &claims.sub,
-            client_ip.clone(),
-            ImportUpsertItem {
-                svc_name: &svc_name,
-                content,
-                is_sensitive,
-            },
+    if !prepared.errors.is_empty() {
+        return Err(ApiError::UnprocessableEntity(prepared.errors.join("；")));
+    }
+    let items = build_import_batch_items(prepared.files, &prepared.manifest_sensitive);
+    let body = serde_json::json!({
+        "items": items,
+        "updated_by": claims.sub,
+    });
+    let resp = cert_service_request(
+        ctx,
+        reqwest::Method::POST,
+        "/configs/batch/upsert",
+        Some(body),
+        client_ip.clone(),
+        request_id,
+        trace_id,
+    )
+    .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let error_text = resp
+            .text()
+            .await
+            .unwrap_or_else(|_| "unknown error".to_string());
+        let detail = extract_cert_error_detail(&error_text);
+        if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+            || status == reqwest::StatusCode::BAD_REQUEST
+        {
+            return Err(ApiError::UnprocessableEntity(detail));
+        }
+        return Err(dependency_internal_error(
+            "config_center_import_batch_upsert_failed",
             request_id,
             trace_id,
-        )
-        .await
-        {
-            Ok(()) => {
-                imported += 1;
-                imported_services.push(svc_name);
-            }
-            Err(message) => {
-                errors.push(message);
-                skipped += 1;
-            }
-        }
+            &format!("Status: {status}, Detail: {detail}"),
+        ));
     }
+    let batch_res: serde_json::Value = resp.json().await.map_err(|e| {
+        dependency_internal_error(
+            "config_center_import_batch_response_invalid",
+            request_id,
+            trace_id,
+            &e,
+        )
+    })?;
+    let imported = batch_res
+        .get("imported")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let skipped = batch_res
+        .get("skipped")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let imported_services: Vec<String> = batch_res
+        .get("imported_services")
+        .and_then(serde_json::Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect()
+        });
+    let errors: Vec<String> = Vec::new();
     info!(
-        "Imported {} configs (skipped: {}, errors: {})",
-        imported,
-        skipped,
-        errors.len()
+        "Imported {} configs (skipped: {}, errors: 0)",
+        imported, skipped
     );
     ctx.audit.log(config_center_audit(
         user_id,
@@ -800,7 +795,7 @@ pub async fn import_configs(
         Some(serde_json::json!({
             "imported": imported,
             "skipped": skipped,
-            "errors": errors.len(),
+            "errors": 0,
             "services": imported_services,
         })),
         client_ip,

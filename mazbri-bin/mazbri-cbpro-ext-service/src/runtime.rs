@@ -37,20 +37,6 @@ pub fn canonical_runtime_decision_key(
     hex::encode(hasher.finalize())
 }
 
-/// Ensures `validation_jobs.cache_key` is bounded to at most 64 hex chars if a caller sends
-/// a long raw key while preserving 64-char hex SHA-256 fallback keys sent by `mazbri-gateway`.
-#[must_use]
-pub fn bounded_validation_cache_key(raw_cache_key: &str) -> String {
-    let trimmed = raw_cache_key.trim();
-    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        trimmed.to_ascii_lowercase()
-    } else if trimmed.len() <= 256 {
-        trimmed.to_string()
-    } else {
-        hex::encode(Sha256::digest(trimmed.as_bytes()))
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct RuntimeDecisionState {
     pub decision: RuntimeDecision,
@@ -92,50 +78,37 @@ impl RuntimeDecisionState {
         config: &RuntimeConfig,
         now_unix_ms: i64,
     ) -> bool {
-        let mut validate_due = false;
         if is_hit_event(event_type) {
             self.decision.hot_level = self.decision.hot_level.saturating_add(1).min(3);
             self.last_hit_at_unix_ms = now_unix_ms;
             self.hit_count = self.hit_count.saturating_add(1);
             self.pending_hit_delta = self.pending_hit_delta.saturating_add(1);
             self.hit_count_since_validate = self.hit_count_since_validate.saturating_add(1);
-            if let Some(service_total_ms) = service_total_ms {
-                let service_total_ms = mazbri_core::num::u64_to_f64(service_total_ms.max(1));
-                self.baseline_ema_ms = (self.baseline_ema_ms * 0.8) + (service_total_ms * 0.2);
-                let baseline = mazbri_core::num::f64_to_u64(
-                    self.baseline_ema_ms
-                        .round()
-                        .clamp(1.0, mazbri_core::num::u64_to_f64(u64::MAX)),
-                );
-                self.decision.latency_baseline_ms = baseline;
-                self.decision.latency_p50_ms = baseline;
-                self.decision.latency_p75_ms = baseline.saturating_add(baseline / 10);
-                self.decision.latency_p95_ms = baseline.saturating_add(baseline / 4);
-            }
-            if self.hit_count_since_validate >= self.validate_every_hits.max(1) {
-                validate_due = true;
-            }
         }
-        if let Some(service_total_ms) = service_total_ms {
+        if event_type == "upstream_success"
+            && let Some(service_total_ms) = service_total_ms
+        {
+            let ms_f64 = mazbri_core::num::u64_to_f64(service_total_ms.max(1));
+            self.baseline_ema_ms = (self.baseline_ema_ms * 0.8) + (ms_f64 * 0.2);
+            let baseline = mazbri_core::num::f64_to_u64(
+                self.baseline_ema_ms
+                    .round()
+                    .clamp(1.0, mazbri_core::num::u64_to_f64(u64::MAX)),
+            );
+            self.decision.latency_baseline_ms = baseline;
+            self.decision.latency_p50_ms = baseline;
+            self.decision.latency_p75_ms = baseline.saturating_add(baseline / 10);
+            self.decision.latency_p95_ms = baseline.saturating_add(baseline / 4);
             self.decision.current_ttl_secs = self
                 .decision
                 .current_ttl_secs
                 .max((service_total_ms / 1_000).max(1));
         }
-        self.decision.validate_due = validate_due;
+        self.decision.validate_due = false;
         self.decision.valid_until_unix_ms =
             now_unix_ms + mazbri_core::num::millis_i64(config.decision_ttl());
         self.decision.generated_at_unix_ms = now_unix_ms;
-        validate_due
-    }
-
-    pub fn mark_validated(&mut self, status: Option<String>, now_unix_ms: i64) {
-        self.decision.last_validation_status = status;
-        self.decision.validate_due = false;
-        self.hit_count_since_validate = 0;
-        self.last_validated_at_unix_ms = now_unix_ms;
-        self.decision.valid_until_unix_ms = now_unix_ms + 5_000;
-        self.decision.generated_at_unix_ms = now_unix_ms;
+        false
     }
 }
 

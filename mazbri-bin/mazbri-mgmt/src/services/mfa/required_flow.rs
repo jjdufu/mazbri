@@ -369,11 +369,23 @@ async fn finish_required_enable(args: FinishRequiredEnable<'_>) -> axum::respons
         );
     }
     info!("MFA required enabled for user: {}", args.username);
+    let password_changed_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT password_changed_at FROM admin_users WHERE id = $1")
+            .bind(args.user_id)
+            .fetch_optional(args.pool)
+            .await
+            .ok()
+            .flatten();
+    let policy = crate::services::password_policy::PasswordPolicy::load_from_db(args.pool).await;
+    let (password_expiry_warning, password_expires_in_days) =
+        policy.expiry_warning_hint(password_changed_at);
     let user = AdminUser {
         id: args.claims.user_id.clone(),
         username: args.username,
         role: args.role,
         created_at: args.created_at.to_rfc3339(),
+        password_expiry_warning,
+        password_expires_in_days,
     };
     crate::middleware::auth::json_with_session_cookies(
         serde_json::json!({

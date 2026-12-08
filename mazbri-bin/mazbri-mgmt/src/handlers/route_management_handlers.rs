@@ -12,19 +12,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-/// 平台全局路由版本（供 Web 与网关 admin status 对比落后实例）。
-/// GET /api/v1/mgmt/gateway/route-version
-///
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn get_gateway_route_version(
-    State(state): State<AppState>,
-) -> Result<impl IntoResponse, ApiError> {
-    let data = svc::get_gateway_route_version(state.db.as_ref()).await?;
-    Ok(ApiResponse::ok(data))
-}
-
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -266,6 +253,33 @@ pub async fn emergency_switch_route(
         &state.audit,
         &id,
         &payload,
+        extract_user_id(&claims)?,
+        &claims.sub,
+        extract_client_ip(&headers, Some(addr)),
+    )
+    .await?;
+    Ok(ApiResponse::ok(data).into_response())
+}
+/// # Errors
+///
+/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+pub async fn emergency_recover_route(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    Extension(claims): Extension<AdminClaims>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    payload: Option<Json<svc::EmergencyRecoverRequest>>,
+) -> Result<Response, ApiError> {
+    if !is_business_admin(&claims) {
+        return Err(ApiError::Forbidden);
+    }
+    let req = payload.map_or_default(|Json(v)| v);
+    let data = svc::emergency_recover_route(
+        &state.db,
+        &state.audit,
+        &id,
+        &req,
         extract_user_id(&claims)?,
         &claims.sub,
         extract_client_ip(&headers, Some(addr)),

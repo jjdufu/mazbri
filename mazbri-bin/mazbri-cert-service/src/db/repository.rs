@@ -1,6 +1,6 @@
 use super::models::{
     AutoRenewalConfig, CaStorageRecord, CertificateRecord, CertificateSummary,
-    CertificateSummaryRow,
+    CertificateSummaryRow, DueAutoRenewalCertificate,
 };
 use crate::error::{CertError, CertResult};
 use arc_swap::ArcSwap;
@@ -528,12 +528,25 @@ impl CertificateRepository {
     ) -> CertResult<AutoRenewalConfig> {
         let config = sqlx::query_as::<_, AutoRenewalConfig>(
             r"
-            INSERT INTO auto_renewal_config (certificate_id, enabled, threshold_days, validity_days)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO auto_renewal_config (certificate_id, enabled, threshold_days, validity_days, next_renewal_at)
+            VALUES (
+                $1,
+                $2,
+                $3,
+                $4,
+                CASE
+                    WHEN $2 THEN (SELECT expires_at FROM certificates WHERE id = $1) - make_interval(days => $3)
+                    ELSE NULL
+                END
+            )
             ON CONFLICT (certificate_id) DO UPDATE SET
                 enabled = EXCLUDED.enabled,
                 threshold_days = EXCLUDED.threshold_days,
                 validity_days = EXCLUDED.validity_days,
+                next_renewal_at = CASE
+                    WHEN EXCLUDED.enabled THEN (SELECT expires_at FROM certificates WHERE id = $1) - make_interval(days => EXCLUDED.threshold_days)
+                    ELSE NULL
+                END,
                 updated_at = NOW()
             RETURNING *
             ",
@@ -546,9 +559,37 @@ impl CertificateRepository {
         .await?;
         Ok(config)
     }
+
+    /// 列出未吊销、未显式关闭自动续期且已进入续期时间窗口的证书。
+    ///
+    /// # Errors
+    ///
+    /// 数据库查询失败时返回错误。
+    pub async fn list_due_auto_renewal_certificates(
+        &self,
+    ) -> CertResult<Vec<DueAutoRenewalCertificate>> {
+        let rows = sqlx::query_as::<_, DueAutoRenewalCertificate>(
+            r"
+            SELECT
+                c.id,
+                c.subject,
+                c.expires_at,
+                COALESCE(cfg.validity_days, 365) AS validity_days
+            FROM certificates c
+            LEFT JOIN auto_renewal_config cfg ON cfg.certificate_id = c.id
+            WHERE c.revoked = false
+              AND COALESCE(cfg.enabled, true) = true
+              AND COALESCE(cfg.next_renewal_at, c.expires_at - INTERVAL '30 days') <= NOW()
+            ORDER BY c.expires_at ASC
+            ",
+        )
+        .fetch_all(&*self.db)
+        .await?;
+        Ok(rows)
+    }
 }
 
-const CERT_STATUS_SQL: &str = "CASE WHEN revoked THEN 'revoked' WHEN expires_at <= NOW() THEN 'expired' WHEN expires_at <= NOW() + INTERVAL '30 days' THEN 'expiring_soon' ELSE 'valid' END";
+const CERT_STATUS_SQL: &str = "CASE WHEN revoked THEN 'revoked' WHEN expires_at <= NOW() THEN 'expired' WHEN expires_at <= NOW() + make_interval(days => COALESCE((SELECT threshold_days FROM auto_renewal_config WHERE certificate_id = certificates.id), 30)) THEN 'expiring_soon' ELSE 'valid' END";
 
 fn push_cert_list_scope(
     builder: &mut sqlx::QueryBuilder<sqlx::Postgres>,

@@ -139,18 +139,20 @@ struct TransparentInvokeSpec<'a> {
     egress_sync_key: &'a Arc<str>,
 }
 
+struct BuiltInvokeRequest {
+    request: upstream_proto::InvokeRequest,
+    sent_egress_full: bool,
+    sent_supplier_full: bool,
+}
+
 impl TransparentInvokeSpec<'_> {
-    fn build_request_for_slot(
-        &self,
-        slot: &PooledChannel,
-        force_full: bool,
-    ) -> upstream_proto::InvokeRequest {
+    fn build_request_for_slot(&self, slot: &PooledChannel, force_full: bool) -> BuiltInvokeRequest {
         let _ = self.adapter;
         let send_egress_full =
             force_full || !slot.is_synced(self.egress_sync_key, self.egress_hash);
         let send_supplier_full =
             force_full || !slot.is_synced(self.supplier_sync_key, self.supplier_hash);
-        upstream_proto::InvokeRequest {
+        let request = upstream_proto::InvokeRequest {
             product_id: self.req.product_id.clone(),
             tenant_id: self.claims.tenant_id.clone(),
             channel_id: self.channel.channel_id.clone(),
@@ -181,6 +183,11 @@ impl TransparentInvokeSpec<'_> {
             attempt_order: self.attempt_order,
             tenant_code: self.claims.tenant_code.clone(),
             channel_code: self.channel.channel_code.clone(),
+        };
+        BuiltInvokeRequest {
+            request,
+            sent_egress_full: send_egress_full,
+            sent_supplier_full: send_supplier_full,
         }
     }
 }
@@ -265,10 +272,10 @@ async fn invoke_bypass(
 
     loop {
         // 正常单次路径直接移动 `InvokeRequest`，零多余克隆。
-        let request = target.build_request_for_slot(&slot, forced_full_config);
+        let built = target.build_request_for_slot(&slot, forced_full_config);
         let response = state
             .upstream_http2_pool
-            .execute_invoke_on_slot(&slot, BYPASS_CONTRACT_ID, bypass_addr, request)
+            .execute_invoke_on_slot(&slot, BYPASS_CONTRACT_ID, bypass_addr, built.request)
             .await;
         if let Ok(ref response) = response {
             record_internal_retries(ctx.mode, response.internal_retries, &response.retry_reasons);
@@ -294,14 +301,18 @@ async fn invoke_bypass(
                 return Err(error);
             }
             Ok(response) => {
-                slot.mark_synced(
-                    Arc::clone(target.egress_sync_key),
-                    Arc::clone(target.egress_hash),
-                );
-                slot.mark_synced(
-                    Arc::clone(target.supplier_sync_key),
-                    Arc::clone(target.supplier_hash),
-                );
+                if built.sent_egress_full {
+                    slot.mark_synced(
+                        Arc::clone(target.egress_sync_key),
+                        Arc::clone(target.egress_hash),
+                    );
+                }
+                if built.sent_supplier_full {
+                    slot.mark_synced(
+                        Arc::clone(target.supplier_sync_key),
+                        Arc::clone(target.supplier_hash),
+                    );
+                }
                 return Ok(invoke_response_to_upstream(response));
             }
             Err(error) => {

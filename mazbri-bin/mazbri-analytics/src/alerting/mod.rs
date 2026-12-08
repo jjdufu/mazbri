@@ -36,8 +36,9 @@ pub struct AlertingConfig {
     /// 单次 webhook 请求超时（秒）。
     #[serde(default = "default_webhook_timeout")]
     pub webhook_timeout_secs: u64,
-    /// 告警表所在的 `mazbri_admin` 库连接。
-    pub database: mazbri_core::DatabaseConfig,
+    /// 告警表所在的 `mazbri_admin` 库连接（可选；未配置时复用顶层 `[admin_database]`）。
+    #[serde(default)]
+    pub database: Option<mazbri_core::DatabaseConfig>,
     /// 邮件通知的 SMTP 服务器；未配置时规则中的邮件收件人不会收到通知。
     #[serde(default)]
     pub smtp: Option<SmtpConfig>,
@@ -462,6 +463,7 @@ struct PendingFire {
 /// SMTP / 配置校验失败时返回错误。
 pub fn spawn(
     config: &AlertingConfig,
+    ssrf_config: &mazbri_core::net::ssrf::SsrfConfig,
     greptimedb: Option<Arc<GreptimeDBClient>>,
     clickhouse: Arc<ClickHouseClient>,
     pool: Arc<mazbri_core::sqlx::PgPool>,
@@ -474,6 +476,7 @@ pub fn spawn(
     let notifier = Notifier::new(
         Duration::from_secs(config.webhook_timeout_secs),
         config.smtp.as_ref(),
+        ssrf_config,
     )
     .map_err(anyhow::Error::msg)?;
     let evaluator = Evaluator::new(AlertStore::new(pool), greptimedb, clickhouse, notifier);

@@ -265,6 +265,13 @@ pub static ROUTES: &[RouteAudit] = &[
         R::RouteRule,
         ID,
     ),
+    write(
+        "POST",
+        "/route-rules/{id}/emergency-recover",
+        A::RouteEmergencyRecover,
+        R::RouteRule,
+        ID,
+    ),
     read(
         "/route-rules/{route_rule_id}/bindings",
         R::RouteChannelBinding,
@@ -290,7 +297,6 @@ pub static ROUTES: &[RouteAudit] = &[
         R::RouteChannelBinding,
         ID,
     ),
-    read("/gateway/route-version", R::RouteRule),
     write(
         "POST",
         "/upstreams/onboarding",
@@ -304,13 +310,6 @@ pub static ROUTES: &[RouteAudit] = &[
         A::UpstreamOnboardingDryRun,
         R::Supplier,
         None,
-    ),
-    write(
-        "POST",
-        "/suppliers/{id}/validate-config",
-        A::SupplierValidateConfig,
-        R::Supplier,
-        ID,
     ),
     // ---- upstream connectors ----
     read("/upstream-connectors/drafts", R::Connector),
@@ -372,7 +371,6 @@ pub static ROUTES: &[RouteAudit] = &[
         R::Connector,
         None,
     ),
-    read("/upstream-connectors/runs/{run_id}", R::Connector),
     write(
         "POST",
         "/upstream-connectors/drafts/{id}/publish",
@@ -419,21 +417,6 @@ pub static ROUTES: &[RouteAudit] = &[
         ID,
         true,
     ),
-    read(
-        "/upstream-connectors/suppliers/{supplier_id}/versions",
-        R::Connector,
-    ),
-    read(
-        "/upstream-connectors/suppliers/{supplier_id}/versions/{vid}/diff",
-        R::Connector,
-    ),
-    write(
-        "POST",
-        "/upstream-connectors/suppliers/{supplier_id}/rollback",
-        A::ConnectorRollback,
-        R::Supplier,
-        SUPPLIER,
-    ),
     write(
         "POST",
         "/upstream-connectors/suppliers/{supplier_id}/runs",
@@ -448,7 +431,6 @@ pub static ROUTES: &[RouteAudit] = &[
         R::Connector,
         None,
     ),
-    read("/upstream-connectors/artifacts/{id}", R::Connector),
     // ---- tenants ----
     read("/tenants", R::Tenant),
     write("POST", "/tenants", A::TenantCreate, R::Tenant, None),
@@ -502,20 +484,6 @@ pub static ROUTES: &[RouteAudit] = &[
         A::TenantCryptoKeyDelete,
         R::Tenant,
         CODE,
-    ),
-    sensitive(
-        "/tenant-crypto/export",
-        A::TenantCryptoExport,
-        R::Tenant,
-        None,
-        true,
-    ),
-    write(
-        "POST",
-        "/tenant-crypto/verify",
-        A::TenantCryptoVerify,
-        R::Tenant,
-        None,
     ),
     read("/tenants/{code}/products", R::Product),
     read("/tenants/{code}/products/{product_id}/config", R::Product),
@@ -601,13 +569,6 @@ pub static ROUTES: &[RouteAudit] = &[
         R::Tenant,
         CODE,
     ),
-    write(
-        "DELETE",
-        "/tenants/{code}/config/ratelimit",
-        A::TenantRateLimitDelete,
-        R::Tenant,
-        CODE,
-    ),
     read("/tenants/{code}/ratelimit/commands", R::Tenant),
     write(
         "POST",
@@ -631,7 +592,6 @@ pub static ROUTES: &[RouteAudit] = &[
         R::Tenant,
         CODE,
     ),
-    read("/config/ratelimit", R::System),
     // ---- analytics ----
     read("/stats/ops/inventory", R::System),
     read("/stats/metrics/overview", R::System),
@@ -642,7 +602,6 @@ pub static ROUTES: &[RouteAudit] = &[
     read_post("/stats/olap/query", R::System),
     read("/stats/ops/changes", R::System),
     read("/stats/ops/anomalies", R::System),
-    read("/stats/ops/slos", R::System),
     read("/stats/ops/slos/status", R::System),
     read("/stats/ops/products/names", R::System),
     read("/stats/ops/products/zero-calls", R::System),
@@ -652,7 +611,6 @@ pub static ROUTES: &[RouteAudit] = &[
     read("/stats/calls/upstream/histogram", R::System),
     read("/stats/calls/stages", R::System),
     read("/stats/traces/search", R::System),
-    read("/stats/traces/dependencies", R::System),
     read("/stats/traces/billing", R::System),
     read("/stats/traces/services", R::System),
     read("/stats/traces/{trace_id}", R::System),
@@ -665,14 +623,6 @@ pub static ROUTES: &[RouteAudit] = &[
         R::System,
         None,
     ),
-    read("/settings/user", R::User),
-    write(
-        "PUT",
-        "/settings/user",
-        A::UserSettingsUpdate,
-        R::User,
-        None,
-    ),
     read("/settings/password-policy", R::System),
     secure(
         "PUT",
@@ -682,13 +632,6 @@ pub static ROUTES: &[RouteAudit] = &[
         None,
     ),
     read("/settings/mfa", R::System),
-    secure(
-        "PUT",
-        "/settings/mfa",
-        A::MfaSettingsUpdate,
-        R::System,
-        None,
-    ),
     sensitive("/audit-logs", A::AuditLogList, R::AuditLog, None, false),
     sensitive("/audit-logs/{id}", A::AuditLogView, R::AuditLog, ID, false),
     sensitive(
@@ -781,13 +724,6 @@ pub static ROUTES: &[RouteAudit] = &[
         A::BillAdjustmentVoid,
         R::Billing,
         ID,
-    ),
-    write(
-        "POST",
-        "/billing/adjustment",
-        A::AccountAdjustment,
-        R::Account,
-        None,
     ),
     // ---- admins ----
     read("/admins", R::Admin),
@@ -1222,7 +1158,6 @@ mod tests {
             "/config-center/configs/{service_name}",
             "/config-center/configs/{service_name}/history",
             "/config-center/export",
-            "/tenant-crypto/export",
             "/upstream-connectors/drafts/{id}/export/postman",
         ] {
             let route = lookup("GET", path).unwrap_or_else(|| panic!("未映射: {path}"));
@@ -1243,13 +1178,10 @@ mod tests {
     }
 
     #[test]
-    fn user_settings_put_remains_write_audit_and_legacy_routes_retired() {
-        let user_settings = lookup("PUT", "/settings/user").expect("settings/user mapped");
-        assert_eq!(user_settings.kind, RouteKind::Write);
-        assert_eq!(
-            user_settings.action.map(|a| a.as_str()),
-            Some("user.settings_update")
-        );
+    fn legacy_settings_routes_are_retired() {
+        assert!(lookup("GET", "/settings/user").is_none());
+        assert!(lookup("PUT", "/settings/user").is_none());
+        assert!(lookup("PUT", "/settings/mfa").is_none());
         assert!(lookup("GET", "/settings/appearance").is_none());
         assert!(lookup("PUT", "/settings/appearance").is_none());
         assert!(lookup("POST", "/settings/appearance/reset").is_none());

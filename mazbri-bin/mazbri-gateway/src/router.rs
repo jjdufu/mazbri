@@ -21,7 +21,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use mazbri_admin::AdminState;
-use mazbri_billing::{BillingMiddlewareState, BillingService, BillingServiceConfig, ChargeQueue};
+use mazbri_billing::{BillingMiddlewareState, BillingService, BillingServiceConfig};
 use mazbri_callback::CallbackWorker;
 use mazbri_core::TrustedProxyIpExtractor;
 use mazbri_product::{ProductConfig, ProductService};
@@ -38,6 +38,23 @@ use tower_http::{
     compression::CompressionLayer,
     cors::{AllowOrigin, CorsLayer},
 };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BalanceFailureMode {
+    FailOpen,
+    FailClosed,
+}
+
+impl BalanceFailureMode {
+    #[must_use]
+    pub const fn from_fail_open(fail_open: bool) -> Self {
+        if fail_open {
+            Self::FailOpen
+        } else {
+            Self::FailClosed
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub proxy_state: ProxyState,
@@ -46,6 +63,8 @@ pub struct AppState {
     pub tenant_security: TenantStatusAndWhitelistCache,
     pub ip_extractor: Arc<TrustedProxyIpExtractor>,
     pub billing_state: Option<BillingMiddlewareState>,
+    /// 是否使用独立的 `billing_database` 连接池（用于 `/ready` 避免重复探活主库）。
+    pub billing_db_independent: bool,
     /// 计费余额预检总开关（`!config.billing.enabled` 或计费库不可用时强制 `false`）。
     pub balance_check_enabled: bool,
     /// 计费用量扣费事件投递总开关（`!config.billing.enabled` 或计费库不可用时强制 `false`）。
@@ -54,8 +73,8 @@ pub struct AppState {
     pub balance_cache: Option<SharedBalancePrecheckCache>,
     /// Balance precheck hard timeout (ms). Never block proxy for tens of seconds.
     pub balance_check_timeout_ms: u64,
-    /// On precheck infra failure: allow request (true) or return 503 (false).
-    pub balance_check_fail_open: bool,
+    /// On precheck infra failure: allow request or return 503.
+    pub balance_check_failure_mode: BalanceFailureMode,
     pub service_health_cache: Option<crate::service_health_cache::ServiceHealthCache>,
     pub admin_state: Option<Arc<AdminState>>,
     /// L1: synchronous Redpanda producer for usage events (None = outbox path).
@@ -178,7 +197,7 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
     )?;
     let (auth_state, auth_service, tenant_security) =
         init_auth(&config, &db, jwt_secret, tarpc_pool).await;
-    let billing_state = create_billing_state(&config, &db).await;
+    let (billing_state, billing_db_independent) = create_billing_state(&config, &db).await?;
     let billing_active = config.billing.enabled && billing_state.is_some();
     let balance_check_enabled = billing_active && config.billing.balance_check.enabled;
     let usage_record_enabled = billing_active && config.billing.usage_record_enabled;
@@ -195,11 +214,14 @@ async fn build_app_state(init: RouterInit<'_>) -> anyhow::Result<AppState> {
         tenant_security,
         ip_extractor,
         billing_state,
+        billing_db_independent,
         balance_check_enabled,
         usage_record_enabled,
         balance_cache,
         balance_check_timeout_ms: config.billing.balance_check.timeout_ms.max(50),
-        balance_check_fail_open: config.billing.balance_check.fail_open,
+        balance_check_failure_mode: BalanceFailureMode::from_fail_open(
+            config.billing.balance_check.fail_open,
+        ),
         service_health_cache,
         admin_state,
         usage_event_producer,
@@ -735,34 +757,29 @@ fn build_protected_routes(app_state: &AppState, _config: &GatewayConfig) -> Rout
 async fn create_billing_state(
     config: &GatewayConfig,
     db: &Arc<PgPool>,
-) -> Option<BillingMiddlewareState> {
+) -> anyhow::Result<(Option<BillingMiddlewareState>, bool)> {
     if !config.billing.enabled {
         tracing::info!("Billing middleware disabled by configuration");
-        return None;
+        return Ok((None, false));
     }
-    let billing_db: Arc<PgPool> = if let Some(ref billing_config) = config.billing_database {
-        match mazbri_core::create_pool(billing_config, None).await {
-            Ok(pool) => {
-                tracing::info!("Connected to billing database");
-                pool
-            }
-            Err(e) => {
-                tracing::error!("Failed to connect to billing database: {}", e);
-                return None;
-            }
-        }
-    } else {
-        tracing::info!("Using main database for billing");
-        Arc::clone(db)
-    };
+    let (billing_db, billing_db_independent): (Arc<PgPool>, bool) =
+        if let Some(ref billing_config) = config.billing_database {
+            let pool = mazbri_core::create_pool(billing_config, None)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to connect to billing database: {e}"))?;
+            tracing::info!("Connected to billing database");
+            (pool, true)
+        } else {
+            tracing::info!("Using main database for billing");
+            (Arc::clone(db), false)
+        };
     let billing_service = Arc::new(BillingService::with_pgpool(
         Arc::clone(&billing_db),
         BillingServiceConfig::default(),
     ));
-    let charge_queue = Arc::new(ChargeQueue::new((*billing_db).clone()));
-    Some(BillingMiddlewareState::new(
-        billing_service,
-        Some(charge_queue),
+    Ok((
+        Some(BillingMiddlewareState::new(billing_service)),
+        billing_db_independent,
     ))
 }
 fn build_cors_layer(config: &crate::config::CorsConfig) -> CorsLayer {

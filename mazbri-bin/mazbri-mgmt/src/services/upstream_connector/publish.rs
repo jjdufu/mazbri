@@ -10,11 +10,32 @@ use mazbri_core::num::SaturatingFrom;
 
 // ---------- Publish ----------
 
-/// 发布成功后返回的调用示例（网关地址等为占位符）。
-const SAMPLE_CURL: &str = "curl -sS -X POST 'https://<gateway-host>/api/v1/gateway' \\\n  -H 'Authorization: Bearer <access_token>' \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"product_id\":\"<product_id>\",\"method\":\"POST\",\"path\":\"<path>\",\"body\":{}}'";
+/// 发布成功后返回的调用示例（网关地址默认占位，配置 `tenant_gateway_url` 后自动填充）。
+const DEFAULT_GATEWAY_HOST_PLACEHOLDER: &str = "https://<gateway-host>";
+
+fn build_sample_curl(tenant_gateway_url: Option<&str>) -> String {
+    let base = tenant_gateway_url
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty() && (s.starts_with("http://") || s.starts_with("https://")))
+        .unwrap_or(DEFAULT_GATEWAY_HOST_PLACEHOLDER);
+    format!(
+        "curl -sS -X POST '{base}/api/v1/gateway' \\\n  -H 'Authorization: Bearer <access_token>' \\\n  -H 'Content-Type: application/json' \\\n  -d '{{\"product_id\":\"<product_id>\",\"method\":\"POST\",\"path\":\"<path>\",\"body\":{{}}}}'"
+    )
+}
+
+async fn load_tenant_gateway_url(admin_db: &PgPool) -> Option<String> {
+    let val: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM system_settings WHERE key = 'tenant_gateway_url'")
+            .fetch_optional(admin_db)
+            .await
+            .ok()
+            .flatten();
+    val.and_then(|v| v.as_str().map(str::to_string))
+}
 
 /// `publish_draft` 的入参。
 pub struct PublishDraftParams<'a> {
+    pub admin_db: &'a PgPool,
     pub audit: &'a AuditService,
     /// `[ssrf]` 配置生成的 checker，用于发布前 URL 预检。
     pub ssrf: &'a SsrfChecker,
@@ -35,6 +56,7 @@ pub async fn publish_draft(
     params: PublishDraftParams<'_>,
 ) -> Result<PublishResult, ApiError> {
     let PublishDraftParams {
+        admin_db,
         audit,
         ssrf: checker,
         id,
@@ -108,9 +130,7 @@ pub async fn publish_draft(
         .map_err(|e| ApiError::internal(format!("commit: {e}")))?;
 
     let route_version = current_route_version(pool).await;
-
     let warnings = force_publish_warnings(&req);
-
     audit.log(publish_audit_request(&PublishAuditInfo {
         user_id,
         draft_id: id,
@@ -124,17 +144,11 @@ pub async fn publish_draft(
         client_ip,
         config_value,
     }));
-
-    info!(
-        supplier_id = %supplier_id,
-        version_no,
-        "Connector publish completed"
-    );
-
-    let sample_curl = Some(SAMPLE_CURL.to_string());
-
+    info!(supplier_id = %supplier_id, version_no, "Connector publish completed");
+    let sample_curl = Some(build_sample_curl(
+        load_tenant_gateway_url(admin_db).await.as_deref(),
+    ));
     connector_metrics::record_publish(&req.mode, req.options.force.force_publish, true);
-
     Ok(PublishResult {
         supplier_id,
         channel_ids,

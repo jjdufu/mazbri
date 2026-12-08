@@ -7,17 +7,6 @@ use crate::services::ops_slo as svc;
 use axum::{extract::State, response::IntoResponse};
 use serde_json::json;
 
-/// `GET /stats/ops/slos`
-pub async fn list_slos(State(state): State<AppState>) -> axum::response::Response {
-    match svc::list_definitions(&state.admin_db).await {
-        Ok(body) => ApiResponse::ok(body).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "list slos failed");
-            ApiError::internal(format!("SLO 列表查询失败: {e}")).into_response()
-        }
-    }
-}
-
 /// `GET /stats/ops/slos/status`
 pub async fn list_slo_status(
     State(state): State<AppState>,

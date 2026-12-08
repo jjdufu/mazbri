@@ -8,7 +8,6 @@ mod crypto;
 mod gateway;
 mod health;
 mod http2_upstream_client;
-mod interaction_store;
 mod openapi;
 mod ratelimit;
 mod redis_client;
@@ -21,14 +20,13 @@ mod startup_metrics;
 mod tarpc_client;
 mod upstream_contract;
 mod warmup;
-use crate::auth::{JwtKeyManager, register_auth_middleware_metrics};
+use crate::auth::JwtKeyManager;
 use crate::config::GatewayConfig;
 use crate::crypto::register_crypto_metrics;
 use crate::gateway::register_proxy_metrics;
 use crate::ratelimit::register_local_ratelimit_metrics;
 use crate::startup_metrics::{register_gateway_startup_metrics, set_gateway_startup_ready};
 use anyhow::Result;
-use axum::serve::ListenerExt;
 use mazbri_core::metrics::set_rpc_ready;
 use mazbri_core::{
     config::{
@@ -40,7 +38,7 @@ use mazbri_core::{
 use mazbri_registry::{
     ConfigCenterRegistry, ConfigHandler, HttpConfigClientBuilder, ServiceRegistry,
 };
-use mazbri_service::{create_shutdown_manager, start_simple_admin_server};
+use mazbri_service::start_simple_admin_server;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing::info;
@@ -71,7 +69,6 @@ async fn main() -> Result<()> {
     info!("Configuration loaded from config center");
     info!("Server configuration: {:?}", config.server);
     config.ssrf.log_startup("mazbri-gateway");
-    crate::interaction_store::set_mode(config.interaction_store.mode);
     register_all_metrics()?;
     mazbri_core::metrics::init_service_metrics("mazbri-gateway");
     let (cert, cert_handle, renewal_task, tls_ca_cert) =
@@ -107,7 +104,6 @@ async fn main() -> Result<()> {
         shutdown_rx: bg_shutdown_rx,
     }))
     .await?;
-    let _shutdown_handle = create_shutdown_manager();
     let registry = start_registry(
         &bootstrap,
         service,
@@ -138,8 +134,7 @@ async fn serve_with_graceful_drain(
     renewal_task: mazbri_tls::RenewalTaskHandle,
     bg_shutdown_tx: tokio::sync::watch::Sender<bool>,
 ) -> Result<()> {
-    let (addr, listener, configure) = bind_listener(server_config).await?;
-    let listener = listener.tap_io(configure);
+    let (addr, listener, mut configure) = bind_listener(server_config).await?;
     if let Some(ref state) = admin_state {
         state.set_ready(true);
         info!("Service marked as ready");
@@ -148,52 +143,73 @@ async fn serve_with_graceful_drain(
     set_rpc_ready(&service_name, true);
     info!("Server listening on {}", addr);
     let shutdown_timeout = server_config.graceful_shutdown_timeout();
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    let serve_fut = std::future::IntoFuture::into_future(
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
-            wait_for_gateway_shutdown_signal().await;
-            let _ = bg_shutdown_tx.send(true);
-            if let Some(ref state) = admin_state {
-                state.set_ready(false);
+    let mut http_builder =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    http_builder
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .keep_alive(server_config.http1_keep_alive);
+    http_builder
+        .http2()
+        .timer(hyper_util::rt::TokioTimer::new());
+    if let Some(timeout) = server_config.http1_header_read_timeout() {
+        http_builder.http1().header_read_timeout(timeout);
+    }
+    let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    let mut make_service = app.into_make_service_with_connect_info::<SocketAddr>();
+    let shutdown_signal = wait_for_gateway_shutdown_signal();
+    tokio::pin!(shutdown_signal);
+    loop {
+        tokio::select! {
+            () = &mut shutdown_signal => {
+                let _ = bg_shutdown_tx.send(true);
+                if let Some(ref state) = admin_state {
+                    state.set_ready(false);
+                }
+                set_gateway_startup_ready(false);
+                set_rpc_ready(&service_name, false);
+                info!("Gateway marked not ready; stopping listener accept and draining connections");
+                break;
             }
-            set_gateway_startup_ready(false);
-            set_rpc_ready(&service_name, false);
-            let _ = shutdown_tx.send(());
-            info!("Gateway marked not ready; stopping listener accept and draining connections");
-        }),
-    );
-    tokio::pin!(serve_fut);
-    let serve_result = tokio::select! {
-        res = &mut serve_fut => Some(res),
-        _ = shutdown_rx => {
-            info!(
-                timeout_secs = shutdown_timeout.as_secs(),
-                "Draining in-flight HTTP requests before billing flush"
-            );
-            if let Ok(res) = tokio::time::timeout(shutdown_timeout, &mut serve_fut).await {
-                Some(res)
-            } else {
-                tracing::warn!(
-                    timeout_secs = shutdown_timeout.as_secs(),
-                    "In-flight HTTP connection drain timed out; proceeding to billing flush"
-                );
-                None
+            accepted = listener.accept() => {
+                let (mut stream, peer_addr) = match accepted {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "TCP accept error");
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        continue;
+                    }
+                };
+                configure(&mut stream);
+                let Ok(tower_service) = tower::Service::call(&mut make_service, peer_addr).await;
+                let hyper_service = hyper_util::service::TowerToHyperService::new(tower_service);
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let conn = http_builder.serve_connection_with_upgrades(io, hyper_service);
+                let fut = graceful.watch(conn.into_owned());
+                tokio::spawn(async move {
+                    if let Err(err) = fut.await {
+                        tracing::debug!(error = %err, "HTTP connection terminated");
+                    }
+                });
             }
         }
-    };
-    if let Some(res) = serve_result {
-        res?;
     }
-    // Server no longer accepts or serves requests: flush post-response billing and interaction events.
-    // Keep (graceful_shutdown_timeout + this) below the container stop grace period (25s).
-    tokio::join!(
-        gateway::post_response::drain_on_shutdown(USAGE_CHARGE_DRAIN_TIMEOUT),
-        interaction_store::drain_on_shutdown(USAGE_CHARGE_DRAIN_TIMEOUT),
+    info!(
+        timeout_secs = shutdown_timeout.as_secs(),
+        "Draining in-flight HTTP requests before billing flush"
     );
+    if tokio::time::timeout(shutdown_timeout, graceful.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            timeout_secs = shutdown_timeout.as_secs(),
+            "In-flight HTTP connection drain timed out; proceeding to billing flush"
+        );
+    }
+    // Server no longer accepts or serves requests: flush post-response billing events.
+    // Keep (graceful_shutdown_timeout + this) below the container stop grace period (25s).
+    gateway::post_response::drain_on_shutdown(USAGE_CHARGE_DRAIN_TIMEOUT).await;
     if let Some(ref reg) = registry
         && let Err(e) = reg.shutdown().await
     {
@@ -263,7 +279,6 @@ fn register_all_metrics() -> Result<()> {
     register_metrics()?;
     register_crypto_metrics()?;
     register_proxy_metrics()?;
-    register_auth_middleware_metrics()?;
     register_local_ratelimit_metrics()?;
     register_gateway_startup_metrics()?;
     crate::route_reload::register_route_reload_metrics()?;
@@ -287,6 +302,9 @@ async fn start_registry(
             let token = get_cert_service_token()?;
             let http_client = Arc::new(
                 HttpConfigClientBuilder::new(service_name, bootstrap.cert_service.base(), token)
+                    .heartbeat_interval(std::time::Duration::from_secs(
+                        registration.heartbeat_interval_secs,
+                    ))
                     .build()
                     .await?,
             );
@@ -352,8 +370,7 @@ async fn bind_listener(
         http1_keep_alive = server.http1_keep_alive,
         http1_header_read_timeout_secs = server.http1_header_read_timeout_secs,
         max_connections = server.max_connections,
-        "TCP accept options applied (NODELAY/keepalive); HTTP/1 keep-alive uses hyper defaults when keep_alive={}",
-        server.http1_keep_alive
+        "TCP accept and HTTP/1 connection options configured"
     );
     Ok((addr, listener, configure))
 }

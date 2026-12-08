@@ -32,11 +32,8 @@ use mazbri_core::TraceContext;
 use mazbri_core::crypto::transport::TransportEnvelope;
 use mazbri_product::service::TenantProductDetail;
 use post_commit::{encrypt_stage, finish_request, record_bandwidth, serialize_stage};
-use rust_decimal::Decimal;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
-use tracing::Instrument as _;
 use upstream_dispatch::{
     UpstreamStageArgs, run_route_match_stage, run_upstream_stage, spawn_cache_populate,
 };
@@ -80,9 +77,6 @@ pub(super) struct FetchedResponse {
     pub(super) from_cbpro_fallback: bool,
     pub(super) cache_key: String,
     pub(super) cache_lookup_us: u64,
-    pub(super) cache_lookup_elapsed: Duration,
-    /// Full-precision wall duration of `fetch_response` for `OTel` upstream span and hop calculation.
-    pub(super) fetch_wall_duration: Duration,
 }
 
 /// 响应完成后用于后置任务、指标与访问日志的输入。
@@ -99,7 +93,7 @@ pub(super) struct CompletedRequest<'a> {
     pub(super) tenant_uuid: Uuid,
     pub(super) tenant_product_detail: &'a TenantProductDetail,
     pub(super) idempotency_epoch_id: Option<Uuid>,
-    pub(super) reserved_amount: Decimal,
+    pub(super) balance_guard: &'a mut BalanceReservationGuard,
 }
 
 /// # Errors
@@ -132,44 +126,23 @@ pub async fn unified_gateway_handler(
     );
     let _conn_guard = ConnectionGuard::new();
 
-    let prepare_span = tracing::info_span!(
-        "request_prepare",
-        request_id = %request_id,
-        tenant_code = %claims.tenant_code,
-        product_id = tracing::field::Empty,
-    );
-    let prepared = run_request_prepare_stage(
-        &prepare_span,
-        PrepareStageArgs {
-            state: &state,
-            claims: &claims,
-            request_id: &request_id,
-            body_payload,
-            http_path: &http_path.0,
-            rejection_slot: rejection_slot.as_ref().map(|Extension(slot)| slot),
-            prechecked_gate,
-            tenant_product_detail_ext,
-            source_ip: &source_ip,
-            request_size,
-            timing: &mut timing,
-        },
-    )
-    .instrument(prepare_span.clone())
-    .await;
-    let prepared = match prepared {
-        Ok(Ok(outcome)) => {
-            drop(prepare_span);
-            outcome
-        }
-        Ok(Err(early_response)) => {
-            drop(prepare_span);
-            return Ok(early_response);
-        }
-        Err(err) => {
-            super::stage_log::mark_stage_span_failed(&prepare_span, "request_prepare");
-            drop(prepare_span);
-            return Err(err);
-        }
+    let prepared = match run_request_prepare_stage(PrepareStageArgs {
+        state: &state,
+        claims: &claims,
+        request_id: &request_id,
+        body_payload,
+        http_path: &http_path.0,
+        rejection_slot: rejection_slot.as_ref().map(|Extension(slot)| slot),
+        prechecked_gate,
+        tenant_product_detail_ext,
+        source_ip: &source_ip,
+        request_size,
+        timing: &mut timing,
+    })
+    .await?
+    {
+        Ok(outcome) => outcome,
+        Err(early_response) => return Ok(early_response),
     };
 
     dispatch_prepared_outcome(
@@ -396,7 +369,6 @@ async fn finalize_live_response(
         enc_mode,
     )
     .await;
-    let reserved_amount = args.balance_guard.take_reserved();
     finish_request(
         ctx,
         &mut CompletedRequest {
@@ -412,7 +384,7 @@ async fn finalize_live_response(
             tenant_uuid: args.tenant_uuid,
             tenant_product_detail: args.tenant_product_detail,
             idempotency_epoch_id,
-            reserved_amount,
+            balance_guard: &mut args.balance_guard,
         },
     );
     let mut response = build_response(http_status, encrypted_response, serialized.bytes)?;
@@ -451,6 +423,7 @@ fn build_response(
 mod tests {
     use super::*;
     use crate::auth::claims::{AccountType, MazbriClaims};
+    use std::time::Duration;
 
     fn sample_claims(tenant_id: &str) -> MazbriClaims {
         MazbriClaims {
@@ -539,8 +512,6 @@ mod tests {
             from_cbpro_fallback,
             cache_key: String::new(),
             cache_lookup_us: 0,
-            cache_lookup_elapsed: Duration::ZERO,
-            fetch_wall_duration: Duration::ZERO,
         };
         assert_eq!(
             post_commit::upstream_cost(&make_fetched(false, false)),

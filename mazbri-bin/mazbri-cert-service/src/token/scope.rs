@@ -223,6 +223,19 @@ mod tests {
             check(Caller::Admin, "GET", "/configs/search", &[]),
             ScopeDecision::Allow
         );
+        assert_eq!(
+            check(Caller::Admin, "POST", "/configs/batch/upsert", &[]),
+            ScopeDecision::Allow
+        );
+        assert_eq!(
+            check(
+                Caller::Service(ServiceName::Gateway),
+                "POST",
+                "/configs/batch/upsert",
+                &[]
+            ),
+            ScopeDecision::Deny("route_forbidden")
+        );
     }
 
     #[test]

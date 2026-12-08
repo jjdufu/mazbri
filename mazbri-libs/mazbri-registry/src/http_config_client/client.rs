@@ -107,19 +107,8 @@ impl HttpConfigClient {
         self.heartbeat_interval
     }
 
-    pub async fn get_content(&self) -> String {
-        let cache = self.cache.read().await;
-        cache.content.clone()
-    }
-
-    pub async fn get_content_with_metadata(&self) -> (String, i32, Option<std::time::Instant>) {
-        let cache = self.cache.read().await;
-        (cache.content.clone(), cache.version, cache.last_updated)
-    }
-
-    pub async fn update_cached_config(&self, content: String, content_hash: String, version: i32) {
+    pub async fn update_cached_config(&self, content_hash: String, version: i32) {
         let mut cache = self.cache.write().await;
-        cache.content = content;
         cache.content_hash = content_hash;
         cache.version = version;
         cache.last_updated = Some(std::time::Instant::now());
@@ -185,7 +174,7 @@ impl HttpConfigClient {
         let config = self.fetch_config().await?;
         let content_len = config.content.len();
         let version = config.version;
-        self.update_cached_config(config.content, config.content_hash, version)
+        self.update_cached_config(config.content_hash, version)
             .await;
         info!(
             service = %self.service_name,

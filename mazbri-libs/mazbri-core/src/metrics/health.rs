@@ -150,6 +150,14 @@ impl HealthMetricsUpdater {
     }
     pub async fn update(&self) {
         let name: &str = &self.service_name;
+        if self
+            .cancel_token
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            set_rpc_ready(name, false);
+            return;
+        }
         let effective_pool = self
             .db_pool
             .as_ref()
@@ -182,6 +190,14 @@ impl HealthMetricsUpdater {
         } else {
             true
         };
+        if self
+            .cancel_token
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            set_rpc_ready(name, false);
+            return;
+        }
         let rpc_healthy = db_healthy && cert_healthy;
         RPC_HEALTH_CHECK
             .with_label_values(&[name, "healthy"])
@@ -197,6 +213,14 @@ impl HealthMetricsUpdater {
         set_rpc_ready(name, ready);
         if let Some(ref checker) = self.config_center_connected {
             let connected = checker().await;
+            if self
+                .cancel_token
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                set_rpc_ready(name, false);
+                return;
+            }
             CONFIG_CENTER_CONNECTED
                 .with_label_values(&[name])
                 .set(i64::from(connected));
@@ -211,8 +235,8 @@ impl HealthMetricsUpdater {
         self.with_cancellation_token(token).spawn()
     }
     #[must_use]
-    pub fn spawn(mut self) -> tokio::task::JoinHandle<()> {
-        let cancel_token = self.cancel_token.take();
+    pub fn spawn(self) -> tokio::task::JoinHandle<()> {
+        let cancel_token = self.cancel_token.clone();
         tokio::spawn(async move {
             let mut interval = interval(Duration::from_secs(15));
             if let Some(token) = cancel_token {
@@ -222,6 +246,7 @@ impl HealthMetricsUpdater {
                             self.update().await;
                         }
                         () = token.cancelled() => {
+                            set_rpc_ready(&self.service_name, false);
                             tracing::info!(service = %self.service_name, "Health metrics updater shutting down (token)");
                             break;
                         }
@@ -234,6 +259,7 @@ impl HealthMetricsUpdater {
                             self.update().await;
                         }
                         () = wait_for_termination_signal_internal() => {
+                            set_rpc_ready(&self.service_name, false);
                             tracing::info!(service = %self.service_name, "Health metrics updater shutting down");
                             break;
                         }

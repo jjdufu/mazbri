@@ -40,10 +40,6 @@ pub fn routes() -> Router<AppState> {
                 .post(upstream_connector_handlers::create_run),
         )
         .route(
-            "/upstream-connectors/runs/{run_id}",
-            get(upstream_connector_handlers::get_run),
-        )
-        .route(
             "/upstream-connectors/drafts/{id}/publish",
             post(upstream_connector_handlers::publish_draft),
         )
@@ -69,27 +65,11 @@ pub fn routes() -> Router<AppState> {
             get(upstream_connector_handlers::export_postman),
         )
         .route(
-            "/upstream-connectors/suppliers/{supplier_id}/versions",
-            get(upstream_connector_handlers::list_versions),
-        )
-        .route(
-            "/upstream-connectors/suppliers/{supplier_id}/versions/{vid}/diff",
-            get(upstream_connector_handlers::version_diff),
-        )
-        .route(
-            "/upstream-connectors/suppliers/{supplier_id}/rollback",
-            post(upstream_connector_handlers::rollback),
-        )
-        .route(
             "/upstream-connectors/suppliers/{supplier_id}/runs",
             post(upstream_connector_handlers::live_run),
         )
         .route(
             "/upstream-connectors/artifacts",
             post(upstream_connector_handlers::create_artifact),
-        )
-        .route(
-            "/upstream-connectors/artifacts/{id}",
-            get(upstream_connector_handlers::get_artifact),
         )
 }

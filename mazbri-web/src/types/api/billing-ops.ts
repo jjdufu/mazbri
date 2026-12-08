@@ -35,7 +35,6 @@ export interface BillingFunnelPg {
   stages: FunnelStage[];
   mode: BillingFunnelMode;
   outbox_by_status: StatusCount[];
-  queue_by_status: StatusCount[];
   charge_failures: number;
 }
 

@@ -10,6 +10,7 @@ use tracing::info;
 pub struct PlatformListen {
     pub pool: Arc<PgPool>,
     pub database: mazbri_core::DatabaseConfig,
+    pub config_watch: mazbri_core::config_watch::ConfigWatchConfig,
 }
 
 pub async fn serve(
@@ -19,7 +20,7 @@ pub async fn serve(
     tls_acceptor: Option<TlsAcceptor>,
     max_connections: u32,
     platform: Option<PlatformListen>,
-    config_watch: mazbri_core::config_watch::ConfigWatchConfig,
+    shutdown_token: mazbri_service::CancellationToken,
 ) -> Result<()> {
     info!(
         "Starting tarpc auth server on {} (max connections: {})",
@@ -37,6 +38,7 @@ pub async fn serve(
         let tenant_service = service.clone();
         let platform_pool = (*platform.pool).clone();
         let platform_db_cfg = platform.database;
+        let config_watch = platform.config_watch;
         mazbri_core::config_watch::spawn_config_watch(
             platform_pool.clone(),
             platform_db_cfg.clone(),
@@ -69,17 +71,20 @@ pub async fn serve(
         info!("API key & tenant cache config watch started");
     }
 
+    let api_key_validator = service.api_key_validator();
     mazbri_service::run_tarpc_server!(
         addr,
         service,
         tls_acceptor,
         max_connections,
+        shutdown_token,
         |svc: AuthTarpcService, ch| {
             mazbri_core::tarpc_middleware::trace::execute_traced(ch, svc.serve())
         }
     )
     .await
     .map_err(|e| anyhow::anyhow!("tarpc server error: {e}"))?;
+    api_key_validator.shutdown().await;
     info!("认证服务关闭完成");
     Ok(())
 }

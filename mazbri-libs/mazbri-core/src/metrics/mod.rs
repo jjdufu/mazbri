@@ -5,20 +5,18 @@ pub mod dep_client;
 pub mod health;
 pub mod otlp;
 pub mod process;
-pub mod recorders;
 pub mod registry;
 pub mod rpc_client;
 pub mod runtime;
 pub mod service;
 pub use builders::MetricsBuilder;
 pub use cbpro::{
-    CBPRO_CONFIG_CHANGES_TOTAL, CBPRO_CURRENT_STATE, CBPRO_ERROR_RATE_PERCENTAGE,
-    CBPRO_PROTECTION_TRIGGERS_TOTAL, CBPRO_STATE_TRANSITIONS_TOTAL, CbProMetricsRecorder,
-    register_cbpro_metrics,
+    CBPRO_CURRENT_STATE, CBPRO_PROTECTION_TRIGGERS_TOTAL, CBPRO_STATE_TRANSITIONS_TOTAL,
+    CbProMetricsRecorder, register_cbpro_metrics,
 };
 pub use defaults::{
-    ACTIVE_CONNECTIONS, DB_QUERY_TOTAL, HTTP_REQUEST_DURATION_SECONDS, HTTP_REQUESTS_TOTAL,
-    REGISTRY, register_metrics,
+    ACTIVE_CONNECTIONS, HTTP_REQUEST_DURATION_SECONDS, HTTP_REQUESTS_TOTAL, REGISTRY,
+    register_metrics,
 };
 pub use health::{
     BoxedConfigCenterCheck, BoxedReadyCheck, CONFIG_CENTER_CONNECTED, CertExpiryInfoProvider,
@@ -30,7 +28,6 @@ pub use otlp::{
     OTLP_SPANS_DROPPED_TOTAL, SpanDropReason, record_spans_dropped, register_otlp_metrics,
 };
 pub use process::{register_process_metrics, spawn_process_metrics};
-pub use recorders::{CounterRecorder, HistogramRecorder, MetricsRecorder};
 pub use registry::register_collector_once;
 pub use runtime::{register_runtime_metrics, spawn_runtime_metrics};
 pub use service::{BUILD_GIT_SHA, BUILD_INFO, BUILD_VERSION, init_service_metrics};

@@ -349,6 +349,26 @@ export function PersonalSecurityDrawer() {
     try {
       await changePassword({ ...passwordForm });
       resetPasswordForm();
+      const latest = useAuthStore.getState().info;
+      if (latest.id && latest.username && latest.role) {
+        setUserInfo({
+          id: latest.id,
+          username: latest.username,
+          display_name: latest.display_name ?? latest.username,
+          email: latest.email ?? null,
+          role: latest.role,
+          is_active: latest.is_active ?? true,
+          force_password_reset: false,
+          mfa_enabled: latest.mfa_enabled ?? false,
+          mfa_required: latest.mfa_required ?? false,
+          password_changed_at: latest.password_changed_at ?? "",
+          created_at: latest.created_at ?? "",
+          updated_at: latest.updated_at,
+          last_login_at: latest.last_login_at,
+          password_expiry_warning: false,
+          password_expires_in_days: undefined,
+        });
+      }
     } catch (error) {
       logger.error("Failed to change password:", error);
     } finally {

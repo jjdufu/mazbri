@@ -37,7 +37,6 @@ export interface UpdatePasswordPolicyRequest {
   require_lowercase?: boolean;
   require_digit?: boolean;
   require_special_char?: boolean;
-  special_chars?: string;
   max_age_days?: number;
   warning_days?: number;
   prevent_reuse_count?: number;
@@ -61,24 +60,10 @@ export interface MfaSettings {
   backup_codes_count: number;
   updated_at?: string;
 }
-export interface UpdateMfaSettingsRequest {
-  totp_issuer?: string;
-  totp_digits?: number;
-  totp_period?: number;
-  backup_codes_count?: number;
-}
 export function fetchMfaSettings() {
   return request.get<{
     data: MfaSettings;
   }>({
     url: `${SETTINGS_PATH}/mfa`,
-  });
-}
-export function updateMfaSettings(data: UpdateMfaSettingsRequest) {
-  return request.put<{
-    data: MfaSettings;
-  }>({
-    url: `${SETTINGS_PATH}/mfa`,
-    params: data,
   });
 }

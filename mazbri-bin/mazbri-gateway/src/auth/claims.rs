@@ -28,10 +28,21 @@ impl MazbriClaims {
             .any(|need| self.scopes.iter().any(|have| have == need))
     }
 
-    /// Proxy data-plane requires write (or admin).
+    /// Proxy data-plane outer gate: allows `api:read`, `api:write`, or `api:admin`.
     #[must_use]
     pub fn can_invoke(&self) -> bool {
-        self.has_any_scope(&["api:write"])
+        self.has_any_scope(&["api:read", "api:write"])
+    }
+
+    /// Method-level proxy scope gate: `GET`/`HEAD` allow `api:read`/`api:write`/`api:admin`;
+    /// all other methods require `api:write` or `api:admin`.
+    #[must_use]
+    pub fn can_invoke_method(&self, method: &str) -> bool {
+        if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+            self.has_any_scope(&["api:read", "api:write"])
+        } else {
+            self.has_any_scope(&["api:write"])
+        }
     }
 }
 fn default_issuer() -> String {

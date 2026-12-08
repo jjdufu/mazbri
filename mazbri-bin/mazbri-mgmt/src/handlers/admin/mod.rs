@@ -8,6 +8,4 @@ pub use login::{
     admin_unlock_session,
 };
 pub use password::{change_password, first_login_change_password};
-pub use settings::{
-    get_system_settings, get_user_settings, update_system_settings, update_user_settings,
-};
+pub use settings::{get_system_settings, update_system_settings};

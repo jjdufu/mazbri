@@ -612,7 +612,7 @@ pub async fn retry_delivery(pool: &PgPool, id: Uuid) -> Result<(), ApiError> {
             updated_at = NOW()
         WHERE id = $1
           AND (
-              status IN ('failed', 'exhausted', 'retrying', 'pending')
+              status IN ('failed', 'abandoned', 'retrying', 'pending')
               OR (status = 'processing' AND locked_at < NOW() - INTERVAL '5 minutes')
           )
         ",

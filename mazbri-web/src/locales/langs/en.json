@@ -241,6 +241,7 @@
       "noData": "No data",
       "unknownError": "Unknown error",
       "saveSuccess": "Saved successfully",
+      "loadFailed": "Failed to load",
       "createSuccess": "Created successfully",
       "deleteSuccess": "Deleted successfully",
       "exportSuccess": "Exported successfully",
@@ -1112,6 +1113,7 @@
     },
     "status": {
       "success": "Success",
+      "processing": "Processing",
       "failed": "Failed",
       "abandoned": "Abandoned",
       "retrying": "Retrying"
@@ -1143,9 +1145,11 @@
       "addBinding": "Add Candidate Channel",
       "addUpstreamBinding": "Bind Upstream Channel",
       "emergencySwitch": "Emergency Switch",
+      "emergencyRecover": "Restore",
       "confirmSave": "Confirm Save",
       "backToEdit": "Back to Edit",
       "confirmSwitch": "Confirm Switch",
+      "confirmRecover": "Restore",
       "exportPage": "Export Page",
       "exportSelected": "Export Selected ({count})"
     },
@@ -1158,6 +1162,7 @@
       "editUpstreamBindingTitle": "Edit Upstream Channel Binding",
       "createUpstreamBindingTitle": "Bind Upstream Channel",
       "emergencySwitchTitle": "Emergency Switch",
+      "emergencyRecoverTitle": "Restore Route",
       "confirmSaveRoute": "Please confirm the route configuration",
       "confirmSaveBinding": "Please confirm the candidate channel configuration"
     },
@@ -1170,11 +1175,12 @@
       "routePurpose": "Route purpose",
       "changeReason": "Change Reason",
       "tags": "Tags",
-      "effectiveWindow": "Effective Window",
       "description": "Description",
       "bindingChannel": "Channel",
       "upstreamChannel": "Upstream Channel",
       "channelOrder": "Order",
+      "weight": "Weight",
+      "versionTag": "Version Tag",
       "timeoutMs": "Timeout (ms)",
       "maxRetries": "Max Retries (times)",
       "failoverEnabled": "Failover on Failure",
@@ -1191,6 +1197,8 @@
       "description": "Optional description",
       "bindingChannel": "Please select a channel",
       "upstreamChannel": "Please select an upstream channel",
+      "weight": "0–100 (optional)",
+      "versionTag": "v1.0",
       "switchReason": "Describe the outage, degradation, or supplier switch reason",
       "search": "Product / tenant name or code"
     },
@@ -1202,10 +1210,6 @@
       "active": "Active",
       "inactive": "Inactive",
       "suspended": "Suspended"
-    },
-    "effectiveMode": {
-      "immediate": "Immediate",
-      "window": "Scheduled Window"
     },
     "routePurpose": {
       "standard": "Standard Route",
@@ -1233,11 +1237,12 @@
       "statusRequired": "Please select a status",
       "routePurposeRequired": "Please select a route purpose",
       "changeReasonRequired": "Please enter a change reason",
-      "effectiveWindowRequired": "Please select an effective window",
       "bindingChannelRequired": "Please select a channel",
       "channelOrderRequired": "Please enter an order",
       "timeoutRequired": "Please enter a timeout",
       "maxRetriesRequired": "Please enter max retries",
+      "weightRange": "Weight must be an integer between 0 and 100",
+      "versionTagMax": "Version tag must be at most 50 characters",
       "switchReasonRequired": "Please enter a switch reason"
     },
     "columns": {
@@ -1251,6 +1256,8 @@
       "order": "Order",
       "channel": "Channel Name",
       "channelId": "Channel Code",
+      "weight": "Weight",
+      "versionTag": "Version Tag",
       "switchCondition": "Switch Condition"
     },
     "labels": {
@@ -1272,14 +1279,14 @@
       "status": "Status: ",
       "routePurpose": "Route Purpose: ",
       "tags": "Tags: ",
-      "effectiveWindow": "Effective Window: ",
-      "effectiveNow": "Immediate",
       "changeReason": "Change Reason: ",
       "description": "Description: ",
       "route": "Route: ",
       "bindingChannel": "Channel: ",
       "upstreamChannel": "Upstream Channel: ",
       "channelOrder": "Order: ",
+      "weight": "Weight: ",
+      "versionTag": "Version Tag: ",
       "timeout": "Timeout: ",
       "maxRetries": "Max Retries: ",
       "failover": "Failover: ",
@@ -1307,7 +1314,10 @@
       "deleteBindingFailed": "Failed to delete candidate channel",
       "exampleNotSwitch": "Example routes cannot switch traffic",
       "emergencySwitchSuccess": "Switch completed successfully",
-      "emergencySwitchFailed": "Switch failed"
+      "emergencySwitchFailed": "Switch failed",
+      "emergencyRecoverConfirm": "Restore channel order for tenant {tenant} / product {product} and clear the emergency switch flag.",
+      "emergencyRecoverSuccess": "Route restored",
+      "emergencyRecoverFailed": "Restore failed"
     },
     "import": {
       "title": "Import Route Strategies",
@@ -1469,6 +1479,7 @@
       "callbackSubscriptionUpdate": "Update Callback Subscription",
       "callbackSubscriptionDelete": "Delete Callback Subscription",
       "routeEmergencySwitch": "Emergency Switch",
+      "routeEmergencyRecover": "Restore Route",
       "authorizationImport": "Import Authorization Package",
       "authorizationExport": "Export Current Authorization Package",
       "authorizationRenew": "Renew Authorization Package",
@@ -2656,7 +2667,8 @@
       "credentialRequiredOnOriginChange": "Origin changed; re-enter credential"
     },
     "messages": {
-      "deleteConfirm": "Are you sure you want to delete supplier {name}?"
+      "deleteConfirm": "Are you sure you want to delete supplier {name}?",
+      "loadFailed": "Failed to load supplier"
     },
     "upstreamOptions": {
       "microservice": "Microservice",
@@ -2740,6 +2752,11 @@
     "statusConfirm": {
       "title": "Update Bill Status",
       "message": "Mark \"{name}\" as \"{status}\"?"
+    },
+    "discrepancyGate": {
+      "title": "Generate Bill",
+      "confirm": "Continue",
+      "description": "{count} unresolved reconciliation discrepancies exist for {from} to {to}. Continuing will generate the bill anyway."
     },
     "reconciliation": {
       "guide": "Usage consistency: compare billing usage (OLTP) with analytics aggregates (OLAP). Two-sided check, not full three-way settlement.",
@@ -3375,6 +3392,7 @@
       "enableTenantConfirm": "Enable tenant \"{name}\"?"
     },
     "cachePolicy": {
+      "conflictRefreshed": "Cache policy changed by another user; reloaded latest values",
       "title": "Proxy Response Cache",
       "apiOverrides": "Per-API Cache Overrides",
       "warmupList": "Data Preload (Warmup)",
@@ -4572,6 +4590,9 @@
       "confirm": "Confirm new password",
       "currentRequired": "Please enter the current password",
       "newRequired": "Please enter a new password",
+      "expiryWarningDays": "Account password expires in {days} days",
+      "expiryWarningSoon": "Account password expires soon",
+      "changeAction": "Change Password",
       "confirmRequired": "Please enter the new password again",
       "mismatch": "The new passwords do not match",
       "policyHint": "The new password must satisfy platform complexity and history rules.",
@@ -5060,6 +5081,7 @@
           "egress": "Response Return",
           "service": "Service Call",
           "asyncBilling": "Async Billing",
+          "asyncPostResponse": "Async Post-Response",
           "asyncCount": "{count} linked"
         },
         "inspect": "Inspect",

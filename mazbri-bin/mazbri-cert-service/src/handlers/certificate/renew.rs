@@ -175,6 +175,10 @@ async fn renew_certificate_inner(
         subject = % record.subject, cert_id = % record.id, dns_names = ? dns_names, ip =
         ? actor_ip, "证书已续期"
     );
+    let renewal_threshold_days = auto_renewal
+        .as_ref()
+        .map_or(30_i64, |cfg| i64::from(cfg.threshold_days));
+    let auto_renewal_enabled = auto_renewal.as_ref().is_none_or(|cfg| cfg.enabled);
     Ok((
         StatusCode::OK,
         Json(CertificateResponse {
@@ -186,6 +190,8 @@ async fn renew_certificate_inner(
             key_pem,
             ca_cert_pem: ca_manager.get_ca_pem().clone(),
             dns_names,
+            renewal_threshold_days: Some(renewal_threshold_days),
+            auto_renewal_enabled: Some(auto_renewal_enabled),
         }),
     )
         .into_response())

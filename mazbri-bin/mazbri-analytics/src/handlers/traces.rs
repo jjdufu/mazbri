@@ -22,8 +22,6 @@ use tracing::warn;
 const TRACE_RETENTION_SECS: i64 = 3 * 86_400;
 /// 默认检索窗口（秒）。
 const DEFAULT_WINDOW_SECS: i64 = 3_600;
-/// 依赖图最大窗口（秒）。
-const MAX_DEPENDENCY_WINDOW_SECS: i64 = 86_400;
 /// CH 解析 `trace_id` 时最多取的请求行数。
 const MAX_RESOLVED_REQUESTS: u32 = 5_000;
 
@@ -170,6 +168,7 @@ fn parse_search(
                 tenant_code,
                 product_id,
                 duration_us_gte: q.min_duration_ms.map(|ms| ms.saturating_mul(1_000)),
+                duration_us_lte: q.max_duration_ms.map(|ms| ms.saturating_mul(1_000)),
                 event_target: Some(EventTarget::Gateway),
                 start_time: DateTime::<Utc>::from_timestamp(start, 0).map(|t| t.to_rfc3339()),
                 end_time: DateTime::<Utc>::from_timestamp(end, 0).map(|t| t.to_rfc3339()),
@@ -319,26 +318,6 @@ pub async fn list_trace_services(
     {
         Ok(services) => Json(services).into_response(),
         Err(e) => failed("trace 服务列表查询失败", &e),
-    }
-}
-
-/// `GET /api/v1/traces/dependencies`
-pub async fn trace_dependencies(
-    State(state): State<AppState>,
-    Query(q): Query<DependencyQuery>,
-) -> Response {
-    let (start, end) = match window(
-        q.start,
-        q.end,
-        DEFAULT_WINDOW_SECS,
-        MAX_DEPENDENCY_WINDOW_SECS,
-    ) {
-        Ok(w) => w,
-        Err(e) => return bad_request(e),
-    };
-    match state.clickhouse_client.trace_dependencies(start, end).await {
-        Ok(graph) => Json(graph).into_response(),
-        Err(e) => failed("服务依赖查询失败", &e),
     }
 }
 

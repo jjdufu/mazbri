@@ -8,8 +8,6 @@ pub mod config_watch;
 pub mod crypto;
 mod db;
 mod error;
-pub mod http_upstream_config;
-pub mod interaction;
 pub mod json_path;
 pub mod list_query;
 pub mod log_writer_metrics;
@@ -67,7 +65,6 @@ pub use crypto::supplier_secrets::{
 };
 pub use db::{connect_listener, create_lazy_pool, create_pool};
 pub use error::{CoreError, ErrorResponse, Result, error_codes};
-pub use interaction::{Attempt, AttemptStatus, InteractionEvent};
 pub use log_writer_metrics::{LOGS_DROPPED_TOTAL, inc_logs_dropped, register_log_writer_metrics};
 pub use logging::{
     AccessBillingFields, AccessHttpFields, AccessLogEvent, AccessLogEventBuilder,
@@ -79,11 +76,10 @@ pub use logging::{
     request_id_from_headers, request_id_or_new, scope_request_trace,
 };
 pub use metrics::{
-    ACTIVE_CONNECTIONS, CounterRecorder, DB_QUERY_TOTAL, DEP_CLIENT_DURATION_SECONDS,
-    DEP_CLIENT_ERRORS_TOTAL, HTTP_REQUEST_DURATION_SECONDS, HTTP_REQUESTS_TOTAL, HistogramRecorder,
-    MetricsBuilder, MetricsRecorder, REGISTRY, RPC_CLIENT_DURATION_SECONDS,
-    RPC_CLIENT_REQUESTS_TOTAL, RpcMetricsChannel, RpcMetricsStub, init_service_metrics,
-    observe_dep, observe_dep_duration, register_metrics, spawn_rpc_client,
+    ACTIVE_CONNECTIONS, DEP_CLIENT_DURATION_SECONDS, DEP_CLIENT_ERRORS_TOTAL,
+    HTTP_REQUEST_DURATION_SECONDS, HTTP_REQUESTS_TOTAL, MetricsBuilder, REGISTRY,
+    RPC_CLIENT_DURATION_SECONDS, RPC_CLIENT_REQUESTS_TOTAL, RpcMetricsChannel, RpcMetricsStub,
+    init_service_metrics, observe_dep, observe_dep_duration, register_metrics, spawn_rpc_client,
 };
 pub use pool_types::{DEFAULT_REQUEST_TIMEOUT_MS, PooledClient};
 pub use retry::{DEFAULT_RETRY_CONFIG, IsTransient, RetryConfig, retry_rpc};
@@ -98,9 +94,7 @@ pub use supplier_config::{
     merge_auth_credentials,
 };
 pub use tarpc_middleware::{TenantValidationError, validate_tenant_id};
-pub use telemetry::{
-    LogGuard, LogRoute, init_tracing, init_tracing_with_routes, init_tracing_with_service,
-};
+pub use telemetry::{LogGuard, LogRoute, init_tracing_with_routes, init_tracing_with_service};
 pub use tokio;
 pub use validation::limits;
 pub use validation::{BoundedVec, ValidationError, ValidationHelper, ValidationResult};

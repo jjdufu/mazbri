@@ -5,7 +5,9 @@ use mazbri_cert_service::base_authorization;
 use mazbri_cert_service::config::CertAppConfig;
 use mazbri_cert_service::config_center::ConfigRepository;
 use mazbri_cert_service::db::{CertificateRepository, RevocationCache};
-use mazbri_cert_service::handlers::certificate::common::update_certificate_inventory_metrics;
+use mazbri_cert_service::handlers::certificate::common::{
+    update_certificate_inventory_metrics, validate_validity_days,
+};
 use mazbri_cert_service::node_registry::NodeRegistryRepository;
 use mazbri_cert_service::san::{EnvSource, SanPolicy};
 use mazbri_cert_service::server;
@@ -15,8 +17,9 @@ use mazbri_core::config::{ValidateConfig, build_log_routes, load_toml};
 use mazbri_core::crypto::tenant_key::RootProtectionMaterialBundle;
 use mazbri_core::init_tracing_with_routes;
 use mazbri_core::metrics::set_rpc_ready;
-use mazbri_service::start_simple_admin_server;
+use mazbri_service::{CancellationToken, start_simple_admin_server};
 use parking_lot::Mutex;
+use sqlx::{PgPool, Postgres, pool::PoolConnection};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -86,12 +89,186 @@ fn spawn_authorization_sync(state: &server::AppState) -> tokio::task::JoinHandle
     })
 }
 
+const CERT_AUTO_RENEWAL_LOCK_KEY: i64 = 0x6D7A_6272_6372_6E31;
+
+struct AutoRenewalLockSession {
+    conn: PoolConnection<Postgres>,
+    released: bool,
+}
+
+impl Drop for AutoRenewalLockSession {
+    fn drop(&mut self) {
+        if !self.released {
+            self.conn.close_on_drop();
+        }
+    }
+}
+
+impl AutoRenewalLockSession {
+    async fn try_acquire(pool: &PgPool) -> Result<Option<Self>, sqlx::Error> {
+        let mut conn = pool.acquire().await?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(CERT_AUTO_RENEWAL_LOCK_KEY)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !acquired {
+            drop(conn);
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            conn,
+            released: false,
+        }))
+    }
+
+    async fn release(mut self) {
+        let unlocked: Result<bool, sqlx::Error> =
+            sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+                .bind(CERT_AUTO_RENEWAL_LOCK_KEY)
+                .fetch_one(&mut *self.conn)
+                .await;
+        if matches!(unlocked, Ok(true)) {
+            self.released = true;
+        }
+    }
+}
+
+async fn run_auto_renewal_patrol_once(
+    repo: &Arc<CertificateRepository>,
+    base_authorization: &Arc<base_authorization::BaseAuthorizationState>,
+    san_policy: &Arc<SanPolicy>,
+    shutdown: &CancellationToken,
+) {
+    let Ok(ca_manager) = base_authorization.require_issuance().await else {
+        return;
+    };
+    let lock = match AutoRenewalLockSession::try_acquire(repo.get_pool()).await {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::warn!(error = %err, "获取证书自动续期巡检咨询锁失败");
+            return;
+        }
+    };
+    let due_certs = match repo.list_due_auto_renewal_certificates().await {
+        Ok(certs) => certs,
+        Err(err) => {
+            tracing::warn!(error = %err, "查询待自动续期证书失败");
+            lock.release().await;
+            return;
+        }
+    };
+    let mut renewed_count = 0usize;
+    for due in due_certs {
+        if shutdown.is_cancelled() {
+            break;
+        }
+        let Ok(dns_names) = san_policy.sans_for_subject(&due.subject) else {
+            continue;
+        };
+        let Ok(validity_delta) = validate_validity_days(i64::from(due.validity_days), None) else {
+            tracing::warn!(
+                cert_id = %due.id,
+                subject = %due.subject,
+                validity_days = due.validity_days,
+                "证书自动续期有效期配置非法，跳过本次续签"
+            );
+            continue;
+        };
+        let now = Utc::now();
+        let Some(desired_expires_at) = now.checked_add_signed(validity_delta) else {
+            continue;
+        };
+        let expires_at = if let Some(ca_expires_at) = ca_manager.ca_expires_at() {
+            if ca_expires_at <= now {
+                tracing::warn!("CA 证书已过期，暂停后台自动续期巡检");
+                break;
+            }
+            desired_expires_at.min(ca_expires_at)
+        } else {
+            desired_expires_at
+        };
+        let (cert_pem, key_encrypted) =
+            match ca_manager.issue_certificate_until(&due.subject, &dns_names, now, expires_at) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    tracing::warn!(
+                        cert_id = %due.id,
+                        subject = %due.subject,
+                        error = %err,
+                        "后台自动续期签发证书失败"
+                    );
+                    continue;
+                }
+            };
+        match repo
+            .renew_certificate_tx(
+                due.id,
+                now,
+                &cert_pem,
+                &key_encrypted,
+                expires_at,
+                &dns_names,
+            )
+            .await
+        {
+            Ok(record) => {
+                renewed_count += 1;
+                info!(
+                    cert_id = %record.id,
+                    subject = %record.subject,
+                    expires_at = %record.expires_at,
+                    "后台自动续期巡检已完成证书续签"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    cert_id = %due.id,
+                    subject = %due.subject,
+                    error = %err,
+                    "后台自动续期落库失败"
+                );
+            }
+        }
+    }
+    lock.release().await;
+    if renewed_count > 0 {
+        update_certificate_inventory_metrics(repo).await;
+    }
+}
+
+fn spawn_auto_renewal_patrol(
+    state: &server::AppState,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    let repo = state.repo.clone();
+    let base_authorization = state.base_authorization.clone();
+    let san_policy = state.san_policy.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => {
+                    info!("证书自动续期巡检任务收到停机信号");
+                    break;
+                }
+                _ = interval.tick() => {
+                    run_auto_renewal_patrol_once(&repo, &base_authorization, &san_policy, &shutdown).await;
+                }
+            }
+        }
+    })
+}
+
 /// 提供 HTTP 服务直到收到终止信号（`SIGINT` / `SIGTERM`），然后停止后台任务。
 async fn serve_until_shutdown(
     listener: tokio::net::TcpListener,
     app: axum::Router,
     cleanup_handle: tokio::task::JoinHandle<()>,
     sync_handle: tokio::task::JoinHandle<()>,
+    auto_renewal_handle: tokio::task::JoinHandle<()>,
+    shutdown_token: CancellationToken,
 ) -> Result<()> {
     axum::serve(
         listener,
@@ -99,11 +276,14 @@ async fn serve_until_shutdown(
     )
     .with_graceful_shutdown(async move {
         mazbri_service::wait_for_termination_signal().await;
+        shutdown_token.cancel();
         cleanup_handle.abort();
         sync_handle.abort();
-        info!("已发送关闭信号给清理任务");
+        info!("已发送关闭信号给后台任务");
         let _ = tokio::time::timeout(tokio::time::Duration::from_secs(5), cleanup_handle).await;
         let _ = tokio::time::timeout(tokio::time::Duration::from_secs(5), sync_handle).await;
+        let _ =
+            tokio::time::timeout(tokio::time::Duration::from_secs(5), auto_renewal_handle).await;
     })
     .await?;
     Ok(())
@@ -124,6 +304,15 @@ fn load_cert_config() -> Result<CertAppConfig> {
     Ok(config)
 }
 
+fn register_cert_metrics() -> Result<()> {
+    mazbri_core::register_metrics()
+        .map_err(|e| anyhow::anyhow!("Failed to register core HTTP metrics: {e}"))?;
+    mazbri_tls::register_cert_metrics()?;
+    mazbri_cert_service::token::register_token_scope_metrics()?;
+    mazbri_cert_service::license_metrics::register_license_metrics()?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     mazbri_core::metrics::init_service_metrics("mazbri-cert");
@@ -141,18 +330,12 @@ async fn main() -> Result<()> {
         tracing::warn!("[auth].static_tokens 已废弃，忽略");
     }
     warn_on_mode_combination(&config);
-    mazbri_core::register_metrics()
-        .map_err(|e| anyhow::anyhow!("Failed to register core HTTP metrics: {e}"))?;
-    mazbri_tls::register_cert_metrics()?;
-    mazbri_cert_service::token::register_token_scope_metrics()?;
-    mazbri_cert_service::license_metrics::register_license_metrics()?;
-    info!("Mazbri 证书服务启动中...");
-    info!(host = % config.server.host, port = % config.server.port, "服务器配置");
+    register_cert_metrics()?;
+    info!(host = %config.server.host, port = %config.server.port, "Mazbri 证书服务启动中...");
     let db = mazbri_core::create_pool(&config.database, Some(config_dir)).await?;
     if let Some(ref handle) = admin_handle {
         handle.set_db_pool(Arc::clone(&db));
     }
-    info!("已连接数据库");
     let repo = Arc::new(CertificateRepository::new(db.clone()));
     let revocation_cache = Arc::new(RevocationCache::new());
     if let Err(err) = revocation_cache.refresh(&repo).await {
@@ -170,13 +353,9 @@ async fn main() -> Result<()> {
         repo.clone(),
     ));
     let node_repo = Arc::new(NodeRegistryRepository::new(db.clone()));
-    info!("节点注册仓库已初始化");
     let config_repo = Arc::new(ConfigRepository::new(db.clone()));
-    info!("配置仓库已初始化");
     let san_policy = Arc::new(SanPolicy::from_config(&config.san, &EnvSource)?);
-    info!("SAN 策略已加载");
     let cleanup_handle = spawn_node_cleanup(node_repo.clone());
-    info!("节点清理任务已启动");
     sync_authorization_expiry(&repo, &base_authorization, None).await;
     if let Err(error) = base_authorization
         .restore_active_package_if_needed(repo.get_pool())
@@ -207,15 +386,23 @@ async fn main() -> Result<()> {
     };
     if let Err(error) = state.current_root_material_bundle().await {
         tracing::warn!(error = % error, "Root material cache warmup failed");
-    } else {
-        info!("Root material cache warmup completed");
     }
     let app = server::create_app(state.clone());
     let addr = config.server.socket_addr()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!("证书服务监听于 {}", addr);
     let sync_handle = spawn_authorization_sync(&state);
-    serve_until_shutdown(listener, app, cleanup_handle, sync_handle).await?;
+    let shutdown_token = CancellationToken::new();
+    let auto_renewal_handle = spawn_auto_renewal_patrol(&state, shutdown_token.clone());
+    serve_until_shutdown(
+        listener,
+        app,
+        cleanup_handle,
+        sync_handle,
+        auto_renewal_handle,
+        shutdown_token,
+    )
+    .await?;
     if let Some(handle) = audit_handle {
         handle
             .shutdown(std::time::Duration::from_secs(

@@ -225,6 +225,7 @@ impl From<&UpstreamConfig> for RuntimeOptions {
             ws_max_concurrent_per_key: c.ws_max_concurrent_per_key,
             ws_pool_max_idle_per_key: c.ws_pool_max_idle_per_key,
             ws_pool_idle_ttl: Duration::from_secs(c.ws_pool_idle_ttl_secs),
+            grpc_max_concurrency: c.grpc_max_concurrency,
             token_default_ttl: Duration::from_secs(c.token_default_ttl_secs),
             token_refresh_skew: Duration::from_secs(c.token_refresh_skew_secs),
             auth_retry_enabled: c.auth_retry_enabled,

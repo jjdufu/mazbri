@@ -22,11 +22,9 @@ pub struct CacheConfigRow {
     pub tenant_id: uuid::Uuid,
     pub enabled: bool,
     pub default_ttl: i32,
-    pub max_cache_size: i32,
+    pub max_cache_size: i64,
     pub api_ttl: serde_json::Value,
     pub tenant_isolated: bool,
-    pub warmup_enabled: bool,
-    pub warmup_keys: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -206,30 +204,14 @@ pub async fn list_enabled_ratelimit_configs(
     .await
 }
 
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn delete_ratelimit_config(
-    pool: &PgPool,
-    tenant_id: uuid::Uuid,
-) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query("DELETE FROM rate_limit_tenant_policies WHERE tenant_id = $1")
-        .bind(tenant_id)
-        .execute(pool)
-        .await?;
-    Ok(result.rows_affected())
-}
-
 /// Write payload for tenant cache config rows.
 #[derive(Debug, Clone)]
 pub struct CacheWriteParams<'a> {
     pub enabled: bool,
     pub default_ttl: i32,
-    pub max_cache_size: i32,
+    pub max_cache_size: i64,
     pub api_ttl: &'a serde_json::Value,
     pub tenant_isolated: bool,
-    pub warmup_enabled: bool,
-    pub warmup_keys: &'a [String],
 }
 
 /// # Errors
@@ -242,7 +224,7 @@ pub async fn get_cache_config(
     sqlx::query_as::<_, CacheConfigRow>(
         r"
         SELECT tenant_id, enabled, default_ttl, max_cache_size, api_ttl,
-               tenant_isolated, warmup_enabled, warmup_keys, created_at, updated_at
+               tenant_isolated, created_at, updated_at
         FROM cache_configs WHERE tenant_id = $1
     ",
     )
@@ -262,15 +244,14 @@ pub async fn upsert_cache_config(
     sqlx::query_as::<_, CacheConfigRow>(
         r"
         INSERT INTO cache_configs (tenant_id, enabled, default_ttl, max_cache_size, api_ttl,
-            tenant_isolated, warmup_enabled, warmup_keys)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            tenant_isolated)
+        VALUES ($1, $2, $3, $4, $5, $6)
         ON CONFLICT (tenant_id) DO UPDATE SET
             enabled = EXCLUDED.enabled, default_ttl = EXCLUDED.default_ttl,
             max_cache_size = EXCLUDED.max_cache_size, api_ttl = EXCLUDED.api_ttl,
-            tenant_isolated = EXCLUDED.tenant_isolated, warmup_enabled = EXCLUDED.warmup_enabled,
-            warmup_keys = EXCLUDED.warmup_keys, updated_at = NOW()
+            tenant_isolated = EXCLUDED.tenant_isolated, updated_at = NOW()
         RETURNING tenant_id, enabled, default_ttl, max_cache_size, api_ttl,
-                  tenant_isolated, warmup_enabled, warmup_keys, created_at, updated_at
+                  tenant_isolated, created_at, updated_at
     ",
     )
     .bind(tenant_id)
@@ -279,8 +260,6 @@ pub async fn upsert_cache_config(
     .bind(params.max_cache_size)
     .bind(params.api_ttl)
     .bind(params.tenant_isolated)
-    .bind(params.warmup_enabled)
-    .bind(params.warmup_keys)
     .fetch_one(pool)
     .await
 }
@@ -296,11 +275,11 @@ pub async fn insert_cache_config(
     sqlx::query_as::<_, CacheConfigRow>(
         r"
         INSERT INTO cache_configs (tenant_id, enabled, default_ttl, max_cache_size, api_ttl,
-            tenant_isolated, warmup_enabled, warmup_keys)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            tenant_isolated)
+        VALUES ($1, $2, $3, $4, $5, $6)
         ON CONFLICT (tenant_id) DO NOTHING
         RETURNING tenant_id, enabled, default_ttl, max_cache_size, api_ttl,
-                  tenant_isolated, warmup_enabled, warmup_keys, created_at, updated_at
+                  tenant_isolated, created_at, updated_at
     ",
     )
     .bind(tenant_id)
@@ -309,8 +288,6 @@ pub async fn insert_cache_config(
     .bind(params.max_cache_size)
     .bind(params.api_ttl)
     .bind(params.tenant_isolated)
-    .bind(params.warmup_enabled)
-    .bind(params.warmup_keys)
     .fetch_optional(pool)
     .await
 }
@@ -332,12 +309,10 @@ pub async fn update_cache_config_if_unchanged(
             max_cache_size = $4,
             api_ttl = $5,
             tenant_isolated = $6,
-            warmup_enabled = $7,
-            warmup_keys = $8,
             updated_at = NOW()
-        WHERE tenant_id = $1 AND updated_at = $9
+        WHERE tenant_id = $1 AND updated_at = $7
         RETURNING tenant_id, enabled, default_ttl, max_cache_size, api_ttl,
-                  tenant_isolated, warmup_enabled, warmup_keys, created_at, updated_at
+                  tenant_isolated, created_at, updated_at
     ",
     )
     .bind(tenant_id)
@@ -346,8 +321,6 @@ pub async fn update_cache_config_if_unchanged(
     .bind(params.max_cache_size)
     .bind(params.api_ttl)
     .bind(params.tenant_isolated)
-    .bind(params.warmup_enabled)
-    .bind(params.warmup_keys)
     .bind(expected_updated_at)
     .fetch_optional(pool)
     .await

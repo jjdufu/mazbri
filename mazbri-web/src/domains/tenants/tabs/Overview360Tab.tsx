@@ -27,6 +27,7 @@ import { detectLegacyAlgorithms } from "@/components/crypto/cryptoSuiteState";
 import { escapeHtml } from "@/utils/html";
 import {
   Badge,
+  Button,
   DetailKeyValueGrid,
   SettingsSectionCard,
   StatCard,
@@ -91,6 +92,21 @@ export function Overview360Tab({
   const [cacheConfig, setCacheConfig] = useState<TenantCacheConfig | null>(
     null,
   );
+  const [failedSections, setFailedSections] = useState<{
+    errors: boolean;
+    apiKeys: boolean;
+    crypto: boolean;
+    whitelist: boolean;
+    rateLimit: boolean;
+    cache: boolean;
+  }>({
+    errors: false,
+    apiKeys: false,
+    crypto: false,
+    whitelist: false,
+    rateLimit: false,
+    cache: false,
+  });
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -189,6 +205,14 @@ export function Overview360Tab({
       );
       setRateLimit(rlRes.status === "fulfilled" ? rlRes.value : null);
       setCacheConfig(cacheRes.status === "fulfilled" ? cacheRes.value : null);
+      setFailedSections({
+        errors: erRes.status === "rejected",
+        apiKeys: isBiz && keyRes.status === "rejected",
+        crypto: isBiz && cryptoRes.status === "rejected",
+        whitelist: wlRes.status === "rejected",
+        rateLimit: rlRes.status === "rejected",
+        cache: cacheRes.status === "rejected",
+      });
 
       if (ovRes.status === "rejected" && erRes.status === "rejected") {
         showErrorToast(t("tenant.overview360.loadFailed"));
@@ -371,6 +395,23 @@ export function Overview360Tab({
             .join(" + ") || crypto.profile.suite
         : "";
 
+    const renderFailedBadge = () => (
+      <span className="inline-flex items-center gap-2">
+        <Badge variant="danger">{t("common.feedback.loadFailed")}</Badge>
+        <Button
+          type="button"
+          variant="link"
+          size="xs"
+          onClick={(e) => {
+            e.stopPropagation();
+            void reload();
+          }}
+        >
+          {t("common.actions.retry")}
+        </Button>
+      </span>
+    );
+
     const list: DetailFieldItem[] = [];
 
     if (isBiz) {
@@ -379,7 +420,9 @@ export function Overview360Tab({
           key: "api-keys",
           label: t("tenant.detail.tabs.apiKeys"),
           onClick: onSelectTab ? () => onSelectTab("security") : undefined,
-          value: (
+          value: failedSections.apiKeys ? (
+            renderFailedBadge()
+          ) : (
             <span className="inline-flex flex-wrap items-center gap-2">
               <Badge
                 variant={
@@ -404,7 +447,9 @@ export function Overview360Tab({
           key: "encryption",
           label: t("tenant.detail.tabs.transportEncryption"),
           onClick: onSelectTab ? () => onSelectTab("security") : undefined,
-          value: (
+          value: failedSections.crypto ? (
+            renderFailedBadge()
+          ) : (
             <span className="inline-flex flex-wrap items-center gap-2">
               <Badge variant={cryptoMode !== "none" ? "xblue" : "neutral"}>
                 {cryptoLabel}
@@ -432,7 +477,9 @@ export function Overview360Tab({
         key: "whitelist",
         label: t("tenant.detail.tabs.whitelist"),
         onClick: onSelectTab ? () => onSelectTab("security") : undefined,
-        value: (
+        value: failedSections.whitelist ? (
+          renderFailedBadge()
+        ) : (
           <span className="inline-flex flex-wrap items-center gap-2">
             <Badge
               variant={
@@ -457,7 +504,9 @@ export function Overview360Tab({
         key: "rate-limit",
         label: t("tenant.detail.tabs.rateLimit"),
         onClick: onSelectTab ? () => onSelectTab("rate-limit-cache") : undefined,
-        value: (
+        value: failedSections.rateLimit ? (
+          renderFailedBadge()
+        ) : (
           <span className="inline-flex flex-wrap items-center gap-2">
             <Badge variant={rateLimit?.enabled ? "success" : "neutral"}>
               {rateLimit?.enabled
@@ -476,7 +525,9 @@ export function Overview360Tab({
         key: "cache",
         label: t("tenant.detail.tabs.cache"),
         onClick: onSelectTab ? () => onSelectTab("rate-limit-cache") : undefined,
-        value: (
+        value: failedSections.cache ? (
+          renderFailedBadge()
+        ) : (
           <span className="inline-flex flex-wrap items-center gap-2">
             <Badge variant={cacheConfig?.enabled ? "success" : "neutral"}>
               {cacheConfig?.enabled
@@ -501,7 +552,9 @@ export function Overview360Tab({
     whitelistCount,
     rateLimit,
     cacheConfig,
+    failedSections,
     onSelectTab,
+    reload,
     t,
   ]);
 
@@ -600,7 +653,7 @@ export function Overview360Tab({
             title={t("tenant.overview360.errors24h")}
             info={t("tenant.overview360.errors24hHint")}
             loading={loading}
-            empty={errors.length === 0}
+            empty={!failedSections.errors && errors.length === 0}
             height={196}
             emptyIcon={
               <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--status-ok-bg)] text-[var(--status-ok-fg)]">
@@ -611,7 +664,19 @@ export function Overview360Tab({
             className="flex-1 flex flex-col"
             bodyClassName="flex-1 flex flex-col justify-center px-4 pb-4 pt-1.5"
           >
-            {topErrors.length <= 3 ? (
+            {failedSections.errors ? (
+              <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+                <span>{t("common.feedback.loadFailed")}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void reload()}
+                >
+                  {t("common.actions.retry")}
+                </Button>
+              </div>
+            ) : topErrors.length <= 3 ? (
               <div className="space-y-3 py-1" data-testid="tenant-errors-compact">
                 {topErrors.map((row) => (
                   <div

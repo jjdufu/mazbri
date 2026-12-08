@@ -80,6 +80,7 @@ function resolveTab(raw: string | null): CallbackTab {
 
 function deliveryStatusKey(status: string): string {
   if (status === "success") return "SUCCESS";
+  if (status === "processing") return "PROCESSING";
   if (status === "failed" || status === "abandoned") return "FAILED";
   if (status === "retrying") return "WARNING";
   return "PENDING";
@@ -226,6 +227,7 @@ export function CallbacksPage() {
   const deliveryStatusLabel = useCallback(
     (status: string) => {
       if (status === "success") return t("callbacks.status.success");
+      if (status === "processing") return t("callbacks.status.processing");
       if (status === "failed") return t("callbacks.status.failed");
       if (status === "abandoned") return t("callbacks.status.abandoned");
       if (status === "retrying") return t("callbacks.status.retrying");
@@ -625,7 +627,9 @@ export function CallbacksPage() {
                       label: t("callbacks.actions.retry"),
                       icon: <RotateCw className="h-3.5 w-3.5" />,
                       disabled:
-                        row.status === "success" || retryingId === row.id,
+                        row.status === "success" ||
+                        row.status === "processing" ||
+                        retryingId === row.id,
                       onClick: () => setRetryTarget(row),
                     },
                   ]

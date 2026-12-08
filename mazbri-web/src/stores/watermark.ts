@@ -5,7 +5,6 @@ import type { SystemSettings } from "@/types/api";
 export interface WatermarkState {
   visible: boolean;
   siteName: string;
-  siteUrl: string;
   tenantGatewayUrl: string;
   loaded: boolean;
   setVisible: (visible: boolean) => void;
@@ -15,10 +14,14 @@ export interface WatermarkState {
   reset: () => void;
 }
 
+function syncDocumentTitle(siteName: string): void {
+  if (typeof document === "undefined") return;
+  document.title = siteName.trim() || "Mazbri";
+}
+
 export const useWatermarkStore = create<WatermarkState>((set, get) => ({
   visible: false,
   siteName: "",
-  siteUrl: "",
   tenantGatewayUrl: "",
   loaded: false,
   setVisible: (visible: boolean) => {
@@ -28,25 +31,25 @@ export const useWatermarkStore = create<WatermarkState>((set, get) => ({
     set((state) => ({ visible: !state.visible }));
   },
   applySettings: (settings: SystemSettings) => {
-    set((state) => ({
-      visible:
-        typeof settings.watermark_visible === "boolean"
-          ? settings.watermark_visible
-          : state.visible,
-      siteName:
+    set((state) => {
+      const nextSiteName =
         typeof settings.site_name === "string"
           ? settings.site_name
-          : state.siteName,
-      siteUrl:
-        typeof settings.site_url === "string"
-          ? settings.site_url
-          : state.siteUrl,
-      tenantGatewayUrl:
-        typeof settings.tenant_gateway_url === "string"
-          ? settings.tenant_gateway_url
-          : state.tenantGatewayUrl,
-      loaded: true,
-    }));
+          : state.siteName;
+      syncDocumentTitle(nextSiteName);
+      return {
+        visible:
+          typeof settings.watermark_visible === "boolean"
+            ? settings.watermark_visible
+            : state.visible,
+        siteName: nextSiteName,
+        tenantGatewayUrl:
+          typeof settings.tenant_gateway_url === "string"
+            ? settings.tenant_gateway_url
+            : state.tenantGatewayUrl,
+        loaded: true,
+      };
+    });
   },
   loadFromServer: async (force = false) => {
     if (!force && get().loaded) {
@@ -57,10 +60,10 @@ export const useWatermarkStore = create<WatermarkState>((set, get) => ({
     return settings;
   },
   reset: () => {
+    syncDocumentTitle("");
     set({
       visible: false,
       siteName: "",
-      siteUrl: "",
       tenantGatewayUrl: "",
       loaded: false,
     });

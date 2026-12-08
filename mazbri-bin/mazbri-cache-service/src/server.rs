@@ -27,22 +27,34 @@ pub(crate) fn apply_pubsub_invalidation(cache: &mazbri_cache::RedisCache, payloa
     }
 }
 
-pub async fn serve(
-    addr: SocketAddr,
-    db: Arc<PgPool>,
-    platform_watch: Option<(Arc<PgPool>, mazbri_core::DatabaseConfig, ConfigWatchConfig)>,
-    cache_config: CacheConfig,
-    redis: mazbri_core::redis::RedisClient,
-    tls_acceptor: Option<TlsAcceptor>,
-    max_connections: u32,
-) -> Result<()> {
+pub struct CacheServeOptions {
+    pub addr: SocketAddr,
+    pub db: Arc<PgPool>,
+    pub platform_watch: Option<(Arc<PgPool>, mazbri_core::DatabaseConfig, ConfigWatchConfig)>,
+    pub cache_config: CacheConfig,
+    pub redis: mazbri_core::redis::RedisClient,
+    pub tls_acceptor: Option<TlsAcceptor>,
+    pub max_connections: u32,
+    pub shutdown_token: mazbri_service::CancellationToken,
+}
+
+pub async fn serve(opts: CacheServeOptions) -> Result<()> {
+    let CacheServeOptions {
+        addr,
+        db,
+        platform_watch,
+        cache_config,
+        redis,
+        tls_acceptor,
+        max_connections,
+        shutdown_token,
+    } = opts;
     info!(
         "Starting tarpc cache server on {} (max connections: {})",
         addr, max_connections
     );
     let cache_service = CacheService::new(db, cache_config.clone(), redis.clone());
     let cache = Arc::clone(cache_service.cache());
-    let ttl_manager = Arc::clone(cache_service.ttl_manager());
 
     // Cross-replica L1 eviction via Redis Pub/Sub (always active even without platform_database).
     {
@@ -53,7 +65,7 @@ pub async fn serve(
         });
     }
 
-    let platform_db = if let Some((platform_pool, listen_db, watch_cfg)) = platform_watch {
+    if let Some((platform_pool, listen_db, watch_cfg)) = platform_watch {
         let cache_for_watch = Arc::clone(&cache);
         spawn_config_watch(
             (*platform_pool).clone(),
@@ -68,17 +80,15 @@ pub async fn serve(
                 }
             },
         );
-        Some(platform_pool)
-    } else {
-        None
-    };
+    }
 
-    let service = CacheTarpcService::new(cache, ttl_manager, platform_db);
+    let service = CacheTarpcService::new(cache);
     mazbri_service::run_tarpc_server!(
         addr,
         service,
         tls_acceptor,
         max_connections,
+        shutdown_token,
         |svc: CacheTarpcService, ch| {
             mazbri_core::tarpc_middleware::trace::execute_traced(ch, svc.serve())
         }

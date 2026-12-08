@@ -71,10 +71,19 @@ impl GreptimeDBClient {
     }
 
     async fn load_error_budget_snapshot(&self) -> (Option<String>, Option<f64>) {
-        let budget_series = self
+        let budget_series = match self
             .query_instant_vector("mazbri_slo_error_budget_remaining")
             .await
-            .unwrap_or_default();
+        {
+            Ok(series) => series,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "Failed to query mazbri_slo_error_budget_remaining from GreptimeDB"
+                );
+                Vec::new()
+            }
+        };
         pick_worst_error_budget(budget_series)
     }
 

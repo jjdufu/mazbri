@@ -432,6 +432,12 @@ pub async fn delete_admin(
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+/// 重置密码预检通过后产出的上下文。
+pub struct PasswordResetPrecheck {
+    admin: repo::AdminBriefRow,
+    policy: crate::services::PasswordPolicy,
+}
+
 /// 重置密码的校验。通过后调用方再消费 fresh，失败不会消耗授权。
 ///
 /// # Errors
@@ -443,7 +449,7 @@ pub async fn precheck_password_reset(
     claims: &AdminClaims,
     id: uuid::Uuid,
     req: &ResetPasswordRequest,
-) -> Result<(), ApiError> {
+) -> Result<PasswordResetPrecheck, ApiError> {
     if !can_manage_admins(claims) {
         return Err(ApiError::Forbidden);
     }
@@ -456,17 +462,11 @@ pub async fn precheck_password_reset(
         })?
         .ok_or_else(|| ApiError::not_found("admin".to_string(), id.to_string()))?;
     helpers::ensure_not_super_admin_target(&admin.role)?;
-    let password_hash = helpers::hash_password_async(&req.new_password)
-        .await
-        .map_err(|e| {
-            tracing::error!("Failed to hash password: {}", e);
-            ApiError::internal("处理密码失败".to_string())
-        })?;
     let policy = password_policy_cache.get().await;
-    if let Some(reuse_error) = policy.check_password_reuse(pool, id, &password_hash).await {
-        return Err(ApiError::validation(reuse_error));
-    }
-    Ok(())
+    policy
+        .check_password_reuse(pool, id, &req.new_password, Some(&admin.password_hash))
+        .await?;
+    Ok(PasswordResetPrecheck { admin, policy })
 }
 
 /// 重置 MFA 前的目标校验。未启用时不算失败，调用方不应再要 fresh。
@@ -502,7 +502,7 @@ pub async fn precheck_mfa_reset(
 pub async fn reset_password(
     pool: &PgPool,
     audit: &AuditService,
-    password_policy_cache: &PasswordPolicyCache,
+    precheck: PasswordResetPrecheck,
     claims: &AdminClaims,
     id: uuid::Uuid,
     req: &ResetPasswordRequest,
@@ -511,14 +511,7 @@ pub async fn reset_password(
     if !can_manage_admins(claims) {
         return Err(ApiError::Forbidden);
     }
-    helpers::validate_password_strength(password_policy_cache, &req.new_password).await?;
-    let admin = repo::find_brief_by_id(pool, id)
-        .await
-        .map_err(|e| {
-            tracing::error!("Failed to check admin: {}", e);
-            ApiError::internal("检查管理员失败".to_string())
-        })?
-        .ok_or_else(|| ApiError::not_found("admin".to_string(), id.to_string()))?;
+    let PasswordResetPrecheck { admin, policy } = precheck;
     helpers::ensure_not_super_admin_target(&admin.role)?;
     let password_hash = helpers::hash_password_async(&req.new_password)
         .await
@@ -526,10 +519,6 @@ pub async fn reset_password(
             tracing::error!("Failed to hash password: {}", e);
             ApiError::internal("处理密码失败".to_string())
         })?;
-    let policy = password_policy_cache.get().await;
-    if let Some(reuse_error) = policy.check_password_reuse(pool, id, &password_hash).await {
-        return Err(ApiError::validation(reuse_error));
-    }
     let effective_force_reset =
         repo::update_password(pool, id, &password_hash, req.force_password_reset)
             .await

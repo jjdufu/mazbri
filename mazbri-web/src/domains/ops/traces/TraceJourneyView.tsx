@@ -75,7 +75,9 @@ export function TraceJourneyView({
               <div className="min-w-0 flex-1 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <span className="text-[13px] font-medium text-foreground">
-                    {t("ops.traces.detail.journey.asyncBilling")}
+                    {item.serviceName === "mazbri-gateway"
+                      ? t("ops.traces.detail.journey.asyncPostResponse")
+                      : t("ops.traces.detail.journey.asyncBilling")}
                   </span>
                   <span className="text-xs text-muted-foreground">
                     {t("ops.traces.detail.journey.asyncCount", {

@@ -23,12 +23,6 @@ pub fn validate_toml(content: &str) -> ConfigResult<()> {
         }
     }
 }
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub fn validate_batch_toml(content: &str) -> ConfigResult<()> {
-    validate_toml(content)
-}
 fn extract_line_column(
     content: &str,
     span: Option<Range<usize>>,
@@ -57,8 +51,4 @@ pub fn compute_content_hash(content: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(content.as_bytes());
     hex::encode(hasher.finalize())
-}
-#[must_use]
-pub fn compute_batch_content_hash(content: &str) -> String {
-    compute_content_hash(content)
 }

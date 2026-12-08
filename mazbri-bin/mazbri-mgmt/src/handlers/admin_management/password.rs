@@ -21,7 +21,7 @@ pub async fn reset_admin_password(
     Path(id): Path<uuid::Uuid>,
     Json(req): Json<ResetPasswordRequest>,
 ) -> Result<axum::response::Response, ApiError> {
-    if let Err(error) = svc::precheck_password_reset(
+    let precheck = match svc::precheck_password_reset(
         &state.admin_db,
         &state.password_policy_cache,
         &claims,
@@ -30,8 +30,9 @@ pub async fn reset_admin_password(
     )
     .await
     {
-        return Ok(error.into_response());
-    }
+        Ok(precheck) => precheck,
+        Err(error) => return Ok(error.into_response()),
+    };
     if let Err(response) = crate::handlers::mfa_guard::require_category(
         &state,
         &claims,
@@ -45,7 +46,7 @@ pub async fn reset_admin_password(
     let data = svc::reset_password(
         &state.admin_db,
         &state.audit,
-        &state.password_policy_cache,
+        precheck,
         &claims,
         id,
         &req,

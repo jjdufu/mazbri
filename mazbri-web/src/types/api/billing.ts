@@ -88,6 +88,7 @@ export interface GenerateBillRequest {
   upstream_scope_id?: string;
   period_start: ISODateString;
   period_end: ISODateString;
+  force_ignore_discrepancies?: boolean;
 }
 export interface GenerateBillResponse {
   bill_id: string;

@@ -310,22 +310,6 @@ pub async fn list_runs(
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn get_run(
-    State(state): State<AppState>,
-    Extension(claims): Extension<AdminClaims>,
-    Path(run_id): Path<Uuid>,
-) -> Result<impl IntoResponse, ApiError> {
-    let data = svc::get_run(&state.db, run_id).await?;
-    let mut value = serde_json::to_value(data)
-        .map_err(|e| ApiError::internal(format!("序列化试跑记录失败: {e}")))?;
-    crate::middleware::role_projection::RoleDataProjection::for_claims(&claims)
-        .project_connector_runs(&mut value);
-    Ok(ApiResponse::ok(value))
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn publish_draft(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
@@ -350,6 +334,7 @@ pub async fn publish_draft(
     let data = svc::publish_draft(
         &state.db,
         svc::PublishDraftParams {
+            admin_db: &state.admin_db,
             audit: &state.audit,
             ssrf: state.connector_runtime.ssrf(),
             id,
@@ -482,68 +467,6 @@ pub async fn export_postman(
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn list_versions(
-    State(state): State<AppState>,
-    Extension(claims): Extension<AdminClaims>,
-    Path(supplier_id): Path<Uuid>,
-) -> Result<impl IntoResponse, ApiError> {
-    // 所有已登录管理员角色均可查看；只读角色剥离底价并脱敏静态认证头
-    let mut data = serde_json::Value::Array(svc::list_versions(&state.db, supplier_id).await?);
-    crate::middleware::role_projection::RoleDataProjection::for_claims(&claims)
-        .project_connector_version(&mut data);
-    Ok(ApiResponse::ok(data))
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn version_diff(
-    State(state): State<AppState>,
-    Extension(claims): Extension<AdminClaims>,
-    Path((supplier_id, vid)): Path<(Uuid, Uuid)>,
-) -> Result<impl IntoResponse, ApiError> {
-    // 所有已登录管理员角色均可查看；只读角色剥离底价并脱敏静态认证头
-    let mut data = svc::version_diff(&state.db, supplier_id, vid).await?;
-    crate::middleware::role_projection::RoleDataProjection::for_claims(&claims)
-        .project_connector_version(&mut data);
-    Ok(ApiResponse::ok(data))
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn rollback(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
-    Extension(claims): Extension<AdminClaims>,
-    headers: HeaderMap,
-    Path(supplier_id): Path<Uuid>,
-    Json(payload): Json<svc::RollbackRequest>,
-) -> Result<Response, ApiError> {
-    if let Err(response) = require_category(&state, &claims, Category::Platform).await {
-        return Ok(*response);
-    }
-    require_connector_writer(&claims)?;
-    let data = svc::rollback(
-        &state.db,
-        svc::RollbackParams {
-            audit: &state.audit,
-            ssrf: state.connector_runtime.ssrf(),
-            supplier_id,
-            req: payload,
-            actor: &claims.sub,
-            user_id: extract_user_id(&claims)?,
-            is_super_admin: is_admin(&claims),
-            client_ip: extract_client_ip(&headers, Some(addr)),
-        },
-    )
-    .await?;
-    Ok(ApiResponse::ok(data).into_response())
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn live_run(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
@@ -588,17 +511,4 @@ pub async fn create_artifact(
     require_connector_writer(&claims)?;
     let data = svc::create_artifact(&state.db, payload).await?;
     Ok(crate::response::created(data))
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn get_artifact(
-    State(state): State<AppState>,
-    _: Extension<AdminClaims>,
-    Path(id): Path<Uuid>,
-) -> Result<impl IntoResponse, ApiError> {
-    // 所有已登录管理员角色均可查看
-    let data = svc::get_artifact(&state.db, id).await?;
-    Ok(ApiResponse::ok(data))
 }

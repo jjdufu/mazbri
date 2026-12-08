@@ -88,6 +88,7 @@ export function AlertEventsPanel() {
   const [selected, setSelected] = useState<AlertEvent | null>(null);
   const [relatedChanges, setRelatedChanges] = useState<ChangeEvent[]>([]);
   const [changesLoading, setChangesLoading] = useState(false);
+  const [changesError, setChangesError] = useState(false);
 
   const [silenceTarget, setSilenceTarget] = useState<AlertEvent | null>(null);
   const [silenceMatchers, setSilenceMatchers] = useState("");
@@ -100,6 +101,7 @@ export function AlertEventsPanel() {
 
   const eventIdFilter = searchParams.get("event_id")?.trim() ?? "";
   const listReq = useAbortableRequest();
+  const changesReq = useAbortableRequest();
 
   const statusFilter = useMemo<AlertStatus | "">(() => {
     const f = listFilters.find((item) => item.field === "status" && item.op === "eq");
@@ -172,21 +174,42 @@ export function AlertEventsPanel() {
     void load();
   }, [load]);
 
+  const loadRelatedChanges = useCallback(
+    (row: AlertEvent) => {
+      setRelatedChanges([]);
+      setChangesError(false);
+      if (!isBiz) return;
+      const started = Date.parse(row.started_at);
+      if (!Number.isFinite(started)) return;
+      const { signal, isCurrent } = changesReq.begin();
+      setChangesLoading(true);
+      fetchOpsChanges(
+        {
+          start: Math.floor(started / 1000) - 300,
+          end: Math.floor(started / 1000) + 300,
+          limit: 20,
+        },
+        signal,
+      )
+        .then((res) => {
+          if (!isCurrent()) return;
+          setRelatedChanges(res.events ?? []);
+        })
+        .catch((error) => {
+          if (!isCurrent() || isRequestCancelled(error)) return;
+          setRelatedChanges([]);
+          setChangesError(true);
+        })
+        .finally(() => {
+          if (isCurrent()) setChangesLoading(false);
+        });
+    },
+    [isBiz, changesReq],
+  );
+
   const openDetailDrawer = (row: AlertEvent) => {
     setSelected(row);
-    setRelatedChanges([]);
-    if (!isBiz) return;
-    const started = Date.parse(row.started_at);
-    if (!Number.isFinite(started)) return;
-    setChangesLoading(true);
-    fetchOpsChanges({
-      start: Math.floor(started / 1000) - 300,
-      end: Math.floor(started / 1000) + 300,
-      limit: 20,
-    })
-      .then((res) => setRelatedChanges(res.events ?? []))
-      .catch(() => setRelatedChanges([]))
-      .finally(() => setChangesLoading(false));
+    loadRelatedChanges(row);
   };
 
   const openQuickSilence = (row: AlertEvent) => {
@@ -665,6 +688,18 @@ export function AlertEventsPanel() {
                 {changesLoading ? (
                   <div className="text-xs text-muted-foreground">
                     {t("layout.loading")}
+                  </div>
+                ) : changesError ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-border-subtle px-3 py-2 text-xs text-muted-foreground">
+                    <span>{t("common.feedback.loadFailed")}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => selected && loadRelatedChanges(selected)}
+                    >
+                      {t("common.actions.retry")}
+                    </Button>
                   </div>
                 ) : relatedChanges.length === 0 ? (
                   <EmptyState title={t("ops.alerts.noRelatedChanges")} />

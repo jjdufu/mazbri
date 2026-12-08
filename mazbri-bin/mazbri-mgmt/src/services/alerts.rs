@@ -431,12 +431,15 @@ pub async fn set_rule_enabled(
     id: Uuid,
     enabled: bool,
 ) -> Result<AlertRule, AlertError> {
-    let result =
-        sqlx::query("UPDATE alert_rules SET enabled = $2, updated_at = now() WHERE id = $1")
-            .bind(id)
-            .bind(enabled)
-            .execute(pool)
-            .await?;
+    let result = sqlx::query(
+        "UPDATE alert_rules \
+         SET enabled = $2, labels = labels - 'disabled_by_slo', updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(enabled)
+    .execute(pool)
+    .await?;
     if result.rows_affected() == 0 {
         return Err(AlertError::NotFound("告警规则不存在"));
     }

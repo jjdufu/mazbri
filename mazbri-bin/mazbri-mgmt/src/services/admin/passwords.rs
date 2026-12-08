@@ -199,13 +199,18 @@ pub async fn first_login_change_password(
         validate_new_username(db, user_row.id, &user_row.role, req.new_username.as_deref()).await?;
     let final_username = passed_username.map_or_else(|| user_row.username.clone(), str::to_string);
 
-    let new_password_hash = hash_new_password_async(&req.new_password).await?;
-    if let Some(reuse_error) = policy
-        .check_password_reuse(db, user_id, &new_password_hash)
-        .await
-    {
-        return Err(ApiError::validation(reuse_error));
+    if req.new_password == req.current_password {
+        return Err(ApiError::validation("新密码不能与当前密码相同".to_string()));
     }
+    policy
+        .check_password_reuse(
+            db,
+            user_id,
+            &req.new_password,
+            user_row.password_hash.as_deref(),
+        )
+        .await?;
+    let new_password_hash = hash_new_password_async(&req.new_password).await?;
     commit_first_login_password_reset(
         db,
         params.redis,
@@ -227,6 +232,8 @@ pub async fn first_login_change_password(
         username: final_username,
         role: user_row.role.clone(),
         created_at: user_row.created_at.to_rfc3339(),
+        password_expiry_warning: Some(false),
+        password_expires_in_days: None,
     };
     info!("首次登录修改密码成功: {}", user_row.username);
     match finish_first_login(&params, user).await {
@@ -468,46 +475,27 @@ pub async fn change_password(
         return Err(ApiError::internal("服务器配置错误".to_string()));
     };
     let current_password_bytes = req.current_password.as_bytes().to_vec();
+    let verify_password_hash = admin_password_hash.clone();
     let password_valid = spawn_blocking_recoverable(move || {
-        mazbri_auth::constant_time_argon2_verify(&current_password_bytes, &admin_password_hash)
+        mazbri_auth::constant_time_argon2_verify(&current_password_bytes, &verify_password_hash)
             .is_ok()
     })
     .await
     .map_err(|e| ApiError::internal(format!("密码校验任务异常: {e}")))?
     .map_err(|e| ApiError::internal(format!("密码校验异常: {e}")))?;
     if !password_valid {
-        record_credential_verify_failure(redis, "change_password", sid, client_ip).await;
-        if user_row.role != ROLE_SUPER_ADMIN {
-            match repo::record_login_failure_outcome(
-                db,
-                user_id,
-                policy.max_login_attempts,
-                i64::from(policy.lockout_duration_minutes),
-            )
-            .await
-            {
-                Ok(Some(updated))
-                    if updated.locked_until.is_some_and(|until| until > Utc::now()) =>
-                {
-                    invalidate_admin_subject_state(redis, user_id).await;
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    error!("Failed to record password change failure for {user_id}: {e}");
-                }
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        handle_password_change_failure(db, redis, &policy, user_id, &user_row.role, sid, client_ip)
+            .await;
         return Err(ApiError::validation("当前密码不正确".to_string()));
     }
     clear_credential_verify_failures(redis, "change_password", sid).await;
-    let new_password_hash = hash_new_password_async(&req.new_password).await?;
-    if let Some(reuse_error) = policy
-        .check_password_reuse(db, user_id, &new_password_hash)
-        .await
-    {
-        return Err(ApiError::validation(reuse_error));
+    if req.new_password == req.current_password {
+        return Err(ApiError::validation("新密码不能与当前密码相同".to_string()));
     }
+    policy
+        .check_password_reuse(db, user_id, &req.new_password, Some(&admin_password_hash))
+        .await?;
+    let new_password_hash = hash_new_password_async(&req.new_password).await?;
     repo::update_password(db, user_id, None, &new_password_hash)
         .await
         .map_err(|e| {
@@ -526,6 +514,37 @@ pub async fn change_password(
     );
     Ok(serde_json::json!({ "message" : "密码修改成功" }))
 }
+async fn handle_password_change_failure(
+    db: &PgPool,
+    redis: &RedisClient,
+    policy: &crate::services::PasswordPolicy,
+    user_id: uuid::Uuid,
+    role: &str,
+    sid: &str,
+    client_ip: Option<&str>,
+) {
+    record_credential_verify_failure(redis, "change_password", sid, client_ip).await;
+    if role != ROLE_SUPER_ADMIN {
+        match repo::record_login_failure_outcome(
+            db,
+            user_id,
+            policy.max_login_attempts,
+            i64::from(policy.lockout_duration_minutes),
+        )
+        .await
+        {
+            Ok(Some(updated)) if updated.locked_until.is_some_and(|until| until > Utc::now()) => {
+                invalidate_admin_subject_state(redis, user_id).await;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                error!("Failed to record password change failure for {user_id}: {e}");
+            }
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+}
+
 async fn hash_new_password_async(password: &str) -> Result<String, ApiError> {
     let owned = password.to_string();
     spawn_blocking_recoverable(move || hash_new_password(&owned))

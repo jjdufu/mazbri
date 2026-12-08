@@ -28,18 +28,18 @@ const fn usage_records_cache_ttl(range: OpsRange) -> StdDuration {
 
 struct UsageFunnelExpiry;
 
-impl Expiry<OpsRange, (i64, i64)> for UsageFunnelExpiry {
+impl Expiry<OpsRange, i64> for UsageFunnelExpiry {
     fn expire_after_create(
         &self,
         key: &OpsRange,
-        _value: &(i64, i64),
+        _value: &i64,
         _created_at: Instant,
     ) -> Option<StdDuration> {
         Some(usage_records_cache_ttl(*key))
     }
 }
 
-static USAGE_FUNNEL_CACHE: LazyLock<Cache<OpsRange, (i64, i64)>> = LazyLock::new(|| {
+static USAGE_FUNNEL_CACHE: LazyLock<Cache<OpsRange, i64>> = LazyLock::new(|| {
     Cache::builder()
         .max_capacity(16)
         .expire_after(UsageFunnelExpiry)
@@ -109,7 +109,6 @@ pub struct BillingFunnelPg {
     /// `async_funnel`：存在跌落或失败 → 适用经典漏斗转化语义。
     pub mode: &'static str,
     pub outbox_by_status: Vec<repo::StatusCount>,
-    pub queue_by_status: Vec<repo::StatusCount>,
     pub charge_failures: i64,
 }
 
@@ -170,17 +169,15 @@ pub fn detect_funnel_mode(stages: &[FunnelStage], charge_failures: i64) -> &'sta
     }
 }
 
-/// PG 段漏斗：`outbox` → `queue` → `ledger`。
+/// PG 段漏斗：`outbox` → `ledger`。
 ///
-/// `failed`：outbox/queue 取状态合计中的 `failed` + `dead_letter`；ledger 段挂
+/// `failed`：outbox 取状态合计中的 `failed` + `dead_letter`；ledger 段挂
 /// `charge_failures`（入账失败未进入 ledger）。
 #[must_use]
 pub fn funnel_stages(
     outbox: i64,
-    queue: i64,
     ledger: i64,
     outbox_failed: i64,
-    queue_failed: i64,
     charge_failures: i64,
 ) -> Vec<FunnelStage> {
     vec![
@@ -192,17 +189,10 @@ pub fn funnel_stages(
             failed: outbox_failed,
         },
         FunnelStage {
-            key: "queue",
-            name: "usage_charge_queue",
-            count: queue,
-            ratio_from_prev: ratio_from_prev(outbox, queue),
-            failed: queue_failed,
-        },
-        FunnelStage {
             key: "ledger",
             name: "ledger_entries",
             count: ledger,
-            ratio_from_prev: ratio_from_prev(queue, ledger),
+            ratio_from_prev: ratio_from_prev(outbox, ledger),
             failed: charge_failures,
         },
     ]
@@ -217,16 +207,11 @@ pub async fn billing_funnel_pg(
 ) -> Result<BillingFunnelPg, BillingError> {
     let end = Utc::now();
     let start = range.since(end);
-    let (outbox, queue, ledger, failures, usage_totals, unrecorded_outbox, unrecorded_queue) = tokio::try_join!(
+    let (outbox, ledger, failures, recorded_total, unrecorded_outbox) = tokio::try_join!(
         async {
             repo::outbox_by_status(pool, start)
                 .await
                 .map_err(db_err("usage_outbox"))
-        },
-        async {
-            repo::queue_by_status(pool, start)
-                .await
-                .map_err(db_err("usage_charge_queue"))
         },
         async {
             repo::ledger_charge_count(pool, start)
@@ -241,7 +226,7 @@ pub async fn billing_funnel_pg(
         async {
             USAGE_FUNNEL_CACHE
                 .try_get_with(range, async {
-                    repo::usage_records_funnel_counts(pool, start)
+                    repo::usage_records_funnel_count(pool, start)
                         .await
                         .map_err(db_err("usage_records"))
                 })
@@ -253,23 +238,9 @@ pub async fn billing_funnel_pg(
                 .await
                 .map_err(db_err("usage_outbox_dedup"))
         },
-        async {
-            repo::unrecorded_inflight_queue_count(pool, start)
-                .await
-                .map_err(db_err("usage_charge_queue_dedup"))
-        },
     )?;
-    let (recorded_total, billable_total) = usage_totals;
     let outbox_total = recorded_total.saturating_add(unrecorded_outbox);
-    let queue_total = billable_total.saturating_add(unrecorded_queue);
-    let stages = funnel_stages(
-        outbox_total,
-        queue_total,
-        ledger,
-        failed_statuses(&outbox),
-        failed_statuses(&queue),
-        failures,
-    );
+    let stages = funnel_stages(outbox_total, ledger, failed_statuses(&outbox), failures);
     let mode = detect_funnel_mode(&stages, failures);
     Ok(BillingFunnelPg {
         window: FunnelWindow {
@@ -281,7 +252,6 @@ pub async fn billing_funnel_pg(
         stages,
         mode,
         outbox_by_status: outbox,
-        queue_by_status: queue,
         charge_failures: failures,
     })
 }
@@ -395,38 +365,35 @@ mod tests {
 
     #[test]
     fn funnel_ratios_and_ratios_are_stable() {
-        let s = funnel_stages(10, 9, 8, 1, 2, 3);
+        let s = funnel_stages(10, 8, 1, 3);
         assert_eq!(
             s.iter().map(|x| x.key).collect::<Vec<_>>(),
-            vec!["outbox", "queue", "ledger"]
+            vec!["outbox", "ledger"]
         );
         assert_eq!(s[0].failed, 1);
-        assert_eq!(s[1].failed, 2);
-        assert_eq!(s[2].failed, 3);
+        assert_eq!(s[1].failed, 3);
         assert!(s[0].ratio_from_prev.is_none());
-        assert!((s[1].ratio_from_prev.unwrap() - 0.9).abs() < f64::EPSILON);
-        assert!((s[2].ratio_from_prev.unwrap() - 8.0 / 9.0).abs() < f64::EPSILON);
+        assert!((s[1].ratio_from_prev.unwrap() - 0.8).abs() < f64::EPSILON);
     }
 
     #[test]
     fn flat_healthy_pipeline_is_sync_pass_through() {
-        let s = funnel_stages(100, 100, 100, 0, 0, 0);
+        let s = funnel_stages(100, 100, 0, 0);
         assert_eq!(detect_funnel_mode(&s, 0), FUNNEL_MODE_SYNC_PASS_THROUGH);
     }
 
     #[test]
     fn drop_or_failure_is_async_funnel() {
-        let drop = funnel_stages(100, 80, 80, 0, 0, 0);
+        let drop = funnel_stages(100, 80, 0, 0);
         assert_eq!(detect_funnel_mode(&drop, 0), FUNNEL_MODE_ASYNC_FUNNEL);
-        let fail = funnel_stages(100, 100, 100, 0, 0, 5);
+        let fail = funnel_stages(100, 100, 0, 5);
         assert_eq!(detect_funnel_mode(&fail, 5), FUNNEL_MODE_ASYNC_FUNNEL);
     }
 
     #[test]
     fn ratio_none_when_prev_zero() {
-        let s = funnel_stages(0, 0, 0, 0, 0, 0);
+        let s = funnel_stages(0, 0, 0, 0);
         assert!(s[1].ratio_from_prev.is_none());
-        assert!(s[2].ratio_from_prev.is_none());
     }
 
     #[test]
@@ -484,7 +451,6 @@ mod tests {
         );
         assert!(repo::UNRECORDED_INFLIGHT_OUTBOX_SQL.contains("INTERVAL '72 hours'"));
         assert!(repo::UNRECORDED_INFLIGHT_OUTBOX_SQL.contains("r.event_id = o.event_id"));
-        assert!(repo::UNRECORDED_INFLIGHT_QUEUE_SQL.contains("r.id = q.usage_record_id"));
     }
 
     #[test]

@@ -9,12 +9,10 @@ use super::serializer::proxy_body_to_json_value;
 use super::validation::{GatewayRequest, GatewayRequestBody};
 use crate::auth::claims::MazbriClaims;
 use crate::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig, CircuitResult};
-use crate::interaction_store::enqueue_interaction_event;
 use crate::ratelimit::{ChannelRateLimitDecision, ChannelRateLimitRequest};
 use crate::route_source::{GatewayCandidateChannel, PreparedChannel};
 use crate::upstream_contract::BYPASS_CONTRACT_ID;
-use mazbri_core::interaction::UpstreamAttempt;
-use mazbri_core::{AttemptStatus, InteractionEvent, TraceContext};
+use mazbri_core::TraceContext;
 use mazbri_routing::{RouteMatchContext, SwitchCondition};
 use mazbri_rpc::{
     FallbackRequest, ObservationRequest, RuntimeDecision, RuntimeDecisionRequest, StoreRequest,

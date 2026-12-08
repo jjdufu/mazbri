@@ -1,6 +1,6 @@
 use mazbri_core::metrics::{MetricsBuilder, REGISTRY, register_collector_once};
 use prometheus::Error as PrometheusError;
-use prometheus::{CounterVec, HistogramVec, IntCounter, IntGauge};
+use prometheus::{CounterVec, HistogramVec, IntCounter};
 use std::sync::LazyLock;
 pub static AUTH_KEY_VALIDATION_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
     MetricsBuilder::new().counter(
@@ -23,9 +23,6 @@ pub static AUTH_VALIDATION_DURATION_SECONDS: LazyLock<HistogramVec> = LazyLock::
         vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0],
         &["validation_type"],
     )
-});
-pub static AUTH_ACTIVE_SESSIONS: LazyLock<IntGauge> = LazyLock::new(|| {
-    MetricsBuilder::new().gauge("auth_active_sessions", "Number of active sessions")
 });
 pub static AUTH_LOGIN_ATTEMPTS_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
     MetricsBuilder::new().counter(
@@ -110,7 +107,6 @@ pub fn register_auth_metrics() -> Result<(), PrometheusError> {
         &REGISTRY,
         Box::new(AUTH_VALIDATION_DURATION_SECONDS.clone()),
     )?;
-    register_collector_once(&REGISTRY, Box::new(AUTH_ACTIVE_SESSIONS.clone()))?;
     register_collector_once(&REGISTRY, Box::new(AUTH_LOGIN_ATTEMPTS_TOTAL.clone()))?;
     register_collector_once(&REGISTRY, Box::new(API_KEY_LAST_USED_DROPPED_TOTAL.clone()))?;
     Ok(())

@@ -264,13 +264,13 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// cbpro 的 tarpc 服务是 `CBProService`：用 `HttpUpstreamService` 的 `health`
+    /// cbpro 的 tarpc 服务是 `CBProService`：用其它服务的 `health`
     /// 请求按 bincode 编码后，在 cbpro 侧不会被解码成 `health`，只能用 cbpro 自己的客户端探测。
     #[test]
     fn cbpro_health_probe_must_use_cbpro_protocol() {
-        use mazbri_rpc::{CBProServiceRequest, HttpUpstreamServiceRequest};
-        let foreign = bincode::serialize(&HttpUpstreamServiceRequest::Health {})
-            .expect("serialize http upstream health");
+        use mazbri_rpc::{BillingServiceRequest, CBProServiceRequest};
+        let foreign = bincode::serialize(&BillingServiceRequest::Health {})
+            .expect("serialize billing health");
         let decoded = bincode::deserialize::<CBProServiceRequest>(&foreign);
         assert!(!matches!(decoded, Ok(CBProServiceRequest::Health {})));
 

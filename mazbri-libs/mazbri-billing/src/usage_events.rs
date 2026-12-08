@@ -40,8 +40,8 @@ use tokio::sync::{mpsc, watch};
 use tracing::{Instrument, debug, error, info, warn};
 
 /// `[usage_events]` (billing) / `[billing.usage_events]` (gateway).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct UsageEventsConfig {
     /// Gateway: `"redpanda"` = enqueue to background batch producer (fallback: outbox);
     /// `"outbox"` = legacy direct outbox. Billing: consumer runs when `"redpanda"`.
@@ -69,6 +69,37 @@ pub struct UsageEventsConfig {
     pub batch_max: usize,
     /// Producer max linger duration before flushing a non-empty batch (ms, default 25).
     pub linger_ms: u64,
+}
+
+impl std::fmt::Debug for UsageEventsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UsageEventsConfig")
+            .field("sink", &self.sink)
+            .field("brokers", &self.brokers)
+            .field("topic", &self.topic)
+            .field("partitions", &self.partitions)
+            .field("sasl_mechanism", &self.sasl_mechanism)
+            .field("username", &self.username)
+            .field(
+                "password",
+                if self.password.is_empty() {
+                    &""
+                } else {
+                    &"<REDACTED>"
+                },
+            )
+            .field("produce_timeout_ms", &self.produce_timeout_ms)
+            .field("fetch_min_bytes", &self.fetch_min_bytes)
+            .field("fetch_max_wait_ms", &self.fetch_max_wait_ms)
+            .field("fetch_max_bytes", &self.fetch_max_bytes)
+            .field("consume_batch_max", &self.consume_batch_max)
+            .field("consume_linger_ms", &self.consume_linger_ms)
+            .field("queue_capacity", &self.queue_capacity)
+            .field("failed_capacity", &self.failed_capacity)
+            .field("batch_max", &self.batch_max)
+            .field("linger_ms", &self.linger_ms)
+            .finish()
+    }
 }
 
 impl Default for UsageEventsConfig {

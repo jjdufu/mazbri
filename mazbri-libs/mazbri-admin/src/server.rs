@@ -63,26 +63,6 @@ impl AdminServer {
             Ok(())
         })
     }
-
-    /// Bind and serve the admin HTTP endpoints until the process shuts down.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if binding the listen address fails or the server exits with an I/O error.
-    pub async fn run(self) -> Result<(), anyhow::Error> {
-        let addr = self.addr;
-        let router = self.build_router();
-        let service_name = self.state.service_name.clone();
-        tracing::info!(
-            service = % service_name, addr = % addr, "Admin HTTP server starting"
-        );
-        let listener = tokio::net::TcpListener::bind(addr).await?;
-        tracing::info!(
-            service = % service_name, addr = % addr, "Admin HTTP server listening"
-        );
-        axum::serve(listener, router).await?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

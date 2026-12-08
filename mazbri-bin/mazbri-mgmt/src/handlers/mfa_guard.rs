@@ -574,7 +574,6 @@ mod tests {
     fn mfa_handlers_require_their_category() {
         let disable = include_str!("mfa/disable.rs");
         let backup_codes = include_str!("mfa/backup_codes.rs");
-        let mfa_settings = include_str!("mfa_settings_handlers.rs");
         assert!(disable.contains("require_category(") && disable.contains("Category::Mfa"));
         assert!(
             backup_codes.contains("require_category(") && backup_codes.contains("Category::Mfa")
@@ -591,18 +590,6 @@ mod tests {
             .find("require_category(")
             .expect("backup category");
         assert!(backup_precheck < backup_mfa);
-        let settings_update = handler_source(mfa_settings, "update_mfa_settings");
-        assert!(
-            settings_update.contains("require_category(")
-                && settings_update.contains("Category::Mfa")
-        );
-        let role = settings_update
-            .find("仅管理员可修改 MFA 设置")
-            .expect("mfa settings role");
-        let settings_mfa = settings_update
-            .find("require_category(")
-            .expect("mfa settings category");
-        assert!(role < settings_mfa);
     }
 
     #[test]
@@ -634,8 +621,6 @@ mod tests {
                 "{handler_name} must check role and tenant ownership before MFA step-up"
             );
         }
-        let export = handler_source(crypto, "export_crypto_data");
-        assert!(export.contains("is_migration_export") && export.contains("Category::Key"));
     }
 
     #[test]
@@ -650,7 +635,6 @@ mod tests {
                 (billing, "update_bill_status"),
                 (billing, "delete_reconciliation_discrepancy"),
                 (billing, "update_reconciliation_settings"),
-                (billing, "create_adjustment"),
                 (billing, "generate_bill"),
                 (billing, "create_bill_adjustment"),
                 (billing, "void_bill_adjustment"),
@@ -682,7 +666,6 @@ mod tests {
                 (cc_import, "export_configs"),
                 (settings, "update_system_settings"),
                 (password_policy, "update_password_policy"),
-                (upstream, "rollback"),
                 (ratelimit, "create_control_command"),
                 (tenants, "delete_tenant"),
             ],

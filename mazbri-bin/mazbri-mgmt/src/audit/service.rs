@@ -158,6 +158,7 @@ pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("tenant.cache_update", "更新缓存配置"),
     ("callback.delivery_retry", "重试回调投递"),
     ("route.emergency_switch", "紧急切流"),
+    ("route.emergency_recover", "恢复常规路由"),
     ("supplier.create", "创建供应商"),
     ("supplier.update", "更新供应商"),
     ("supplier.delete", "删除供应商"),

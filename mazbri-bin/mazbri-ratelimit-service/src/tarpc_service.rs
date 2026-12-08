@@ -301,14 +301,9 @@ impl AuditEventBatch {
 }
 
 async fn insert_usage_audit_events(
-    conn: &mut sqlx::PgConnection,
-    validated_deltas: &[ValidatedDelta<'_>],
+    pool: &PgPool,
+    batch: &AuditEventBatch,
 ) -> Result<(), sqlx::Error> {
-    let batch = AuditEventBatch::from_validated(validated_deltas);
-    if batch.tenant_ids.is_empty() {
-        return Ok(());
-    }
-
     sqlx::query(
         r"
         INSERT INTO rate_limit_events (
@@ -342,7 +337,7 @@ async fn insert_usage_audit_events(
     .bind(&batch.reasons)
     .bind(&batch.degraded_flags)
     .bind(&batch.counts)
-    .execute(&mut *conn)
+    .execute(pool)
     .await?;
 
     Ok(())
@@ -478,26 +473,23 @@ impl RateLimitService for RateLimitTarpcService {
             Ok(validated) => validated,
             Err(response) => return response,
         };
-        let mut tx = match self.pool.begin().await {
-            Ok(tx) => tx,
-            Err(error) => {
-                return IngestUsageDeltasResponse {
-                    success: false,
-                    ingested: 0,
-                    error: Some(rpc_database_error(error)),
-                };
-            }
-        };
-        let persisted = async {
-            // Stop writing unread observation tables (rate_limit_usage_deltas, rate_limit_global_counters);
-            // keep deriving anomaly/denied audit events into rate_limit_events.
-            if self.audit_enabled {
-                insert_usage_audit_events(&mut tx, &validated_deltas).await?;
-            }
-            tx.commit().await
+        let ingested = i64::saturating_from(request.deltas.len());
+        if !self.audit_enabled {
+            return IngestUsageDeltasResponse {
+                success: true,
+                ingested,
+                error: None,
+            };
         }
-        .await;
-        if let Err(error) = persisted {
+        let batch = AuditEventBatch::from_validated(&validated_deltas);
+        if batch.tenant_ids.is_empty() {
+            return IngestUsageDeltasResponse {
+                success: true,
+                ingested,
+                error: None,
+            };
+        }
+        if let Err(error) = insert_usage_audit_events(&self.pool, &batch).await {
             return IngestUsageDeltasResponse {
                 success: false,
                 ingested: 0,
@@ -505,7 +497,6 @@ impl RateLimitService for RateLimitTarpcService {
             };
         }
 
-        let ingested = i64::saturating_from(request.deltas.len());
         IngestUsageDeltasResponse {
             success: true,
             ingested,

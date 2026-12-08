@@ -28,23 +28,20 @@ impl Default for PipelineHealthConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Outbox,
-    Queue,
 }
 
 impl Stage {
-    const ALL: [Self; 2] = [Self::Outbox, Self::Queue];
+    const ALL: [Self; 1] = [Self::Outbox];
 
     const fn label(self) -> &'static str {
         match self {
             Self::Outbox => "outbox",
-            Self::Queue => "queue",
         }
     }
 
     const fn sql(self) -> &'static str {
         match self {
             Self::Outbox => STAGE_SQL_OUTBOX,
-            Self::Queue => STAGE_SQL_QUEUE,
         }
     }
 }
@@ -55,13 +52,6 @@ const STAGE_SQL_OUTBOX: &str = "SELECT \
          FILTER (WHERE status IN ('pending', 'processing', 'failed')))::bigint, 0) AS oldest_age, \
      count(*) FILTER (WHERE status = 'dead_letter') AS dead_letters \
      FROM usage_outbox WHERE status IN ('pending', 'processing', 'failed', 'dead_letter')";
-
-const STAGE_SQL_QUEUE: &str = "SELECT \
-     count(*) FILTER (WHERE status IN ('pending', 'processing', 'failed')) AS pending, \
-     COALESCE(EXTRACT(EPOCH FROM now() - min(created_at) \
-         FILTER (WHERE status IN ('pending', 'processing', 'failed')))::bigint, 0) AS oldest_age, \
-     count(*) FILTER (WHERE status = 'dead_letter') AS dead_letters \
-     FROM usage_charge_queue WHERE status IN ('pending', 'processing', 'failed', 'dead_letter')";
 
 #[derive(Debug, sqlx::FromRow)]
 struct StageSnapshot {
@@ -137,6 +127,5 @@ mod tests {
             );
         }
         assert!(STAGE_SQL_OUTBOX.contains("FROM usage_outbox "));
-        assert!(STAGE_SQL_QUEUE.contains("FROM usage_charge_queue "));
     }
 }

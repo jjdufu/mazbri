@@ -17,7 +17,7 @@ use mazbri_core::{
 };
 use mazbri_mgmt::{audit, config, handlers, middleware, proxy};
 use mazbri_product::{ProductConfig, ProductService};
-use mazbri_service::{create_shutdown_manager, start_simple_admin_server};
+use mazbri_service::start_simple_admin_server;
 #[cfg(not(mazbri_skip_frontend_embed))]
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
@@ -436,8 +436,49 @@ async fn log_reconciliation_run(audit: &audit::AuditService, request: audit::Aud
     audit.log(request);
 }
 
+const RECONCILE_SUPERVISOR_LOCK_KEY: i64 = 0x6D7A_6272_7263_6E31;
+
+struct ReconcileLeaderLock {
+    conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    released: bool,
+}
+
+impl Drop for ReconcileLeaderLock {
+    fn drop(&mut self) {
+        if !self.released {
+            self.conn.close_on_drop();
+        }
+    }
+}
+
+impl ReconcileLeaderLock {
+    async fn try_acquire(pool: &sqlx::PgPool) -> Result<Option<Self>, sqlx::Error> {
+        let mut conn = pool.acquire().await?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(RECONCILE_SUPERVISOR_LOCK_KEY)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !acquired {
+            drop(conn);
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            conn,
+            released: false,
+        }))
+    }
+
+    async fn is_alive(&mut self) -> bool {
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&mut *self.conn)
+            .await
+            .is_ok()
+    }
+}
+
 /// Always-on supervisor: enable/interval from admin DB (web UI), not fixed at process start.
 fn spawn_reconciliation_supervisor(
+    admin_db: PgArc,
     billing_db: PgArc,
     analytics: Arc<mazbri_mgmt::analytics_client::AnalyticsHttpClient>,
     settings_cache: Arc<mazbri_mgmt::services::BillingReconciliationSettingsCache>,
@@ -446,7 +487,7 @@ fn spawn_reconciliation_supervisor(
     webhook_client: reqwest::Client,
 ) {
     info!(
-        "billing reconciliation settings supervisor started (reads runtime settings from admin DB)"
+        "billing reconciliation settings supervisor started (reads runtime settings from admin DB, guarded by PG leader advisory lock)"
     );
     tokio::spawn(async move {
         use std::time::Instant;
@@ -456,11 +497,33 @@ fn spawn_reconciliation_supervisor(
         ticker.tick().await;
         // Wait one full configured interval after process start / enable edge.
         let mut last_run_at = Instant::now();
+        let mut leader_lock: Option<ReconcileLeaderLock> = None;
         loop {
             ticker.tick().await;
             let settings = settings_cache.get().await;
             if !settings.schedule.enabled {
                 continue;
+            }
+            if let Some(ref mut lock) = leader_lock
+                && !lock.is_alive().await
+            {
+                tracing::warn!(
+                    "billing reconciliation leader lock connection dropped; re-acquiring"
+                );
+                leader_lock = None;
+            }
+            if leader_lock.is_none() {
+                match ReconcileLeaderLock::try_acquire(admin_db.as_ref()).await {
+                    Ok(Some(lock)) => {
+                        info!("acquired billing reconciliation supervisor leader lock");
+                        leader_lock = Some(lock);
+                    }
+                    Ok(None) => continue,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "failed to acquire billing reconciliation supervisor leader lock");
+                        continue;
+                    }
+                }
             }
             let interval = Duration::from_secs(settings.schedule.interval_secs.max(60));
             if last_run_at.elapsed() < interval {
@@ -581,6 +644,7 @@ fn init_billing_runtime(
         mazbri_billing::BillingServiceConfig::default(),
     ));
     spawn_billing_background_jobs(
+        &dbs.admin,
         &dbs.billing,
         platform_db,
         analytics_client,
@@ -678,7 +742,6 @@ async fn main() -> Result<()> {
         connector_runtime,
         bypass_probe,
     };
-    let _shutdown_handle = create_shutdown_manager();
     let app = create_router(app_state, &auth_state, audit);
     let served = serve_mgmt(app, &config).await;
     audit_writer
@@ -688,6 +751,7 @@ async fn main() -> Result<()> {
 }
 
 fn spawn_billing_background_jobs(
+    admin_db: &PgArc,
     billing_db: &PgArc,
     platform_db: &PgArc,
     analytics_client: &Arc<mazbri_mgmt::analytics_client::AnalyticsHttpClient>,
@@ -699,6 +763,7 @@ fn spawn_billing_background_jobs(
         .build_safe_http_client(Duration::from_secs(5), Duration::from_secs(10))
         .map_err(|e| anyhow::anyhow!("Failed to build reconciliation webhook safe client: {e}"))?;
     spawn_reconciliation_supervisor(
+        Arc::clone(admin_db),
         Arc::clone(billing_db),
         Arc::clone(analytics_client),
         Arc::clone(reconcile_settings),

@@ -11,7 +11,7 @@ export interface TenantRouteOption {
 
 export const DEFAULT_TIMEOUT_MS = 3000;
 export const DEFAULT_MAX_RETRIES = 1;
-export const DEFAULT_FAILURE_TYPES = ["timeout", "connection", "server_error"];
+export const DEFAULT_FAILURE_TYPES = ["timeout", "connection"];
 
 export const ROUTE_PURPOSE_VALUES = [
   "standard",
@@ -100,14 +100,73 @@ export function failureTypeLabel(value: string) {
   );
 }
 
+export function parseSwitchConditionToFailover(
+  value: Record<string, unknown> | undefined,
+): { failoverEnabled: boolean; failureTypes: string[] } {
+  const condition = getRecord(value);
+  const hasStandardFields =
+    "switch_on_timeout" in condition ||
+    "switch_on_bad_gateway" in condition ||
+    "switch_on_internal_error" in condition ||
+    "switch_on_status_codes" in condition;
+  if (hasStandardFields) {
+    const types: string[] = [];
+    if (condition.switch_on_timeout === true) types.push("timeout");
+    if (condition.switch_on_bad_gateway === true) types.push("connection");
+    if (condition.switch_on_internal_error === true) types.push("server_error");
+    const statusCodes = Array.isArray(condition.switch_on_status_codes)
+      ? condition.switch_on_status_codes.filter(
+          (code): code is number => typeof code === "number",
+        )
+      : [];
+    if (statusCodes.includes(429)) types.push("rate_limited");
+    return { failoverEnabled: types.length > 0, failureTypes: types };
+  }
+  if (condition.failover_enabled === false) {
+    return { failoverEnabled: false, failureTypes: [] };
+  }
+  const legacyTypes = getStringArray(condition.failure_types).filter((t) =>
+    (FAILURE_TYPE_VALUES as readonly string[]).includes(t),
+  );
+  return {
+    failoverEnabled: true,
+    failureTypes: legacyTypes.length > 0 ? legacyTypes : [...DEFAULT_FAILURE_TYPES],
+  };
+}
+
+export function buildSwitchConditionPayload(params: {
+  max_retries: number;
+  timeout_ms: number;
+  failover_enabled: boolean;
+  failure_types: string[];
+  description?: string;
+}): Record<string, unknown> {
+  const types = params.failover_enabled ? params.failure_types : [];
+  const payload: Record<string, unknown> = {
+    max_retries: params.max_retries,
+    timeout_ms: params.timeout_ms,
+    switch_on_timeout: params.failover_enabled && types.includes("timeout"),
+    switch_on_bad_gateway: params.failover_enabled && types.includes("connection"),
+    switch_on_internal_error:
+      params.failover_enabled && types.includes("server_error"),
+    switch_on_status_codes:
+      params.failover_enabled && types.includes("rate_limited") ? [429] : [],
+  };
+  const desc = params.description?.trim();
+  if (desc) {
+    payload.description = desc;
+  }
+  return payload;
+}
+
 export function switchConditionSummary(
   value: Record<string, unknown> | undefined,
 ) {
   const condition = getRecord(value);
   const timeoutMs = getNumber(condition.timeout_ms, DEFAULT_TIMEOUT_MS);
   const maxRetries = getNumber(condition.max_retries, DEFAULT_MAX_RETRIES);
-  const failoverEnabled = condition.failover_enabled !== false;
-  const failureTypes = getStringArray(condition.failure_types);
+  const { failoverEnabled, failureTypes } =
+    parseSwitchConditionToFailover(condition);
   const triggerText = failoverEnabled
     ? failureTypes.length
       ? failureTypes.map(failureTypeLabel).join("、")

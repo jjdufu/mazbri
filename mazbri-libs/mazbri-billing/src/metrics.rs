@@ -116,9 +116,7 @@ pub fn register_billing_metrics() -> Result<(), PrometheusError> {
 pub enum ChargeFailureReason {
     InsufficientBalance,
     AccountNotFound,
-    InvalidAmount,
     Database,
-    Other,
 }
 
 impl ChargeFailureReason {
@@ -127,21 +125,7 @@ impl ChargeFailureReason {
         match self {
             Self::InsufficientBalance => "insufficient_balance",
             Self::AccountNotFound => "account_not_found",
-            Self::InvalidAmount => "invalid_amount",
             Self::Database => "database",
-            Self::Other => "other",
-        }
-    }
-
-    #[must_use]
-    pub fn classify(error: &crate::BillingError) -> Self {
-        use crate::BillingError as E;
-        match error {
-            E::InsufficientBalance { .. } => Self::InsufficientBalance,
-            E::AccountNotFound(_) => Self::AccountNotFound,
-            E::InvalidAmount(_) => Self::InvalidAmount,
-            E::Core(mazbri_core::CoreError::Database(_)) => Self::Database,
-            _ => Self::Other,
         }
     }
 }

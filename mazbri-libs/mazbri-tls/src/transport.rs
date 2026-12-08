@@ -1,4 +1,4 @@
-use crate::{ManagedCertHandle, ManagedCertificate, TlsConfig, TlsError, TlsResult};
+use crate::{ManagedCertHandle, TlsConfig, TlsError, TlsResult};
 use arc_swap::{ArcSwap, ArcSwapOption};
 use mazbri_core::ServiceName;
 use rustls::client::ResolvesClientCert;
@@ -261,19 +261,6 @@ pub struct TlsAcceptor {
 }
 
 impl TlsAcceptor {
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub fn new(cert: &ManagedCertificate, config: &TlsConfig) -> TlsResult<Self> {
-        let server_config = build_server_config(cert, config)?;
-        let acceptor = RustlsAcceptor::from(server_config);
-        Ok(Self {
-            inner: Arc::new(acceptor),
-            service_identity: config.service_identity.clone(),
-            verify_peer: config.verify_peer,
-        })
-    }
-
     /// 构造绑定 `DynamicCertResolver` 与吊销检查器的零停机动态 `TlsAcceptor`。
     ///
     /// # Errors
@@ -333,51 +320,6 @@ pub struct TlsConnector {
 }
 
 impl TlsConnector {
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub fn new(
-        ca_cert_pem: &str,
-        client_cert: Option<&ManagedCertificate>,
-        config: &TlsConfig,
-    ) -> TlsResult<Self> {
-        let client_config = build_client_config(ca_cert_pem, client_cert, config)?;
-        let connector = RustlsConnector::from(client_config);
-        let domain_str = config.service_identity.as_str();
-        let domain = ServerName::try_from(domain_str)
-            .map_err(|e| {
-                TlsError::Config(format!(
-                    "Invalid server name '{}': {}. service_identity='{}'",
-                    domain_str, e, config.service_identity
-                ))
-            })?
-            .to_owned();
-        Ok(Self {
-            inner: Arc::new(connector),
-            domain,
-        })
-    }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub fn with_domain(
-        ca_cert_pem: &str,
-        client_cert: Option<&ManagedCertificate>,
-        config: &TlsConfig,
-        domain: &str,
-    ) -> TlsResult<Self> {
-        let client_config = build_client_config(ca_cert_pem, client_cert, config)?;
-        let connector = RustlsConnector::from(client_config);
-        let server_name = ServerName::try_from(domain)
-            .map_err(|e| TlsError::Config(format!("Invalid server name '{domain}': {e}")))?
-            .to_owned();
-        Ok(Self {
-            inner: Arc::new(connector),
-            domain: server_name,
-        })
-    }
-
     /// 构造绑定 `DynamicCertResolver` 与吊销检查器的动态客户端连接器。
     ///
     /// # Errors
@@ -643,65 +585,6 @@ fn build_dynamic_client_config(
     Ok(Arc::new(client_config))
 }
 
-fn build_server_config(
-    cert: &ManagedCertificate,
-    config: &TlsConfig,
-) -> TlsResult<Arc<rustls::ServerConfig>> {
-    init_crypto_provider();
-    let cert_chain = parse_pem_certs(&cert.cert_pem, "server");
-    if cert_chain.is_empty() {
-        return Err(TlsError::InvalidCertificate("PEM 中未找到证书".to_string()));
-    }
-    let key = private_key(&mut Cursor::new(cert.key_pem.as_bytes()))
-        .map_err(|e| TlsError::InvalidCertificate(format!("Failed to parse key: {e}")))?
-        .ok_or_else(|| TlsError::InvalidCertificate("PEM 中未找到私钥".to_string()))?;
-    let server_config = if config.verify_peer {
-        let root_store = build_root_store(&cert.ca_cert_pem)?;
-        let verifier = WebPkiClientVerifier::builder(Arc::new(root_store))
-            .build()
-            .map_err(|e| TlsError::Config(format!("Failed to build client verifier: {e}")))?;
-        rustls::ServerConfig::builder()
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(cert_chain, key)
-            .map_err(|e| TlsError::Config(format!("Failed to build server config: {e}")))?
-    } else {
-        rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(cert_chain, key)
-            .map_err(|e| TlsError::Config(format!("Failed to build server config: {e}")))?
-    };
-    Ok(Arc::new(server_config))
-}
-
-fn build_client_config(
-    ca_cert_pem: &str,
-    client_cert: Option<&ManagedCertificate>,
-    _config: &TlsConfig,
-) -> TlsResult<Arc<rustls::ClientConfig>> {
-    init_crypto_provider();
-    let root_store = build_root_store(ca_cert_pem)?;
-    let builder = rustls::ClientConfig::builder().with_root_certificates(root_store);
-    let client_config = if let Some(cert) = client_cert {
-        let cert_chain = parse_pem_certs(&cert.cert_pem, "client");
-        if cert_chain.is_empty() {
-            return Err(TlsError::InvalidCertificate(
-                "PEM 中未找到客户端证书".to_string(),
-            ));
-        }
-        let key = private_key(&mut Cursor::new(cert.key_pem.as_bytes()))
-            .map_err(|e| TlsError::InvalidCertificate(format!("Failed to parse client key: {e}")))?
-            .ok_or_else(|| TlsError::InvalidCertificate("未找到客户端私钥".to_string()))?;
-        builder
-            .with_client_auth_cert(cert_chain, key)
-            .map_err(|e| {
-                TlsError::Config(format!("Failed to build client config with cert: {e}"))
-            })?
-    } else {
-        builder.with_no_client_auth()
-    };
-    Ok(Arc::new(client_config))
-}
-
 #[cfg(test)]
 pub(crate) mod test_pki {
     use crate::ManagedCertificate;
@@ -901,13 +784,13 @@ mod tests {
             verify_peer: true,
             ..TlsConfig::default()
         };
-        assert!(matches!(
-            TlsAcceptor::new(&cert, &cfg),
-            Err(TlsError::InvalidCertificate(_))
-        ));
         let handle = ManagedCertHandle::from_certificate(cert);
         assert!(matches!(
             TlsAcceptor::from_cert_handle(&handle, &cfg),
+            Err(TlsError::InvalidCertificate(_))
+        ));
+        assert!(matches!(
+            TlsAcceptor::new_h2(&handle, &cfg),
             Err(TlsError::InvalidCertificate(_))
         ));
     }

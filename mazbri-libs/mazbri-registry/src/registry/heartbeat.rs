@@ -23,7 +23,7 @@ async fn apply_heartbeat_config_change(
     pipeline: &ConfigPipeline,
     pipeline_mutex: &Mutex<()>,
     latest_version: i32,
-) {
+) -> Option<i32> {
     info!(
         server_version = latest_version,
         "心跳检测到配置变更，触发管线处理"
@@ -37,7 +37,7 @@ async fn apply_heartbeat_config_change(
                 error = %e,
                 "心跳触发的配置获取失败，中止本次更新并保留当前生效配置"
             );
-            return;
+            return None;
         }
     };
     let version = if config_resp.version > 0 {
@@ -55,7 +55,7 @@ async fn apply_heartbeat_config_change(
     match pipeline.process_config_change(&push).await {
         Ok(res) if res.applied => {
             client
-                .update_cached_config(push.content, push.content_hash, version)
+                .update_cached_config(push.content_hash, version)
                 .await;
             metadata.write().config_version = version;
         }
@@ -70,6 +70,7 @@ async fn apply_heartbeat_config_change(
             warn!(error = %e, "心跳触发的管线处理失败");
         }
     }
+    Some(version)
 }
 
 async fn attempt_reregister(
@@ -117,6 +118,7 @@ pub(crate) fn spawn_heartbeat_task(
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(client.heartbeat_interval());
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_checked_remote_version: i32 = 0;
         loop {
             tokio::select! {
                 () = token.cancelled() => {
@@ -146,15 +148,20 @@ pub(crate) fn spawn_heartbeat_task(
                                     "心跳触发的已吊销证书序列号同步失败"
                                 );
                             }
-                            if resp.config_changed {
-                                apply_heartbeat_config_change(
+                            if resp.config_changed && resp.latest_version > last_checked_remote_version {
+                                if let Some(checked_version) = apply_heartbeat_config_change(
                                     &client,
                                     &metadata,
                                     &pipeline,
                                     &pipeline_mutex,
                                     resp.latest_version,
                                 )
-                                .await;
+                                .await
+                                {
+                                    last_checked_remote_version = last_checked_remote_version
+                                        .max(checked_version)
+                                        .max(resp.latest_version);
+                                }
                             } else {
                                 debug!("心跳已发送");
                             }

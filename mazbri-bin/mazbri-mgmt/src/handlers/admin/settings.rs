@@ -1,8 +1,8 @@
 use super::super::AppState;
-use super::super::types::{SystemSettingsUpdate, UserSettingsUpdate};
+use super::super::types::SystemSettingsUpdate;
 use crate::audit::{AuditAction, AuditResourceType, create_audit_log, extract_client_ip};
 use crate::error::ApiError;
-use crate::middleware::auth::{AdminClaims, can_access_settings, extract_user_id};
+use crate::middleware::auth::{AdminClaims, can_access_settings};
 use crate::response::ApiResponse;
 use crate::services::admin;
 use axum::{
@@ -73,50 +73,13 @@ pub async fn update_system_settings(
             "scope": "system_settings",
             "changes": {
                 "site_name": req.site_name,
-                "site_url": req.site_url,
                 "tenant_gateway_url": req.tenant_gateway_url,
                 "enable_audit_log": req.enable_audit_log,
                 "watermark_visible": req.watermark_visible,
                 "session_timeout": req.session_timeout,
-                "max_upload_size": req.max_upload_size,
             }
         })),
         client_ip,
     ));
     Ok(ApiResponse::ok(data).into_response())
-}
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn get_user_settings(
-    State(state): State<AppState>,
-    Extension(claims): Extension<AdminClaims>,
-) -> Result<impl IntoResponse, ApiError> {
-    let user_id = extract_user_id(&claims)?;
-    let data = admin::get_user_settings(&state.admin_db, user_id).await?;
-    Ok(ApiResponse::ok(data))
-}
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn update_user_settings(
-    State(state): State<AppState>,
-    Extension(claims): Extension<AdminClaims>,
-    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
-    Json(req): Json<UserSettingsUpdate>,
-) -> Result<impl IntoResponse, ApiError> {
-    info!("Updating user settings");
-    let user_id = extract_user_id(&claims)?;
-    let data = admin::update_user_settings(state.admin_db.clone(), user_id, &req).await?;
-    let client_ip = extract_client_ip(&headers, Some(addr));
-    state.audit.log(create_audit_log(
-        user_id,
-        AuditAction::UserSettingsUpdate,
-        AuditResourceType::User,
-        user_id.to_string(),
-        Some(serde_json::json!({ "language" : &req.language, "email" : &req.email })),
-        client_ip,
-    ));
-    Ok(ApiResponse::ok(data))
 }

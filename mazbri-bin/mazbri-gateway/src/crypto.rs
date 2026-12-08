@@ -158,19 +158,9 @@ struct TenantCryptoSnapshotRow {
 }
 
 #[derive(Debug, Clone, Default)]
-/// Per-stage durations in milliseconds.
+/// Per-stage durations in microseconds.
 pub struct TenantCryptoTiming {
-    pub transport_profile: u64,
-    pub preflight: u64,
     pub nonce: u64,
-    pub tenant_key: u64,
-    pub tenant_key_db: u64,
-    pub tenant_key_root_material: u64,
-    pub tenant_key_local: u64,
-    pub signature: u64,
-    pub decrypt: u64,
-    pub parse: u64,
-    pub transport_total: u64,
 }
 
 #[derive(Clone)]
@@ -715,11 +705,8 @@ impl TenantCryptoState {
         ),
         ProxyError,
     > {
-        let started_at = Instant::now();
         let mut timing = TenantCryptoTiming::default();
-        let profile_started_at = Instant::now();
         let profile = self.profile(tenant_id).await?;
-        timing.transport_profile = mazbri_core::num::micros_u64(profile_started_at.elapsed());
         match body {
             GatewayRequestPayload::Plain(req) => {
                 if profile.encryption_mode != "none" {
@@ -727,7 +714,6 @@ impl TenantCryptoState {
                         "Encrypted request envelope is required".to_string(),
                     ));
                 }
-                timing.transport_total = mazbri_core::num::micros_u64(started_at.elapsed());
                 Ok((req, profile, false, timing))
             }
             GatewayRequestPayload::Encrypted(envelope) => {
@@ -738,13 +724,9 @@ impl TenantCryptoState {
                 }
                 let tenant_id_str = tenant_id.to_string();
                 let transport = profile.transport_profile()?;
-                let preflight_started_at = Instant::now();
                 validate_nonce(&envelope)?;
                 validate_timestamp(&envelope, profile.clock_skew_seconds)?;
-                timing.preflight = mazbri_core::num::micros_u64(preflight_started_at.elapsed());
-                let tenant_key = self.tenant_key(tenant_id, &mut timing).await?;
-                let signature_started_at = Instant::now();
-                let decrypt_started_at = Instant::now();
+                let tenant_key = self.tenant_key(tenant_id).await?;
                 let plaintext = open_envelope(
                     &transport,
                     AlgorithmRegistry::global(),
@@ -755,8 +737,6 @@ impl TenantCryptoState {
                     &envelope,
                 )
                 .map_err(map_transport_crypto_error)?;
-                timing.signature = mazbri_core::num::micros_u64(signature_started_at.elapsed());
-                timing.decrypt = mazbri_core::num::micros_u64(decrypt_started_at.elapsed());
                 self.check_nonce(
                     tenant_id,
                     &envelope,
@@ -765,14 +745,11 @@ impl TenantCryptoState {
                     &mut timing,
                 )
                 .await?;
-                let parse_started_at = Instant::now();
                 let mut req =
                     serde_json::from_slice::<GatewayRequest>(&plaintext).map_err(|_| {
                         ProxyError::BadRequest("Decrypted request body is invalid".to_string())
                     })?;
                 req.normalize();
-                timing.parse = mazbri_core::num::micros_u64(parse_started_at.elapsed());
-                timing.transport_total = mazbri_core::num::micros_u64(started_at.elapsed());
                 Ok((req, profile, true, timing))
             }
         }
@@ -794,8 +771,7 @@ impl TenantCryptoState {
             ));
         }
         let transport = profile.transport_profile()?;
-        let mut timing = TenantCryptoTiming::default();
-        let tenant_key = self.tenant_key(tenant_id, &mut timing).await?;
+        let tenant_key = self.tenant_key(tenant_id).await?;
         let tenant_id_str = tenant_id.to_string();
         seal_envelope(SealEnvelopeParams {
             profile: &transport,
@@ -810,20 +786,14 @@ impl TenantCryptoState {
         .map_err(map_transport_crypto_error)
     }
 
-    async fn tenant_key(
-        &self,
-        tenant_id: Uuid,
-        timing: &mut TenantCryptoTiming,
-    ) -> Result<Arc<Zeroizing<Vec<u8>>>, ProxyError> {
+    async fn tenant_key(&self, tenant_id: Uuid) -> Result<Arc<Zeroizing<Vec<u8>>>, ProxyError> {
         let started_at = Instant::now();
         if let Some(key) = self.key_cache.get(&tenant_id) {
             record_crypto_cache_result("key", "hit");
             record_crypto_lookup_duration("key", "hit", started_at.elapsed());
-            timing.tenant_key = mazbri_core::num::micros_u64(started_at.elapsed());
             return Ok(key);
         }
         record_crypto_cache_result("key", "miss");
-        let db_started_at = Instant::now();
         let row = sqlx::query_as::<_, TenantCryptoKey>(
             r"
             SELECT tenant_id, encrypted_secret_key, secret_key_digest
@@ -834,17 +804,12 @@ impl TenantCryptoState {
         .bind(tenant_id)
         .fetch_optional(self.db.as_ref())
         .await;
-        timing.tenant_key_db = mazbri_core::num::micros_u64(db_started_at.elapsed());
         let row = row
             .map_err(|error| {
                 ProxyError::InternalError(format!("crypto key lookup failed: {error}"))
             })?
             .ok_or_else(|| ProxyError::Forbidden("Invalid encrypted request".to_string()))?;
-        let root_material_started_at = Instant::now();
         let mut keyring = self.root_materials().await?;
-        timing.tenant_key_root_material =
-            mazbri_core::num::micros_u64(root_material_started_at.elapsed());
-        let local_started_at = Instant::now();
         let key = if let Ok(materialized) = Self::materialize_key_row(&row, &keyring) {
             materialized
         } else {
@@ -852,8 +817,6 @@ impl TenantCryptoState {
             keyring = self.root_materials().await?;
             Self::materialize_key_row(&row, &keyring)?
         };
-        timing.tenant_key_local = mazbri_core::num::micros_u64(local_started_at.elapsed());
-        timing.tenant_key = mazbri_core::num::micros_u64(started_at.elapsed());
         self.key_cache.insert(tenant_id, Arc::clone(&key));
         record_crypto_lookup_duration("key", "miss", started_at.elapsed());
         Ok(key)

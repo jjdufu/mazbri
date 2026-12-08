@@ -145,21 +145,6 @@ impl CircuitBreaker {
         Duration::from_nanos(now_ns.saturating_sub(last_ns))
     }
 
-    #[must_use]
-    pub fn is_request_allowed(&self) -> bool {
-        let current_state = CircuitState::from_u8(self.state.load(Ordering::Acquire));
-        match current_state {
-            CircuitState::Open => {
-                self.time_since_last_state_change() >= self.config.cooldown_duration
-            }
-            CircuitState::HalfOpen => {
-                self.half_open_in_flight.load(Ordering::Acquire)
-                    < self.config.half_open_max_calls.max(1)
-            }
-            CircuitState::Closed => true,
-        }
-    }
-
     pub async fn execute<F, T, Fut>(&self, request_fn: F) -> CircuitResult<T>
     where
         F: FnOnce() -> Fut,
@@ -438,19 +423,6 @@ impl CircuitBreaker {
         }
     }
 
-    pub fn transition_to(&self, new_state: CircuitState) {
-        let old_state = CircuitState::from_u8(self.state.swap(new_state.to_u8(), Ordering::AcqRel));
-        self.last_state_change_ns
-            .store(self.now_offset_ns(), Ordering::Release);
-        record_state(&self.name, new_state);
-        info!(
-            circuit_breaker = %self.name,
-            from = %old_state,
-            to = %new_state,
-            "Circuit breaker state transition"
-        );
-    }
-
     fn reset_failure_count_if_nonzero(&self) {
         if self.failure_count.load(Ordering::Relaxed) > 0 {
             self.failure_count.store(0, Ordering::Release);
@@ -461,11 +433,6 @@ impl CircuitBreaker {
         self.failure_count.store(0, Ordering::Relaxed);
         self.success_count.store(0, Ordering::Relaxed);
         self.half_open_in_flight.store(0, Ordering::Release);
-    }
-
-    pub fn reset(&self) {
-        self.reset_counters();
-        self.transition_to(CircuitState::Closed);
     }
 }
 
@@ -481,7 +448,6 @@ mod tests {
                 failure_threshold: 2,
                 success_threshold: 2,
                 cooldown_duration: Duration::from_millis(20),
-                request_timeout: Duration::from_secs(1),
                 half_open_max_calls: 2,
             },
         ));
@@ -536,7 +502,6 @@ mod tests {
                 failure_threshold: 1,
                 success_threshold: 1,
                 cooldown_duration: Duration::from_millis(10),
-                request_timeout: Duration::from_secs(1),
                 half_open_max_calls: 1,
             },
         );

@@ -26,13 +26,6 @@ pub static HTTP_REQUEST_DURATION_SECONDS: LazyLock<HistogramVec> = LazyLock::new
 pub static ACTIVE_CONNECTIONS: LazyLock<IntGaugeAtomic> = LazyLock::new(|| {
     MetricsBuilder::new().gauge("active_connections", "Number of active connections")
 });
-pub static DB_QUERY_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
-    MetricsBuilder::new().counter(
-        "db_query_total",
-        "Total number of database queries",
-        &["operation", "table"],
-    )
-});
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -40,7 +33,6 @@ pub fn register_metrics() -> Result<(), prometheus::Error> {
     register_collector_once(&REGISTRY, Box::new(HTTP_REQUESTS_TOTAL.clone()))?;
     register_collector_once(&REGISTRY, Box::new(HTTP_REQUEST_DURATION_SECONDS.clone()))?;
     register_collector_once(&REGISTRY, Box::new(ACTIVE_CONNECTIONS.clone()))?;
-    register_collector_once(&REGISTRY, Box::new(DB_QUERY_TOTAL.clone()))?;
     register_collector_once(&REGISTRY, Box::new(CIRCUIT_BREAKER_STATE.clone()))?;
     register_collector_once(&REGISTRY, Box::new(CIRCUIT_BREAKER_FAILURES.clone()))?;
     register_collector_once(&REGISTRY, Box::new(CIRCUIT_BREAKER_SUCCESS_RATE.clone()))?;

@@ -3,8 +3,7 @@ use mazbri_auth::{
 };
 use mazbri_rpc::RpcError;
 use mazbri_rpc::auth::{
-    AuthService, GetTenantInfoRequest, GetTenantInfoResponse, HealthResponse, TenantContext,
-    ValidateApiKeyRequest, ValidateApiKeyResponse, ValidateTokenRequest, ValidateTokenResponse,
+    AuthService, HealthResponse, TenantContext, ValidateApiKeyRequest, ValidateApiKeyResponse,
 };
 use sqlx::types::chrono::Utc;
 use sqlx::{PgPool, Row};
@@ -187,100 +186,6 @@ impl AuthTarpcService {
 }
 
 impl AuthService for AuthTarpcService {
-    async fn validate_token(
-        self,
-        _context: Context,
-        req: ValidateTokenRequest,
-    ) -> ValidateTokenResponse {
-        let recorder = KeyValidationRecorder::new("api_key");
-        let _timer = recorder.start_timer();
-        let parsed_ip = if req.client_ip.trim().is_empty() {
-            None
-        } else {
-            match req.client_ip.trim().parse::<IpAddr>() {
-                Ok(ip) => Some(ip),
-                Err(_) => {
-                    return ValidateTokenResponse {
-                        valid: false,
-                        tenant: None,
-                        error: Some(RpcError::Forbidden {
-                            message: "权限不足".into(),
-                        }),
-                    };
-                }
-            }
-        };
-        match self
-            .auth_service
-            .api_key_validator()
-            .validate(&req.api_key)
-            .await
-        {
-            Ok(key_auth) => match self
-                .enforce_tenant_and_ip(key_auth.tenant_id, parsed_ip)
-                .await
-            {
-                Ok(ctx) => {
-                    recorder.record_valid();
-                    ValidateTokenResponse {
-                        valid: true,
-                        tenant: Some(ctx),
-                        error: None,
-                    }
-                }
-                Err(rpc_err) => ValidateTokenResponse {
-                    valid: false,
-                    tenant: None,
-                    error: Some(rpc_err),
-                },
-            },
-            Err(e) => {
-                match e {
-                    AuthError::ApiKeyNotFound(_) => recorder.record_not_found(),
-                    AuthError::ApiKeyExpired(_) => recorder.record_expired(),
-                    AuthError::ApiKeyDisabled(_) => recorder.record_disabled(),
-                    _ => recorder.record_invalid_format(),
-                }
-                if let Some(reason) = mazbri_auth::AuthFailureReason::from_auth_error(&e) {
-                    mazbri_auth::record_auth_failure(reason);
-                }
-                let rpc_err = auth_error_to_rpc(&e);
-                ValidateTokenResponse {
-                    valid: false,
-                    tenant: None,
-                    error: Some(rpc_err),
-                }
-            }
-        }
-    }
-
-    async fn get_tenant_info(
-        self,
-        _context: Context,
-        req: GetTenantInfoRequest,
-    ) -> GetTenantInfoResponse {
-        match self.get_tenant_context_cached(&req.tenant_id).await {
-            Ok(Some(ctx)) => GetTenantInfoResponse {
-                tenant: Some(ctx),
-                quota: None,
-                error: None,
-            },
-            Ok(None) => GetTenantInfoResponse {
-                tenant: None,
-                quota: None,
-                error: Some(RpcError::NotFound {
-                    resource: "tenant".into(),
-                    id: req.tenant_id,
-                }),
-            },
-            Err(e) => GetTenantInfoResponse {
-                tenant: None,
-                quota: None,
-                error: Some(db_error_to_rpc(&e)),
-            },
-        }
-    }
-
     async fn validate_api_key(
         self,
         _context: Context,
@@ -417,7 +322,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tenant_cache_hit_and_invalidation_and_invalid_ip_rejection() {
+    async fn tenant_cache_hit_and_invalidation_and_validate_api_key() {
         let svc = test_service();
         let tenant_uuid = Uuid::new_v4();
         let tenant_id = tenant_uuid.to_string();
@@ -432,34 +337,14 @@ mod tests {
             },
         );
 
-        let info = svc
-            .clone()
-            .get_tenant_info(
-                tarpc::context::current(),
-                GetTenantInfoRequest {
-                    tenant_id: tenant_id.clone(),
-                },
-            )
-            .await;
+        let cached_ctx = svc
+            .get_tenant_context_cached(&tenant_id)
+            .await
+            .expect("cached tenant lookup");
         assert_eq!(
-            info.tenant.as_ref().map(|t| t.tenant_name.as_str()),
+            cached_ctx.as_ref().map(|t| t.tenant_name.as_str()),
             Some("Acme")
         );
-
-        // Invalid IP in validate_token is rejected immediately before DB/Argon2.
-        let bad_ip = svc
-            .clone()
-            .validate_token(
-                tarpc::context::current(),
-                ValidateTokenRequest {
-                    jwt_token: String::new(),
-                    api_key: "mazbri_pref_secret".into(),
-                    client_ip: "not-an-ip".into(),
-                },
-            )
-            .await;
-        assert!(!bad_ip.valid);
-        assert!(matches!(bad_ip.error, Some(RpcError::Forbidden { .. })));
 
         // Cached API key + cached enabled tenant succeeds without hitting DB.
         let api_key = "mazbri_live01_secretval";

@@ -1,8 +1,8 @@
-use super::cache::{Cache, CacheEntry, MemoryCache};
+use super::cache::{CacheEntry, MemoryCache};
 use super::config::CacheConfig;
 use super::metrics::{
-    CacheOperationRecorder, add_tenant_size_estimate, clear_all_tenant_size_estimates,
-    get_tenant_size_estimate, reset_tenant_size_estimate, sub_tenant_size_estimate,
+    CacheOperationRecorder, clear_all_tenant_size_estimates, get_tenant_size_estimate,
+    reset_tenant_size_estimate,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
@@ -27,6 +27,69 @@ const CONFIG_RESOLVE_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Upper bound for in-process L1 memory cache capacity when `max_cache_size` is large.
 const MAX_L1_MEMORY_CAPACITY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// 原子更新租户级 Redis 缓存配额索引：懒清理最多 256 条已到期键、扣除同 Key 覆盖前字节数、校验 `max_cache_size`。
+const REDIS_QUOTA_RESERVE_SCRIPT: &str = r"
+local exp_key = KEYS[1]
+local sizes_key = KEYS[2]
+local total_key = KEYS[3]
+local member = ARGV[1]
+local new_size = tonumber(ARGV[2])
+local now_ts = tonumber(ARGV[3])
+local exp_ts = tonumber(ARGV[4])
+local max_size = tonumber(ARGV[5])
+local index_ttl = tonumber(ARGV[6])
+
+local total = tonumber(redis.call('GET', total_key) or '0')
+local expired = redis.call('ZRANGEBYSCORE', exp_key, '-inf', now_ts, 'LIMIT', 0, 256)
+if #expired > 0 then
+    for _, m in ipairs(expired) do
+        local sz = tonumber(redis.call('HGET', sizes_key, m) or '0')
+        total = total - sz
+    end
+    redis.call('ZREM', exp_key, unpack(expired))
+    redis.call('HDEL', sizes_key, unpack(expired))
+    if total < 0 then total = 0 end
+end
+
+local prev_size = tonumber(redis.call('HGET', sizes_key, member) or '0')
+local next_total = total - prev_size + new_size
+if next_total < 0 then next_total = new_size end
+
+if max_size > 0 and next_total > max_size then
+    redis.call('SET', total_key, tostring(total))
+    return -1
+end
+
+redis.call('ZADD', exp_key, exp_ts, member)
+redis.call('HSET', sizes_key, member, tostring(new_size))
+redis.call('SET', total_key, tostring(next_total))
+if index_ttl > 0 then
+    redis.call('EXPIRE', exp_key, index_ttl)
+    redis.call('EXPIRE', sizes_key, index_ttl)
+    redis.call('EXPIRE', total_key, index_ttl)
+end
+return next_total
+";
+
+/// 从租户级 Redis 缓存配额索引中摘除已删除键并扣减字节计数。
+const REDIS_QUOTA_REMOVE_SCRIPT: &str = r"
+local exp_key = KEYS[1]
+local sizes_key = KEYS[2]
+local total_key = KEYS[3]
+local member = ARGV[1]
+
+local prev_size = tonumber(redis.call('HGET', sizes_key, member) or '0')
+redis.call('ZREM', exp_key, member)
+redis.call('HDEL', sizes_key, member)
+if prev_size > 0 then
+    local total = tonumber(redis.call('GET', total_key) or '0') - prev_size
+    if total < 0 then total = 0 end
+    redis.call('SET', total_key, tostring(total))
+    return total
+end
+return 0
+";
 
 #[derive(Clone)]
 struct CachedTenantConfig {
@@ -244,14 +307,14 @@ impl RedisCache {
         };
         let enabled: bool = row.try_get("enabled")?;
         let default_ttl: i32 = row.try_get("default_ttl")?;
-        let max_cache_size: i32 = row.try_get("max_cache_size")?;
+        let max_cache_size: i64 = row.try_get("max_cache_size")?;
         let api_ttl: serde_json::Value = row.try_get("api_ttl")?;
         let tenant_isolated: bool = row.try_get("tenant_isolated")?;
         let api_ttl_map = parse_api_ttl_json(tenant_id, api_ttl)?;
         Ok((
             CacheConfig {
                 default_ttl: u64::saturating_from(default_ttl),
-                max_cache_size: u64::saturating_from(max_cache_size),
+                max_cache_size: u64::saturating_from(max_cache_size.max(0)),
                 max_entry_size: self.config.max_entry_size,
                 api_ttl: api_ttl_map,
                 tenant_isolated,
@@ -260,18 +323,33 @@ impl RedisCache {
         ))
     }
 
-    fn redis_key_for_config(&self, config: &CacheConfig, tenant_id: &str, key: &str) -> String {
+    fn redis_key_parts_for_config(
+        &self,
+        config: &CacheConfig,
+        tenant_id: &str,
+        key: &str,
+    ) -> (String, String, String) {
         let (ns, cache_key) = if config.tenant_isolated {
             (tenant_id, key.to_string())
         } else {
             (SHARED_MEMORY_NAMESPACE, format!("shared:{key}"))
         };
-        format!(
-            "{}:cache:{}:{}",
-            self.redis.key_prefix(),
-            ns,
-            sha256_hex(&cache_key)
-        )
+        let member = sha256_hex(&cache_key);
+        let full_key = format!("{}:cache:{ns}:{member}", self.redis.key_prefix());
+        (ns.to_string(), member, full_key)
+    }
+
+    fn redis_key_for_config(&self, config: &CacheConfig, tenant_id: &str, key: &str) -> String {
+        self.redis_key_parts_for_config(config, tenant_id, key).2
+    }
+
+    fn quota_index_keys(&self, namespace: &str) -> [String; 3] {
+        let prefix = self.redis.key_prefix();
+        [
+            format!("{prefix}:cache:quota:{{{namespace}}}:exp"),
+            format!("{prefix}:cache:quota:{{{namespace}}}:sizes"),
+            format!("{prefix}:cache:quota:{{{namespace}}}:total"),
+        ]
     }
 
     async fn encode_and_store(
@@ -330,6 +408,8 @@ impl RedisCache {
                 .map_err(Self::redis_unavailable)?;
             deleted = deleted.saturating_add(count);
         }
+        let quota_keys = self.quota_index_keys(SHARED_MEMORY_NAMESPACE);
+        let _ = self.redis.unlink_multiple(&quota_keys).await;
         let inv_channel = self.redis.cache_l1_invalidation_channel();
         if let Err(err) = self
             .redis
@@ -383,6 +463,10 @@ impl RedisCache {
                 .map_err(Self::redis_unavailable)?;
             deleted = deleted.saturating_add(count);
         }
+        if !trimmed.is_empty() {
+            let quota_keys = self.quota_index_keys(trimmed);
+            let _ = self.redis.unlink_multiple(&quota_keys).await;
+        }
         let inv_channel = self.redis.cache_l1_invalidation_channel();
         let inv_payload = if trimmed.is_empty() { "*" } else { trimmed };
         if let Err(err) = self.redis.publish(&inv_channel, inv_payload).await {
@@ -428,6 +512,40 @@ impl RedisCache {
         } else {
             ttl
         };
+        let value_len = value.len() as u64;
+        if config.max_cache_size > 0 && value_len > config.max_cache_size {
+            recorder.record_error();
+            return Err(mazbri_core::CoreError::Validation(format!(
+                "租户缓存配额不足 ({value_len} bytes > max_cache_size {} bytes)",
+                config.max_cache_size
+            )));
+        }
+        let ttl_secs = effective_ttl.as_secs().max(1);
+        let (ns, member, _) = self.redis_key_parts_for_config(&config, tenant_id, key);
+        let now_secs = Utc::now().timestamp();
+        let exp_secs = now_secs.saturating_add(i64::saturating_from(ttl_secs));
+        let index_ttl = ttl_secs.max(3600);
+        let quota_keys = self.quota_index_keys(&ns);
+        let quota_args = [
+            member,
+            value_len.to_string(),
+            now_secs.to_string(),
+            exp_secs.to_string(),
+            config.max_cache_size.to_string(),
+            index_ttl.to_string(),
+        ];
+        let reserved = self
+            .redis
+            .eval_i64(REDIS_QUOTA_RESERVE_SCRIPT, &quota_keys, &quota_args)
+            .await
+            .map_err(Self::redis_unavailable)?;
+        if reserved < 0 {
+            recorder.record_error();
+            return Err(mazbri_core::CoreError::Validation(format!(
+                "租户缓存配额已满 (max_cache_size: {} bytes)",
+                config.max_cache_size
+            )));
+        }
         self.encode_and_store(
             &config,
             tenant_id,
@@ -438,10 +556,8 @@ impl RedisCache {
         )
         .await?;
         let memory_tenant_id = Self::memory_namespace(&config, tenant_id);
-        let value_len = value.len();
-        let entry = CacheEntry::new(value, effective_ttl.as_secs(), serde_json::json!({}));
+        let entry = CacheEntry::new(value, ttl_secs, serde_json::json!({}));
         let _ = self.memory_cache.insert(memory_tenant_id, key, entry);
-        add_tenant_size_estimate(tenant_id, i64::saturating_from(value_len));
         recorder.record_success();
         Ok(())
     }
@@ -529,9 +645,11 @@ impl RedisCache {
     }
 }
 
-#[async_trait::async_trait]
-impl Cache for RedisCache {
-    async fn get(
+impl RedisCache {
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn get(
         &self,
         tenant_id: &str,
         key: &str,
@@ -557,7 +675,10 @@ impl Cache for RedisCache {
         result
     }
 
-    async fn set(
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn set(
         &self,
         tenant_id: &str,
         key: &str,
@@ -580,37 +701,26 @@ impl Cache for RedisCache {
         result
     }
 
-    async fn delete(&self, tenant_id: &str, key: &str) -> Result<(), mazbri_core::CoreError> {
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn delete(&self, tenant_id: &str, key: &str) -> Result<(), mazbri_core::CoreError> {
         let recorder = CacheOperationRecorder::new("delete");
         let _timer = recorder.start_timer();
         let (config, _) = self.resolve_config(tenant_id).await?;
-        let redis_key = self.redis_key_for_config(&config, tenant_id, key);
+        let (ns, member, redis_key) = self.redis_key_parts_for_config(&config, tenant_id, key);
         let memory_tenant_id = Self::memory_namespace(&config, tenant_id);
-        let removed_bytes = if let Some(entry) = self.memory_cache.remove(memory_tenant_id, key) {
-            Some(entry.value.len())
-        } else {
-            self.redis
-                .get_bytes(&redis_key)
-                .await
-                .ok()
-                .flatten()
-                .map(|raw| {
-                    serde_json::from_slice::<RedisCacheEnvelope>(&raw)
-                        .ok()
-                        .and_then(|env| STANDARD.decode(&env.value).ok())
-                        .map_or(raw.len(), |decoded| decoded.len())
-                })
-        };
-        let deleted = self
+        let _ = self.memory_cache.remove(memory_tenant_id, key);
+        let _ = self
             .redis
             .del(&redis_key)
             .await
             .map_err(Self::redis_unavailable)?;
-        if deleted > 0
-            && let Some(bytes) = removed_bytes
-        {
-            sub_tenant_size_estimate(tenant_id, i64::saturating_from(bytes));
-        }
+        let quota_keys = self.quota_index_keys(&ns);
+        let _ = self
+            .redis
+            .eval_i64(REDIS_QUOTA_REMOVE_SCRIPT, &quota_keys, &[member])
+            .await;
         let inv_channel = self.redis.cache_l1_invalidation_channel();
         let inv_payload = format!("{KEY_INVALIDATION_PREFIX}{memory_tenant_id}:{key}");
         if let Err(err) = self.redis.publish(&inv_channel, &inv_payload).await {
@@ -623,7 +733,10 @@ impl Cache for RedisCache {
         Ok(())
     }
 
-    async fn clear_tenant(&self, tenant_id: &str) -> Result<(), mazbri_core::CoreError> {
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn clear_tenant(&self, tenant_id: &str) -> Result<(), mazbri_core::CoreError> {
         let recorder = CacheOperationRecorder::new("clear_tenant");
         let deleted = self.clear_tenant_with_count(tenant_id).await?;
         if deleted > 0 {
@@ -634,7 +747,10 @@ impl Cache for RedisCache {
         Ok(())
     }
 
-    async fn exists(&self, tenant_id: &str, key: &str) -> Result<bool, mazbri_core::CoreError> {
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn exists(&self, tenant_id: &str, key: &str) -> Result<bool, mazbri_core::CoreError> {
         let recorder = CacheOperationRecorder::new("exists");
         let _timer = recorder.start_timer();
         let (config, enabled) = self.resolve_config(tenant_id).await?;
@@ -653,7 +769,10 @@ impl Cache for RedisCache {
         Ok(exists)
     }
 
-    async fn get_multi(
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn get_multi(
         &self,
         tenant_id: &str,
         keys: &[String],
@@ -715,7 +834,10 @@ impl Cache for RedisCache {
         Ok(results)
     }
 
-    async fn set_multi(
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn set_multi(
         &self,
         tenant_id: &str,
         entries: Vec<(String, Vec<u8>, std::time::Duration)>,
@@ -760,10 +882,8 @@ impl Cache for RedisCache {
             .map_err(Self::redis_unavailable)?;
 
         for (key, value, ttl_secs) in l1_items {
-            let value_len = value.len();
             let entry = CacheEntry::new(value, ttl_secs, serde_json::json!({}));
             let _ = self.memory_cache.insert(memory_tenant_id, &key, entry);
-            add_tenant_size_estimate(tenant_id, i64::saturating_from(value_len));
         }
         recorder.record_success();
         Ok(())

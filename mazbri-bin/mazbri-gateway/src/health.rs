@@ -155,27 +155,65 @@ pub async fn ready_check(State(state): State<AppState>) -> (StatusCode, Json<ser
     let db = state.auth_service.get_db();
     let db_health = check_database_health(db).await;
     let redis_health = redis_health(&state).await;
+    let billing_db_health = if state.billing_db_independent {
+        if let Some(billing_state) = state.billing_state.as_ref() {
+            if let Some(billing_pool) = billing_state.billing_service.db() {
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    check_database_health(billing_pool),
+                )
+                .await
+                {
+                    Ok(health) => Some(health),
+                    Err(_) => Some(ServiceHealth {
+                        status: HealthStatus::Unhealthy,
+                        latency_ms: Some(2000),
+                        error: Some("billing database probe timed out".to_string()),
+                    }),
+                }
+            } else {
+                Some(ServiceHealth {
+                    status: HealthStatus::Unhealthy,
+                    latency_ms: None,
+                    error: Some("billing database pool missing".to_string()),
+                })
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let billing_db_ready = billing_db_health
+        .as_ref()
+        .is_none_or(|health| health.status == HealthStatus::Healthy);
     let startup_ready = state
         .admin_state
         .as_ref()
         .is_none_or(|admin_state| admin_state.is_ready());
     let ready = startup_ready
         && db_health.status == HealthStatus::Healthy
-        && redis_health.status == HealthStatus::Healthy;
-    // 看板就绪列与 HTTP /ready 同源（启动完成 ∧ DB ∧ Redis）。
+        && redis_health.status == HealthStatus::Healthy
+        && billing_db_ready;
+    // 看板就绪列与 HTTP /ready 同源（启动完成 ∧ DB ∧ Redis ∧ 独立计费库）。
     set_rpc_ready("mazbri-gateway", ready);
+    let mut payload = serde_json::json!({
+        "status": if ready { "ready" } else { "not_ready" },
+        "database": db_health.status.to_string(),
+        "redis": redis_health.status.to_string(),
+        "startup_ready": startup_ready,
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+    });
+    if let Some(health) = billing_db_health {
+        payload["billing_database"] = serde_json::Value::String(health.status.to_string());
+    }
     (
         if ready {
             StatusCode::OK
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         },
-        Json(serde_json::json!(
-            { "status" : if ready { "ready" } else { "not_ready" }, "database" :
-            db_health.status.to_string(), "redis" : redis_health.status.to_string(),
-            "startup_ready" : startup_ready,
-            "timestamp" : chrono::Utc::now().to_rfc3339() }
-        )),
+        Json(payload),
     )
 }
 

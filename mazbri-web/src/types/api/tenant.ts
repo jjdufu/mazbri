@@ -182,8 +182,6 @@ export interface TenantCacheConfig {
   max_cache_size: number;
   api_ttl: Record<string, number>;
   tenant_isolated: boolean;
-  warmup_enabled: boolean;
-  warmup_keys: string[];
   created_at?: ISODateString;
   updated_at?: ISODateString;
   message?: string;
@@ -194,8 +192,6 @@ export interface UpdateTenantCacheConfigRequest {
   max_cache_size: number;
   api_ttl: Record<string, number>;
   tenant_isolated: boolean;
-  warmup_enabled: boolean;
-  warmup_keys: string[];
   expected_updated_at?: ISODateString;
 }
 export interface CBProLatencySimulation {

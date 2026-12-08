@@ -1,14 +1,12 @@
 use super::{
-    Arc, AttemptStatus, ChannelAttempt, ChannelRateLimitDecision, ChannelRateLimitRequest,
-    CircuitBreaker, CircuitBreakerConfig, Deserialize, Duration, GATEWAY_UPSTREAM_ATTEMPTS_TOTAL,
-    GatewayCandidateChannel, GatewayRequest, InteractionEvent, MazbriClaims, ProxyError,
-    ProxyState, RetryReason, RouteMatchContext, Serialize, TraceContext, UpstreamAttempt, Uuid,
-    classify_proxy_result, debug, enqueue_interaction_event, execute_channel_attempt, info,
-    record_retry, should_switch, should_switch_status, spawn_store_fallback_snapshot,
-    try_cbpro_fallback, warn,
+    Arc, ChannelAttempt, ChannelRateLimitDecision, ChannelRateLimitRequest, CircuitBreaker,
+    CircuitBreakerConfig, Deserialize, Duration, GATEWAY_UPSTREAM_ATTEMPTS_TOTAL,
+    GatewayCandidateChannel, GatewayRequest, MazbriClaims, ProxyError, ProxyState, RetryReason,
+    RouteMatchContext, Serialize, TraceContext, Uuid, classify_proxy_result, debug,
+    execute_channel_attempt, info, record_retry, should_switch, should_switch_status,
+    spawn_store_fallback_snapshot, try_cbpro_fallback, warn,
 };
 use mazbri_core::num::SaturatingFrom;
-use tracing::Instrument;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct FallbackSnapshot {
@@ -119,8 +117,7 @@ pub(crate) async fn get_or_create_breaker(
     product_id: &str,
     channel: &GatewayCandidateChannel,
 ) -> Arc<CircuitBreaker> {
-    let breaker_key = format!("channel:{}", channel.channel_id);
-    if let Some(breaker) = state.circuit_breakers.get(&breaker_key) {
+    if let Some(breaker) = state.circuit_breakers.get(channel.channel_id.as_str()) {
         return breaker;
     }
     let cb_cfg = &state.circuit_breaker_config;
@@ -129,19 +126,19 @@ pub(crate) async fn get_or_create_breaker(
             failure_threshold: u64::saturating_from(product.cb_failure_threshold),
             success_threshold: u64::saturating_from(product.cb_success_threshold),
             cooldown_duration: Duration::from_secs(u64::saturating_from(product.cb_cooldown_secs)),
-            request_timeout: Duration::from_secs(u64::saturating_from(product.timeout_secs)),
             half_open_max_calls: 2,
         },
         _ => CircuitBreakerConfig {
             failure_threshold: u64::from(cb_cfg.failure_threshold),
             success_threshold: u64::from(cb_cfg.success_threshold),
             cooldown_duration: Duration::from_secs(cb_cfg.cooldown_secs),
-            request_timeout: Duration::from_secs(cb_cfg.request_timeout_secs),
             half_open_max_calls: 2,
         },
     };
-    state.circuit_breakers.get_with_by_ref(&breaker_key, || {
-        let breaker = Arc::new(CircuitBreaker::new(breaker_key.clone(), cb_config.clone()));
+    let cache_key: Arc<str> = Arc::from(channel.channel_id.as_str());
+    state.circuit_breakers.get_with(cache_key, || {
+        let metric_name = format!("channel:{}", channel.channel_id);
+        let breaker = Arc::new(CircuitBreaker::new(metric_name, cb_config.clone()));
         info!(
             channel_id = %channel.channel_id,
             channel_code = %channel.channel_code,
@@ -161,7 +158,6 @@ struct ChannelDenied {
     channel_code: String,
     qps_limit: i32,
     reason: &'static str,
-    attempt_detail: String,
 }
 
 impl ChannelDenied {
@@ -182,23 +178,8 @@ impl ChannelDenied {
     }
 }
 
-fn record_attempt_start(event: &mut InteractionEvent, channel: &GatewayCandidateChannel) {
-    event.record_upstream_attempt(
-        &channel.channel_id,
-        UpstreamAttempt {
-            supplier_id: &channel.supplier_id,
-            supplier_code: &channel.supplier_code,
-            supplier_name: &channel.supplier_name,
-            channel_code: &channel.channel_code,
-            channel_name: &channel.channel_name,
-            endpoint_url: &channel.supplier_upstream_url,
-        },
-    );
-}
-
 /// 非 2xx 且命中 `switch_condition` 时记录失败并返回 `true`。
 fn switch_on_status(
-    event: &mut InteractionEvent,
     status: u16,
     mode_hint: &str,
     channel: &GatewayCandidateChannel,
@@ -211,7 +192,6 @@ fn switch_on_status(
         "[{}] Channel {} returned HTTP status {}, switching based on condition.",
         request_id, channel.channel_id, status
     );
-    event.mark_last_attempt(AttemptStatus::Failed(format!("HTTP status {status}")));
     GATEWAY_UPSTREAM_ATTEMPTS_TOTAL
         .with_label_values(&[mode_hint, classify_proxy_result(status, None)])
         .inc();
@@ -221,19 +201,13 @@ fn switch_on_status(
 
 /// 记录失败尝试；返回是否按 `switch_condition` 切到下一通道。
 fn record_attempt_error(
-    event: &mut InteractionEvent,
     e: &ProxyError,
     mode_hint: &str,
     channel: &GatewayCandidateChannel,
 ) -> bool {
-    let status = match e {
-        ProxyError::GatewayTimeout(_) => AttemptStatus::Timeout,
-        _ => AttemptStatus::Failed(e.to_string()),
-    };
     GATEWAY_UPSTREAM_ATTEMPTS_TOTAL
         .with_label_values(&[mode_hint, classify_attempt_error(e)])
         .inc();
-    event.mark_last_attempt(status);
     let switch = should_switch(e, &channel.switch_condition);
     if switch {
         record_retry(mode_hint, RetryReason::Switch);
@@ -265,12 +239,8 @@ async fn check_channel_rate_limit(
     state: &ProxyState,
     channel: &GatewayCandidateChannel,
     request_id: &str,
+    mark_error_on_deny: bool,
 ) -> Option<ChannelDenied> {
-    let span = tracing::info_span!(
-        "check_channel_rate_limit",
-        channel_id = %channel.channel_id,
-        channel_code = %channel.channel_code,
-    );
     let decision = state
         .channel_ratelimiter
         .check(ChannelRateLimitRequest {
@@ -279,7 +249,6 @@ async fn check_channel_rate_limit(
             qps_limit: channel.qps_limit,
             overrides: channel.rate_limit,
         })
-        .instrument(span)
         .await;
     match decision {
         ChannelRateLimitDecision::Allow {
@@ -287,6 +256,15 @@ async fn check_channel_rate_limit(
             mode,
         } => {
             if queue_wait_ms > 0 {
+                let span = tracing::info_span!(
+                    "check_channel_rate_limit",
+                    request_id = %request_id,
+                    channel_id = %channel.channel_id,
+                    channel_code = %channel.channel_code,
+                    queue_wait_ms = i64::try_from(queue_wait_ms).unwrap_or(i64::MAX),
+                    mode = %mode,
+                );
+                let _entered = span.enter();
                 debug!(
                     request_id = %request_id,
                     channel_id = %channel.channel_id,
@@ -306,6 +284,23 @@ async fn check_channel_rate_limit(
             reason,
             mode,
         } => {
+            let span = tracing::info_span!(
+                "check_channel_rate_limit",
+                request_id = %request_id,
+                channel_id = %channel_id,
+                channel_code = %channel_code,
+                denied = true,
+                retry_after_ms = i64::try_from(retry_after_ms).unwrap_or(i64::MAX),
+                mode = %mode,
+            );
+            let _entered = span.enter();
+            if mark_error_on_deny {
+                crate::gateway::stage_log::mark_stage_span_failed_with_code(
+                    &span,
+                    "check_channel_rate_limit",
+                    "CHANNEL_RATE_LIMIT_EXCEEDED",
+                );
+            }
             warn!(
                 request_id = %request_id,
                 channel_id = %channel_id,
@@ -321,9 +316,6 @@ async fn check_channel_rate_limit(
                 channel_code,
                 qps_limit: channel.qps_limit,
                 reason,
-                attempt_detail: format!(
-                    "channel_qps denied reason={reason} qps_limit={qps_limit} mode={mode}"
-                ),
             })
         }
     }
@@ -338,14 +330,11 @@ pub(crate) async fn execute_gateway_request_with_event(
     is_encrypted_tenant: bool,
     trace_context: &TraceContext,
 ) -> Result<ProxyExecutionOutcome, ProxyError> {
-    let mut event = InteractionEvent::new(request_id, &claims.tenant_id, &req.product_id);
-    let interaction_event_id = event.id;
+    let interaction_event_id = Uuid::now_v7();
 
     let match_ctx = build_route_match_ctx(claims, req);
     let current_engine = state.route_engine.load_full();
     let Some(candidates) = current_engine.match_route(&match_ctx) else {
-        event.mark_final("no_route");
-        enqueue_interaction_event(&state.db, event);
         return Err(ProxyError::NotFound(format!(
             "No route found for product: {}",
             req.product_id
@@ -363,17 +352,19 @@ pub(crate) async fn execute_gateway_request_with_event(
             channel,
             u32::saturating_from(index + 1),
         ));
-        record_attempt_start(&mut event, channel);
         let (mode_hint, _) = channel.prepared.mode_and_contract_hint();
 
+        let has_next_candidate = index + 1 < candidates.len();
+        let mark_error_on_deny =
+            !has_next_candidate && !saw_non_rate_limit_failure && !fallback_enabled;
         if state.channel_ratelimiter.is_enabled()
             && channel.qps_limit > 0
-            && let Some(denied) = check_channel_rate_limit(state, channel, request_id).await
+            && let Some(denied) =
+                check_channel_rate_limit(state, channel, request_id, mark_error_on_deny).await
         {
             GATEWAY_UPSTREAM_ATTEMPTS_TOTAL
                 .with_label_values(&[mode_hint, "ratelimit"])
                 .inc();
-            event.mark_last_attempt(AttemptStatus::Failed(denied.attempt_detail.clone()));
             last_channel_rate_limit = Some(denied);
             continue;
         }
@@ -382,13 +373,10 @@ pub(crate) async fn execute_gateway_request_with_event(
         match execute_channel_attempt(state, req, attempt, claims, request_id, trace_context).await
         {
             Ok(response) => {
-                if switch_on_status(&mut event, response.status, mode_hint, channel, request_id) {
+                if switch_on_status(response.status, mode_hint, channel, request_id) {
                     saw_non_rate_limit_failure = true;
                     continue;
                 }
-                event.mark_last_attempt(AttemptStatus::Success);
-                event.mark_final("success");
-                enqueue_interaction_event(&state.db, event);
                 if fallback_enabled {
                     spawn_store_fallback_snapshot(
                         state,
@@ -411,9 +399,7 @@ pub(crate) async fn execute_gateway_request_with_event(
                 });
             }
             Err(e) => {
-                if !record_attempt_error(&mut event, &e, mode_hint, channel) {
-                    event.mark_final("failed");
-                    enqueue_interaction_event(&state.db, event);
+                if !record_attempt_error(&e, mode_hint, channel) {
                     return Err(e);
                 }
                 saw_non_rate_limit_failure = true;
@@ -431,7 +417,7 @@ pub(crate) async fn execute_gateway_request_with_event(
         request_id,
         fallback_enabled,
         is_encrypted_tenant,
-        event,
+        interaction_event_id,
         fallback_route: last_attempted_route.or(primary_route),
         last_channel_rate_limit,
         saw_non_rate_limit_failure,
@@ -446,17 +432,16 @@ struct ExhaustedContext<'a> {
     request_id: &'a str,
     fallback_enabled: bool,
     is_encrypted_tenant: bool,
-    event: InteractionEvent,
+    interaction_event_id: Uuid,
     fallback_route: Option<UpstreamRouteMetadata>,
     last_channel_rate_limit: Option<ChannelDenied>,
     saw_non_rate_limit_failure: bool,
 }
 
 async fn finalize_exhausted(
-    mut ctx: ExhaustedContext<'_>,
+    ctx: ExhaustedContext<'_>,
 ) -> Result<ProxyExecutionOutcome, ProxyError> {
-    let interaction_event_id = ctx.event.id;
-    ctx.event.mark_final("exhausted");
+    let interaction_event_id = ctx.interaction_event_id;
     if ctx.fallback_enabled
         && let Some(snapshot) = try_cbpro_fallback(
             ctx.state,
@@ -468,8 +453,6 @@ async fn finalize_exhausted(
         )
         .await
     {
-        ctx.event.mark_final("fallback_success");
-        enqueue_interaction_event(&ctx.state.db, ctx.event);
         return Ok(ProxyExecutionOutcome {
             response: snapshot,
             interaction_event_id,
@@ -477,7 +460,6 @@ async fn finalize_exhausted(
             from_cbpro_fallback: true,
         });
     }
-    enqueue_interaction_event(&ctx.state.db, ctx.event);
     if let Some(denied) = ctx.last_channel_rate_limit
         && !ctx.saw_non_rate_limit_failure
     {

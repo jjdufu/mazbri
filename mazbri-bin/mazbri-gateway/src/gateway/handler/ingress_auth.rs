@@ -54,10 +54,8 @@ pub(super) enum PreparedRequestOutcome {
 }
 
 pub(super) async fn run_request_prepare_stage(
-    prepare_span: &tracing::Span,
     args: PrepareStageArgs<'_>,
 ) -> Result<Result<PreparedRequestOutcome, Response>, ProxyError> {
-    let tenant_validation_started_at = Instant::now();
     let tenant_uuid = validate_claims_tenant(args.claims, args.request_id)?;
 
     let (req, crypto_profile, request_was_encrypted) =
@@ -72,7 +70,8 @@ pub(super) async fn run_request_prepare_stage(
             timing: args.timing,
         })
         .await?;
-    prepare_span.record("product_id", req.product_id.as_str());
+    let root_span = tracing::Span::current();
+    mazbri_core::trace_spans::set_span_attr(&root_span, "product_id", req.product_id.clone());
     let ctx = HandlerCtx {
         state: args.state,
         claims: args.claims,
@@ -89,7 +88,6 @@ pub(super) async fn run_request_prepare_stage(
         if let Some(slot) = args.rejection_slot {
             slot.set_dependency_wait_us(args.timing.dependency_wait_us());
         }
-        super::super::stage_log::mark_stage_span_failed(prepare_span, "request_prepare");
         return Ok(Err(resp));
     }
     let (tenant_product_detail, mut balance_guard) = match resolve_product_and_reserve_balance(
@@ -106,7 +104,6 @@ pub(super) async fn run_request_prepare_stage(
             if let Some(slot) = args.rejection_slot {
                 slot.set_dependency_wait_us(args.timing.dependency_wait_us());
             }
-            super::super::stage_log::mark_stage_span_failed(prepare_span, "request_prepare");
             return Ok(Err(resp));
         }
         Err(err) => {
@@ -119,8 +116,6 @@ pub(super) async fn run_request_prepare_stage(
     match idempotency_stage(&ctx, tenant_uuid).await? {
         IdempotencyStage::Replay(replayed) => {
             balance_guard.release_now();
-            args.timing.tenant_validation_us =
-                mazbri_core::num::micros_u64(tenant_validation_started_at.elapsed());
             Ok(Ok(PreparedRequestOutcome::Replay {
                 req,
                 tenant_uuid,
@@ -128,18 +123,14 @@ pub(super) async fn run_request_prepare_stage(
                 replayed,
             }))
         }
-        IdempotencyStage::Proceed(guard) => {
-            args.timing.tenant_validation_us =
-                mazbri_core::num::micros_u64(tenant_validation_started_at.elapsed());
-            Ok(Ok(PreparedRequestOutcome::Proceed {
-                req,
-                tenant_uuid,
-                crypto_profile,
-                tenant_product_detail: Box::new(tenant_product_detail),
-                idem_guard: guard,
-                balance_guard,
-            }))
-        }
+        IdempotencyStage::Proceed(guard) => Ok(Ok(PreparedRequestOutcome::Proceed {
+            req,
+            tenant_uuid,
+            crypto_profile,
+            tenant_product_detail: Box::new(tenant_product_detail),
+            idem_guard: guard,
+            balance_guard,
+        })),
     }
 }
 
@@ -157,33 +148,63 @@ struct DecryptPayloadArgs<'a> {
 async fn decrypt_and_validate_payload(
     args: DecryptPayloadArgs<'_>,
 ) -> Result<(GatewayRequest, TenantCryptoProfile, bool), ProxyError> {
-    let transport_span = tracing::info_span!(
-        "transport",
-        request_id = %args.request_id,
-        tenant_code = %args.claims.tenant_code,
-        product_id = tracing::field::Empty,
-    );
-    let decrypted = args
-        .state
-        .proxy_state
-        .crypto_state
-        .decrypt_request_value(args.tenant_uuid, args.body_payload, args.http_path)
-        .instrument(transport_span.clone())
-        .await;
-    let (req, crypto_profile, request_was_encrypted, crypto_timing) = match decrypted {
-        Ok(tuple) => tuple,
-        Err(err) => {
-            super::super::stage_log::mark_stage_span_failed(&transport_span, "transport");
-            return Err(err);
+    let is_encrypted_payload = matches!(args.body_payload, GatewayRequestPayload::Encrypted(_));
+    let (req, crypto_profile, request_was_encrypted, crypto_timing) = if is_encrypted_payload {
+        let transport_span = tracing::info_span!(
+            "transport",
+            request_id = %args.request_id,
+            tenant_code = %args.claims.tenant_code,
+            product_id = tracing::field::Empty,
+        );
+        let decrypted = args
+            .state
+            .proxy_state
+            .crypto_state
+            .decrypt_request_value(args.tenant_uuid, args.body_payload, args.http_path)
+            .instrument(transport_span.clone())
+            .await;
+        match decrypted {
+            Ok(tuple) => {
+                transport_span.record("product_id", tuple.0.product_id.as_str());
+                drop(transport_span);
+                tuple
+            }
+            Err(err) => {
+                super::super::stage_log::mark_stage_span_failed(&transport_span, "transport");
+                return Err(err);
+            }
+        }
+    } else {
+        match args
+            .state
+            .proxy_state
+            .crypto_state
+            .decrypt_request_value(args.tenant_uuid, args.body_payload, args.http_path)
+            .await
+        {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                let err_span = tracing::info_span!(
+                    "transport",
+                    request_id = %args.request_id,
+                    tenant_code = %args.claims.tenant_code,
+                );
+                let _entered = err_span.enter();
+                super::super::stage_log::mark_stage_span_failed(&err_span, "transport");
+                return Err(err);
+            }
         }
     };
     args.timing.nonce_check_us = crypto_timing.nonce;
-    transport_span.record("product_id", req.product_id.as_str());
     if request_was_encrypted && let Some(slot) = args.rejection_slot {
         slot.update_inner_request(req.product_id.clone(), req.method.clone(), req.path.clone());
     }
-    drop(transport_span);
     req.validate()?;
+    if !args.claims.can_invoke_method(&req.method) {
+        return Err(ProxyError::Forbidden(
+            "权限不足：缺少所需的接口调用作用域".to_string(),
+        ));
+    }
     Ok((req, crypto_profile, request_was_encrypted))
 }
 

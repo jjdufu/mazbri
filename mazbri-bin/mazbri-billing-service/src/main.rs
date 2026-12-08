@@ -67,30 +67,17 @@ const DELETE_PROCESSED_OUTBOX_SQL: &str = r"
     )
 ";
 
-const DELETE_COMPLETED_CHARGE_QUEUE_SQL: &str = r"
-    DELETE FROM mazbri_billing.usage_charge_queue
-    WHERE id IN (
-        SELECT id FROM mazbri_billing.usage_charge_queue
-        WHERE status = 'completed'
-          AND processed_at < NOW() - make_interval(secs => $1::double precision)
-        ORDER BY processed_at ASC
-        LIMIT $2 FOR UPDATE SKIP LOCKED
-    )
-";
-
 fn spawn_terminal_queue_cleanup(cleanup_db: Arc<PgPool>, cleanup_cfg: &CleanupConfig) {
     if !cleanup_cfg.enabled {
         return;
     }
     let interval_secs = cleanup_cfg.interval_secs;
     let outbox_retention_secs = cleanup_cfg.outbox_retention_secs;
-    let charge_queue_retention_secs = cleanup_cfg.charge_queue_retention_secs;
     let batch_limit = cleanup_cfg.batch_size;
     let usage_records_retention_days = cleanup_cfg.usage_records_retention_days;
     tracing::info!(
         interval_secs,
         outbox_retention_secs,
-        charge_queue_retention_secs,
         batch_size = batch_limit,
         "Billing terminal queue cleanup task started"
     );
@@ -98,7 +85,6 @@ fn spawn_terminal_queue_cleanup(cleanup_db: Arc<PgPool>, cleanup_cfg: &CleanupCo
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let outbox_ret = i64::try_from(outbox_retention_secs).unwrap_or(i64::MAX);
-        let queue_ret = i64::try_from(charge_queue_retention_secs).unwrap_or(i64::MAX);
         loop {
             interval.tick().await;
             let outbox_deleted = match drain_terminal_table_rows(
@@ -115,26 +101,10 @@ fn spawn_terminal_queue_cleanup(cleanup_db: Arc<PgPool>, cleanup_cfg: &CleanupCo
                     0
                 }
             };
-            let queue_deleted = match drain_terminal_table_rows(
-                &cleanup_db,
-                DELETE_COMPLETED_CHARGE_QUEUE_SQL,
-                queue_ret,
-                batch_limit,
-            )
-            .await
-            {
-                Ok(n) => n,
-                Err(err) => {
-                    tracing::warn!(error = %err, "usage_charge_queue cleanup batch failed");
-                    0
-                }
-            };
-            if outbox_deleted > 0 || queue_deleted > 0 {
+            if outbox_deleted > 0 {
                 tracing::info!(
                     outbox_deleted,
-                    queue_deleted,
                     outbox_retention_secs,
-                    charge_queue_retention_secs,
                     "Cleaned up terminal billing queue rows"
                 );
             }
@@ -183,18 +153,11 @@ async fn main() -> Result<()> {
             "Connected to billing write database"
         );
         precreate_usage_partitions_on_startup(&db).await?;
-        let db_read = if let Some(ref read_cfg) = runtime.ctx.config.database_read {
-            let pool = create_pool(read_cfg, None).await?;
-            tracing::info!(
-                max_connections = read_cfg.max_connections,
-                acquire = ?read_cfg.acquire_timeout(),
-                "Connected to billing read database (dual-pool)"
+        if runtime.ctx.config.database_read.is_some() {
+            tracing::debug!(
+                "database_read configured (ignored; billing tarpc only exposes health)"
             );
-            pool
-        } else {
-            tracing::warn!("database_read not configured; balance precheck shares the write pool");
-            db.clone()
-        };
+        }
         let admin_state = runtime.start_admin(&runtime.ctx.config.admin, Some(db.clone()))?;
         spawn_terminal_queue_cleanup(db.clone(), &runtime.ctx.config.cleanup);
         mazbri_billing::register_billing_metrics()
@@ -207,8 +170,6 @@ async fn main() -> Result<()> {
         let server_future = server::serve(
             addr,
             db,
-            db_read,
-            runtime.service_name.as_str().to_owned(),
             Some(runtime.ctx.tls_acceptor.clone()),
             server::Durability {
                 worker: worker_config,
@@ -217,8 +178,9 @@ async fn main() -> Result<()> {
                 pipeline_health: runtime.ctx.config.pipeline_health.clone(),
             },
             runtime.ctx.config.server.max_connections,
+            runtime.shutdown_token(),
         );
-        Ok(runtime.into_output(admin_state, server_future))
+        Ok(runtime.into_graceful_output(admin_state, server_future))
     })
     .await
 }

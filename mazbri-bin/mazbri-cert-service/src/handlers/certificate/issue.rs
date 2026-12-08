@@ -81,6 +81,8 @@ async fn issue_certificate_inner(
             key_pem,
             ca_cert_pem: ca_manager.get_ca_pem().clone(),
             dns_names,
+            renewal_threshold_days: Some(30),
+            auto_renewal_enabled: Some(true),
         }),
     )
         .into_response())

@@ -24,8 +24,4 @@ pub trait ServiceRegistry: Send + Sync {
 pub trait ConfigHandler: Send + Sync {
     async fn validate(&self, content: &str) -> RegistryResult<ValidatedConfig>;
     async fn apply(&self, config: &ValidatedConfig) -> RegistryResult<ConfigApplyResult>;
-    async fn rollback(
-        &self,
-        previous_config: &ValidatedConfig,
-    ) -> RegistryResult<ConfigApplyResult>;
 }

@@ -571,8 +571,11 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
                expr = EXCLUDED.expr, \
                threshold = EXCLUDED.threshold, \
                severity = EXCLUDED.severity, \
-               labels = EXCLUDED.labels, \
-               enabled = true, \
+               labels = (alert_rules.labels - 'disabled_by_slo') || EXCLUDED.labels, \
+               enabled = CASE \
+                 WHEN COALESCE((alert_rules.labels ->> 'disabled_by_slo') = 'true', false) THEN true \
+                 ELSE alert_rules.enabled \
+               END, \
                updated_at = now()",
         )
         .bind(name)
@@ -593,8 +596,11 @@ const ORPHAN_BURN_ALERT_DELETE_SQL: &str = "DELETE FROM alert_rules \
        AND NOT (name = ANY($1))";
 
 const DISABLE_BURN_ALERT_SQL: &str = "UPDATE alert_rules \
-     SET enabled = false, updated_at = now() \
+     SET enabled = false, \
+         labels = labels || '{\"disabled_by_slo\": \"true\"}'::jsonb, \
+         updated_at = now() \
      WHERE name = ANY($1) \
+       AND enabled = true \
        AND (labels ->> 'managed_by' = 'slo_runner' \
             OR (labels ->> 'category' = 'slo' AND NOT (labels ? 'seed')))";
 

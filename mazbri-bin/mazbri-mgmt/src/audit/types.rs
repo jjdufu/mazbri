@@ -115,6 +115,7 @@ audit_actions! {
     RouteRuleUpdate => "route_rule.update",
     RouteRuleDelete => "route_rule.delete",
     RouteEmergencySwitch => "route.emergency_switch",
+    RouteEmergencyRecover => "route.emergency_recover",
     RouteChannelBindingCreate => "route_channel_binding.create",
     RouteChannelBindingUpdate => "route_channel_binding.update",
     RouteChannelBindingDelete => "route_channel_binding.delete",

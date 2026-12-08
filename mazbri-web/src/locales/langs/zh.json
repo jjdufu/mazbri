@@ -241,6 +241,7 @@
       "noData": "暂无数据",
       "unknownError": "未知错误",
       "saveSuccess": "保存成功",
+      "loadFailed": "加载失败",
       "createSuccess": "创建成功",
       "deleteSuccess": "删除成功",
       "exportSuccess": "导出成功",
@@ -1112,6 +1113,7 @@
     },
     "status": {
       "success": "成功",
+      "processing": "处理中",
       "failed": "失败",
       "abandoned": "已放弃",
       "retrying": "重试中"
@@ -1143,9 +1145,11 @@
       "addBinding": "添加候选通道",
       "addUpstreamBinding": "绑定通道",
       "emergencySwitch": "紧急切流",
+      "emergencyRecover": "恢复常规",
       "confirmSave": "确认保存",
       "backToEdit": "返回编辑",
       "confirmSwitch": "确认切流",
+      "confirmRecover": "恢复",
       "exportPage": "导出本页",
       "exportSelected": "导出选中 ({count})"
     },
@@ -1158,6 +1162,7 @@
       "editUpstreamBindingTitle": "编辑上游通道绑定",
       "createUpstreamBindingTitle": "绑定上游通道",
       "emergencySwitchTitle": "紧急切流",
+      "emergencyRecoverTitle": "恢复常规",
       "confirmSaveRoute": "请确认路由配置",
       "confirmSaveBinding": "请确认候选通道配置"
     },
@@ -1170,11 +1175,12 @@
       "routePurpose": "路由用途",
       "changeReason": "变更原因",
       "tags": "标签",
-      "effectiveWindow": "生效窗口",
       "description": "说明",
       "bindingChannel": "通道",
       "upstreamChannel": "上游通道",
       "channelOrder": "顺序",
+      "weight": "权重",
+      "versionTag": "版本标签",
       "timeoutMs": "超时时间（毫秒）",
       "maxRetries": "最大重试次数（次）",
       "failoverEnabled": "失败后切换",
@@ -1191,6 +1197,8 @@
       "description": "补充说明，可选",
       "bindingChannel": "请选择通道",
       "upstreamChannel": "请选择上游通道",
+      "weight": "0–100，留空表示未设置",
+      "versionTag": "v1.0",
       "switchReason": "说明故障、降级或供应商切换原因",
       "search": "产品 / 租户名称或编码"
     },
@@ -1202,10 +1210,6 @@
       "active": "启用",
       "inactive": "停用",
       "suspended": "挂起"
-    },
-    "effectiveMode": {
-      "immediate": "立即生效",
-      "window": "指定窗口"
     },
     "routePurpose": {
       "standard": "标准路由",
@@ -1233,11 +1237,12 @@
       "statusRequired": "请选择状态",
       "routePurposeRequired": "请选择路由用途",
       "changeReasonRequired": "请填写变更原因",
-      "effectiveWindowRequired": "请选择生效窗口",
       "bindingChannelRequired": "请选择通道",
       "channelOrderRequired": "请输入顺序",
       "timeoutRequired": "请输入超时时间",
       "maxRetriesRequired": "请输入最大重试次数",
+      "weightRange": "权重必须为 0 到 100 之间的整数",
+      "versionTagMax": "版本标签最多 50 个字符",
       "switchReasonRequired": "请填写切流原因"
     },
     "columns": {
@@ -1251,6 +1256,8 @@
       "order": "顺序",
       "channel": "通道名称",
       "channelId": "通道编码",
+      "weight": "权重",
+      "versionTag": "版本标签",
       "switchCondition": "切换条件"
     },
     "labels": {
@@ -1272,14 +1279,14 @@
       "status": "状态：",
       "routePurpose": "路由用途：",
       "tags": "标签：",
-      "effectiveWindow": "生效窗口：",
-      "effectiveNow": "立即生效",
       "changeReason": "变更原因：",
       "description": "说明：",
       "route": "路由：",
       "bindingChannel": "通道：",
       "upstreamChannel": "上游通道：",
       "channelOrder": "顺序：",
+      "weight": "权重：",
+      "versionTag": "版本标签：",
       "timeout": "超时时间：",
       "maxRetries": "最大重试次数：",
       "failover": "失败后切换：",
@@ -1307,7 +1314,10 @@
       "deleteBindingFailed": "删除候选通道失败",
       "exampleNotSwitch": "示例路由不可切流",
       "emergencySwitchSuccess": "切流成功",
-      "emergencySwitchFailed": "切流失败"
+      "emergencySwitchFailed": "切流失败",
+      "emergencyRecoverConfirm": "将还原租户 {tenant} / 产品 {product} 切流前的通道顺序并清除紧急切流标记。",
+      "emergencyRecoverSuccess": "已恢复常规",
+      "emergencyRecoverFailed": "恢复失败"
     },
     "import": {
       "title": "导入路由策略",
@@ -1469,6 +1479,7 @@
       "callbackSubscriptionUpdate": "更新回调订阅",
       "callbackSubscriptionDelete": "删除回调订阅",
       "routeEmergencySwitch": "紧急切流",
+      "routeEmergencyRecover": "恢复常规路由",
       "authorizationImport": "导入授权包",
       "authorizationExport": "导出当前授权包",
       "authorizationRenew": "续期授权包",
@@ -2656,7 +2667,8 @@
       "credentialRequiredOnOriginChange": "地址已变更，须重新录入凭据"
     },
     "messages": {
-      "deleteConfirm": "确认删除供应商 {name}？"
+      "deleteConfirm": "确认删除供应商 {name}？",
+      "loadFailed": "加载供应商失败"
     },
     "upstreamOptions": {
       "microservice": "微服务",
@@ -2740,6 +2752,11 @@
     "statusConfirm": {
       "title": "更新账单状态",
       "message": "确认将「{name}」标记为「{status}」？"
+    },
+    "discrepancyGate": {
+      "title": "确认出账",
+      "confirm": "继续出账",
+      "description": "账期 {from} 至 {to} 存在 {count} 条未解决对账差异，继续将忽略差异直接生成账单。"
     },
     "reconciliation": {
       "guide": "用量一致性对账：比对计费用量与分析统计数据。",
@@ -3353,6 +3370,7 @@
       "unrestrictedLabel": "默认放行全部来源 IP"
     },
     "cachePolicy": {
+      "conflictRefreshed": "缓存策略已被他人更新，已刷新为最新配置",
       "title": "代理响应缓存",
       "apiOverrides": "接口缓存配置",
       "warmupList": "数据预热",
@@ -4572,6 +4590,9 @@
       "confirm": "确认新密码",
       "currentRequired": "请输入当前密码",
       "newRequired": "请输入新密码",
+      "expiryWarningDays": "当前账号密码将于 {days} 天后过期",
+      "expiryWarningSoon": "当前账号密码即将过期",
+      "changeAction": "修改密码",
       "confirmRequired": "请再次输入新密码",
       "mismatch": "两次输入的新密码不一致",
       "policyHint": "新密码需符合平台密码复杂度与历史密码限制，修改后当前会话保持有效。",
@@ -5060,6 +5081,7 @@
           "egress": "响应返回",
           "service": "服务处理",
           "asyncBilling": "异步计费",
+          "asyncPostResponse": "异步后置处理",
           "asyncCount": "{count} 条关联链路"
         },
         "inspect": "详情",

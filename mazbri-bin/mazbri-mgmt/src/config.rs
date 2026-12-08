@@ -24,7 +24,6 @@ impl Default for AuthConfig {
 #[serde(deny_unknown_fields)]
 #[serde(default)]
 pub struct MfaConfig {
-    pub enabled: bool,
     pub issuer: String,
     pub digits: u32,
     pub period: u64,
@@ -38,7 +37,6 @@ pub struct MfaConfig {
 impl Default for MfaConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
             issuer: "Mazbri".to_string(),
             digits: 6,
             period: 30,
@@ -93,6 +91,7 @@ pub struct ProbeRuntimeConfig {
     pub ws_max_concurrent_per_key: u32,
     pub ws_pool_max_idle_per_key: u32,
     pub ws_pool_idle_ttl_secs: u64,
+    pub grpc_max_concurrency: u32,
     pub token_default_ttl_secs: u64,
     pub token_refresh_skew_secs: u64,
     pub auth_retry_enabled: bool,
@@ -112,6 +111,7 @@ impl Default for ProbeRuntimeConfig {
             ws_max_concurrent_per_key: 4,
             ws_pool_max_idle_per_key: 2,
             ws_pool_idle_ttl_secs: 30,
+            grpc_max_concurrency: 64,
             token_default_ttl_secs: shared.token_default_ttl.as_secs(),
             token_refresh_skew_secs: shared.token_refresh_skew.as_secs(),
             auth_retry_enabled: shared.auth_retry_enabled,
@@ -132,6 +132,7 @@ impl From<&ProbeRuntimeConfig> for RuntimeOptions {
             ws_max_concurrent_per_key: c.ws_max_concurrent_per_key,
             ws_pool_max_idle_per_key: c.ws_pool_max_idle_per_key,
             ws_pool_idle_ttl: Duration::from_secs(c.ws_pool_idle_ttl_secs),
+            grpc_max_concurrency: c.grpc_max_concurrency,
             token_default_ttl: Duration::from_secs(c.token_default_ttl_secs),
             token_refresh_skew: Duration::from_secs(c.token_refresh_skew_secs),
             auth_retry_enabled: c.auth_retry_enabled,

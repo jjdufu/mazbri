@@ -16,7 +16,7 @@ pub async fn search_configs(
 ) -> Response {
     let request_context = request_context(&headers);
     info!(
-        tags = ? query.tags, category = ? query.category, service_name = ? query.service_name,
+        service_name = ? query.service_name,
         request_id = % request_context.request_id, trace_id = % request_context.trace_id,
         "配置搜索请求"
     );

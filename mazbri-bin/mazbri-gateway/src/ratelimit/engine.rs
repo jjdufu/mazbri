@@ -321,6 +321,9 @@ impl LocalRateLimitEngine {
     }
 
     fn push_usage(&self, input: &LocalRateLimitInput, rec: UsagePush) {
+        if rec.allowed && !rec.degraded {
+            return;
+        }
         let delta = UsageDelta {
             gateway_id: self.gateway_id.to_string(),
             tenant_id: input.tenant_id.to_string(),
@@ -421,18 +424,20 @@ impl LocalRateLimitEngine {
             return Err(self.deny(input, meta, true, "deny_until", retry_after_ms));
         }
         if !snapshot.enabled {
-            self.push_usage(
-                input,
-                UsagePush {
-                    policy_version: meta.policy_version,
-                    snapshot_age_ms: meta.snapshot_age_ms,
-                    degraded,
-                    allowed: true,
-                    reason: Some("disabled_policy".to_string()),
-                    bytes_in: 0,
-                    bytes_out: 0,
-                },
-            );
+            if degraded {
+                self.push_usage(
+                    input,
+                    UsagePush {
+                        policy_version: meta.policy_version,
+                        snapshot_age_ms: meta.snapshot_age_ms,
+                        degraded,
+                        allowed: true,
+                        reason: Some("disabled_policy".to_string()),
+                        bytes_in: 0,
+                        bytes_out: 0,
+                    },
+                );
+            }
             Self::record_decision("allow", degraded, "disabled", meta.started_at);
             return Err(LocalRateLimitDecision::Allow {
                 degraded,

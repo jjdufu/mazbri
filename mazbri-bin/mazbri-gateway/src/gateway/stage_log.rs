@@ -34,20 +34,6 @@ impl StageSpan {
         self
     }
 
-    pub fn attempt_order(mut self, attempt_order: u32) -> Self {
-        if attempt_order > 0 {
-            self.span = self.span.attr("attempt_order", i64::from(attempt_order));
-        }
-        self
-    }
-
-    pub fn upstream_mode(mut self, mode: &str) -> Self {
-        if !mode.is_empty() {
-            self.span = self.span.attr("upstream_mode", mode.to_string());
-        }
-        self
-    }
-
     pub fn error_code(mut self, code: &str) -> Self {
         if !code.is_empty() {
             self.span = self.span.attr("error_code", code.to_string());

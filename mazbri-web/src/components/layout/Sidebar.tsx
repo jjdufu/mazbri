@@ -5,6 +5,7 @@ import { IconButton, Tooltip, cn } from "@/components/ui";
 import { LanguageEnum } from "@/enums/appEnum";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
+import { useWatermarkStore } from "@/stores/watermark";
 import {
   getFilteredMenuGroups,
   resolveActiveMenuPath,
@@ -19,6 +20,9 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
   const location = useLocation();
   const { t, locale } = useT();
   const role = useAuthStore((s) => s.info.role);
+  const siteName = useWatermarkStore((s) => s.siteName);
+  const brandName = siteName.trim() || "Mazbri";
+  const brandInitial = brandName.slice(0, 1).toUpperCase() || "M";
 
   const menuGroups = useMemo(() => getFilteredMenuGroups(role), [role]);
   const activePath = useMemo(
@@ -60,11 +64,11 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
             )}
           >
             <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground text-xs font-bold tracking-tight shadow-[0_2px_8px_color-mix(in_srgb,var(--primary)_40%,transparent),inset_0_1px_0_rgba(255,255,255,0.28)] shrink-0">
-              M
+              {brandInitial}
             </span>
             {!collapsed && (
               <span className="text-[15px] font-semibold tracking-tight text-foreground truncate">
-                Mazbri
+                {brandName}
               </span>
             )}
           </Link>

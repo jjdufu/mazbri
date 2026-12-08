@@ -9,18 +9,13 @@ pub fn routes() -> Router<AppState> {
             get(admin::get_system_settings).put(admin::update_system_settings),
         )
         .route(
-            "/settings/user",
-            get(admin::get_user_settings).put(admin::update_user_settings),
-        )
-        .route(
             "/settings/password-policy",
             get(password_policy_handlers::get_password_policy)
                 .put(password_policy_handlers::update_password_policy),
         )
         .route(
             "/settings/mfa",
-            get(mfa_settings_handlers::get_mfa_settings)
-                .put(mfa_settings_handlers::update_mfa_settings),
+            get(mfa_settings_handlers::get_mfa_settings),
         )
         .route("/audit-logs", get(audit_handlers::list_audit_logs))
         .route("/audit-logs/{id}", get(audit_handlers::get_audit_log))

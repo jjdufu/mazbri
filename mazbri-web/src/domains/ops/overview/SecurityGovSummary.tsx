@@ -28,6 +28,8 @@ export function SecurityGovSummary({
   const { t } = useT();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const [topIp, setTopIp] = useState<SecurityTopRow[]>([]);
   const [topKey, setTopKey] = useState<SecurityTopRow[]>([]);
   const seqRef = useRef(0);
@@ -36,6 +38,7 @@ export function SecurityGovSummary({
     if (!start || !end || end <= start) return;
     const mine = ++seqRef.current;
     setLoading(true);
+    setLoadError(false);
     Promise.all([
       postOlapQuery<SecurityTopRow>({
         template: "security_top",
@@ -55,11 +58,12 @@ export function SecurityGovSummary({
         if (mine !== seqRef.current) return;
         setTopIp([]);
         setTopKey([]);
+        setLoadError(true);
       })
       .finally(() => {
         if (mine === seqRef.current) setLoading(false);
       });
-  }, [start, end, reloadTick]);
+  }, [start, end, reloadTick, retryTick]);
 
   const openCalls = (filters?: { client_ip?: string; api_key_id?: string }) => {
     const target = buildCallsRoute({
@@ -94,7 +98,19 @@ export function SecurityGovSummary({
             <Loader2 className="h-4 w-4 animate-spin text-primary" />
           </div>
         )}
-        {!loading && items.length === 0 ? (
+        {!loading && loadError ? (
+          <div className="flex min-h-[104px] flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+            <span>{t("common.feedback.loadFailed")}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => setRetryTick((prev) => prev + 1)}
+            >
+              {t("common.actions.retry")}
+            </Button>
+          </div>
+        ) : !loading && items.length === 0 ? (
           <div className="flex min-h-[104px] items-center justify-center text-xs text-muted-foreground">
             {t("ops.overview.securityGov.empty")}
           </div>

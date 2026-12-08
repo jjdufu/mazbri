@@ -14,6 +14,7 @@ pub async fn serve_with_config(
     audit_enabled: bool,
     audit_sink: Option<mazbri_audit::sink::AuditSink>,
     max_connections: u32,
+    shutdown_token: mazbri_service::CancellationToken,
 ) -> Result<()> {
     info!(
         "Starting tarpc rate limit server on {} (max connections: {})",
@@ -25,6 +26,7 @@ pub async fn serve_with_config(
         service,
         tls_acceptor,
         max_connections,
+        shutdown_token,
         |svc: RateLimitTarpcService, ch| {
             mazbri_core::tarpc_middleware::trace::execute_traced(ch, svc.serve())
         }

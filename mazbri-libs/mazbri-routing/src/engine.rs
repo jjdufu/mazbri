@@ -15,7 +15,7 @@ pub struct RouteMatchContext {
     pub sticky_tenant: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SwitchCondition {
     pub max_retries: u32,
     pub timeout_ms: u64,
@@ -27,6 +27,19 @@ pub struct SwitchCondition {
     pub switch_on_internal_error: bool,
     #[serde(default)]
     pub switch_on_status_codes: Vec<u16>,
+}
+
+impl Default for SwitchCondition {
+    fn default() -> Self {
+        Self {
+            max_retries: 0,
+            timeout_ms: 0,
+            switch_on_timeout: true,
+            switch_on_bad_gateway: true,
+            switch_on_internal_error: false,
+            switch_on_status_codes: Vec::new(),
+        }
+    }
 }
 
 const fn default_true() -> bool {
@@ -96,10 +109,6 @@ pub struct CandidateChannel<P = ()> {
     pub order: u32,
     pub version_tag: Option<String>,
     pub weight: Option<u32>,
-    pub supplier_config: serde_json::Value,
-    /// Channel JSON config (`channels.config`). May include `rate_limit`_* overrides.
-    #[serde(default)]
-    pub channel_config: serde_json::Value,
     /// Cross-tenant total QPS for this channel (`channels.qps_limit`).
     /// `0` means unlimited. Enforced by gateway independently of tenant ratelimit.
     #[serde(default)]
@@ -312,8 +321,6 @@ mod tests {
             order,
             version_tag: version_tag.map(str::to_string),
             weight,
-            supplier_config: serde_json::Value::Null,
-            channel_config: serde_json::Value::Null,
             qps_limit: 0,
             cost_price: "0".into(),
             rate_limit: ChannelRateLimitOverrides::default(),

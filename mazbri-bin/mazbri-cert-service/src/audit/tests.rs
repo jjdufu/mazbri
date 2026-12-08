@@ -25,7 +25,7 @@ async fn issue() -> Response {
     StatusCode::CREATED.into_response()
 }
 
-async fn verify(headers: HeaderMap) -> Response {
+async fn root_materials(headers: HeaderMap) -> Response {
     if !headers.contains_key("x-test-valid") {
         note_failure("not_found");
     }
@@ -69,7 +69,10 @@ fn harness_with(
     let (audit, handle) = CertAudit::with_store(store.clone(), mode, tokens, verifier);
     let app = Router::new()
         .route("/issue", post(issue))
-        .route("/verify", post(verify))
+        .route(
+            "/authorizations/root/current/materials",
+            get(root_materials),
+        )
         .route("/revoke/{id}", post(|| async { StatusCode::OK }))
         .route("/renew/{id}", post(|| async { StatusCode::OK }))
         .route("/configs/{service}", put(broken))
@@ -122,17 +125,19 @@ fn detail<'a>(record: &'a AuditRecord, key: &str) -> Option<&'a str> {
 }
 
 #[tokio::test]
-async fn lenient_records_service_calls_and_verify_failures_only() {
+async fn lenient_records_service_calls_and_root_material_failures_only() {
     let (app, store, handle) = harness(ActorMode::Lenient);
     let issue_req = request("POST", "/issue").body(Body::empty()).expect("req");
     assert_eq!(call(&app, issue_req).await, StatusCode::CREATED);
-    let ok_verify = request("POST", "/verify")
+    let ok_mat = request("GET", "/authorizations/root/current/materials")
         .header("x-test-valid", "1")
         .body(Body::empty())
         .expect("req");
-    assert_eq!(call(&app, ok_verify).await, StatusCode::OK);
-    let bad_verify = request("POST", "/verify").body(Body::empty()).expect("req");
-    assert_eq!(call(&app, bad_verify).await, StatusCode::OK);
+    assert_eq!(call(&app, ok_mat).await, StatusCode::OK);
+    let bad_mat = request("GET", "/authorizations/root/current/materials")
+        .body(Body::empty())
+        .expect("req");
+    assert_eq!(call(&app, bad_mat).await, StatusCode::OK);
     let read = request("GET", "/configs/x")
         .body(Body::empty())
         .expect("req");
@@ -149,10 +154,10 @@ async fn lenient_records_service_calls_and_verify_failures_only() {
     assert_eq!(detail(issued, "actor_verification"), Some("actor_missing"));
     assert_eq!(detail(issued, "actor_mode"), Some("lenient"));
     assert_eq!(detail(issued, "subject"), Some("svc.local"));
-    let verified = &rows[1];
-    assert_eq!(verified.action, "certificate.verify");
-    assert_eq!(verified.status, AuditStatus::Failure);
-    assert_eq!(verified.failure_reason.as_deref(), Some("not_found"));
+    let mat_fail = &rows[1];
+    assert_eq!(mat_fail.action, "authorization.root_material_read");
+    assert_eq!(mat_fail.status, AuditStatus::Failure);
+    assert_eq!(mat_fail.failure_reason.as_deref(), Some("not_found"));
 }
 
 #[tokio::test]
@@ -200,12 +205,12 @@ async fn strict_rejects_missing_actor_on_mgmt_only_routes() {
         .body(Body::empty())
         .expect("req");
     assert_eq!(call(&app, issue_ok).await, StatusCode::CREATED);
-    // 共享接口（如 /verify）不要求操作人声明。
-    let verify_req = request("POST", "/verify")
+    // 共享接口（如 root materials）不要求操作人声明。
+    let mat_req = request("GET", "/authorizations/root/current/materials")
         .header("x-test-valid", "1")
         .body(Body::empty())
         .expect("req");
-    assert_eq!(call(&app, verify_req).await, StatusCode::OK);
+    assert_eq!(call(&app, mat_req).await, StatusCode::OK);
     // 带了声明但路径不匹配：任何接口都拒绝；未审计接口不落库。
     let token = signer().sign(AUDIENCE_CERT, &admin(), "GET", "/configs/other");
     let read = request("GET", "/configs/x")
@@ -363,9 +368,13 @@ async fn strict_accepts_v2_and_rejects_malformed_or_legacy_v1() {
     assert_eq!(call(&app, bad).await, StatusCode::UNAUTHORIZED);
     // 已下线的 v1. 声明一律视为畸形声明并拒绝。
     let legacy_v1 = format!("v1.e30.{}", "A".repeat(86));
-    for (uri, extra_hdr) in [("/verify", true), ("/issue", false), ("/revoke/c-4", false)] {
+    for (method, uri, extra_hdr) in [
+        ("GET", "/authorizations/root/current/materials", true),
+        ("POST", "/issue", false),
+        ("POST", "/revoke/c-4", false),
+    ] {
         let mut req = Request::builder()
-            .method("POST")
+            .method(method)
             .uri(uri)
             .header(header::AUTHORIZATION, "Bearer svc")
             .header(ACTOR_HEADER, &legacy_v1);

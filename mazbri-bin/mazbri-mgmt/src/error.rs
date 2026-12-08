@@ -38,6 +38,9 @@ pub enum ApiError {
     /// 租户删除前置账务校验冲突（存在非零余额或未结账单）。
     #[error("{0}")]
     TenantConflict(String),
+    /// 请求内容或批量导入语义校验失败（HTTP 422）。
+    #[error("{0}")]
+    UnprocessableEntity(String),
 }
 impl ApiError {
     pub fn internal(msg: impl Into<String>) -> Self {
@@ -77,6 +80,7 @@ impl ErrorResponse for ApiError {
             | ApiError::RouteConflict(_)
             | ApiError::ConfigConflict(_)
             | ApiError::TenantConflict(_) => StatusCode::CONFLICT,
+            ApiError::UnprocessableEntity(_) => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
     fn error_code(&self) -> &'static str {
@@ -93,6 +97,7 @@ impl ErrorResponse for ApiError {
             ApiError::RouteConflict(_) => "ROUTE_CONFLICT",
             ApiError::ConfigConflict(_) => "CONFIG_CONFLICT",
             ApiError::TenantConflict(_) => "TENANT_CONFLICT",
+            ApiError::UnprocessableEntity(_) => "UNPROCESSABLE_ENTITY",
         }
     }
     fn detail(&self) -> Option<String> {
@@ -117,7 +122,8 @@ impl ErrorResponse for ApiError {
             )),
             ApiError::RouteConflict(msg)
             | ApiError::ConfigConflict(msg)
-            | ApiError::TenantConflict(msg) => Some(msg.clone()),
+            | ApiError::TenantConflict(msg)
+            | ApiError::UnprocessableEntity(msg) => Some(msg.clone()),
             _ => None,
         }
     }

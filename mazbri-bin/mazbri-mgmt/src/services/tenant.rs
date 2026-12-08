@@ -280,6 +280,7 @@ pub struct DeleteTenantParams<'a> {
     pub ratelimit_db: &'a PgPool,
     pub cache_db: &'a PgPool,
     pub billing_db: &'a PgPool,
+    pub redis: &'a mazbri_core::redis::RedisClient,
     pub audit: &'a AuditService,
     pub id_or_code: &'a str,
     pub user_id: uuid::Uuid,
@@ -361,24 +362,108 @@ async fn cleanup_tenant_callback_subscriptions(
 /// 1. Soft-disable (`enabled = false`) in platform DB + bump `AUTH_API_KEY_VERSION_KEY` + deactivate/delete callback subscriptions.
 /// 2. Idempotently clean `auth_db`, `ratelimit_db`, and `cache_db` rows for this `tenant_id`.
 /// 3. Delete the platform `tenants` row (CASCADE child tables).
+async fn cleanup_tenant_satellite_records(
+    params: &DeleteTenantParams<'_>,
+    tenant_id: uuid::Uuid,
+    tenant_code: &str,
+) -> Result<(), ApiError> {
+    // Step 2a: Auth DB credentials (api_keys CASCADE on credential_id).
+    sqlx::query("DELETE FROM auth_credentials WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .execute(params.auth_db)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to delete auth credentials: {e}")))?;
+
+    // Step 2b: Ratelimit DB commands & policies (idempotent).
+    sqlx::query("DELETE FROM rate_limit_control_commands WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .execute(params.ratelimit_db)
+        .await
+        .map_err(|e| {
+            ApiError::internal(format!(
+                "Failed to delete tenant rate-limit control commands: {e}"
+            ))
+        })?;
+    sqlx::query("DELETE FROM rate_limit_tenant_policies WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .execute(params.ratelimit_db)
+        .await
+        .map_err(|e| {
+            ApiError::internal(format!("Failed to delete tenant rate-limit policies: {e}"))
+        })?;
+    sqlx::query("DELETE FROM rate_limit_events WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .execute(params.ratelimit_db)
+        .await
+        .map_err(|e| {
+            ApiError::internal(format!("Failed to delete tenant rate-limit events: {e}"))
+        })?;
+
+    // Step 2c: Cache DB tenant cache configs (idempotent) + L1 cache invalidation broadcast.
+    sqlx::query("DELETE FROM cache_configs WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .execute(params.cache_db)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to delete tenant cache configs: {e}")))?;
+    let inv_channel = params.redis.cache_l1_invalidation_channel();
+    let tenant_id_str = tenant_id.to_string();
+    if let Err(err) = params.redis.publish(&inv_channel, &tenant_id_str).await {
+        tracing::warn!(
+            tenant_id = %tenant_id,
+            channel = %inv_channel,
+            error = %err,
+            "Failed to publish cache L1 invalidation after tenant cache_configs delete (will converge via L1 TTL)"
+        );
+    }
+
+    // Step 2d: Billing DB empty tenant_accounts cleanup (preserve accounts with any financial/usage history).
+    sqlx::query(
+        r"
+        DELETE FROM tenant_accounts ta
+        WHERE ta.tenant_id = $1
+          AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.tenant_id = ta.tenant_id)
+          AND NOT EXISTS (SELECT 1 FROM ledger_entries l WHERE l.tenant_id = ta.tenant_id)
+          AND NOT EXISTS (SELECT 1 FROM usage_records u WHERE u.tenant_id = ta.tenant_id)
+          AND NOT EXISTS (SELECT 1 FROM bills b WHERE b.tenant_id = ta.tenant_id)
+          AND NOT EXISTS (SELECT 1 FROM billing_adjustments a WHERE a.tenant_id = ta.tenant_id)
+          AND NOT EXISTS (SELECT 1 FROM usage_outbox o WHERE o.tenant_id = ta.tenant_id)
+          AND NOT EXISTS (SELECT 1 FROM charge_failures f WHERE f.tenant_id = ta.tenant_id)
+        ",
+    )
+    .bind(tenant_id)
+    .execute(params.billing_db)
+    .await
+    .map_err(|e| {
+        ApiError::internal(format!("Failed to clean empty tenant billing account: {e}"))
+    })?;
+
+    // Step 2e: CBPro schema runtime decisions (idempotent on platform DB).
+    sqlx::query(
+        "DELETE FROM mazbri_cbpro.runtime_decisions WHERE tenant_id = $1 OR tenant_id = $2",
+    )
+    .bind(&tenant_id_str)
+    .bind(tenant_code)
+    .execute(params.pool)
+    .await
+    .map_err(|e| {
+        ApiError::internal(format!(
+            "Failed to delete tenant cbpro runtime decisions: {e}"
+        ))
+    })?;
+    Ok(())
+}
+
 ///
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn delete_tenant(params: DeleteTenantParams<'_>) -> Result<serde_json::Value, ApiError> {
-    let DeleteTenantParams {
-        pool,
-        auth_db,
-        ratelimit_db,
-        cache_db,
-        billing_db,
-        audit,
-        id_or_code,
-        user_id,
-        username,
-        client_ip,
-    } = params;
-    info!("Hard-deleting tenant: {} (by {})", id_or_code, username);
+    let pool = params.pool;
+    let id_or_code = params.id_or_code;
+    info!(
+        "Hard-deleting tenant: {} (by {})",
+        id_or_code, params.username
+    );
     let tenant_id = resolve_tenant_id(pool, id_or_code).await?;
     let row = repo::get_identity_row(pool, tenant_id)
         .await
@@ -386,7 +471,7 @@ pub async fn delete_tenant(params: DeleteTenantParams<'_>) -> Result<serde_json:
         .ok_or_else(|| ApiError::not_found("tenant".to_string(), tenant_id.to_string()))?;
 
     // Step 0: Billing financial safety guard BEFORE soft-disable.
-    ensure_tenant_billing_clear_for_delete(billing_db, tenant_id, &row.tenant_code).await?;
+    ensure_tenant_billing_clear_for_delete(params.billing_db, tenant_id, &row.tenant_code).await?;
 
     // Step 1: Soft-disable tenant + notify gateway/auth immediately so in-flight requests fail closed.
     let _ = repo::set_enabled(pool, tenant_id, false)
@@ -399,37 +484,8 @@ pub async fn delete_tenant(params: DeleteTenantParams<'_>) -> Result<serde_json:
     // Deactivate & clean associated callback subscriptions before physical delete.
     cleanup_tenant_callback_subscriptions(pool, tenant_id).await?;
 
-    // Step 2a: Auth DB credentials (api_keys CASCADE on credential_id).
-    sqlx::query("DELETE FROM auth_credentials WHERE tenant_id = $1")
-        .bind(tenant_id)
-        .execute(auth_db)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to delete auth credentials: {e}")))?;
-
-    // Step 2b: Ratelimit DB commands & policies (idempotent).
-    sqlx::query("DELETE FROM rate_limit_control_commands WHERE tenant_id = $1")
-        .bind(tenant_id)
-        .execute(ratelimit_db)
-        .await
-        .map_err(|e| {
-            ApiError::internal(format!(
-                "Failed to delete tenant rate-limit control commands: {e}"
-            ))
-        })?;
-    sqlx::query("DELETE FROM rate_limit_tenant_policies WHERE tenant_id = $1")
-        .bind(tenant_id)
-        .execute(ratelimit_db)
-        .await
-        .map_err(|e| {
-            ApiError::internal(format!("Failed to delete tenant rate-limit policies: {e}"))
-        })?;
-
-    // Step 2c: Cache DB tenant cache configs (idempotent).
-    sqlx::query("DELETE FROM cache_configs WHERE tenant_id = $1")
-        .bind(tenant_id)
-        .execute(cache_db)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to delete tenant cache configs: {e}")))?;
+    // Step 2a-2e: Satellite DB cleanup (idempotent).
+    cleanup_tenant_satellite_records(&params, tenant_id, &row.tenant_code).await?;
 
     // Step 3: Physical delete on platform DB.
     let affected = repo::delete_by_id(pool, tenant_id)
@@ -447,8 +503,8 @@ pub async fn delete_tenant(params: DeleteTenantParams<'_>) -> Result<serde_json:
         "Deleted tenant: [{}] {} ({})",
         row.tenant_code, row.name, id_or_code
     );
-    audit.log(tenant_audit(
-        user_id,
+    params.audit.log(tenant_audit(
+        params.user_id,
         AuditAction::TenantDelete,
         tenant_id,
         Some(serde_json::json!({
@@ -457,7 +513,7 @@ pub async fn delete_tenant(params: DeleteTenantParams<'_>) -> Result<serde_json:
             "prior_enabled": row.enabled,
             "hard_delete": true,
         })),
-        client_ip,
+        params.client_ip,
     ));
     Ok(serde_json::json!({
         "message": "Tenant deleted successfully",

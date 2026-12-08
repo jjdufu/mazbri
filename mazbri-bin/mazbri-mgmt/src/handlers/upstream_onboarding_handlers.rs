@@ -8,11 +8,10 @@ use crate::services::upstream_onboarding as svc;
 use axum::response::Response;
 use axum::{
     Extension, Json,
-    extract::{ConnectInfo, Path, State},
+    extract::{ConnectInfo, State},
     http::HeaderMap,
     response::IntoResponse,
 };
-use serde::Deserialize;
 
 /// POST /api/v1/mgmt/upstreams/onboarding
 ///
@@ -84,41 +83,4 @@ pub async fn onboard_upstream_dry_run(
     }
     let data = svc::dry_run(&state.db, state.connector_runtime.ssrf(), &payload).await?;
     Ok(ApiResponse::ok(data))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ValidateConfigBody {
-    pub config: serde_json::Value,
-    pub upstream_url: String,
-}
-
-/// POST /api/v1/mgmt/suppliers/{id}/validate-config
-///
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn validate_supplier_config(
-    State(state): State<AppState>,
-    Extension(claims): Extension<AdminClaims>,
-    Path(id): Path<String>,
-    Json(body): Json<ValidateConfigBody>,
-) -> Result<impl IntoResponse, ApiError> {
-    if !is_business_admin(&claims) {
-        return Err(ApiError::Forbidden);
-    }
-    crate::services::upstream_connector::reject_client_enc_in_supplier_config(&body.config)?;
-    guard_privileged_tls_mutation(Some(&body.config), None, is_admin(&claims))?;
-    let _supplier_id = uuid::Uuid::parse_str(&id)
-        .map_err(|e| ApiError::validation(format!("供应商 ID 无效: {e}")))?;
-    let validated = svc::validate_config_payload(
-        state.connector_runtime.ssrf(),
-        &body.config,
-        &body.upstream_url,
-    )
-    .await?;
-    Ok(ApiResponse::ok(serde_json::json!({
-        "valid": true,
-        "config": validated,
-    })))
 }

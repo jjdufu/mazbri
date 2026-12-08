@@ -97,7 +97,7 @@ pub mod trace {
 
     #[derive(Default)]
     struct ParentSlots {
-        by_key: HashMap<ParentKey, SpanContext>,
+        by_key: HashMap<ParentKey, VecDeque<SpanContext>>,
         order: VecDeque<ParentKey>,
     }
 
@@ -114,12 +114,17 @@ pub mod trace {
             };
             let key = key_of(ctx);
             let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            if slots.by_key.insert(key, parent).is_none() {
-                slots.order.push_back(key);
-            }
+            slots.by_key.entry(key).or_default().push_back(parent);
+            slots.order.push_back(key);
             while slots.order.len() > MAX_PENDING_PARENTS {
                 if let Some(oldest) = slots.order.pop_front() {
-                    slots.by_key.remove(&oldest);
+                    let remove_key = slots.by_key.get_mut(&oldest).is_some_and(|queue| {
+                        queue.pop_front();
+                        queue.is_empty()
+                    });
+                    if remove_key {
+                        slots.by_key.remove(&oldest);
+                    }
                 }
             }
         }
@@ -127,8 +132,17 @@ pub mod trace {
         fn take(&self, ctx: &context::Context) -> Option<SpanContext> {
             let key = key_of(ctx);
             let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            let parent = slots.by_key.remove(&key)?;
-            slots.order.retain(|pending| *pending != key);
+            let (parent, remove_key) = {
+                let queue = slots.by_key.get_mut(&key)?;
+                let parent = queue.pop_front()?;
+                (parent, queue.is_empty())
+            };
+            if remove_key {
+                slots.by_key.remove(&key);
+            }
+            if let Some(pos) = slots.order.iter().position(|pending| *pending == key) {
+                slots.order.remove(pos);
+            }
             Some(parent)
         }
     }
@@ -264,6 +278,25 @@ pub mod trace {
             let slots = parents.inner.lock().expect("lock");
             assert_eq!(slots.by_key.len(), MAX_PENDING_PARENTS);
             assert_eq!(slots.order.len(), MAX_PENDING_PARENTS);
+        }
+
+        #[test]
+        fn concurrent_same_key_parents_are_preserved_fifo() {
+            let parents = RemoteParents::default();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let first = ctx(9, 101, deadline);
+            let second = ctx(9, 202, deadline);
+            parents.remember(&first);
+            parents.remember(&second);
+
+            let p1 = parents.take(&first).expect("first parent");
+            let p2 = parents.take(&second).expect("second parent");
+            assert_eq!(u64::from_be_bytes(p1.span_id().to_bytes()), 101);
+            assert_eq!(u64::from_be_bytes(p2.span_id().to_bytes()), 202);
+            assert!(parents.take(&first).is_none());
+            let slots = parents.inner.lock().expect("lock");
+            assert!(slots.by_key.is_empty());
+            assert!(slots.order.is_empty());
         }
     }
 }

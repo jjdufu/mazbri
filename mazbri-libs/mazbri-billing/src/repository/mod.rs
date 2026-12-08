@@ -1,8 +1,7 @@
-use crate::queue::ChargeQueue;
 use crate::service::{
     BillInfo, BillLineItem, UsageBreakdownItem, UsageOutboxEvent, UsageRecord, UsageSummaryInfo,
 };
-use crate::types::{AdjustmentDirection, FencedChargeItem, RecordUsageOutcome};
+use crate::types::{AdjustmentDirection, RecordUsageOutcome};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use mazbri_core::CoreError;
@@ -21,7 +20,6 @@ pub trait BillingRepository: Send + Sync + std::fmt::Debug {
     async fn record_usage_and_charge(
         &self,
         record: &UsageRecord,
-        async_queue: Option<&ChargeQueue>,
     ) -> Result<RecordUsageOutcome, CoreError>;
     async fn insert_usage_outbox(&self, event: &UsageOutboxEvent) -> Result<(), CoreError>;
     async fn check_balance(&self, tenant_id: Uuid) -> Result<Option<AccountBalanceRow>, CoreError>;
@@ -61,20 +59,6 @@ pub trait BillingRepository: Send + Sync + std::fmt::Debug {
         period_end: DateTime<Utc>,
     ) -> Result<Uuid, CoreError>;
     async fn account_exists(&self, tenant_id: Uuid) -> Result<bool, CoreError>;
-    async fn deduct_and_record(
-        &self,
-        tenant_id: Uuid,
-        account_id: Uuid,
-        item: FencedChargeItem,
-    ) -> Result<DeductAndRecordResult, CoreError>;
-    /// Batch charge for one tenant: fenced queue transition + single balance UPDATE for SUM(amount)
-    /// over fenced uncharged items + per-item ledger entries.
-    async fn deduct_and_record_batch(
-        &self,
-        tenant_id: Uuid,
-        account_id: Uuid,
-        items: &[FencedChargeItem],
-    ) -> Result<DeductAndRecordResult, CoreError>;
     async fn create_adjustment(
         &self,
         tenant_id: Uuid,
@@ -83,19 +67,6 @@ pub trait BillingRepository: Send + Sync + std::fmt::Debug {
         allow_overdraft: bool,
         description: &str,
     ) -> Result<Uuid, CoreError>;
-}
-#[derive(Debug, Clone)]
-pub struct DeductAndRecordResult {
-    pub transaction_id: Uuid,
-    pub balance_before: Decimal,
-    pub balance_after: Decimal,
-    pub charged_items: usize,
-}
-impl DeductAndRecordResult {
-    #[must_use]
-    pub fn new_balance(&self) -> Decimal {
-        self.balance_after
-    }
 }
 #[derive(Clone)]
 pub struct PgBillingRepository {

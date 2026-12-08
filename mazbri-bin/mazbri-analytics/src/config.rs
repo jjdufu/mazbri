@@ -20,6 +20,10 @@ pub struct AnalyticsConfig {
     #[serde(default)]
     pub metrics_targets: Vec<ServiceMetricTargetConfig>,
     #[serde(default)]
+    pub admin_database: Option<mazbri_core::DatabaseConfig>,
+    #[serde(default)]
+    pub ssrf: mazbri_core::net::ssrf::SsrfConfig,
+    #[serde(default)]
     pub alerting: Option<crate::alerting::AlertingConfig>,
     #[serde(default)]
     pub security: Option<crate::security::SecurityConfig>,
@@ -139,8 +143,6 @@ pub struct GreptimeDBConfig {
     pub user: Option<String>,
     #[serde(default)]
     pub password: Option<String>,
-    #[serde(default)]
-    pub credentials_file: Option<String>,
     #[serde(default = "default_greptimedb_timeout")]
     pub timeout_secs: u64,
     #[serde(default = "default_greptimedb_compression")]
@@ -162,7 +164,6 @@ impl Default for GreptimeDBConfig {
             http_url: String::new(),
             user: None,
             password: None,
-            credentials_file: None,
             timeout_secs: default_greptimedb_timeout(),
             compression: default_greptimedb_compression(),
             query_timeout_secs: default_greptimedb_query_timeout(),
@@ -281,6 +282,9 @@ impl ValidateConfig for AnalyticsConfig {
             alerting
                 .validate()
                 .map_err(|e| anyhow::anyhow!("告警配置无效: {e}"))?;
+            if alerting.enabled && self.admin_database.is_none() && alerting.database.is_none() {
+                anyhow::bail!("启用告警时必须配置 [admin_database] 或 [alerting.database]");
+            }
         }
         Ok(())
     }

@@ -7,8 +7,6 @@ export interface RouteFormState {
   priority: number;
   status: string;
   route_purpose: string;
-  effective_mode: "immediate" | "window";
-  effective_range: [string, string] | [];
   channel_id: string;
   timeout_ms: number;
   max_retries: number;
@@ -17,6 +15,8 @@ export interface RouteFormState {
 export interface BindingFormState {
   channel_id: string;
   channel_order: number;
+  weight: string;
+  version_tag: string;
   timeout_ms: number;
   max_retries: number;
   failover_enabled: boolean;

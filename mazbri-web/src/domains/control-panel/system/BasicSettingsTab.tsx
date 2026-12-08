@@ -19,24 +19,18 @@ import {
   showWarningToast,
 } from "@/utils/ui/message-guard";
 
-const BYTES_PER_MB = 1024 * 1024;
-
 interface BasicSystemFormState {
   site_name: string;
-  site_url: string;
   tenant_gateway_url: string;
   session_timeout_minutes: number;
-  max_upload_size_mb: number;
   enable_audit_log: boolean;
   watermark_visible: boolean;
 }
 
 const DEFAULT_FORM: BasicSystemFormState = {
   site_name: "",
-  site_url: "",
   tenant_gateway_url: "",
   session_timeout_minutes: 120,
-  max_upload_size_mb: 10,
   enable_audit_log: true,
   watermark_visible: false,
 };
@@ -69,14 +63,10 @@ export function BasicSettingsTab({
       const res = await fetchSystemSettings(true);
       const next: BasicSystemFormState = {
         site_name: res.site_name || "",
-        site_url: res.site_url || "",
         tenant_gateway_url: res.tenant_gateway_url || "",
         session_timeout_minutes: res.session_timeout
           ? Math.max(1, Math.round(res.session_timeout / 60000))
           : 120,
-        max_upload_size_mb: res.max_upload_size
-          ? Math.max(1, Math.round(res.max_upload_size / BYTES_PER_MB))
-          : 10,
         enable_audit_log: res.enable_audit_log ?? true,
         watermark_visible: Boolean(res.watermark_visible),
       };
@@ -115,11 +105,6 @@ export function BasicSettingsTab({
 
   const handleSave = useCallback(async (): Promise<boolean> => {
     if (saving) return false;
-    const siteUrl = form.site_url.trim();
-    if (siteUrl && !/^https?:\/\//i.test(siteUrl)) {
-      showWarningToast(t("systemSettings.validation.siteUrlInvalid"));
-      return false;
-    }
     const gatewayUrl = form.tenant_gateway_url.trim();
     if (gatewayUrl && !/^https?:\/\//i.test(gatewayUrl)) {
       showWarningToast(t("systemSettings.validation.tenantGatewayUrlInvalid"));
@@ -130,10 +115,8 @@ export function BasicSettingsTab({
     try {
       const payload: UpdateSystemSettingsRequest = {
         site_name: form.site_name.trim() || undefined,
-        site_url: siteUrl,
-        tenant_gateway_url: gatewayUrl || undefined,
+        tenant_gateway_url: gatewayUrl,
         session_timeout: form.session_timeout_minutes * 60000,
-        max_upload_size: form.max_upload_size_mb * BYTES_PER_MB,
         enable_audit_log: Boolean(form.enable_audit_log),
         watermark_visible: Boolean(form.watermark_visible),
       };
@@ -195,22 +178,6 @@ export function BasicSettingsTab({
           </SettingRow>
 
           <SettingRow
-            label={t("systemSettings.form.siteUrl")}
-            htmlFor="setting-site-url"
-            layout="inline"
-          >
-            <Input
-              id="setting-site-url"
-              value={form.site_url}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, site_url: e.target.value }))
-              }
-              placeholder="https://console.example.com"
-              className="w-56 sm:w-64"
-            />
-          </SettingRow>
-
-          <SettingRow
             label={t("systemSettings.form.tenantGatewayUrl")}
             htmlFor="setting-gateway-url"
             hint={t("systemSettings.form.tenantGatewayUrlHint")}
@@ -248,22 +215,6 @@ export function BasicSettingsTab({
                 setForm((prev) => ({ ...prev, session_timeout_minutes: next }))
               }
               aria-label={t("systemSettings.form.sessionTimeout")}
-              className="w-36"
-            />
-          </SettingRow>
-
-          <SettingRow
-            label={t("systemSettings.form.maxUploadSize")}
-            layout="inline"
-          >
-            <NumberInput
-              value={form.max_upload_size_mb}
-              min={1}
-              max={512}
-              onChange={(next) =>
-                setForm((prev) => ({ ...prev, max_upload_size_mb: next }))
-              }
-              aria-label={t("systemSettings.form.maxUploadSize")}
               className="w-36"
             />
           </SettingRow>

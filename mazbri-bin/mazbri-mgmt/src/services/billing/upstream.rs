@@ -210,7 +210,10 @@ pub async fn sync_upstream_cost_settlements(
         .fetch_upstream_hourly_usage(&from.to_rfc3339(), &to.to_rfc3339(), None, None)
         .await
         .map_err(BillingError::Analytics)?;
-    let rows = val.as_array().cloned().unwrap_or_default();
+    let rows = val.as_array().cloned().ok_or_else(|| {
+        tracing::warn!(payload = %val, "Unexpected non-array response from fetch_upstream_hourly_usage");
+        BillingError::Validation("Analytics upstream hourly usage response is not an array".to_string())
+    })?;
     let buckets = if rows.is_empty() {
         Vec::new()
     } else {
@@ -517,7 +520,10 @@ pub async fn generate_upstream_bill(
             )
             .await
             .map_err(BillingError::Analytics)?;
-        hourly_val.as_array().cloned().unwrap_or_default()
+        hourly_val.as_array().cloned().ok_or_else(|| {
+            tracing::warn!(payload = %hourly_val, "Unexpected non-array response from fetch_upstream_hourly_usage");
+            BillingError::Validation("Analytics upstream hourly usage response is not an array".to_string())
+        })?
     } else {
         let summary_val = analytics_client
             .fetch_upstream_usage_summary(
@@ -530,7 +536,10 @@ pub async fn generate_upstream_bill(
             )
             .await
             .map_err(BillingError::Analytics)?;
-        summary_val.as_array().cloned().unwrap_or_default()
+        summary_val.as_array().cloned().ok_or_else(|| {
+            tracing::warn!(payload = %summary_val, "Unexpected non-array response from fetch_upstream_usage_summary");
+            BillingError::Validation("Analytics upstream usage summary response is not an array".to_string())
+        })?
     };
 
     if rows.is_empty() {

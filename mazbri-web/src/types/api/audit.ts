@@ -132,6 +132,7 @@ export type AuditAction =
   | "tenant.cache_update"
   | "callback.delivery_retry"
   | "route.emergency_switch"
+  | "route.emergency_recover"
   | "supplier.create"
   | "supplier.update"
   | "supplier.delete"

@@ -23,6 +23,8 @@ pub(super) fn should_switch(error: &ProxyError, condition: &SwitchCondition) -> 
 
 pub(super) fn should_switch_status(status: u16, condition: &SwitchCondition) -> bool {
     condition.switch_on_status_codes.contains(&status)
+        || (condition.switch_on_bad_gateway && matches!(status, 502..=504))
+        || (condition.switch_on_internal_error && status == 500)
 }
 
 /// 一次候选通道尝试：通道与其在本请求内的尝试序号（从 1 起）。
@@ -50,7 +52,7 @@ pub(super) async fn execute_channel_attempt(
 ) -> Result<UpstreamResponse, ProxyError> {
     let channel = attempt.channel;
     let (mode, _contract) = channel.prepared.mode_and_contract_hint();
-    let span = upstream_attempt_span(attempt.order, channel, mode);
+    let span = upstream_attempt_span(request_id, attempt.order, channel, mode);
     let result = run_channel_attempt(state, req, attempt, claims, request_id, trace_context, mode)
         .instrument(span.clone())
         .await;
@@ -60,6 +62,7 @@ pub(super) async fn execute_channel_attempt(
 
 /// 一次候选通道尝试的 `upstream.attempt` span（结果由 [`record_attempt_span`] 补写）。
 fn upstream_attempt_span(
+    request_id: &str,
     attempt_order: usize,
     channel: &GatewayCandidateChannel,
     mode: &str,
@@ -67,11 +70,13 @@ fn upstream_attempt_span(
     tracing::info_span!(
         "upstream.attempt",
         otel.kind = "client",
+        request_id = %request_id,
         attempt_order,
         supplier_code = %channel.supplier_code,
         channel_code = %channel.channel_code,
         mode = %mode,
         http.status_code = tracing::field::Empty,
+        upstream_wire_us = tracing::field::Empty,
         otel.status_code = tracing::field::Empty,
         error_code = tracing::field::Empty,
         error_message = tracing::field::Empty,
@@ -83,6 +88,13 @@ fn record_attempt_span(span: &tracing::Span, result: &Result<UpstreamResponse, P
     match result {
         Ok(response) => {
             span.record("http.status_code", response.status);
+            span.record(
+                "upstream_wire_us",
+                i64::try_from(mazbri_core::num::micros_u64(
+                    response.upstream_wire_duration,
+                ))
+                .unwrap_or(i64::MAX),
+            );
             if response.status >= 500 {
                 span.record("otel.status_code", "ERROR");
             }
@@ -137,12 +149,7 @@ async fn run_channel_attempt(
                 .await
             },
             |resp| {
-                (resp.status >= 500
-                    && (should_switch_status(resp.status, &channel.switch_condition)
-                        || (channel.switch_condition.switch_on_bad_gateway
-                            && matches!(resp.status, 502..=504))
-                        || (channel.switch_condition.switch_on_internal_error
-                            && resp.status == 500)))
+                (resp.status >= 500 && should_switch_status(resp.status, &channel.switch_condition))
                     .then(|| format!("HTTP status {}", resp.status))
             },
         ),
@@ -337,7 +344,9 @@ async fn store_fallback_snapshot(
             path: &req.path,
             cache_key: Some(cache_key),
             status: Some(response.status),
-            service_total_ms: None,
+            service_total_ms: Some(mazbri_core::num::millis_u64(
+                response.upstream_wire_duration,
+            )),
             response: Some(&observation_payload),
         }),
     );
@@ -383,7 +392,10 @@ mod upstream_auth_rejected_tests {
             switch_on_bad_gateway: true,
             ..SwitchCondition::default()
         };
-        let off = SwitchCondition::default();
+        let off = SwitchCondition {
+            switch_on_bad_gateway: false,
+            ..SwitchCondition::default()
+        };
         assert!(should_switch(&rejected(), &on));
         assert!(!should_switch(&rejected(), &off));
     }

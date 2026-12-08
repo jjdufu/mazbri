@@ -30,7 +30,7 @@ tower = { workspace = true, features = ["full", "discover", "load"] }
 tower-http = { workspace = true, features = ["limit", "catch-panic"] }
 http = { workspace = true }
 http-body = { workspace = true }
-hyper-util = { workspace = true }
+hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "service"] }
 socket2 = { workspace = true }
 
 tokio = { workspace = true }

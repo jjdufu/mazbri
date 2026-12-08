@@ -1,45 +1,7 @@
 use crate::error::{BillingError, BillingResult};
-use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
-#[sqlx(type_name = "VARCHAR", rename_all = "lowercase")]
-pub enum ChargeStatus {
-    Pending,
-    Processing,
-    Completed,
-    Failed,
-    #[sqlx(rename = "dead_letter")]
-    DeadLetter,
-}
-
-impl std::fmt::Display for ChargeStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Pending => write!(f, "pending"),
-            Self::Processing => write!(f, "processing"),
-            Self::Completed => write!(f, "completed"),
-            Self::Failed => write!(f, "failed"),
-            Self::DeadLetter => write!(f, "dead_letter"),
-        }
-    }
-}
-
-impl std::str::FromStr for ChargeStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "pending" => Ok(Self::Pending),
-            "processing" => Ok(Self::Processing),
-            "completed" => Ok(Self::Completed),
-            "failed" => Ok(Self::Failed),
-            "dead_letter" => Ok(Self::DeadLetter),
-            _ => Err(format!("Invalid charge status: {s}")),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -114,21 +76,8 @@ impl IntoAdjustmentDirection for String {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FencedChargeItem {
-    pub queue_id: Uuid,
-    pub lease_seq: i64,
-    pub usage_record_id: i64,
-    pub amount: Decimal,
-    pub recorded_at: Option<DateTime<Utc>>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordUsageOutcome {
-    Queued {
-        usage_record_id: i64,
-        queue_id: Uuid,
-    },
     SyncCharged {
         usage_record_id: i64,
         charge_id: Option<Uuid>,
@@ -140,29 +89,7 @@ pub enum RecordUsageOutcome {
     },
 }
 
-#[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
-pub struct ChargeQueueItem {
-    pub id: Uuid,
-    pub tenant_id: Uuid,
-    pub account_id: Uuid,
-    pub usage_record_id: i64,
-    pub amount: Decimal,
-    pub payload: Option<serde_json::Value>,
-    pub status: ChargeStatus,
-    #[serde(default)]
-    pub lease_seq: i64,
-    pub retry_count: i32,
-    pub max_retries: i32,
-    pub error_message: Option<String>,
-    pub scheduled_at: DateTime<Utc>,
-    pub transaction_id: Option<Uuid>,
-    pub recorded_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    /// 产生该扣费的请求侧 span（W3C traceparent），批量扣费 span 以 link 关联。
-    pub trace_parent: Option<String>,
-}
-
-/// Shared worker queue settings for outbox + charge consumers.
+/// Shared worker queue settings for outbox consumers.
 ///
 /// Production semantics:
 /// - When the queue is non-empty, consumers drain continuously (no forced sleep).

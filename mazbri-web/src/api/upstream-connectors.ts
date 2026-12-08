@@ -369,12 +369,6 @@ export function listRuns(id: string, opts?: ConnectorRequestOpts) {
   });
 }
 
-export function getRun(runId: string) {
-  return request.get<ConnectorRun>({
-    url: `${BASE}/runs/${runId}`,
-  });
-}
-
 export function transformPreview(
   id: string | null | undefined,
   data: {
@@ -463,36 +457,6 @@ export function exportPostman(id: string) {
   });
 }
 
-export function listVersions(supplierId: string) {
-  return request.get<
-    Array<{
-      id: string;
-      version_no: number;
-      comment?: string;
-      published_by?: string;
-      created_at: string;
-    }>
-  >({
-    url: `${BASE}/suppliers/${supplierId}/versions`,
-  });
-}
-
-export function versionDiff(supplierId: string, versionId: string) {
-  return request.get<Record<string, unknown>>({
-    url: `${BASE}/suppliers/${supplierId}/versions/${versionId}/diff`,
-  });
-}
-
-export function rollbackVersion(
-  supplierId: string,
-  data: { version_id: string; reason?: string },
-) {
-  return request.post<{ ok: boolean; version_id: string; version_no: number }>({
-    url: `${BASE}/suppliers/${supplierId}/rollback`,
-    data,
-  });
-}
-
 export function liveRun(
   supplierId: string,
   data: {
@@ -526,11 +490,5 @@ export function uploadArtifact(data: {
   return request.post<UpstreamArtifact>({
     url: `${BASE}/artifacts`,
     data,
-  });
-}
-
-export function getArtifact(id: string) {
-  return request.get<UpstreamArtifact>({
-    url: `${BASE}/artifacts/${id}`,
   });
 }

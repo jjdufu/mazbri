@@ -162,9 +162,6 @@ pub struct GatewayConfig {
     /// Outbound SSRF policy applied to tenant callback deliveries.
     #[serde(default)]
     pub ssrf: mazbri_core::net::ssrf::SsrfConfig,
-    /// Interaction event persistence mode (`off` | `errors_only` | `all`). Default: `off`.
-    #[serde(default)]
-    pub interaction_store: crate::interaction_store::InteractionStoreConfig,
 }
 impl ServiceConfig for GatewayConfig {
     fn admin_health(&self) -> Option<mazbri_core::config::AdminHealthEndpoint<'_>> {

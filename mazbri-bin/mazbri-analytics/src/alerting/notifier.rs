@@ -136,8 +136,12 @@ impl Notifier {
     /// # Errors
     ///
     /// HTTP 客户端或 SMTP 传输构建失败时返回错误。
-    pub fn new(webhook_timeout: Duration, smtp: Option<&SmtpConfig>) -> Result<Self, String> {
-        let ssrf = SsrfChecker::new();
+    pub fn new(
+        webhook_timeout: Duration,
+        smtp: Option<&SmtpConfig>,
+        ssrf_config: &mazbri_core::net::ssrf::SsrfConfig,
+    ) -> Result<Self, String> {
+        let ssrf = SsrfChecker::from_config(ssrf_config);
         let connect_timeout = webhook_timeout.min(Duration::from_secs(5));
         let client = build_safe_http_client(&ssrf, connect_timeout, webhook_timeout)
             .map_err(|e| format!("webhook 客户端构建失败: {e}"))?;
@@ -383,7 +387,8 @@ mod tests {
 
     #[test]
     fn notifier_bounds_concurrent_dispatches_to_16() {
-        let notifier = Notifier::new(Duration::from_secs(3), None).expect("notifier");
+        let ssrf = mazbri_core::net::ssrf::SsrfConfig::default();
+        let notifier = Notifier::new(Duration::from_secs(3), None, &ssrf).expect("notifier");
         assert_eq!(
             notifier.semaphore.available_permits(),
             MAX_CONCURRENT_NOTIFICATIONS
@@ -413,7 +418,8 @@ mod tests {
 
     #[tokio::test]
     async fn notifier_webhook_client_enforces_ssrf_resolver() {
-        let notifier = Notifier::new(Duration::from_secs(3), None).expect("notifier");
+        let ssrf = mazbri_core::net::ssrf::SsrfConfig::default();
+        let notifier = Notifier::new(Duration::from_secs(3), None, &ssrf).expect("notifier");
         assert!(
             notifier
                 .ssrf

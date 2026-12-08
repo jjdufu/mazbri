@@ -42,6 +42,8 @@ pub struct RuntimeOptions {
     pub ws_pool_max_idle_per_key: u32,
     /// 空闲连接 TTL；借出时丢弃过期连接。
     pub ws_pool_idle_ttl: Duration,
+    /// 出站 gRPC 并发上限。
+    pub grpc_max_concurrency: u32,
     /// 上游换票响应既没有配置的过期字段、也没有 `expires_in` 时的缓存时长。
     pub token_default_ttl: Duration,
     /// 令牌提前视为过期的余量。
@@ -68,6 +70,7 @@ impl Default for RuntimeOptions {
             ws_max_concurrent_per_key: 8,
             ws_pool_max_idle_per_key: 4,
             ws_pool_idle_ttl: Duration::from_secs(60),
+            grpc_max_concurrency: 512,
             token_default_ttl: Duration::from_secs(3600),
             token_refresh_skew: Duration::from_secs(30),
             auth_retry_enabled: true,
@@ -99,6 +102,9 @@ impl RuntimeOptions {
         }
         if self.ws_pool_idle_ttl.is_zero() {
             return Err("ws_pool_idle_ttl_secs must be greater than 0".into());
+        }
+        if self.grpc_max_concurrency == 0 {
+            return Err("grpc_max_concurrency must be greater than 0".into());
         }
         if self.token_default_ttl.is_zero() {
             return Err("token_default_ttl_secs must be greater than 0".into());
@@ -208,6 +214,7 @@ pub struct RuntimeEngine {
     token_cache: Arc<TokenCache>,
     options: RuntimeOptions,
     ws_pool: Arc<crate::ws_pool::WsPool>,
+    grpc_semaphore: Arc<tokio::sync::Semaphore>,
     /// 按令牌缓存键分桶的重试预算（同一键的认证重试与 WS 陈旧连接重试共用一个桶）。
     retry_budgets: Arc<RetryBudgets>,
     observer: Arc<dyn RuntimeObserver>,
@@ -249,6 +256,9 @@ impl RuntimeEngine {
         let http_defaults = HttpClientDefaults::default();
         let h2c_client = build_h2c_client(&ssrf, &http_defaults);
         let ws_pool = Arc::new(crate::ws_pool::WsPool::new(options.ws_pool_config()));
+        let grpc_semaphore = Arc::new(tokio::sync::Semaphore::new(
+            usize::try_from(options.grpc_max_concurrency.max(1)).unwrap_or(512),
+        ));
         Self {
             client,
             h2c_client,
@@ -259,6 +269,7 @@ impl RuntimeEngine {
             retry_budgets: Arc::new(options.retry_budgets()),
             options,
             ws_pool,
+            grpc_semaphore,
             observer: Arc::new(NoopObserver),
         }
     }
@@ -365,6 +376,9 @@ impl RuntimeEngine {
     #[must_use]
     pub fn with_options(mut self, options: RuntimeOptions) -> Self {
         self.ws_pool = Arc::new(crate::ws_pool::WsPool::new(options.ws_pool_config()));
+        self.grpc_semaphore = Arc::new(tokio::sync::Semaphore::new(
+            usize::try_from(options.grpc_max_concurrency.max(1)).unwrap_or(512),
+        ));
         self.token_cache = Arc::new(TokenCache::new(options.token_refresh_skew));
         self.retry_budgets = Arc::new(options.retry_budgets());
         self.options = options;
@@ -799,6 +813,32 @@ impl RuntimeEngine {
             observer: &*self.observer,
             retry_log,
             wire_clock: &trace.wire_clock,
+        };
+        let _grpc_permit = if kind == AdapterKind::Grpc {
+            match tokio::time::timeout(input.timeout, self.grpc_semaphore.clone().acquire_owned())
+                .await
+            {
+                Ok(Ok(permit)) => Some(permit),
+                Ok(Err(_)) => {
+                    let e = ExecuteError::UpstreamTransport(
+                        "outbound gRPC concurrency semaphore closed".into(),
+                    );
+                    mazbri_core::trace_spans::set_span_error(&wire_span, e.to_string());
+                    drop(wire_span);
+                    return AttemptOutcome::Failed(StageFail::new("upstream", u_start, e));
+                }
+                Err(_) => {
+                    let e = ExecuteError::UpstreamTransport(format!(
+                        "outbound gRPC concurrency limit ({}) wait timed out",
+                        self.options.grpc_max_concurrency
+                    ));
+                    mazbri_core::trace_spans::set_span_error(&wire_span, e.to_string());
+                    drop(wire_span);
+                    return AttemptOutcome::Failed(StageFail::new("upstream", u_start, e));
+                }
+            }
+        } else {
+            None
         };
         let outcome = match invoke_adapter(&ctx, kind)
             .instrument(wire_span.clone())

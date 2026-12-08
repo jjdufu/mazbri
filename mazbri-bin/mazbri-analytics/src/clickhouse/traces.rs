@@ -396,6 +396,7 @@ fn search_where_and_having(f: &TraceSearchFilter) -> (String, String, Vec<BoundV
             "countIf(\
                  (service_name IN ('mazbri-mgmt', 'mazbri-cert') AND span_name = 'request') \
                  OR startsWith(span_name, 'billing.') \
+                 OR (span_name = 'post_response' AND parent_span_id IN ('', '0000000000000000')) \
                  OR startsWith(http_path, '/api/v1/mgmt/') \
                  OR http_path IN ('/health', '/ready', '/metrics', '/nodes/heartbeat')\
              ) = 0"
@@ -522,14 +523,14 @@ pub fn build_detail_bound(trace_id: &str, min_s: i64, max_s: i64) -> BoundCond {
     )
 }
 
-/// 链接到本 trace 的计费批处理 span（使用 `linked_trace_ids` 顶层数组 + bloom filter）。
+/// 链接到本 trace 的异步任务 span（计费批处理与网关 `post_response` ，使用 `linked_trace_ids` 顶层数组 + bloom filter）。
 #[must_use]
 pub fn build_linked_from_bound(trace_id: &str, start_s: i64) -> BoundCond {
     BoundCond::with_binds(
         format!(
             "SELECT trace_id, span_id, service_name, span_name, links_json \
              FROM {TRACE_TABLE} \
-             WHERE service_name = '{BILLING_SERVICE}' \
+             WHERE service_name IN ('{BILLING_SERVICE}', 'mazbri-gateway') \
                AND timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
                AND has(linked_trace_ids, ?) \
              LIMIT 50"
@@ -759,6 +760,28 @@ fn spans_from_rows(rows: Vec<SpanDetailRow>) -> Vec<SpanNode> {
 /// 子 span 覆盖父 span 时长的百分比达到该值且自身无子 span 时视为汇总 span
 /// （如 gateway 的 `platform_summary`），不参与关键路径。
 const SUMMARY_COVERAGE_PERCENT: i128 = 95;
+/// 同级存在多个子 span 时，纯本地非错误叶子低于父 span 时长该百分比视为微秒级噪点，不参与关键路径。
+const MIN_LOCAL_LEAF_PERCENT: i128 = 5;
+
+fn is_local_micro_leaf(
+    span: &SpanNode,
+    child_count: usize,
+    parent_ns: i64,
+    sibling_count: usize,
+) -> bool {
+    sibling_count > 1
+        && child_count == 0
+        && span.span_kind != "SPAN_KIND_CLIENT"
+        && !span.error
+        && i128::from(span.duration_ns) * 100 < i128::from(parent_ns) * MIN_LOCAL_LEAF_PERCENT
+}
+
+fn is_overflowing_same_service_tail(parent: &SpanNode, child: &SpanNode) -> bool {
+    child.span_name == "post_response"
+        || (child.service_name == parent.service_name
+            && child.span_kind != "SPAN_KIND_CLIENT"
+            && child.end_ns > parent.end_ns.saturating_add(CONTAINMENT_SLACK_NS))
+}
 
 /// 关键路径：自 `idx` 起，从结束时刻向前回溯，每次取在游标之前结束最晚的子 span
 /// 并递归，游标移到其开始时刻；子 span 之间的串行等待因此都落在路径上。
@@ -779,10 +802,19 @@ fn critical_path(
         .iter()
         .copied()
         .filter(|&i| {
-            let covered = i128::from(spans[i].duration_ns) * 100;
+            let s = &spans[i];
+            if is_overflowing_same_service_tail(parent, s) {
+                return false;
+            }
+            let cc = child_count(i);
+            if is_local_micro_leaf(s, cc, parent_ns, list.len()) {
+                return false;
+            }
+            let covered = i128::from(s.duration_ns) * 100;
             list.len() == 1
-                || child_count(i) > 0
-                || spans[i].span_kind == "SPAN_KIND_CLIENT"
+                || cc > 0
+                || s.span_kind == "SPAN_KIND_CLIENT"
+                || s.error
                 || covered < i128::from(parent_ns) * SUMMARY_COVERAGE_PERCENT
         })
         .collect();
@@ -808,8 +840,20 @@ fn critical_path(
             break;
         };
         used.insert(pick);
+        let len_before = out.len();
         critical_path(spans, children, pick, out);
-        if child_count(pick) == 0 {
+        let pick_is_container = child_count(pick) > 0;
+        if pick_is_container
+            && out.len() == len_before + 1
+            && list.len() > 1
+            && spans[pick].span_kind != "SPAN_KIND_CLIENT"
+            && !spans[pick].error
+            && i128::from(spans[pick].duration_ns) * 100
+                < i128::from(parent_ns) * MIN_LOCAL_LEAF_PERCENT
+        {
+            out.truncate(len_before);
+        }
+        if !pick_is_container {
             let inner = candidates
                 .iter()
                 .copied()
@@ -836,8 +880,16 @@ const CONTAINMENT_SLACK_NS: i64 = 25_000;
 fn stage_container_rank(span_name: &str) -> Option<u8> {
     match span_name {
         "request_prepare" | "upstream" => Some(1),
-        "auth" | "ratelimit" | "ratelimit_inner" | "transport" | "balance_check"
-        | "idempotency" | "response_cache" | "route_match" | "billing.enqueue" => Some(2),
+        "auth"
+        | "ratelimit"
+        | "ratelimit_inner"
+        | "check_channel_rate_limit"
+        | "transport"
+        | "balance_check"
+        | "idempotency"
+        | "response_cache"
+        | "route_match"
+        | "billing.enqueue" => Some(2),
         "product_detail_lookup" | "upstream.attempt" => Some(3),
         _ => None,
     }
@@ -1050,10 +1102,10 @@ pub fn compute_wire_and_overhead(
     } else if !legacy_client_intervals.is_empty() {
         Some(merged_interval_len(&mut legacy_client_intervals))
     } else {
-        spans
+        let attempt_wire_sum: i64 = spans
             .iter()
-            .filter(|s| s.span_name == "upstream")
-            .find_map(|s| {
+            .filter(|s| s.span_name == "upstream.attempt")
+            .filter_map(|s| {
                 s.attributes
                     .get("upstream_wire_us")
                     .and_then(|v| attr_ns_from_value(v, 1_000.0))
@@ -1063,6 +1115,24 @@ pub fn compute_wire_and_overhead(
                             .and_then(|v| attr_ns_from_value(v, 1_000_000.0))
                     })
             })
+            .sum();
+        if attempt_wire_sum > 0 {
+            Some(attempt_wire_sum)
+        } else {
+            spans
+                .iter()
+                .filter(|s| s.span_name == "request" || s.span_name == "upstream")
+                .find_map(|s| {
+                    s.attributes
+                        .get("upstream_wire_us")
+                        .and_then(|v| attr_ns_from_value(v, 1_000.0))
+                        .or_else(|| {
+                            s.attributes
+                                .get("upstream_wire_ms")
+                                .and_then(|v| attr_ns_from_value(v, 1_000_000.0))
+                        })
+                })
+        }
     };
 
     let wire_ns = raw_wire.map(|w| w.clamp(0, total_ns));
@@ -1677,7 +1747,7 @@ mod tests {
     fn critical_path_follows_latest_ending_child() {
         let spans = vec![
             span("root", None, 0, 100),
-            span("auth", Some("root"), 1, 5),
+            span("auth", Some("root"), 1, 8),
             span("upstream", Some("root"), 10, 95),
             span("attempt1", Some("upstream"), 10, 40),
             span("attempt2", Some("upstream"), 41, 94),
@@ -1719,13 +1789,59 @@ mod tests {
             path,
             vec![
                 "root",
-                "post_response",
                 "billing.enqueue",
                 "upstream",
                 "upstream.attempt",
                 "bypass",
-                "balance_check",
-                "auth",
+            ]
+        );
+    }
+
+    #[test]
+    fn critical_path_filters_micro_leaves_empty_containers_and_legacy_post_response_while_keeping_errors()
+     {
+        let mut main_call = span("upstream.attempt", Some("root"), 5_000, 95_000);
+        main_call.span_kind = "SPAN_KIND_CLIENT".to_string();
+        let mut bypass = span(
+            "BypassHttpProxyService.Execute",
+            Some("upstream.attempt"),
+            6_000,
+            94_000,
+        );
+        bypass.service_name = "mazbri-bypass".to_string();
+        let mut err_leaf = span("err_leaf", Some("root"), 96_000, 96_500);
+        err_leaf.error = true;
+        // Legacy overlapping post_response extending beyond root end
+        let post_resp = span("post_response", Some("root"), 98_000, 130_000);
+        // 95%+ summary span
+        let summary_leaf = span("summary_leaf", Some("root"), 0, 99_500);
+        // Micro container whose only children are micro leaves (<5% of root)
+        let micro_container = span("micro_container", Some("root"), 100, 2_000);
+        let micro_child_1 = span("micro_child_1", Some("micro_container"), 150, 180);
+        let micro_child_2 = span("micro_child_2", Some("micro_container"), 200, 230);
+        // Plain micro leaf (<5% of root)
+        let micro_leaf = span("micro_leaf", Some("root"), 3_000, 3_500);
+
+        let spans = vec![
+            span("root", None, 0, 100_000),
+            summary_leaf,
+            micro_container,
+            micro_child_1,
+            micro_child_2,
+            micro_leaf,
+            main_call,
+            bypass,
+            err_leaf,
+            post_resp,
+        ];
+        let (_, path) = build_tree(spans);
+        assert_eq!(
+            path,
+            vec![
+                "root",
+                "err_leaf",
+                "upstream.attempt",
+                "BypassHttpProxyService.Execute",
             ]
         );
     }

@@ -373,8 +373,20 @@ pub async fn get_call_monitor_logs(
     } = call_monitor_paging(&body, selective, page_size, total, max_page);
     let (tenant_names, channel_names) =
         tokio::join!(load_tenant_names(db, &data), load_channel_names(db, &data));
-    let tenant_names = tenant_names.unwrap_or_default();
-    let channel_names = channel_names.unwrap_or_default();
+    let tenant_names = match tenant_names {
+        Ok(map) => map,
+        Err(err) => {
+            tracing::warn!(error = %err, "Failed to load tenant names for call monitor enrichment");
+            HashMap::new()
+        }
+    };
+    let channel_names = match channel_names {
+        Ok(map) => map,
+        Err(err) => {
+            tracing::warn!(error = %err, "Failed to load channel names for call monitor enrichment");
+            HashMap::new()
+        }
+    };
     let projection = crate::middleware::role_projection::RoleDataProjection::for_claims(claims);
     let items = data
         .into_iter()

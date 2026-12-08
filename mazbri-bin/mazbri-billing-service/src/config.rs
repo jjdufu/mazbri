@@ -25,7 +25,7 @@ pub struct BillingServiceConfig {
     /// 计费链路健康自查（积压 / 最老记录年龄 / 死信 gauge）。
     #[serde(default)]
     pub pipeline_health: mazbri_billing::PipelineHealthConfig,
-    /// 终态队列行清理（`usage_outbox.processed` / `usage_charge_queue.completed`）。
+    /// 终态队列行清理（`usage_outbox.processed`）。
     #[serde(default)]
     pub cleanup: CleanupConfig,
 }
@@ -65,9 +65,6 @@ pub struct CleanupConfig {
     /// `usage_outbox` 已处理行（`processed`）保留时长（秒），默认 72h。
     #[serde(default = "default_queue_retention_secs")]
     pub outbox_retention_secs: u64,
-    /// `usage_charge_queue` 已完成行（`completed`）保留时长（秒），默认 72h。
-    #[serde(default = "default_queue_retention_secs")]
-    pub charge_queue_retention_secs: u64,
     /// 每批 `DELETE` 上限，默认 5000。
     #[serde(default = "default_cleanup_batch_size")]
     pub batch_size: i64,
@@ -82,7 +79,6 @@ impl Default for CleanupConfig {
             enabled: default_cleanup_enabled(),
             interval_secs: default_cleanup_interval_secs(),
             outbox_retention_secs: default_queue_retention_secs(),
-            charge_queue_retention_secs: default_queue_retention_secs(),
             batch_size: default_cleanup_batch_size(),
             usage_records_retention_days: default_usage_records_retention_days(),
         }
@@ -96,9 +92,6 @@ impl CleanupConfig {
         }
         if self.outbox_retention_secs < 60 {
             anyhow::bail!("cleanup.outbox_retention_secs must be >= 60");
-        }
-        if self.charge_queue_retention_secs < 60 {
-            anyhow::bail!("cleanup.charge_queue_retention_secs must be >= 60");
         }
         if self.batch_size < 100 {
             anyhow::bail!("cleanup.batch_size must be >= 100");

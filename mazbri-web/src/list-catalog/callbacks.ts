@@ -66,7 +66,14 @@ export const callbackDeliveriesCatalog: ResourceFilterCatalog = {
       ops: ENUM_OPS,
       in_q: true,
       label_key: "common.fields.status",
-      enum_values: ["pending", "success", "failed", "retrying"],
+      enum_values: [
+        "pending",
+        "processing",
+        "success",
+        "failed",
+        "retrying",
+        "abandoned",
+      ],
     },
     {
       field: "last_error",

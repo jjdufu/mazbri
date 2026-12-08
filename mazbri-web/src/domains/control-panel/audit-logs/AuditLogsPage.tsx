@@ -199,9 +199,24 @@ export function AuditLogsPage() {
     setExporting(true);
     try {
       if (mode === "selected") {
-        const selectedRows = displayData.filter((r) =>
-          selectedIds.includes(r.id),
-        );
+        const selectedIdSet = new Set(selectedIds);
+        const exportedSet = new Set<string>();
+        const selectedRows: AuditLog[] = [];
+        for (const row of displayData) {
+          if (!selectedIdSet.has(row.id)) continue;
+          if (!exportedSet.has(row.id)) {
+            exportedSet.add(row.id);
+            selectedRows.push(row);
+          }
+          if (!row.chainExpanded && row.mirrorChildren.length > 0) {
+            for (const child of row.mirrorChildren) {
+              if (!exportedSet.has(child.id)) {
+                exportedSet.add(child.id);
+                selectedRows.push(child);
+              }
+            }
+          }
+        }
         if (selectedRows.length === 0) return;
         const csvRows = selectedRows.map((row) => {
           const rec: Record<string, string> = {

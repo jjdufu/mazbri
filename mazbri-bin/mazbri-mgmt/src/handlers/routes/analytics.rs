@@ -46,7 +46,6 @@ fn metrics_and_ops_routes() -> Router<AppState> {
             "/stats/ops/anomalies",
             get(ops_anomalies_handlers::list_anomalies),
         )
-        .route("/stats/ops/slos", get(ops_slo_handlers::list_slos))
         .route(
             "/stats/ops/slos/status",
             get(ops_slo_handlers::list_slo_status),
@@ -90,10 +89,6 @@ fn calls_and_traces_routes() -> Router<AppState> {
         .route(
             "/stats/traces/search",
             get(analytics_handlers::search_traces),
-        )
-        .route(
-            "/stats/traces/dependencies",
-            get(analytics_handlers::get_trace_dependencies),
         )
         .route(
             "/stats/traces/billing",

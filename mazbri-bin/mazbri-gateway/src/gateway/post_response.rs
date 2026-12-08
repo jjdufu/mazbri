@@ -11,11 +11,11 @@ use mazbri_product::service::TenantProductDetail;
 use mazbri_rpc::BillingCode;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
-use tracing::{error, info, warn};
+use tracing::{Instrument as _, error, info, warn};
 use uuid::Uuid;
 
 use super::state::{GatewayRequest, ProxyState};
@@ -84,17 +84,40 @@ impl CallbackPayloadContext<'_> {
     }
 }
 
-/// Cached active callback subscription id per `(tenant_id, product_id)`.
-static CALLBACK_SUBSCRIPTION_CACHE: LazyLock<moka::future::Cache<(Uuid, Uuid), Option<Uuid>>> =
+/// Monotonic invalidation generation for callback subscription cache.
+static CALLBACK_CACHE_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Synchronous source-of-truth cache for active callback subscription id per `(gen, tenant_id, product_id)`.
+static CALLBACK_SUBSCRIPTION_CACHE: LazyLock<moka::sync::Cache<(u64, Uuid, Uuid), Option<Uuid>>> =
     LazyLock::new(|| {
-        moka::future::Cache::builder()
+        moka::sync::Cache::builder()
             .max_capacity(100_000)
             .time_to_live(Duration::from_secs(30))
             .build()
     });
 
+/// Transient singleflight coalescer for callback subscription DB misses.
+static CALLBACK_SUBSCRIPTION_INFLIGHT: LazyLock<
+    moka::future::Cache<(u64, Uuid, Uuid), Option<Uuid>>,
+> = LazyLock::new(|| {
+    moka::future::Cache::builder()
+        .max_capacity(4_096)
+        .time_to_live(Duration::from_secs(5))
+        .build()
+});
+
+pub(crate) fn is_callback_known_absent(tenant_id: Uuid, product_id: Uuid) -> bool {
+    let cache_gen = CALLBACK_CACHE_GEN.load(Ordering::Acquire);
+    matches!(
+        CALLBACK_SUBSCRIPTION_CACHE.get(&(cache_gen, tenant_id, product_id)),
+        Some(None)
+    )
+}
+
 pub(crate) fn clear_callback_subscription_cache() {
+    CALLBACK_CACHE_GEN.fetch_add(1, Ordering::AcqRel);
     CALLBACK_SUBSCRIPTION_CACHE.invalidate_all();
+    CALLBACK_SUBSCRIPTION_INFLIGHT.invalidate_all();
 }
 
 pub(crate) async fn enqueue_callback_delivery(
@@ -102,24 +125,35 @@ pub(crate) async fn enqueue_callback_delivery(
     product_id: Uuid,
     ctx: CallbackPayloadContext<'_>,
 ) {
-    let cache_key = (ctx.tenant_id, product_id);
-    let subscription_id = match CALLBACK_SUBSCRIPTION_CACHE
-        .try_get_with(cache_key, async {
-            repository::find_active_subscription(&state.db, ctx.tenant_id, product_id)
-                .await
-                .map(|subscription| subscription.map(|s| s.id))
-        })
-        .await
-    {
-        Ok(id) => id,
-        Err(error) => {
-            warn!(
-                tenant_id = %ctx.tenant_id,
-                product_id = %ctx.product_code,
-                error = %error,
-                "Failed to query callback subscription"
-            );
-            return;
+    let cache_gen = CALLBACK_CACHE_GEN.load(Ordering::Acquire);
+    let cache_key = (cache_gen, ctx.tenant_id, product_id);
+    let subscription_id = if let Some(cached) = CALLBACK_SUBSCRIPTION_CACHE.get(&cache_key) {
+        cached
+    } else {
+        match CALLBACK_SUBSCRIPTION_INFLIGHT
+            .try_get_with(cache_key, async {
+                repository::find_active_subscription(&state.db, ctx.tenant_id, product_id)
+                    .await
+                    .map(|subscription| subscription.map(|s| s.id))
+            })
+            .await
+        {
+            Ok(id) => {
+                if CALLBACK_CACHE_GEN.load(Ordering::Acquire) == cache_gen {
+                    CALLBACK_SUBSCRIPTION_CACHE.insert(cache_key, id);
+                }
+                CALLBACK_SUBSCRIPTION_INFLIGHT.invalidate(&cache_key).await;
+                id
+            }
+            Err(error) => {
+                warn!(
+                    tenant_id = %ctx.tenant_id,
+                    product_id = %ctx.product_code,
+                    error = %error,
+                    "Failed to query callback subscription"
+                );
+                return;
+            }
         }
     };
     let Some(subscription_id) = subscription_id else {
@@ -186,7 +220,9 @@ pub(crate) fn build_usage_event(
 
 pub(crate) async fn record_usage_charge(
     state: &AppState,
-    ctx: UsageChargeContext<'_>,
+    request_id: &str,
+    tenant_id: Uuid,
+    product_code: &str,
     prebuilt: Option<UsageOutboxEvent>,
     produced: bool,
     reserved_amount: Decimal,
@@ -194,46 +230,27 @@ pub(crate) async fn record_usage_charge(
     let started_at = Instant::now();
     if !state.usage_record_enabled {
         if let Some(cache) = state.balance_cache.as_ref() {
-            cache.release(ctx.tenant_id, reserved_amount);
+            cache.release(tenant_id, reserved_amount);
         }
         return mazbri_core::num::micros_u64(started_at.elapsed());
     }
     let Some(billing_state) = state.billing_state.as_ref() else {
         if let Some(cache) = state.balance_cache.as_ref() {
-            cache.release(ctx.tenant_id, reserved_amount);
+            cache.release(tenant_id, reserved_amount);
         }
         return mazbri_core::num::micros_u64(started_at.elapsed());
     };
-    let (usage_outbox_event, billable) = match prebuilt {
-        Some(event) => (event, true),
-        None => match build_usage_event(&ctx) {
-            Ok(pair) => pair,
-            Err(err) => {
-                error!(
-                    request_id = %ctx.request_id,
-                    tenant_id = %ctx.tenant_id,
-                    product_id = %ctx.req.product_id,
-                    error = %err,
-                    "Skipped usage charge due to invalid product unit_price"
-                );
-                if let Some(cache) = state.balance_cache.as_ref() {
-                    cache.release(ctx.tenant_id, reserved_amount);
-                }
-                return mazbri_core::num::micros_u64(started_at.elapsed());
-            }
-        },
-    };
-    if !billable {
+    let Some(usage_outbox_event) = prebuilt else {
         if let Some(cache) = state.balance_cache.as_ref() {
-            cache.release(ctx.tenant_id, reserved_amount);
+            cache.release(tenant_id, reserved_amount);
         }
         return mazbri_core::num::micros_u64(started_at.elapsed());
-    }
+    };
     let calc_result = usage_outbox_event.billing_result.clone();
     if produced {
         // L1: already enqueued for background batch produce; reconcile reservation delta (zero double subtraction!).
         if let Some(cache) = state.balance_cache.as_ref() {
-            cache.settle(ctx.tenant_id, reserved_amount, calc_result.amount);
+            cache.settle(tenant_id, reserved_amount, calc_result.amount);
         }
         return mazbri_core::num::micros_u64(started_at.elapsed());
     }
@@ -241,17 +258,17 @@ pub(crate) async fn record_usage_charge(
     match deliver_usage_event(service, usage_outbox_event, CHARGE_RETRY_ATTEMPTS).await {
         Delivery::Done => {
             if let Some(cache) = state.balance_cache.as_ref() {
-                cache.settle(ctx.tenant_id, reserved_amount, calc_result.amount);
+                cache.settle(tenant_id, reserved_amount, calc_result.amount);
             }
         }
         Delivery::Transient(event, error) => {
             if let Some(cache) = state.balance_cache.as_ref() {
-                cache.settle(ctx.tenant_id, reserved_amount, calc_result.amount);
+                cache.settle(tenant_id, reserved_amount, calc_result.amount);
             }
             warn!(
-                request_id = %ctx.request_id,
-                tenant_id = %ctx.tenant_id,
-                product_id = %ctx.req.product_id,
+                request_id = %request_id,
+                tenant_id = %tenant_id,
+                product_id = %product_code,
                 error = %error,
                 "Usage charge still failing after retries; deferring to background retry queue"
             );
@@ -418,20 +435,14 @@ pub(crate) struct PostResponseTaskArgs {
     pub(crate) request_id: String,
     pub(crate) trace_context: TraceContext,
     pub(crate) tenant_id: Uuid,
-    pub(crate) req: GatewayRequest,
-    pub(crate) request_size: u64,
+    pub(crate) product_code: String,
     pub(crate) body: ProxyBody,
     pub(crate) status: u16,
     pub(crate) error: Option<String>,
     pub(crate) response_bytes: u64,
     pub(crate) content_type: Option<String>,
-    pub(crate) tenant_product_detail: Option<TenantProductDetail>,
     pub(crate) tenant_product_id: Uuid,
-    pub(crate) interaction_event_id: Uuid,
-    pub(crate) idempotency_epoch_id: Option<Uuid>,
-    pub(crate) from_cbpro_fallback: bool,
     pub(crate) reserved_amount: Decimal,
-    pub(crate) service_total_ms: i32,
     pub(crate) upstream_route: Option<UpstreamRouteMetadata>,
     pub(crate) usage_event: Option<UsageOutboxEvent>,
     pub(crate) usage_event_produced: bool,
@@ -451,19 +462,14 @@ impl Drop for InflightGuard {
     }
 }
 
-async fn run_post_response_work(
-    state: &AppState,
-    args: &mut PostResponseTaskArgs,
-    parent: &mazbri_core::trace_spans::OtelContext,
-) {
-    let started_at = Instant::now();
+async fn run_post_response_work(state: &AppState, args: &mut PostResponseTaskArgs) {
     let callback_task = enqueue_callback_delivery(
         &state.proxy_state,
         args.tenant_product_id,
         CallbackPayloadContext {
             request_id: &args.request_id,
             tenant_id: args.tenant_id,
-            product_code: &args.req.product_id,
+            product_code: &args.product_code,
             status: args.status,
             body: &args.body,
             error: args.error.as_deref(),
@@ -474,32 +480,14 @@ async fn run_post_response_work(
     let usage_event = args.usage_event.take();
     let billing_task = record_usage_charge(
         state,
-        UsageChargeContext {
-            request_id: &args.request_id,
-            tenant_id: args.tenant_id,
-            product_detail: args.tenant_product_detail.as_ref(),
-            req: &args.req,
-            request_size: args.request_size,
-            status: args.status,
-            response_bytes: args.response_bytes,
-            service_total_ms: args.service_total_ms,
-            interaction_event_id: args.interaction_event_id,
-            idempotency_epoch_id: args.idempotency_epoch_id,
-            from_cbpro_fallback: args.from_cbpro_fallback,
-        },
+        &args.request_id,
+        args.tenant_id,
+        &args.product_code,
         usage_event,
         args.usage_event_produced,
         args.reserved_amount,
     );
     let ((), _billing_record_us) = tokio::join!(callback_task, billing_task);
-    let post_elapsed = started_at.elapsed();
-    let route = args.upstream_route.as_ref();
-    super::stage_log::stage_span("post_response", post_elapsed)
-        .product(&args.req.product_id)
-        .request_id(&args.request_id)
-        .attempt_order(route.map_or(0, |r| r.attempt_order))
-        .upstream_mode(route.map_or("", |r| r.upstream_mode.as_str()))
-        .record_with_parent(parent);
 }
 
 pub(crate) fn spawn_post_response_tasks(state: &AppState, mut args: PostResponseTaskArgs) {
@@ -510,7 +498,15 @@ pub(crate) fn spawn_post_response_tasks(state: &AppState, mut args: PostResponse
         .filter(|_| !args.usage_event_produced)
         .map(|ev| (ev.event_id, ev.billing_result.amount));
     let guard = InflightGuard::new();
-    let parent = mazbri_core::trace_spans::current_context();
+    let orig_sc = mazbri_core::trace_propagation::current_span_context();
+    let orig_traceparent = orig_sc
+        .as_ref()
+        .map(mazbri_core::trace_spans::traceparent_of);
+    let orig_sampled = if let Some(ref sc) = orig_sc {
+        sc.is_sampled()
+    } else {
+        args.trace_context.sampled
+    };
 
     tokio::spawn(async move {
         let _guard = guard;
@@ -518,10 +514,23 @@ pub(crate) fn spawn_post_response_tasks(state: &AppState, mut args: PostResponse
         let tenant_id = args.tenant_id;
         let reserved_amount = args.reserved_amount;
         let request_id_snapshot = args.request_id.clone();
+        let route = args.upstream_route.as_ref();
+        let post_span = tracing::info_span!(
+            parent: None,
+            "post_response",
+            linked_sampled = orig_sampled,
+            product_id = %args.product_code,
+            request_id = %args.request_id,
+            attempt_order = i64::from(route.map_or(0, |r| r.attempt_order)),
+            upstream_mode = %route.map_or("", |r| r.upstream_mode.as_str()),
+        );
+        if let Some(tp) = orig_traceparent.as_deref() {
+            mazbri_core::trace_spans::add_links(&post_span, std::iter::once(tp));
+        }
 
         let scoped = mazbri_core::scope_request_trace(
             trace_context.clone(),
-            run_post_response_work(&state, &mut args, &parent),
+            run_post_response_work(&state, &mut args).instrument(post_span),
         );
         let outcome = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
             mazbri_core::panic_policy::recoverable(scoped),

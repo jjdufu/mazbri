@@ -85,6 +85,8 @@ pub struct RouteChannelBindingRow {
     pub channel_id: uuid::Uuid,
     pub channel_order: i32,
     pub switch_condition: serde_json::Value,
+    pub weight: Option<i32>,
+    pub version_tag: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -126,11 +128,15 @@ pub struct RouteBindingInsert<'a> {
     pub channel_id: uuid::Uuid,
     pub channel_order: i32,
     pub switch_condition: &'a serde_json::Value,
+    pub weight: Option<i32>,
+    pub version_tag: Option<&'a str>,
 }
 pub struct RouteBindingUpdate<'a> {
     pub channel_id: Option<uuid::Uuid>,
     pub channel_order: Option<i32>,
     pub switch_condition: Option<&'a serde_json::Value>,
+    pub weight: Option<Option<i32>>,
+    pub version_tag: Option<Option<&'a str>>,
 }
 macro_rules! channel_columns {
     () => {
@@ -144,7 +150,7 @@ macro_rules! route_rule_columns {
 }
 macro_rules! route_binding_columns {
     () => {
-        "id, route_rule_id, channel_id, channel_order, switch_condition, created_at, updated_at"
+        "id, route_rule_id, channel_id, channel_order, switch_condition, weight, version_tag, created_at, updated_at"
     };
 }
 const CHANNEL_COLUMNS: &str = channel_columns!();
@@ -157,8 +163,8 @@ pub const INSERT_ROUTE_RULE_SQL: &str = concat!(
     route_rule_columns!()
 );
 pub const INSERT_ROUTE_BINDING_SQL: &str = concat!(
-    "INSERT INTO route_channel_bindings (route_rule_id, channel_id, channel_order, switch_condition) \
-     VALUES ($1, $2, $3, $4) \
+    "INSERT INTO route_channel_bindings (route_rule_id, channel_id, channel_order, switch_condition, weight, version_tag) \
+     VALUES ($1, $2, $3, $4, $5, $6) \
      RETURNING ",
     route_binding_columns!()
 );
@@ -624,6 +630,8 @@ pub async fn insert_route_binding(
         .bind(input.channel_id)
         .bind(input.channel_order)
         .bind(input.switch_condition)
+        .bind(input.weight)
+        .bind(input.version_tag)
         .fetch_one(pool)
         .await
 }
@@ -647,6 +655,14 @@ pub async fn update_route_binding(
     }
     if let Some(value) = input.switch_condition {
         builder.push(", switch_condition = ");
+        builder.push_bind(value);
+    }
+    if let Some(value) = input.weight {
+        builder.push(", weight = ");
+        builder.push_bind(value);
+    }
+    if let Some(value) = input.version_tag {
+        builder.push(", version_tag = ");
         builder.push_bind(value);
     }
     builder.push(" WHERE id = ");

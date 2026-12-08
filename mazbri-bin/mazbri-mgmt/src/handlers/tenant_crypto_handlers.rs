@@ -10,7 +10,7 @@ use crate::services::mfa::Category;
 use crate::services::tenant_crypto as svc;
 use axum::{
     Extension, Json,
-    extract::{ConnectInfo, Path, Query, State},
+    extract::{ConnectInfo, Path, State},
     http::HeaderMap,
     response::{IntoResponse, Response},
 };
@@ -247,86 +247,6 @@ pub async fn delete_crypto_key(
     Ok(ApiResponse::ok(data).into_response())
 }
 
-/// 导出授权：常规导出属于业务权限；迁移模式（含加密后的私钥材料与密钥事件）仅超级管理员。
-fn authorize_crypto_export(claims: &AdminClaims, mode: &str) -> Result<(), ApiError> {
-    if !can_manage_tenants(claims) {
-        return Err(ApiError::Forbidden);
-    }
-    if svc::is_migration_export(mode) && !is_admin(claims) {
-        return Err(ApiError::Forbidden);
-    }
-    Ok(())
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn export_crypto_data(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
-    Extension(claims): Extension<AdminClaims>,
-    headers: HeaderMap,
-    Query(query): Query<svc::CryptoExportQuery>,
-) -> Result<axum::response::Response, ApiError> {
-    authorize_crypto_export(&claims, &query.mode)?;
-    if svc::is_migration_export(&query.mode)
-        && let Err(response) = require_category(&state, &claims, Category::Key).await
-    {
-        return Ok(*response);
-    }
-    let actor_id = extract_user_id(&claims)?;
-    let data = svc::export_crypto_data(&state.db, &query, actor_id).await?;
-    let client_ip = extract_client_ip(&headers, Some(addr));
-    log_tenant_crypto_audit(
-        &state,
-        &claims,
-        AuditAction::TenantCryptoExport,
-        "all".to_string(),
-        serde_json::json!(
-            { "mode" : query.mode, "manifest" : data.get("manifest").cloned() }
-        ),
-        client_ip,
-    )?;
-    Ok(ApiResponse::ok(data).into_response())
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn verify_crypto_keys(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
-    Extension(claims): Extension<AdminClaims>,
-    headers: HeaderMap,
-) -> Result<impl IntoResponse, ApiError> {
-    if !can_manage_tenants(&claims) {
-        return Err(ApiError::Forbidden);
-    }
-    let actor_id = extract_user_id(&claims)?;
-    let data = svc::verify_crypto_keys(
-        &state.db,
-        &state.cert_http_client,
-        &state.cert_service.url,
-        &state.cert_service.token,
-        actor_id,
-    )
-    .await?;
-    let client_ip = extract_client_ip(&headers, Some(addr));
-    log_tenant_crypto_audit(
-        &state,
-        &claims,
-        AuditAction::TenantCryptoVerify,
-        "all".to_string(),
-        serde_json::json!(
-            { "checked" : data.get("checked").cloned(), "verified" :
-            data.get("verified").cloned(), "failed_count" : data
-            .get("failed").and_then(|failed| failed.as_array()).map(std::vec::Vec::len) }
-        ),
-        client_ip,
-    )?;
-    Ok(ApiResponse::ok(data))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,22 +305,5 @@ mod tests {
         let (biz_viewer, super_viewer) = crypto_write_actions(&claims("R_VIEWER"));
         assert!(!biz_viewer);
         assert!(!super_viewer);
-    }
-
-    #[test]
-    fn migration_export_is_super_admin_only() {
-        assert!(authorize_crypto_export(&claims("R_ADMIN"), "migration").is_ok());
-        assert!(authorize_crypto_export(&claims("R_ADMIN"), "regular").is_ok());
-        assert!(authorize_crypto_export(&claims("R_FINANCE"), "regular").is_ok());
-        assert!(matches!(
-            authorize_crypto_export(&claims("R_FINANCE"), "migration"),
-            Err(ApiError::Forbidden)
-        ));
-        for mode in ["regular", "migration"] {
-            assert!(matches!(
-                authorize_crypto_export(&claims("R_VIEWER"), mode),
-                Err(ApiError::Forbidden)
-            ));
-        }
     }
 }

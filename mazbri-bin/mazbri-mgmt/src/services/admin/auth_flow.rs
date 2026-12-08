@@ -479,6 +479,8 @@ struct GenerateLoginResponseParams<'a> {
     role: &'a str,
     epochs: SessionEpochs,
     created_at: &'a str,
+    password_expiry_warning: Option<bool>,
+    password_expires_in_days: Option<i64>,
     binding: &'a SessionBinding,
     jwt_secret: &'a str,
     jwt_expiration_secs: u64,
@@ -523,6 +525,8 @@ async fn generate_login_response(
         username: params.username.to_string(),
         role: params.role.to_string(),
         created_at: params.created_at.to_string(),
+        password_expiry_warning: params.password_expiry_warning,
+        password_expires_in_days: params.password_expires_in_days,
     };
     if let Err(e) = repo::update_last_login(params.db, params.user_id).await {
         warn!("Failed to update last_login_at: {}", e);
@@ -802,6 +806,9 @@ pub async fn admin_login(params: AdminLoginParams<'_>) -> Result<serde_json::Val
         return Ok(stage_resp);
     }
     let created_at = user_row.created_at.to_rfc3339();
+    let policy = params.password_policy_cache.get().await;
+    let (password_expiry_warning, password_expires_in_days) =
+        policy.expiry_warning_hint(Some(user_row.password_changed_at));
     generate_login_response(GenerateLoginResponseParams {
         db,
         username,
@@ -809,6 +816,8 @@ pub async fn admin_login(params: AdminLoginParams<'_>) -> Result<serde_json::Val
         role,
         epochs,
         created_at: &created_at,
+        password_expiry_warning,
+        password_expires_in_days,
         binding: &binding,
         jwt_secret,
         jwt_expiration_secs,

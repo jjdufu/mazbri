@@ -57,38 +57,19 @@ pub async fn outbox_by_status(
     .await
 }
 
-/// # Errors
-///
-/// 数据库查询失败时返回错误。
-pub async fn queue_by_status(
-    pool: &PgPool,
-    since: DateTime<Utc>,
-) -> Result<Vec<StatusCount>, sqlx::Error> {
-    sqlx::query_as::<_, StatusCount>(
-        "SELECT status::text AS status, count(*) AS count FROM usage_charge_queue \
-         WHERE created_at >= $1 GROUP BY status ORDER BY status",
-    )
-    .bind(since)
-    .fetch_all(pool)
-    .await
-}
-
-/// 窗口内 `usage_records` 总数与正金额数（用于全 6 档漏斗统计，配合服务层单飞缓存）。
+/// 窗口内 `usage_records` 总数（用于全 6 档漏斗统计，配合服务层单飞缓存）。
 ///
 /// # Errors
 ///
 /// 数据库查询失败时返回错误。
-pub async fn usage_records_funnel_counts(
+pub async fn usage_records_funnel_count(
     pool: &PgPool,
     since: DateTime<Utc>,
-) -> Result<(i64, i64), sqlx::Error> {
-    sqlx::query_as::<_, (i64, i64)>(
-        "SELECT COUNT(*), COUNT(*) FILTER (WHERE billable_amount > 0) \
-         FROM usage_records WHERE recorded_at >= $1",
-    )
-    .bind(since)
-    .fetch_one(pool)
-    .await
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM usage_records WHERE recorded_at >= $1")
+        .bind(since)
+        .fetch_one(pool)
+        .await
 }
 
 /// 窗口内尚未进入 `usage_records` 的在途/失败 `usage_outbox` 数量。
@@ -117,30 +98,6 @@ pub async fn unrecorded_inflight_outbox_count(
         .await
 }
 
-/// 窗口内尚未落入 `usage_records` 的存量在途/失败 `usage_charge_queue` 数量（按 `usage_record_id` 去重）。
-pub const UNRECORDED_INFLIGHT_QUEUE_SQL: &str = "SELECT count(*) \
-     FROM usage_charge_queue q \
-     WHERE q.created_at >= $1 \
-       AND q.status IN ('pending', 'processing', 'failed', 'dead_letter') \
-       AND NOT EXISTS ( \
-           SELECT 1 FROM usage_records r \
-           WHERE r.recorded_at >= $1 - INTERVAL '72 hours' \
-             AND r.id = q.usage_record_id \
-       )";
-
-/// # Errors
-///
-/// 数据库查询失败时返回错误。
-pub async fn unrecorded_inflight_queue_count(
-    pool: &PgPool,
-    since: DateTime<Utc>,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(UNRECORDED_INFLIGHT_QUEUE_SQL)
-        .bind(since)
-        .fetch_one(pool)
-        .await
-}
-
 /// # Errors
 ///
 /// 数据库查询失败时返回错误。
@@ -158,10 +115,7 @@ pub async fn ledger_charge_count(pool: &PgPool, since: DateTime<Utc>) -> Result<
 /// 数据库查询失败时返回错误。
 pub async fn dead_letter_count(pool: &PgPool, since: DateTime<Utc>) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM usage_outbox \
-                 WHERE created_at >= $1 AND status = 'dead_letter') \
-              + (SELECT count(*) FROM usage_charge_queue \
-                 WHERE created_at >= $1 AND status = 'dead_letter')",
+        "SELECT count(*) FROM usage_outbox WHERE created_at >= $1 AND status = 'dead_letter'",
     )
     .bind(since)
     .fetch_one(pool)
@@ -188,8 +142,8 @@ pub async fn recent_charge_failures(
 ) -> Result<Vec<ChargeFailureRow>, sqlx::Error> {
     sqlx::query_as::<_, ChargeFailureRow>(
         "SELECT f.id, f.queue_id, f.tenant_id, f.amount, f.error_message, f.attempt_number, \
-         q.status::text AS queue_status, f.created_at \
-         FROM charge_failures f LEFT JOIN usage_charge_queue q ON q.id = f.queue_id \
+         o.status::text AS queue_status, f.created_at \
+         FROM charge_failures f LEFT JOIN usage_outbox o ON o.event_id = f.queue_id \
          WHERE f.created_at >= $1 ORDER BY f.created_at DESC, f.id DESC LIMIT $2 OFFSET $3",
     )
     .bind(since)
@@ -199,7 +153,7 @@ pub async fn recent_charge_failures(
     .await
 }
 
-/// 死信：outbox 与扣费队列中 `dead_letter` 状态的条目。
+/// 死信：`usage_outbox` 中 `dead_letter` 状态的条目。
 ///
 /// # Errors
 ///
@@ -210,15 +164,10 @@ pub async fn recent_dead_letters(
     page: Page,
 ) -> Result<Vec<DeadLetterRow>, sqlx::Error> {
     sqlx::query_as::<_, DeadLetterRow>(
-        "SELECT * FROM ( \
-           SELECT 'usage_outbox' AS source, id::text AS id, tenant_id, retry_count, \
-                  error_message, created_at \
-           FROM usage_outbox WHERE created_at >= $1 AND status = 'dead_letter' \
-           UNION ALL \
-           SELECT 'usage_charge_queue' AS source, id::text AS id, tenant_id, retry_count, \
-                  error_message, created_at \
-           FROM usage_charge_queue WHERE created_at >= $1 AND status = 'dead_letter' \
-         ) d ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+        "SELECT 'usage_outbox' AS source, id::text AS id, tenant_id, retry_count, \
+                error_message, created_at \
+         FROM usage_outbox WHERE created_at >= $1 AND status = 'dead_letter' \
+         ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
     )
     .bind(since)
     .bind(page.limit)

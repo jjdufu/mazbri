@@ -205,7 +205,16 @@ async fn get_certificate_by_subject_inner(
         .ok_or_else(|| CertError::NotFound(format!("{subject} (no active certificate)")))?;
     let ca_manager = state.base_authorization.require_ca_manager().await?;
     let key_pem = ca_manager.decrypt_key(&record.key_pem)?;
-    let status = calculate_certificate_status(&record.revoked, &record.expires_at);
+    let auto_renewal = state.repo.get_auto_renewal_config(record.id).await?;
+    let renewal_threshold_days = auto_renewal
+        .as_ref()
+        .map_or(30_i64, |cfg| i64::from(cfg.threshold_days));
+    let auto_renewal_enabled = auto_renewal.as_ref().is_none_or(|cfg| cfg.enabled);
+    let status = calculate_certificate_status_with_threshold(
+        &record.revoked,
+        &record.expires_at,
+        renewal_threshold_days,
+    );
     tracing::info!(
         subject = % subject, cert_id = % record.id, status = status.as_str(),
         "按主体获取证书"
@@ -222,6 +231,8 @@ async fn get_certificate_by_subject_inner(
             issued_at: record.issued_at,
             expires_at: record.expires_at,
             status: status.as_str().to_string(),
+            renewal_threshold_days: Some(renewal_threshold_days),
+            auto_renewal_enabled: Some(auto_renewal_enabled),
         }),
     )
         .into_response())
@@ -242,7 +253,16 @@ async fn get_certificate_full_inner(
     let record = state.repo.get_by_id(id).await?;
     let ca_manager = state.base_authorization.require_ca_manager().await?;
     let key_pem = ca_manager.decrypt_key(&record.key_pem)?;
-    let status = calculate_certificate_status(&record.revoked, &record.expires_at);
+    let auto_renewal = state.repo.get_auto_renewal_config(record.id).await?;
+    let renewal_threshold_days = auto_renewal
+        .as_ref()
+        .map_or(30_i64, |cfg| i64::from(cfg.threshold_days));
+    let auto_renewal_enabled = auto_renewal.as_ref().is_none_or(|cfg| cfg.enabled);
+    let status = calculate_certificate_status_with_threshold(
+        &record.revoked,
+        &record.expires_at,
+        renewal_threshold_days,
+    );
     tracing::info!(
         cert_id = % id, subject = % record.subject, status = status.as_str(),
         "获取完整证书"
@@ -259,6 +279,8 @@ async fn get_certificate_full_inner(
             issued_at: record.issued_at,
             expires_at: record.expires_at,
             status: status.as_str().to_string(),
+            renewal_threshold_days: Some(renewal_threshold_days),
+            auto_renewal_enabled: Some(auto_renewal_enabled),
         }),
     )
         .into_response())
@@ -268,11 +290,19 @@ pub fn calculate_certificate_status(
     revoked: &bool,
     expires_at: &chrono::DateTime<Utc>,
 ) -> CertificateStatus {
+    calculate_certificate_status_with_threshold(revoked, expires_at, 30)
+}
+#[must_use]
+pub fn calculate_certificate_status_with_threshold(
+    revoked: &bool,
+    expires_at: &chrono::DateTime<Utc>,
+    threshold_days: i64,
+) -> CertificateStatus {
     if *revoked {
         return CertificateStatus::Revoked;
     }
     let now = Utc::now();
-    let threshold = now + Duration::days(30);
+    let threshold = now + Duration::days(threshold_days.max(0));
     if *expires_at < now {
         CertificateStatus::Expired
     } else if *expires_at < threshold {

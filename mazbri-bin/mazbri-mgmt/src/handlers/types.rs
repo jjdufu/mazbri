@@ -169,24 +169,26 @@ pub struct ChangePasswordRequest {
     pub confirm_password: String,
 }
 #[derive(Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "auth.ts")]
+#[ts(export_to = "auth.ts", optional_fields)]
 pub struct AdminUser {
     pub id: String,
     pub username: String,
     pub role: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_expiry_warning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_expires_in_days: Option<i64>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SystemSettingsUpdate {
     pub site_name: Option<String>,
-    pub site_url: Option<String>,
     /// 租户调用的 API 网关根地址（向导 curl / 联调示例，非管理后台 URL）
     pub tenant_gateway_url: Option<String>,
     pub enable_audit_log: Option<bool>,
     pub watermark_visible: Option<bool>,
     pub session_timeout: Option<i64>,
-    pub max_upload_size: Option<i64>,
 }
 #[derive(Debug, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -198,12 +200,6 @@ pub struct AdminLogoutRequest {
 #[serde(deny_unknown_fields)]
 pub struct AdminUnlockRequest {
     pub password: String,
-}
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UserSettingsUpdate {
-    pub language: Option<String>,
-    pub email: Option<String>,
 }
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]

@@ -3,7 +3,7 @@ use crate::redis::config::RedisConfig;
 use crate::redis::error::{RedisError, Result};
 use crate::redis::keys::{
     billing_balance_invalidation_channel, billing_balance_key, cache_l1_invalidation_channel,
-    fallback_key, nonce_bucket_key, nonce_key, permission_key, rate_limit_key, sha256_hex,
+    fallback_key, nonce_bucket_key, permission_key, rate_limit_key, sha256_hex,
     tenant_idempotency_key,
 };
 use futures::StreamExt;
@@ -349,11 +349,6 @@ impl RedisClient {
     }
 
     #[must_use]
-    pub fn nonce_key(&self, tenant_id: Uuid, nonce: &str) -> String {
-        nonce_key(&self.key_prefix, tenant_id, nonce)
-    }
-
-    #[must_use]
     pub fn nonce_bucket_key(&self, tenant_id: Uuid, bucket_id: i64) -> String {
         nonce_bucket_key(&self.key_prefix, tenant_id, bucket_id)
     }
@@ -366,20 +361,6 @@ impl RedisClient {
     #[must_use]
     pub fn permission_key(&self, tenant_id: Uuid, product_id: &str) -> String {
         permission_key(&self.key_prefix, tenant_id, product_id)
-    }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn set_nonce_if_absent(
-        &self,
-        tenant_id: Uuid,
-        nonce: &str,
-        ttl_seconds: i32,
-    ) -> Result<bool> {
-        let ttl_seconds = usize::saturating_from(ttl_seconds.max(1));
-        let key = self.nonce_key(tenant_id, nonce);
-        self.set_nx_ex(&key, b"1", ttl_seconds).await
     }
 
     /// 按签名时间戳 60s 分桶的原子防重放占坑（`HSETNX` + 首次 `EXPIRE ... NX`），

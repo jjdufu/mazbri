@@ -1,11 +1,16 @@
-use super::metrics::{CACHE_ENTRIES, CACHE_MEMORY_BYTES, EvictionRecorder};
+use super::metrics::{
+    CACHE_ENTRIES, CACHE_MEMORY_BYTES, EvictionRecorder, add_tenant_size_estimate,
+    clear_all_tenant_size_estimates, sub_tenant_size_estimate,
+};
 use chrono::{DateTime, Utc};
 use mazbri_core::num::SaturatingFrom;
 use moka::notification::RemovalCause;
+use moka::policy::Expiry;
 use moka::sync::Cache as MokaCache;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheEntry {
@@ -33,33 +38,33 @@ impl CacheEntry {
     }
 }
 
-#[async_trait::async_trait]
-pub trait Cache: Send + Sync {
-    async fn get(
+struct CacheEntryExpiry;
+
+impl Expiry<String, Arc<CacheEntry>> for CacheEntryExpiry {
+    fn expire_after_create(
         &self,
-        tenant_id: &str,
-        key: &str,
-    ) -> Result<Option<CacheEntry>, mazbri_core::CoreError>;
-    async fn set(
+        _key: &String,
+        value: &Arc<CacheEntry>,
+        _created_at: Instant,
+    ) -> Option<Duration> {
+        let remaining = (value.expires_at - Utc::now())
+            .to_std()
+            .unwrap_or(Duration::ZERO);
+        Some(remaining)
+    }
+
+    fn expire_after_update(
         &self,
-        tenant_id: &str,
-        key: &str,
-        value: Vec<u8>,
-        ttl: std::time::Duration,
-    ) -> Result<(), mazbri_core::CoreError>;
-    async fn delete(&self, tenant_id: &str, key: &str) -> Result<(), mazbri_core::CoreError>;
-    async fn clear_tenant(&self, tenant_id: &str) -> Result<(), mazbri_core::CoreError>;
-    async fn exists(&self, tenant_id: &str, key: &str) -> Result<bool, mazbri_core::CoreError>;
-    async fn get_multi(
-        &self,
-        tenant_id: &str,
-        keys: &[String],
-    ) -> Result<Vec<Option<CacheEntry>>, mazbri_core::CoreError>;
-    async fn set_multi(
-        &self,
-        tenant_id: &str,
-        entries: Vec<(String, Vec<u8>, std::time::Duration)>,
-    ) -> Result<(), mazbri_core::CoreError>;
+        _key: &String,
+        value: &Arc<CacheEntry>,
+        _updated_at: Instant,
+        _duration_until_expiry: Option<Duration>,
+    ) -> Option<Duration> {
+        let remaining = (value.expires_at - Utc::now())
+            .to_std()
+            .unwrap_or(Duration::ZERO);
+        Some(remaining)
+    }
 }
 
 #[derive(Clone)]
@@ -87,20 +92,27 @@ impl MemoryCache {
         let evictions_for_listener = Arc::clone(&evictions);
         let data = MokaCache::builder()
             .max_capacity(capacity)
+            .expire_after(CacheEntryExpiry)
             .weigher(|_key: &String, entry: &Arc<CacheEntry>| {
                 u32::try_from(entry.value.len()).unwrap_or(u32::MAX).max(1)
             })
             .support_invalidation_closures()
-            .eviction_listener(move |_key, _value, cause| match cause {
-                RemovalCause::Size => {
-                    evictions_for_listener.fetch_add(1, Ordering::Relaxed);
-                    EvictionRecorder::new("size").record();
+            .eviction_listener(move |key, value: Arc<CacheEntry>, cause| {
+                let bytes = i64::saturating_from(value.value.len());
+                if let Some((tenant_id, _)) = key.split_once(':') {
+                    sub_tenant_size_estimate(tenant_id, bytes);
                 }
-                RemovalCause::Expired => {
-                    evictions_for_listener.fetch_add(1, Ordering::Relaxed);
-                    EvictionRecorder::new("expired").record();
+                match cause {
+                    RemovalCause::Size => {
+                        evictions_for_listener.fetch_add(1, Ordering::Relaxed);
+                        EvictionRecorder::new("size").record();
+                    }
+                    RemovalCause::Expired => {
+                        evictions_for_listener.fetch_add(1, Ordering::Relaxed);
+                        EvictionRecorder::new("expired").record();
+                    }
+                    RemovalCause::Explicit | RemovalCause::Replaced => {}
                 }
-                RemovalCause::Explicit | RemovalCause::Replaced => {}
             })
             .build();
         Self {
@@ -137,8 +149,11 @@ impl MemoryCache {
                 self.max_entry_size
             )));
         }
+        let entry_len = i64::saturating_from(entry.value.len());
         let cache_key = Self::make_key(tenant_id, key);
         self.data.insert(cache_key, Arc::new(entry));
+        add_tenant_size_estimate(tenant_id, entry_len);
+        self.data.run_pending_tasks();
         self.publish_gauges();
         Ok(())
     }
@@ -175,6 +190,7 @@ impl MemoryCache {
     pub fn clear_all(&self) {
         self.data.invalidate_all();
         self.data.run_pending_tasks();
+        clear_all_tenant_size_estimates();
         CACHE_ENTRIES.set(0);
         CACHE_MEMORY_BYTES.set(0);
     }

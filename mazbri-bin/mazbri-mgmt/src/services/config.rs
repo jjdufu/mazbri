@@ -27,7 +27,7 @@ pub fn default_cache_ttl() -> i32 {
     300
 }
 #[must_use]
-pub fn default_max_cache_size() -> i32 {
+pub fn default_max_cache_size() -> i64 {
     1_073_741_824
 }
 #[must_use]
@@ -102,15 +102,11 @@ pub struct UpdateCacheConfigRequest {
     #[serde(default = "default_cache_ttl")]
     pub default_ttl: i32,
     #[serde(default = "default_max_cache_size")]
-    pub max_cache_size: i32,
+    pub max_cache_size: i64,
     #[serde(default)]
     pub api_ttl: HashMap<String, i32>,
     #[serde(default = "default_tenant_isolated")]
     pub tenant_isolated: bool,
-    #[serde(default)]
-    pub warmup_enabled: bool,
-    #[serde(default)]
-    pub warmup_keys: Vec<String>,
     #[serde(default)]
     pub expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -194,9 +190,6 @@ pub fn validate_cache_config(config: &UpdateCacheConfigRequest) -> Result<(), St
     }
     if config.max_cache_size < 1024 {
         return Err("max_cache_size must be at least 1024 bytes".to_string());
-    }
-    if config.warmup_keys.len() > 1000 {
-        return Err("warmup_keys must not exceed 1000 entries".to_string());
     }
     Ok(())
 }
@@ -384,44 +377,6 @@ pub async fn update_ratelimit_config(
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn get_global_ratelimit_settings(
-    db: &PgPool,
-    ratelimit_db: &PgPool,
-) -> Result<serde_json::Value, String> {
-    let configs = repo::list_enabled_ratelimit_configs(ratelimit_db)
-        .await
-        .map_err(|e| format!("Failed to get global rate limit settings: {e}"))?;
-    let tenant_ids: Vec<uuid::Uuid> = configs.iter().map(|c| c.tenant_id).collect();
-    let identities = crate::repositories::tenant::get_tenant_identities(db, &tenant_ids)
-        .await
-        .map_err(|e| format!("Failed to fetch tenant identities: {e}"))?;
-    let responses: Vec<RateLimitConfigResponse> = configs
-        .iter()
-        .map(|row| {
-            let (tenant_code, tenant_id_str) = identities
-                .get(&row.tenant_id)
-                .cloned()
-                .unwrap_or_else(|| ("UNKNOWN".to_string(), "UNKNOWN".to_string()));
-            row_to_ratelimit_response(row, tenant_code, tenant_id_str)
-        })
-        .collect();
-    Ok(serde_json::json!({ "configs" : responses, "total" : responses.len(), }))
-}
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn delete_ratelimit_config(
-    ratelimit_db: &PgPool,
-    tenant_id: uuid::Uuid,
-) -> Result<bool, String> {
-    let affected = repo::delete_ratelimit_config(ratelimit_db, tenant_id)
-        .await
-        .map_err(|e| format!("Failed to delete rate limit config: {e}"))?;
-    Ok(affected > 0)
-}
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn get_cache_config(
     db: &PgPool,
     cache_db: &PgPool,
@@ -442,15 +397,13 @@ pub async fn get_cache_config(
             { "tenant_code" : tenant_code, "tenant_id" : tenant_id_str, "enabled"
             : row.enabled, "default_ttl" : row.default_ttl, "max_cache_size" :
             row.max_cache_size, "api_ttl" : row.api_ttl, "tenant_isolated" : row
-            .tenant_isolated, "warmup_enabled" : row.warmup_enabled,
-            "warmup_keys" : row.warmup_keys, "created_at" : row.created_at,
+            .tenant_isolated, "created_at" : row.created_at,
             "updated_at" : row.updated_at, }
         )),
         None => Ok(serde_json::json!(
             { "tenant_code" : tenant_code, "tenant_id" : tenant_id_str, "enabled"
-            : true, "default_ttl" : 300, "max_cache_size" : 1_073_741_824, "api_ttl"
-            : {}, "tenant_isolated" : true, "warmup_enabled" : false,
-            "warmup_keys" : [], "message" :
+            : true, "default_ttl" : 300, "max_cache_size" : 1_073_741_824_i64, "api_ttl"
+            : {}, "tenant_isolated" : true, "message" :
             "Default configuration (no custom config set)", }
         )),
     }
@@ -481,8 +434,6 @@ pub async fn update_cache_config(
         max_cache_size: payload.max_cache_size,
         api_ttl: &api_ttl_json,
         tenant_isolated: payload.tenant_isolated,
-        warmup_enabled: payload.warmup_enabled,
-        warmup_keys: &payload.warmup_keys,
     };
     let row = match payload.expected_updated_at {
         Some(expected_updated_at) => repo::update_cache_config_if_unchanged(
@@ -514,8 +465,7 @@ pub async fn update_cache_config(
         { "tenant_code" : tenant_code, "tenant_id" : tenant_id_str, "enabled" : row
         .enabled, "default_ttl" : row.default_ttl, "max_cache_size" : row
         .max_cache_size, "api_ttl" : row.api_ttl, "tenant_isolated" : row
-        .tenant_isolated, "warmup_enabled" : row.warmup_enabled, "warmup_keys" : row
-        .warmup_keys, "created_at" : row.created_at, "updated_at" : row.updated_at, }
+        .tenant_isolated, "created_at" : row.created_at, "updated_at" : row.updated_at, }
     ))
 }
 

@@ -2,9 +2,8 @@ use crate::{
     calculator::CalculationResult,
     error::{BillingError, BillingResult},
     metrics::{BILLING_BALANCE_QUERIES_TOTAL, DeductionRecorder},
-    queue::ChargeQueue,
-    repository::{BillingRepository, DeductAndRecordResult, PgBillingRepository},
-    types::{AdjustmentDirection, FencedChargeItem, IntoAdjustmentDirection, RecordUsageOutcome},
+    repository::{BillingRepository, PgBillingRepository},
+    types::{AdjustmentDirection, IntoAdjustmentDirection, RecordUsageOutcome},
 };
 use chrono::{DateTime, Utc};
 use moka::sync::Cache;
@@ -18,27 +17,12 @@ use uuid::Uuid;
 #[derive(Clone, Debug)]
 pub struct BillingMiddlewareState {
     pub billing_service: Arc<BillingService>,
-    pub charge_queue: Option<Arc<ChargeQueue>>,
 }
 
 impl BillingMiddlewareState {
     #[must_use]
-    pub fn new(
-        billing_service: Arc<BillingService>,
-        charge_queue: Option<Arc<ChargeQueue>>,
-    ) -> Self {
-        Self {
-            billing_service,
-            charge_queue,
-        }
-    }
-
-    #[must_use]
-    pub fn without_queue(billing_service: Arc<BillingService>) -> Self {
-        Self {
-            billing_service,
-            charge_queue: None,
-        }
+    pub fn new(billing_service: Arc<BillingService>) -> Self {
+        Self { billing_service }
     }
 }
 
@@ -187,9 +171,8 @@ impl BillingService {
             .await
             .map_err(BillingError::from)
     }
-    /// Atomically persists `usage_records` (idempotent on mandatory `event_id`) and either
-    /// enqueues into `async_queue` (`worker.enabled == true`) or synchronously executes
-    /// fenced `deduct_and_record` (`worker.enabled == false`) in the same transaction.
+    /// Atomically persists `usage_records` (idempotent on mandatory `event_id`) and executes
+    /// direct charging in the same transaction.
     ///
     /// # Errors
     ///
@@ -197,7 +180,6 @@ impl BillingService {
     pub async fn record_usage_and_charge(
         &self,
         record: UsageRecord,
-        async_queue: Option<&ChargeQueue>,
     ) -> BillingResult<RecordUsageOutcome> {
         if record.billing_result.amount < Decimal::ZERO {
             return Err(BillingError::InvalidAmount(format!(
@@ -207,7 +189,7 @@ impl BillingService {
         }
         let amount = record.billing_result.amount;
         self.repo
-            .record_usage_and_charge(&record, async_queue)
+            .record_usage_and_charge(&record)
             .await
             .map_err(|e| match e {
                 mazbri_core::CoreError::Validation(msg) if msg.contains("Insufficient balance") => {
@@ -439,115 +421,6 @@ impl BillingService {
                 other => BillingError::from(other),
             })
     }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn deduct_and_record(
-        &self,
-        tenant_id: Uuid,
-        account_id: Uuid,
-        item: FencedChargeItem,
-    ) -> BillingResult<DeductAndRecordResult> {
-        let amount = item.amount;
-        if amount < Decimal::ZERO {
-            return Err(BillingError::InvalidAmount(format!(
-                "Charge amount must be non-negative, got {amount}"
-            )));
-        }
-        let recorder = DeductionRecorder::new(amount);
-        match self
-            .repo
-            .deduct_and_record(tenant_id, account_id, item)
-            .await
-            .map_err(|e| match e {
-                mazbri_core::CoreError::Validation(msg) if msg.contains("Insufficient balance") => {
-                    BillingError::InsufficientBalance {
-                        required: amount,
-                        available: Decimal::ZERO,
-                    }
-                }
-                mazbri_core::CoreError::Validation(msg) => BillingError::InvalidAmount(msg),
-                other => BillingError::from(other),
-            }) {
-            Ok(result) => {
-                if result.charged_items > 0 {
-                    recorder.record_success();
-                }
-                Ok(result)
-            }
-            Err(error @ BillingError::InsufficientBalance { .. }) => {
-                recorder.record_insufficient();
-                Err(error)
-            }
-            Err(error) => {
-                recorder.record_failed();
-                Err(error)
-            }
-        }
-    }
-    /// Batch charge for a single tenant (one balance UPDATE for the fenced sum).
-    ///
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn deduct_and_record_batch(
-        &self,
-        tenant_id: Uuid,
-        account_id: Uuid,
-        items: &[FencedChargeItem],
-    ) -> BillingResult<DeductAndRecordResult> {
-        for item in items {
-            if item.amount < Decimal::ZERO {
-                return Err(BillingError::InvalidAmount(format!(
-                    "Batch charge item amount must be non-negative, got {}",
-                    item.amount
-                )));
-            }
-        }
-        let total: Decimal = items.iter().map(|i| i.amount).sum();
-        let recorder = DeductionRecorder::new(total);
-        match self
-            .repo
-            .deduct_and_record_batch(tenant_id, account_id, items)
-            .await
-            .map_err(|e| match e {
-                mazbri_core::CoreError::Validation(msg) if msg.contains("Insufficient balance") => {
-                    BillingError::InsufficientBalance {
-                        required: total,
-                        available: Decimal::ZERO,
-                    }
-                }
-                mazbri_core::CoreError::Validation(msg) => BillingError::InvalidAmount(msg),
-                other => BillingError::from(other),
-            }) {
-            Ok(result) => {
-                for _ in 0..result.charged_items {
-                    recorder.record_success();
-                }
-                crate::metrics::BILLING_CHARGE_BATCH_TOTAL
-                    .with_label_values(&["success"])
-                    .inc();
-                crate::metrics::BILLING_CHARGE_BATCH_ITEMS
-                    .with_label_values(&["success"])
-                    .inc_by(mazbri_core::num::usize_to_f64(result.charged_items));
-                Ok(result)
-            }
-            Err(error @ BillingError::InsufficientBalance { .. }) => {
-                recorder.record_insufficient();
-                crate::metrics::BILLING_CHARGE_BATCH_TOTAL
-                    .with_label_values(&["insufficient"])
-                    .inc();
-                Err(error)
-            }
-            Err(error) => {
-                recorder.record_failed();
-                crate::metrics::BILLING_CHARGE_BATCH_TOTAL
-                    .with_label_values(&["failed"])
-                    .inc();
-                Err(error)
-            }
-        }
-    }
     /// Standard account adjustment (`allow_overdraft = false`: debit adjustments must keep
     /// `balance_after >= -credit_limit`).
     ///
@@ -660,7 +533,6 @@ mod tests {
         credit_limit: Decimal,
         next_usage_id: i64,
         usage_by_event: HashMap<Uuid, (i64, Decimal, String)>,
-        queue_rows: HashMap<Uuid, (i64, String, i64, Decimal)>, // queue_id -> (lease_seq, status, usage_id, amount)
         ledger_events: Vec<(Option<Uuid>, Decimal, String)>,
     }
 
@@ -680,42 +552,9 @@ mod tests {
                     credit_limit,
                     next_usage_id: 1,
                     usage_by_event: HashMap::new(),
-                    queue_rows: HashMap::new(),
                     ledger_events: Vec::new(),
                 }),
             }
-        }
-
-        fn enqueue_and_claim(&self, event_id: Uuid, amount: Decimal) -> (Uuid, i64, i64) {
-            let mut st = self.state.lock().expect("lock");
-            let usage_id = st.next_usage_id;
-            st.next_usage_id += 1;
-            st.usage_by_event
-                .insert(event_id, (usage_id, amount, "queued".to_string()));
-            let qid = Uuid::now_v7();
-            st.queue_rows
-                .insert(qid, (1, "processing".to_string(), usage_id, amount));
-            (qid, 1, usage_id)
-        }
-
-        fn reclaim_and_reclaim_by_worker_b(&self, queue_id: Uuid) -> i64 {
-            let mut st = self.state.lock().expect("lock");
-            let entry = st.queue_rows.get_mut(&queue_id).expect("queue row");
-            entry.0 += 1;
-            entry.1 = "processing".to_string();
-            entry.0
-        }
-
-        fn try_mark_failed(&self, queue_id: Uuid, lease_seq: i64) -> bool {
-            let mut st = self.state.lock().expect("lock");
-            let Some(entry) = st.queue_rows.get_mut(&queue_id) else {
-                return false;
-            };
-            if entry.1 != "processing" || entry.0 != lease_seq {
-                return false;
-            }
-            entry.1 = "failed".to_string();
-            true
         }
     }
 
@@ -736,7 +575,6 @@ mod tests {
         async fn record_usage_and_charge(
             &self,
             record: &UsageRecord,
-            async_queue: Option<&ChargeQueue>,
         ) -> Result<RecordUsageOutcome, CoreError> {
             let ev = record
                 .event_id
@@ -763,7 +601,6 @@ mod tests {
                     usage_record_id: uid,
                 });
             }
-            assert!(async_queue.is_none());
             if st.balance + st.credit_limit < amt {
                 return Err(CoreError::Validation(format!(
                     "Insufficient balance: required {amt}"
@@ -889,73 +726,6 @@ mod tests {
             Ok(tenant_id == self.tenant_id)
         }
 
-        async fn deduct_and_record(
-            &self,
-            _tenant_id: Uuid,
-            _account_id: Uuid,
-            item: FencedChargeItem,
-        ) -> Result<DeductAndRecordResult, CoreError> {
-            let FencedChargeItem {
-                queue_id,
-                lease_seq,
-                usage_record_id,
-                amount,
-                ..
-            } = item;
-            let mut st = self.state.lock().expect("lock");
-            let Some(q) = st.queue_rows.get_mut(&queue_id) else {
-                return Ok(DeductAndRecordResult {
-                    transaction_id: Uuid::nil(),
-                    balance_before: st.balance,
-                    balance_after: st.balance,
-                    charged_items: 0,
-                });
-            };
-            if q.1 != "processing" || q.0 != lease_seq {
-                return Ok(DeductAndRecordResult {
-                    transaction_id: Uuid::nil(),
-                    balance_before: st.balance,
-                    balance_after: st.balance,
-                    charged_items: 0,
-                });
-            }
-            q.1 = "completed".to_string();
-            let before = st.balance;
-            st.balance -= amount;
-            let after = st.balance;
-            let ev = Uuid::from_u64_pair(0x4d41_5a42_5249_4348, usage_record_id.cast_unsigned());
-            st.ledger_events
-                .push((Some(ev), amount, "CHARGE".to_string()));
-            Ok(DeductAndRecordResult {
-                transaction_id: Uuid::now_v7(),
-                balance_before: before,
-                balance_after: after,
-                charged_items: 1,
-            })
-        }
-
-        async fn deduct_and_record_batch(
-            &self,
-            tenant_id: Uuid,
-            account_id: Uuid,
-            items: &[FencedChargeItem],
-        ) -> Result<DeductAndRecordResult, CoreError> {
-            let mut last = DeductAndRecordResult {
-                transaction_id: Uuid::nil(),
-                balance_before: Decimal::ZERO,
-                balance_after: Decimal::ZERO,
-                charged_items: 0,
-            };
-            let mut total_charged = 0usize;
-            for item in items {
-                let res = self.deduct_and_record(tenant_id, account_id, *item).await?;
-                total_charged += res.charged_items;
-                last = res;
-            }
-            last.charged_items = total_charged;
-            Ok(last)
-        }
-
         async fn create_adjustment(
             &self,
             _tenant_id: Uuid,
@@ -985,82 +755,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_fencing_simulation_charges_once_and_preserves_completed_state() {
-        let tenant_id = Uuid::now_v7();
-        let repo = Arc::new(MockBillingRepo::new(
-            tenant_id,
-            dec("100.000123"),
-            dec("5.000000"),
-        ));
-        let svc = BillingService::new(repo.clone(), BillingServiceConfig::default());
-        let account_id = svc
-            .try_get_account_id(tenant_id)
-            .await
-            .expect("ok")
-            .expect("account_id");
-
-        // Positive-only cache: missing tenant is NOT cached
-        let missing_tenant = Uuid::now_v7();
-        assert!(
-            svc.try_get_account_id(missing_tenant)
-                .await
-                .expect("ok")
-                .is_none()
-        );
-        assert!(svc.account_id_cache.get(&missing_tenant).is_none());
-
-        // Worker A claims lease_seq = 1 and stalls
-        let event_id = Uuid::now_v7();
-        let (queue_id, lease_a, usage_id) = repo.enqueue_and_claim(event_id, dec("0.000040"));
-        assert_eq!(lease_a, 1);
-
-        // Reclaim happens; Worker B claims lease_seq = 2 and commits charge
-        let lease_b = repo.reclaim_and_reclaim_by_worker_b(queue_id);
-        assert_eq!(lease_b, 2);
-        let res_b = svc
-            .deduct_and_record(
-                tenant_id,
-                account_id,
-                FencedChargeItem {
-                    queue_id,
-                    lease_seq: lease_b,
-                    usage_record_id: usage_id,
-                    amount: dec("0.000040"),
-                    recorded_at: None,
-                },
-            )
-            .await
-            .expect("worker B succeeds");
-        assert_eq!(res_b.charged_items, 1);
-        assert_eq!(res_b.balance_after, dec("100.000083"));
-
-        // Worker A wakes up and attempts deduct_and_record(lease_seq = 1) + mark_failed(lease_seq = 1)
-        let res_a = svc
-            .deduct_and_record(
-                tenant_id,
-                account_id,
-                FencedChargeItem {
-                    queue_id,
-                    lease_seq: lease_a,
-                    usage_record_id: usage_id,
-                    amount: dec("0.000040"),
-                    recorded_at: None,
-                },
-            )
-            .await
-            .expect("worker A fenced no-op");
-        assert_eq!(res_a.charged_items, 0);
-        assert!(!repo.try_mark_failed(queue_id, lease_a));
-
-        // Balance deducted exactly once, 1 ledger entry, terminal state remains 'completed'
-        let bal = svc.get_balance(tenant_id).await.expect("balance");
-        assert_eq!(bal.balance, dec("100.000083"));
-        let st = repo.state.lock().expect("lock");
-        assert_eq!(st.ledger_events.len(), 1);
-        assert_eq!(st.queue_rows[&queue_id].1, "completed");
-    }
-
-    #[tokio::test]
     async fn adjustments_and_sync_record_usage_enforce_invariants() {
         let tenant_id = Uuid::now_v7();
         let repo = Arc::new(MockBillingRepo::new(
@@ -1074,6 +768,16 @@ mod tests {
             .await
             .expect("ok")
             .expect("account");
+
+        // Positive-only cache: missing tenant is NOT cached
+        let missing_tenant = Uuid::now_v7();
+        assert!(
+            svc.try_get_account_id(missing_tenant)
+                .await
+                .expect("ok")
+                .is_none()
+        );
+        assert!(svc.account_id_cache.get(&missing_tenant).is_none());
 
         // Negative deduction rejected
         assert!(matches!(
@@ -1140,11 +844,11 @@ mod tests {
             billing_code: Some(0),
         };
         let first = svc
-            .record_usage_and_charge(rec.clone(), None)
+            .record_usage_and_charge(rec.clone())
             .await
             .expect("first sync charge");
         let second = svc
-            .record_usage_and_charge(rec, None)
+            .record_usage_and_charge(rec)
             .await
             .expect("idempotent retry");
         assert_eq!(

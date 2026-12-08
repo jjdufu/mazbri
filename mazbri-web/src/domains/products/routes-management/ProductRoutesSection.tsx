@@ -11,6 +11,7 @@ import {
   createRouteRule,
   deleteRouteBinding,
   deleteRouteRule,
+  emergencyRecoverRoute,
   emergencySwitchRoute,
   fetchChannels,
   fetchRouteBindings,
@@ -31,13 +32,12 @@ import {
   ConfirmDialog,
   CopyableText,
   DataTablePage,
-  DateRangePicker,
   FormField,
   FormModal,
+  Input,
   ListQueryBar,
   Modal,
   NumberInput,
-  SegmentedControl,
   Select,
   SettingRow,
   StatusBadge,
@@ -55,7 +55,6 @@ import type { ListFilter } from "@/types/list-query";
 import {
   EMPTY_PLACEHOLDER,
   formatDateTime,
-  parseDisplayWallClockMs,
 } from "@/utils/format";
 import { getUserFacingErrorMessage } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
@@ -79,6 +78,7 @@ import {
   DEFAULT_FAILURE_TYPES,
   DEFAULT_MAX_RETRIES,
   DEFAULT_TIMEOUT_MS,
+  buildSwitchConditionPayload,
   channelStatusLabel,
   dedupeTenants,
   failureTypeLabel,
@@ -87,10 +87,10 @@ import {
   getRecord,
   getRoutePurposeOptions,
   getString,
-  getStringArray,
   hasMetadata,
   isEmergencySwitchEnabled,
   isExampleRoute,
+  parseSwitchConditionToFailover,
   routePurposeLabel,
   routePurposeLabelFromMetadata,
   routeStatusBadgeKey,
@@ -118,8 +118,6 @@ const DEFAULT_ROUTE_FORM = (productId: string): RouteFormState => ({
   priority: 100,
   status: "active",
   route_purpose: "standard",
-  effective_mode: "immediate",
-  effective_range: [],
   channel_id: "",
   timeout_ms: DEFAULT_TIMEOUT_MS,
   max_retries: DEFAULT_MAX_RETRIES,
@@ -128,33 +126,14 @@ const DEFAULT_ROUTE_FORM = (productId: string): RouteFormState => ({
 const DEFAULT_BINDING_FORM = (order: number): BindingFormState => ({
   channel_id: "",
   channel_order: order,
+  weight: "100",
+  version_tag: "v1.0",
   timeout_ms: DEFAULT_TIMEOUT_MS,
   max_retries: DEFAULT_MAX_RETRIES,
   failover_enabled: true,
   failure_types: [...DEFAULT_FAILURE_TYPES],
   description: "",
 });
-
-function toPickerWallClock(iso: string): string {
-  const normalized = iso.trim();
-  if (!normalized) return "";
-  const withSeconds = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(normalized)
-    ? `${normalized}:00`
-    : normalized;
-  const ms = parseDisplayWallClockMs(withSeconds);
-  return Number.isFinite(ms) ? formatDateTime(ms) : "";
-}
-
-function toIsoFromDatetimeLocal(localVal: string): string {
-  const normalized = localVal.trim().replace("T", " ");
-  if (!normalized) return "";
-  const withSeconds = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(normalized)
-    ? `${normalized}:00`
-    : normalized;
-  const ms = parseDisplayWallClockMs(withSeconds);
-  if (!Number.isFinite(ms)) return localVal;
-  return new Date(ms).toISOString();
-}
 
 export function ProductRoutesSection({
   embedded = false,
@@ -229,11 +208,13 @@ export function ProductRoutesSection({
   const [bindingSaving, setBindingSaving] = useState(false);
   const [bindingConfirmOpen, setBindingConfirmOpen] = useState(false);
 
-  // Emergency switch modal
+  // Emergency switch modal & recover confirm
   const [switchOpen, setSwitchOpen] = useState(false);
   const [switchChannelId, setSwitchChannelId] = useState("");
   const [switchReason, setSwitchReason] = useState("");
   const [switching, setSwitching] = useState(false);
+  const [recoverTarget, setRecoverTarget] = useState<RouteRule | null>(null);
+  const [recovering, setRecovering] = useState(false);
 
   // Import & delete confirms
   const [importOpen, setImportOpen] = useState(false);
@@ -477,10 +458,6 @@ export function ProductRoutesSection({
     setEditingRoute(row);
     await loadReferenceData();
     const rc = getRecord(row.metadata?.route_config);
-    const mode =
-      getString(rc.effective_mode) === "window" ? "window" : "immediate";
-    const startAt = getString(rc.effective_start_at);
-    const endAt = getString(rc.effective_end_at);
     setRouteForm({
       scope: row.tenant_id ? "tenant" : "default",
       tenant_id: row.tenant_id || "",
@@ -488,9 +465,6 @@ export function ProductRoutesSection({
       priority: row.priority,
       status: row.status,
       route_purpose: getString(rc.purpose, "standard"),
-      effective_mode: mode,
-      effective_range:
-        mode === "window" && startAt && endAt ? [startAt, endAt] : [],
       channel_id: "",
       timeout_ms: DEFAULT_TIMEOUT_MS,
       max_retries: DEFAULT_MAX_RETRIES,
@@ -516,14 +490,6 @@ export function ProductRoutesSection({
     if (!routeForm.route_purpose) {
       next.route_purpose = t("routes.validation.routePurposeRequired");
     }
-    if (
-      routeForm.effective_mode === "window" &&
-      (routeForm.effective_range.length !== 2 ||
-        !routeForm.effective_range[0] ||
-        !routeForm.effective_range[1])
-    ) {
-      next.effective_range = t("routes.validation.effectiveWindowRequired");
-    }
     if (!editingRoute && !routeForm.channel_id) {
       next.channel_id = t("routes.validation.bindingChannelRequired");
     }
@@ -538,11 +504,12 @@ export function ProductRoutesSection({
 
   const buildRouteMetadata = () => {
     const base = editingRoute?.metadata ? { ...editingRoute.metadata } : {};
-    const [startAt, endAt] =
-      routeForm.effective_mode === "window" &&
-      routeForm.effective_range.length === 2
-        ? routeForm.effective_range
-        : ["", ""];
+    const prevRouteConfig: Record<string, unknown> = {
+      ...getRecord(editingRoute?.metadata?.route_config),
+    };
+    delete prevRouteConfig.effective_mode;
+    delete prevRouteConfig.effective_start_at;
+    delete prevRouteConfig.effective_end_at;
     const prod = productMap.get(routeForm.product_id);
     const tenant = routeForm.tenant_id
       ? tenantMap.get(routeForm.tenant_id)
@@ -550,11 +517,9 @@ export function ProductRoutesSection({
     return {
       ...base,
       route_config: {
+        ...prevRouteConfig,
         purpose: routeForm.route_purpose,
         purpose_label: routePurposeLabel(routeForm.route_purpose),
-        effective_mode: routeForm.effective_mode,
-        effective_start_at: startAt || null,
-        effective_end_at: endAt || null,
         product_name: prod?.name || null,
         product_code: prod?.product_id || routeForm.product_id,
         tenant_name: tenant?.tenant_name || null,
@@ -574,10 +539,6 @@ export function ProductRoutesSection({
       `${t("routes.confirm.priority")}${routeForm.priority}`,
       `${t("routes.confirm.status")}${routeStatusLabel(routeForm.status)}`,
       `${t("routes.confirm.routePurpose")}${routePurposeLabel(routeForm.route_purpose)}`,
-      routeForm.effective_mode === "window" &&
-      routeForm.effective_range.length === 2
-        ? `${t("routes.confirm.effectiveWindow")}${formatDateTime(routeForm.effective_range[0])} ${t("common.to")} ${formatDateTime(routeForm.effective_range[1])}`
-        : t("routes.confirm.effectiveNow"),
     ].filter(Boolean);
     return lines.join("\n");
   }, [routeForm, productName, tenantName, t]);
@@ -712,16 +673,17 @@ export function ProductRoutesSection({
     setEditingBinding(row);
     await loadChannels();
     const sc = row.switch_condition || {};
-    const parsedTypes = getStringArray(sc.failure_types);
+    const { failoverEnabled, failureTypes } =
+      parseSwitchConditionToFailover(sc);
     setBindingForm({
       channel_id: row.channel_id,
       channel_order: row.channel_order,
+      weight: row.weight == null ? "" : String(row.weight),
+      version_tag: row.version_tag ?? "",
       timeout_ms: getNumber(sc.timeout_ms, DEFAULT_TIMEOUT_MS),
       max_retries: getNumber(sc.max_retries, DEFAULT_MAX_RETRIES),
-      failover_enabled: sc.failover_enabled !== false,
-      failure_types: parsedTypes.length
-        ? parsedTypes
-        : [...DEFAULT_FAILURE_TYPES],
+      failover_enabled: failoverEnabled,
+      failure_types: failureTypes,
       description: getString(sc.description),
     });
     setBindingErrors({});
@@ -742,6 +704,20 @@ export function ProductRoutesSection({
     if (!Number.isFinite(bindingForm.max_retries) || bindingForm.max_retries < 0) {
       next.max_retries = t("routes.validation.maxRetriesRequired");
     }
+    const trimmedWeight = bindingForm.weight.trim();
+    if (trimmedWeight !== "") {
+      const parsedWeight = Number(trimmedWeight);
+      if (
+        !Number.isInteger(parsedWeight) ||
+        parsedWeight < 0 ||
+        parsedWeight > 100
+      ) {
+        next.weight = t("routes.validation.weightRange");
+      }
+    }
+    if (bindingForm.version_tag.trim().length > 50) {
+      next.version_tag = t("routes.validation.versionTagMax");
+    }
     setBindingErrors(next);
     return Object.keys(next).length === 0;
   };
@@ -761,6 +737,8 @@ export function ProductRoutesSection({
       `${t("routes.confirm.route")}${currentRuleTitle}`,
       `${t("routes.confirm.upstreamChannel")}${channelName(bindingForm.channel_id)}`,
       `${t("routes.confirm.channelOrder")}${bindingForm.channel_order}`,
+      `${t("routes.confirm.weight")}${bindingForm.weight.trim() || EMPTY_PLACEHOLDER}`,
+      `${t("routes.confirm.versionTag")}${bindingForm.version_tag.trim() || EMPTY_PLACEHOLDER}`,
       `${t("routes.confirm.timeout")}${bindingForm.timeout_ms} ${t("routes.units.ms")}`,
       `${t("routes.confirm.maxRetries")}${bindingForm.max_retries}`,
       `${t("routes.confirm.failover")}${bindingForm.failover_enabled ? t("routes.failover.activeText") : t("routes.failover.inactiveText")}`,
@@ -778,29 +756,32 @@ export function ProductRoutesSection({
     if (!currentRule || bindingSaving) return;
     setBindingSaving(true);
     try {
-      const base = editingBinding?.switch_condition
-        ? { ...editingBinding.switch_condition }
-        : {};
-      const switchCondition = {
-        ...base,
+      const switchCondition = buildSwitchConditionPayload({
         max_retries: bindingForm.max_retries,
         timeout_ms: bindingForm.timeout_ms,
         failover_enabled: bindingForm.failover_enabled,
-        failure_types: bindingForm.failover_enabled
-          ? bindingForm.failure_types
-          : [],
-        description: bindingForm.description.trim() || null,
-      };
+        failure_types: bindingForm.failure_types,
+        description: bindingForm.description,
+      });
+      const parsedWeight =
+        bindingForm.weight.trim() === ""
+          ? null
+          : Number(bindingForm.weight.trim());
+      const normalizedVersionTag = bindingForm.version_tag.trim() || null;
       if (editingBinding) {
         await updateRouteBinding(editingBinding.id, {
           channel_id: bindingForm.channel_id,
           channel_order: bindingForm.channel_order,
+          weight: parsedWeight,
+          version_tag: normalizedVersionTag,
           switch_condition: switchCondition,
         });
       } else {
         await createRouteBinding(currentRule.id, {
           channel_id: bindingForm.channel_id,
           channel_order: bindingForm.channel_order,
+          weight: parsedWeight,
+          version_tag: normalizedVersionTag,
           switch_condition: switchCondition,
         });
       }
@@ -885,6 +866,32 @@ export function ProductRoutesSection({
       }
     } finally {
       setSwitching(false);
+    }
+  };
+
+  const handleConfirmEmergencyRecover = async () => {
+    if (!recoverTarget || recovering) return;
+    setRecovering(true);
+    try {
+      await emergencyRecoverRoute(recoverTarget.id);
+      showSuccessToast(t("routes.messages.emergencyRecoverSuccess"));
+      const recoveredId = recoverTarget.id;
+      setRecoverTarget(null);
+      if (currentRule?.id === recoveredId && bindingModalOpen) {
+        await refreshBindings(recoveredId);
+      }
+      await loadData();
+    } catch (error) {
+      if (!isMfaStepUpCancelled(error)) {
+        showErrorToast(
+          getUserFacingErrorMessage(
+            error,
+            t("routes.messages.emergencyRecoverFailed"),
+          ),
+        );
+      }
+    } finally {
+      setRecovering(false);
     }
   };
 
@@ -1050,9 +1057,6 @@ export function ProductRoutesSection({
             route_config: {
               purpose,
               purpose_label: routePurposeLabel(purpose),
-              effective_mode: "immediate",
-              effective_start_at: null,
-              effective_end_at: null,
               product_name: product.name,
               product_code: product.product_id,
               tenant_name: auth.tenant_name,
@@ -1241,10 +1245,11 @@ export function ProductRoutesSection({
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: canWrite ? 210 : 100,
+        width: canWrite ? 260 : 100,
         align: "right",
         cell: (row) => {
           const example = isExampleRoute(row);
+          const emergency = isEmergencySwitchEnabled(row.metadata);
           return (
             <div className="inline-flex items-center justify-end gap-1">
               <Button
@@ -1257,6 +1262,16 @@ export function ProductRoutesSection({
               </Button>
               {canWrite && (
                 <>
+                  {emergency && !example && (
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="xs"
+                      onClick={() => setRecoverTarget(row)}
+                    >
+                      {t("routes.actions.emergencyRecover")}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="link"
@@ -1434,6 +1449,12 @@ export function ProductRoutesSection({
                 <th className="h-9 px-3 text-left font-medium">
                   {t("routes.bindingColumns.channelId")}
                 </th>
+                <th className="h-9 px-3 text-left font-medium w-20">
+                  {t("routes.bindingColumns.weight")}
+                </th>
+                <th className="h-9 px-3 text-left font-medium w-24">
+                  {t("routes.bindingColumns.versionTag")}
+                </th>
                 <th className="h-9 px-3 text-left font-medium">
                   {t("routes.bindingColumns.switchCondition")}
                 </th>
@@ -1448,7 +1469,7 @@ export function ProductRoutesSection({
               {bindingLoading ? (
                 <tr>
                   <td
-                    colSpan={canWrite ? 5 : 4}
+                    colSpan={canWrite ? 7 : 6}
                     className="py-8 text-center text-muted-foreground"
                   >
                     {t("layout.loading")}
@@ -1457,7 +1478,7 @@ export function ProductRoutesSection({
               ) : bindingRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={canWrite ? 5 : 4}
+                    colSpan={canWrite ? 7 : 6}
                     className="py-8 text-center text-muted-foreground"
                   >
                     {t("common.feedback.noData")}
@@ -1478,6 +1499,12 @@ export function ProductRoutesSection({
                         truncate
                         maxWidthClass="max-w-[140px]"
                       />
+                    </td>
+                    <td className="px-3 py-2 font-mono-tech tabular-nums text-muted-foreground">
+                      {row.weight == null ? EMPTY_PLACEHOLDER : row.weight}
+                    </td>
+                    <td className="px-3 py-2 font-mono-tech text-muted-foreground">
+                      {row.version_tag?.trim() || EMPTY_PLACEHOLDER}
                     </td>
                     <td className="px-3 py-2 text-muted-foreground">
                       {switchConditionSummary(row.switch_condition)}
@@ -1654,61 +1681,6 @@ export function ProductRoutesSection({
           </FormField>
         </div>
 
-        <FormField
-          label={t("routes.fields.effectiveWindow")}
-          error={routeErrors.effective_range}
-        >
-          <div className="space-y-2.5">
-            <SegmentedControl
-              value={routeForm.effective_mode}
-              fullWidth
-              className="w-full"
-              onChange={(next) =>
-                setRouteForm((prev) => ({
-                  ...prev,
-                  effective_mode: next,
-                  effective_range: next === "immediate" ? [] : prev.effective_range,
-                }))
-              }
-              items={[
-                {
-                  key: "immediate",
-                  label: t("routes.effectiveMode.immediate"),
-                },
-                {
-                  key: "window",
-                  label: t("routes.effectiveMode.window"),
-                },
-              ]}
-            />
-            {routeForm.effective_mode === "window" && (
-              <DateRangePicker
-                className="w-full"
-                value={{
-                  start: toPickerWallClock(routeForm.effective_range[0] ?? ""),
-                  end: toPickerWallClock(routeForm.effective_range[1] ?? ""),
-                }}
-                onChange={({ start, end }) => {
-                  const nextRange: [string, string] | [] =
-                    start && end
-                      ? [
-                          toIsoFromDatetimeLocal(start),
-                          toIsoFromDatetimeLocal(end),
-                        ]
-                      : [];
-                  setRouteForm((prev) => ({
-                    ...prev,
-                    effective_range: nextRange,
-                  }));
-                  if (routeErrors.effective_range) {
-                    setRouteErrors((prev) => ({ ...prev, effective_range: "" }));
-                  }
-                }}
-              />
-            )}
-          </div>
-        </FormField>
-
         {!editingRoute && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-border pt-4">
             <FormField
@@ -1837,6 +1809,42 @@ export function ProductRoutesSection({
               step={1}
               onChange={(val) =>
                 setBindingForm((prev) => ({ ...prev, max_retries: val }))
+              }
+            />
+          </FormField>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <FormField
+            label={t("routes.fields.weight")}
+            error={bindingErrors.weight}
+          >
+            <Input
+              type="number"
+              min={0}
+              max={100}
+              step={1}
+              value={bindingForm.weight}
+              placeholder={t("routes.placeholders.weight")}
+              onChange={(e) =>
+                setBindingForm((prev) => ({ ...prev, weight: e.target.value }))
+              }
+            />
+          </FormField>
+
+          <FormField
+            label={t("routes.fields.versionTag")}
+            error={bindingErrors.version_tag}
+          >
+            <Input
+              maxLength={50}
+              value={bindingForm.version_tag}
+              placeholder={t("routes.placeholders.versionTag")}
+              onChange={(e) =>
+                setBindingForm((prev) => ({
+                  ...prev,
+                  version_tag: e.target.value,
+                }))
               }
             />
           </FormField>
@@ -2005,6 +2013,25 @@ export function ProductRoutesSection({
         reason={switchReason}
         onReasonChange={setSwitchReason}
         onConfirm={handleSubmitEmergencySwitch}
+      />
+
+      <ConfirmDialog
+        open={Boolean(recoverTarget)}
+        onClose={() => setRecoverTarget(null)}
+        onConfirm={() => void handleConfirmEmergencyRecover()}
+        title={t("routes.dialogs.emergencyRecoverTitle")}
+        description={
+          recoverTarget
+            ? t("routes.messages.emergencyRecoverConfirm", {
+                tenant: routeTenantName(recoverTarget),
+                product: routeProductName(recoverTarget),
+              })
+            : ""
+        }
+        confirmLabel={t("routes.actions.confirmRecover")}
+        cancelLabel={t("common.cancel")}
+        danger={false}
+        loading={recovering}
       />
 
       {/* CSV Import Modal */}

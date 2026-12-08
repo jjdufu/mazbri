@@ -614,9 +614,9 @@ pub fn build_request_stages_sql(trace_ids: &[String], min_s: i64, max_s: i64) ->
                AND timestamp >= toDateTime(?, 'UTC') AND timestamp <= toDateTime(?, 'UTC') \
                AND service_name IN ('mazbri-gateway', 'mazbri-bypass') \
                AND span_name IN ( \
-                   'auth', 'ratelimit', 'ratelimit_inner', 'balance_check', 'idempotency', \
+                   'auth', 'ratelimit', 'ratelimit_inner', 'check_channel_rate_limit', 'balance_check', 'idempotency', \
                    'transport', 'request_prepare', 'product_detail_lookup', 'route_match', \
-                   'response_cache', 'upstream', 'egress_build', 'egress_build#retry', \
+                   'response_cache', 'upstream', 'upstream.attempt', 'egress_build', 'egress_build#retry', \
                    'upstream_auth', 'upstream_auth#retry', 'upstream_wire', 'upstream_wire#retry', \
                    'response_decode', 'response_serialize', 'response_encrypt', 'post_response' \
                ) \

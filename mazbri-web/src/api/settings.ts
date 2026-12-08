@@ -39,12 +39,12 @@ export function fetchSystemSettings(force = false): Promise<SystemSettings> {
 }
 export function updateSystemSettings(data: UpdateSystemSettingsRequest) {
   return request
-    .put<SystemSettings>({
+    .put<{ message?: string }>({
       url: `${BASE_PATH}/system`,
       params: data,
     })
     .then((res) => {
-      systemSettingsCache = { data: res, at: Date.now() };
+      resetSystemSettingsCache();
       return res;
     });
 }

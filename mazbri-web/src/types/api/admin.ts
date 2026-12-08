@@ -19,8 +19,10 @@ export interface AdminUser {
   mfa_required: boolean;
   password_changed_at: ISODateString;
   created_at: ISODateString;
-  updated_at: ISODateString;
+  updated_at?: ISODateString;
   last_login_at?: ISODateString | null;
+  password_expiry_warning?: boolean;
+  password_expires_in_days?: number;
   userName?: string;
   roles?: AdminRole[];
   buttons?: string[];

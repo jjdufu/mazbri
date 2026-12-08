@@ -46,8 +46,9 @@ async fn main() -> Result<()> {
             service,
             Some(runtime.ctx.tls_acceptor.clone()),
             runtime.ctx.config.server.max_connections,
+            runtime.shutdown_token(),
         );
-        Ok(runtime.into_output(admin_state, server_future))
+        Ok(runtime.into_graceful_output(admin_state, server_future))
     })
     .await
 }

@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use mazbri_registry::{ConfigApplyResult, ConfigHandler, RegistryResult, ValidatedConfig};
-use tracing::{info, warn};
+use tracing::info;
 pub struct GatewayConfigHandler {
     service_name: String,
 }
@@ -33,20 +33,6 @@ impl ConfigHandler for GatewayConfigHandler {
             success: false,
             version: config.version,
             message: Some("配置已记录，Gateway 需重启生效".to_string()),
-        })
-    }
-    async fn rollback(
-        &self,
-        _previous_config: &ValidatedConfig,
-    ) -> RegistryResult<ConfigApplyResult> {
-        warn!(
-            service = % self.service_name,
-            "配置回滚请求已收到（Gateway 不做热更新）"
-        );
-        Ok(ConfigApplyResult {
-            success: false,
-            version: _previous_config.version,
-            message: Some("Gateway 不支持热更新回滚".to_string()),
         })
     }
 }

@@ -53,6 +53,8 @@ export interface RouteBinding {
   channel_id: string;
   channel_order: number;
   switch_condition: Record<string, unknown>;
+  weight?: number | null;
+  version_tag?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -87,11 +89,15 @@ export interface CreateRouteBindingRequest {
   channel_id: string;
   channel_order: number;
   switch_condition?: Record<string, unknown>;
+  weight?: number | null;
+  version_tag?: string | null;
 }
 export interface UpdateRouteBindingRequest {
   channel_id?: string;
   channel_order?: number;
   switch_condition?: Record<string, unknown>;
+  weight?: number | null;
+  version_tag?: string | null;
 }
 export async function fetchRouteRules(params?: {
   page?: number;
@@ -233,5 +239,17 @@ export function emergencySwitchRoute(
   return request.post({
     url: `${API_BASE_PATH}/route-rules/${routeRuleId}/emergency-switch`,
     data,
+  });
+}
+export function emergencyRecoverRoute(
+  routeRuleId: string,
+  data?: {
+    primary_channel_id?: string;
+    reason?: string;
+  },
+) {
+  return request.post({
+    url: `${API_BASE_PATH}/route-rules/${routeRuleId}/emergency-recover`,
+    data: data ?? {},
   });
 }

@@ -302,18 +302,22 @@ export function DataTablePage<T extends RowData>({
     return columns.some((c) => c.id === internalSort.id) ? internalSort : null;
   }, [isControlledSort, sortBy, sortOrder, internalSort, columns]);
 
-  const isColumnSortable = useCallback((col: DataTableColumn<T>): boolean => {
-    if (typeof col.sortable === "boolean") return col.sortable;
-    if (
-      col.id === "actions" ||
-      col.id === "operations" ||
-      col.id === "action" ||
-      col.id === "ops"
-    ) {
-      return false;
-    }
-    return extractNodeText(col.header).trim().length > 0;
-  }, []);
+  const isColumnSortable = useCallback(
+    (col: DataTableColumn<T>): boolean => {
+      if (typeof col.sortable === "boolean") return col.sortable;
+      if (isControlledPagination && !isControlledSort) return false;
+      if (
+        col.id === "actions" ||
+        col.id === "operations" ||
+        col.id === "action" ||
+        col.id === "ops"
+      ) {
+        return false;
+      }
+      return extractNodeText(col.header).trim().length > 0;
+    },
+    [isControlledPagination, isControlledSort],
+  );
 
   const handleHeaderSort = useCallback(
     (col: DataTableColumn<T>) => {

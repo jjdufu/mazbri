@@ -1,25 +1,13 @@
 use anyhow::Result;
 use chrono::{DateTime, TimeZone, Utc};
 use mazbri_core::num::SaturatingFrom;
-use mazbri_rpc::{RuntimeDecision, ValidationEnqueueRequest, ValidationResultRequest};
+use mazbri_rpc::RuntimeDecision;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
-use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct CbProExtRepository {
     db: Option<Arc<PgPool>>,
-    node_id: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct ValidationJobRecord {
-    pub id: Uuid,
-    pub cache_key: String,
-    pub tenant_id: String,
-    pub product_id: String,
-    pub method: String,
-    pub path: String,
 }
 
 #[derive(Debug, Clone)]
@@ -126,19 +114,7 @@ fn opt_ts(unix_ms: i64) -> Option<DateTime<Utc>> {
 impl CbProExtRepository {
     #[must_use]
     pub fn new(db: Option<Arc<PgPool>>) -> Self {
-        let node_id = hostname::get().map_or_else(
-            |_| "unknown".to_string(),
-            |value| value.to_string_lossy().to_string(),
-        );
-        Self { db, node_id }
-    }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn upsert_runtime_decision(&self, item: &RuntimeDecisionFlushItem) -> Result<()> {
-        self.batch_upsert_runtime_decisions(std::slice::from_ref(item))
-            .await
+        Self { db }
     }
 
     /// Batch upsert runtime decisions via PostgreSQL `UNNEST`, atomically adding
@@ -307,142 +283,6 @@ impl CbProExtRepository {
             .iter()
             .map(Self::restored_runtime_decision_from_row)
             .collect())
-    }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn enqueue_validation_job(
-        &self,
-        request: &ValidationEnqueueRequest,
-    ) -> Result<Option<Uuid>> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(None);
-        };
-        let row = sqlx::query(
-            r"
-            INSERT INTO mazbri_cbpro.validation_jobs (
-                cache_key, tenant_id, product_id, method, path, reason, priority
-            )
-            VALUES ($1,$2,$3,$4,$5,$6,$7)
-            ON CONFLICT (cache_key) WHERE status IN ('pending', 'running')
-            DO UPDATE SET
-                reason = EXCLUDED.reason,
-                priority = LEAST(mazbri_cbpro.validation_jobs.priority, EXCLUDED.priority),
-                updated_at = NOW()
-            RETURNING id
-            ",
-        )
-        .bind(&request.cache_key)
-        .bind(&request.tenant_id)
-        .bind(&request.product_id)
-        .bind(&request.method)
-        .bind(&request.path)
-        .bind(&request.reason)
-        .bind(request.priority)
-        .fetch_optional(&**db)
-        .await?;
-        if let Some(row) = row {
-            let id: Uuid = row.try_get("id")?;
-            Ok(Some(id))
-        } else {
-            let existing = sqlx::query(
-                r"
-                SELECT id
-                FROM mazbri_cbpro.validation_jobs
-                WHERE cache_key = $1 AND status IN ('pending', 'running')
-                ORDER BY updated_at DESC
-                LIMIT 1
-                ",
-            )
-            .bind(&request.cache_key)
-            .fetch_optional(&**db)
-            .await?;
-            Ok(existing.map(|row| row.get("id")))
-        }
-    }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn claim_validation_jobs(
-        &self,
-        limit: i64,
-        lock_ttl_secs: i64,
-    ) -> Result<Vec<ValidationJobRecord>> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let rows = sqlx::query(
-            r"
-            WITH picked AS (
-                SELECT id
-                FROM mazbri_cbpro.validation_jobs
-                WHERE (status = 'pending' AND (locked_until IS NULL OR locked_until < NOW()))
-                   OR (status = 'running' AND locked_until < NOW())
-                ORDER BY priority ASC, scheduled_at ASC
-                LIMIT $1
-                FOR UPDATE SKIP LOCKED
-            )
-            UPDATE mazbri_cbpro.validation_jobs AS jobs
-            SET status = 'running',
-                attempts = attempts + 1,
-                locked_by = $2,
-                locked_until = NOW() + ($3 || ' seconds')::interval,
-                started_at = COALESCE(started_at, NOW()),
-                updated_at = NOW()
-            FROM picked
-            WHERE jobs.id = picked.id
-            RETURNING jobs.id, jobs.cache_key, jobs.tenant_id, jobs.product_id,
-                      jobs.method, jobs.path
-            ",
-        )
-        .bind(limit)
-        .bind(&self.node_id)
-        .bind(lock_ttl_secs)
-        .fetch_all(&**db)
-        .await?;
-        let mut jobs = Vec::with_capacity(rows.len());
-        for row in rows {
-            jobs.push(ValidationJobRecord {
-                id: row.get("id"),
-                cache_key: row.get("cache_key"),
-                tenant_id: row.get("tenant_id"),
-                product_id: row.get("product_id"),
-                method: row.get("method"),
-                path: row.get("path"),
-            });
-        }
-        Ok(jobs)
-    }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn mark_validation_result(
-        &self,
-        request: &ValidationResultRequest,
-        status: &str,
-    ) -> Result<()> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(());
-        };
-        sqlx::query(
-            r"
-            UPDATE mazbri_cbpro.validation_jobs
-            SET status = $2,
-                finished_at = NOW(),
-                last_error = $3,
-                updated_at = NOW()
-            WHERE id = $1
-            ",
-        )
-        .bind(Uuid::parse_str(&request.job_id).unwrap_or_else(|_| Uuid::nil()))
-        .bind(status)
-        .bind(request.message.as_deref())
-        .execute(&**db)
-        .await?;
-        Ok(())
     }
 
     /// # Errors

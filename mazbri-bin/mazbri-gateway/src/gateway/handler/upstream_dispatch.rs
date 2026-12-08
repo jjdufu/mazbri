@@ -17,15 +17,8 @@ pub(super) async fn run_route_match_stage(
     timing: &mut GatewayRequestTiming,
 ) -> (bool, String) {
     let started_at = Instant::now();
-    let route_span = tracing::info_span!(
-        "route_match",
-        request_id = %ctx.request_id,
-        product_id = %ctx.req.product_id,
-        tenant_code = %ctx.claims.tenant_code,
-    );
-    let out = resolve_request_cache_key(ctx, tenant_uuid, snapshot_enabled, is_encrypted_tenant)
-        .instrument(route_span)
-        .await;
+    let out =
+        resolve_request_cache_key(ctx, tenant_uuid, snapshot_enabled, is_encrypted_tenant).await;
     timing.route_match_us = mazbri_core::num::micros_u64(started_at.elapsed());
     out
 }
@@ -44,31 +37,9 @@ pub(super) async fn run_upstream_stage(
     args: UpstreamStageArgs<'_>,
     timing: &mut GatewayRequestTiming,
 ) -> Result<FetchedResponse, ProxyError> {
-    let upstream_span = tracing::info_span!(
-        "upstream",
-        request_id = %ctx.request_id,
-        product_id = %ctx.req.product_id,
-        tenant_code = %ctx.claims.tenant_code,
-        mode = tracing::field::Empty,
-        attempt_order = tracing::field::Empty,
-        "http.status_code" = tracing::field::Empty,
-        upstream_wire_us = tracing::field::Empty,
-    );
-    let res = fetch_response(ctx, args, timing.started_at)
-        .instrument(upstream_span.clone())
-        .await;
-    match res {
-        Ok(fetched) => {
-            record_fetched_timing(&upstream_span, &fetched, timing);
-            drop(upstream_span);
-            Ok(fetched)
-        }
-        Err(err) => {
-            super::super::stage_log::mark_stage_span_failed(&upstream_span, "upstream");
-            drop(upstream_span);
-            Err(err)
-        }
-    }
+    let fetched = fetch_response(ctx, args, timing.started_at).await?;
+    record_fetched_timing(&fetched, timing);
+    Ok(fetched)
 }
 
 async fn resolve_request_cache_key(
@@ -100,11 +71,7 @@ async fn resolve_request_cache_key(
     (cache_allowed, cache_key)
 }
 
-fn record_fetched_timing(
-    upstream_span: &tracing::Span,
-    fetched: &FetchedResponse,
-    timing: &mut GatewayRequestTiming,
-) {
+fn record_fetched_timing(fetched: &FetchedResponse, timing: &mut GatewayRequestTiming) {
     timing.cache_lookup_us = fetched.cache_lookup_us;
     let live_upstream = !(fetched.from_cache || fetched.from_cbpro_fallback);
     let ledger_wire_us = super::super::retry_ledger::current_upstream_wire_us();
@@ -116,30 +83,6 @@ fn record_fetched_timing(
         Duration::ZERO
     };
     timing.upstream_us = mazbri_core::num::micros_u64(wire_duration);
-    let hop_duration = if live_upstream {
-        fetched
-            .fetch_wall_duration
-            .saturating_sub(fetched.cache_lookup_elapsed)
-            .saturating_sub(wire_duration)
-    } else {
-        Duration::ZERO
-    };
-    timing.bypass_hop_us = mazbri_core::num::micros_u64(hop_duration);
-    let route = fetched.upstream_route.as_ref();
-    let status = fetched.response.status;
-    upstream_span.record("mode", route.map_or("", |r| r.upstream_mode.as_str()));
-    upstream_span.record(
-        "attempt_order",
-        i64::from(route.map_or(0, |r| r.attempt_order)),
-    );
-    upstream_span.record("http.status_code", i64::from(status));
-    upstream_span.record(
-        "upstream_wire_us",
-        i64::try_from(timing.upstream_us).unwrap_or(i64::MAX),
-    );
-    if !(200..300).contains(&status) {
-        super::super::stage_log::mark_stage_span_failed(upstream_span, "upstream");
-    }
 }
 
 async fn fetch_response(
@@ -157,7 +100,6 @@ async fn fetch_response(
         trace_context,
     } = args;
     let is_encrypted_tenant = encryption_mode != "none";
-    let fetch_started = Instant::now();
     let (cache_hit, cache_lookup_elapsed) = if cache_allowed {
         let cache_lookup_started = Instant::now();
         let cache_span = tracing::info_span!(
@@ -191,7 +133,6 @@ async fn fetch_response(
     if let Some(cached) = cache_hit {
         let matched_route =
             super::super::execution::match_primary_route_metadata(&state.proxy_state, claims, req);
-        let fetch_wall_duration = fetch_started.elapsed();
         return Ok(FetchedResponse {
             response: cached.into_upstream(),
             interaction_event_id: Uuid::now_v7(),
@@ -200,8 +141,6 @@ async fn fetch_response(
             from_cbpro_fallback: false,
             cache_key,
             cache_lookup_us,
-            cache_lookup_elapsed,
-            fetch_wall_duration,
         });
     }
     match execute_gateway_request_with_event(
@@ -215,20 +154,15 @@ async fn fetch_response(
     )
     .await
     {
-        Ok(resp) => {
-            let fetch_wall_duration = fetch_started.elapsed();
-            Ok(FetchedResponse {
-                response: resp.response,
-                interaction_event_id: resp.interaction_event_id,
-                upstream_route: resp.upstream_route,
-                from_cache: false,
-                from_cbpro_fallback: resp.from_cbpro_fallback,
-                cache_key,
-                cache_lookup_us,
-                cache_lookup_elapsed,
-                fetch_wall_duration,
-            })
-        }
+        Ok(resp) => Ok(FetchedResponse {
+            response: resp.response,
+            interaction_event_id: resp.interaction_event_id,
+            upstream_route: resp.upstream_route,
+            from_cache: false,
+            from_cbpro_fallback: resp.from_cbpro_fallback,
+            cache_key,
+            cache_lookup_us,
+        }),
         Err(e) => {
             API_PROXY_DURATION_SECONDS
                 .with_label_values(&[&req.product_id, &req.method, "unknown"])

@@ -1,9 +1,8 @@
 use crate::handlers::{
-    AppState, HandlerError, aggregate_request_logs, get_active_products, get_metric_timeseries,
-    get_metrics_catalog, get_metrics_overview, get_services_health, get_slo_status, get_topology,
-    get_trace, get_upstream_billing_summary, get_upstream_hourly_billing, health_check,
-    list_trace_services, olap_query, query_request_logs, request_histogram, request_stages,
-    search_traces, trace_dependencies,
+    AppState, HandlerError, get_active_products, get_metric_timeseries, get_metrics_catalog,
+    get_metrics_overview, get_services_health, get_slo_status, get_topology, get_trace,
+    get_upstream_billing_summary, get_upstream_hourly_billing, health_check, list_trace_services,
+    olap_query, query_request_logs, request_histogram, request_stages, search_traces,
 };
 use axum::{
     Json, Router,
@@ -107,10 +106,6 @@ pub fn create_router(app_state: AppState) -> Router {
         )
         .route("/api/v1/request/stages", axum::routing::get(request_stages))
         .route(
-            "/api/v1/analytics/requests",
-            axum::routing::get(aggregate_request_logs),
-        )
-        .route(
             "/api/v1/analytics/upstream-billing",
             axum::routing::get(get_upstream_billing_summary),
         )
@@ -145,10 +140,6 @@ pub fn create_router(app_state: AppState) -> Router {
         .route(
             "/api/v1/traces/services",
             axum::routing::get(list_trace_services),
-        )
-        .route(
-            "/api/v1/traces/dependencies",
-            axum::routing::get(trace_dependencies),
         )
         .route("/api/v1/traces/{trace_id}", axum::routing::get(get_trace))
         .route_layer(axum::middleware::from_fn_with_state(

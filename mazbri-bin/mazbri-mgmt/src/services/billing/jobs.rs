@@ -177,6 +177,50 @@ pub async fn send_reconciliation_alert_webhook(
     Ok(())
 }
 
+const UPSTREAM_SETTLEMENT_LOCK_KEY: i64 = 0x6D7A_6272_7573_7431;
+
+struct UpstreamSettlementLockSession {
+    conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    released: bool,
+}
+
+impl Drop for UpstreamSettlementLockSession {
+    fn drop(&mut self) {
+        if !self.released {
+            self.conn.close_on_drop();
+        }
+    }
+}
+
+impl UpstreamSettlementLockSession {
+    async fn try_acquire(pool: &PgPool) -> Result<Option<Self>, sqlx::Error> {
+        let mut conn = pool.acquire().await?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(UPSTREAM_SETTLEMENT_LOCK_KEY)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !acquired {
+            drop(conn);
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            conn,
+            released: false,
+        }))
+    }
+
+    async fn release(mut self) {
+        let unlocked: Result<bool, sqlx::Error> =
+            sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+                .bind(UPSTREAM_SETTLEMENT_LOCK_KEY)
+                .fetch_one(&mut *self.conn)
+                .await;
+        if matches!(unlocked, Ok(true)) {
+            self.released = true;
+        }
+    }
+}
+
 /// 启动后台上游通道小时成本自动结算同步任务：
 /// - 启动时立即回填近 90 日整点窗口（覆盖经营分析最长 90 日周期）并同步 `daily_revenue_cost`；
 /// - 随后每 5 分钟增量幂等同步近 2 小时上游结算及近 2 日收入成本汇总。
@@ -188,10 +232,25 @@ pub fn spawn_upstream_cost_settlement_sync(
     tokio::spawn(async move {
         let mut startup_ok = false;
         for attempt in 1..=5_u8 {
+            let lock = match UpstreamSettlementLockSession::try_acquire(billing_db.as_ref()).await {
+                Ok(Some(lock)) => lock,
+                Ok(None) => {
+                    info!(
+                        "another replica holds upstream cost settlement lock; skipping startup backfill"
+                    );
+                    startup_ok = true;
+                    break;
+                }
+                Err(e) => {
+                    warn!(attempt, error = %e, "failed to acquire upstream cost settlement lock");
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    continue;
+                }
+            };
             let now = Utc::now();
             let window_start = floor_to_utc_hour(now - chrono::Duration::days(90));
             let window_end = floor_to_utc_hour(now) + chrono::Duration::hours(1);
-            match sync_upstream_cost_settlements(
+            let res = sync_upstream_cost_settlements(
                 billing_db.as_ref(),
                 platform_db.as_ref(),
                 analytics_client.as_ref(),
@@ -199,8 +258,9 @@ pub fn spawn_upstream_cost_settlement_sync(
                 window_end,
                 true,
             )
-            .await
-            {
+            .await;
+            lock.release().await;
+            match res {
                 Ok(buckets) => {
                     info!(
                         buckets,
@@ -230,10 +290,18 @@ pub fn spawn_upstream_cost_settlement_sync(
         ticker.tick().await;
         loop {
             ticker.tick().await;
+            let lock = match UpstreamSettlementLockSession::try_acquire(billing_db.as_ref()).await {
+                Ok(Some(lock)) => lock,
+                Ok(None) => continue,
+                Err(e) => {
+                    warn!(error = %e, "failed to acquire periodic upstream cost settlement lock");
+                    continue;
+                }
+            };
             let now = Utc::now();
             let window_start = floor_to_utc_hour(now) - chrono::Duration::hours(2);
             let window_end = floor_to_utc_hour(now) + chrono::Duration::hours(1);
-            match sync_upstream_cost_settlements(
+            let res = sync_upstream_cost_settlements(
                 billing_db.as_ref(),
                 platform_db.as_ref(),
                 analytics_client.as_ref(),
@@ -241,8 +309,9 @@ pub fn spawn_upstream_cost_settlement_sync(
                 window_end,
                 false,
             )
-            .await
-            {
+            .await;
+            lock.release().await;
+            match res {
                 Ok(buckets) => {
                     info!(buckets, "periodic upstream cost settlement sync completed");
                 }
@@ -1104,14 +1173,21 @@ pub fn inclusive_date_span_for_half_open_period(
     (from, effective_end.with_timezone(&tz).date_naive())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct OpenDiscrepancySummary {
+    pub count: i64,
+    pub from: chrono::NaiveDate,
+    pub to: chrono::NaiveDate,
+}
+
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn open_discrepancy_warning_for_period(
+pub async fn open_discrepancy_summary_for_period(
     billing_db: &PgPool,
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
-) -> Result<Option<String>, BillingError> {
+) -> Result<Option<OpenDiscrepancySummary>, BillingError> {
     let (from, to) = inclusive_date_span_for_half_open_period(period_start, period_end);
     let count = repo::count_open_discrepancies_in_range(billing_db, from, to)
         .await
@@ -1120,12 +1196,30 @@ pub async fn open_discrepancy_warning_for_period(
             BillingError::Database
         })?;
     if count > 0 {
-        Ok(Some(format!(
-            "{count} open usage-reconciliation discrepancies (flagged/acknowledged) overlap period {from}..{to}"
-        )))
+        Ok(Some(OpenDiscrepancySummary { count, from, to }))
     } else {
         Ok(None)
     }
+}
+
+/// # Errors
+///
+/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+pub async fn open_discrepancy_warning_for_period(
+    billing_db: &PgPool,
+    period_start: DateTime<Utc>,
+    period_end: DateTime<Utc>,
+) -> Result<Option<String>, BillingError> {
+    Ok(
+        open_discrepancy_summary_for_period(billing_db, period_start, period_end)
+            .await?
+            .map(|summary| {
+                format!(
+                    "{} open usage-reconciliation discrepancies (flagged/acknowledged) overlap period {}..{}",
+                    summary.count, summary.from, summary.to
+                )
+            }),
+    )
 }
 
 /// 定时对账（后台 supervisor）的系统审计事件：`actor_type = system`，无操作人。
