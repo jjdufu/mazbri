@@ -26,6 +26,15 @@ fn datetime_secs_to_utc(secs: u32) -> DateTime<Utc> {
 }
 
 #[derive(Debug, Clone, clickhouse::Row, Deserialize)]
+pub struct RequestLogKeyRow {
+    /// DateTime64(9) nanoseconds
+    pub timestamp: i64,
+    pub request_id: String,
+    pub event_target: String,
+    pub attempt_order: u32,
+}
+
+#[derive(Debug, Clone, clickhouse::Row, Deserialize)]
 pub struct RequestLogRow {
     /// DateTime64(9) nanoseconds
     pub timestamp: i64,

@@ -69,6 +69,7 @@ pub(super) async fn run_request_prepare_stage(
             body_payload: args.body_payload,
             http_path: args.http_path,
             rejection_slot: args.rejection_slot,
+            timing: args.timing,
         })
         .await?;
     prepare_span.record("product_id", req.product_id.as_str());
@@ -150,6 +151,7 @@ struct DecryptPayloadArgs<'a> {
     body_payload: super::super::validation::GatewayRequestPayload,
     pub(super) http_path: &'a str,
     pub(super) rejection_slot: Option<&'a RejectionSlot>,
+    pub(super) timing: &'a mut GatewayRequestTiming,
 }
 
 async fn decrypt_and_validate_payload(
@@ -168,13 +170,14 @@ async fn decrypt_and_validate_payload(
         .decrypt_request_value(args.tenant_uuid, args.body_payload, args.http_path)
         .instrument(transport_span.clone())
         .await;
-    let (req, crypto_profile, request_was_encrypted, _crypto_timing) = match decrypted {
+    let (req, crypto_profile, request_was_encrypted, crypto_timing) = match decrypted {
         Ok(tuple) => tuple,
         Err(err) => {
             super::super::stage_log::mark_stage_span_failed(&transport_span, "transport");
             return Err(err);
         }
     };
+    args.timing.nonce_check_us = crypto_timing.nonce;
     transport_span.record("product_id", req.product_id.as_str());
     if request_was_encrypted && let Some(slot) = args.rejection_slot {
         slot.update_inner_request(req.product_id.clone(), req.method.clone(), req.path.clone());

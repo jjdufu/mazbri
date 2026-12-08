@@ -3,7 +3,8 @@ use crate::redis::config::RedisConfig;
 use crate::redis::error::{RedisError, Result};
 use crate::redis::keys::{
     billing_balance_invalidation_channel, billing_balance_key, cache_l1_invalidation_channel,
-    fallback_key, nonce_key, permission_key, rate_limit_key, tenant_idempotency_key,
+    fallback_key, nonce_bucket_key, nonce_key, permission_key, rate_limit_key, sha256_hex,
+    tenant_idempotency_key,
 };
 use futures::StreamExt;
 use redis::AsyncCommands;
@@ -11,11 +12,28 @@ use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::cluster::{ClusterClient, ClusterClientBuilder};
 use redis::cluster_async::ClusterConnection;
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 use uuid::Uuid;
+
+/// Nonce 防重放 Hash 分桶粒度（秒）：基于已验签的 `envelope.timestamp` 分桶，
+/// 避免跨窗重放的同时控制单桶大小（防止 Big-Key 删除停顿）。
+pub const NONCE_BUCKET_SECS: i64 = 60;
+
+/// 原子占坑：仅在 Hash 中插入新 field 时首次设置桶 TTL（`EXPIRE ... NX`）。
+static NONCE_BUCKET_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r"
+local added = redis.call('HSETNX', KEYS[1], ARGV[1], '1')
+if added == 1 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]), 'NX')
+end
+return added
+",
+    )
+});
 
 #[derive(Clone)]
 enum InnerConnection {
@@ -336,6 +354,11 @@ impl RedisClient {
     }
 
     #[must_use]
+    pub fn nonce_bucket_key(&self, tenant_id: Uuid, bucket_id: i64) -> String {
+        nonce_bucket_key(&self.key_prefix, tenant_id, bucket_id)
+    }
+
+    #[must_use]
     pub fn cache_key(&self, tenant_id: &str, cache_key_value: &str) -> String {
         crate::redis::keys::cache_key(&self.key_prefix, tenant_id, cache_key_value)
     }
@@ -357,6 +380,38 @@ impl RedisClient {
         let ttl_seconds = usize::saturating_from(ttl_seconds.max(1));
         let key = self.nonce_key(tenant_id, nonce);
         self.set_nx_ex(&key, b"1", ttl_seconds).await
+    }
+
+    /// 按签名时间戳 60s 分桶的原子防重放占坑（`HSETNX` + 首次 `EXPIRE ... NX`），
+    /// 绝不自动重试，避免超时重试导致假重放冲突。
+    ///
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn set_nonce_in_bucket_if_absent(
+        &self,
+        tenant_id: Uuid,
+        envelope_timestamp: i64,
+        nonce: &str,
+        ttl_seconds: i32,
+    ) -> Result<bool> {
+        let bucket_id = envelope_timestamp.div_euclid(NONCE_BUCKET_SECS);
+        let key = self.nonce_bucket_key(tenant_id, bucket_id);
+        let field = sha256_hex(nonce);
+        // 桶生命周期须覆盖最坏 ±clock_skew + 60s 桶宽，确保桶内任意时刻的合法请求不早过期。
+        let bucket_ttl = usize::saturating_from(ttl_seconds.max(1))
+            .saturating_add(usize::saturating_from(NONCE_BUCKET_SECS));
+        let added: i64 = self
+            .run_once("HSETNX NONCE", |mut conn| async move {
+                NONCE_BUCKET_SCRIPT
+                    .key(&key)
+                    .arg(&field)
+                    .arg(bucket_ttl)
+                    .invoke_async(&mut conn)
+                    .await
+            })
+            .await?;
+        Ok(added == 1)
     }
 
     #[must_use]

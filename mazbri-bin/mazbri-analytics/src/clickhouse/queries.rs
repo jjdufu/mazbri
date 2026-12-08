@@ -1,7 +1,8 @@
 use crate::error::Result;
 use crate::greptimedb::SanitizationError;
 use crate::greptimedb::{
-    RequestLogAggregationParams, RequestLogQueryParams, validate_numeric_param, validate_uuid_param,
+    EventTarget, RequestLogAggregationParams, RequestLogQueryParams, validate_numeric_param,
+    validate_uuid_param,
 };
 use chrono::{DateTime, Utc};
 use mazbri_core::call_semantics::{SQL_COUNT_FAILURES, SQL_COUNT_SUCCESSES, SQL_IS_FAILURE};
@@ -291,15 +292,184 @@ const REQUEST_LOG_SELECT_COLS: &str = "timestamp, `service`, host, instance_id, 
          status_code, duration_us, upstream_host, upstream_status_code, upstream_service_time_us, dependency_wait_us, internal_us, post_response_us, request_bytes, response_bytes, client_ip, xff, user_agent, cache_hit, fallback_used, retry_count, error_code, error_stage, response_flags, \
          error_source, retry_reasons, api_key_id, client_request_id, upstream_request_id, log_file";
 
+/// 是否可安全复用 `req_agg_1m` 预聚合表（网关视角、仅含预聚合维度、3 天保留期内且窗长 ≥ 5 分钟）。
+fn can_use_req_agg_1m(params: &RequestLogQueryParams) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    if params.event_target != Some(EventTarget::Gateway)
+        || params.latest_universe_limit.is_some()
+        || !params.filters.is_empty()
+        || params.q.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || params
+            .request_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || params
+            .trace_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || params.path.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || params
+            .route_template
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || params
+            .tenant_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || params
+            .supplier_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || params
+            .channel_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || params
+            .client_ip
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || params
+            .upstream_host
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || params.upstream_status_code.is_some()
+        || params
+            .error_stage
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || params
+            .response_flags
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || params.status_code.is_some()
+    {
+        return None;
+    }
+    let (start, end) = (params.start_time?, params.end_time?);
+    let span_secs = (end - start).num_seconds();
+    if !(300..=3 * 86_400).contains(&span_secs) {
+        return None;
+    }
+    // 超过 req_agg_1m 3 天 TTL 边界的旧窗口回落明细表。
+    if Utc::now().signed_duration_since(start).num_seconds() > 3 * 86_400 - 300 {
+        return None;
+    }
+    Some((start, end))
+}
+
+/// 满足预聚合维度条件时直接查 `req_agg_1m` 估算分页总数（毫秒级，避免全表扫 `request_logs`）。
+pub fn build_request_logs_agg_count_sql(
+    params: &RequestLogQueryParams,
+) -> Result<Option<BoundCond>> {
+    let Some((start, end)) = can_use_req_agg_1m(params) else {
+        return Ok(None);
+    };
+    let mut conds = vec![
+        BoundCond::with_binds(
+            "ts_1m >= toStartOfMinute(toDateTime(?, 'UTC'))",
+            vec![BoundValue::I64(start.timestamp())],
+        ),
+        BoundCond::with_binds(
+            "ts_1m <= toStartOfMinute(toDateTime(?, 'UTC'))",
+            vec![BoundValue::I64(end.timestamp())],
+        ),
+    ];
+    if params.errors_only {
+        conds.push(BoundCond::plain(
+            "NOT (status_class IN ('2xx', '3xx') AND error_code = '')",
+        ));
+    }
+    push_eq_cond(&mut conds, "tenant_code", params.tenant_code.as_deref())?;
+    push_eq_cond(&mut conds, "product_id", params.product_id.as_deref())?;
+    push_eq_cond(&mut conds, "supplier_code", params.supplier_code.as_deref())?;
+    push_eq_cond(&mut conds, "channel_code", params.channel_code.as_deref())?;
+    push_eq_cond(&mut conds, "error_code", params.error_code.as_deref())?;
+    let where_clause = build_where_clause(&conds);
+    Ok(Some(BoundCond {
+        sql: format!(
+            "SELECT toUInt64(countMerge(c)) AS total FROM req_agg_1m{}",
+            where_clause.sql
+        ),
+        binds: where_clause.binds,
+    }))
+}
+
 #[must_use]
 pub fn build_request_logs_count_sql(where_clause: &BoundCond) -> BoundCond {
     BoundCond {
         sql: format!(
-            "SELECT toUInt64(count()) AS total FROM request_logs FINAL{}",
+            "SELECT toUInt64(count()) AS total FROM request_logs{}",
             where_clause.sql
         ),
         binds: where_clause.binds.clone(),
     }
+}
+
+/// 两阶段延迟物化 Phase 1：仅扫描 4 个轻量键列按时间倒序定位目标页，避免全表物化 48 列超时。
+pub fn build_request_logs_keys_sql(
+    where_clause: &BoundCond,
+    limit: usize,
+    offset: usize,
+) -> Result<BoundCond> {
+    let limit = validate_numeric_param(i64::saturating_from(limit), 20_000)?;
+    let offset = validate_numeric_param(i64::saturating_from(offset), 1_000_000)?;
+    let mut binds = where_clause.binds.clone();
+    binds.push(BoundValue::I64(limit));
+    binds.push(BoundValue::I64(offset));
+    Ok(BoundCond {
+        sql: format!(
+            "SELECT timestamp, request_id, event_target, attempt_order \
+             FROM request_logs{} ORDER BY timestamp DESC LIMIT ? OFFSET ?",
+            where_clause.sql
+        ),
+        binds,
+    })
+}
+
+/// 两阶段延迟物化 Phase 2：按命中的 `request_id` 集合 + 紧缩时间窗回表拉全 48 列（命中 `bloom_filter` + minmax）。
+pub fn build_request_logs_by_keys_sql(
+    min_ts: &DateTime<Utc>,
+    max_ts: &DateTime<Utc>,
+    event_target: Option<EventTarget>,
+    request_ids: &[String],
+) -> Result<BoundCond> {
+    if request_ids.is_empty() {
+        return Err(SanitizationError("request_ids cannot be empty".to_string()).into());
+    }
+    let mut conds = vec![
+        BoundCond::with_binds(
+            "timestamp >= toDateTime64(?, 9, 'UTC')",
+            vec![BoundValue::Str(format_utc_ns(min_ts))],
+        ),
+        BoundCond::with_binds(
+            "timestamp <= toDateTime64(?, 9, 'UTC')",
+            vec![BoundValue::Str(format_utc_ns(max_ts))],
+        ),
+    ];
+    if let Some(target) = event_target {
+        conds.push(BoundCond::with_binds(
+            "event_target = ?",
+            vec![BoundValue::Str(target.as_str().to_string())],
+        ));
+    }
+    let placeholders = vec!["?"; request_ids.len()].join(", ");
+    let mut id_binds = Vec::with_capacity(request_ids.len());
+    for id in request_ids {
+        let clean = validate_bound_scalar("request_id", id)?;
+        id_binds.push(BoundValue::Str(clean.to_string()));
+    }
+    conds.push(BoundCond::with_binds(
+        format!("request_id IN ({placeholders})"),
+        id_binds,
+    ));
+    let where_clause = build_where_clause(&conds);
+    Ok(BoundCond {
+        sql: format!(
+            "SELECT {REQUEST_LOG_SELECT_COLS} \
+             FROM request_logs{} ORDER BY timestamp DESC",
+            where_clause.sql
+        ),
+        binds: where_clause.binds,
+    })
 }
 
 pub fn build_request_logs_data_sql(
@@ -315,7 +485,7 @@ pub fn build_request_logs_data_sql(
     Ok(BoundCond {
         sql: format!(
             "SELECT {REQUEST_LOG_SELECT_COLS} \
-             FROM request_logs FINAL{} ORDER BY timestamp DESC LIMIT ? OFFSET ?",
+             FROM request_logs{} ORDER BY timestamp DESC LIMIT ? OFFSET ?",
             where_clause.sql
         ),
         binds,
@@ -336,7 +506,7 @@ pub fn build_request_logs_latest_universe_count_sql(
         sql: format!(
             "SELECT toUInt64(count()) AS total FROM (\
                 SELECT {REQUEST_LOG_SELECT_COLS} \
-                FROM request_logs FINAL{} \
+                FROM request_logs{} \
                 ORDER BY timestamp DESC LIMIT ?\
              ) AS latest_universe{}",
             universe_where.sql, outer_where.sql
@@ -364,7 +534,7 @@ pub fn build_request_logs_latest_universe_data_sql(
         sql: format!(
             "SELECT {REQUEST_LOG_SELECT_COLS} FROM (\
                 SELECT {REQUEST_LOG_SELECT_COLS} \
-                FROM request_logs FINAL{} \
+                FROM request_logs{} \
                 ORDER BY timestamp DESC LIMIT ?\
              ) AS latest_universe{} \
              ORDER BY timestamp DESC LIMIT ? OFFSET ?",
@@ -374,7 +544,7 @@ pub fn build_request_logs_latest_universe_data_sql(
     })
 }
 
-/// 调用量与错误随时间分布：与明细列表共用同一组过滤条件，保证框选区间计数一致。
+/// 调用量与错误随时间分布：与明细列表共用同一组过滤条件，去全表 `FINAL` 并用 `quantileTDigest` 降低延迟。
 #[must_use]
 pub fn build_request_logs_histogram_sql(
     where_clause: &BoundCond,
@@ -390,9 +560,9 @@ pub fn build_request_logs_histogram_sql(
             "SELECT toUnixTimestamp({ts_bucket}) AS ts, \
              toUInt64(count()) AS calls, \
              toUInt64({SQL_COUNT_FAILURES}) AS errors, \
-             ifNotFinite(AVG(duration_us), 0) AS avg_duration_us, \
-             ifNotFinite(quantile(0.95)(duration_us), 0) AS p95_duration_us \
-             FROM request_logs FINAL{} GROUP BY ts ORDER BY ts",
+             ifNotFinite(toFloat64(AVG(duration_us)), 0) AS avg_duration_us, \
+             ifNotFinite(toFloat64(quantileTDigest(0.95)(duration_us)), 0) AS p95_duration_us \
+             FROM request_logs{} GROUP BY ts ORDER BY ts",
             where_clause.sql
         ),
         binds: where_clause.binds.clone(),
@@ -854,17 +1024,15 @@ mod call_search_sql_tests {
         assert!(
             bound
                 .sql
-                .contains("ifNotFinite(AVG(duration_us), 0) AS avg_duration_us")
+                .contains("ifNotFinite(toFloat64(AVG(duration_us)), 0) AS avg_duration_us")
         );
+        assert!(bound.sql.contains(
+            "ifNotFinite(toFloat64(quantileTDigest(0.95)(duration_us)), 0) AS p95_duration_us"
+        ));
         assert!(
             bound
                 .sql
-                .contains("ifNotFinite(quantile(0.95)(duration_us), 0) AS p95_duration_us")
-        );
-        assert!(
-            bound
-                .sql
-                .contains("FROM request_logs FINAL WHERE event_target = ? GROUP BY ts")
+                .contains("FROM request_logs WHERE event_target = ? GROUP BY ts")
         );
     }
 

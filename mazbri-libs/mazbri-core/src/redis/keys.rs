@@ -26,6 +26,14 @@ pub fn nonce_key(prefix: &str, tenant_id: Uuid, nonce: &str) -> String {
     )
 }
 
+/// 按租户与签名时间戳分桶的防重放 Hash 键（每桶 60 秒），将百万级顶层 key 折叠为数百个 Hash。
+#[must_use]
+pub fn nonce_bucket_key(prefix: &str, tenant_id: Uuid, bucket_id: i64) -> String {
+    let tenant = tenant_id.to_string();
+    let bucket = bucket_id.to_string();
+    redis_key(prefix, "crypto:nonce_b", &[&tenant, &bucket])
+}
+
 #[must_use]
 pub fn cache_key(prefix: &str, tenant_id: &str, cache_key: &str) -> String {
     let cache_key_hash = sha256_hex(cache_key);
@@ -119,6 +127,10 @@ mod tests {
         assert_eq!(
             billing_balance_key("mazbri", t1),
             format!("mazbri:billing:bal:{t1}")
+        );
+        assert_eq!(
+            nonce_bucket_key("mazbri", t1, 29_945_000),
+            format!("mazbri:crypto:nonce_b:{t1}:29945000")
         );
     }
 }

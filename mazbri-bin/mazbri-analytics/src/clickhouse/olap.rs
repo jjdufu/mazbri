@@ -3,7 +3,7 @@
 
 use super::client::ClickHouseClient;
 use crate::error::{AnalyticsError, Result};
-use mazbri_core::call_semantics::{SQL_COUNT_SUCCESSES, SQL_IS_FAILURE, SQL_NORM_ERROR_CODE};
+use mazbri_core::call_semantics::{SQL_IS_FAILURE, SQL_NORM_ERROR_CODE};
 use serde::{Deserialize, Serialize};
 
 /// 直扫 `request_logs FINAL` 明细模板的进程级最大并发数（超载立即返 429）。
@@ -397,6 +397,13 @@ impl ExemplarMetric {
         match self {
             Self::DurationUs => "duration_us",
             Self::UpstreamServiceTimeUs => "upstream_service_time_us",
+        }
+    }
+
+    fn agg_quantile_col(self) -> &'static str {
+        match self {
+            Self::DurationUs => "duration_q",
+            Self::UpstreamServiceTimeUs => "upstream_q",
         }
     }
 }
@@ -1055,25 +1062,28 @@ fn latency_heatmap_sql(p: &TrendParams, binds: &mut Vec<String>) -> String {
     )
 }
 
-/// 同一窗口、同一组维度先算 P99，再取指标 ≥ P99 且带 `trace_id` 的请求。
+/// 同一窗口、同一组维度先从 `req_agg_1m` 拿 P99 阈值，再从 `request_logs` 取指标 ≥ P99 且带 `trace_id` 的请求。
 fn exemplar_traces_sql(p: &ExemplarParams, binds: &mut Vec<String>) -> String {
     let column = p.metric.column();
+    let q_col = p.metric.agg_quantile_col();
     let half = p.window_secs.unwrap_or(60);
     let limit = clamp_limit(p.limit, 20);
-    let win = format!(
-        "timestamp >= toDateTime({from}, 'UTC') AND timestamp < toDateTime({to}, 'UTC')",
-        from = p.ts.saturating_sub(half),
-        to = p.ts.saturating_add(half),
+    let from = p.ts.saturating_sub(half);
+    let to = p.ts.saturating_add(half);
+    let agg_win = format!(
+        "ts_1m >= toStartOfMinute(toDateTime({from}, 'UTC')) AND ts_1m <= toStartOfMinute(toDateTime({to}, 'UTC'))"
     );
+    let win =
+        format!("timestamp >= toDateTime({from}, 'UTC') AND timestamp < toDateTime({to}, 'UTC')");
     let filters_inner = filter_clause(&p.filters, binds);
     let filters_outer = filter_clause(&p.filters, binds);
     format!(
-        "WITH (SELECT quantileTDigest(0.99)({column}) FROM request_logs FINAL \
-           WHERE event_target = 'gateway' AND {win}{filters_inner}) AS p99 \
+        "WITH (SELECT quantilesTDigestMerge(0.5, 0.95, 0.99)({q_col})[3] FROM req_agg_1m \
+           WHERE {agg_win}{filters_inner}) AS p99 \
          SELECT toUInt32(toUnixTimestamp(timestamp)) AS ts, trace_id, request_id, \
-         toUInt64({column}) AS value_us, toFloat64(ifNull(p99, 0)) AS p99_us FROM request_logs FINAL \
+         toUInt64({column}) AS value_us, toFloat64(ifNull(p99, 0)) AS p99_us FROM request_logs \
          WHERE event_target = 'gateway' AND {win}{filters_outer} \
-           AND trace_id != '' AND {column} >= p99 \
+           AND trace_id != '' AND {column} >= ifNull(p99, 0) \
          ORDER BY {column} DESC LIMIT {limit}"
     )
 }
@@ -1095,13 +1105,16 @@ fn slow_requests_sql(p: &SlowRequestsParams, binds: &mut Vec<String>) -> String 
              ORDER BY duration_us DESC LIMIT {limit}"
         );
     }
+    let src = w.agg_source();
+    let agg_win = window_clause(w, src.ts(), binds);
+    let filters_agg = filter_clause(&p.filters, binds);
     let win_r = window_clause(w, "timestamp", binds);
     let filters_outer = filter_clause(&p.filters, binds);
     format!(
         "WITH thr AS ( \
-           SELECT product_id, quantileTDigest(0.99)(duration_us) * 2 AS min_us \
-           FROM request_logs FINAL \
-           WHERE event_target = 'gateway' AND {win}{filters} \
+           SELECT product_id, quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[3] * 2 AS min_us \
+           FROM {table} \
+           WHERE {agg_win}{filters_agg} \
            GROUP BY product_id \
          ) \
          SELECT toUInt32(toUnixTimestamp(r.timestamp)) AS ts, r.request_id AS request_id, \
@@ -1115,7 +1128,8 @@ fn slow_requests_sql(p: &SlowRequestsParams, binds: &mut Vec<String>) -> String 
            WHERE event_target = 'gateway' AND {win_r}{filters_outer} \
          ) AS r INNER JOIN thr ON r.product_id = thr.product_id \
          WHERE r.duration_us >= thr.min_us \
-         ORDER BY r.duration_us DESC LIMIT {limit}"
+         ORDER BY r.duration_us DESC LIMIT {limit}",
+        table = src.table(),
     )
 }
 
@@ -1292,20 +1306,20 @@ fn product_rank_sql(p: &ProductRankParams, binds: &mut Vec<String>) -> String {
         ProductRankMetric::Cost => "cost DESC",
     };
     let limit = clamp_limit(p.limit, 20);
-    // 当前窗读去重明细表（`request_logs FINAL`）以复用 `call_semantics::SQL_IS_FAILURE` SSOT；
-    // 环比前窗读 `req_agg_1m`（≤24h）或 `req_agg_1h`（>24h，保留 2 年以覆盖 30d 环比）。
+    // 当前窗与环比前窗统一走预聚合表（≤24h 用 req_agg_1m，>24h 用 req_agg_1h），
+    // 避免首页产品排行扫全表 request_logs FINAL 耗时 5s+。
     let src = w.agg_source();
-    let cur_win = window_clause(w, "timestamp", binds);
+    let cur_win = window_clause(w, src.ts(), binds);
     let prev_win = window_clause(prev, src.ts(), binds);
     format!(
         "WITH cur AS ( \
            SELECT product_id, \
-             toUInt64(count()) AS req_count, \
-             toFloat64(countIf({SQL_IS_FAILURE})) AS err_count, \
-             toFloat64(quantileTDigest(0.95)(duration_us)) / 1000.0 AS p95, \
-             toFloat64(sum(cost)) AS cost \
-           FROM request_logs FINAL \
-           WHERE event_target = 'gateway' AND product_id != '' AND {cur_win} \
+             toUInt64(countMerge(c)) AS req_count, \
+             toFloat64(countMergeIf(c, NOT (status_class IN ('2xx', '3xx') AND error_code = ''))) AS err_count, \
+             toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[2]) / 1000.0 AS p95, \
+             toFloat64(sumMerge(cost)) AS cost \
+           FROM {table} \
+           WHERE product_id != '' AND {cur_win} \
            GROUP BY product_id \
          ), \
          prev AS ( \
@@ -1375,27 +1389,17 @@ fn tenant_overview_sql(p: &TenantScopedParams, binds: &mut Vec<String>) -> Strin
         start: p.start,
         end: p.end,
     };
-    if w.duration_secs() > 86_400 {
-        let win = window_clause(w, "ts_1h", binds);
-        binds.push(p.tenant_code.trim().to_string());
-        return format!(
-            "SELECT tenant_code, toUInt64(countMerge(c)) AS calls, \
-             100 * toFloat64(countMergeIf(c, status_class IN ('2xx', '3xx') AND error_code = '')) / greatest(toFloat64(countMerge(c)), 1) AS success_rate, \
-             toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[2]) / 1000.0 AS p95_ms, \
-             toString(sumMerge(cost)) AS cost \
-             FROM req_agg_1h WHERE {win} AND tenant_code = ? \
-             GROUP BY tenant_code"
-        );
-    }
-    let win = window_clause(w, "timestamp", binds);
+    let src = w.agg_source();
+    let win = window_clause(w, src.ts(), binds);
     binds.push(p.tenant_code.trim().to_string());
     format!(
-        "SELECT tenant_code, count() AS calls, \
-         100 * toFloat64({SQL_COUNT_SUCCESSES}) / greatest(toFloat64(count()), 1) AS success_rate, \
-         toFloat64(quantileTDigest(0.95)(duration_us)) / 1000.0 AS p95_ms, \
-         toString(sum(cost)) AS cost \
-         FROM request_logs FINAL WHERE event_target = 'gateway' AND {win} AND tenant_code = ? \
-         GROUP BY tenant_code"
+        "SELECT tenant_code, toUInt64(countMerge(c)) AS calls, \
+         100 * toFloat64(countMergeIf(c, status_class IN ('2xx', '3xx') AND error_code = '')) / greatest(toFloat64(countMerge(c)), 1) AS success_rate, \
+         toFloat64(quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[2]) / 1000.0 AS p95_ms, \
+         toString(sumMerge(cost)) AS cost \
+         FROM {table} WHERE {win} AND tenant_code = ? \
+         GROUP BY tenant_code",
+        table = src.table(),
     )
 }
 
@@ -1405,24 +1409,16 @@ fn tenant_errors_sql(p: &TenantScopedParams, binds: &mut Vec<String>) -> String 
         end: p.end,
     };
     let limit = clamp_limit(p.limit, 50);
-    if w.duration_secs() > 86_400 {
-        let win = window_clause(w, "ts_1h", binds);
-        binds.push(p.tenant_code.trim().to_string());
-        return format!(
-            "SELECT if(error_code = '', 'UNKNOWN', error_code) AS error_code, \
-             toUInt64(countMerge(c)) AS count \
-             FROM req_agg_1h WHERE {win} AND tenant_code = ? \
-             AND NOT (status_class IN ('2xx', '3xx') AND error_code = '') \
-             GROUP BY error_code ORDER BY count DESC LIMIT {limit}"
-        );
-    }
-    let win = window_clause(w, "timestamp", binds);
+    let src = w.agg_source();
+    let win = window_clause(w, src.ts(), binds);
     binds.push(p.tenant_code.trim().to_string());
     format!(
-        "SELECT {SQL_NORM_ERROR_CODE} AS error_code, count() AS count \
-         FROM request_logs FINAL WHERE event_target = 'gateway' AND {win} AND tenant_code = ? \
-         AND {SQL_IS_FAILURE} \
-         GROUP BY error_code ORDER BY count DESC LIMIT {limit}"
+        "SELECT if(error_code = '', 'UNKNOWN', error_code) AS error_code, \
+         toUInt64(countMerge(c)) AS count \
+         FROM {table} WHERE {win} AND tenant_code = ? \
+         AND NOT (status_class IN ('2xx', '3xx') AND error_code = '') \
+         GROUP BY error_code ORDER BY count DESC LIMIT {limit}",
+        table = src.table(),
     )
 }
 
@@ -1594,9 +1590,13 @@ mod tests {
                 .expect("valid");
         q.validate().expect("valid params");
         let sql = q.sql();
-        assert!(sql.text.contains("quantileTDigest(0.99)(duration_us)"));
+        assert!(
+            sql.text
+                .contains("quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[3]")
+        );
+        assert!(sql.text.contains("FROM req_agg_1m"));
         assert!(sql.text.contains("toDateTime(1699999940, 'UTC')"));
-        assert!(sql.text.contains("duration_us >= p99"));
+        assert!(sql.text.contains("duration_us >= ifNull(p99, 0)"));
         assert_eq!(sql.binds, vec!["p1".to_string(), "p1".to_string()]);
         let wide = parse(
             r#"{"template":"exemplar_traces","params":{"ts":1700000000,"window_secs":7200}}"#,
@@ -1739,7 +1739,8 @@ mod tests {
         .expect("valid");
         let sql = q.sql().text;
         assert!(sql.contains("trace_id"));
-        assert!(sql.contains("quantileTDigest(0.99)"));
+        assert!(sql.contains("quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[3]"));
+        assert!(sql.contains("FROM req_agg_1m"));
         let fixed = parse(&format!(
             r#"{{"template":"slow_requests","params":{{{},"min_duration_us":500000}}}}"#,
             win(H1)
@@ -1828,9 +1829,11 @@ mod tests {
         let sql = q.sql();
         assert!(sql.text.contains("error_rate"));
         assert!(sql.text.contains("prev_req_count"));
-        assert!(sql.text.contains("FROM request_logs FINAL"));
-        assert!(sql.text.contains(SQL_IS_FAILURE));
-        assert!(sql.text.contains("FROM req_agg_1m"), "≤24h 前窗用分钟聚合");
+        assert!(!sql.text.contains("FROM request_logs"));
+        assert!(
+            sql.text.contains("FROM req_agg_1m"),
+            "≤24h 当前与前窗均走分钟聚合"
+        );
         assert!(sql.text.contains("WHERE cur.req_count > 0"));
         assert_eq!(sql.binds.len(), 4);
     }
@@ -1844,7 +1847,7 @@ mod tests {
         .expect("ok");
         assert!(q.validate().is_ok());
         let sql = q.sql().text;
-        assert!(sql.contains("FROM request_logs FINAL"));
+        assert!(!sql.contains("FROM request_logs"));
         assert!(sql.contains("FROM req_agg_1h"));
         assert!(!sql.contains("ts_1m"));
     }
@@ -1860,7 +1863,6 @@ mod tests {
                 r#"{{"template":"latency_heatmap","params":{{{}}}}}"#,
                 win(H1)
             ),
-            r#"{"template":"exemplar_traces","params":{"ts":1700000000}}"#.to_string(),
             format!(r#"{{"template":"slow_requests","params":{{{}}}}}"#, win(H1)),
             format!(
                 r#"{{"template":"slow_requests","params":{{{},"min_duration_us":200000}}}}"#,
@@ -1885,15 +1887,6 @@ mod tests {
                 win(H1)
             ),
             format!(r#"{{"template":"quota_top","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"product_rank","params":{{{}}}}}"#, win(H1)),
-            format!(
-                r#"{{"template":"tenant_overview","params":{{"tenant_code":"acme",{}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"tenant_errors","params":{{"tenant_code":"acme",{}}}}}"#,
-                win(H1)
-            ),
             format!(
                 r#"{{"template":"response_cache_hit","params":{{{}}}}}"#,
                 win(H1)

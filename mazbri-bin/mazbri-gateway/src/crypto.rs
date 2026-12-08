@@ -19,7 +19,6 @@ use prometheus::{CounterVec, HistogramOpts, HistogramVec};
 use serde::Deserialize;
 use sqlx::PgPool;
 use std::collections::HashSet;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
@@ -905,17 +904,21 @@ impl TenantCryptoState {
     ) -> Result<(), ProxyError> {
         let started_at = Instant::now();
         let effective_ttl = effective_nonce_ttl_seconds(ttl_seconds, clock_skew_seconds);
-        let inserted = retry_once("SET NX EX", || async {
-            self.redis
-                .set_nonce_if_absent(tenant_id, &envelope.nonce, effective_ttl)
-                .await
-                .map_err(|error| {
-                    ProxyError::InternalError(format!("nonce redis operation failed: {error}"))
-                })
-        })
-        .await;
+        // 绝不对非幂等的 nonce 占坑命令做客户端盲目重试：超时后重试会把首次已成功的写入误判为 409 重放。
+        let result = self
+            .redis
+            .set_nonce_in_bucket_if_absent(
+                tenant_id,
+                envelope.timestamp,
+                &envelope.nonce,
+                effective_ttl,
+            )
+            .await;
         timing.nonce = mazbri_core::num::micros_u64(started_at.elapsed());
-        let inserted = inserted?;
+        let inserted = result.map_err(|error| {
+            warn!(%tenant_id, error = %error, "nonce redis operation failed");
+            ProxyError::ServiceUnavailable("nonce verification temporarily unavailable".to_string())
+        })?;
         if !inserted {
             return Err(ProxyError::Conflict(
                 "Duplicate encrypted request".to_string(),
@@ -994,22 +997,6 @@ fn record_crypto_maintenance(task: &'static str, result: &'static str, duration:
     GATEWAY_CRYPTO_MAINTENANCE_SECONDS
         .with_label_values(&[task, result])
         .observe(duration.as_secs_f64());
-}
-
-async fn retry_once<T, E, F, Fut>(op: &'static str, mut f: F) -> Result<T, E>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T, E>>,
-    E: std::fmt::Display,
-{
-    match f().await {
-        Ok(value) => Ok(value),
-        Err(first_error) => {
-            warn!(op = op, error = %first_error, "Redis operation failed; retrying once");
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            f().await
-        }
-    }
 }
 
 fn effective_nonce_ttl_seconds(ttl_seconds: i32, clock_skew_seconds: i32) -> i32 {

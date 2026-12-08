@@ -2,12 +2,13 @@ use super::client::ClickHouseClient;
 use super::queries::{
     build_aggregation_by_route_sql, build_aggregation_by_status_sql, build_aggregation_by_time_sql,
     build_aggregation_conditions, build_aggregation_summary_sql, build_request_log_conditions,
-    build_request_logs_count_sql, build_request_logs_data_sql, build_where_clause,
+    build_request_logs_agg_count_sql, build_request_logs_by_keys_sql, build_request_logs_count_sql,
+    build_request_logs_data_sql, build_request_logs_keys_sql, build_where_clause,
     get_time_bucket_expression,
 };
 use super::types::{
-    CallHistogramRow, GroupedCountRow, RequestLogRow, StageLogEntry, SummaryRow, TimeBucketRow,
-    TraceStageSpanRow, datetime64_ns_to_utc,
+    CallHistogramRow, GroupedCountRow, RequestLogKeyRow, RequestLogRow, StageLogEntry, SummaryRow,
+    TimeBucketRow, TraceStageSpanRow, datetime64_ns_to_utc,
 };
 use crate::error::Result;
 use crate::greptimedb::{
@@ -15,7 +16,7 @@ use crate::greptimedb::{
     RequestLogQueryResult,
 };
 use mazbri_core::list_query::BoundCond;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MAX_RAW_FALLBACK_QUERIES: usize = 4;
 
@@ -58,7 +59,7 @@ impl ClickHouseClient {
         &self,
         params: &RequestLogQueryParams,
     ) -> Result<RequestLogQueryResult> {
-        let (count_sql, data_sql) = if let Some(universe_limit) = params.latest_universe_limit {
+        if let Some(universe_limit) = params.latest_universe_limit {
             // Latest-N: event-target scope → top N by time → then apply search/filters (without time bounds).
             let scope_conds =
                 crate::clickhouse::queries::build_request_log_scope_conditions(params);
@@ -66,35 +67,126 @@ impl ClickHouseClient {
                 crate::clickhouse::queries::build_request_log_filter_conditions(params, false)?;
             let universe_where = build_where_clause(&scope_conds);
             let outer_where = build_where_clause(&filter_conds);
-            (
+            let count_sql =
                 crate::clickhouse::queries::build_request_logs_latest_universe_count_sql(
                     &universe_where,
                     &outer_where,
                     universe_limit,
-                )?,
-                crate::clickhouse::queries::build_request_logs_latest_universe_data_sql(
-                    &universe_where,
-                    &outer_where,
-                    universe_limit,
-                    params.limit,
-                    params.offset,
-                )?,
-            )
-        } else {
-            let conditions = build_request_log_conditions(params)?;
-            let where_clause = build_where_clause(&conditions);
-            (
-                build_request_logs_count_sql(&where_clause),
-                build_request_logs_data_sql(&where_clause, params.limit, params.offset)?,
-            )
+                )?;
+            let data_sql = crate::clickhouse::queries::build_request_logs_latest_universe_data_sql(
+                &universe_where,
+                &outer_where,
+                universe_limit,
+                params.limit,
+                params.offset,
+            )?;
+            let (total, rows) = tokio::try_join!(
+                self.execute_count_query_inner(&count_sql),
+                self.execute_bound_query::<RequestLogRow>(&data_sql.sql, &data_sql.binds),
+            )?;
+            let logs = dedup_request_log_rows(rows, params.limit);
+            tracing::debug!("Queried {} request logs (total: {})", logs.len(), total);
+            return Ok(RequestLogQueryResult { logs, total });
+        }
+
+        let conditions = build_request_log_conditions(params)?;
+        let where_clause = build_where_clause(&conditions);
+        let count_sql = match build_request_logs_agg_count_sql(params)? {
+            Some(agg) => agg,
+            None => build_request_logs_count_sql(&where_clause),
         };
-        let total = self.execute_count_query_inner(&count_sql).await?;
-        let rows = self
-            .execute_bound_query::<RequestLogRow>(&data_sql.sql, &data_sql.binds)
-            .await?;
-        let logs: Vec<RequestLogEntry> = rows.into_iter().map(Into::into).collect();
+        let key_fetch_limit = params.limit.saturating_add(16).min(20_000);
+        let keys_sql = build_request_logs_keys_sql(&where_clause, key_fetch_limit, params.offset)?;
+
+        // Phase 1: 并行查总数与轻量 4 列分页键（避免全表 FINAL + 48 列排序 30s 超时）。
+        let (total, raw_keys) = tokio::try_join!(
+            self.execute_count_query_inner(&count_sql),
+            self.execute_bound_query::<RequestLogKeyRow>(&keys_sql.sql, &keys_sql.binds),
+        )?;
+
+        let mut seen_keys = HashSet::with_capacity(params.limit);
+        let mut keys: Vec<RequestLogKeyRow> = Vec::with_capacity(params.limit);
+        for key in raw_keys {
+            let identity = (
+                key.timestamp,
+                key.request_id.clone(),
+                key.event_target.clone(),
+                key.attempt_order,
+            );
+            if seen_keys.insert(identity) {
+                keys.push(key);
+                if keys.len() >= params.limit {
+                    break;
+                }
+            }
+        }
+        if keys.is_empty() {
+            return Ok(RequestLogQueryResult {
+                logs: Vec::new(),
+                total,
+            });
+        }
+
+        // Phase 2: 按命中的 request_id + 紧缩时间窗回表拉全 48 列（命中 idx_request_id + idx_ts）。
+        let logs = if keys.iter().all(|k| !k.request_id.is_empty()) {
+            self.hydrate_request_logs_by_keys(params.event_target, keys)
+                .await?
+        } else {
+            let data_sql = build_request_logs_data_sql(&where_clause, params.limit, params.offset)?;
+            let rows = self
+                .execute_bound_query::<RequestLogRow>(&data_sql.sql, &data_sql.binds)
+                .await?;
+            dedup_request_log_rows(rows, params.limit)
+        };
         tracing::debug!("Queried {} request logs (total: {})", logs.len(), total);
         Ok(RequestLogQueryResult { logs, total })
+    }
+
+    async fn hydrate_request_logs_by_keys(
+        &self,
+        event_target: Option<crate::greptimedb::EventTarget>,
+        keys: Vec<RequestLogKeyRow>,
+    ) -> Result<Vec<RequestLogEntry>> {
+        let min_ts_ns = keys.iter().map(|k| k.timestamp).min().unwrap_or(0);
+        let max_ts_ns = keys.iter().map(|k| k.timestamp).max().unwrap_or(min_ts_ns);
+        let min_ts = datetime64_ns_to_utc(min_ts_ns);
+        let max_ts = datetime64_ns_to_utc(max_ts_ns);
+        let mut unique_ids = Vec::with_capacity(keys.len());
+        let mut id_seen = HashSet::with_capacity(keys.len());
+        for key in &keys {
+            if id_seen.insert(key.request_id.as_str()) {
+                unique_ids.push(key.request_id.clone());
+            }
+        }
+        let by_keys_sql =
+            build_request_logs_by_keys_sql(&min_ts, &max_ts, event_target, &unique_ids)?;
+        let hydrated = self
+            .execute_bound_query::<RequestLogRow>(&by_keys_sql.sql, &by_keys_sql.binds)
+            .await?;
+        let mut by_identity: HashMap<(i64, String, String, u32), RequestLogRow> =
+            HashMap::with_capacity(hydrated.len());
+        for row in hydrated {
+            let id = (
+                row.timestamp,
+                row.request_id.clone(),
+                row.event_target.clone(),
+                row.attempt_order,
+            );
+            by_identity.entry(id).or_insert(row);
+        }
+        let mut ordered = Vec::with_capacity(keys.len());
+        for key in keys {
+            let id = (
+                key.timestamp,
+                key.request_id,
+                key.event_target,
+                key.attempt_order,
+            );
+            if let Some(row) = by_identity.remove(&id) {
+                ordered.push(RequestLogEntry::from(row));
+            }
+        }
+        Ok(ordered)
     }
 
     /// 调用量与错误随时间分布（过滤条件与 [`Self::query_request_logs`] 区间模式一致）。
@@ -304,6 +396,26 @@ impl ClickHouseClient {
         }
         Ok(result)
     }
+}
+
+fn dedup_request_log_rows(rows: Vec<RequestLogRow>, limit: usize) -> Vec<RequestLogEntry> {
+    let mut seen = HashSet::with_capacity(rows.len().min(limit));
+    let mut logs = Vec::with_capacity(rows.len().min(limit));
+    for row in rows {
+        let id = (
+            row.timestamp,
+            row.request_id.clone(),
+            row.event_target.clone(),
+            row.attempt_order,
+        );
+        if seen.insert(id) {
+            logs.push(RequestLogEntry::from(row));
+            if logs.len() >= limit {
+                break;
+            }
+        }
+    }
+    logs
 }
 
 fn assemble_aggregation(

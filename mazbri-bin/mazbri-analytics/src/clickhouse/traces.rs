@@ -378,17 +378,12 @@ fn search_where_and_having(f: &TraceSearchFilter) -> (String, String, Vec<BoundV
         binds.push(BoundValue::I64(f.end));
         binds.push(BoundValue::Str(service.clone()));
     }
-    if f.exclude_internal {
+    if f.errors_only {
         conds.push(format!(
-            "trace_id NOT IN (\
-             SELECT trace_id FROM {TRACE_TABLE} \
+            "trace_id IN (\
+             SELECT DISTINCT trace_id FROM {TRACE_TABLE} \
              WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
-               AND (\
-                 (service_name IN ('mazbri-mgmt', 'mazbri-cert') AND span_name = 'request') \
-                 OR startsWith(span_name, 'billing.') \
-                 OR startsWith(http_path, '/api/v1/mgmt/') \
-                 OR http_path IN ('/health', '/ready', '/metrics', '/nodes/heartbeat')\
-               )\
+               AND status_code = '{STATUS_ERROR}'\
              )"
         ));
         binds.push(BoundValue::I64(f.start));
@@ -396,6 +391,17 @@ fn search_where_and_having(f: &TraceSearchFilter) -> (String, String, Vec<BoundV
     }
 
     let mut having = Vec::new();
+    if f.exclude_internal {
+        having.push(
+            "countIf(\
+                 (service_name IN ('mazbri-mgmt', 'mazbri-cert') AND span_name = 'request') \
+                 OR startsWith(span_name, 'billing.') \
+                 OR startsWith(http_path, '/api/v1/mgmt/') \
+                 OR http_path IN ('/health', '/ready', '/metrics', '/nodes/heartbeat')\
+             ) = 0"
+                .to_string(),
+        );
+    }
     if let Some(min) = f.min_duration_ms {
         having.push(format!("{DURATION_EXPR} >= ?"));
         let ns = i64::try_from(min.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
@@ -536,9 +542,13 @@ pub fn build_linked_from_bound(trace_id: &str, start_s: i64) -> BoundCond {
     )
 }
 
-/// 时间窗内出现过的服务名（按 span 数降序）。
+/// 服务下拉列表探测窗口上限（秒）：限制扫描量，避免 1h+ 全采扫描上亿 span 耗时 10s+。
+const SERVICE_LIST_MAX_PROBE_SECS: i64 = 300;
+
+/// 时间窗内出现过的服务名（按 span 数降序；探测窗封顶最近 5 分钟防全表扫上亿 span）。
 #[must_use]
 pub fn build_services_bound(start: i64, end: i64) -> BoundCond {
+    let probe_start = start.max(end.saturating_sub(SERVICE_LIST_MAX_PROBE_SECS));
     BoundCond::with_binds(
         format!(
             "SELECT service_name, count() AS span_count \
@@ -548,7 +558,7 @@ pub fn build_services_bound(start: i64, end: i64) -> BoundCond {
              GROUP BY service_name \
              ORDER BY span_count DESC, service_name ASC"
         ),
-        vec![BoundValue::I64(start), BoundValue::I64(end)],
+        vec![BoundValue::I64(probe_start), BoundValue::I64(end)],
     )
 }
 
