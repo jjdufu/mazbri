@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.10](https://github.com/jjdufu/mazbri/compare/v0.7.9...v0.7.10) (2026-12-08)
+
+
+### Bug Fixes
+
+* **gateway,core,analytics:** 修复防重放重试误判 409 与高吞吐查询超时，折叠 nonce 桶并提速分析链路 ([6896d22](https://github.com/jjdufu/mazbri/commit/6896d2263a239eb3695f6c385525b1655dbcb984))
+
 ## [0.7.9](https://github.com/jjdufu/mazbri/compare/v0.7.8...v0.7.9) (2026-12-07)
 
 
