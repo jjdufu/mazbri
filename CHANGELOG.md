@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.16](https://github.com/jjdufu/mazbri/compare/v0.7.15...v0.7.16) (2026-12-09)
+
+
+### Performance Improvements
+
+* **core,gateway,billing,mgmt,analytics,web:** 实施无损高负载全链路性能治理与多级账单预聚合 ([0a550b7](https://github.com/jjdufu/mazbri/commit/0a550b730e28d0333f693494bf5f600f3506e76d))
+
 ## [0.7.15](https://github.com/jjdufu/mazbri/compare/v0.7.14...v0.7.15) (2026-12-09)
 
 
