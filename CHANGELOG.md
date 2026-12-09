@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.13](https://github.com/jjdufu/mazbri/compare/v0.7.12...v0.7.13) (2026-12-09)
+
+
+### Bug Fixes
+
+* **gateway:** 回调订阅缓存代次变更后强制单飞刷新而非返回过期订阅 ([1fdf823](https://github.com/jjdufu/mazbri/commit/1fdf8234146aa4cf44ce74fb2f41ae706e965f67))
+
 ## [0.7.12](https://github.com/jjdufu/mazbri/compare/v0.7.11...v0.7.12) (2026-12-08)
 
 
