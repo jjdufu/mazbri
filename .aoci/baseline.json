@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T21:41:22Z",
-  "updated_at": "2026-12-09T09:45:34Z",
+  "updated_at": "2026-12-09T13:27:00Z",
   "files": {
     ".agents/skills/mz-rt-pr/SKILL.md": {
       "role": "index",
@@ -77,9 +77,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "0450581707e5e6569e569b2b894464272591e03e599cd317c9127f61348a5173",
-      "size": 519379,
-      "normalized_sha256": "0450581707e5e6569e569b2b894464272591e03e599cd317c9127f61348a5173"
+      "sha256": "ae1d178e04dc010aa82656654738aee320ee2dc7357b44c4ac4df45146980441",
+      "size": 520808,
+      "normalized_sha256": "ae1d178e04dc010aa82656654738aee320ee2dc7357b44c4ac4df45146980441"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1339,9 +1339,9 @@
     },
     "mazbri-bin/mazbri-gateway/src/auth/middleware.rs": {
       "role": "index",
-      "sha256": "376e5b11141f1683b2b78c8f7feb8f8b87feba79586d25a2f00761579a63545a",
-      "size": 23103,
-      "normalized_sha256": "376e5b11141f1683b2b78c8f7feb8f8b87feba79586d25a2f00761579a63545a"
+      "sha256": "a4748874143e58a1eda167e14dbd053276b5b30612c9535b212199b1cf41f40f",
+      "size": 29299,
+      "normalized_sha256": "a4748874143e58a1eda167e14dbd053276b5b30612c9535b212199b1cf41f40f"
     },
     "mazbri-bin/mazbri-gateway/src/auth/mod.rs": {
       "role": "index",
@@ -1363,9 +1363,9 @@
     },
     "mazbri-bin/mazbri-gateway/src/balance_cache.rs": {
       "role": "index",
-      "sha256": "2ef00754f08b5c8ef16d5efba5fc468cf8a8def072c48741478a57d6f5422ee2",
-      "size": 83371,
-      "normalized_sha256": "2ef00754f08b5c8ef16d5efba5fc468cf8a8def072c48741478a57d6f5422ee2"
+      "sha256": "2a3fbd356fb42c6d6eaa83cd30be7dc8ce115083fa444382647c9da9bc331323",
+      "size": 109111,
+      "normalized_sha256": "2a3fbd356fb42c6d6eaa83cd30be7dc8ce115083fa444382647c9da9bc331323"
     },
     "mazbri-bin/mazbri-gateway/src/cache.rs": {
       "role": "index",
@@ -1393,9 +1393,9 @@
     },
     "mazbri-bin/mazbri-gateway/src/config/billing.rs": {
       "role": "index",
-      "sha256": "b3e2b4fc883dfe1fdd247ca5597964a4e20d2f6670e74bdb9a2f3a8fe9e57c65",
-      "size": 8137,
-      "normalized_sha256": "b3e2b4fc883dfe1fdd247ca5597964a4e20d2f6670e74bdb9a2f3a8fe9e57c65"
+      "sha256": "35757c9640576b9a284a6061cd4333f8ff70c4bf7a5c6517ec83d6ad9512a657",
+      "size": 10099,
+      "normalized_sha256": "35757c9640576b9a284a6061cd4333f8ff70c4bf7a5c6517ec83d6ad9512a657"
     },
     "mazbri-bin/mazbri-gateway/src/config/callback.rs": {
       "role": "index",
@@ -1417,9 +1417,9 @@
     },
     "mazbri-bin/mazbri-gateway/src/config/mod.rs": {
       "role": "index",
-      "sha256": "19bb20c385395f191f2b194e426be7327cbac334a165e5394eb30226912412eb",
-      "size": 17099,
-      "normalized_sha256": "19bb20c385395f191f2b194e426be7327cbac334a165e5394eb30226912412eb"
+      "sha256": "f4fd25a02d2a9d91cd06b5c727a6f74563eef9bcc0afb75ace6163e740cbd01b",
+      "size": 17321,
+      "normalized_sha256": "f4fd25a02d2a9d91cd06b5c727a6f74563eef9bcc0afb75ace6163e740cbd01b"
     },
     "mazbri-bin/mazbri-gateway/src/config/redis.rs": {
       "role": "index",
@@ -1501,9 +1501,9 @@
     },
     "mazbri-bin/mazbri-gateway/src/gateway/handler/idempotency_gate.rs": {
       "role": "index",
-      "sha256": "32bfa9920a366ab71da44e95b7c4f0a576eb4261b7fa4f63fb1013b199d9f0c8",
-      "size": 7015,
-      "normalized_sha256": "32bfa9920a366ab71da44e95b7c4f0a576eb4261b7fa4f63fb1013b199d9f0c8"
+      "sha256": "2f1d066e0d6e035ba6207f34bee682896617ad8b6a606695efe0738ee6fe0503",
+      "size": 8213,
+      "normalized_sha256": "2f1d066e0d6e035ba6207f34bee682896617ad8b6a606695efe0738ee6fe0503"
     },
     "mazbri-bin/mazbri-gateway/src/gateway/handler/ingress_auth.rs": {
       "role": "index",
@@ -1519,9 +1519,9 @@
     },
     "mazbri-bin/mazbri-gateway/src/gateway/handler/post_commit.rs": {
       "role": "index",
-      "sha256": "ca11d3eb1bdffe1d2ba6eb0124eb09d5b54fc05cd41f4ac313952e96c17cdde8",
-      "size": 16974,
-      "normalized_sha256": "ca11d3eb1bdffe1d2ba6eb0124eb09d5b54fc05cd41f4ac313952e96c17cdde8"
+      "sha256": "bdfa9f5813cb85169fed25b0e82c39f18998dc57ab5e1a62d4fbc53d47fae178",
+      "size": 18382,
+      "normalized_sha256": "bdfa9f5813cb85169fed25b0e82c39f18998dc57ab5e1a62d4fbc53d47fae178"
     },
     "mazbri-bin/mazbri-gateway/src/gateway/handler/upstream_dispatch.rs": {
       "role": "index",
@@ -1537,9 +1537,9 @@
     },
     "mazbri-bin/mazbri-gateway/src/gateway/metrics.rs": {
       "role": "index",
-      "sha256": "5eb1639a83b7fcea17a2dcefa1b6fa7333b6eb6e31ab137e46a9b735260217bb",
-      "size": 15747,
-      "normalized_sha256": "5eb1639a83b7fcea17a2dcefa1b6fa7333b6eb6e31ab137e46a9b735260217bb"
+      "sha256": "b94b9ec12aa8d452c50543c0e202f440a343f510923ac2b501350369aee0025e",
+      "size": 16096,
+      "normalized_sha256": "b94b9ec12aa8d452c50543c0e202f440a343f510923ac2b501350369aee0025e"
     },
     "mazbri-bin/mazbri-gateway/src/gateway/mod.rs": {
       "role": "index",
@@ -1549,15 +1549,15 @@
     },
     "mazbri-bin/mazbri-gateway/src/gateway/post_response.rs": {
       "role": "index",
-      "sha256": "21d370634570bdc70cdd9260c280dd9a84aabc4f73d1ee9f5e1cfeedb62515bb",
-      "size": 35311,
-      "normalized_sha256": "21d370634570bdc70cdd9260c280dd9a84aabc4f73d1ee9f5e1cfeedb62515bb"
+      "sha256": "ddc279bc686e328eb543ef720158b823029d66c35fc566dfe353246f899d0473",
+      "size": 32199,
+      "normalized_sha256": "ddc279bc686e328eb543ef720158b823029d66c35fc566dfe353246f899d0473"
     },
     "mazbri-bin/mazbri-gateway/src/gateway/rejection_log.rs": {
       "role": "index",
-      "sha256": "62e25b4377b3b7264e4bb7f063e8e535c4a783fbf368151ff17b40f574c1e361",
-      "size": 10736,
-      "normalized_sha256": "62e25b4377b3b7264e4bb7f063e8e535c4a783fbf368151ff17b40f574c1e361"
+      "sha256": "e8b84d994840a462746a499c4372118d8e9fa344f6bfee874dd4bf14a7e5120e",
+      "size": 13327,
+      "normalized_sha256": "e8b84d994840a462746a499c4372118d8e9fa344f6bfee874dd4bf14a7e5120e"
     },
     "mazbri-bin/mazbri-gateway/src/gateway/response.rs": {
       "role": "index",
@@ -1591,9 +1591,9 @@
     },
     "mazbri-bin/mazbri-gateway/src/gateway/state.rs": {
       "role": "index",
-      "sha256": "580cb624666827a5b61ac751489874e498985e52692d41a3dda8a923e2a5f32b",
-      "size": 10874,
-      "normalized_sha256": "580cb624666827a5b61ac751489874e498985e52692d41a3dda8a923e2a5f32b"
+      "sha256": "b172d027a2c70e5cf1f21a7760336e20708024b50fbfacd1842f32d7795e5c3b",
+      "size": 11043,
+      "normalized_sha256": "b172d027a2c70e5cf1f21a7760336e20708024b50fbfacd1842f32d7795e5c3b"
     },
     "mazbri-bin/mazbri-gateway/src/gateway/validation.rs": {
       "role": "index",
@@ -1717,9 +1717,9 @@
     },
     "mazbri-bin/mazbri-gateway/src/router.rs": {
       "role": "index",
-      "sha256": "228e817c554a54479c8fde367bde3bd8fe8e1309bfbd5bb21206c4c2c76f4d92",
-      "size": 69171,
-      "normalized_sha256": "228e817c554a54479c8fde367bde3bd8fe8e1309bfbd5bb21206c4c2c76f4d92"
+      "sha256": "240c3b9f1cda2834cf850a3cbc9ed52da37c53e622fd747d4c1c6eda28a72212",
+      "size": 77927,
+      "normalized_sha256": "240c3b9f1cda2834cf850a3cbc9ed52da37c53e622fd747d4c1c6eda28a72212"
     },
     "mazbri-bin/mazbri-gateway/src/router_panic_tests.rs": {
       "role": "observe",
@@ -2761,9 +2761,9 @@
     },
     "mazbri-bin/mazbri-mgmt/src/services/callback.rs": {
       "role": "index",
-      "sha256": "d0c23755f4b175d77f34ae2bbd90705485febdba6f1f57d7003030c9648a20ed",
-      "size": 25820,
-      "normalized_sha256": "d0c23755f4b175d77f34ae2bbd90705485febdba6f1f57d7003030c9648a20ed"
+      "sha256": "061b8edde12f3c4124f9f60b001359a20d49c2c345edbb9d3e248574801a8a8f",
+      "size": 27026,
+      "normalized_sha256": "061b8edde12f3c4124f9f60b001359a20d49c2c345edbb9d3e248574801a8a8f"
     },
     "mazbri-bin/mazbri-mgmt/src/services/config.rs": {
       "role": "index",
@@ -2929,9 +2929,9 @@
     },
     "mazbri-bin/mazbri-mgmt/src/services/product.rs": {
       "role": "index",
-      "sha256": "0e9a40baad8cf3e9ce4ccefaec6a51928b642ce594724fecebba705832b9834c",
-      "size": 39619,
-      "normalized_sha256": "0e9a40baad8cf3e9ce4ccefaec6a51928b642ce594724fecebba705832b9834c"
+      "sha256": "23c08d9baa4dd8f30fcdff606680c1769654516e5e35915de84e92d80b430ebb",
+      "size": 40086,
+      "normalized_sha256": "23c08d9baa4dd8f30fcdff606680c1769654516e5e35915de84e92d80b430ebb"
     },
     "mazbri-bin/mazbri-mgmt/src/services/ratelimit_commands.rs": {
       "role": "index",
@@ -2965,9 +2965,9 @@
     },
     "mazbri-bin/mazbri-mgmt/src/services/tenant.rs": {
       "role": "index",
-      "sha256": "9e4e1165f16c33276242f73a739400e2890e8c7385b48439eacf9c9bf2fa42a2",
-      "size": 21682,
-      "normalized_sha256": "9e4e1165f16c33276242f73a739400e2890e8c7385b48439eacf9c9bf2fa42a2"
+      "sha256": "e0ba5f623b911de85f1ee953de1a6d9bbce2635df876550f5eb988455780361f",
+      "size": 22076,
+      "normalized_sha256": "e0ba5f623b911de85f1ee953de1a6d9bbce2635df876550f5eb988455780361f"
     },
     "mazbri-bin/mazbri-mgmt/src/services/tenant_crypto.rs": {
       "role": "index",
@@ -3301,15 +3301,15 @@
     },
     "mazbri-libs/mazbri-billing/src/repository/mod.rs": {
       "role": "index",
-      "sha256": "6fad3879f3ff714587fda55ca2d60d19d75747fa46b1215ebf70e31f40c169b8",
-      "size": 3803,
-      "normalized_sha256": "6fad3879f3ff714587fda55ca2d60d19d75747fa46b1215ebf70e31f40c169b8"
+      "sha256": "7fadea283f791eb06a658c374e4a44fa2a519214b738dfa1dca6be8dbb20824f",
+      "size": 3953,
+      "normalized_sha256": "7fadea283f791eb06a658c374e4a44fa2a519214b738dfa1dca6be8dbb20824f"
     },
     "mazbri-libs/mazbri-billing/src/repository/queries.rs": {
       "role": "index",
-      "sha256": "0096e63616e3999280ef94c4a124e01357fcaac32d14dbb5217a437d74f90e69",
-      "size": 18371,
-      "normalized_sha256": "0096e63616e3999280ef94c4a124e01357fcaac32d14dbb5217a437d74f90e69"
+      "sha256": "f3201f2277d76dcd2e36240726492bc015fc43fd9fe970f97da925406c8fd2c5",
+      "size": 19169,
+      "normalized_sha256": "f3201f2277d76dcd2e36240726492bc015fc43fd9fe970f97da925406c8fd2c5"
     },
     "mazbri-libs/mazbri-billing/src/repository/transactions.rs": {
       "role": "index",
@@ -3319,9 +3319,9 @@
     },
     "mazbri-libs/mazbri-billing/src/service.rs": {
       "role": "index",
-      "sha256": "9ad79cba7621228f875aeaa0a9de13e1931b843e0b728b2bee084cbf9dd0aa58",
-      "size": 32277,
-      "normalized_sha256": "9ad79cba7621228f875aeaa0a9de13e1931b843e0b728b2bee084cbf9dd0aa58"
+      "sha256": "af4a4feaedc50b4d709e797a5e907bf1b5ae00f7068d079834573404ee284881",
+      "size": 35701,
+      "normalized_sha256": "af4a4feaedc50b4d709e797a5e907bf1b5ae00f7068d079834573404ee284881"
     },
     "mazbri-libs/mazbri-billing/src/types.rs": {
       "role": "index",
@@ -3415,9 +3415,9 @@
     },
     "mazbri-libs/mazbri-callback/src/repository.rs": {
       "role": "index",
-      "sha256": "1ac25ae051314aba25826cb172c21bcb31c2daab30ca8db701a719b7ca19df8a",
-      "size": 8464,
-      "normalized_sha256": "1ac25ae051314aba25826cb172c21bcb31c2daab30ca8db701a719b7ca19df8a"
+      "sha256": "f300965d90793ba9cbbeefcf527732a94afe542c8b6895f7fe00988e20f43dc2",
+      "size": 9390,
+      "normalized_sha256": "f300965d90793ba9cbbeefcf527732a94afe542c8b6895f7fe00988e20f43dc2"
     },
     "mazbri-libs/mazbri-callback/src/retry.rs": {
       "role": "index",
@@ -3577,9 +3577,9 @@
     },
     "mazbri-libs/mazbri-core/src/config_watch.rs": {
       "role": "index",
-      "sha256": "27da32299ef412aaba9af96e0d8b5e2c3bbc2d47508e62c0672eab12ae9b534a",
-      "size": 17865,
-      "normalized_sha256": "27da32299ef412aaba9af96e0d8b5e2c3bbc2d47508e62c0672eab12ae9b534a"
+      "sha256": "5aeb0b357bda4c477afaf31ff1d5e9a04f03b26afdedc4f3a737ab8f0129b87c",
+      "size": 18561,
+      "normalized_sha256": "5aeb0b357bda4c477afaf31ff1d5e9a04f03b26afdedc4f3a737ab8f0129b87c"
     },
     "mazbri-libs/mazbri-core/src/crypto/envelope.rs": {
       "role": "index",
@@ -3841,9 +3841,9 @@
     },
     "mazbri-libs/mazbri-core/src/otlp.rs": {
       "role": "index",
-      "sha256": "df3f8dfe3daba36b0325e7f122d761023f20588871eba8c8da6ece9233a11f04",
-      "size": 30795,
-      "normalized_sha256": "df3f8dfe3daba36b0325e7f122d761023f20588871eba8c8da6ece9233a11f04"
+      "sha256": "7d97356319d5f121b850306f54a93cee0a310ff1403c5a54215fff14d8acef69",
+      "size": 30819,
+      "normalized_sha256": "7d97356319d5f121b850306f54a93cee0a310ff1403c5a54215fff14d8acef69"
     },
     "mazbri-libs/mazbri-core/src/panic_policy.rs": {
       "role": "index",
