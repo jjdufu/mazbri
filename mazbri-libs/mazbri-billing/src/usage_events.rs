@@ -855,6 +855,54 @@ async fn fetch_partition_step(
     }
 }
 
+async fn ensure_partition_offset(
+    state: &mut PartitionBufState,
+    db: &PgPool,
+    pc: &PartitionClient,
+    topic: &str,
+    partition: i32,
+) -> Option<i64> {
+    if let Some(o) = state.offset {
+        return Some(o);
+    }
+    let loaded = resolve_initial_offset(db, pc, topic, partition).await?;
+    info!(
+        partition,
+        offset = loaded,
+        "usage event partition consumer running"
+    );
+    state.offset = Some(loaded);
+    Some(loaded)
+}
+
+fn should_flush_after_ingest(
+    state: &mut PartitionBufState,
+    records: Vec<rskafka::record::RecordAndOffset>,
+    fetch_cur: i64,
+    batch_max: usize,
+    linger: Duration,
+) -> bool {
+    let new_records: Vec<_> = records
+        .into_iter()
+        .filter(|r| r.offset >= fetch_cur)
+        .collect();
+    let was_empty = state.buf.is_empty();
+    let got_empty = new_records.is_empty();
+    state.buf.extend(new_records);
+    if state.buf.is_empty() {
+        state.batch_deadline = None;
+        return false;
+    }
+    if was_empty {
+        state.batch_deadline = Some(tokio::time::Instant::now() + linger);
+    }
+    state.buf.len() >= batch_max
+        || got_empty
+        || state
+            .batch_deadline
+            .is_some_and(|d| tokio::time::Instant::now() >= d)
+}
+
 async fn partition_loop(
     cfg: UsageEventsConfig,
     db: PgPool,
@@ -880,20 +928,10 @@ async fn partition_loop(
             }
             continue;
         }
-        let cur = if let Some(o) = state.offset {
-            o
-        } else {
-            let Some(loaded) = resolve_initial_offset(&db, &pc, &cfg.topic, partition).await else {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                continue;
-            };
-            info!(
-                partition,
-                offset = loaded,
-                "usage event partition consumer running"
-            );
-            state.offset = Some(loaded);
-            loaded
+        let Some(cur) = ensure_partition_offset(&mut state, &db, &pc, &cfg.topic, partition).await
+        else {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            continue;
         };
         let wait_ms = if state.buf.is_empty() {
             max_wait_ms
@@ -939,26 +977,7 @@ async fn partition_loop(
         state.last_hwm = Some(hwm);
         state.lag_gauge.set(hwm.saturating_sub(cur).max(0));
 
-        let new_records: Vec<_> = records
-            .into_iter()
-            .filter(|r| r.offset >= fetch_cur)
-            .collect();
-        let was_empty = state.buf.is_empty();
-        let got_empty = new_records.is_empty();
-        state.buf.extend(new_records);
-        if state.buf.is_empty() {
-            state.batch_deadline = None;
-            continue;
-        }
-        if was_empty {
-            state.batch_deadline = Some(tokio::time::Instant::now() + linger);
-        }
-        if state.buf.len() >= batch_max
-            || got_empty
-            || state
-                .batch_deadline
-                .is_some_and(|d| tokio::time::Instant::now() >= d)
-        {
+        if should_flush_after_ingest(&mut state, records, fetch_cur, batch_max, linger) {
             state
                 .flush(&db, &cfg.topic, partition, &locks, slot, batch_max)
                 .await;

@@ -1371,6 +1371,48 @@ async fn debit_and_record_batch_in_tx(
     Ok((tx_id, balance_after_final))
 }
 
+fn build_processed_direct_charges(
+    plan: &TenantSavepointCharge,
+    mut processed: Vec<DirectChargeProcessed>,
+    transitioned_rows: &[&TransitionedUsageRow],
+    batch_tx_id: Option<Uuid>,
+    final_balance: Decimal,
+) -> Vec<DirectChargeProcessed> {
+    let fallback_ts_by_event: HashMap<Uuid, DateTime<Utc>> = plan
+        .to_insert
+        .iter()
+        .map(|(i, _)| (i.event_id, i.fallback_enqueued_at))
+        .chain(
+            plan.to_update
+                .iter()
+                .map(|(_, i, _, _)| (i.event_id, i.fallback_enqueued_at)),
+        )
+        .collect();
+
+    processed.reserve(transitioned_rows.len());
+    for row in transitioned_rows {
+        let Some(event_id) = row.event_id else {
+            continue;
+        };
+        let fallback_enqueued_at = fallback_ts_by_event
+            .get(&event_id)
+            .copied()
+            .unwrap_or(row.recorded_at);
+        processed.push(DirectChargeProcessed {
+            event_id,
+            usage_record_id: row.id,
+            transaction_id: (row.billable_amount > Decimal::ZERO)
+                .then_some(batch_tx_id)
+                .flatten(),
+            charged_amount: row.billable_amount,
+            balance_after: final_balance,
+            newly_charged: row.billable_amount > Decimal::ZERO,
+            fallback_enqueued_at,
+        });
+    }
+    processed
+}
+
 async fn execute_tenant_direct_charge_savepoint(
     tx: &mut Transaction<'_, Postgres>,
     plan: &TenantSavepointCharge,
@@ -1450,40 +1492,15 @@ async fn execute_tenant_direct_charge_savepoint(
     )
     .await?;
 
-    let fallback_ts_by_event: HashMap<Uuid, DateTime<Utc>> = plan
-        .to_insert
-        .iter()
-        .map(|(i, _)| (i.event_id, i.fallback_enqueued_at))
-        .chain(
-            plan.to_update
-                .iter()
-                .map(|(_, i, _, _)| (i.event_id, i.fallback_enqueued_at)),
-        )
-        .collect();
-
-    let mut processed = already_charged;
-    processed.reserve(transitioned_rows.len());
-    for row in transitioned_rows {
-        let Some(event_id) = row.event_id else {
-            continue;
-        };
-        let fallback_enqueued_at = fallback_ts_by_event
-            .get(&event_id)
-            .copied()
-            .unwrap_or(row.recorded_at);
-        processed.push(DirectChargeProcessed {
-            event_id,
-            usage_record_id: row.id,
-            transaction_id: (row.billable_amount > Decimal::ZERO)
-                .then_some(batch_tx_id)
-                .flatten(),
-            charged_amount: row.billable_amount,
-            balance_after: final_balance,
-            newly_charged: row.billable_amount > Decimal::ZERO,
-            fallback_enqueued_at,
-        });
-    }
-    Ok(SavepointChargeOutcome::Committed(processed))
+    Ok(SavepointChargeOutcome::Committed(
+        build_processed_direct_charges(
+            plan,
+            already_charged,
+            &transitioned_rows,
+            batch_tx_id,
+            final_balance,
+        ),
+    ))
 }
 
 pub(crate) async fn record_usage_and_charge(
