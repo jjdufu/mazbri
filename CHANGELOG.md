@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.14](https://github.com/jjdufu/mazbri/compare/v0.7.13...v0.7.14) (2026-12-09)
+
+
+### Features
+
+* **web:** 优化链路耗时归因、详情页布局、抽屉卡片与系统设置排版 ([3723afd](https://github.com/jjdufu/mazbri/commit/3723afd808ecee1fe4f61232d6c47cfd90384ff3))
+
+
+### Bug Fixes
+
+* **backend:** 优化网关余额/租户缓存路径、修复 ClickHouse 别名遮蔽并清理冗余文档 ([c5d2180](https://github.com/jjdufu/mazbri/commit/c5d2180a1c865c3209654164463cc32161e666ce))
+
 ## [0.7.13](https://github.com/jjdufu/mazbri/compare/v0.7.12...v0.7.13) (2026-12-09)
 
 
