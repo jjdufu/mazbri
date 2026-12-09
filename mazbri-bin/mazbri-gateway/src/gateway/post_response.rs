@@ -110,9 +110,12 @@ impl CallbackSubscriptionSnapshot {
     }
 
     fn lookup(&self, tenant_id: Uuid, product_id: Uuid) -> SnapshotLookup {
-        self.0.load().as_ref().map_or(SnapshotLookup::NotLoaded, |map| {
-            SnapshotLookup::Ready(map.get(&(tenant_id, product_id)).copied())
-        })
+        self.0
+            .load()
+            .as_ref()
+            .map_or(SnapshotLookup::NotLoaded, |map| {
+                SnapshotLookup::Ready(map.get(&(tenant_id, product_id)).copied())
+            })
     }
 
     async fn refresh_with<F, Fut>(&self, loader: F) -> Result<usize, String>
@@ -158,36 +161,35 @@ pub(crate) async fn enqueue_callback_delivery(
     product_id: Uuid,
     ctx: CallbackPayloadContext<'_>,
 ) {
-    let subscription_id =
-        match CALLBACK_SUBSCRIPTION_SNAPSHOT.lookup(ctx.tenant_id, product_id) {
-            SnapshotLookup::Ready(sub_id) => sub_id,
-            SnapshotLookup::NotLoaded => match tokio::time::timeout(
-                CALLBACK_DB_HARD_TIMEOUT,
-                repository::find_active_subscription(&state.db, ctx.tenant_id, product_id),
-            )
-            .await
-            {
-                Ok(Ok(sub)) => sub.map(|s| s.id),
-                Ok(Err(error)) => {
-                    warn!(
-                        tenant_id = %ctx.tenant_id,
-                        product_id = %ctx.product_code,
-                        error = %error,
-                        "Failed to query callback subscription (snapshot not ready)"
-                    );
-                    return;
-                }
-                Err(_) => {
-                    warn!(
-                        tenant_id = %ctx.tenant_id,
-                        product_id = %ctx.product_code,
-                        timeout_ms = CALLBACK_DB_HARD_TIMEOUT.as_millis(),
-                        "Callback subscription fallback lookup timed out"
-                    );
-                    return;
-                }
-            },
-        };
+    let subscription_id = match CALLBACK_SUBSCRIPTION_SNAPSHOT.lookup(ctx.tenant_id, product_id) {
+        SnapshotLookup::Ready(sub_id) => sub_id,
+        SnapshotLookup::NotLoaded => match tokio::time::timeout(
+            CALLBACK_DB_HARD_TIMEOUT,
+            repository::find_active_subscription(&state.db, ctx.tenant_id, product_id),
+        )
+        .await
+        {
+            Ok(Ok(sub)) => sub.map(|s| s.id),
+            Ok(Err(error)) => {
+                warn!(
+                    tenant_id = %ctx.tenant_id,
+                    product_id = %ctx.product_code,
+                    error = %error,
+                    "Failed to query callback subscription (snapshot not ready)"
+                );
+                return;
+            }
+            Err(_) => {
+                warn!(
+                    tenant_id = %ctx.tenant_id,
+                    product_id = %ctx.product_code,
+                    timeout_ms = CALLBACK_DB_HARD_TIMEOUT.as_millis(),
+                    "Callback subscription fallback lookup timed out"
+                );
+                return;
+            }
+        },
+    };
     let Some(subscription_id) = subscription_id else {
         return;
     };

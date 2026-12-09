@@ -1072,9 +1072,12 @@ async fn warmup_callback_subscription_snapshot(
             }
         }
     });
-    if tokio::time::timeout(Duration::from_millis(800), ready_rx.wait_for(|ready| *ready))
-        .await
-        .is_err()
+    if tokio::time::timeout(
+        Duration::from_millis(800),
+        ready_rx.wait_for(|ready| *ready),
+    )
+    .await
+    .is_err()
     {
         tracing::warn!(
             "Initial callback_subscriptions active snapshot warmup exceeded 800ms budget; continuing startup while background load completes"

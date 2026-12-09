@@ -163,8 +163,11 @@ pub async fn rejection_access_log_middleware(
         |o| o.0,
     );
     let duration_us = mazbri_core::num::micros_u64(started_at.elapsed());
-    let (client_body_read_us, upstream_service_time_us, internal_us) =
-        compute_rejection_timing(duration_us, ledger.upstream_wire_us(), scope.client_body_read_us);
+    let (client_body_read_us, upstream_service_time_us, internal_us) = compute_rejection_timing(
+        duration_us,
+        ledger.upstream_wire_us(),
+        scope.client_body_read_us,
+    );
     if client_body_read_us > 0 {
         mazbri_core::trace_spans::set_span_attr(
             &tracing::Span::current(),

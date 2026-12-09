@@ -2619,12 +2619,7 @@ mod tests {
             high_balance_l2_ttl_secs: 600,
             ..BalanceCacheConfig::default()
         };
-        let cache = mock_l2_cache(
-            Arc::clone(&l2),
-            &cfg,
-            [Duration::from_millis(5); 3],
-            (0, 0),
-        );
+        let cache = mock_l2_cache(Arc::clone(&l2), &cfg, [Duration::from_millis(5); 3], (0, 0));
         let tenant = Uuid::now_v7();
         cache.put_available(tenant, Decimal::from(1000));
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -2656,12 +2651,7 @@ mod tests {
             high_balance_l2_ttl_secs: 600,
             ..BalanceCacheConfig::default()
         };
-        let cache = mock_l2_cache(
-            Arc::clone(&l2),
-            &cfg,
-            [Duration::from_millis(5); 3],
-            (0, 0),
-        );
+        let cache = mock_l2_cache(Arc::clone(&l2), &cfg, [Duration::from_millis(5); 3], (0, 0));
         let tenant = Uuid::now_v7();
         cache.put_available(tenant, Decimal::from(1000));
         tokio::time::sleep(Duration::from_millis(450)).await;
@@ -2758,7 +2748,8 @@ mod tests {
 
         let nx_started = Arc::new(Notify::new());
         let nx_gate = Arc::new(Notify::new());
-        let l2_race = ArcMockL2Backend::with_set_nx_gate(Arc::clone(&nx_started), Arc::clone(&nx_gate));
+        let l2_race =
+            ArcMockL2Backend::with_set_nx_gate(Arc::clone(&nx_started), Arc::clone(&nx_gate));
         let cache_b = mock_l2_cache(
             Arc::clone(&l2_race),
             &BalanceCacheConfig::default(),

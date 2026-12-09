@@ -299,9 +299,7 @@ pub async fn jwt_auth_middleware(
         || parts.uri.path().to_string(),
         |value| value.as_str().to_string(),
     );
-    parts
-        .extensions
-        .insert(GatewayHttpPath(path_and_query));
+    parts.extensions.insert(GatewayHttpPath(path_and_query));
     if parts.uri.path() == "/api/v1/gateway" {
         prepare_gateway_invoke_request(&mut parts, &claims, tenant_context, &body_bytes)?;
     } else {
@@ -847,11 +845,12 @@ mod tests {
         };
         record_caller_rejection_scope_with_bytes(&extensions, &claims, Some(8));
         let duration_us = mazbri_core::num::micros_u64(started_at.elapsed());
-        let (read_us, wire_us, internal_us) = crate::gateway::rejection_log::compute_rejection_timing(
-            duration_us,
-            0,
-            slot.peek_client_body_read_us(),
-        );
+        let (read_us, wire_us, internal_us) =
+            crate::gateway::rejection_log::compute_rejection_timing(
+                duration_us,
+                0,
+                slot.peek_client_body_read_us(),
+            );
         assert!(read_us >= 45_000, "got {read_us}us");
         assert_eq!(wire_us, 0);
         assert!(internal_us < 10_000, "got {internal_us}us");

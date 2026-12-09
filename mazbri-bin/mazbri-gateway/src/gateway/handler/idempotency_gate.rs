@@ -82,10 +82,7 @@ pub(super) async fn build_idempotency_replay_response(
     Ok(response)
 }
 
-pub(super) fn compute_replay_timing(
-    elapsed_us: u64,
-    raw_client_body_read_us: u64,
-) -> (u64, u64) {
+pub(super) fn compute_replay_timing(elapsed_us: u64, raw_client_body_read_us: u64) -> (u64, u64) {
     let client_body_read_us = raw_client_body_read_us.min(elapsed_us);
     let internal_us = elapsed_us.saturating_sub(client_body_read_us);
     (client_body_read_us, internal_us)

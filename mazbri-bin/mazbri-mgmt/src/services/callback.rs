@@ -410,9 +410,7 @@ pub async fn create_subscription(
     )
     .await
     .map_err(|e| {
-        ApiError::internal(format!(
-            "Failed to bump callback_subscription_version: {e}"
-        ))
+        ApiError::internal(format!("Failed to bump callback_subscription_version: {e}"))
     })?;
     tx.commit()
         .await
@@ -503,9 +501,7 @@ pub async fn delete_subscription(
     )
     .await
     .map_err(|e| {
-        ApiError::internal(format!(
-            "Failed to bump callback_subscription_version: {e}"
-        ))
+        ApiError::internal(format!("Failed to bump callback_subscription_version: {e}"))
     })?;
     tx.commit()
         .await

@@ -473,7 +473,8 @@ mod tests {
 
     #[test]
     fn completed_timing_deducts_client_read_and_upstream_wire_preserving_sum() {
-        let (read_us, wire_us, internal_us) = compute_completed_timing(1_273_460, 73_180, 1_167_660);
+        let (read_us, wire_us, internal_us) =
+            compute_completed_timing(1_273_460, 73_180, 1_167_660);
         assert_eq!(read_us, 1_167_660);
         assert_eq!(wire_us, 73_180);
         assert_eq!(internal_us, 32_620);
