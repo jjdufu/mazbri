@@ -602,7 +602,7 @@ mod rejection_tests {
         }
 
         let invalid = ProductLookupError::InvalidData {
-            cause: "bad unit_price '-9' in sqlx row".to_string(),
+            cause: "bad unit_price 'neg-999' in sqlx row".to_string(),
         };
         let resp = BalanceRejection::from(map_product_lookup_error(&invalid)).into_response();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -612,6 +612,6 @@ mod rejection_tests {
             .expect("read body");
         let text = String::from_utf8_lossy(&body);
         assert!(!text.contains("sqlx"));
-        assert!(!text.contains("-9"));
+        assert!(!text.contains("neg-999"));
     }
 }

@@ -101,7 +101,33 @@ struct CachedCallbackSubscription {
 
 struct CallbackInflightSlot {
     slot_id: u64,
+    captured_gen: u64,
     rx: tokio::sync::watch::Receiver<Option<Result<Option<Uuid>, String>>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallbackCacheLookup {
+    Fresh(Option<Uuid>),
+    StaleTtl(Option<Uuid>),
+    MustFetch,
+}
+
+fn classify_cached_subscription(
+    entry: Option<CachedCallbackSubscription>,
+    cache_gen: u64,
+    now: Instant,
+) -> CallbackCacheLookup {
+    let Some(entry) = entry else {
+        return CallbackCacheLookup::MustFetch;
+    };
+    if entry.generation < cache_gen {
+        return CallbackCacheLookup::MustFetch;
+    }
+    if now.saturating_duration_since(entry.refreshed_at) >= entry.ttl {
+        CallbackCacheLookup::StaleTtl(entry.subscription_id)
+    } else {
+        CallbackCacheLookup::Fresh(entry.subscription_id)
+    }
 }
 
 /// Synchronous SWR cache keyed solely by `(tenant_id, product_id)` with internal generation.
@@ -176,20 +202,23 @@ fn spawn_callback_subscription_refresh(
         let mut map = CALLBACK_SUBSCRIPTION_INFLIGHT
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = map.get(&key) {
+        let current_gen = CALLBACK_CACHE_GEN.load(Ordering::Acquire);
+        if let Some(existing) = map.get(&key)
+            && existing.captured_gen >= current_gen
+        {
             return existing.rx.clone();
         }
         let slot_id = CALLBACK_NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed);
-        let captured_gen = CALLBACK_CACHE_GEN.load(Ordering::Acquire);
         let (tx, rx) = tokio::sync::watch::channel(None);
         map.insert(
             key,
             CallbackInflightSlot {
                 slot_id,
+                captured_gen: current_gen,
                 rx: rx.clone(),
             },
         );
-        (slot_id, captured_gen, tx, rx)
+        (slot_id, current_gen, tx, rx)
     };
 
     let mut guard = CallbackCleanupGuard {
@@ -218,7 +247,9 @@ fn spawn_callback_subscription_refresh(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if map.get(&key).is_some_and(|slot| slot.slot_id == slot_id) {
                 map.remove(&key);
-                if let Ok(sub_id) = result {
+                if let Ok(sub_id) = result
+                    && captured_gen >= CALLBACK_CACHE_GEN.load(Ordering::Acquire)
+                {
                     let ttl = jittered_callback_ttl(&key);
                     CALLBACK_SUBSCRIPTION_CACHE.insert(
                         key,
@@ -246,42 +277,50 @@ pub(crate) async fn enqueue_callback_delivery(
 ) {
     let cache_gen = CALLBACK_CACHE_GEN.load(Ordering::Acquire);
     let cache_key = (ctx.tenant_id, product_id);
-    let subscription_id = if let Some(entry) = CALLBACK_SUBSCRIPTION_CACHE.get(&cache_key) {
-        let is_expired = entry.generation < cache_gen || entry.refreshed_at.elapsed() >= entry.ttl;
-        if is_expired {
+    let subscription_id = match classify_cached_subscription(
+        CALLBACK_SUBSCRIPTION_CACHE.get(&cache_key),
+        cache_gen,
+        Instant::now(),
+    ) {
+        CallbackCacheLookup::Fresh(id) => id,
+        CallbackCacheLookup::StaleTtl(id) => {
             let _ = spawn_callback_subscription_refresh(
                 Arc::clone(&state.db),
                 ctx.tenant_id,
                 product_id,
             );
+            id
         }
-        entry.subscription_id
-    } else {
-        let mut rx =
-            spawn_callback_subscription_refresh(Arc::clone(&state.db), ctx.tenant_id, product_id);
-        if let Ok(Ok(val)) =
-            tokio::time::timeout(CALLBACK_DB_HARD_TIMEOUT, rx.wait_for(Option::is_some)).await
-        {
-            match val.as_ref() {
-                Some(Ok(id)) => *id,
-                Some(Err(error)) => {
-                    warn!(
-                        tenant_id = %ctx.tenant_id,
-                        product_id = %ctx.product_code,
-                        error = %error,
-                        "Failed to query callback subscription"
-                    );
-                    return;
-                }
-                None => return,
-            }
-        } else {
-            warn!(
-                tenant_id = %ctx.tenant_id,
-                product_id = %ctx.product_code,
-                "Callback subscription lookup timed out"
+        CallbackCacheLookup::MustFetch => {
+            let mut rx = spawn_callback_subscription_refresh(
+                Arc::clone(&state.db),
+                ctx.tenant_id,
+                product_id,
             );
-            return;
+            if let Ok(Ok(val)) =
+                tokio::time::timeout(CALLBACK_DB_HARD_TIMEOUT, rx.wait_for(Option::is_some)).await
+            {
+                match val.as_ref() {
+                    Some(Ok(id)) => *id,
+                    Some(Err(error)) => {
+                        warn!(
+                            tenant_id = %ctx.tenant_id,
+                            product_id = %ctx.product_code,
+                            error = %error,
+                            "Failed to query callback subscription"
+                        );
+                        return;
+                    }
+                    None => return,
+                }
+            } else {
+                warn!(
+                    tenant_id = %ctx.tenant_id,
+                    product_id = %ctx.product_code,
+                    "Callback subscription lookup timed out"
+                );
+                return;
+            }
         }
     };
     let Some(subscription_id) = subscription_id else {
@@ -891,6 +930,40 @@ mod charge_retry_tests {
         assert!(
             super::build_billing_calculator(Some(&bad_detail)).is_err(),
             "corrupt unit_price must fail explicitly instead of defaulting to 0.001"
+        );
+    }
+
+    #[test]
+    fn callback_cache_invalidation_generation_forces_sync_fetch_while_ttl_uses_swr() {
+        use super::{
+            CachedCallbackSubscription, CallbackCacheLookup, classify_cached_subscription,
+        };
+        use std::time::Instant;
+
+        let now = Instant::now();
+        let sub_id = Uuid::now_v7();
+        let entry = CachedCallbackSubscription {
+            subscription_id: Some(sub_id),
+            refreshed_at: now,
+            ttl: Duration::from_secs(30),
+            generation: 5,
+        };
+        assert_eq!(
+            classify_cached_subscription(None, 5, now),
+            CallbackCacheLookup::MustFetch
+        );
+        assert_eq!(
+            classify_cached_subscription(Some(entry), 5, now + Duration::from_secs(10)),
+            CallbackCacheLookup::Fresh(Some(sub_id))
+        );
+        assert_eq!(
+            classify_cached_subscription(Some(entry), 5, now + Duration::from_secs(31)),
+            CallbackCacheLookup::StaleTtl(Some(sub_id))
+        );
+        // Explicit generation bump (create/update/delete) must never serve stale/deleted subscription.
+        assert_eq!(
+            classify_cached_subscription(Some(entry), 6, now + Duration::from_secs(1)),
+            CallbackCacheLookup::MustFetch
         );
     }
 }
