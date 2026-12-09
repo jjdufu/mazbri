@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.15](https://github.com/jjdufu/mazbri/compare/v0.7.14...v0.7.15) (2026-12-09)
+
+
+### Performance Improvements
+
+* **gateway,mgmt,libs:** 拆分客户端读包耗时、重构回调订阅全量快照并新增高余额闲置幂等保活 ([f2da628](https://github.com/jjdufu/mazbri/commit/f2da628caf0c5a2a37921687cb9e672f8b7c7948))
+
 ## [0.7.14](https://github.com/jjdufu/mazbri/compare/v0.7.13...v0.7.14) (2026-12-09)
 
 
