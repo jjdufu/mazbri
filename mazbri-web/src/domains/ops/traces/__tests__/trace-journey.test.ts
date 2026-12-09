@@ -228,6 +228,19 @@ test("computeLatencyBreakdown splits platform vs upstream and detailed buckets",
 
   const visualSum = breakdown.buckets.reduce((s, b) => s + b.visualPct, 0);
   assert.ok(Math.abs(visualSum - 100) < 0.01);
+
+  assert.ok(breakdown.platformBuckets.every((b) => b.key !== "upstream"));
+  assert.equal(breakdown.platformBuckets[0]?.key, "gateway");
+  assert.equal(breakdown.platformBuckets[1]?.key, "transit");
+  assert.ok(
+    (breakdown.platformBuckets[0]?.ns ?? 0) >=
+      (breakdown.platformBuckets[1]?.ns ?? 0),
+  );
+  const platShareSum = breakdown.platformBuckets.reduce(
+    (s, b) => s + b.sharePct,
+    0,
+  );
+  assert.ok(Math.abs(platShareSum - 100) < 0.01);
 });
 
 test("buildTraceJourney produces a concise 4-step ops timeline with async billing tail", () => {
@@ -488,5 +501,20 @@ test("extractSpanSummary derives readable inline tags", () => {
   assert.equal(extractSpanSummary(redis).inlineTag, "redis SET NX EX");
 
   const attempt = detail.spans.find((s) => s.span_id === "attempt1")!;
-  assert.equal(extractSpanSummary(attempt).inlineTag, "UPUPT-REST · HTTP 200");
+  assert.equal(
+    extractSpanSummary(attempt).inlineTag,
+    "UPUPT-REST · HTTP 200 · → 0.99 ms / ← 0.70 ms",
+  );
+  assert.equal(
+    extractSpanSummary(attempt).transitTag,
+    "→ 0.99 ms / ← 0.70 ms",
+  );
+
+  const journey = buildTraceJourney(detail);
+  const ingress = journey.find(
+    (it) => it.type === "step" && it.kind === "ingress",
+  );
+  assert.ok(ingress && ingress.type === "step");
+  assert.equal(ingress.topHotspot?.name, "redis.set_nx_ex");
+  assert.equal(ingress.topHotspot?.bucket, "storage");
 });

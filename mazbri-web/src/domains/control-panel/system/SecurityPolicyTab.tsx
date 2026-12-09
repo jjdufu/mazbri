@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useState } from "react";
-import { Loader2, ShieldCheck } from "lucide-react";
+import { Loader2, LockKeyhole, ShieldCheck } from "lucide-react";
 import {
   updatePasswordPolicy,
   type UpdatePasswordPolicyRequest,
@@ -10,6 +10,7 @@ import {
   NumberInput,
   SettingRow,
   SettingsSectionCard,
+  SettingsSectionLayout,
 } from "@/components/ui";
 import { useT } from "@/locales";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
@@ -186,197 +187,198 @@ export function SecurityPolicyTab({
 
   return (
     <section data-testid="security-policy-tab">
-      <SettingsSectionCard
-        testId="security-policy-card"
-        title={t("systemSettings.tabs.security")}
-        icon={<ShieldCheck className="h-4 w-4" />}
-        info={t("securityPolicy.hints.cardOverview")}
-      >
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-3">
-          <div className="space-y-3">
-            <SettingRow
-              label={t("securityPolicy.fields.minLength")}
-              layout="inline"
-            >
-              <NumberInput
-                value={policyForm.min_length}
-                min={6}
-                max={32}
-                onChange={(next) =>
-                  setPolicyForm((prev) => ({ ...prev, min_length: next }))
-                }
-                aria-label={t("securityPolicy.fields.minLength")}
-                className="w-36"
-              />
-            </SettingRow>
+      <SettingsSectionLayout columns={2}>
+        <SettingsSectionCard
+          testId="security-policy-card"
+          title={t("securityPolicy.sections.complexity.title")}
+          icon={<LockKeyhole className="h-4 w-4" />}
+          info={t("securityPolicy.hints.cardOverview")}
+        >
+          <SettingRow
+            label={t("securityPolicy.fields.minLength")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.min_length}
+              min={6}
+              max={32}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({ ...prev, min_length: next }))
+              }
+              aria-label={t("securityPolicy.fields.minLength")}
+              className="w-36"
+            />
+          </SettingRow>
 
-            <SettingRow
-              label={t("securityPolicy.fields.maxLength")}
-              layout="inline"
-            >
-              <NumberInput
-                value={policyForm.max_length}
-                min={32}
-                max={256}
-                onChange={(next) =>
-                  setPolicyForm((prev) => ({ ...prev, max_length: next }))
-                }
-                aria-label={t("securityPolicy.fields.maxLength")}
-                className="w-36"
-              />
-            </SettingRow>
+          <SettingRow
+            label={t("securityPolicy.fields.maxLength")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.max_length}
+              min={32}
+              max={256}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({ ...prev, max_length: next }))
+              }
+              aria-label={t("securityPolicy.fields.maxLength")}
+              className="w-36"
+            />
+          </SettingRow>
 
-            <SettingRow
-              label={t("securityPolicy.fields.passwordValidity")}
-              hint={t("securityPolicy.hints.expiration")}
-              layout="inline"
-            >
-              <NumberInput
-                value={policyForm.max_age_days}
-                min={0}
-                max={365}
-                onChange={(next) =>
-                  setPolicyForm((prev) => ({ ...prev, max_age_days: next }))
-                }
-                aria-label={t("securityPolicy.fields.passwordValidity")}
-                className="w-36"
-              />
-            </SettingRow>
-
-            <SettingRow
-              label={t("securityPolicy.fields.expirationWarning")}
-              dimmed={policyForm.max_age_days === 0}
-              layout="inline"
-            >
-              <NumberInput
-                value={policyForm.warning_days}
-                min={0}
-                max={30}
-                disabled={policyForm.max_age_days === 0}
-                onChange={(next) =>
-                  setPolicyForm((prev) => ({ ...prev, warning_days: next }))
-                }
-                aria-label={t("securityPolicy.fields.expirationWarning")}
-                className="w-36"
-              />
-            </SettingRow>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 pt-1">
+            <InlineSwitch
+              id="policy-require-uppercase"
+              label={t("securityPolicy.fields.requireUppercase")}
+              checked={policyForm.require_uppercase}
+              onCheckedChange={(checked) =>
+                setPolicyForm((prev) => ({
+                  ...prev,
+                  require_uppercase: checked,
+                }))
+              }
+              className="w-full justify-between"
+            />
+            <InlineSwitch
+              id="policy-require-lowercase"
+              label={t("securityPolicy.fields.requireLowercase")}
+              checked={policyForm.require_lowercase}
+              onCheckedChange={(checked) =>
+                setPolicyForm((prev) => ({
+                  ...prev,
+                  require_lowercase: checked,
+                }))
+              }
+              className="w-full justify-between"
+            />
+            <InlineSwitch
+              id="policy-require-digit"
+              label={t("securityPolicy.fields.requireDigit")}
+              checked={policyForm.require_digit}
+              onCheckedChange={(checked) =>
+                setPolicyForm((prev) => ({
+                  ...prev,
+                  require_digit: checked,
+                }))
+              }
+              className="w-full justify-between"
+            />
+            <InlineSwitch
+              id="policy-require-special"
+              label={t("securityPolicy.fields.requireSpecialChar")}
+              hint={t("securityPolicy.hints.defaultSpecialChars", {
+                chars: DEFAULT_SPECIAL_CHARS,
+              })}
+              checked={policyForm.require_special_char}
+              onCheckedChange={(checked) =>
+                setPolicyForm((prev) => ({
+                  ...prev,
+                  require_special_char: checked,
+                }))
+              }
+              className="w-full justify-between"
+            />
           </div>
+        </SettingsSectionCard>
 
-          <div className="space-y-3">
-            <SettingRow
-              label={t("securityPolicy.fields.historyCheck")}
-              layout="inline"
-            >
-              <NumberInput
-                value={policyForm.prevent_reuse_count}
-                min={0}
-                max={24}
-                onChange={(next) =>
-                  setPolicyForm((prev) => ({
-                    ...prev,
-                    prevent_reuse_count: next,
-                  }))
-                }
-                aria-label={t("securityPolicy.fields.historyCheck")}
-                className="w-36"
-              />
-            </SettingRow>
+        <SettingsSectionCard
+          title={t("securityPolicy.sections.expiryAndLockout.title")}
+          icon={<ShieldCheck className="h-4 w-4" />}
+        >
+          <SettingRow
+            label={t("securityPolicy.fields.passwordValidity")}
+            hint={t("securityPolicy.hints.expiration")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.max_age_days}
+              min={0}
+              max={365}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({ ...prev, max_age_days: next }))
+              }
+              aria-label={t("securityPolicy.fields.passwordValidity")}
+              className="w-36"
+            />
+          </SettingRow>
 
-            <SettingRow
-              label={t("securityPolicy.fields.lockThreshold")}
-              hint={t("securityPolicy.hints.lockThreshold")}
-              layout="inline"
-            >
-              <NumberInput
-                value={policyForm.max_login_attempts}
-                min={3}
-                max={10}
-                onChange={(next) =>
-                  setPolicyForm((prev) => ({
-                    ...prev,
-                    max_login_attempts: next,
-                  }))
-                }
-                aria-label={t("securityPolicy.fields.lockThreshold")}
-                className="w-36"
-              />
-            </SettingRow>
+          <SettingRow
+            label={t("securityPolicy.fields.expirationWarning")}
+            dimmed={policyForm.max_age_days === 0}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.warning_days}
+              min={0}
+              max={30}
+              disabled={policyForm.max_age_days === 0}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({ ...prev, warning_days: next }))
+              }
+              aria-label={t("securityPolicy.fields.expirationWarning")}
+              className="w-36"
+            />
+          </SettingRow>
 
-            <SettingRow
-              label={t("securityPolicy.fields.lockDuration")}
-              layout="inline"
-            >
-              <NumberInput
-                value={policyForm.lockout_duration_minutes}
-                min={5}
-                max={1440}
-                onChange={(next) =>
-                  setPolicyForm((prev) => ({
-                    ...prev,
-                    lockout_duration_minutes: next,
-                  }))
-                }
-                aria-label={t("securityPolicy.fields.lockDuration")}
-                className="w-36"
-              />
-            </SettingRow>
+          <SettingRow
+            label={t("securityPolicy.fields.historyCheck")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.prevent_reuse_count}
+              min={0}
+              max={24}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({
+                  ...prev,
+                  prevent_reuse_count: next,
+                }))
+              }
+              aria-label={t("securityPolicy.fields.historyCheck")}
+              className="w-36"
+            />
+          </SettingRow>
 
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 min-h-[32px]">
-              <InlineSwitch
-                id="policy-require-uppercase"
-                label={t("securityPolicy.fields.requireUppercase")}
-                checked={policyForm.require_uppercase}
-                onCheckedChange={(checked) =>
-                  setPolicyForm((prev) => ({
-                    ...prev,
-                    require_uppercase: checked,
-                  }))
-                }
-                className="gap-2"
-              />
-              <InlineSwitch
-                id="policy-require-lowercase"
-                label={t("securityPolicy.fields.requireLowercase")}
-                checked={policyForm.require_lowercase}
-                onCheckedChange={(checked) =>
-                  setPolicyForm((prev) => ({
-                    ...prev,
-                    require_lowercase: checked,
-                  }))
-                }
-                className="gap-2"
-              />
-              <InlineSwitch
-                id="policy-require-digit"
-                label={t("securityPolicy.fields.requireDigit")}
-                checked={policyForm.require_digit}
-                onCheckedChange={(checked) =>
-                  setPolicyForm((prev) => ({
-                    ...prev,
-                    require_digit: checked,
-                  }))
-                }
-                className="gap-2"
-              />
-              <InlineSwitch
-                id="policy-require-special"
-                label={t("securityPolicy.fields.requireSpecialChar")}
-                hint={t("securityPolicy.hints.defaultSpecialChars", {
-                  chars: DEFAULT_SPECIAL_CHARS,
-                })}
-                checked={policyForm.require_special_char}
-                onCheckedChange={(checked) =>
-                  setPolicyForm((prev) => ({
-                    ...prev,
-                    require_special_char: checked,
-                  }))
-                }
-                className="gap-2"
-              />
-            </div>
-          </div>
-        </div>
-      </SettingsSectionCard>
+          <SettingRow
+            label={t("securityPolicy.fields.lockThreshold")}
+            hint={t("securityPolicy.hints.lockThreshold")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.max_login_attempts}
+              min={3}
+              max={10}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({
+                  ...prev,
+                  max_login_attempts: next,
+                }))
+              }
+              aria-label={t("securityPolicy.fields.lockThreshold")}
+              className="w-36"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t("securityPolicy.fields.lockDuration")}
+            layout="inline"
+          >
+            <NumberInput
+              value={policyForm.lockout_duration_minutes}
+              min={5}
+              max={1440}
+              onChange={(next) =>
+                setPolicyForm((prev) => ({
+                  ...prev,
+                  lockout_duration_minutes: next,
+                }))
+              }
+              aria-label={t("securityPolicy.fields.lockDuration")}
+              className="w-36"
+            />
+          </SettingRow>
+        </SettingsSectionCard>
+      </SettingsSectionLayout>
     </section>
   );
 }

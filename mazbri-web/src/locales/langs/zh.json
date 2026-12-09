@@ -936,6 +936,9 @@
       "expiration": {
         "title": "过期与复用"
       },
+      "expiryAndLockout": {
+        "title": "有效期与锁定"
+      },
       "loginProtection": {
         "title": "登录防爆破保护"
       },
@@ -1267,6 +1270,8 @@
       "unselected": "未选择",
       "none": "无",
       "switchSummary": "超时 {timeoutMs} 毫秒，最大重试 {maxRetries} 次，切换条件：{triggerText}",
+      "timeoutShort": "超时",
+      "retriesShort": "重试",
       "example": "示例",
       "emergencySwitch": "紧急切流",
       "configured": "已配置"
@@ -3666,6 +3671,7 @@
       "internalId": "内部ID",
       "name": "产品名称",
       "description": "产品说明",
+      "billingMode": "计费方式",
       "timeout": "超时时间",
       "timeoutSecs": "超时时间（秒）",
       "upstreamUrl": "默认上游地址",
@@ -5031,6 +5037,9 @@
         "startedAt": "开始",
         "upstreamWire": "上游网络",
         "platformOverhead": "平台开销",
+        "platformBreakdown": "平台耗时拆解",
+        "foldedUpstream": "已折叠上游 {duration}",
+        "upstreamTotal": "含跨服 {duration}",
         "selfDuration": "自身耗时",
         "selfShort": "自",
         "transitReq": "去程传输",
@@ -5058,6 +5067,8 @@
         "stages": "阶段耗时",
         "billing": "计费流水",
         "upstreamDuration": "上游耗时 (ms)",
+        "platformDuration": "平台耗时 (ms)",
+        "dependencyDuration": "依赖等待 (ms)",
         "outbox": "落账状态",
         "relatedRecords": "关联记录",
         "attribution": "耗时归因",

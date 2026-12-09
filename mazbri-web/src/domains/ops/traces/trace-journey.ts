@@ -30,6 +30,8 @@ export interface LatencyBreakdown {
   readonly upstreamPct: number;
   readonly platformPct: number;
   readonly buckets: readonly AttributionBucket[];
+  /** Non-upstream buckets normalized to 100% of platform overhead, sorted descending by duration. */
+  readonly platformBuckets: readonly AttributionBucket[];
 }
 
 export interface TraceBusinessMeta {
@@ -50,7 +52,15 @@ export interface SpanInlineSummary {
   readonly dbOperation: string;
   readonly attemptOrder: string;
   readonly routePath: string;
+  readonly transitTag: string;
   readonly inlineTag: string;
+}
+
+export interface JourneyStepHotspot {
+  readonly spanId: string;
+  readonly name: string;
+  readonly durationNs: number;
+  readonly bucket: AttributionBucketKey;
 }
 
 export type JourneyStepKind =
@@ -75,6 +85,10 @@ export interface JourneyStepItem {
   readonly spans: readonly TraceSpan[];
   readonly durationNs: number;
   readonly sharePct: number;
+  /** Full attempt wall-clock duration when durationNs shows upstream wire time separately. */
+  readonly totalAttemptNs?: number;
+  /** Dominant non-upstream sub-span inside a multi-span step (e.g. redis.hsetnx_nonce). */
+  readonly topHotspot?: JourneyStepHotspot;
   readonly attemptOrder?: string;
   readonly httpStatus?: string;
   readonly transitReqNs?: number | null;
@@ -201,6 +215,15 @@ export function extractSpanSummary(span: TraceSpan): SpanInlineSummary {
   const path = attrString(attrs, "path");
   const routePath = method && path ? `${method} ${path}` : path;
 
+  const transitReq = Math.max(0, span.transit_req_ns ?? 0);
+  const transitResp = Math.max(0, span.transit_resp_ns ?? 0);
+  const transitTag =
+    span.transit_req_ns !== null &&
+    span.transit_resp_ns !== null &&
+    transitReq + transitResp > 0
+      ? `→ ${formatTraceMs(transitReq)} / ← ${formatTraceMs(transitResp)}`
+      : "";
+
   const parts: string[] = [];
   if (supplierCode) parts.push(supplierCode);
   if (dbSystem && dbOperation) {
@@ -209,16 +232,8 @@ export function extractSpanSummary(span: TraceSpan): SpanInlineSummary {
     parts.push(dbOperation);
   }
   if (httpStatus) parts.push(`HTTP ${httpStatus}`);
+  if (transitTag) parts.push(transitTag);
   if (!parts.length && routePath) parts.push(routePath);
-  if (
-    !parts.length &&
-    span.transit_req_ns !== null &&
-    span.transit_resp_ns !== null
-  ) {
-    parts.push(
-      `→ ${formatTraceMs(span.transit_req_ns)} / ← ${formatTraceMs(span.transit_resp_ns)}`,
-    );
-  }
 
   return {
     supplierCode,
@@ -229,6 +244,7 @@ export function extractSpanSummary(span: TraceSpan): SpanInlineSummary {
     dbOperation,
     attemptOrder,
     routePath,
+    transitTag,
     inlineTag: parts.join(" · "),
   };
 }
@@ -388,6 +404,31 @@ export function computeLatencyBreakdown(detail: TraceDetail): LatencyBreakdown {
   const upstreamPct = Math.min(100, (upstreamNs / totalNs) * 100);
   const platformPct = Math.max(0, 100 - upstreamPct);
 
+  const rawPlatform = BUCKET_ORDER.filter(
+    (key) => key !== "upstream" && acc[key].ns > 0,
+  )
+    .map((key) => ({
+      key,
+      ns: acc[key].ns,
+      spanIds: Array.from(acc[key].ids),
+    }))
+    .sort((a, b) => b.ns - a.ns);
+  const platTotalNs = Math.max(
+    1,
+    rawPlatform.reduce((sum, b) => sum + b.ns, 0),
+  );
+  const platClamped = rawPlatform.map((b) =>
+    Math.max(2, (b.ns / platTotalNs) * 100),
+  );
+  const platClampedSum = platClamped.reduce((sum, v) => sum + v, 0) || 1;
+  const platformBuckets: AttributionBucket[] = rawPlatform.map((b, i) => ({
+    key: b.key,
+    ns: b.ns,
+    sharePct: Math.min(100, (b.ns / platTotalNs) * 100),
+    visualPct: (platClamped[i]! / platClampedSum) * 100,
+    spanIds: b.spanIds,
+  }));
+
   return {
     totalNs,
     upstreamNs,
@@ -395,6 +436,7 @@ export function computeLatencyBreakdown(detail: TraceDetail): LatencyBreakdown {
     upstreamPct,
     platformPct,
     buckets,
+    platformBuckets,
   };
 }
 
@@ -552,6 +594,36 @@ export function buildTraceJourney(detail: TraceDetail): JourneyItem[] {
   const items: JourneyItem[] = [];
   const rootSummary = extractSpanSummary(root);
 
+  const pickStepHotspot = (
+    spans: readonly TraceSpan[],
+  ): JourneyStepHotspot | undefined => {
+    if (spans.length <= 1) return undefined;
+    let best: TraceSpan | null = null;
+    let bestSelf = 0;
+    for (const sp of spans) {
+      if (isUpstreamWireSpan(sp)) continue;
+      const selfNs = Math.max(0, sp.self_duration_ns);
+      if (selfNs > bestSelf) {
+        bestSelf = selfNs;
+        best = sp;
+      }
+    }
+    if (!best || bestSelf <= 0) return undefined;
+    const transitNs =
+      Math.max(0, best.transit_req_ns ?? 0) +
+      Math.max(0, best.transit_resp_ns ?? 0);
+    const bucket: AttributionBucketKey =
+      transitNs > 0 && transitNs >= bestSelf * 0.5
+        ? "transit"
+        : classifySpanBucket(best);
+    return {
+      spanId: best.span_id,
+      name: best.span_name,
+      durationNs: bestSelf,
+      bucket,
+    };
+  };
+
   const pushStageStep = (
     id: string,
     kind: JourneyStepKind,
@@ -566,6 +638,7 @@ export function buildTraceJourney(detail: TraceDetail): JourneyItem[] {
     const durNs = intervalSpanNs(spans);
     const primary = opts?.primarySpan ?? pickPrimarySpan(spans);
     const errSpan = spans.find((s) => s.error && s.status_message);
+    const topHotspot = pickStepHotspot(spans);
 
     items.push({
       type: "step",
@@ -580,6 +653,7 @@ export function buildTraceJourney(detail: TraceDetail): JourneyItem[] {
       spans,
       durationNs: durNs,
       sharePct: Math.min(100, (durNs / totalNs) * 100),
+      topHotspot,
       error: spans.some((s) => s.error),
       errorMessage: errSpan?.status_message || undefined,
       critical: spans.some((s) => s.critical),
@@ -637,6 +711,11 @@ export function buildTraceJourney(detail: TraceDetail): JourneyItem[] {
         spans: attemptSubtree,
         durationNs: displayDurNs,
         sharePct: Math.min(100, (displayDurNs / totalNs) * 100),
+        totalAttemptNs:
+          wireSpan && attempt.duration_ns > displayDurNs
+            ? attempt.duration_ns
+            : undefined,
+        topHotspot: pickStepHotspot(attemptSubtree),
         attemptOrder:
           attempts.length > 1
             ? attemptSummary.attemptOrder || String(aIdx + 1)

@@ -44,6 +44,8 @@ interface DetailRouteRule {
   readonly pattern: RegExp;
   readonly groupKey: string;
   readonly activePath: string;
+  /** Optional Topbar title override when a detail page belongs to a specific sub-tab (e.g. Distributed Traces). */
+  readonly titleKey?: string;
 }
 
 export const MENU_GROUPS: readonly MenuGroup[] = [
@@ -185,11 +187,13 @@ const DETAIL_ROUTE_RULES: readonly DetailRouteRule[] = [
     pattern: /^\/operations\/products\/[^/]+$/,
     groupKey: "operations",
     activePath: "/operations/product-authorization",
+    titleKey: "menus.mazbri.productList",
   },
   {
     pattern: /^\/operations\/upstream-supply\/suppliers\/[^/]+$/,
     groupKey: "operations",
     activePath: "/operations/upstream-supply",
+    titleKey: "menus.mazbri.supplierList",
   },
   {
     pattern: /^\/operations\/upstream-supply\/workbench(?:\/.*)?$/,
@@ -200,6 +204,7 @@ const DETAIL_ROUTE_RULES: readonly DetailRouteRule[] = [
     pattern: /^\/ops\/traces\/[^/]+$/,
     groupKey: "ops",
     activePath: "/ops/traffic",
+    titleKey: "ops.calls.tabs.traces",
   },
 ];
 
@@ -267,6 +272,18 @@ export function resolveActiveMenuItem(pathname: string): MenuItem | null {
     }
   }
   return null;
+}
+
+export function resolveTopbarTitleKey(pathname: string): string | undefined {
+  const normalized = normalizePathname(pathname);
+  for (const rule of DETAIL_ROUTE_RULES) {
+    if (rule.pattern.test(normalized) && rule.titleKey) {
+      return rule.titleKey;
+    }
+  }
+  return (
+    resolveMenuPageHeader(normalized) ?? resolveActiveMenuItem(normalized)
+  )?.titleKey;
 }
 
 export function resolveDefaultHomePath(role: RoleLike): string {

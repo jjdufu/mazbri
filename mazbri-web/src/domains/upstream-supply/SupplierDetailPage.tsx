@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
+import { fetchChannels } from "@/api/route-management";
 import {
   deleteSupplier,
   fetchSupplierById,
@@ -35,11 +36,13 @@ import {
   StickySaveDock,
   Textarea,
   cn,
+  type TabOption,
 } from "@/components/ui";
 import { $t, useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import { encodeFilters } from "@/utils/list-query/serialize";
 import { isBizRole } from "@/utils/ops/roles";
 import {
   canonicalOrigin,
@@ -50,6 +53,7 @@ import {
 import { formatUrlDisplay, stripUrlScheme } from "@/utils/sensitive";
 import { logger } from "@/utils/sys/logger";
 import { showErrorToast, showSuccessToast } from "@/utils/ui/message-guard";
+import { ChannelListTab } from "./ChannelListTab";
 import { InjectPreviewCard } from "./components/InjectPreviewCard";
 import { JsonPathHelper } from "./components/JsonPathHelper";
 import {
@@ -60,6 +64,13 @@ import {
   type SupplierFormModel,
 } from "./supplier-form";
 
+type SupplierDetailTab = "basic" | "channels";
+
+function resolveSupplierTab(raw: string | null): SupplierDetailTab {
+  if (raw === "channels") return "channels";
+  return "basic";
+}
+
 export function SupplierDetailPage() {
   const { t } = useT();
   const navigate = useNavigate();
@@ -69,6 +80,36 @@ export function SupplierDetailPage() {
   const canWrite = isBizRole(role);
 
   const supplierId = (id ?? "").trim();
+  const activeTab = resolveSupplierTab(searchParams.get("tab"));
+  const [visitedTabs, setVisitedTabs] = useState<Set<SupplierDetailTab>>(
+    () => new Set([activeTab]),
+  );
+  const [channelCount, setChannelCount] = useState<number | undefined>(
+    undefined,
+  );
+  const [overviewRefreshToken, setOverviewRefreshToken] = useState(0);
+
+  useEffect(() => {
+    setVisitedTabs((prev) => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+      next.add(activeTab);
+      return next;
+    });
+  }, [activeTab]);
+
+  const handleTabChange = useCallback(
+    (next: SupplierDetailTab) => {
+      const nextParams = new URLSearchParams(searchParams);
+      if (next === "basic") {
+        nextParams.delete("tab");
+      } else {
+        nextParams.set("tab", next);
+      }
+      setSearchParams(nextParams, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
 
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -102,6 +143,20 @@ export function SupplierDetailPage() {
     try {
       const data = await fetchSupplierById(supplierId);
       setSupplier(data);
+      if (data.supplier_code) {
+        void fetchChannels(
+          {
+            page: 1,
+            page_size: 1,
+            filters: encodeFilters([
+              { field: "supplier_code", op: "eq", value: data.supplier_code },
+            ]).filters,
+          },
+          { showErrorMessage: false },
+        )
+          .then((res) => setChannelCount(res.pagination?.total ?? 0))
+          .catch(() => undefined);
+      }
       if (options?.force || !editingRef.current) {
         const nextForm = supplierToForm(data);
         setForm(nextForm);
@@ -230,6 +285,9 @@ export function SupplierDetailPage() {
 
   const enterEdit = () => {
     if (!supplier) return;
+    if (activeTab !== "basic") {
+      handleTabChange("basic");
+    }
     const nextForm = supplierToForm(supplier);
     setForm(nextForm);
     setEditBaseline(JSON.stringify(nextForm));
@@ -378,9 +436,40 @@ export function SupplierDetailPage() {
       ? t("supplier.fields.targetAddress")
       : t("supplier.fields.accessAddress");
 
+  const detailTabs = useMemo<TabOption<SupplierDetailTab>[]>(
+    () => [
+      {
+        key: "basic",
+        label: t("supplier.detail.basicInfoTitle"),
+        icon: <Server className="h-3.5 w-3.5" />,
+        testId: "supplier-tab-basic",
+      },
+      {
+        key: "channels",
+        label: t("routes.fields.upstreamChannel"),
+        icon: <Plug className="h-3.5 w-3.5" />,
+        count: channelCount,
+        testId: "supplier-tab-channels",
+      },
+    ],
+    [t, channelCount],
+  );
+
+  const lockedSupplier = useMemo(
+    () =>
+      supplier
+        ? {
+            id: supplier.id,
+            code: supplier.supplier_code,
+            name: supplier.name,
+          }
+        : undefined,
+    [supplier],
+  );
+
   return (
     <>
-      <EntityDetailLayout
+      <EntityDetailLayout<SupplierDetailTab>
         title={supplier?.name || supplier?.supplier_code || EMPTY_PLACEHOLDER}
         code={supplier?.supplier_code}
         status={statusBadgeKey}
@@ -391,6 +480,9 @@ export function SupplierDetailPage() {
           ) : undefined
         }
         onBack={() => navigate("/operations/upstream-supply?tab=suppliers")}
+        tabs={detailTabs}
+        activeTab={activeTab}
+        onTabChange={handleTabChange}
         actions={
           editing && canWrite ? (
             <Button
@@ -447,7 +539,10 @@ export function SupplierDetailPage() {
                 </>
               )}
               <RefreshButton
-                onRefresh={() => void loadData()}
+                onRefresh={() => {
+                  void loadData();
+                  setOverviewRefreshToken((v) => v + 1);
+                }}
                 loading={loading}
               />
             </>
@@ -455,6 +550,11 @@ export function SupplierDetailPage() {
         }
         testId="supplier-detail-page"
       >
+        <div
+          className={
+            activeTab === "basic" ? "flex flex-col gap-4 pb-6 min-w-0" : "hidden"
+          }
+        >
         {/* Basic Info Card */}
         <EntityDetailCard
           title={t("supplier.detail.basicInfoTitle")}
@@ -1123,6 +1223,26 @@ export function SupplierDetailPage() {
             onSave={() => void handleSave()}
             saveTestId="supplier-detail-save-btn"
           />
+        )}
+        </div>
+
+        {visitedTabs.has("channels") && lockedSupplier && (
+          <div
+            data-testid="supplier-channels-tab"
+            className={
+              activeTab === "channels"
+                ? "flex flex-col flex-1 min-h-0 min-w-0"
+                : "hidden"
+            }
+          >
+            <ChannelListTab
+              embedded
+              active={activeTab === "channels"}
+              refreshToken={overviewRefreshToken}
+              lockedSupplier={lockedSupplier}
+              onTotalChange={setChannelCount}
+            />
+          </div>
         )}
       </EntityDetailLayout>
 

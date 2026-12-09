@@ -70,43 +70,34 @@ export function EntityDetailLayout<K extends string = string>({
   return (
     <div
       data-testid={testId}
-      className={cn("flex flex-col flex-1 min-h-0 gap-5 min-w-0", className)}
+      className={cn("flex flex-col flex-1 min-h-0 gap-4 min-w-0", className)}
     >
-      <header
-        className={cn(
-          "shrink-0 space-y-2.5 border-b border-border-subtle/60",
-          hasTabs ? "pb-0" : "pb-3.5",
-        )}
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
+      <header className="shrink-0 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             {onBack && (
               <IconButton
-                size="md"
+                size="sm"
                 onClick={onBack}
                 aria-label={resolvedBackLabel}
                 title={resolvedBackLabel}
-                className="mt-0.5 border border-control-border bg-control-bg hover:bg-control-hover hover:border-border-hover"
+                className="h-7 w-7 shrink-0 border border-control-border bg-control-bg hover:bg-control-hover hover:border-border-hover"
               >
-                <ArrowLeft className="h-4 w-4" />
+                <ArrowLeft className="h-3.5 w-3.5" />
               </IconButton>
             )}
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-base font-semibold tracking-tight text-foreground truncate">
-                  {title}
-                </h1>
-                {status !== undefined && status !== null && (
-                  <StatusBadge status={status} label={statusLabel} />
-                )}
-                {badges}
-              </div>
-              {code && (
-                <div className="text-xs text-muted-foreground">
-                  <CopyableText value={code} mono />
-                </div>
-              )}
-            </div>
+            <h1 className="text-base font-semibold tracking-tight text-foreground truncate max-w-full">
+              {title}
+            </h1>
+            {code && (
+              <span className="inline-flex items-center text-xs text-muted-foreground shrink-0">
+                <CopyableText value={code} mono />
+              </span>
+            )}
+            {status !== undefined && status !== null && (
+              <StatusBadge status={status} label={statusLabel} />
+            )}
+            {badges}
           </div>
 
           {actions && (
@@ -117,7 +108,7 @@ export function EntityDetailLayout<K extends string = string>({
         </div>
 
         {hasMeta && meta && (
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs min-w-0 pt-0.5">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs min-w-0">
             {isMetaItemList(meta)
               ? meta.map((item, idx) => (
                   <div
@@ -135,13 +126,12 @@ export function EntityDetailLayout<K extends string = string>({
         )}
 
         {hasTabs && tabs && activeTab !== undefined && onTabChange && (
-          <div className="pt-1 -mb-px">
+          <div className="pt-0.5">
             <Tabs
               items={tabs}
               value={activeTab}
               onChange={onTabChange}
               variant="inline"
-              className="border-b-0"
             />
           </div>
         )}

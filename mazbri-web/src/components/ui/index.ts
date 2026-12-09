@@ -41,6 +41,7 @@ export {
   type RefreshButtonProps,
   type SelectOptionItem,
   type TabOption,
+  type TabsAlign,
   type TabsVariant,
   type TooltipProps,
 } from "./primitives";

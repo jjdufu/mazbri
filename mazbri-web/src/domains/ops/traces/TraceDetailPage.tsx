@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
-import { AlertTriangle, ChevronDown, ChevronRight, Loader2 } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+} from "lucide-react";
 import {
   Badge,
   Button,
@@ -10,8 +16,9 @@ import {
   DetailKeyValueGrid,
   Drawer,
   EmptyState,
-  EntityDetailLayout,
+  IconButton,
   SegmentedControl,
+  StatusBadge,
   Tabs,
   cn,
   type DataTableColumn,
@@ -59,6 +66,7 @@ import {
   computeSpanRanking,
   extractSpanSummary,
   extractTraceBusinessMeta,
+  getBucketColorMap,
   splitSpanAttributes,
   type AttributionBucketKey,
 } from "./trace-journey";
@@ -165,7 +173,7 @@ export function TraceDetailPage() {
   const [scaleMode, setScaleMode] = useState<WaterfallScaleMode>("linear");
   const [activeBucket, setActiveBucket] =
     useState<AttributionBucketKey | null>(null);
-  const [excludeUpstream, setExcludeUpstream] = useState(false);
+  const [excludeUpstream, setExcludeUpstream] = useState(true);
   const [panelTab, setPanelTab] = useState<"attributes" | "events" | "links">(
     "attributes",
   );
@@ -209,7 +217,7 @@ export function TraceDetailPage() {
     setDetail(null);
     setCollapsed(new Set());
     setActiveBucket(null);
-    setExcludeUpstream(false);
+    setExcludeUpstream(true);
     setInspectorOpen(Boolean(wantedSpan));
     setShowTechAttrs(false);
     setScaleMode("linear");
@@ -348,6 +356,7 @@ export function TraceDetailPage() {
     () => getChartThemeTokens(isDark).palette,
     [isDark],
   );
+  const bucketColors = useMemo(() => getBucketColorMap(isDark), [isDark]);
 
   const serviceIndex = useMemo(() => {
     const map = new Map<string, number>();
@@ -628,14 +637,6 @@ export function TraceDetailPage() {
         ),
       });
     }
-    items.push({
-      label: t("ops.traces.columns.duration"),
-      value: (
-        <span className="font-mono-tech tabular-nums">
-          {detail.duration_ms.toFixed(2)} ms
-        </span>
-      ),
-    });
     if (errorCount > 0) {
       items.push({
         label: t("ops.traces.columns.errors"),
@@ -648,6 +649,39 @@ export function TraceDetailPage() {
     }
     return items;
   }, [detail, missing, primaryFallbackCall, bizMeta, errorCount, t]);
+
+  const businessEndpoint = useMemo(() => {
+    const gatewayCall = calls.find((c) => c.target === "gateway") ?? calls[0];
+    if (gatewayCall?.path && gatewayCall.path !== "/api/v1/gateway") {
+      return gatewayCall.path;
+    }
+    return "";
+  }, [calls]);
+
+  const handleViewModeChange = (next: TraceViewMode) => {
+    setViewMode(next);
+    setSearchParams(
+      (prev) => {
+        const updated = new URLSearchParams(prev);
+        if (next === "journey") updated.delete("view");
+        else updated.set("view", next);
+        return updated;
+      },
+      { replace: true },
+    );
+  };
+
+  const viewTabs = useMemo(
+    () => [
+      { key: "journey" as const, label: t("ops.traces.detail.views.journey") },
+      { key: "ranking" as const, label: t("ops.traces.detail.views.ranking") },
+      {
+        key: "waterfall" as const,
+        label: t("ops.traces.detail.views.waterfall"),
+      },
+    ],
+    [t],
+  );
 
   const logColumns = useMemo<DataTableColumn<CallStageAccessRow>[]>(
     () => [
@@ -727,6 +761,25 @@ export function TraceDetailPage() {
         align: "right",
         mono: true,
         cell: (r) => formatUsAsMs(r.upstream_service_time_us),
+      },
+      {
+        id: "internal_us",
+        header: t("ops.traces.detail.platformDuration"),
+        width: 112,
+        align: "right",
+        mono: true,
+        cell: (r) => formatUsAsMs(r.internal_us),
+      },
+      {
+        id: "dependency_wait_us",
+        header: t("ops.traces.detail.dependencyDuration"),
+        width: 112,
+        align: "right",
+        mono: true,
+        cell: (r) =>
+          r.dependency_wait_us !== undefined
+            ? formatUsAsMs(r.dependency_wait_us)
+            : "—",
       },
       {
         id: "error_code",
@@ -848,16 +901,43 @@ export function TraceDetailPage() {
     Object.keys(selected?.resource ?? {}).length > 0;
 
   return (
-    <EntityDetailLayout
-      title={t("ops.traces.detail.title")}
-      code={traceId}
-      status={detail ? (errorCount > 0 ? "ERROR" : "OK") : undefined}
-      badges={headerBadge}
-      meta={metaItems}
-      onBack={() =>
-        void navigate(toLocationHref(buildTraceSearchRoute()))
-      }
-    >
+    <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
+      {/* Unified borderless sub-header: back + trace subtitle on left, right-aligned inline tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <IconButton
+            size="sm"
+            onClick={() =>
+              void navigate(toLocationHref(buildTraceSearchRoute()))
+            }
+            aria-label={t("ops.traces.detail.back")}
+            title={t("ops.traces.detail.back")}
+            className="h-7 w-7 shrink-0 border border-control-border bg-control-bg hover:bg-control-hover hover:border-border-hover"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+          </IconButton>
+          {traceId && (
+            <div className="inline-flex items-center gap-1.5 text-xs min-w-0 leading-none">
+              <span className="text-muted-foreground shrink-0">
+                {t("ops.traces.columns.traceId")}
+              </span>
+              <CopyableText value={traceId} mono className="text-foreground" />
+            </div>
+          )}
+        </div>
+
+        {detail && (
+          <Tabs
+            variant="inline"
+            align="right"
+            items={viewTabs}
+            value={viewMode}
+            onChange={handleViewModeChange}
+          />
+        )}
+      </div>
+
+      <div className="flex flex-col flex-1 min-h-0 overflow-y-auto gap-5 min-w-0">
       {(loading || (missing && callsLoading)) && !detail ? (
         <Card className="shrink-0 flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -876,15 +956,30 @@ export function TraceDetailPage() {
         </Card>
       ) : expiredFallback ? (
         <Card className="shrink-0 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
-            <h3 className="text-xs font-semibold text-foreground">
-              {t("ops.traces.fallback.stageFallbackTitle")}
-            </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2.5">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+              <h3 className="text-xs font-semibold text-foreground">
+                {t("ops.traces.fallback.stageFallbackTitle")}
+              </h3>
+              {headerBadge}
+            </div>
             <span className="inline-flex items-center gap-1.5 text-xs text-warning-fg">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               <span>{t("ops.traces.fallback.expiredBadge")}</span>
             </span>
           </div>
+          {metaItems.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              {metaItems.map((item, idx) => (
+                <div key={idx} className="inline-flex items-center gap-1.5">
+                  <span className="text-muted-foreground">{item.label}</span>
+                  <span className="font-medium text-foreground">
+                    {item.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
           <StageBreakdown
             traceId={traceId}
             requestId={primaryFallbackCall?.request_id}
@@ -896,42 +991,50 @@ export function TraceDetailPage() {
         </Card>
       ) : detail ? (
         <Card className="shrink-0 p-4 space-y-4 overflow-x-auto">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-3.5">
-            <div className="min-w-[260px] flex-1 max-w-[680px]">
-              {breakdown && (
-                <TraceAttributionBar
-                  breakdown={breakdown}
-                  isDark={isDark}
-                  mode={viewMode === "journey" ? "summary" : "detailed"}
-                  activeBucket={activeBucket}
-                  onToggleBucket={setActiveBucket}
-                />
+          <div className="space-y-3 border-b border-border-subtle pb-3.5">
+            {/* Compact Trace Identity & Meta strip */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+                  {businessEndpoint && (
+                    <span className="font-mono-tech font-semibold text-foreground truncate">
+                      {businessEndpoint}
+                    </span>
+                  )}
+                  <StatusBadge status={errorCount > 0 ? "ERROR" : "OK"} />
+                  {headerBadge}
+                </div>
+                <span className="inline-flex items-center gap-1.5 shrink-0 text-muted-foreground">
+                  <span>{t("ops.traces.columns.duration")}</span>
+                  <span className="font-mono-tech tabular-nums font-semibold text-foreground">
+                    {detail.duration_ms.toFixed(2)} ms
+                  </span>
+                </span>
+              </div>
+              {metaItems.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                  {metaItems.map((item, idx) => (
+                    <div key={idx} className="inline-flex items-center gap-1.5">
+                      <span className="text-muted-foreground">
+                        {item.label}
+                      </span>
+                      <span className="font-medium text-foreground">
+                        {item.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <SegmentedControl
-                value={viewMode}
-                onChange={(next) => {
-                  setViewMode(next);
-                  if (next === "journey") setActiveBucket(null);
-                }}
-                items={[
-                  {
-                    key: "journey",
-                    label: t("ops.traces.detail.views.journey"),
-                  },
-                  {
-                    key: "ranking",
-                    label: t("ops.traces.detail.views.ranking"),
-                  },
-                  {
-                    key: "waterfall",
-                    label: t("ops.traces.detail.views.waterfall"),
-                  },
-                ]}
+            {breakdown && (
+              <TraceAttributionBar
+                breakdown={breakdown}
+                isDark={isDark}
+                activeBucket={activeBucket}
+                onToggleBucket={setActiveBucket}
               />
-            </div>
+            )}
           </div>
 
           {viewMode === "journey" && (
@@ -939,6 +1042,7 @@ export function TraceDetailPage() {
               items={journeyItems}
               selectedId={selectedId}
               isDark={isDark}
+              activeBucket={activeBucket}
               serviceColor={serviceColor}
               onInspectSpan={inspectSpan}
               onOpenLinked={openLinked}
@@ -961,13 +1065,13 @@ export function TraceDetailPage() {
           {viewMode === "waterfall" && (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                {detail.services.map((svc) => (
-                  <span key={svc} className="inline-flex items-center gap-1.5">
+                {(breakdown?.buckets ?? []).map((b) => (
+                  <span key={b.key} className="inline-flex items-center gap-1.5">
                     <span
                       className="h-2.5 w-2.5 rounded-sm shrink-0"
-                      style={{ backgroundColor: serviceColor(svc) }}
+                      style={{ backgroundColor: bucketColors[b.key] }}
                     />
-                    <span>{svc}</span>
+                    <span>{t(`ops.traces.detail.buckets.${b.key}`)}</span>
                   </span>
                 ))}
                 <span className="inline-flex items-center gap-1.5">
@@ -1050,6 +1154,26 @@ export function TraceDetailPage() {
                   ))}
                 </div>
               </div>
+              {projector.breakZone && foldableUpstream && (
+                <div className="grid grid-cols-[clamp(260px,36%,420px)_minmax(280px,1fr)] items-center -mt-2">
+                  <div />
+                  <div className="relative h-4">
+                    <span
+                      style={{
+                        left: `${projector.breakZone.left}%`,
+                        width: `${projector.breakZone.width}%`,
+                      }}
+                      className="pointer-events-none absolute inset-y-0 flex items-center justify-center truncate bg-muted/80 px-1 text-[10px] font-mono-tech tabular-nums text-muted-foreground border-x border-b border-dashed border-border"
+                    >
+                      {t("ops.traces.detail.foldedUpstream", {
+                        duration: formatTraceMs(
+                          foldableUpstream.endNs - foldableUpstream.startNs,
+                        ),
+                      })}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {/* Span rows (viewport-virtualized when > 300 spans) */}
               {(() => {
@@ -1068,7 +1192,7 @@ export function TraceDetailPage() {
                     activeBucket !== null && activeBucket !== row.bucket;
                   const barColor = row.span.error
                     ? "var(--danger-fg)"
-                    : serviceColor(row.span.service_name);
+                    : bucketColors[row.bucket];
                   return (
                     <div
                       key={row.span.span_id}
@@ -1593,6 +1717,7 @@ export function TraceDetailPage() {
           </div>
         )}
       </Drawer>
-    </EntityDetailLayout>
+      </div>
+    </div>
   );
 }

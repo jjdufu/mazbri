@@ -127,6 +127,7 @@ export interface CallStageAccessRow {
   duration_us: number;
   upstream_service_time_us: number;
   internal_us: number;
+  dependency_wait_us?: number;
   error_code: string;
 }
 

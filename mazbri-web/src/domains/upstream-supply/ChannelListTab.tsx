@@ -87,11 +87,17 @@ function normalizeNumber(value?: string): number {
 export interface ChannelListTabProps {
   active?: boolean;
   refreshToken?: number;
+  embedded?: boolean;
+  lockedSupplier?: { id: string; code: string; name?: string };
+  onTotalChange?: (total: number) => void;
 }
 
 export function ChannelListTab({
   active = true,
   refreshToken = 0,
+  embedded = false,
+  lockedSupplier,
+  onTotalChange,
 }: ChannelListTabProps) {
   const { t } = useT();
   const role = useAuthStore((s) => s.info.role);
@@ -126,6 +132,10 @@ export function ChannelListTab({
       setSupplierCheckStatus("no_permission");
       return "no_permission" as const;
     }
+    if (lockedSupplier) {
+      setSupplierCheckStatus("ready");
+      return "ready" as const;
+    }
     try {
       const res = await fetchSuppliers(
         {
@@ -146,29 +156,64 @@ export function ChannelListTab({
       setSupplierCheckStatus(status);
       return status;
     }
-  }, [canWrite]);
+  }, [canWrite, lockedSupplier]);
+
+  const effectiveCatalog = useMemo(
+    () =>
+      lockedSupplier
+        ? {
+            ...channelsCatalog,
+            fields: channelsCatalog.fields.filter(
+              (f) => f.field !== "supplier_code" && f.field !== "supplier_name",
+            ),
+          }
+        : channelsCatalog,
+    [lockedSupplier],
+  );
 
   const loadData = useCallback(async () => {
+    if (lockedSupplier && !lockedSupplier.code) {
+      setRows([]);
+      setTotal(0);
+      onTotalChange?.(0);
+      return;
+    }
     setLoading(true);
     try {
+      const mergedFilters: ListFilter[] = lockedSupplier
+        ? [
+            {
+              field: "supplier_code",
+              op: "eq",
+              value: lockedSupplier.code,
+            },
+            ...listFilters.filter(
+              (f) => f.field !== "supplier_code" && f.field !== "supplier_name",
+            ),
+          ]
+        : listFilters;
       const res = await fetchChannels(
         {
           q: appliedQ || undefined,
-          filters: encodeFilters(listFilters).filters,
+          filters: encodeFilters(mergedFilters).filters,
           page,
           page_size: pageSize,
         },
         { showErrorMessage: true },
       );
+      const nextTotal = res.pagination?.total ?? 0;
       setRows(res.channels ?? []);
-      setTotal(res.pagination?.total ?? 0);
+      setTotal(nextTotal);
+      if (!appliedQ && listFilters.length === 0) {
+        onTotalChange?.(nextTotal);
+      }
       setSelectedIds([]);
     } catch (error) {
       logger.error("Failed to fetch channels:", error);
     } finally {
       setLoading(false);
     }
-  }, [appliedQ, listFilters, page, pageSize]);
+  }, [appliedQ, listFilters, lockedSupplier, onTotalChange, page, pageSize]);
 
   useEffect(() => {
     void loadData();
@@ -489,116 +534,121 @@ export function ChannelListTab({
   };
 
   const columns = useMemo<DataTableColumn<Channel>[]>(
-    () => [
-      {
-        id: "channel_code",
-        header: t("channels.fields.channelCode"),
-        minWidth: 140,
-        mono: true,
-        textValue: (row) => row.channel_code,
-        cell: (row) => (
-          <CopyableText value={row.channel_code} truncate className="w-full" />
-        ),
-      },
-      {
-        id: "name",
-        header: t("channels.fields.name"),
-        minWidth: 150,
-        textValue: (row) => row.name,
-        cell: (row) => (
-          <span className="block w-full truncate font-medium" title={row.name}>
-            {row.name}
-          </span>
-        ),
-      },
-      {
-        id: "supplier",
-        header: t("channels.fields.supplier"),
-        minWidth: 160,
-        textValue: (row) => `${row.supplier_name} (${row.supplier_code})`,
-        cell: (row) => {
-          const text = `${row.supplier_name} (${row.supplier_code})`;
-          return (
-            <span className="block w-full truncate" title={text}>
-              {text}
-            </span>
-          );
-        },
-      },
-      {
-        id: "cost_price",
-        header: t("channels.fields.costPrice"),
-        width: 108,
-        align: "right",
-        mono: true,
-        cell: (row) => formatCostPrice(row.cost_price),
-      },
-      {
-        id: "qps_limit",
-        header: t("channels.fields.qpsLimit"),
-        width: 100,
-        align: "right",
-        cell: (row) =>
-          row.qps_limit === 0 ? (
-            <Badge variant="outline">{t("channels.fields.qpsUnlimited")}</Badge>
-          ) : (
-            <span className="font-mono-tech tabular-nums">{row.qps_limit}</span>
-          ),
-      },
-      {
-        id: "status",
-        header: t("common.fields.status"),
-        width: 96,
-        cell: (row) => (
-          <StatusBadge
-            status={
-              row.status === "active"
-                ? "ACTIVE"
-                : row.status === "suspended"
-                  ? "SUSPENDED"
-                  : "DISABLED"
-            }
-            label={channelStatusLabel(row.status)}
-          />
-        ),
-      },
-      {
-        id: "operations",
-        header: t("common.fields.operations"),
-        width: canWrite ? 96 : 68,
-        align: "right",
-        cell: (row) => (
-          <TableRowActions
-            primary={{
-              key: "details",
-              label: t("common.actions.details"),
-              onClick: () => {
-                setActiveChannelId(row.id);
-                setDetailOpen(true);
-              },
-            }}
-            secondary={
-              canWrite
-                ? [
-                    {
-                      key: "edit",
-                      label: t("channels.actions.edit"),
-                      onClick: () => handleOpenEdit(row),
-                    },
-                    {
-                      key: "delete",
-                      label: t("common.actions.delete"),
-                      danger: true,
-                      onClick: () => setDeleteTarget(row),
-                    },
-                  ]
-                : []
-            }
-          />
-        ),
-      },
-    ],
-    [t, canWrite, channelStatusLabel],
+    () =>
+      (
+        [
+          {
+            id: "channel_code",
+            header: t("channels.fields.channelCode"),
+            minWidth: 140,
+            mono: true,
+            textValue: (row) => row.channel_code,
+            cell: (row) => (
+              <CopyableText value={row.channel_code} truncate className="w-full" />
+            ),
+          },
+          {
+            id: "name",
+            header: t("channels.fields.name"),
+            minWidth: 150,
+            textValue: (row) => row.name,
+            cell: (row) => (
+              <span className="block w-full truncate font-medium" title={row.name}>
+                {row.name}
+              </span>
+            ),
+          },
+          !lockedSupplier
+            ? {
+                id: "supplier",
+                header: t("channels.fields.supplier"),
+                minWidth: 160,
+                textValue: (row) => `${row.supplier_name} (${row.supplier_code})`,
+                cell: (row) => {
+                  const text = `${row.supplier_name} (${row.supplier_code})`;
+                  return (
+                    <span className="block w-full truncate" title={text}>
+                      {text}
+                    </span>
+                  );
+                },
+              }
+            : null,
+          {
+            id: "cost_price",
+            header: t("channels.fields.costPrice"),
+            width: 108,
+            align: "right",
+            mono: true,
+            cell: (row) => formatCostPrice(row.cost_price),
+          },
+          {
+            id: "qps_limit",
+            header: t("channels.fields.qpsLimit"),
+            width: 100,
+            align: "right",
+            cell: (row) =>
+              row.qps_limit === 0 ? (
+                <Badge variant="outline">{t("channels.fields.qpsUnlimited")}</Badge>
+              ) : (
+                <span className="font-mono-tech tabular-nums">{row.qps_limit}</span>
+              ),
+          },
+          {
+            id: "status",
+            header: t("common.fields.status"),
+            width: 96,
+            cell: (row) => (
+              <StatusBadge
+                status={
+                  row.status === "active"
+                    ? "ACTIVE"
+                    : row.status === "suspended"
+                      ? "SUSPENDED"
+                      : "DISABLED"
+                }
+                label={channelStatusLabel(row.status)}
+              />
+            ),
+          },
+          {
+            id: "operations",
+            header: t("common.fields.operations"),
+            width: canWrite ? 96 : 68,
+            align: "right",
+            cell: (row) => (
+              <TableRowActions
+                primary={{
+                  key: "details",
+                  label: t("common.actions.details"),
+                  onClick: () => {
+                    setActiveChannelId(row.id);
+                    setDetailOpen(true);
+                  },
+                }}
+                secondary={
+                  canWrite
+                    ? [
+                        {
+                          key: "edit",
+                          label: t("channels.actions.edit"),
+                          onClick: () => handleOpenEdit(row),
+                        },
+                        {
+                          key: "delete",
+                          label: t("common.actions.delete"),
+                          danger: true,
+                          onClick: () => setDeleteTarget(row),
+                        },
+                      ]
+                    : []
+                }
+              />
+            ),
+          },
+        ] as (DataTableColumn<Channel> | null)[]
+      ).filter((col): col is DataTableColumn<Channel> => Boolean(col)),
+    [t, canWrite, channelStatusLabel, lockedSupplier],
   );
 
   const handleSearch = useCallback(() => {
@@ -616,7 +666,7 @@ export function ChannelListTab({
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0">
       <DataTablePage
-        toolbarInHeader={active}
+        toolbarInHeader={!embedded && active}
         columns={columns}
         data={rows}
         getRowId={(row) => row.id}
@@ -644,7 +694,7 @@ export function ChannelListTab({
             onQChange={setQInput}
             filters={listFilters}
             onFiltersChange={handleFiltersChange}
-            catalog={channelsCatalog}
+            catalog={effectiveCatalog}
             onSearch={handleSearch}
           />
         }
@@ -723,6 +773,7 @@ export function ChannelListTab({
       <ChannelFormModal
         open={formOpen}
         channel={editingChannel}
+        lockedSupplier={lockedSupplier}
         onClose={() => setFormOpen(false)}
         onSuccess={handleFormSuccess}
       />

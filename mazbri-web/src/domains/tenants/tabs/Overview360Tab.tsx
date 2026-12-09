@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { EChartsCoreOption } from "echarts/core";
 import {
   Activity,
-  AlertCircle,
   AlertTriangle,
+  Building2,
   CheckCircle2,
   Package,
   ShieldCheck,
@@ -22,12 +21,12 @@ import {
   fetchTenantWhitelist,
   type TenantSpend,
 } from "@/api/tenant";
-import { ChartCard, EChartBox, type ChartThemeTokens } from "@/components/charts";
+import { ErrorDistributionCard } from "@/components/charts";
 import { detectLegacyAlgorithms } from "@/components/crypto/cryptoSuiteState";
-import { escapeHtml } from "@/utils/html";
 import {
   Badge,
   Button,
+  CopyableText,
   DetailKeyValueGrid,
   SettingsSectionCard,
   StatCard,
@@ -39,6 +38,7 @@ import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { TenantErrorRow, TenantOverviewRow } from "@/types/api/olap";
 import type {
+  Tenant,
   TenantAccount,
   TenantCacheConfig,
   TenantCryptoBundle,
@@ -46,6 +46,7 @@ import type {
 } from "@/types/api/tenant";
 import {
   EMPTY_PLACEHOLDER,
+  formatDateTime,
   formatDisplayDateYmd,
   formatMoney,
 } from "@/utils/format";
@@ -55,6 +56,7 @@ import { showErrorToast } from "@/utils/ui/message-guard";
 import type { TenantDetailTabKey } from "../TenantDetailPage";
 
 export interface Overview360TabProps {
+  tenant?: Tenant | null;
   tenantCode: string;
   onSelectTab?: (tab: TenantDetailTabKey) => void;
   onProductCountChange?: (count: number) => void;
@@ -69,6 +71,7 @@ function last30DayRangeUtc8(): { from: string; to: string } {
 }
 
 export function Overview360Tab({
+  tenant,
   tenantCode,
   onSelectTab,
   onProductCountChange,
@@ -250,120 +253,6 @@ export function Overview360Tab({
       ? EMPTY_PLACEHOLDER
       : `${currencyPrefix}${formatted}`;
   }, [account, currencyPrefix]);
-
-  const totalErrorCount = useMemo(
-    () => errors.reduce((acc, row) => acc + (Number(row.count) || 0), 0),
-    [errors],
-  );
-
-  const errorTableRows = useMemo(
-    () =>
-      errors.map((row) => {
-        const count = Number(row.count) || 0;
-        const pct = totalErrorCount > 0 ? (count / totalErrorCount) * 100 : 0;
-        return {
-          ...row,
-          count,
-          pct,
-          share: `${pct.toFixed(1)}%`,
-        };
-      }),
-    [errors, totalErrorCount],
-  );
-
-  const topErrors = useMemo(
-    () => errorTableRows.slice(0, 10),
-    [errorTableRows],
-  );
-
-  const errorChartHeight = useMemo(() => {
-    const count = topErrors.length;
-    return Math.min(240, Math.max(140, count * 36 + 52));
-  }, [topErrors.length]);
-
-  const buildErrorChartOption = useCallback(
-    (tokens: ChartThemeTokens): EChartsCoreOption => {
-      const reversed = [...topErrors].reverse();
-      const categories = reversed.map((r) => r.error_code);
-      const data = reversed.map((r) => ({
-        value: r.count,
-        share: r.share,
-      }));
-      const maxVal = Math.max(1, ...reversed.map((r) => r.count));
-
-      return {
-        grid: {
-          left: 8,
-          right: 72,
-          top: 10,
-          bottom: 16,
-          containLabel: true,
-        },
-        tooltip: {
-          trigger: "axis",
-          axisPointer: { type: "shadow" },
-          formatter: (params: unknown) => {
-            const list = Array.isArray(params) ? params : [params];
-            const first = list[0] as
-              | { name?: string; value?: number; data?: { share?: string } }
-              | undefined;
-            if (!first) return "";
-            const val = Number(first.value ?? 0).toLocaleString();
-            const share = first.data?.share ?? "";
-            return `<div style="font-weight:600;margin-bottom:4px;">${escapeHtml(first.name ?? "")}</div><div>${escapeHtml(t("tenant.overview360.count"))}: <b>${escapeHtml(val)}</b> (${escapeHtml(share)})</div>`;
-          },
-        },
-        xAxis: {
-          type: "value",
-          min: 0,
-          max: Math.ceil(maxVal * 1.15),
-          minInterval: 1,
-          axisLabel: { color: tokens.textColor, fontSize: 11 },
-          splitLine: { lineStyle: { color: tokens.splitLineColor } },
-        },
-        yAxis: {
-          type: "category",
-          data: categories,
-          axisLine: { lineStyle: { color: tokens.axisLineColor } },
-          axisLabel: {
-            color: tokens.textColor,
-            fontSize: 11,
-            width: 120,
-            overflow: "truncate",
-          },
-        },
-        series: [
-          {
-            name: t("tenant.overview360.count"),
-            type: "bar",
-            barMaxWidth: 22,
-            barCategoryGap: "42%",
-            itemStyle: {
-              color: tokens.primaryColor,
-              borderRadius: [0, 4, 4, 0],
-            },
-            label: {
-              show: true,
-              position: "right",
-              color: tokens.textColor,
-              fontSize: 11,
-              formatter: (p: unknown) => {
-                const item = p as {
-                  value?: number;
-                  data?: { share?: string };
-                };
-                const cnt = Number(item.value ?? 0).toLocaleString();
-                const share = item.data?.share ?? "";
-                return share ? `${cnt} (${share})` : cnt;
-              },
-            },
-            data,
-          },
-        ],
-      };
-    },
-    [topErrors, t],
-  );
 
   const policySummaryItems = useMemo<DetailFieldItem[]>(() => {
     const cryptoMode = crypto?.profile?.encryption_mode ?? "none";
@@ -648,115 +537,68 @@ export function Overview360Tab({
         </div>
 
         <div className="lg:col-span-7 flex flex-col">
-          <ChartCard
-            icon={<AlertCircle className="h-4 w-4" />}
-            title={t("tenant.overview360.errors24h")}
-            info={t("tenant.overview360.errors24hHint")}
+          <ErrorDistributionCard
+            rows={errors}
             loading={loading}
-            empty={!failedSections.errors && errors.length === 0}
-            height={196}
-            emptyIcon={
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--status-ok-bg)] text-[var(--status-ok-fg)]">
-                <CheckCircle2 className="h-4 w-4" />
-              </span>
-            }
-            emptyText={t("tenant.overview360.noErrors24h")}
-            className="flex-1 flex flex-col"
-            bodyClassName="flex-1 flex flex-col justify-center px-4 pb-4 pt-1.5"
-          >
-            {failedSections.errors ? (
-              <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-                <span>{t("common.feedback.loadFailed")}</span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void reload()}
-                >
-                  {t("common.actions.retry")}
-                </Button>
-              </div>
-            ) : topErrors.length <= 3 ? (
-              <div className="space-y-3 py-1" data-testid="tenant-errors-compact">
-                {topErrors.map((row) => (
-                  <div
-                    key={row.error_code}
-                    className="space-y-1.5 rounded-md border border-border-subtle/70 px-3 py-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-3 text-xs">
-                      <span className="font-mono-tech font-medium text-foreground truncate">
-                        {row.error_code}
-                      </span>
-                      <div className="flex items-center gap-2.5 shrink-0 font-mono-tech tabular-nums">
-                        <span className="font-semibold text-foreground">
-                          {row.count.toLocaleString()}
-                        </span>
-                        <span className="text-muted-foreground min-w-[44px] text-right">
-                          {row.share}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full rounded-full bg-primary transition-[width] duration-200 ease-out"
-                        style={{
-                          width: `${Math.max(4, Math.min(100, row.pct))}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 items-start">
-                <div className="xl:col-span-7">
-                  <EChartBox
-                    option={buildErrorChartOption}
-                    height={errorChartHeight}
-                    testId="tenant-errors-chart"
-                  />
-                </div>
-
-                <div className="xl:col-span-5 overflow-x-auto">
-                  <table className="w-full border-collapse text-xs text-foreground">
-                    <thead>
-                      <tr className="border-b border-border-subtle/60 text-muted-foreground">
-                        <th className="h-8 pr-2 text-left font-medium whitespace-nowrap">
-                          {t("tenant.overview360.errorCode")}
-                        </th>
-                        <th className="h-8 px-2 text-right font-medium whitespace-nowrap">
-                          {t("tenant.overview360.count")}
-                        </th>
-                        <th className="h-8 pl-2 text-right font-medium whitespace-nowrap">
-                          {t("ops.common.share")}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border-subtle/50">
-                      {topErrors.map((row) => (
-                        <tr
-                          key={row.error_code}
-                          className="transition-colors hover:bg-hover-bg/60"
-                        >
-                          <td className="py-1.5 pr-2 font-mono-tech text-foreground">
-                            {row.error_code}
-                          </td>
-                          <td className="px-2 py-1.5 text-right font-mono-tech tabular-nums">
-                            {row.count.toLocaleString()}
-                          </td>
-                          <td className="py-1.5 pl-2 text-right font-mono-tech tabular-nums text-muted-foreground">
-                            {row.share}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </ChartCard>
+            failed={failedSections.errors}
+            onRetry={() => void reload()}
+            compactTestId="tenant-errors-compact"
+            chartTestId="tenant-errors-chart"
+          />
         </div>
       </div>
+
+      {tenant && (
+        <SettingsSectionCard
+          icon={<Building2 className="h-4 w-4" />}
+          title={t("tenant.detail.basicInfo.title")}
+          testId="tenant-basic-info-card"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-2">
+            <DetailKeyValueGrid
+              variant="between"
+              items={[
+                {
+                  key: "accountId",
+                  label: t("tenant.fields.accountId"),
+                  value: tenant.tenant_id ? (
+                    <CopyableText value={tenant.tenant_id} mono truncate />
+                  ) : (
+                    EMPTY_PLACEHOLDER
+                  ),
+                },
+                {
+                  key: "contactPerson",
+                  label: t("tenant.fields.contactPerson"),
+                  value: tenant.contact_person || EMPTY_PLACEHOLDER,
+                },
+                {
+                  key: "contactPhone",
+                  label: t("tenant.fields.contactPhone"),
+                  mono: true,
+                  value: tenant.contact_phone || EMPTY_PLACEHOLDER,
+                },
+              ]}
+            />
+            <DetailKeyValueGrid
+              variant="between"
+              items={[
+                {
+                  key: "contactEmail",
+                  label: t("tenant.fields.contactEmail"),
+                  value: tenant.contact_email || EMPTY_PLACEHOLDER,
+                },
+                {
+                  key: "createdAt",
+                  label: t("common.fields.createdAt"),
+                  mono: true,
+                  value: formatDateTime(tenant.created_at),
+                },
+              ]}
+            />
+          </div>
+        </SettingsSectionCard>
+      )}
     </div>
   );
 }

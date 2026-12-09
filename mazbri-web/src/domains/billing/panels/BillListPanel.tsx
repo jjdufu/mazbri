@@ -1081,73 +1081,54 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
               ) : adjustments.length === 0 ? (
                 <EmptyState title={t("billing.adjustments.empty")} />
               ) : (
-                <div className="overflow-x-auto rounded-lg bg-muted/25">
-                  <table className="w-full border-collapse text-xs text-foreground">
-                    <thead>
-                      <tr className="border-b border-border-subtle text-muted-foreground">
-                        <th className="h-8 px-3 text-left font-medium">
-                          {t("billing.adjustments.type")}
-                        </th>
-                        <th className="h-8 px-2.5 text-right font-medium">
-                          {t("billing.adjustments.amount")}
-                        </th>
-                        <th className="h-8 px-2.5 text-left font-medium">
-                          {t("billing.adjustments.reason")}
-                        </th>
-                        <th className="h-8 px-2.5 text-left font-medium">
-                          {t("billing.adjustments.status")}
-                        </th>
-                        <th className="h-8 px-2.5 text-left font-medium">
-                          {t("common.fields.createdAt")}
-                        </th>
-                        <th className="h-8 px-3 text-right font-medium">
-                          {t("common.fields.operations")}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border-subtle/60">
-                      {adjustments.map((adj) => (
-                        <tr key={adj.id}>
-                          <td className="px-3 py-2">{adj.adjustment_type}</td>
-                          <td className="px-2.5 py-2 text-right font-mono-tech tabular-nums">
+                <div className="space-y-2">
+                  {adjustments.map((adj) => (
+                    <div
+                      key={adj.id}
+                      className="rounded-lg border border-border-subtle bg-muted/20 px-3 py-2.5 space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-medium text-foreground">
+                            {adj.adjustment_type}
+                          </span>
+                          <span className="font-mono-tech tabular-nums font-semibold text-foreground">
                             {formatMoney(adj.amount)}
-                          </td>
-                          <td className="px-2.5 py-2">{adj.reason}</td>
-                          <td className="px-2.5 py-2">
-                            <Badge
-                              variant={
-                                adj.status === "void" ? "neutral" : "success"
-                              }
-                            >
-                              {adj.status === "void"
-                                ? t("billing.adjustments.statuses.void")
-                                : t("billing.adjustments.statuses.posted")}
-                            </Badge>
-                          </td>
-                          <td className="px-2.5 py-2 font-mono-tech">
+                          </span>
+                          <Badge
+                            variant={
+                              adj.status === "void" ? "neutral" : "success"
+                            }
+                          >
+                            {adj.status === "void"
+                              ? t("billing.adjustments.statuses.void")
+                              : t("billing.adjustments.statuses.posted")}
+                          </Badge>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="font-mono-tech tabular-nums text-[11px] text-muted-foreground">
                             {formatDate(adj.created_at)}
-                          </td>
-                          <td className="px-3 py-2 text-right">
-                            {canWrite && adj.status === "posted" ? (
-                              <Button
-                                type="button"
-                                variant="link"
-                                size="xs"
-                                className="text-muted-foreground hover:text-danger-fg hover:bg-danger-fg/10"
-                                onClick={() => setVoidTarget(adj)}
-                              >
-                                {t("billing.adjustments.void")}
-                              </Button>
-                            ) : (
-                              <span className="text-muted-foreground">
-                                {EMPTY_PLACEHOLDER}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                          </span>
+                          {canWrite && adj.status === "posted" && (
+                            <Button
+                              type="button"
+                              variant="link"
+                              size="xs"
+                              className="text-muted-foreground hover:text-danger-fg hover:bg-danger-fg/10"
+                              onClick={() => setVoidTarget(adj)}
+                            >
+                              {t("billing.adjustments.void")}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      {adj.reason && (
+                        <div className="text-xs text-muted-foreground break-words">
+                          {adj.reason}
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
             </DetailSection>

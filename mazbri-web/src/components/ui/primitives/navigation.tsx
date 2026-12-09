@@ -15,21 +15,25 @@ export interface TabOption<K extends string = string> {
 }
 
 export type TabsVariant = "default" | "inline";
+export type TabsAlign = "left" | "right";
 
 export function Tabs<K extends string>({
   items,
   value,
   onChange,
   variant = "default",
+  align = "left",
   className,
 }: {
   items: readonly TabOption<K>[];
   value: K;
   onChange: (next: K) => void;
   variant?: TabsVariant;
+  align?: TabsAlign;
   className?: string;
 }) {
   const isInline = variant === "inline";
+  const isRight = align === "right";
   return (
     <div
       role="tablist"
@@ -37,6 +41,7 @@ export function Tabs<K extends string>({
         isInline
           ? "inline-flex max-w-full items-center gap-1 overflow-x-auto"
           : "flex items-center gap-1 border-b border-border-subtle overflow-x-auto",
+        isRight && (isInline ? "ml-auto justify-end" : "justify-end"),
         className,
       )}
     >

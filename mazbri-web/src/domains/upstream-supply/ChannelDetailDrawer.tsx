@@ -258,53 +258,48 @@ export function ChannelDetailDrawer({
             divider
           >
             {boundRoutes.length > 0 ? (
-              <div className="overflow-x-auto rounded-lg bg-muted/25">
-                <table className="w-full border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-border-subtle text-muted-foreground">
-                      <th className="h-8 px-2.5 text-left font-medium whitespace-nowrap">
-                        {t("channels.detail.routeProduct")}
-                      </th>
-                      <th className="h-8 px-2.5 text-left font-medium whitespace-nowrap">
-                        {t("channels.detail.routeTenant")}
-                      </th>
-                      <th className="h-8 px-2.5 text-right font-medium whitespace-nowrap">
-                        {t("channels.detail.routePriority")}
-                      </th>
-                      <th className="h-8 px-2.5 text-right font-medium whitespace-nowrap">
-                        {t("channels.detail.routeOrder")}
-                      </th>
-                      <th className="h-8 px-2.5 text-right font-medium whitespace-nowrap">
-                        {t("channels.detail.routeTimeout")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border-subtle/60">
-                    {boundRoutes.map((r) => (
-                      <tr key={r.binding_id} className="hover:bg-hover-bg/60">
-                        <td className="px-2.5 py-2">{formatRouteProduct(r)}</td>
-                        <td className="px-2.5 py-2">
-                          {!r.tenant_id ? (
-                            <Badge variant="outline">
-                              {t("channels.detail.routeGlobal")}
-                            </Badge>
-                          ) : (
-                            formatRouteTenant(r)
-                          )}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono-tech tabular-nums">
+              <div className="space-y-2">
+                {boundRoutes.map((r) => (
+                  <div
+                    key={r.binding_id}
+                    className="rounded-lg border border-border-subtle bg-muted/20 px-3 py-2.5 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-foreground min-w-0 truncate">
+                        {formatRouteProduct(r)}
+                      </span>
+                      {!r.tenant_id ? (
+                        <Badge variant="outline">
+                          {t("channels.detail.routeGlobal")}
+                        </Badge>
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground truncate max-w-[220px]">
+                          {formatRouteTenant(r)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+                      <span>
+                        {t("channels.detail.routePriority")}{" "}
+                        <span className="font-mono-tech tabular-nums text-foreground">
                           {r.priority}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono-tech tabular-nums">
+                        </span>
+                      </span>
+                      <span>
+                        {t("channels.detail.routeOrder")}{" "}
+                        <span className="font-mono-tech tabular-nums text-foreground">
                           #{r.channel_order}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
+                        </span>
+                      </span>
+                      <span>
+                        {t("channels.detail.routeTimeout")}{" "}
+                        <span className="font-mono-tech tabular-nums text-foreground">
                           {formatSwitchCondition(r.switch_condition)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : (
               <EmptyState title={t("channels.detail.routesEmpty")} />

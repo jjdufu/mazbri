@@ -15,6 +15,13 @@ export {
 export { ChartCard, type ChartCardProps } from "./ChartCard";
 
 export {
+  ErrorDistributionCard,
+  aggregateErrorCells,
+  type ErrorDistributionCardProps,
+  type ErrorDistributionItem,
+} from "./ErrorDistributionCard";
+
+export {
   MetricSeriesChart,
   countMetricSeriesPoints,
   isMetricSeriesEmpty,

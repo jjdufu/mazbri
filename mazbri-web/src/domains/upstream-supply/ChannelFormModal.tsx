@@ -27,6 +27,7 @@ import {
 export interface ChannelFormModalProps {
   open: boolean;
   channel: Channel | null;
+  lockedSupplier?: { id: string; code: string; name?: string };
   onClose: () => void;
   onSuccess: (saved: Channel) => void | Promise<void>;
 }
@@ -36,6 +37,7 @@ const CHANNEL_CODE_RE = /^[A-Z][A-Z0-9-]*$/;
 export function ChannelFormModal({
   open,
   channel,
+  lockedSupplier,
   onClose,
   onSuccess,
 }: ChannelFormModalProps) {
@@ -55,13 +57,14 @@ export function ChannelFormModal({
 
   const prependCurrentSupplierIfMissing = useCallback(
     (list: Supplier[]): Supplier[] => {
-      if (!channel?.supplier_id) return list;
-      if (list.some((item) => item.id === channel.supplier_id)) return list;
+      const targetId = channel?.supplier_id || lockedSupplier?.id;
+      if (!targetId) return list;
+      if (list.some((item) => item.id === targetId)) return list;
       return [
         {
-          id: channel.supplier_id,
-          supplier_code: channel.supplier_code,
-          name: channel.supplier_name,
+          id: targetId,
+          supplier_code: channel?.supplier_code || lockedSupplier?.code || "",
+          name: channel?.supplier_name || lockedSupplier?.name || lockedSupplier?.code || "",
           upstream_url: "",
           status: "active",
           created_at: "",
@@ -70,7 +73,7 @@ export function ChannelFormModal({
         ...list,
       ];
     },
-    [channel],
+    [channel, lockedSupplier],
   );
 
   const loadSuppliers = useCallback(async () => {
@@ -103,7 +106,7 @@ export function ChannelFormModal({
       setQpsLimit(channel.qps_limit ?? 0);
       setStatus(channel.status || "active");
     } else {
-      setSupplierId("");
+      setSupplierId(lockedSupplier?.id ?? "");
       setChannelCode("");
       setName("");
       setPathPrefix("/");
@@ -113,7 +116,7 @@ export function ChannelFormModal({
     }
     setErrors({});
     void loadSuppliers();
-  }, [open, channel, loadSuppliers]);
+  }, [open, channel, lockedSupplier, loadSuppliers]);
 
   const supplierSelectOptions = useMemo<SelectOptionItem[]>(
     () =>
@@ -217,6 +220,7 @@ export function ChannelFormModal({
           value={supplierId}
           options={supplierSelectOptions}
           searchable
+          disabled={Boolean(lockedSupplier)}
           placeholder={t("channels.placeholders.supplierRemote")}
           onChange={(e) => {
             setSupplierId(e.target.value);

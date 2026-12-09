@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeft,
   Plus,
   Trash2,
   Upload,
@@ -32,11 +33,13 @@ import {
   ConfirmDialog,
   CopyableText,
   DataTablePage,
+  Drawer,
+  EmptyState,
   FormField,
   FormModal,
+  IconButton,
   Input,
   ListQueryBar,
-  Modal,
   NumberInput,
   Select,
   SettingRow,
@@ -95,7 +98,6 @@ import {
   routePurposeLabelFromMetadata,
   routeStatusBadgeKey,
   routeStatusLabel,
-  switchConditionSummary,
   type TenantRouteOption,
 } from "./helpers";
 import type {
@@ -109,6 +111,7 @@ export interface ProductRoutesSectionProps {
   initialProductId?: string;
   lockProduct?: boolean;
   borderless?: boolean;
+  onTotalChange?: (total: number) => void;
 }
 
 const DEFAULT_ROUTE_FORM = (productId: string): RouteFormState => ({
@@ -140,6 +143,7 @@ export function ProductRoutesSection({
   initialProductId = "",
   lockProduct: lockProductProp = false,
   borderless = false,
+  onTotalChange,
 }: ProductRoutesSectionProps) {
   const { t } = useT();
   const role = useAuthStore((s) => s.info.role);
@@ -186,15 +190,14 @@ export function ProductRoutesSection({
   );
   const [routeErrors, setRouteErrors] = useState<Record<string, string>>({});
   const [routeSaving, setRouteSaving] = useState(false);
-  const [routeConfirmOpen, setRouteConfirmOpen] = useState(false);
 
-  // Bindings dialog
+  // Bindings drawer
   const [bindingModalOpen, setBindingModalOpen] = useState(false);
   const [currentRule, setCurrentRule] = useState<RouteRule | null>(null);
   const [bindingRows, setBindingRows] = useState<RouteBinding[]>([]);
   const [bindingLoading, setBindingLoading] = useState(false);
 
-  // Binding form modal
+  // Inline binding editor inside bindings drawer
   const [bindingFormOpen, setBindingFormOpen] = useState(false);
   const [editingBinding, setEditingBinding] = useState<RouteBinding | null>(
     null,
@@ -206,7 +209,6 @@ export function ProductRoutesSection({
     {},
   );
   const [bindingSaving, setBindingSaving] = useState(false);
-  const [bindingConfirmOpen, setBindingConfirmOpen] = useState(false);
 
   // Emergency switch modal & recover confirm
   const [switchOpen, setSwitchOpen] = useState(false);
@@ -276,25 +278,6 @@ export function ProductRoutesSection({
         : channelId || EMPTY_PLACEHOLDER;
     },
     [channelMap],
-  );
-
-  const productName = useCallback(
-    (productId: string) => {
-      const prod = productMap.get(productId);
-      return prod
-        ? `${prod.name} (${prod.product_id})`
-        : productId || EMPTY_PLACEHOLDER;
-    },
-    [productMap],
-  );
-
-  const tenantName = useCallback(
-    (tenantId?: string | null) => {
-      if (!tenantId) return t("routes.labels.defaultRoute");
-      const tenant = tenantMap.get(tenantId);
-      return tenant ? `${tenant.tenant_name} (${tenant.tenant_code})` : tenantId;
-    },
-    [tenantMap, t],
   );
 
   const routeProductName = useCallback(
@@ -388,8 +371,12 @@ export function ProductRoutesSection({
         filters: encodeFilters(listFilters).filters,
         product_id: initialProductId || undefined,
       });
+      const nextTotal = routes.pagination?.total ?? 0;
       setTableData(routes.route_rules ?? []);
-      setTotal(routes.pagination?.total ?? 0);
+      setTotal(nextTotal);
+      if (!appliedQ && listFilters.length === 0) {
+        onTotalChange?.(nextTotal);
+      }
       setSelectedIds([]);
     } catch (error) {
       showErrorToast(
@@ -405,6 +392,7 @@ export function ProductRoutesSection({
     pageSize,
     appliedQ,
     listFilters,
+    onTotalChange,
   ]);
 
   useEffect(() => {
@@ -438,6 +426,7 @@ export function ProductRoutesSection({
 
   const openBindings = async (row: RouteRule) => {
     setCurrentRule(row);
+    setBindingFormOpen(false);
     setBindingModalOpen(true);
     await refreshBindings(row.id);
   };
@@ -499,7 +488,7 @@ export function ProductRoutesSection({
 
   const handleRouteFormSubmit = () => {
     if (!validateRouteForm()) return;
-    setRouteConfirmOpen(true);
+    void executeSaveRoute();
   };
 
   const buildRouteMetadata = () => {
@@ -529,20 +518,6 @@ export function ProductRoutesSection({
     };
   };
 
-  const routeConfirmText = useMemo(() => {
-    const lines = [
-      `${t("routes.confirm.scope")}${routeForm.scope === "tenant" ? t("routes.scope.tenant") : t("routes.scope.default")}`,
-      `${t("routes.confirm.product")}${productName(routeForm.product_id)}`,
-      routeForm.scope === "tenant"
-        ? `${t("routes.confirm.tenant")}${tenantName(routeForm.tenant_id)}`
-        : "",
-      `${t("routes.confirm.priority")}${routeForm.priority}`,
-      `${t("routes.confirm.status")}${routeStatusLabel(routeForm.status)}`,
-      `${t("routes.confirm.routePurpose")}${routePurposeLabel(routeForm.route_purpose)}`,
-    ].filter(Boolean);
-    return lines.join("\n");
-  }, [routeForm, productName, tenantName, t]);
-
   const executeSaveRoute = async () => {
     if (routeSaving) return;
     setRouteSaving(true);
@@ -567,7 +542,6 @@ export function ProductRoutesSection({
         });
       }
       showSuccessToast(t("common.feedback.saveSuccess"));
-      setRouteConfirmOpen(false);
       setRouteModalOpen(false);
       await loadData();
     } catch (error) {
@@ -729,28 +703,8 @@ export function ProductRoutesSection({
       return;
     }
     if (!validateBindingForm()) return;
-    setBindingConfirmOpen(true);
+    void executeSaveBinding();
   };
-
-  const bindingConfirmText = useMemo(() => {
-    const lines = [
-      `${t("routes.confirm.route")}${currentRuleTitle}`,
-      `${t("routes.confirm.upstreamChannel")}${channelName(bindingForm.channel_id)}`,
-      `${t("routes.confirm.channelOrder")}${bindingForm.channel_order}`,
-      `${t("routes.confirm.weight")}${bindingForm.weight.trim() || EMPTY_PLACEHOLDER}`,
-      `${t("routes.confirm.versionTag")}${bindingForm.version_tag.trim() || EMPTY_PLACEHOLDER}`,
-      `${t("routes.confirm.timeout")}${bindingForm.timeout_ms} ${t("routes.units.ms")}`,
-      `${t("routes.confirm.maxRetries")}${bindingForm.max_retries}`,
-      `${t("routes.confirm.failover")}${bindingForm.failover_enabled ? t("routes.failover.activeText") : t("routes.failover.inactiveText")}`,
-      bindingForm.failover_enabled
-        ? `${t("routes.confirm.failureTypes")}${bindingForm.failure_types.map(failureTypeLabel).join("、") || t("routes.labels.unselected")}`
-        : "",
-      bindingForm.description.trim()
-        ? `${t("routes.confirm.description")}${bindingForm.description.trim()}`
-        : "",
-    ].filter(Boolean);
-    return lines.join("\n");
-  }, [bindingForm, currentRuleTitle, channelName, t]);
 
   const executeSaveBinding = async () => {
     if (!currentRule || bindingSaving) return;
@@ -786,7 +740,6 @@ export function ProductRoutesSection({
         });
       }
       showSuccessToast(t("common.feedback.saveSuccess"));
-      setBindingConfirmOpen(false);
       setBindingFormOpen(false);
       await refreshBindings(currentRule.id);
     } catch (error) {
@@ -1412,146 +1365,397 @@ export function ProductRoutesSection({
         }
       />
 
-      {/* Upstream Bindings Modal */}
-      <Modal
+      {/* Upstream Bindings Drawer (ordered cards + inline editor) */}
+      <Drawer
         open={bindingModalOpen}
-        onClose={() => setBindingModalOpen(false)}
-        title={t("routes.dialogs.bindingTitle")}
+        onClose={() => {
+          setBindingFormOpen(false);
+          setBindingModalOpen(false);
+        }}
+        title={
+          bindingFormOpen
+            ? editingBinding
+              ? t("routes.dialogs.editUpstreamBindingTitle")
+              : t("routes.dialogs.createUpstreamBindingTitle")
+            : t("routes.dialogs.bindingTitle")
+        }
         subtitle={currentRuleTitle}
-        size="lg"
-        testId="route-bindings-modal"
-      >
-        {canWrite && (
-          <div className="flex items-center justify-end pb-1">
+        size="md"
+        testId="route-bindings-drawer"
+        footer={
+          bindingFormOpen ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={bindingSaving}
+                onClick={() => setBindingFormOpen(false)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                type="submit"
+                form="route-binding-editor-form"
+                variant="primary"
+                loading={bindingSaving}
+              >
+                {t("common.actions.save")}
+              </Button>
+            </>
+          ) : canWrite ? (
             <Button
               type="button"
               variant="primary"
-              size="sm"
               disabled={!currentRule || isCurrentRuleExample}
               onClick={() => void openCreateBinding()}
             >
               <Plus className="h-3.5 w-3.5" />
               {t("routes.actions.addUpstreamBinding")}
             </Button>
+          ) : undefined
+        }
+      >
+        {bindingFormOpen ? (
+          <form
+            id="route-binding-editor-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleBindingFormSubmit();
+            }}
+            className="space-y-4"
+            data-testid="binding-form-panel"
+          >
+            <div className="flex items-center gap-2 pb-1">
+              <IconButton
+                size="sm"
+                onClick={() => setBindingFormOpen(false)}
+                aria-label={t("common.actions.back")}
+                title={t("common.actions.back")}
+                className="h-7 w-7 border border-control-border bg-control-bg hover:bg-control-hover hover:border-border-hover"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+              </IconButton>
+              <span className="text-xs text-muted-foreground">
+                {t("routes.dialogs.bindingTitle")}
+              </span>
+            </div>
+
+            <FormField
+              label={t("routes.fields.upstreamChannel")}
+              required
+              error={bindingErrors.channel_id}
+            >
+              <Select
+                value={bindingForm.channel_id}
+                options={channelSelectOptions}
+                searchable
+                placeholder={t("routes.placeholders.upstreamChannel")}
+                onChange={(e) =>
+                  setBindingForm((prev) => ({
+                    ...prev,
+                    channel_id: e.target.value,
+                  }))
+                }
+                className="w-full"
+              />
+            </FormField>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <FormField
+                label={t("routes.fields.channelOrder")}
+                required
+                error={bindingErrors.channel_order}
+              >
+                <NumberInput
+                  value={bindingForm.channel_order}
+                  min={1}
+                  step={1}
+                  onChange={(val) =>
+                    setBindingForm((prev) => ({ ...prev, channel_order: val }))
+                  }
+                />
+              </FormField>
+
+              <FormField
+                label={t("routes.fields.timeoutMs")}
+                required
+                error={bindingErrors.timeout_ms}
+              >
+                <NumberInput
+                  value={bindingForm.timeout_ms}
+                  min={100}
+                  step={100}
+                  onChange={(val) =>
+                    setBindingForm((prev) => ({ ...prev, timeout_ms: val }))
+                  }
+                />
+              </FormField>
+
+              <FormField
+                label={t("routes.fields.maxRetries")}
+                required
+                error={bindingErrors.max_retries}
+              >
+                <NumberInput
+                  value={bindingForm.max_retries}
+                  min={0}
+                  step={1}
+                  onChange={(val) =>
+                    setBindingForm((prev) => ({ ...prev, max_retries: val }))
+                  }
+                />
+              </FormField>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <FormField
+                label={t("routes.fields.weight")}
+                error={bindingErrors.weight}
+              >
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={bindingForm.weight}
+                  placeholder={t("routes.placeholders.weight")}
+                  onChange={(e) =>
+                    setBindingForm((prev) => ({
+                      ...prev,
+                      weight: e.target.value,
+                    }))
+                  }
+                />
+              </FormField>
+
+              <FormField
+                label={t("routes.fields.versionTag")}
+                error={bindingErrors.version_tag}
+              >
+                <Input
+                  maxLength={50}
+                  value={bindingForm.version_tag}
+                  placeholder={t("routes.placeholders.versionTag")}
+                  onChange={(e) =>
+                    setBindingForm((prev) => ({
+                      ...prev,
+                      version_tag: e.target.value,
+                    }))
+                  }
+                />
+              </FormField>
+            </div>
+
+            <SettingRow
+              label={t("routes.fields.failoverEnabled")}
+              hint={
+                bindingForm.failover_enabled
+                  ? t("routes.failover.activeText")
+                  : t("routes.failover.inactiveText")
+              }
+              layout="inline"
+            >
+              <Switch
+                checked={bindingForm.failover_enabled}
+                onCheckedChange={(checked) =>
+                  setBindingForm((prev) => ({
+                    ...prev,
+                    failover_enabled: checked,
+                  }))
+                }
+                aria-label={t("routes.fields.failoverEnabled")}
+              />
+            </SettingRow>
+
+            {bindingForm.failover_enabled && (
+              <FormField label={t("routes.fields.failureTypes")}>
+                <div className="flex flex-wrap gap-3 pt-1">
+                  {failureTypeOptions.map((opt) => {
+                    const checked = bindingForm.failure_types.includes(
+                      opt.value,
+                    );
+                    return (
+                      <label
+                        key={opt.value}
+                        className="inline-flex items-center gap-1.5 text-xs text-foreground cursor-pointer select-none"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const nextChecked = e.target.checked;
+                            setBindingForm((prev) => ({
+                              ...prev,
+                              failure_types: nextChecked
+                                ? [...prev.failure_types, opt.value]
+                                : prev.failure_types.filter(
+                                    (v) => v !== opt.value,
+                                  ),
+                            }));
+                          }}
+                        />
+                        <span>{opt.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </FormField>
+            )}
+
+            <FormField label={t("routes.fields.description")}>
+              <Textarea
+                rows={3}
+                value={bindingForm.description}
+                onChange={(e) =>
+                  setBindingForm((prev) => ({
+                    ...prev,
+                    description: e.target.value,
+                  }))
+                }
+                placeholder={t("routes.placeholders.description")}
+              />
+            </FormField>
+          </form>
+        ) : bindingLoading ? (
+          <div className="py-12 text-center text-xs text-muted-foreground">
+            {t("layout.loading")}
+          </div>
+        ) : bindingRows.length === 0 ? (
+          <EmptyState title={t("common.feedback.noData")} />
+        ) : (
+          <div className="space-y-2.5">
+            {bindingRows.map((row) => {
+              const ch = channelMap.get(row.channel_id);
+              const sc = getRecord(row.switch_condition);
+              const timeoutMs = getNumber(sc.timeout_ms, DEFAULT_TIMEOUT_MS);
+              const maxRetries = getNumber(sc.max_retries, DEFAULT_MAX_RETRIES);
+              const { failoverEnabled, failureTypes } =
+                parseSwitchConditionToFailover(sc);
+              const note = getString(sc.description);
+              const hasMetaRow = Boolean(
+                ch?.supplier_name ||
+                  row.weight != null ||
+                  row.version_tag?.trim(),
+              );
+              return (
+                <div
+                  key={row.id}
+                  className="rounded-lg border border-border bg-muted/20 px-3.5 py-3 space-y-2 transition-colors hover:border-border-hover"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="inline-flex h-5 min-w-6 items-center justify-center rounded bg-muted px-1.5 font-mono-tech text-[11px] font-semibold tabular-nums text-foreground shrink-0">
+                        #{row.channel_order}
+                      </span>
+                      <span className="font-medium text-foreground truncate">
+                        {ch?.name || row.channel_id}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground shrink-0">
+                        <CopyableText
+                          value={ch?.channel_code || row.channel_id}
+                          mono
+                        />
+                      </span>
+                    </div>
+
+                    {canWrite && (
+                      <div className="inline-flex items-center gap-1 shrink-0">
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="xs"
+                          disabled={isCurrentRuleExample}
+                          onClick={() => void openEditBinding(row)}
+                        >
+                          {t("common.actions.modify")}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="xs"
+                          disabled={isCurrentRuleExample}
+                          className="text-danger-fg hover:text-danger-fg hover:bg-danger-fg/10"
+                          onClick={() => openEmergencySwitch(row)}
+                        >
+                          <Zap className="h-3 w-3" />
+                          {t("routes.actions.emergencySwitch")}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="xs"
+                          disabled={isCurrentRuleExample}
+                          className="text-danger-fg hover:text-danger-fg hover:bg-danger-fg/10"
+                          onClick={() => setDeleteBindingTarget(row)}
+                        >
+                          {t("common.actions.delete")}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {hasMetaRow && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                      {ch?.supplier_name && <span>{ch.supplier_name}</span>}
+                      {row.weight != null && (
+                        <span>
+                          {t("routes.bindingColumns.weight")}{" "}
+                          <span className="font-mono-tech tabular-nums text-foreground">
+                            {row.weight}
+                          </span>
+                        </span>
+                      )}
+                      {row.version_tag?.trim() && (
+                        <Badge variant="outline">
+                          {row.version_tag.trim()}
+                        </Badge>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-muted-foreground">
+                    <span>
+                      {t("routes.labels.timeoutShort")}{" "}
+                      <span className="font-mono-tech tabular-nums text-foreground">
+                        {timeoutMs}ms
+                      </span>
+                    </span>
+                    <span>
+                      {t("routes.labels.retriesShort")}{" "}
+                      <span className="font-mono-tech tabular-nums text-foreground">
+                        {maxRetries}
+                      </span>
+                    </span>
+                    {failoverEnabled ? (
+                      <div className="inline-flex flex-wrap items-center gap-1">
+                        {failureTypes.length > 0 ? (
+                          failureTypes.map((ft) => (
+                            <Badge key={ft} variant="outline">
+                              {failureTypeLabel(ft)}
+                            </Badge>
+                          ))
+                        ) : (
+                          <Badge variant="outline">
+                            {t("routes.labels.defaultFailureTypes")}
+                          </Badge>
+                        )}
+                      </div>
+                    ) : (
+                      <span>{t("routes.labels.noSwitch")}</span>
+                    )}
+                  </div>
+
+                  {note && (
+                    <div className="text-[11px] text-muted-foreground break-words">
+                      {note}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
-
-        <div className="overflow-x-auto rounded-lg border border-border">
-          <table className="w-full border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-border bg-card text-muted-foreground">
-                <th className="h-9 px-3 text-left font-medium w-16">
-                  {t("routes.bindingColumns.order")}
-                </th>
-                <th className="h-9 px-3 text-left font-medium">
-                  {t("routes.bindingColumns.channel")}
-                </th>
-                <th className="h-9 px-3 text-left font-medium">
-                  {t("routes.bindingColumns.channelId")}
-                </th>
-                <th className="h-9 px-3 text-left font-medium w-20">
-                  {t("routes.bindingColumns.weight")}
-                </th>
-                <th className="h-9 px-3 text-left font-medium w-24">
-                  {t("routes.bindingColumns.versionTag")}
-                </th>
-                <th className="h-9 px-3 text-left font-medium">
-                  {t("routes.bindingColumns.switchCondition")}
-                </th>
-                {canWrite && (
-                  <th className="h-9 px-3 text-right font-medium w-52">
-                    {t("common.fields.operations")}
-                  </th>
-                )}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle">
-              {bindingLoading ? (
-                <tr>
-                  <td
-                    colSpan={canWrite ? 7 : 6}
-                    className="py-8 text-center text-muted-foreground"
-                  >
-                    {t("layout.loading")}
-                  </td>
-                </tr>
-              ) : bindingRows.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={canWrite ? 7 : 6}
-                    className="py-8 text-center text-muted-foreground"
-                  >
-                    {t("common.feedback.noData")}
-                  </td>
-                </tr>
-              ) : (
-                bindingRows.map((row) => (
-                  <tr key={row.id} className="hover:bg-hover-bg/70">
-                    <td className="px-3 py-2 font-mono-tech tabular-nums">
-                      #{row.channel_order}
-                    </td>
-                    <td className="px-3 py-2 font-medium text-foreground">
-                      {channelName(row.channel_id)}
-                    </td>
-                    <td className="px-3 py-2">
-                      <CopyableText
-                        value={row.channel_id}
-                        truncate
-                        maxWidthClass="max-w-[140px]"
-                      />
-                    </td>
-                    <td className="px-3 py-2 font-mono-tech tabular-nums text-muted-foreground">
-                      {row.weight == null ? EMPTY_PLACEHOLDER : row.weight}
-                    </td>
-                    <td className="px-3 py-2 font-mono-tech text-muted-foreground">
-                      {row.version_tag?.trim() || EMPTY_PLACEHOLDER}
-                    </td>
-                    <td className="px-3 py-2 text-muted-foreground">
-                      {switchConditionSummary(row.switch_condition)}
-                    </td>
-                    {canWrite && (
-                      <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          <Button
-                            type="button"
-                            variant="link"
-                            size="xs"
-                            disabled={isCurrentRuleExample}
-                            onClick={() => void openEditBinding(row)}
-                          >
-                            {t("common.actions.modify")}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="link"
-                            size="xs"
-                            disabled={isCurrentRuleExample}
-                            className="text-danger-fg hover:text-danger-fg hover:bg-danger-fg/10"
-                            onClick={() => setDeleteBindingTarget(row)}
-                          >
-                            {t("common.actions.delete")}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="link"
-                            size="xs"
-                            disabled={isCurrentRuleExample}
-                            className="text-danger-fg hover:text-danger-fg hover:bg-danger-fg/10"
-                            onClick={() => openEmergencySwitch(row)}
-                          >
-                            <Zap className="h-3 w-3" />
-                            {t("routes.actions.emergencySwitch")}
-                          </Button>
-                        </div>
-                      </td>
-                    )}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </Modal>
+      </Drawer>
 
       {/* Create / Edit Route Modal */}
       <FormModal
@@ -1730,225 +1934,6 @@ export function ProductRoutesSection({
           </div>
         )}
       </FormModal>
-
-      {/* Binding Create / Edit Form Modal */}
-      <FormModal
-        open={bindingFormOpen}
-        onClose={() => setBindingFormOpen(false)}
-        onSubmit={handleBindingFormSubmit}
-        title={
-          editingBinding
-            ? t("routes.dialogs.editUpstreamBindingTitle")
-            : t("routes.dialogs.createUpstreamBindingTitle")
-        }
-        size="md"
-        submitLabel={t("common.actions.save")}
-        cancelLabel={t("common.cancel")}
-        submitting={bindingSaving}
-        testId="binding-form-modal"
-      >
-        <FormField
-          label={t("routes.fields.upstreamChannel")}
-          required
-          error={bindingErrors.channel_id}
-        >
-          <Select
-            value={bindingForm.channel_id}
-            options={channelSelectOptions}
-            searchable
-            placeholder={t("routes.placeholders.upstreamChannel")}
-            onChange={(e) =>
-              setBindingForm((prev) => ({
-                ...prev,
-                channel_id: e.target.value,
-              }))
-            }
-            className="w-full"
-          />
-        </FormField>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <FormField
-            label={t("routes.fields.channelOrder")}
-            required
-            error={bindingErrors.channel_order}
-          >
-            <NumberInput
-              value={bindingForm.channel_order}
-              min={1}
-              step={1}
-              onChange={(val) =>
-                setBindingForm((prev) => ({ ...prev, channel_order: val }))
-              }
-            />
-          </FormField>
-
-          <FormField
-            label={t("routes.fields.timeoutMs")}
-            required
-            error={bindingErrors.timeout_ms}
-          >
-            <NumberInput
-              value={bindingForm.timeout_ms}
-              min={100}
-              step={100}
-              onChange={(val) =>
-                setBindingForm((prev) => ({ ...prev, timeout_ms: val }))
-              }
-            />
-          </FormField>
-
-          <FormField
-            label={t("routes.fields.maxRetries")}
-            required
-            error={bindingErrors.max_retries}
-          >
-            <NumberInput
-              value={bindingForm.max_retries}
-              min={0}
-              step={1}
-              onChange={(val) =>
-                setBindingForm((prev) => ({ ...prev, max_retries: val }))
-              }
-            />
-          </FormField>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <FormField
-            label={t("routes.fields.weight")}
-            error={bindingErrors.weight}
-          >
-            <Input
-              type="number"
-              min={0}
-              max={100}
-              step={1}
-              value={bindingForm.weight}
-              placeholder={t("routes.placeholders.weight")}
-              onChange={(e) =>
-                setBindingForm((prev) => ({ ...prev, weight: e.target.value }))
-              }
-            />
-          </FormField>
-
-          <FormField
-            label={t("routes.fields.versionTag")}
-            error={bindingErrors.version_tag}
-          >
-            <Input
-              maxLength={50}
-              value={bindingForm.version_tag}
-              placeholder={t("routes.placeholders.versionTag")}
-              onChange={(e) =>
-                setBindingForm((prev) => ({
-                  ...prev,
-                  version_tag: e.target.value,
-                }))
-              }
-            />
-          </FormField>
-        </div>
-
-        <SettingRow
-          label={t("routes.fields.failoverEnabled")}
-          hint={
-            bindingForm.failover_enabled
-              ? t("routes.failover.activeText")
-              : t("routes.failover.inactiveText")
-          }
-          layout="inline"
-        >
-          <Switch
-            checked={bindingForm.failover_enabled}
-            onCheckedChange={(checked) =>
-              setBindingForm((prev) => ({
-                ...prev,
-                failover_enabled: checked,
-              }))
-            }
-            aria-label={t("routes.fields.failoverEnabled")}
-          />
-        </SettingRow>
-
-        {bindingForm.failover_enabled && (
-          <FormField label={t("routes.fields.failureTypes")}>
-            <div className="flex flex-wrap gap-3 pt-1">
-              {failureTypeOptions.map((opt) => {
-                const checked = bindingForm.failure_types.includes(opt.value);
-                return (
-                  <label
-                    key={opt.value}
-                    className="inline-flex items-center gap-1.5 text-xs text-foreground cursor-pointer select-none"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={(e) => {
-                        const nextChecked = e.target.checked;
-                        setBindingForm((prev) => ({
-                          ...prev,
-                          failure_types: nextChecked
-                            ? [...prev.failure_types, opt.value]
-                            : prev.failure_types.filter((v) => v !== opt.value),
-                        }));
-                      }}
-                    />
-                    <span>{opt.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </FormField>
-        )}
-
-        <FormField label={t("routes.fields.description")}>
-          <Textarea
-            rows={3}
-            value={bindingForm.description}
-            onChange={(e) =>
-              setBindingForm((prev) => ({
-                ...prev,
-                description: e.target.value,
-              }))
-            }
-            placeholder={t("routes.placeholders.description")}
-          />
-        </FormField>
-      </FormModal>
-
-      {/* Save Confirm Dialogs */}
-      <ConfirmDialog
-        open={routeConfirmOpen}
-        onClose={() => setRouteConfirmOpen(false)}
-        onConfirm={() => void executeSaveRoute()}
-        title={t("routes.dialogs.confirmSaveRoute")}
-        description={
-          <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-foreground">
-            {routeConfirmText}
-          </pre>
-        }
-        confirmLabel={t("routes.actions.confirmSave")}
-        cancelLabel={t("routes.actions.backToEdit")}
-        danger={false}
-        loading={routeSaving}
-      />
-
-      <ConfirmDialog
-        open={bindingConfirmOpen}
-        onClose={() => setBindingConfirmOpen(false)}
-        onConfirm={() => void executeSaveBinding()}
-        title={t("routes.dialogs.confirmSaveBinding")}
-        description={
-          <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-foreground">
-            {bindingConfirmText}
-          </pre>
-        }
-        confirmLabel={t("routes.actions.confirmSave")}
-        cancelLabel={t("routes.actions.backToEdit")}
-        danger={false}
-        loading={bindingSaving}
-      />
 
       {/* Delete Confirm Dialogs */}
       <ConfirmDialog

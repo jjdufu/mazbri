@@ -172,7 +172,7 @@ export function BasicSettingsTab({
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, site_name: e.target.value }))
               }
-              placeholder="Mazbri Console"
+              placeholder="mazbri"
               className="w-56 sm:w-64"
             />
           </SettingRow>

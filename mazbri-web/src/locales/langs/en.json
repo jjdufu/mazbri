@@ -936,6 +936,9 @@
       "expiration": {
         "title": "Expiration & Reuse"
       },
+      "expiryAndLockout": {
+        "title": "Expiration & Lockout"
+      },
       "loginProtection": {
         "title": "Login Brute-Force Protection"
       },
@@ -1267,6 +1270,8 @@
       "unselected": "Unselected",
       "none": "None",
       "switchSummary": "Timeout {timeoutMs} ms, max retries {maxRetries}, switch on: {triggerText}",
+      "timeoutShort": "Timeout",
+      "retriesShort": "Retries",
       "example": "Example",
       "emergencySwitch": "Emergency Switch",
       "configured": "Configured"
@@ -3666,6 +3671,7 @@
       "internalId": "Internal ID",
       "name": "Product Name",
       "description": "Product Description",
+      "billingMode": "Billing Mode",
       "timeout": "Runtime Timeout",
       "timeoutSecs": "Timeout (s)",
       "upstreamUrl": "Default Upstream URL",
@@ -5031,6 +5037,9 @@
         "startedAt": "Start",
         "upstreamWire": "Upstream Wire",
         "platformOverhead": "Platform Overhead",
+        "platformBreakdown": "Platform Breakdown",
+        "foldedUpstream": "Folded {duration}",
+        "upstreamTotal": "Total {duration}",
         "selfDuration": "Self Time",
         "selfShort": "self",
         "transitReq": "Outbound RPC",
@@ -5058,6 +5067,8 @@
         "stages": "Stage timings",
         "billing": "Billing",
         "upstreamDuration": "Upstream (ms)",
+        "platformDuration": "Platform (ms)",
+        "dependencyDuration": "Dep Wait (ms)",
         "outbox": "Outbox",
         "relatedRecords": "Related Records",
         "attribution": "Latency Attribution",

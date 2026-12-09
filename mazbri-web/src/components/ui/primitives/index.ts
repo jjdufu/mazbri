@@ -27,6 +27,7 @@ export {
   SegmentedControl,
   Tabs,
   type TabOption,
+  type TabsAlign,
   type TabsVariant,
 } from "./navigation";
 export {

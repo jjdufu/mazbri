@@ -16,7 +16,7 @@ export interface WatermarkState {
 
 function syncDocumentTitle(siteName: string): void {
   if (typeof document === "undefined") return;
-  document.title = siteName.trim() || "Mazbri";
+  document.title = siteName.trim() || "mazbri";
 }
 
 export const useWatermarkStore = create<WatermarkState>((set, get) => ({

@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import {
+  GitBranch,
   Loader2,
+  Package,
   Pencil,
   Plus,
   Power,
   Search,
   Trash2,
+  Users,
 } from "lucide-react";
 import {
   deleteProduct,
@@ -26,16 +29,17 @@ import {
   ConfirmDialog,
   CopyableText,
   DataTablePage,
+  DetailKeyValueGrid,
   EntityDetailLayout,
   TableRowActions,
   FormField,
   FormModal,
   Input,
   NumberInput,
+  SettingsSectionCard,
   StatusBadge,
   Textarea,
   type DataTableColumn,
-  type EntityDetailMetaItem,
   type TabOption,
   RefreshButton,
   SwitchGrid,
@@ -57,10 +61,10 @@ import { AuthorizationConfigModal } from "./AuthorizationConfigModal";
 import { CreateAuthorizationModal } from "./CreateAuthorizationModal";
 import { ProductRoutesSection } from "./routes-management/ProductRoutesSection";
 
-type ProductDetailTab = "routes" | "tenants";
+export type ProductDetailTab = "routes" | "tenants" | "info";
 
 function resolveTab(raw: string | null): ProductDetailTab {
-  if (raw === "tenants") return "tenants";
+  if (raw === "tenants" || raw === "info") return raw;
   return "routes";
 }
 
@@ -81,6 +85,10 @@ export function ProductDetailPage() {
   const [loading, setLoading] = useState(false);
   const [product, setProduct] = useState<Product | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
+  const [routeCount, setRouteCount] = useState<number | undefined>(undefined);
+  const [tenantBadgeCount, setTenantBadgeCount] = useState<number | undefined>(
+    undefined,
+  );
 
   // Edit product modal
   const [editOpen, setEditOpen] = useState(false);
@@ -173,8 +181,12 @@ export function ProductDetailPage() {
         controller.signal,
       );
       if (controller.signal.aborted) return;
+      const nextTotal = res.pagination?.total ?? 0;
       setTenants(res.tenants ?? []);
-      setTenantTotal(res.pagination?.total ?? 0);
+      setTenantTotal(nextTotal);
+      if (!tenantAppliedKeyword) {
+        setTenantBadgeCount(nextTotal);
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       setTenants([]);
@@ -191,6 +203,21 @@ export function ProductDetailPage() {
   useEffect(() => {
     void loadProduct();
   }, [loadProduct]);
+
+  useEffect(() => {
+    if (!productCode) return;
+    let cancelled = false;
+    void fetchProductTenants(productCode, { page: 1, page_size: 1 })
+      .then((res) => {
+        if (!cancelled) {
+          setTenantBadgeCount(res.pagination?.total ?? 0);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [productCode]);
 
   useEffect(() => {
     setLoadedTabs((prev) => {
@@ -453,62 +480,33 @@ export function ProductDetailPage() {
     [t, canWrite, navigate],
   );
 
-  const tabItems: TabOption<ProductDetailTab>[] = [
-    {
-      key: "routes",
-      label: t("product.detail.tabs.routes"),
-      testId: "tab-routes",
-    },
-    {
-      key: "tenants",
-      label: t("product.detail.tabs.tenants"),
-      testId: "tab-tenants",
-    },
-  ];
+  const tabItems = useMemo<TabOption<ProductDetailTab>[]>(
+    () => [
+      {
+        key: "routes",
+        label: t("product.detail.tabs.routes"),
+        icon: <GitBranch className="h-3.5 w-3.5" />,
+        count: routeCount,
+        testId: "tab-routes",
+      },
+      {
+        key: "tenants",
+        label: t("product.detail.tabs.tenants"),
+        icon: <Users className="h-3.5 w-3.5" />,
+        count: tenantBadgeCount,
+        testId: "tab-tenants",
+      },
+      {
+        key: "info",
+        label: t("product.detail.tabs.info"),
+        icon: <Package className="h-3.5 w-3.5" />,
+        testId: "tab-info",
+      },
+    ],
+    [t, routeCount, tenantBadgeCount],
+  );
 
   const isEnabled = product?.enabled !== false;
-
-  const productMeta = useMemo<EntityDetailMetaItem[]>(() => {
-    const items: EntityDetailMetaItem[] = [
-      {
-        label: t("product.fields.timeout"),
-        value: (
-          <span className="font-mono-tech tabular-nums">
-            {product?.timeout_secs != null
-              ? `${product.timeout_secs} ${t("ops.units.s")}`
-              : EMPTY_PLACEHOLDER}
-          </span>
-        ),
-      },
-      {
-        label: t("product.fields.cbProEnabled"),
-        value: product?.cb_pro_enabled ? (
-          <span className="font-mono-tech">
-            {t("common.status.enabled")} ({product.cb_failure_threshold}/
-            {product.cb_success_threshold}/{product.cb_cooldown_secs}
-            {t("ops.units.s")})
-          </span>
-        ) : (
-          t("common.status.disabled")
-        ),
-      },
-      {
-        label: t("common.fields.createdAt"),
-        value: (
-          <span className="font-mono-tech">
-            {formatDateTime(product?.created_at)}
-          </span>
-        ),
-      },
-    ];
-    if (product?.description?.trim()) {
-      items.push({
-        label: t("product.fields.description"),
-        value: product.description.trim(),
-      });
-    }
-    return items;
-  }, [product, t]);
 
   return (
     <>
@@ -519,12 +517,6 @@ export function ProductDetailPage() {
         statusLabel={
           isEnabled ? t("common.status.enabled") : t("common.status.disabled")
         }
-        badges={
-          <Badge variant="outline">
-            {t("product.detail.billingModePayPerCall")}
-          </Badge>
-        }
-        meta={productMeta}
         onBack={() => navigate("/operations/product-authorization?tab=products")}
         actions={
           <>
@@ -583,6 +575,88 @@ export function ProductDetailPage() {
         onTabChange={handleTabChange}
         testId="product-detail-page"
       >
+        {loadedTabs.has("info") && (
+          <div className={activeTab === "info" ? "pb-6 min-w-0" : "hidden"}>
+            {loading && !product ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+              </div>
+            ) : product ? (
+              <SettingsSectionCard
+                icon={<Package className="h-4 w-4" />}
+                title={t("product.detail.basicInfoTitle")}
+                testId="product-basic-info-card"
+              >
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-2">
+                  <DetailKeyValueGrid
+                    variant="between"
+                    items={[
+                      {
+                        key: "productId",
+                        label: t("product.fields.productId"),
+                        value: <CopyableText value={product.product_id} mono />,
+                      },
+                      {
+                        key: "billingMode",
+                        label: t("product.fields.billingMode"),
+                        value: t("product.detail.billingModePayPerCall"),
+                      },
+                      {
+                        key: "timeout",
+                        label: t("product.fields.timeout"),
+                        mono: true,
+                        value:
+                          product.timeout_secs != null
+                            ? `${product.timeout_secs} ${t("ops.units.s")}`
+                            : EMPTY_PLACEHOLDER,
+                      },
+                    ]}
+                  />
+                  <DetailKeyValueGrid
+                    variant="between"
+                    items={[
+                      {
+                        key: "cbPro",
+                        label: t("product.fields.cbProEnabled"),
+                        value: product.cb_pro_enabled ? (
+                          <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                            <Badge variant="success">
+                              {t("common.status.enabled")}
+                            </Badge>
+                            <span className="font-mono-tech text-xs text-muted-foreground tabular-nums">
+                              {product.cb_failure_threshold}/
+                              {product.cb_success_threshold}/
+                              {product.cb_cooldown_secs}
+                              {t("ops.units.s")}
+                            </span>
+                          </span>
+                        ) : (
+                          <Badge variant="neutral">
+                            {t("common.status.disabled")}
+                          </Badge>
+                        ),
+                      },
+                      {
+                        key: "createdAt",
+                        label: t("common.fields.createdAt"),
+                        mono: true,
+                        value: formatDateTime(product.created_at),
+                      },
+                      product.description?.trim()
+                        ? {
+                            key: "description",
+                            label: t("product.fields.description"),
+                            value: product.description.trim(),
+                          }
+                        : null,
+                    ]}
+                  />
+                </div>
+              </SettingsSectionCard>
+            ) : null}
+          </div>
+        )}
+
         {activeTab === "routes" && loading && !product && (
           <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -603,6 +677,7 @@ export function ProductDetailPage() {
               initialProductId={product.id}
               lockProduct
               borderless
+              onTotalChange={setRouteCount}
             />
           </div>
         )}

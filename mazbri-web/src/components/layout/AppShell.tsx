@@ -14,7 +14,7 @@ import { PageHeaderSlotContext } from "./PageHeaderActions";
 import { PersonalSecurityDrawer } from "./PersonalSecurityDrawer";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
-import { resolveActiveMenuItem, resolveMenuPageHeader } from "./menuConfig";
+import { resolveMenuPageHeader, resolveTopbarTitleKey } from "./menuConfig";
 
 const SIDEBAR_COLLAPSED_KEY = "mazbri-sidebar-collapsed";
 
@@ -50,11 +50,11 @@ export function AppShell() {
     () => resolveMenuPageHeader(location.pathname),
     [location.pathname],
   );
-  const activeMenuItem = useMemo(
-    () => pageHeader ?? resolveActiveMenuItem(location.pathname),
-    [pageHeader, location.pathname],
+  const topbarTitleKey = useMemo(
+    () => resolveTopbarTitleKey(location.pathname),
+    [location.pathname],
   );
-  const topbarTitle = activeMenuItem ? t(activeMenuItem.titleKey) : undefined;
+  const topbarTitle = topbarTitleKey ? t(topbarTitleKey) : undefined;
 
   const headerSlotValue = useMemo(
     () => ({

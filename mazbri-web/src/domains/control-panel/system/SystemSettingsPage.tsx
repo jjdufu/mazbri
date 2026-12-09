@@ -17,7 +17,6 @@ export function SystemSettingsPage() {
   const [securityDirty, setSecurityDirty] = useState(false);
   const [basicSaving, setBasicSaving] = useState(false);
   const [securitySaving, setSecuritySaving] = useState(false);
-  const [licenseOpen, setLicenseOpen] = useState(true);
 
   const basicActionRef = useRef<BasicSettingsTabHandle | null>(null);
   const securityActionRef = useRef<SecurityPolicyTabHandle | null>(null);
@@ -39,7 +38,6 @@ export function SystemSettingsPage() {
 
   useEffect(() => {
     if (location.hash === "#license") {
-      setLicenseOpen(true);
       requestAnimationFrame(() => {
         licenseRef.current?.scrollIntoView({
           behavior: "smooth",
@@ -92,10 +90,7 @@ export function SystemSettingsPage() {
       </div>
 
       <div ref={licenseRef} id="license" className="scroll-mt-16">
-        <PlatformLicenseTab
-          expanded={licenseOpen}
-          onExpandedChange={setLicenseOpen}
-        />
+        <PlatformLicenseTab />
       </div>
 
       <StickySaveDock

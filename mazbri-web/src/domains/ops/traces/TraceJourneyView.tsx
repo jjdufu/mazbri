@@ -8,8 +8,10 @@ import {
 import { Badge, Button, cn } from "@/components/ui";
 import { useT } from "@/locales";
 import {
+  classifySpanBucket,
   extractSpanSummary,
   getBucketColorMap,
+  type AttributionBucketKey,
   type JourneyItem,
   type JourneyStepItem,
 } from "./trace-journey";
@@ -19,6 +21,7 @@ export interface TraceJourneyViewProps {
   items: readonly JourneyItem[];
   selectedId: string;
   isDark: boolean;
+  activeBucket: AttributionBucketKey | null;
   serviceColor: (service: string) => string;
   onInspectSpan: (spanId: string) => void;
   onOpenLinked: (traceId: string, spanId: string) => void;
@@ -28,6 +31,7 @@ export function TraceJourneyView({
   items,
   selectedId,
   isDark,
+  activeBucket,
   serviceColor,
   onInspectSpan,
   onOpenLinked,
@@ -108,17 +112,50 @@ export function TraceJourneyView({
 
         stepNumber += 1;
         const step = item;
-        const isExpanded = expandedSteps.has(step.id);
         const canExpand = step.spans.length > 1;
+        const spanMatchesBucket = (sp: (typeof step.spans)[number]) => {
+          if (!activeBucket) return true;
+          const transitNs =
+            Math.max(0, sp.transit_req_ns ?? 0) +
+            Math.max(0, sp.transit_resp_ns ?? 0);
+          const spBucket: AttributionBucketKey =
+            transitNs > 0 && transitNs >= Math.max(0, sp.self_duration_ns) * 0.5
+              ? "transit"
+              : classifySpanBucket(sp);
+          return spBucket === activeBucket;
+        };
+        const stepMatchesBucket =
+          !activeBucket ||
+          step.bucket === activeBucket ||
+          step.spans.some(spanMatchesBucket);
+        const isExpanded =
+          expandedSteps.has(step.id) ||
+          (activeBucket !== null &&
+            canExpand &&
+            step.spans.some(spanMatchesBucket));
         const accentColor = step.error
           ? "var(--danger-fg)"
           : bucketColors[step.bucket];
         const statusNum = step.httpStatus ? Number(step.httpStatus) : NaN;
         const statusBad =
           step.error || (Number.isFinite(statusNum) && statusNum >= 400);
+        const transitReq = Math.max(0, step.transitReqNs ?? 0);
+        const transitResp = Math.max(0, step.transitRespNs ?? 0);
+        const hasTransit =
+          step.transitReqNs !== null &&
+          step.transitReqNs !== undefined &&
+          step.transitRespNs !== null &&
+          step.transitRespNs !== undefined &&
+          transitReq + transitResp > 0;
 
         return (
-          <li key={step.id} className="relative py-2.5">
+          <li
+            key={step.id}
+            className={cn(
+              "relative py-2.5 transition-opacity",
+              !stepMatchesBucket && "opacity-35",
+            )}
+          >
             {!isLast && (
               <span
                 aria-hidden="true"
@@ -164,6 +201,38 @@ export function TraceJourneyView({
                       </span>
                     )}
 
+                    {step.topHotspot &&
+                      !(hasTransit && step.topHotspot.bucket === "transit") && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-mono-tech tabular-nums"
+                          style={{
+                            backgroundColor: `color-mix(in srgb, ${bucketColors[step.topHotspot.bucket]} 14%, transparent)`,
+                            color: bucketColors[step.topHotspot.bucket],
+                          }}
+                        >
+                          <span>{step.topHotspot.name}</span>
+                          <span>
+                            {formatTraceMs(step.topHotspot.durationNs)}
+                          </span>
+                        </span>
+                      )}
+
+                    {hasTransit && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-mono-tech tabular-nums"
+                        style={{
+                          backgroundColor: `color-mix(in srgb, ${bucketColors.transit} 14%, transparent)`,
+                          color: bucketColors.transit,
+                        }}
+                      >
+                        <span>{t("ops.traces.detail.buckets.transit")}</span>
+                        <span>
+                          → {formatTraceMs(transitReq)} / ←{" "}
+                          {formatTraceMs(transitResp)}
+                        </span>
+                      </span>
+                    )}
+
                     {step.httpStatus && (
                       <Badge variant={statusBad ? "danger" : "success"}>
                         HTTP {step.httpStatus}
@@ -195,6 +264,13 @@ export function TraceJourneyView({
                       >
                         {formatTraceMs(step.durationNs)}
                       </span>
+                      {step.totalAttemptNs !== undefined && (
+                        <span className="text-[11px] text-muted-foreground">
+                          {t("ops.traces.detail.upstreamTotal", {
+                            duration: formatTraceMs(step.totalAttemptNs),
+                          })}
+                        </span>
+                      )}
                       <span className="w-11 text-right text-[11px] text-muted-foreground">
                         {step.sharePct.toFixed(1)}%
                       </span>

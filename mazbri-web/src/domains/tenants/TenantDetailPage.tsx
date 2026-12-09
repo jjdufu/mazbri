@@ -13,12 +13,10 @@ import { fetchTenantById, setTenantEnabled, updateTenant } from "@/api/tenant";
 import {
   Button,
   ConfirmDialog,
-  CopyableText,
   EntityDetailLayout,
   FormField,
   FormModal,
   Input,
-  type EntityDetailMetaItem,
   type TabOption,
   RefreshButton,
 } from "@/components/ui";
@@ -26,7 +24,6 @@ import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { Tenant, UpdateTenantRequest } from "@/types/api/tenant";
 import { getStatusLabel } from "@/utils/display-labels";
-import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isBizRole } from "@/utils/ops/roles";
 import { logger } from "@/utils/sys/logger";
@@ -291,44 +288,6 @@ export function TenantDetailPage() {
     return list;
   }, [canWrite, productCount, t]);
 
-  const meta = useMemo<EntityDetailMetaItem[]>(
-    () => [
-      {
-        label: t("tenant.fields.accountId"),
-        value: tenant?.tenant_id ? (
-          <CopyableText value={tenant.tenant_id} mono />
-        ) : (
-          EMPTY_PLACEHOLDER
-        ),
-      },
-      {
-        label: t("tenant.fields.contactPerson"),
-        value: tenant?.contact_person || EMPTY_PLACEHOLDER,
-      },
-      {
-        label: t("tenant.fields.contactPhone"),
-        value: (
-          <span className="font-mono-tech">
-            {tenant?.contact_phone || EMPTY_PLACEHOLDER}
-          </span>
-        ),
-      },
-      {
-        label: t("tenant.fields.contactEmail"),
-        value: tenant?.contact_email || EMPTY_PLACEHOLDER,
-      },
-      {
-        label: t("common.fields.createdAt"),
-        value: (
-          <span className="font-mono-tech">
-            {formatDateTime(tenant?.created_at)}
-          </span>
-        ),
-      },
-    ],
-    [tenant, t],
-  );
-
   const statusKey = tenant?.enabled === false ? "disabled" : "enabled";
 
   return (
@@ -339,7 +298,6 @@ export function TenantDetailPage() {
         code={tenantCode}
         status={statusKey === "disabled" ? "DISABLED" : "ENABLED"}
         statusLabel={getStatusLabel(statusKey)}
-        meta={meta}
         onBack={() => navigate("/operations/tenants")}
         backLabel={t("common.actions.back")}
         tabs={tabs}
@@ -388,6 +346,7 @@ export function TenantDetailPage() {
         {tenantCode && visitedTabs.has("overview") && (
           <div className={activeTab === "overview" ? "block" : "hidden"}>
             <Overview360Tab
+              tenant={tenant}
               tenantCode={tenantCode}
               onSelectTab={handleTabChange}
               onProductCountChange={setProductCount}

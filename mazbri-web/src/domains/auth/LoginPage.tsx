@@ -518,7 +518,7 @@ export function LoginPage() {
             </span>
             <div className="space-y-1">
               <h1 className="text-xl font-semibold tracking-tight text-foreground">
-                Mazbri
+                mazbri
               </h1>
               <p className="text-xs text-muted-foreground">
                 {t("login.leftView.title")}
@@ -903,7 +903,7 @@ export function LoginPage() {
           </Card>
 
           <p className="text-center text-[11px] text-muted-foreground/65 font-mono-tech select-none">
-            Mazbri Gateway Console
+            mazbri
           </p>
         </div>
       </main>
