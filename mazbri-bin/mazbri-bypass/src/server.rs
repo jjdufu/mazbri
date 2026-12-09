@@ -1,3 +1,7 @@
+// [不可更改] 数据面监听与零信任铁律（见 AGENTS.md §一.4）：
+// mazbri-bypass 数据面仅监听 TCP 动态 mTLS（ALPN=h2 + X.509 Peer SAN ACL），兼容多副本与 K8s Service 寻址。
+// 严禁新增 Unix Domain Socket (UDS + h2c) 监听或绕过 Peer SAN ACL 的明文数据面入口。
+
 use crate::service::MazbriBypassServiceImpl;
 use anyhow::Result;
 use futures::{FutureExt, stream};

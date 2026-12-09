@@ -1,5 +1,5 @@
 use super::product_detail_store::ProductDetailStore;
-use super::tenant_cache_config::TenantCacheConfigLookup;
+use super::tenant_cache_config::TenantCacheConfigStore;
 use super::{DateTime, PgPool, ProductIdValidationError, TenantProduct, Utc, Uuid, fmt};
 
 #[derive(Debug)]
@@ -100,6 +100,6 @@ impl std::error::Error for ProductDeleteError {
 pub struct ProductService {
     pub(crate) db: PgPool,
     pub(crate) product_detail_store: ProductDetailStore,
-    /// Unified per-tenant `cache_configs` snapshot lookup (bounded SWR + detached singleflight).
-    pub(crate) cache_config_lookup: TenantCacheConfigLookup,
+    /// Whole-table active `cache_configs` snapshot store (lock-free hot-path reads).
+    pub(crate) cache_config_store: TenantCacheConfigStore,
 }

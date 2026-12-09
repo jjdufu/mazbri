@@ -1,3 +1,7 @@
+// [不可更改] 内部数据面通信铁律（见 AGENTS.md §一.4）：
+// Gateway ↔ Bypass 及内部上游统一采用 DNS / K8s Service / VIP 逻辑寻址 + TCP 动态 mTLS 长连接池。
+// 严禁引入 unix:// (UDS + h2c) 分支或跨容器共享 socket 挂载，禁止破坏多副本 / K8s Deployment 独立扩缩容与 mTLS 零信任边界。
+
 use dashmap::DashMap;
 use hyper_util::rt::TokioIo;
 use mazbri_core::CoreError;

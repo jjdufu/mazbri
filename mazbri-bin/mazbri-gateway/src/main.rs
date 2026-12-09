@@ -96,7 +96,7 @@ async fn main() -> Result<()> {
         &tls_config.cert_service_token,
     ));
     let (bg_shutdown_tx, bg_shutdown_rx) = tokio::sync::watch::channel(false);
-    let app = Box::pin(router::create_router(router::RouterInit {
+    let (app, callback_worker) = Box::pin(router::create_router(router::RouterInit {
         service_name: service_name.clone(),
         config: config.clone(),
         db,
@@ -124,11 +124,21 @@ async fn main() -> Result<()> {
         app,
         admin_state,
         service_name,
-        registry,
-        renewal_task,
-        bg_shutdown_tx,
+        ShutdownHandles {
+            registry,
+            renewal_task,
+            bg_shutdown_tx,
+            callback_worker,
+        },
     )
     .await
+}
+
+struct ShutdownHandles {
+    registry: Option<Arc<ConfigCenterRegistry>>,
+    renewal_task: mazbri_tls::RenewalTaskHandle,
+    bg_shutdown_tx: tokio::sync::watch::Sender<bool>,
+    callback_worker: router::CallbackWorkerRuntimeHandle,
 }
 
 async fn serve_with_graceful_drain(
@@ -136,10 +146,14 @@ async fn serve_with_graceful_drain(
     app: axum::Router,
     admin_state: Option<Arc<mazbri_admin::AdminState>>,
     service_name: String,
-    registry: Option<Arc<ConfigCenterRegistry>>,
-    renewal_task: mazbri_tls::RenewalTaskHandle,
-    bg_shutdown_tx: tokio::sync::watch::Sender<bool>,
+    shutdown: ShutdownHandles,
 ) -> Result<()> {
+    let ShutdownHandles {
+        registry,
+        renewal_task,
+        bg_shutdown_tx,
+        callback_worker,
+    } = shutdown;
     let (addr, listener, mut configure) = bind_listener(server_config).await?;
     if let Some(ref state) = admin_state {
         state.set_ready(true);
@@ -214,8 +228,11 @@ async fn serve_with_graceful_drain(
         );
     }
     // Server no longer accepts or serves requests: flush post-response billing events.
-    // Keep (graceful_shutdown_timeout + this) below the container stop grace period (25s).
+    // Keep (graceful_shutdown_timeout + billing drain + callback join) below container 25s stop_grace_period.
     gateway::post_response::drain_on_shutdown(USAGE_CHARGE_DRAIN_TIMEOUT).await;
+    callback_worker
+        .join_with_timeout(CALLBACK_WORKER_JOIN_TIMEOUT)
+        .await;
     if let Some(ref reg) = registry
         && let Err(e) = reg.shutdown().await
     {
@@ -228,6 +245,8 @@ async fn serve_with_graceful_drain(
 
 /// Upper bound for flushing deferred usage charges at shutdown.
 const USAGE_CHARGE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// Upper bound for joining the isolated callback worker runtime thread at shutdown.
+const CALLBACK_WORKER_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 async fn init_gateway_mtls(
     tls_config: &mazbri_tls::TlsConfig,

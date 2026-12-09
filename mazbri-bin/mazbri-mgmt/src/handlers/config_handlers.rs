@@ -128,6 +128,18 @@ pub async fn update_cache_config(
                     "Failed to publish per-tenant cache_l1_inv after update_cache_config"
                 );
             }
+            if let Err(err) = mazbri_core::config_watch::bump_config_version_and_notify(
+                &state.db,
+                mazbri_core::config_watch::CACHE_L1_VERSION_KEY,
+            )
+            .await
+            {
+                tracing::warn!(
+                    tenant_id = %tenant_id,
+                    error = %err,
+                    "Failed to bump cache_l1_version after update_cache_config"
+                );
+            }
             let client_ip = extract_client_ip(&headers, Some(addr));
             state.audit.log(create_audit_log(
                 operator_id,

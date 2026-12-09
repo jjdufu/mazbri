@@ -13,10 +13,10 @@ use mazbri_core::num::SaturatingFrom;
 use reqwest::Client;
 use sqlx::PgPool;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 pub(crate) const CLEANUP_SUCCESS_LOGS_SQL: &str = r"
@@ -284,7 +284,8 @@ impl CallbackWorker {
         if claimed == 0 {
             return Ok(0);
         }
-        info!(worker_id, count = claimed, "Processing pending callbacks");
+        let batch_started = Instant::now();
+        debug!(worker_id, count = claimed, "Processing pending callbacks");
 
         let semaphore = Arc::new(Semaphore::new(self.config.max_concurrent_deliveries));
         let mut set = JoinSet::new();
@@ -300,17 +301,35 @@ impl CallbackWorker {
                 worker.process_task(task).await
             });
         }
+        let mut succeeded: usize = 0;
+        let mut failed: usize = 0;
         while let Some(joined) = set.join_next().await {
             match joined {
-                Ok(Ok(())) => {}
+                Ok(Ok(true)) => {
+                    succeeded += 1;
+                }
+                Ok(Ok(false)) => {
+                    failed += 1;
+                }
                 Ok(Err(e)) => {
+                    failed += 1;
                     error!(worker_id, "Callback task processing error: {}", e);
                 }
                 Err(e) => {
+                    failed += 1;
                     error!(worker_id, "Callback task join error: {}", e);
                 }
             }
         }
+        let elapsed_ms = u64::saturating_from(batch_started.elapsed().as_millis());
+        info!(
+            worker_id,
+            claimed,
+            succeeded,
+            failed,
+            elapsed_ms,
+            "Callback batch completed"
+        );
         Ok(claimed)
     }
 
@@ -343,7 +362,7 @@ impl CallbackWorker {
         Ok(())
     }
 
-    async fn process_task(&self, claimed: ClaimedCallbackTask) -> anyhow::Result<()> {
+    async fn process_task(&self, claimed: ClaimedCallbackTask) -> anyhow::Result<bool> {
         let (task, maybe_sub) = claimed.into_parts();
         let Some(sub) = maybe_sub else {
             warn!(
@@ -352,7 +371,7 @@ impl CallbackWorker {
             );
             self.mark_terminal(&task, "abandoned", "Subscription inactive")
                 .await?;
-            return Ok(());
+            return Ok(false);
         };
         let req_builder = match self.ssrf.checked_post(&self.client, &sub.callback_url) {
             Ok(builder) => builder,
@@ -365,7 +384,7 @@ impl CallbackWorker {
                 );
                 self.mark_terminal(&task, "failed", &ssrf_err.to_string())
                     .await?;
-                return Ok(());
+                return Ok(false);
             }
         };
         let resolved_secret = match self
@@ -382,7 +401,7 @@ impl CallbackWorker {
                     "Transient callback secret resolution failure; scheduling exponential backoff retry"
                 );
                 self.handle_failure(task, sub, None, Some(&err)).await?;
-                return Ok(());
+                return Ok(false);
             }
             Err(SecretResolveError::Permanent(err)) => {
                 error!(
@@ -392,7 +411,7 @@ impl CallbackWorker {
                     "Permanent callback secret decryption failure"
                 );
                 self.mark_terminal(&task, "failed", &err).await?;
-                return Ok(());
+                return Ok(false);
             }
         };
 
@@ -407,7 +426,7 @@ impl CallbackWorker {
                 );
                 self.mark_terminal(&task, "failed", "Signature generation failed")
                     .await?;
-                return Ok(());
+                return Ok(false);
             }
         };
         let response = req_builder
@@ -425,10 +444,10 @@ impl CallbackWorker {
         task: CallbackDeliveryLog,
         sub: CallbackSubscription,
         response: Result<reqwest::Response, reqwest::Error>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         match response {
             Ok(resp) if resp.status().is_success() => {
-                info!("Callback {} delivered successfully", task.id);
+                debug!("Callback {} delivered successfully", task.id);
                 let updated = repository::update_delivery_status(
                     &self.pool,
                     repository::DeliveryStatusUpdate {
@@ -449,12 +468,14 @@ impl CallbackWorker {
                         "Callback success update fenced out by newer lease"
                     );
                 }
+                Ok(true)
             }
             Ok(resp) => {
                 let status_code = resp.status().as_u16();
                 warn!("Callback {} failed with status {}", task.id, status_code);
                 self.handle_failure(task, sub, Some(i32::from(status_code)), None)
                     .await?;
+                Ok(false)
             }
             Err(e) => {
                 if let Some(ssrf_msg) = extract_ssrf_error(&e) {
@@ -470,9 +491,9 @@ impl CallbackWorker {
                     self.handle_failure(task, sub, None, Some(&e.to_string()))
                         .await?;
                 }
+                Ok(false)
             }
         }
-        Ok(())
     }
 
     async fn handle_failure(

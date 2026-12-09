@@ -182,13 +182,20 @@ impl ProxyState {
     }
 }
 
-fn apply_l1_invalidation_payload(product_service: &ProductService, payload: &str) {
+fn should_trigger_cache_config_refresh(payload: &str) -> bool {
     let trimmed = payload.trim();
-    if trimmed == "*" || trimmed.is_empty() {
-        product_service.mark_all_cache_config_stale();
-    } else if let Ok(tenant_uuid) = Uuid::parse_str(trimmed) {
-        product_service.mark_tenant_cache_config_stale(tenant_uuid);
+    if trimmed.starts_with("__del__:") || trimmed == "__shared__" {
+        return false;
     }
+    trimmed == "*" || trimmed.is_empty() || Uuid::parse_str(trimmed).is_ok()
+}
+
+fn apply_l1_invalidation_payload(product_service: &ProductService, payload: &str) -> bool {
+    if should_trigger_cache_config_refresh(payload) {
+        let _ = product_service.trigger_cache_config_refresh();
+        return true;
+    }
+    false
 }
 
 fn spawn_l1_invalidation_listener(state: &ProxyState) {
@@ -198,7 +205,7 @@ fn spawn_l1_invalidation_listener(state: &ProxyState) {
         inv_channel,
         "gateway-cache-l1-inv",
         move |payload: String| {
-            apply_l1_invalidation_payload(&product_service, &payload);
+            let _ = apply_l1_invalidation_payload(&product_service, &payload);
         },
     ));
 }
@@ -227,4 +234,45 @@ fn spawn_cbpro_observation_flusher(
             client.record_observations(observations).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mazbri_product::ProductConfig;
+    use sqlx::postgres::PgPoolOptions;
+
+    #[tokio::test]
+    async fn l1_invalidation_payload_ignores_response_cache_events_and_triggers_for_config_updates()
+    {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://u:p@127.0.0.1:1/mazbri_platform")
+            .expect("lazy pool");
+        let product_service = ProductService::new(pool, ProductConfig::default(), None);
+        let tenant_id = Uuid::now_v7();
+
+        assert!(
+            !apply_l1_invalidation_payload(
+                &product_service,
+                &format!("__del__:{tenant_id}:resp_key_1")
+            ),
+            "__del__ response cache eviction must not trigger cache_configs refresh"
+        );
+        assert!(
+            !apply_l1_invalidation_payload(&product_service, "__shared__"),
+            "__shared__ response cache broadcast must not trigger cache_configs refresh"
+        );
+        assert!(
+            !apply_l1_invalidation_payload(&product_service, "not-a-uuid"),
+            "malformed payload must not trigger cache_configs refresh"
+        );
+
+        assert!(apply_l1_invalidation_payload(
+            &product_service,
+            &tenant_id.to_string()
+        ));
+        assert!(apply_l1_invalidation_payload(&product_service, "*"));
+        assert!(apply_l1_invalidation_payload(&product_service, ""));
+        assert!(apply_l1_invalidation_payload(&product_service, "   "));
+    }
 }

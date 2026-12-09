@@ -210,6 +210,28 @@ impl BillingRepository for PgBillingRepository {
         .map_err(Self::map_error)?;
         Ok(row.map(|r| map_account_balance_row(&r)))
     }
+    async fn list_active_balances(&self, limit: i64) -> Result<Vec<(Uuid, Decimal)>, CoreError> {
+        let rows = sqlx::query(
+            "SELECT tenant_id, available_balance
+             FROM tenant_accounts
+             WHERE status = 'active' AND available_balance > 0
+             ORDER BY updated_at DESC
+             LIMIT $1",
+        )
+        .bind(limit)
+        .fetch_all(&*self.read_pool)
+        .await
+        .map_err(Self::map_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.get::<Uuid, _>("tenant_id"),
+                    r.get::<Decimal, _>("available_balance"),
+                )
+            })
+            .collect())
+    }
     async fn get_bill(
         &self,
         tenant_id: Uuid,

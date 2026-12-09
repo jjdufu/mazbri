@@ -269,7 +269,7 @@ async fn execute_live_gateway_pipeline(
         args.tenant_product_detail.cb_pro_enabled && args.tenant_product_detail.cb_pro_fallback;
     let enc_mode = args.crypto_profile.encryption_mode.as_str();
     let (cache_allowed, cache_key) =
-        run_route_match_stage(ctx, args.tenant_uuid, enc_mode != "none", args.timing).await;
+        run_route_match_stage(ctx, args.tenant_uuid, enc_mode != "none", args.timing);
 
     let breaker_thresholds =
         super::execution::ProductBreakerThresholds::from_detail(args.tenant_product_detail);

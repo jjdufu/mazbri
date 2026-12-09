@@ -1,5 +1,5 @@
 use super::product_detail_store::ProductDetailStore;
-use super::tenant_cache_config::{TenantCacheConfigLookup, TenantCacheConfigSnapshot};
+use super::tenant_cache_config::{TenantCacheConfigSnapshot, TenantCacheConfigStore};
 use super::{Duration, PgPool, ProductConfig, ProductService};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hash};
@@ -46,26 +46,30 @@ impl ProductService {
         Self {
             db,
             product_detail_store,
-            cache_config_lookup: TenantCacheConfigLookup::new(cache_db),
+            cache_config_store: TenantCacheConfigStore::new(cache_db),
         }
     }
 
-    /// Resolve the tenant's `cache_configs` snapshot using bounded SWR + detached singleflight.
-    pub async fn get_tenant_cache_config(
-        &self,
-        tenant_id: uuid::Uuid,
-    ) -> TenantCacheConfigSnapshot {
-        self.cache_config_lookup.get(tenant_id).await
+    /// Resolve the tenant's `cache_configs` snapshot synchronously from memory (zero DB I/O).
+    #[must_use]
+    pub fn get_tenant_cache_config(&self, tenant_id: uuid::Uuid) -> TenantCacheConfigSnapshot {
+        self.cache_config_store.get(tenant_id)
     }
 
-    /// Soft-invalidate all cached `cache_configs` snapshots without touching product details.
-    pub fn mark_all_cache_config_stale(&self) {
-        self.cache_config_lookup.mark_all_stale();
+    /// Reload all active `cache_configs` rows into the atomic in-memory snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache database query fails or exceeds the 2s hard timeout.
+    pub async fn refresh_cache_config_snapshot(&self) -> anyhow::Result<usize> {
+        self.cache_config_store.refresh_all().await
     }
 
-    /// Soft-invalidate a single tenant's cached `cache_configs` snapshot.
-    pub fn mark_tenant_cache_config_stale(&self, tenant_id: uuid::Uuid) {
-        self.cache_config_lookup.mark_tenant_stale(tenant_id);
+    /// Schedule a coalesced background refresh of the active `cache_configs` snapshot,
+    /// returning a notification handle that fires once the triggered round finishes.
+    #[must_use]
+    pub fn trigger_cache_config_refresh(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        self.cache_config_store.trigger_refresh()
     }
 }
 

@@ -42,12 +42,80 @@ pub struct BalanceCheckConfig {
 pub struct BalanceCacheConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// L1 本 Pod 内存 TTL（毫秒）
+    /// 低余额档 L1 本 Pod 内存 TTL（毫秒）
     #[serde(default = "default_balance_cache_l1_ttl_ms")]
     pub l1_ttl_ms: u64,
-    /// L2 Redis TTL（秒，最小 1）
+    /// 低余额档 L2 Redis TTL（秒，最小 1）
     #[serde(default = "default_balance_cache_l2_ttl_secs")]
     pub l2_ttl_secs: u64,
+    /// 充裕余额判定阈值（整数元）
+    #[serde(default = "default_high_balance_threshold_yuan")]
+    pub high_balance_threshold_yuan: u64,
+    /// 充裕余额档 L1 内存 TTL（秒）
+    #[serde(default = "default_high_balance_l1_ttl_secs")]
+    pub high_balance_l1_ttl_secs: u64,
+    /// 充裕余额档 L2 Redis TTL（秒）
+    #[serde(default = "default_high_balance_l2_ttl_secs")]
+    pub high_balance_l2_ttl_secs: u64,
+    /// 启动一次性有界预热最大账户数（0 关闭预热）
+    #[serde(default = "default_balance_cache_warmup_limit")]
+    pub warmup_limit: usize,
+}
+
+impl BalanceCacheConfig {
+    /// Validate tiered TTL and warmup bounds using same-unit checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when any TTL, threshold, or warmup bound violates startup invariants.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.l1_ttl_ms < 500 {
+            anyhow::bail!(
+                "billing.balance_check.cache.l1_ttl_ms must be >= 500 (got {})",
+                self.l1_ttl_ms
+            );
+        }
+        if self.l2_ttl_secs < 1 {
+            anyhow::bail!(
+                "billing.balance_check.cache.l2_ttl_secs must be >= 1 (got {})",
+                self.l2_ttl_secs
+            );
+        }
+        if self.high_balance_threshold_yuan < 1 {
+            anyhow::bail!(
+                "billing.balance_check.cache.high_balance_threshold_yuan must be >= 1 (got {})",
+                self.high_balance_threshold_yuan
+            );
+        }
+        if self.high_balance_l1_ttl_secs.saturating_mul(1000) < self.l1_ttl_ms {
+            anyhow::bail!(
+                "billing.balance_check.cache.high_balance_l1_ttl_secs * 1000 ({}) must be >= l1_ttl_ms ({})",
+                self.high_balance_l1_ttl_secs.saturating_mul(1000),
+                self.l1_ttl_ms
+            );
+        }
+        if self.high_balance_l1_ttl_secs > self.high_balance_l2_ttl_secs {
+            anyhow::bail!(
+                "billing.balance_check.cache.high_balance_l1_ttl_secs ({}) must be <= high_balance_l2_ttl_secs ({})",
+                self.high_balance_l1_ttl_secs,
+                self.high_balance_l2_ttl_secs
+            );
+        }
+        if self.high_balance_l2_ttl_secs < self.l2_ttl_secs || self.high_balance_l2_ttl_secs > 600 {
+            anyhow::bail!(
+                "billing.balance_check.cache.high_balance_l2_ttl_secs ({}) must be within l2_ttl_secs ({})..=600",
+                self.high_balance_l2_ttl_secs,
+                self.l2_ttl_secs
+            );
+        }
+        if self.warmup_limit > 50_000 {
+            anyhow::bail!(
+                "billing.balance_check.cache.warmup_limit ({}) must be <= 50000",
+                self.warmup_limit
+            );
+        }
+        Ok(())
+    }
 }
 
 fn default_true() -> bool {
@@ -63,6 +131,18 @@ fn default_balance_cache_l1_ttl_ms() -> u64 {
 fn default_balance_cache_l2_ttl_secs() -> u64 {
     // Keep L2 ≥ L1; multi-replica sharing. Typical 5–15s.
     10
+}
+fn default_high_balance_threshold_yuan() -> u64 {
+    500
+}
+fn default_high_balance_l1_ttl_secs() -> u64 {
+    35
+}
+fn default_high_balance_l2_ttl_secs() -> u64 {
+    120
+}
+fn default_balance_cache_warmup_limit() -> usize {
+    5000
 }
 fn default_balance_check_timeout_ms() -> u64 {
     500
@@ -96,6 +176,10 @@ impl Default for BalanceCacheConfig {
             enabled: true,
             l1_ttl_ms: default_balance_cache_l1_ttl_ms(),
             l2_ttl_secs: default_balance_cache_l2_ttl_secs(),
+            high_balance_threshold_yuan: default_high_balance_threshold_yuan(),
+            high_balance_l1_ttl_secs: default_high_balance_l1_ttl_secs(),
+            high_balance_l2_ttl_secs: default_high_balance_l2_ttl_secs(),
+            warmup_limit: default_balance_cache_warmup_limit(),
         }
     }
 }
@@ -117,11 +201,22 @@ mod tests {
         assert_eq!(cfg.balance_check.timeout_ms, 500);
         assert_eq!(cfg.balance_check.cache.l1_ttl_ms, 2000);
         assert_eq!(cfg.balance_check.cache.l2_ttl_secs, 10);
+        assert_eq!(cfg.balance_check.cache.high_balance_threshold_yuan, 500);
+        assert_eq!(cfg.balance_check.cache.high_balance_l1_ttl_secs, 35);
+        assert_eq!(cfg.balance_check.cache.high_balance_l2_ttl_secs, 120);
+        assert_eq!(cfg.balance_check.cache.warmup_limit, 5000);
+        cfg.balance_check.cache.validate().expect("defaults valid");
         Ok(())
     }
 
     #[test]
-    fn legacy_flat_keys_rejected() {
+    fn legacy_flat_keys_and_unknown_cache_keys_rejected() {
         assert!(toml::from_str::<BillingMiddlewareConfig>("balance_check_enabled = true").is_err());
+        assert!(
+            toml::from_str::<BillingMiddlewareConfig>(
+                "[balance_check.cache]\nunknown_key = 123\n"
+            )
+            .is_err()
+        );
     }
 }

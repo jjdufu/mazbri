@@ -232,6 +232,7 @@ impl ValidateConfig for GatewayConfig {
             anyhow::bail!("product_cache.lookup_wait_budget_ms must be at least 1");
         }
         self.channel_rate_limit.validate()?;
+        self.billing.balance_check.cache.validate()?;
         TrustedProxyIpExtractor::parse(&self.server.trusted_proxies)
             .map_err(|err| anyhow::anyhow!("server.trusted_proxies invalid: {err}"))?;
         if !(MIN_TOKEN_EXPIRATION_SECS..=MAX_TOKEN_EXPIRATION_SECS)
@@ -425,5 +426,53 @@ name = ""
         let cfg: GatewayConfig =
             toml::from_str(&minimal_gateway_toml("")).expect("parse minimal config");
         assert_eq!(cfg.server.graceful_shutdown_timeout_secs, 5);
+    }
+
+    #[test]
+    fn balance_cache_tiered_ttl_and_warmup_validation_rules() {
+        let default_cfg: GatewayConfig =
+            toml::from_str(&minimal_gateway_toml("")).expect("parse default config");
+        default_cfg.validate().expect("default TOML must pass");
+
+        let valid_custom: GatewayConfig = toml::from_str(&minimal_gateway_toml(
+            r"
+[billing.balance_check.cache]
+enabled = true
+l1_ttl_ms = 500
+l2_ttl_secs = 1
+high_balance_threshold_yuan = 1
+high_balance_l1_ttl_secs = 1
+high_balance_l2_ttl_secs = 600
+warmup_limit = 50000
+",
+        ))
+        .expect("parse valid boundary config");
+        valid_custom.validate().expect("boundary values must pass");
+
+        for bad_cache_toml in [
+            "[billing.balance_check.cache]\nl1_ttl_ms = 499\n",
+            "[billing.balance_check.cache]\nl2_ttl_secs = 0\n",
+            "[billing.balance_check.cache]\nhigh_balance_threshold_yuan = 0\n",
+            "[billing.balance_check.cache]\nl1_ttl_ms = 5000\nhigh_balance_l1_ttl_secs = 4\n",
+            "[billing.balance_check.cache]\nhigh_balance_l1_ttl_secs = 60\nhigh_balance_l2_ttl_secs = 50\n",
+            "[billing.balance_check.cache]\nl2_ttl_secs = 30\nhigh_balance_l1_ttl_secs = 20\nhigh_balance_l2_ttl_secs = 25\n",
+            "[billing.balance_check.cache]\nhigh_balance_l2_ttl_secs = 601\n",
+            "[billing.balance_check.cache]\nwarmup_limit = 50001\n",
+        ] {
+            let cfg: GatewayConfig =
+                toml::from_str(&minimal_gateway_toml(bad_cache_toml)).expect("parse bad cache");
+            assert!(
+                cfg.validate().is_err(),
+                "expected validation failure for:\n{bad_cache_toml}"
+            );
+        }
+
+        assert!(
+            toml::from_str::<GatewayConfig>(&minimal_gateway_toml(
+                "[billing.balance_check.cache]\nunexpected_field = true\n"
+            ))
+            .is_err(),
+            "unknown balance_check.cache field must be rejected by deny_unknown_fields"
+        );
     }
 }

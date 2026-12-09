@@ -1156,9 +1156,9 @@ fn error_attribution_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
     let win = window_clause(w, "timestamp", binds);
     let filters = filter_clause(&p.filters, binds);
     format!(
-        "SELECT if(error_class = '', 'unknown', error_class) AS error_class, count() AS count \
+        "SELECT if(request_logs.error_class = '', 'unknown', request_logs.error_class) AS error_class, count() AS count \
          FROM request_logs FINAL WHERE event_target = 'gateway' AND {win} \
-         AND error_class NOT IN ('', 'ok'){filters} \
+         AND request_logs.error_class NOT IN ('', 'ok'){filters} \
          GROUP BY error_class ORDER BY count DESC LIMIT 50"
     )
 }
@@ -1412,11 +1412,13 @@ fn tenant_errors_sql(p: &TenantScopedParams, binds: &mut Vec<String>) -> String 
     let src = w.agg_source();
     let win = window_clause(w, src.ts(), binds);
     binds.push(p.tenant_code.trim().to_string());
+    // 显式限定物理表名 `{table}.error_code`，防止 `SELECT ... AS error_code` 投影别名在
+    // ClickHouse `WHERE` 子句中遮蔽底层列，导致 `error_code = ''` 恒为 false 而将成功行算作 UNKNOWN。
     format!(
-        "SELECT if(error_code = '', 'UNKNOWN', error_code) AS error_code, \
+        "SELECT if({table}.error_code = '', 'UNKNOWN', {table}.error_code) AS error_code, \
          toUInt64(countMerge(c)) AS count \
          FROM {table} WHERE {win} AND tenant_code = ? \
-         AND NOT (status_class IN ('2xx', '3xx') AND error_code = '') \
+         AND NOT (status_class IN ('2xx', '3xx') AND {table}.error_code = '') \
          GROUP BY error_code ORDER BY count DESC LIMIT {limit}",
         table = src.table(),
     )
@@ -1728,6 +1730,21 @@ mod tests {
         assert!(!sql.contains("(empty)"), "{sql}");
         assert!(sql.contains("UNKNOWN"), "{sql}");
         assert!(sql.contains("NOT ("), "{sql}");
+        assert!(
+            sql.contains("req_agg_1m.error_code = ''"),
+            "WHERE 须显式限定表名防止 ClickHouse SELECT 别名遮蔽: {sql}"
+        );
+
+        let attr = parse(&format!(
+            r#"{{"template":"error_attribution","params":{{{}}}}}"#,
+            win(H1)
+        ))
+        .expect("valid");
+        let attr_sql = attr.sql().text;
+        assert!(
+            attr_sql.contains("request_logs.error_class NOT IN ('', 'ok')"),
+            "error_attribution WHERE 须显式限定表名防止别名遮蔽: {attr_sql}"
+        );
     }
 
     #[test]

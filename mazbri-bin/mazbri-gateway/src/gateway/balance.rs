@@ -3,7 +3,7 @@ use super::metrics::BALANCE_PRECHECK_TOTAL;
 use super::post_response::build_billing_calculator;
 use super::response::{ProxyError, gateway_error_response};
 use super::state::GatewayRequestTiming;
-use crate::balance_cache::SharedBalancePrecheckCache;
+use crate::balance_cache::{L1ReserveOutcome, SharedBalancePrecheckCache};
 use crate::router::AppState;
 use axum::{
     extract::{Request, State},
@@ -301,57 +301,48 @@ async fn check_and_reserve_balance(
 ) -> Result<(bool, &'static str, bool), String> {
     let check_fut = async {
         if let Some(cache) = state.balance_cache.as_ref() {
-            // Fast path: atomic L1 compare-and-reserve (`fetch_update` CAS).
-            if let Some(reserved) = cache.try_reserve_l1(tenant_id, required, estimated_cost) {
-                if reserved {
+            // Fast path: atomic L1 compare-and-reserve (`try_update` CAS).
+            match cache.try_reserve_l1(tenant_id, required, estimated_cost) {
+                L1ReserveOutcome::Allowed { needs_soft_refresh } => {
+                    if needs_soft_refresh {
+                        cache.trigger_l3_soft_refresh_background(tenant_id);
+                    }
                     return Ok::<(bool, &'static str, bool), String>((true, "l1", true));
                 }
-                if cache.should_recheck_l3(tenant_id) {
-                    let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
-                    cache.trigger_l3_recheck_background(tenant_id, move || async move {
-                        billing_service
-                            .get_balance(tenant_id)
-                            .await
-                            .map(|b| b.available)
-                            .map_err(|e| e.to_string())
-                    });
+                L1ReserveOutcome::Insufficient => {
+                    if cache.should_recheck_l3(tenant_id) {
+                        cache.trigger_l3_recheck_background_from_fetcher(tenant_id);
+                    }
+                    return Ok((false, "l1", false));
                 }
-                return Ok((false, "l1", false));
+                L1ReserveOutcome::Miss => {}
             }
 
             // L1 miss: per-tenant singleflight L2 Hash lookup -> atomic L1 CAS.
-            if cache.load_l2_into_l1_singleflight(tenant_id).await
-                && let Some(reserved) = cache.try_reserve_l1(tenant_id, required, estimated_cost)
-            {
-                if reserved {
-                    return Ok((true, "l2", true));
+            if cache.load_l2_into_l1_singleflight(tenant_id).await {
+                match cache.try_reserve_l1(tenant_id, required, estimated_cost) {
+                    L1ReserveOutcome::Allowed { needs_soft_refresh } => {
+                        if needs_soft_refresh {
+                            cache.trigger_l3_soft_refresh_background(tenant_id);
+                        }
+                        return Ok((true, "l2", true));
+                    }
+                    L1ReserveOutcome::Insufficient => {
+                        if cache.should_recheck_l3(tenant_id) {
+                            cache.trigger_l3_recheck_background_from_fetcher(tenant_id);
+                        }
+                        return Ok((false, "l2", false));
+                    }
+                    L1ReserveOutcome::Miss => {}
                 }
-                if cache.should_recheck_l3(tenant_id) {
-                    let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
-                    cache.trigger_l3_recheck_background(tenant_id, move || async move {
-                        billing_service
-                            .get_balance(tenant_id)
-                            .await
-                            .map(|b| b.available)
-                            .map_err(|e| e.to_string())
-                    });
-                }
-                return Ok((false, "l2", false));
             }
 
             // Cold L1+L2 miss: detached singleflight L3 refresh -> atomic CAS once.
-            let billing_service = std::sync::Arc::clone(&billing_state.billing_service);
-            let available = cache
-                .fetch_l3_singleflight(tenant_id, move || async move {
-                    billing_service
-                        .get_balance(tenant_id)
-                        .await
-                        .map(|b| b.available)
-                        .map_err(|e| e.to_string())
-                })
-                .await?;
-            if let Some(ok) = cache.try_reserve_l1(tenant_id, required, estimated_cost) {
-                return Ok((ok, "l3", ok));
+            let available = cache.fetch_l3_singleflight_from_fetcher(tenant_id).await?;
+            match cache.try_reserve_l1(tenant_id, required, estimated_cost) {
+                L1ReserveOutcome::Allowed { .. } => return Ok((true, "l3", true)),
+                L1ReserveOutcome::Insufficient => return Ok((false, "l3", false)),
+                L1ReserveOutcome::Miss => {}
             }
             if available >= required {
                 cache.reserve(tenant_id, estimated_cost);

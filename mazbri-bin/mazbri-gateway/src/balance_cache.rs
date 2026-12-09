@@ -1,21 +1,20 @@
-//! 余额预检缓存：L1 本 Pod 原子槽位 + L2 Redis（后台微批 Pipeline + `EVALSHA` 共享微元定点数）+ L3 billing 权威读。
-//!
-//! 严格遵循单次预占 + 响应后差额结算（`reserve(estimated)` -> `settle(estimated, actual)` / `release(estimated)`）：
-//! - 热路径 `reserve` / `settle` / `release` 纯内存 `AtomicI64` 完成（`0` 网络 IO），净增量累加进 `pending_l2_deltas`；
-//! - 后台协程按 `25 ms` 窗口（或满 64 个租户）通过单条 Redis Pipeline + `EVALSHA` 同步 L2，保留既有 TTL 不续期，
-//!   并将返回值对齐回对应租户 L1 槽位，确保每 `l2_ttl_secs` 强制回源 PG 权威账本；
-//! - 管理面充值/调账通过 `{prefix}:billing:bal_inv` Pub/Sub 原子剔除目标租户 L1 槽位与待刷增量。
+//! 余额预检缓存：L1 本 Pod 原子槽位（分级 TTL + 软刷新 + 跌破阈值重插降档）
+//! + L2 Redis（异步写回退避重试 + `25 ms` 微批 Pipeline `EVALSHA` 共享微元定点数）
+//! + L3 billing 权威读（epoch/inflight 围栏 + 启动批量预热 + `bal_inv` 抖动预填）。
 
 use dashmap::DashMap;
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::redis::RedisClient;
 use moka::sync::Cache;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
+use rand::RngExt;
 use rust_decimal::Decimal;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -27,6 +26,15 @@ const L2_SINGLEFLIGHT_HARD_TIMEOUT: Duration = Duration::from_secs(2);
 const L2_FLUSH_WINDOW: Duration = Duration::from_millis(25);
 const L2_FLUSH_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 const L2_FLUSH_BATCH_SIZE: usize = 64;
+const HIGH_TIER_SOFT_REFRESH_CAP: Duration = Duration::from_secs(25);
+const L2_SET_RETRY_BACKOFFS: [Duration; 3] = [
+    Duration::from_millis(50),
+    Duration::from_millis(150),
+    Duration::from_millis(400),
+];
+const WARMUP_L2_CONCURRENCY: usize = 16;
+const BAL_INV_JITTER_MIN_MS: u64 = 10;
+const BAL_INV_JITTER_MAX_MS: u64 = 60;
 
 /// Atomically adjusts (`+refund` or `-debit`) an existing L2 Hash (`micros`, `l3_gen`) WITHOUT renewing its TTL.
 /// Self-heals non-Hash legacy keys by deleting them and returning `false`.
@@ -94,12 +102,131 @@ redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
 return new_gen
 ";
 
+/// Outcome of an atomic L1 balance compare-and-reserve attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum L1ReserveOutcome {
+    Allowed { needs_soft_refresh: bool },
+    Insufficient,
+    Miss,
+}
+
+pub type L3BalanceFuture = Pin<Box<dyn Future<Output = Result<Decimal, String>> + Send>>;
+type L3BalanceFetcherFn = Arc<dyn Fn(Uuid) -> L3BalanceFuture + Send + Sync>;
+
+type L2GetFuture = Pin<Box<dyn Future<Output = anyhow::Result<Option<(i64, u64)>>> + Send>>;
+type L2SetFuture = Pin<Box<dyn Future<Output = anyhow::Result<u64>> + Send>>;
+type L2AdjustBatchFuture =
+    Pin<Box<dyn Future<Output = anyhow::Result<Vec<Option<(i64, u64)>>>> + Send>>;
+
+trait L2BalanceBackend: Send + Sync {
+    fn is_connected(&self) -> bool;
+    fn get_balance(&self, key: String) -> L2GetFuture;
+    fn set_balance(
+        &self,
+        key: String,
+        micros: i64,
+        local_gen: u64,
+        ttl_secs: usize,
+    ) -> L2SetFuture;
+    fn adjust_batch(&self, keys_and_args: Vec<(String, i64, u64)>) -> L2AdjustBatchFuture;
+}
+
+struct RedisL2Backend {
+    redis: RedisClient,
+}
+
+impl L2BalanceBackend for RedisL2Backend {
+    fn is_connected(&self) -> bool {
+        self.redis.has_active_connections()
+    }
+
+    fn get_balance(&self, key: String) -> L2GetFuture {
+        let redis = self.redis.clone();
+        Box::pin(async move {
+            redis
+                .eval_opt_i64_u64(GET_BALANCE_LUA, std::slice::from_ref(&key), &[])
+                .await
+                .map_err(anyhow::Error::from)
+        })
+    }
+
+    fn set_balance(
+        &self,
+        key: String,
+        micros: i64,
+        local_gen: u64,
+        ttl_secs: usize,
+    ) -> L2SetFuture {
+        let redis = self.redis.clone();
+        Box::pin(async move {
+            let args = [micros.to_string(), local_gen.to_string(), ttl_secs.to_string()];
+            redis
+                .eval_u64(SET_BALANCE_LUA, std::slice::from_ref(&key), &args)
+                .await
+                .map_err(anyhow::Error::from)
+        })
+    }
+
+    fn adjust_batch(&self, keys_and_args: Vec<(String, i64, u64)>) -> L2AdjustBatchFuture {
+        let redis = self.redis.clone();
+        Box::pin(async move {
+            redis
+                .evalsha_batch_opt_i64_u64(ADJUST_LUA, &keys_and_args)
+                .await
+                .map_err(anyhow::Error::from)
+        })
+    }
+}
+
 #[derive(Debug)]
 struct L1BalanceSlot {
     micros: AtomicI64,
     last_l2_micros: AtomicI64,
     l3_gen: AtomicU64,
     epoch: u64,
+    fetched_at: Instant,
+    l2_synced: AtomicBool,
+    high_tier: AtomicBool,
+}
+
+struct BalanceL1Expiry {
+    low_ttl: Duration,
+    high_ttl: Duration,
+}
+
+impl moka::Expiry<Uuid, Arc<L1BalanceSlot>> for BalanceL1Expiry {
+    fn expire_after_create(
+        &self,
+        _key: &Uuid,
+        value: &Arc<L1BalanceSlot>,
+        _created_at: Instant,
+    ) -> Option<Duration> {
+        Some(if value.high_tier.load(Ordering::Acquire) {
+            self.high_ttl
+        } else {
+            self.low_ttl
+        })
+    }
+
+    fn expire_after_update(
+        &self,
+        _key: &Uuid,
+        value: &Arc<L1BalanceSlot>,
+        _updated_at: Instant,
+        _duration_until_expiry: Option<Duration>,
+    ) -> Option<Duration> {
+        Some(if value.high_tier.load(Ordering::Acquire) {
+            self.high_ttl
+        } else {
+            self.low_ttl
+        })
+    }
+}
+
+#[derive(Clone)]
+struct InflightL3Slot {
+    slot_id: u64,
+    rx: watch::Receiver<Option<Result<Decimal, String>>>,
 }
 
 #[derive(Debug, Default)]
@@ -116,31 +243,64 @@ struct FlushedDeltaEntry {
     l3_gen: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlushOutcome {
+    FlushedOk,
+    FlushedWithError,
+    DeferredOnly,
+    Idle,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingL2Sync {
+    tenant_id: Uuid,
+    l3_micros: i64,
+    local_gen: u64,
+    l2_ttl_secs: usize,
+    installed_epoch: u64,
+}
+
 struct BalanceCacheInner {
     l1: Cache<Uuid, Arc<L1BalanceSlot>>,
     last_l3_fetch: Cache<Uuid, Instant>,
     l2_inflight: DashMap<Uuid, watch::Receiver<Option<bool>>>,
-    l3_inflight: DashMap<Uuid, watch::Receiver<Option<Result<Decimal, String>>>>,
+    l3_inflight: DashMap<Uuid, InflightL3Slot>,
+    next_l3_slot_id: AtomicU64,
     pending_l2_deltas: DashMap<Uuid, PendingTenantDelta>,
     dirty_queue: Mutex<Vec<Uuid>>,
     tenant_epochs: DashMap<Uuid, u64>,
     next_epoch: AtomicU64,
     next_l3_gen: AtomicU64,
     global_min_epoch: AtomicU64,
+    install_lock: Mutex<()>,
     flush_wake_notify: Notify,
     flush_urgent_notify: Notify,
     redis: RedisClient,
+    l2: Arc<dyn L2BalanceBackend>,
+    l3_fetcher: RwLock<Option<L3BalanceFetcherFn>>,
+    l1_ttl: Duration,
     l2_ttl_secs: usize,
+    high_balance_threshold_micros: i64,
+    high_balance_l1_ttl: Duration,
+    high_balance_l2_ttl_secs: usize,
+    l2_set_retry_backoffs: [Duration; 3],
+    bal_inv_jitter_ms: (u64, u64),
     enabled: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct BalanceCacheConfig {
     pub enabled: bool,
-    /// L1 内存 TTL
+    /// 低余额档 L1 内存 TTL
     pub l1_ttl: Duration,
-    /// L2 Redis TTL（秒，Redis SET EX 最小 1，默认 10s）
+    /// 低余额档 L2 Redis TTL（秒，Redis SET EX 最小 1，默认 10s）
     pub l2_ttl_secs: u64,
+    /// 充裕余额判定阈值（元）
+    pub high_balance_threshold: Decimal,
+    /// 充裕余额档 L1 内存 TTL（默认 35s）
+    pub high_balance_l1_ttl: Duration,
+    /// 充裕余额档 L2 Redis TTL（秒，默认 120s）
+    pub high_balance_l2_ttl_secs: u64,
     pub l1_max_capacity: u64,
 }
 
@@ -150,6 +310,9 @@ impl Default for BalanceCacheConfig {
             enabled: true,
             l1_ttl: Duration::from_millis(5000),
             l2_ttl_secs: 10,
+            high_balance_threshold: Decimal::from(500),
+            high_balance_l1_ttl: Duration::from_secs(35),
+            high_balance_l2_ttl_secs: 120,
             l1_max_capacity: 50_000,
         }
     }
@@ -186,6 +349,18 @@ pub fn micros_to_decimal(micros: i64) -> Decimal {
 }
 
 impl BalanceCacheInner {
+    fn soft_refresh_after(&self, high_tier: bool) -> Duration {
+        if high_tier {
+            let seventy_pct_ms =
+                u64::saturating_from(self.high_balance_l1_ttl.as_millis()).saturating_mul(7) / 10;
+            Duration::from_millis(seventy_pct_ms).min(HIGH_TIER_SOFT_REFRESH_CAP)
+        } else {
+            let seventy_pct_ms =
+                u64::saturating_from(self.l1_ttl.as_millis()).saturating_mul(7) / 10;
+            Duration::from_millis(seventy_pct_ms)
+        }
+    }
+
     fn allocate_tenant_epoch(&self, tenant_id: Uuid) -> u64 {
         let epoch = self.next_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         self.tenant_epochs.insert(tenant_id, epoch);
@@ -207,6 +382,18 @@ impl BalanceCacheInner {
             .get(&tenant_id)
             .map(|slot| slot.epoch)
             .or_else(|| self.tenant_epochs.get(&tenant_id).map(|e| *e))
+    }
+
+    fn exact_recorded_tenant_epoch(&self, tenant_id: Uuid) -> Option<u64> {
+        self.tenant_epochs.get(&tenant_id).map(|e| *e)
+    }
+
+    fn is_exact_tenant_epoch(&self, tenant_id: Uuid, expected_epoch: u64) -> bool {
+        expected_epoch >= self.global_min_epoch.load(Ordering::Acquire)
+            && self
+                .tenant_epochs
+                .get(&tenant_id)
+                .is_some_and(|cur| *cur == expected_epoch)
     }
 
     fn current_tenant_l3_gen(&self, tenant_id: Uuid) -> u64 {
@@ -299,16 +486,28 @@ impl BalanceCacheInner {
         }
     }
 
-    fn drain_dirty_batches(&self) -> Vec<Vec<FlushedDeltaEntry>> {
+    /// Drains ready dirty tenants into Redis pipeline batches.
+    ///
+    /// Tenants whose active L1 slot still has `l2_synced == false` (async `SET_BALANCE_LUA`
+    /// in flight) keep their pending delta and `queued` flag untouched and are returned to
+    /// `dirty_queue` so `ADJUST_LUA` never races ahead of `SET_BALANCE_LUA`.
+    fn drain_dirty_batches(&self) -> (Vec<Vec<FlushedDeltaEntry>>, usize) {
         let dirty_ids = {
             let mut q = self.dirty_queue.lock();
             if q.is_empty() {
-                return Vec::new();
+                return (Vec::new(), 0);
             }
             std::mem::take(&mut *q)
         };
         let mut collected = Vec::with_capacity(dirty_ids.len());
+        let mut deferred = Vec::new();
         for tenant_id in dirty_ids {
+            if let Some(slot) = self.l1.get(&tenant_id)
+                && !slot.l2_synced.load(Ordering::Acquire)
+            {
+                deferred.push(tenant_id);
+                continue;
+            }
             let Some(entry) = self.pending_l2_deltas.get(&tenant_id) else {
                 continue;
             };
@@ -326,10 +525,16 @@ impl BalanceCacheInner {
                 l3_gen,
             });
         }
-        collected
+        let deferred_count = deferred.len();
+        if !deferred.is_empty() {
+            let mut q = self.dirty_queue.lock();
+            q.extend(deferred);
+        }
+        let batches = collected
             .chunks(L2_FLUSH_BATCH_SIZE)
             .map(<[FlushedDeltaEntry]>::to_vec)
-            .collect()
+            .collect();
+        (batches, deferred_count)
     }
 
     fn apply_l2_batch_results(
@@ -367,13 +572,17 @@ impl BalanceCacheInner {
         }
     }
 
-    async fn flush_all_pending_to_redis(&self) -> bool {
-        if !self.redis.has_active_connections() {
-            return false;
+    async fn flush_all_pending_to_redis(&self) -> FlushOutcome {
+        if !self.l2.is_connected() {
+            return FlushOutcome::Idle;
         }
-        let batches = self.drain_dirty_batches();
+        let (batches, deferred_count) = self.drain_dirty_batches();
         if batches.is_empty() {
-            return false;
+            return if deferred_count > 0 {
+                FlushOutcome::DeferredOnly
+            } else {
+                FlushOutcome::Idle
+            };
         }
         let mut had_error = false;
         for batch in batches {
@@ -381,16 +590,12 @@ impl BalanceCacheInner {
                 .iter()
                 .map(|item| (self.redis_key(item.tenant_id), item.delta, item.l3_gen))
                 .collect();
-            match self
-                .redis
-                .evalsha_batch_opt_i64_u64(ADJUST_LUA, &keys_and_args)
-                .await
-            {
+            match self.l2.adjust_batch(keys_and_args).await {
                 Ok(results) => self.apply_l2_batch_results(&batch, results),
                 Err(error) => {
                     had_error = true;
                     warn!(
-                        batch_len = keys_and_args.len(),
+                        batch_len = batch.len(),
                         error = %error,
                         "balance precheck redis batch evalsha failed; requeuing current-epoch deltas"
                     );
@@ -398,36 +603,165 @@ impl BalanceCacheInner {
                 }
             }
         }
-        had_error
+        if had_error {
+            FlushOutcome::FlushedWithError
+        } else {
+            FlushOutcome::FlushedOk
+        }
+    }
+
+    fn install_l3_slot_inner(&self, tenant_id: Uuid, l3_micros: i64) -> Option<PendingL2Sync> {
+        let pending = self.pending_delta(tenant_id);
+        let effective_micros = l3_micros.saturating_add(pending);
+        let is_high = effective_micros >= self.high_balance_threshold_micros;
+        let effective_l2_ttl_secs = if is_high {
+            self.high_balance_l2_ttl_secs
+        } else {
+            self.l2_ttl_secs
+        };
+        let installed_epoch = self.allocate_tenant_epoch(tenant_id);
+        let local_gen = self.allocate_l3_gen();
+        let l2_connected = self.l2.is_connected();
+        let slot = Arc::new(L1BalanceSlot {
+            micros: AtomicI64::new(effective_micros),
+            last_l2_micros: AtomicI64::new(l3_micros),
+            l3_gen: AtomicU64::new(local_gen),
+            epoch: installed_epoch,
+            fetched_at: Instant::now(),
+            l2_synced: AtomicBool::new(!l2_connected),
+            high_tier: AtomicBool::new(is_high),
+        });
+        self.l1.insert(tenant_id, slot);
+        self.last_l3_fetch.insert(tenant_id, Instant::now());
+        l2_connected.then_some(PendingL2Sync {
+            tenant_id,
+            l3_micros,
+            local_gen,
+            l2_ttl_secs: effective_l2_ttl_secs,
+            installed_epoch,
+        })
+    }
+
+    async fn sync_l2_balance_with_retry(self: Arc<Self>, sync: PendingL2Sync) {
+        let key = self.redis_key(sync.tenant_id);
+        let mut last_error: Option<anyhow::Error> = None;
+        for attempt in 0..=self.l2_set_retry_backoffs.len() {
+            if !self.is_exact_tenant_epoch(sync.tenant_id, sync.installed_epoch) {
+                return;
+            }
+            match self
+                .l2
+                .set_balance(
+                    key.clone(),
+                    sync.l3_micros,
+                    sync.local_gen,
+                    sync.l2_ttl_secs,
+                )
+                .await
+            {
+                Ok(redis_gen) => {
+                    if !self.is_exact_tenant_epoch(sync.tenant_id, sync.installed_epoch) {
+                        return;
+                    }
+                    if let Some(slot) = self.l1.get(&sync.tenant_id)
+                        && slot.epoch == sync.installed_epoch
+                    {
+                        slot.l3_gen
+                            .fetch_max(redis_gen.max(sync.local_gen), Ordering::AcqRel);
+                        slot.l2_synced.store(true, Ordering::Release);
+                        if self.pending_delta(sync.tenant_id) != 0 {
+                            self.flush_wake_notify.notify_one();
+                        }
+                    }
+                    return;
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    if let Some(&backoff) = self.l2_set_retry_backoffs.get(attempt) {
+                        tokio::time::sleep(backoff).await;
+                    }
+                }
+            }
+        }
+        if self.is_exact_tenant_epoch(sync.tenant_id, sync.installed_epoch) {
+            if let Some(slot) = self.l1.get(&sync.tenant_id)
+                && slot.epoch == sync.installed_epoch
+            {
+                self.l1.invalidate(&sync.tenant_id);
+            }
+            warn!(
+                tenant_id = %sync.tenant_id,
+                error = ?last_error,
+                "balance precheck async Redis SET failed after retries; evicted L1 slot"
+            );
+            self.flush_wake_notify.notify_one();
+        }
+    }
+
+    fn spawn_async_l2_sync(self: &Arc<Self>, sync: PendingL2Sync) {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let inner = Arc::clone(self);
+            tokio::spawn(inner.sync_l2_balance_with_retry(sync));
+        }
     }
 }
 
 impl BalancePrecheckCache {
     #[must_use]
     pub fn new(redis: RedisClient, config: &BalanceCacheConfig) -> Self {
+        let l2: Arc<dyn L2BalanceBackend> = Arc::new(RedisL2Backend {
+            redis: redis.clone(),
+        });
+        Self::with_backend(redis, l2, config, L2_SET_RETRY_BACKOFFS, (BAL_INV_JITTER_MIN_MS, BAL_INV_JITTER_MAX_MS))
+    }
+
+    fn with_backend(
+        redis: RedisClient,
+        l2: Arc<dyn L2BalanceBackend>,
+        config: &BalanceCacheConfig,
+        l2_set_retry_backoffs: [Duration; 3],
+        bal_inv_jitter_ms: (u64, u64),
+    ) -> Self {
+        let low_ttl = config.l1_ttl.max(Duration::from_millis(1));
+        let high_ttl = config.high_balance_l1_ttl.max(low_ttl);
         let l1 = Cache::builder()
             .max_capacity(config.l1_max_capacity)
-            .time_to_live(config.l1_ttl)
+            .expire_after(BalanceL1Expiry { low_ttl, high_ttl })
             .build();
         let last_l3_fetch = Cache::builder()
             .max_capacity(config.l1_max_capacity)
             .time_to_idle(Duration::from_secs(600))
             .build();
+        let l2_ttl_secs = usize::saturating_from(config.l2_ttl_secs.max(1));
+        let high_balance_l2_ttl_secs =
+            usize::saturating_from(config.high_balance_l2_ttl_secs.max(config.l2_ttl_secs.max(1)));
+        let high_balance_threshold_micros =
+            decimal_to_micros(config.high_balance_threshold.max(Decimal::ZERO));
         let inner = Arc::new(BalanceCacheInner {
             l1,
             last_l3_fetch,
             l2_inflight: DashMap::new(),
             l3_inflight: DashMap::new(),
+            next_l3_slot_id: AtomicU64::new(1),
             pending_l2_deltas: DashMap::new(),
             dirty_queue: Mutex::new(Vec::new()),
             tenant_epochs: DashMap::new(),
             next_epoch: AtomicU64::new(1),
             next_l3_gen: AtomicU64::new(1),
             global_min_epoch: AtomicU64::new(0),
+            install_lock: Mutex::new(()),
             flush_wake_notify: Notify::new(),
             flush_urgent_notify: Notify::new(),
             redis,
-            l2_ttl_secs: usize::saturating_from(config.l2_ttl_secs.max(1)),
+            l2,
+            l3_fetcher: RwLock::new(None),
+            l1_ttl: low_ttl,
+            l2_ttl_secs,
+            high_balance_threshold_micros,
+            high_balance_l1_ttl: high_ttl,
+            high_balance_l2_ttl_secs,
+            l2_set_retry_backoffs,
+            bal_inv_jitter_ms,
             enabled: config.enabled,
         });
         let cache = Self { inner };
@@ -436,6 +770,19 @@ impl BalancePrecheckCache {
             cache.spawn_l2_flush_worker();
         }
         cache
+    }
+
+    /// Injects the authoritative L3 balance fetcher (typically `BillingService::get_balance`)
+    /// driving L1 soft refresh, insufficient-balance background recheck, and `bal_inv` prefill.
+    #[must_use]
+    pub fn with_l3_fetcher<F, Fut>(self, fetcher: F) -> Self
+    where
+        F: Fn(Uuid) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Decimal, String>> + Send + 'static,
+    {
+        let wrapped: L3BalanceFetcherFn = Arc::new(move |tenant_id| Box::pin(fetcher(tenant_id)));
+        *self.inner.l3_fetcher.write() = Some(wrapped);
+        self
     }
 
     fn spawn_invalidation_subscriber(&self) {
@@ -451,7 +798,7 @@ impl BalancePrecheckCache {
     }
 
     fn spawn_l2_flush_worker(&self) {
-        if !self.inner.redis.has_active_connections() {
+        if !self.inner.l2.is_connected() {
             return;
         }
         let weak = Arc::downgrade(&self.inner);
@@ -477,17 +824,32 @@ impl BalancePrecheckCache {
                         }
                     }
                 }
-                if inner.flush_all_pending_to_redis().await {
-                    tokio::time::sleep(L2_FLUSH_ERROR_BACKOFF).await;
+                match inner.flush_all_pending_to_redis().await {
+                    FlushOutcome::FlushedOk | FlushOutcome::Idle => {}
+                    FlushOutcome::FlushedWithError => {
+                        tokio::time::sleep(L2_FLUSH_ERROR_BACKOFF).await;
+                    }
+                    FlushOutcome::DeferredOnly => {
+                        tokio::select! {
+                            () = tokio::time::sleep(L2_FLUSH_WINDOW) => {}
+                            () = inner.flush_wake_notify.notified() => {}
+                        }
+                    }
                 }
             }
         });
     }
 
-    /// Applies a `{prefix}:billing:bal_inv` Pub/Sub payload, atomically evicting target L1 slot & pending delta.
+    /// Applies a `{prefix}:billing:bal_inv` Pub/Sub payload.
+    ///
+    /// - `*`: atomically advances `global_min_epoch` and clears L1 / pending deltas / `l3_inflight`
+    ///   without triggering a bulk thundering-herd refill.
+    /// - Valid tenant UUID: atomically evicts L1 / pending delta / `l3_inflight` under a new
+    ///   `target_epoch`, then schedules a jittered (`10–60 ms`) epoch-fenced L3 prefill.
     pub fn apply_invalidation_payload(&self, payload: &str) {
         let trimmed = payload.trim();
         if trimmed == "*" {
+            let _install_guard = self.inner.install_lock.lock();
             let barrier = self.inner.next_epoch.fetch_add(1, Ordering::AcqRel) + 1;
             self.inner
                 .global_min_epoch
@@ -497,16 +859,53 @@ impl BalancePrecheckCache {
             self.inner.pending_l2_deltas.clear();
             self.inner.l1.invalidate_all();
             self.inner.last_l3_fetch.invalidate_all();
+            self.inner.l3_inflight.clear();
             return;
         }
         if let Ok(tenant_id) = Uuid::parse_str(trimmed) {
-            let _ = self.inner.allocate_tenant_epoch(tenant_id);
-            if let Some(entry) = self.inner.pending_l2_deltas.get(&tenant_id) {
-                entry.delta.store(0, Ordering::SeqCst);
+            let (target_epoch, target_min_epoch) = {
+                let _install_guard = self.inner.install_lock.lock();
+                let target_epoch = self.inner.allocate_tenant_epoch(tenant_id);
+                let target_min_epoch = self.inner.global_min_epoch.load(Ordering::Acquire);
+                if let Some(entry) = self.inner.pending_l2_deltas.get(&tenant_id) {
+                    entry.delta.store(0, Ordering::SeqCst);
+                }
+                self.inner.l1.invalidate(&tenant_id);
+                self.inner.last_l3_fetch.invalidate(&tenant_id);
+                self.inner.l3_inflight.remove(&tenant_id);
+                (target_epoch, target_min_epoch)
+            };
+            debug!(
+                %tenant_id,
+                target_epoch,
+                "Evicted tenant L1 balance slot, pending delta, and inflight L3 via Pub/Sub"
+            );
+            if self.inner.l3_fetcher.read().is_some()
+                && tokio::runtime::Handle::try_current().is_ok()
+            {
+                let (min_ms, max_ms) = self.inner.bal_inv_jitter_ms;
+                let jitter_ms = if max_ms <= min_ms {
+                    min_ms
+                } else {
+                    rand::rng().random_range(min_ms..=max_ms)
+                };
+                let cache = self.clone();
+                tokio::spawn(async move {
+                    if jitter_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+                    }
+                    if cache.inner.is_exact_tenant_epoch(tenant_id, target_epoch)
+                        && cache.inner.global_min_epoch.load(Ordering::Acquire) == target_min_epoch
+                        && cache.inner.l1.get(&tenant_id).is_none()
+                    {
+                        cache.trigger_l3_singleflight_fenced(
+                            tenant_id,
+                            Some(target_epoch),
+                            target_min_epoch,
+                        );
+                    }
+                });
             }
-            self.inner.l1.invalidate(&tenant_id);
-            self.inner.last_l3_fetch.invalidate(&tenant_id);
-            debug!(%tenant_id, "Evicted tenant L1 balance slot and pending L2 delta via Pub/Sub");
         }
     }
 
@@ -520,40 +919,66 @@ impl BalancePrecheckCache {
             .is_none_or(|fetched_at| fetched_at.elapsed() > L3_RECHECK_MIN_INTERVAL)
     }
 
-    fn spawn_l3_singleflight<F, Fut>(
+    fn spawn_l3_singleflight_fenced<F, Fut>(
         &self,
         tenant_id: Uuid,
+        captured_epoch: Option<u64>,
+        captured_min_epoch: u64,
         fetch: F,
     ) -> watch::Receiver<Option<Result<Decimal, String>>>
     where
         F: FnOnce() -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<Decimal, String>> + Send + 'static,
+        Fut: Future<Output = Result<Decimal, String>> + Send + 'static,
     {
         match self.inner.l3_inflight.entry(tenant_id) {
-            dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().clone(),
+            dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().rx.clone(),
             dashmap::mapref::entry::Entry::Vacant(entry) => {
+                let slot_id = self.inner.next_l3_slot_id.fetch_add(1, Ordering::Relaxed);
                 let (tx, rx) = watch::channel(None);
-                entry.insert(rx.clone());
+                entry.insert(InflightL3Slot {
+                    slot_id,
+                    rx: rx.clone(),
+                });
                 let cache = self.clone();
                 tokio::spawn(async move {
                     struct CleanupGuard {
                         inner: Arc<BalanceCacheInner>,
                         tenant_id: Uuid,
+                        slot_id: u64,
                     }
                     impl Drop for CleanupGuard {
                         fn drop(&mut self) {
-                            self.inner.l3_inflight.remove(&self.tenant_id);
+                            let _ = self
+                                .inner
+                                .l3_inflight
+                                .remove_if(&self.tenant_id, |_, slot| slot.slot_id == self.slot_id);
                         }
                     }
                     let _guard = CleanupGuard {
                         inner: Arc::clone(&cache.inner),
                         tenant_id,
+                        slot_id,
                     };
                     let outcome =
                         match tokio::time::timeout(L3_SINGLEFLIGHT_HARD_TIMEOUT, fetch()).await {
                             Ok(Ok(available)) => {
-                                cache.put_available(tenant_id, available).await;
-                                Ok(available)
+                                let installed = cache.install_l3_balance_fenced(
+                                    tenant_id,
+                                    available,
+                                    captured_epoch,
+                                    captured_min_epoch,
+                                );
+                                if installed {
+                                    Ok(available)
+                                } else {
+                                    debug!(
+                                        %tenant_id,
+                                        ?captured_epoch,
+                                        captured_min_epoch,
+                                        "Discarded stale L3 balance result fenced by newer epoch"
+                                    );
+                                    Err("l3 balance fetch fenced by invalidation".to_string())
+                                }
                             }
                             Ok(Err(err)) => {
                                 cache.inner.last_l3_fetch.insert(tenant_id, Instant::now());
@@ -574,26 +999,91 @@ impl BalancePrecheckCache {
         }
     }
 
+    fn install_l3_balance_fenced(
+        &self,
+        tenant_id: Uuid,
+        available: Decimal,
+        captured_epoch: Option<u64>,
+        captured_min_epoch: u64,
+    ) -> bool {
+        if !self.inner.enabled {
+            return true;
+        }
+        let l3_micros = decimal_to_micros(available);
+        let pending_sync = {
+            let _install_guard = self.inner.install_lock.lock();
+            let current_min = self.inner.global_min_epoch.load(Ordering::Acquire);
+            let current_ep = self.inner.exact_recorded_tenant_epoch(tenant_id);
+            if current_min != captured_min_epoch || current_ep != captured_epoch {
+                return false;
+            }
+            self.inner.install_l3_slot_inner(tenant_id, l3_micros)
+        };
+        if let Some(sync) = pending_sync {
+            self.inner.spawn_async_l2_sync(sync);
+        }
+        true
+    }
+
+    fn capture_fence(&self, tenant_id: Uuid) -> (Option<u64>, u64) {
+        let _install_guard = self.inner.install_lock.lock();
+        (
+            self.inner.exact_recorded_tenant_epoch(tenant_id),
+            self.inner.global_min_epoch.load(Ordering::Acquire),
+        )
+    }
+
+    fn trigger_l3_singleflight_fenced(
+        &self,
+        tenant_id: Uuid,
+        captured_epoch: Option<u64>,
+        captured_min_epoch: u64,
+    ) {
+        let Some(fetcher) = self.inner.l3_fetcher.read().clone() else {
+            return;
+        };
+        let _ = self.spawn_l3_singleflight_fenced(
+            tenant_id,
+            captured_epoch,
+            captured_min_epoch,
+            move || fetcher(tenant_id),
+        );
+    }
+
+    /// Triggers a non-blocking singleflight L3 soft refresh using the injected `l3_fetcher`.
+    pub fn trigger_l3_soft_refresh_background(&self, tenant_id: Uuid) {
+        let (captured_epoch, captured_min_epoch) = self.capture_fence(tenant_id);
+        self.trigger_l3_singleflight_fenced(tenant_id, captured_epoch, captured_min_epoch);
+    }
+
+    /// Triggers a non-blocking singleflight L3 recheck using the injected `l3_fetcher`
+    /// (for insufficient-balance L1/L2 hits past the 1s recheck window).
+    pub fn trigger_l3_recheck_background_from_fetcher(&self, tenant_id: Uuid) {
+        let (captured_epoch, captured_min_epoch) = self.capture_fence(tenant_id);
+        self.trigger_l3_singleflight_fenced(tenant_id, captured_epoch, captured_min_epoch);
+    }
+
     /// 触发非阻塞的后台单飞 L3 余额刷新（若该租户已有在途回源则直接复用，不阻塞调用方）。
-    ///
-    /// 用于 L1/L2 已判定余额不足且距上次权威回源超过 1s 的场景：立即向调用方返回 `402`，
-    /// 同时后台单飞刷新 L1/L2，避免欠费洪峰每 1s 同步阻塞在 PG 回源与 500ms 超时上。
+    #[cfg(test)]
     pub fn trigger_l3_recheck_background<F, Fut>(&self, tenant_id: Uuid, fetch: F)
     where
         F: FnOnce() -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<Decimal, String>> + Send + 'static,
+        Fut: Future<Output = Result<Decimal, String>> + Send + 'static,
     {
-        let _ = self.spawn_l3_singleflight(tenant_id, fetch);
+        let (captured_epoch, captured_min_epoch) = self.capture_fence(tenant_id);
+        let _ = self.spawn_l3_singleflight_fenced(
+            tenant_id,
+            captured_epoch,
+            captured_min_epoch,
+            fetch,
+        );
     }
 
     /// Singleflight L3 回源（后台 `tokio::spawn` 执行，不随调用方 500ms 超时取消）。
     ///
-    /// 避免调用方 `tokio::time::timeout` 中断 `sqlx` 正在建立的 PG 连接导致连接池永远空池 + `TIME_WAIT` 雪崩：
-    /// 调用方超时后可立即 fail-open 返回，后台任务继续把连接放回池并回填 L1/L2，后续请求立刻命中缓存。
-    ///
     /// # Errors
     ///
-    /// 当 L3 回源返回错误、超过 5s 硬上限或 singleflight 通道意外关闭时返回错误描述。
+    /// 当 L3 回源返回错误、超过 5s 硬上限、被更新失效围栏拦截或 singleflight 通道关闭时返回错误。
     pub async fn fetch_l3_singleflight<F, Fut>(
         &self,
         tenant_id: Uuid,
@@ -601,9 +1091,15 @@ impl BalancePrecheckCache {
     ) -> Result<Decimal, String>
     where
         F: FnOnce() -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<Decimal, String>> + Send + 'static,
+        Fut: Future<Output = Result<Decimal, String>> + Send + 'static,
     {
-        let mut rx = self.spawn_l3_singleflight(tenant_id, fetch);
+        let (captured_epoch, captured_min_epoch) = self.capture_fence(tenant_id);
+        let mut rx = self.spawn_l3_singleflight_fenced(
+            tenant_id,
+            captured_epoch,
+            captured_min_epoch,
+            fetch,
+        );
         match rx.wait_for(Option::is_some).await {
             Ok(guard) => guard
                 .as_ref()
@@ -613,21 +1109,41 @@ impl BalancePrecheckCache {
         }
     }
 
-    /// 原子比较并扣减 L1 余额槽位（将只读检查与预扣合并为单次 `fetch_update` CAS，彻底消除并发超发）：
-    /// - `Some(true)`：L1 命中且余额 `>= required`，已原子扣减 `estimated` 并排入 L2 增量队列；
-    /// - `Some(false)`：L1 命中但余额不足（未扣减）；
-    /// - `None`：L1 未命中（需回查 L2/L3）。
+    /// Singleflight L3 回源，复用构造阶段注入的 `l3_fetcher`。
+    ///
+    /// # Errors
+    ///
+    /// 当未注入 `l3_fetcher`、L3 回源报错或超时时返回错误描述。
+    pub async fn fetch_l3_singleflight_from_fetcher(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<Decimal, String> {
+        let Some(fetcher) = self.inner.l3_fetcher.read().clone() else {
+            return Err("balance cache l3_fetcher not configured".to_string());
+        };
+        self.fetch_l3_singleflight(tenant_id, move || fetcher(tenant_id))
+            .await
+    }
+
+    /// 原子比较并扣减 L1 余额槽位：
+    /// - `L1ReserveOutcome::Allowed { needs_soft_refresh }`：L1 命中且余额 `>= required`，
+    ///   已原子扣减 `estimated` 并排入 L2 增量队列；若充裕档跌破阈值则重插低档槽位缩短 moka TTL
+    ///   并置 `needs_soft_refresh = true`。
+    /// - `L1ReserveOutcome::Insufficient`：L1 命中但余额不足（未扣减）。
+    /// - `L1ReserveOutcome::Miss`：L1 未命中（需回查 L2/L3）。
     #[must_use]
     pub fn try_reserve_l1(
         &self,
         tenant_id: Uuid,
         required: Decimal,
         estimated: Decimal,
-    ) -> Option<bool> {
+    ) -> L1ReserveOutcome {
         if !self.inner.enabled {
-            return None;
+            return L1ReserveOutcome::Miss;
         }
-        let slot = self.inner.l1.get(&tenant_id)?;
+        let Some(slot) = self.inner.l1.get(&tenant_id) else {
+            return L1ReserveOutcome::Miss;
+        };
         let required_micros = decimal_to_micros(required.max(Decimal::ZERO));
         let debit_micros = decimal_to_micros(estimated.max(Decimal::ZERO));
         match slot
@@ -639,13 +1155,50 @@ impl BalancePrecheckCache {
                     None
                 }
             }) {
-            Ok(_) => {
+            Ok(prev_micros) => {
+                let new_micros = prev_micros.saturating_sub(debit_micros);
                 if debit_micros > 0 {
                     self.inner.record_l2_delta_only(tenant_id, -debit_micros);
                 }
-                Some(true)
+                let was_high = slot.high_tier.load(Ordering::Acquire);
+                if was_high && new_micros < self.inner.high_balance_threshold_micros {
+                    if slot
+                        .high_tier
+                        .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        let demoted = Arc::new(L1BalanceSlot {
+                            micros: AtomicI64::new(slot.micros.load(Ordering::Acquire)),
+                            last_l2_micros: AtomicI64::new(
+                                slot.last_l2_micros.load(Ordering::Acquire),
+                            ),
+                            l3_gen: AtomicU64::new(slot.l3_gen.load(Ordering::Acquire)),
+                            epoch: slot.epoch,
+                            fetched_at: slot.fetched_at,
+                            l2_synced: AtomicBool::new(slot.l2_synced.load(Ordering::Acquire)),
+                            high_tier: AtomicBool::new(false),
+                        });
+                        if self.inner.is_exact_tenant_epoch(tenant_id, slot.epoch) {
+                            self.inner.l1.insert(tenant_id, Arc::clone(&demoted));
+                            // Preserve any concurrent L2 SET completion that landed on `slot` just before re-insert.
+                            if slot.l2_synced.load(Ordering::Acquire) {
+                                demoted
+                                    .l3_gen
+                                    .fetch_max(slot.l3_gen.load(Ordering::Acquire), Ordering::AcqRel);
+                                demoted.l2_synced.store(true, Ordering::Release);
+                                self.inner.flush_wake_notify.notify_one();
+                            }
+                        }
+                    }
+                    return L1ReserveOutcome::Allowed {
+                        needs_soft_refresh: true,
+                    };
+                }
+                let soft_after = self.inner.soft_refresh_after(was_high);
+                let needs_soft_refresh = slot.fetched_at.elapsed() >= soft_after;
+                L1ReserveOutcome::Allowed { needs_soft_refresh }
             }
-            Err(_) => Some(false),
+            Err(_) => L1ReserveOutcome::Insufficient,
         }
     }
 
@@ -657,7 +1210,7 @@ impl BalancePrecheckCache {
         if self.inner.l1.get(&tenant_id).is_some() {
             return true;
         }
-        if !self.inner.redis.has_active_connections() {
+        if !self.inner.l2.is_connected() {
             return false;
         }
         let mut rx = match self.inner.l2_inflight.entry(tenant_id) {
@@ -699,26 +1252,35 @@ impl BalancePrecheckCache {
     }
 
     async fn fetch_l2_hash_into_l1(&self, tenant_id: Uuid) -> bool {
+        let (captured_epoch, captured_min_epoch) = self.capture_fence(tenant_id);
         let key = self.inner.redis_key(tenant_id);
-        match self
-            .inner
-            .redis
-            .eval_opt_i64_u64(GET_BALANCE_LUA, std::slice::from_ref(&key), &[])
-            .await
-        {
+        match self.inner.l2.get_balance(key).await {
             Ok(Some((l2_micros, l3_gen))) => {
-                let unflushed = self.inner.pending_delta(tenant_id);
-                let effective_micros = l2_micros.saturating_add(unflushed);
-                let epoch = self.inner.allocate_tenant_epoch(tenant_id);
-                self.inner.l1.insert(
-                    tenant_id,
-                    Arc::new(L1BalanceSlot {
-                        micros: AtomicI64::new(effective_micros),
-                        last_l2_micros: AtomicI64::new(l2_micros),
-                        l3_gen: AtomicU64::new(l3_gen),
-                        epoch,
-                    }),
-                );
+                let effective_micros = {
+                    let _install_guard = self.inner.install_lock.lock();
+                    let current_min = self.inner.global_min_epoch.load(Ordering::Acquire);
+                    let current_ep = self.inner.exact_recorded_tenant_epoch(tenant_id);
+                    if current_min != captured_min_epoch || current_ep != captured_epoch {
+                        return false;
+                    }
+                    let unflushed = self.inner.pending_delta(tenant_id);
+                    let effective_micros = l2_micros.saturating_add(unflushed);
+                    let is_high = effective_micros >= self.inner.high_balance_threshold_micros;
+                    let epoch = self.inner.allocate_tenant_epoch(tenant_id);
+                    self.inner.l1.insert(
+                        tenant_id,
+                        Arc::new(L1BalanceSlot {
+                            micros: AtomicI64::new(effective_micros),
+                            last_l2_micros: AtomicI64::new(l2_micros),
+                            l3_gen: AtomicU64::new(l3_gen),
+                            epoch,
+                            fetched_at: Instant::now(),
+                            l2_synced: AtomicBool::new(true),
+                            high_tier: AtomicBool::new(is_high),
+                        }),
+                    );
+                    effective_micros
+                };
                 let available = micros_to_decimal(effective_micros);
                 debug!(%tenant_id, %available, l3_gen, source = "l2", "balance precheck redis hit");
                 true
@@ -752,49 +1314,67 @@ impl BalancePrecheckCache {
         None
     }
 
-    /// Writes an authoritative L3 balance into L1 and L2 Hash (`micros`, `l3_gen`) with `EX l2_ttl_secs`.
-    pub async fn put_available(&self, tenant_id: Uuid, available: Decimal) {
+    /// Synchronously installs an authoritative L3 balance into L1 and asynchronously syncs L2
+    /// (`SET_BALANCE_LUA` with bounded backoff retries). Never awaits Redis before installing L1.
+    #[cfg(test)]
+    pub fn put_available(&self, tenant_id: Uuid, available: Decimal) {
         if !self.inner.enabled {
             return;
         }
-        let micros = decimal_to_micros(available);
-        let local_gen = self.inner.allocate_l3_gen();
-        let effective_gen = if self.inner.redis.has_active_connections() {
-            let key = self.inner.redis_key(tenant_id);
-            let args = [
-                micros.to_string(),
-                local_gen.to_string(),
-                self.inner.l2_ttl_secs.to_string(),
-            ];
-            match self
-                .inner
-                .redis
-                .eval_u64(SET_BALANCE_LUA, std::slice::from_ref(&key), &args)
-                .await
-            {
-                Ok(redis_gen) => redis_gen.max(local_gen),
-                Err(error) => {
-                    warn!(%tenant_id, error = %error, "balance precheck redis hash set failed");
-                    local_gen
-                }
-            }
-        } else {
-            local_gen
+        let l3_micros = decimal_to_micros(available);
+        let pending_sync = {
+            let _install_guard = self.inner.install_lock.lock();
+            self.inner.install_l3_slot_inner(tenant_id, l3_micros)
         };
-        let epoch = self.inner.allocate_tenant_epoch(tenant_id);
-        if let Some(entry) = self.inner.pending_l2_deltas.get(&tenant_id) {
-            entry.delta.store(0, Ordering::SeqCst);
+        if let Some(sync) = pending_sync {
+            self.inner.spawn_async_l2_sync(sync);
         }
-        self.inner.l1.insert(
-            tenant_id,
-            Arc::new(L1BalanceSlot {
-                micros: AtomicI64::new(micros),
-                last_l2_micros: AtomicI64::new(micros),
-                l3_gen: AtomicU64::new(effective_gen),
-                epoch,
-            }),
-        );
-        self.inner.last_l3_fetch.insert(tenant_id, Instant::now());
+    }
+
+    /// Startup bulk warmup: directly installs fetched balances into L1 and asynchronously syncs
+    /// them to L2 in bounded-concurrency batches, skipping any tenant already touched by hot
+    /// traffic or `bal_inv` invalidation. Never queries PG.
+    pub fn put_warm_balances(&self, rows: Vec<(Uuid, Decimal)>) -> usize {
+        if !self.inner.enabled || rows.is_empty() {
+            return 0;
+        }
+        let mut installed_count = 0usize;
+        let mut pending_l2_syncs = Vec::with_capacity(rows.len());
+        for (tenant_id, available) in rows {
+            let l3_micros = decimal_to_micros(available);
+            let sync = {
+                let _install_guard = self.inner.install_lock.lock();
+                if self.inner.l1.get(&tenant_id).is_some()
+                    || self.inner.tenant_epochs.contains_key(&tenant_id)
+                {
+                    continue;
+                }
+                installed_count += 1;
+                self.inner.install_l3_slot_inner(tenant_id, l3_micros)
+            };
+            if let Some(sync) = sync {
+                pending_l2_syncs.push(sync);
+            }
+        }
+        if !pending_l2_syncs.is_empty() && tokio::runtime::Handle::try_current().is_ok() {
+            let inner = Arc::clone(&self.inner);
+            tokio::spawn(async move {
+                let sem = Arc::new(Semaphore::new(WARMUP_L2_CONCURRENCY));
+                let mut set = tokio::task::JoinSet::new();
+                for sync in pending_l2_syncs {
+                    let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+                        break;
+                    };
+                    let inner_clone = Arc::clone(&inner);
+                    set.spawn(async move {
+                        let _permit = permit;
+                        inner_clone.sync_l2_balance_with_retry(sync).await;
+                    });
+                }
+                while set.join_next().await.is_some() {}
+            });
+        }
+        installed_count
     }
 
     /// 请求前单次本地原子预占（`0 ms` 无网络 IO）：扣减 L1 槽位并排队后台 `25 ms` 微批同步 L2。
@@ -844,6 +1424,123 @@ pub type SharedBalancePrecheckCache = Arc<BalancePrecheckCache>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct MockL2State {
+        entries: HashMap<String, (i64, u64, usize)>,
+        set_calls: usize,
+        fail_next_sets: usize,
+        always_fail_set: bool,
+    }
+
+    struct ArcMockL2Backend {
+        state: Arc<Mutex<MockL2State>>,
+        set_gate: Option<Arc<Notify>>,
+        set_started: Option<Arc<Notify>>,
+    }
+
+    impl ArcMockL2Backend {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                state: Arc::new(Mutex::new(MockL2State::default())),
+                set_gate: None,
+                set_started: None,
+            })
+        }
+
+        fn with_set_gate(set_started: Arc<Notify>, set_gate: Arc<Notify>) -> Arc<Self> {
+            Arc::new(Self {
+                state: Arc::new(Mutex::new(MockL2State::default())),
+                set_gate: Some(set_gate),
+                set_started: Some(set_started),
+            })
+        }
+
+        fn get_entry(&self, key: &str) -> Option<(i64, u64, usize)> {
+            self.state.lock().entries.get(key).copied()
+        }
+
+        fn set_calls(&self) -> usize {
+            self.state.lock().set_calls
+        }
+
+        fn set_fail_next(&self, count: usize) {
+            self.state.lock().fail_next_sets = count;
+        }
+
+        fn set_always_fail(&self, always: bool) {
+            self.state.lock().always_fail_set = always;
+        }
+    }
+
+    impl L2BalanceBackend for ArcMockL2Backend {
+        fn is_connected(&self) -> bool {
+            true
+        }
+
+        fn get_balance(&self, key: String) -> L2GetFuture {
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                Ok(state.lock().entries.get(&key).map(|&(m, g, _)| (m, g)))
+            })
+        }
+
+        fn set_balance(
+            &self,
+            key: String,
+            micros: i64,
+            local_gen: u64,
+            ttl_secs: usize,
+        ) -> L2SetFuture {
+            let state = Arc::clone(&self.state);
+            let set_gate = self.set_gate.clone();
+            let set_started = self.set_started.clone();
+            Box::pin(async move {
+                if let Some(started) = set_started {
+                    started.notify_one();
+                }
+                if let Some(gate) = set_gate {
+                    gate.notified().await;
+                }
+                let mut st = state.lock();
+                st.set_calls += 1;
+                if st.always_fail_set {
+                    anyhow::bail!("simulated redis SET failure");
+                }
+                if st.fail_next_sets > 0 {
+                    st.fail_next_sets -= 1;
+                    anyhow::bail!("simulated transient redis SET failure");
+                }
+                let prev_gen = st.entries.get(&key).map_or(0, |&(_, g, _)| g);
+                let new_gen = (prev_gen + 1).max(local_gen);
+                st.entries.insert(key, (micros, new_gen, ttl_secs));
+                Ok(new_gen)
+            })
+        }
+
+        fn adjust_batch(&self, keys_and_args: Vec<(String, i64, u64)>) -> L2AdjustBatchFuture {
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                let mut st = state.lock();
+                let mut results = Vec::with_capacity(keys_and_args.len());
+                for (key, delta, slot_gen) in keys_and_args {
+                    if let Some((cur_micros, cur_gen, ttl)) = st.entries.get(&key).copied() {
+                        let new_micros = if cur_gen > slot_gen && delta >= 0 {
+                            cur_micros
+                        } else {
+                            cur_micros.saturating_add(delta)
+                        };
+                        st.entries.insert(key, (new_micros, cur_gen, ttl));
+                        results.push(Some((new_micros, cur_gen)));
+                    } else {
+                        results.push(None);
+                    }
+                }
+                Ok(results)
+            })
+        }
+    }
 
     fn disconnected_cache() -> BalancePrecheckCache {
         let redis = RedisClient::unconnected("redis://127.0.0.1:1").expect("parse redis url");
@@ -853,9 +1550,22 @@ mod tests {
                 enabled: true,
                 l1_ttl: Duration::from_secs(5),
                 l2_ttl_secs: 10,
+                high_balance_threshold: Decimal::from(500),
+                high_balance_l1_ttl: Duration::from_secs(35),
+                high_balance_l2_ttl_secs: 120,
                 l1_max_capacity: 1000,
             },
         )
+    }
+
+    fn mock_l2_cache(
+        l2: Arc<ArcMockL2Backend>,
+        config: &BalanceCacheConfig,
+        retry_backoffs: [Duration; 3],
+        bal_inv_jitter_ms: (u64, u64),
+    ) -> BalancePrecheckCache {
+        let redis = RedisClient::unconnected("redis://127.0.0.1:1").expect("parse redis url");
+        BalancePrecheckCache::with_backend(redis, l2, config, retry_backoffs, bal_inv_jitter_ms)
     }
 
     #[test]
@@ -874,12 +1584,8 @@ mod tests {
         let cache = disconnected_cache();
         let tenant_a = Uuid::new_v4();
         let tenant_b = Uuid::new_v4();
-        cache
-            .put_available(tenant_a, Decimal::from_str_exact("1.000000").unwrap())
-            .await;
-        cache
-            .put_available(tenant_b, Decimal::from_str_exact("5.000000").unwrap())
-            .await;
+        cache.put_available(tenant_a, Decimal::from_str_exact("1.000000").unwrap());
+        cache.put_available(tenant_b, Decimal::from_str_exact("5.000000").unwrap());
 
         let est = Decimal::from_str_exact("0.100000").unwrap();
         // Billable 200 OK: reserve(0.1) + settle(0.1, 0.1) => net deduction is 0.1, NOT 0.2!
@@ -897,7 +1603,8 @@ mod tests {
         // Net-zero tenant_b reserve + release in same window skips Redis batch completely.
         cache.reserve(tenant_b, est);
         cache.release(tenant_b, est);
-        let batches = cache.inner.drain_dirty_batches();
+        let (batches, deferred) = cache.inner.drain_dirty_batches();
+        assert_eq!(deferred, 0);
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].len(), 1);
         assert_eq!(batches[0][0].tenant_id, tenant_a);
@@ -915,13 +1622,11 @@ mod tests {
     async fn l2_batch_reconciles_multi_replica_drift_and_fences_stale_epochs() {
         let cache = disconnected_cache();
         let tenant = Uuid::new_v4();
-        cache
-            .put_available(tenant, Decimal::from_str_exact("1.000000").unwrap())
-            .await;
+        cache.put_available(tenant, Decimal::from_str_exact("1.000000").unwrap());
 
         // First local reserve (-0.10) drained for L2 flush.
         cache.reserve(tenant, Decimal::from_str_exact("0.100000").unwrap());
-        let batches = cache.inner.drain_dirty_batches();
+        let (batches, _) = cache.inner.drain_dirty_batches();
         assert_eq!(batches.len(), 1);
 
         // Concurrent local reserve (-0.05) happens while L2 pipeline is in flight.
@@ -936,10 +1641,8 @@ mod tests {
         assert_eq!(reconciled, Decimal::from_str_exact("0.650000").unwrap());
 
         // Drain the in-flight -0.05 batch, then simulate authoritative L3 refresh (bumps epoch) before L2 reply.
-        let stale_batch = cache.inner.drain_dirty_batches();
-        cache
-            .put_available(tenant, Decimal::from_str_exact("10.000000").unwrap())
-            .await;
+        let (stale_batch, _) = cache.inner.drain_dirty_batches();
+        cache.put_available(tenant, Decimal::from_str_exact("10.000000").unwrap());
         cache.inner.apply_l2_batch_results(
             &stale_batch[0],
             vec![Some((100_000, stale_batch[0][0].l3_gen))],
@@ -949,7 +1652,7 @@ mod tests {
 
         // When L2 TTL expires (`None`), current-epoch L1 slot is evicted to force L3 re-read.
         cache.reserve(tenant, Decimal::from_str_exact("0.100000").unwrap());
-        let exp_batch = cache.inner.drain_dirty_batches();
+        let (exp_batch, _) = cache.inner.drain_dirty_batches();
         cache
             .inner
             .apply_l2_batch_results(&exp_batch[0], vec![None]);
@@ -960,25 +1663,39 @@ mod tests {
     async fn atomic_try_reserve_l1_prevents_concurrent_overspend_and_requeue_preserves_deltas() {
         let cache = disconnected_cache();
         let tenant = Uuid::new_v4();
-        cache
-            .put_available(tenant, Decimal::from_str_exact("0.250000").unwrap())
-            .await;
+        cache.put_available(tenant, Decimal::from_str_exact("0.250000").unwrap());
         let est = Decimal::from_str_exact("0.100000").unwrap();
         let req = required_available(est); // 0.11
 
         // 0.25 -> 0.15 (ok), 0.15 -> 0.05 (ok), 0.05 < 0.11 (rejected atomically!)
-        assert_eq!(cache.try_reserve_l1(tenant, req, est), Some(true));
-        assert_eq!(cache.try_reserve_l1(tenant, req, est), Some(true));
-        assert_eq!(cache.try_reserve_l1(tenant, req, est), Some(false));
+        assert_eq!(
+            cache.try_reserve_l1(tenant, req, est),
+            L1ReserveOutcome::Allowed {
+                needs_soft_refresh: false
+            }
+        );
+        assert_eq!(
+            cache.try_reserve_l1(tenant, req, est),
+            L1ReserveOutcome::Allowed {
+                needs_soft_refresh: false
+            }
+        );
+        assert_eq!(
+            cache.try_reserve_l1(tenant, req, est),
+            L1ReserveOutcome::Insufficient
+        );
         let (remaining, _) = cache.get_available(tenant).await.expect("l1 hit");
         assert_eq!(remaining, Decimal::from_str_exact("0.050000").unwrap());
 
         // Disconnected flush must NOT lose pending deltas.
-        assert!(!cache.inner.flush_all_pending_to_redis().await);
+        assert_eq!(
+            cache.inner.flush_all_pending_to_redis().await,
+            FlushOutcome::Idle
+        );
         assert_eq!(cache.inner.pending_delta(tenant), -200_000);
 
         // Simulated Redis error requeues current-epoch deltas back into pending + dirty_queue.
-        let batches = cache.inner.drain_dirty_batches();
+        let (batches, _) = cache.inner.drain_dirty_batches();
         assert_eq!(cache.inner.pending_delta(tenant), 0);
         cache.inner.requeue_failed_batch(&batches[0]);
         assert_eq!(cache.inner.pending_delta(tenant), -200_000);
@@ -1051,5 +1768,347 @@ mod tests {
         assert_eq!(source, BalanceCacheSource::L1);
         assert_eq!(cached, Decimal::from_str_exact("12.340000").unwrap());
         assert!(!cache.should_recheck_l3(tenant));
+    }
+
+    /// Soft refresh + in-flight `SET_BALANCE_LUA`: concurrent `try_reserve_l1` deductions are
+    /// conserved across L1, `pending_l2_deltas`, and `ADJUST_LUA`; transient `SET` failure recovers
+    /// via retry; exhausted retries evict the L1 slot without stranding flushes.
+    #[tokio::test]
+    async fn soft_refresh_and_inflight_set_conserve_deductions_and_handle_retries() {
+        let set_started = Arc::new(Notify::new());
+        let set_gate = Arc::new(Notify::new());
+        let l2 = ArcMockL2Backend::with_set_gate(Arc::clone(&set_started), Arc::clone(&set_gate));
+        // Fail first SET attempt so retry recovery is exercised.
+        l2.set_fail_next(1);
+        let cache = mock_l2_cache(
+            Arc::clone(&l2),
+            &BalanceCacheConfig::default(),
+            [
+                Duration::from_millis(10),
+                Duration::from_millis(10),
+                Duration::from_millis(10),
+            ],
+            (0, 0),
+        );
+        let tenant = Uuid::now_v7();
+        let est = Decimal::from_str_exact("10.000000").unwrap();
+        let req = required_available(est);
+
+        // Install L3=100 -> L1=100 immediately while SET_BALANCE_LUA is paused on `set_gate`.
+        cache.put_available(tenant, Decimal::from(100));
+        set_started.notified().await;
+
+        // While SET_BALANCE_LUA is in flight, execute two L1 reserves (-10 each -> L1=80, pending=-20).
+        assert_eq!(
+            cache.try_reserve_l1(tenant, req, est),
+            L1ReserveOutcome::Allowed {
+                needs_soft_refresh: false
+            }
+        );
+        assert_eq!(
+            cache.try_reserve_l1(tenant, req, est),
+            L1ReserveOutcome::Allowed {
+                needs_soft_refresh: false
+            }
+        );
+        assert_eq!(cache.inner.pending_delta(tenant), -20_000_000);
+        // Before SET completes, drain_dirty_batches defers this tenant and returns DeferredOnly.
+        assert_eq!(
+            cache.inner.flush_all_pending_to_redis().await,
+            FlushOutcome::DeferredOnly
+        );
+        assert_eq!(cache.inner.pending_delta(tenant), -20_000_000);
+
+        // Release first (failing) SET attempt, then release second (succeeding) retry attempt.
+        set_gate.notify_one();
+        set_started.notified().await;
+        set_gate.notify_one();
+
+        // Wait for async SET retry + flush worker to settle.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = cache.inner.flush_all_pending_to_redis().await;
+
+        let (l1_bal, _) = cache.get_available(tenant).await.expect("l1 present");
+        let l2_key = cache.inner.redis_key(tenant);
+        let (l2_micros, _, l2_ttl) = l2.get_entry(&l2_key).expect("l2 populated after retry");
+        assert_eq!(l1_bal, Decimal::from(80));
+        assert_eq!(micros_to_decimal(l2_micros), Decimal::from(80));
+        assert_eq!(cache.inner.pending_delta(tenant), 0);
+        assert_eq!(l2_ttl, 10, "low-tier tenant must use low l2_ttl_secs");
+        assert_eq!(l2.set_calls(), 2, "initial failed SET + 1 successful retry");
+
+        // Now test retry exhaustion: permanent SET failure evicts L1 slot so flush doesn't wedge.
+        let failing_l2 = ArcMockL2Backend::new();
+        failing_l2.set_always_fail(true);
+        let fail_cache = mock_l2_cache(
+            Arc::clone(&failing_l2),
+            &BalanceCacheConfig::default(),
+            [
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+            ],
+            (0, 0),
+        );
+        let tenant2 = Uuid::now_v7();
+        fail_cache.put_available(tenant2, Decimal::from(50));
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(
+            failing_l2.set_calls(),
+            4,
+            "1 initial attempt + 3 retries expected"
+        );
+        assert!(
+            fail_cache.inner.l1.get(&tenant2).is_none(),
+            "exhausted SET retries must evict L1 slot"
+        );
+    }
+
+    /// High-tier tenant crossing below threshold re-inserts a low-tier slot to shorten moka TTL,
+    /// and a raw high L3 value arriving before pending debits settle cannot re-promote it.
+    #[tokio::test]
+    async fn demotion_shortens_moka_ttl_and_raw_l3_cannot_repromote_over_pending_debit() {
+        let cfg = BalanceCacheConfig {
+            enabled: true,
+            l1_ttl: Duration::from_millis(120),
+            l2_ttl_secs: 10,
+            high_balance_threshold: Decimal::from(500),
+            high_balance_l1_ttl: Duration::from_secs(5),
+            high_balance_l2_ttl_secs: 120,
+            l1_max_capacity: 1000,
+        };
+        let redis = RedisClient::unconnected("redis://127.0.0.1:1").expect("parse redis url");
+        let cache = BalancePrecheckCache::new(redis, &cfg);
+        let tenant = Uuid::now_v7();
+
+        // Start in high tier (510 >= 500).
+        cache.put_available(tenant, Decimal::from(510));
+        assert!(
+            cache
+                .inner
+                .l1
+                .get(&tenant)
+                .expect("slot")
+                .high_tier
+                .load(Ordering::Acquire)
+        );
+
+        // Deduct 20 -> 490 < 500 -> demotes to low tier and flags needs_soft_refresh = true.
+        let outcome = cache.try_reserve_l1(tenant, Decimal::from(20), Decimal::from(20));
+        assert_eq!(
+            outcome,
+            L1ReserveOutcome::Allowed {
+                needs_soft_refresh: true
+            }
+        );
+        assert!(
+            !cache
+                .inner
+                .l1
+                .get(&tenant)
+                .expect("demoted slot")
+                .high_tier
+                .load(Ordering::Acquire)
+        );
+
+        // A raw L3 read returning 510 (async billing hasn't settled the -20 pending debit yet)
+        // must compute effective_micros = 510 - 20 = 490 < 500 and stay in LOW tier!
+        let (cap_ep, cap_min) = cache.capture_fence(tenant);
+        assert!(cache.install_l3_balance_fenced(tenant, Decimal::from(510), cap_ep, cap_min));
+        let slot_after_l3 = cache.inner.l1.get(&tenant).expect("slot after l3");
+        assert_eq!(
+            micros_to_decimal(slot_after_l3.micros.load(Ordering::Acquire)),
+            Decimal::from(490)
+        );
+        assert!(
+            !slot_after_l3.high_tier.load(Ordering::Acquire),
+            "raw L3 value must not re-promote when effective balance (l3 + pending) < threshold"
+        );
+
+        // Wait past low_ttl (120ms) and well below high_ttl (5s): moka must expire the demoted entry!
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        cache.inner.l1.run_pending_tasks();
+        assert!(
+            cache.inner.l1.get(&tenant).is_none(),
+            "demoted entry must expire according to low l1_ttl (120ms), not high_balance_l1_ttl (5s)"
+        );
+    }
+
+    /// Overlapping `bal_inv` fences discard slow L3 fetches from earlier invalidations,
+    /// and `*` only evicts without triggering prefill.
+    #[tokio::test]
+    async fn bal_inv_overlapping_fence_discards_stale_l3_and_wildcard_does_not_prefill() {
+        let l2 = ArcMockL2Backend::new();
+        let fetch_count = Arc::new(AtomicU64::new(0));
+        let first_started = Arc::new(Notify::new());
+        let release_first = Arc::new(Notify::new());
+
+        let cache = mock_l2_cache(
+            Arc::clone(&l2),
+            &BalanceCacheConfig::default(),
+            [
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+            ],
+            (5, 5),
+        )
+        .with_l3_fetcher({
+            let fetch_count = Arc::clone(&fetch_count);
+            let first_started = Arc::clone(&first_started);
+            let release_first = Arc::clone(&release_first);
+            move |_tid| {
+                let fetch_count = Arc::clone(&fetch_count);
+                let first_started = Arc::clone(&first_started);
+                let release_first = Arc::clone(&release_first);
+                async move {
+                    let n = fetch_count.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        first_started.notify_one();
+                        release_first.notified().await;
+                        Ok(Decimal::from(111))
+                    } else {
+                        Ok(Decimal::from(222))
+                    }
+                }
+            }
+        });
+
+        let tenant = Uuid::now_v7();
+        cache.put_available(tenant, Decimal::from(50));
+
+        // First bal_inv triggers slow L3 fetch #1 (returns 111).
+        cache.apply_invalidation_payload(&tenant.to_string());
+        first_started.notified().await;
+
+        // Second bal_inv arrives while fetch #1 is still in flight; fetch #2 returns 222.
+        cache.apply_invalidation_payload(&tenant.to_string());
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let (bal_after_second, _) = cache.get_available(tenant).await.expect("prefilled by #2");
+        assert_eq!(bal_after_second, Decimal::from(222));
+
+        // Now release slow fetch #1 (111): epoch fence must discard it, leaving 222 intact.
+        release_first.notify_one();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let (bal_final, _) = cache.get_available(tenant).await.expect("still 222");
+        assert_eq!(bal_final, Decimal::from(222));
+
+        // Wildcard "*" evicts all without triggering any additional L3 prefill.
+        let calls_before_wildcard = fetch_count.load(Ordering::SeqCst);
+        cache.apply_invalidation_payload("*");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(cache.inner.l1.get(&tenant).is_none());
+        assert_eq!(fetch_count.load(Ordering::SeqCst), calls_before_wildcard);
+    }
+
+    /// When `l2_synced == false`, `drain_dirty_batches` keeps pending deltas untouched and
+    /// `flush_all_pending_to_redis` returns `DeferredOnly` until async `SET` completes and wakes flush.
+    #[tokio::test]
+    async fn l2_unsynced_defers_dirty_deltas_until_async_set_wakes_worker() {
+        let set_started = Arc::new(Notify::new());
+        let set_gate = Arc::new(Notify::new());
+        let l2 = ArcMockL2Backend::with_set_gate(Arc::clone(&set_started), Arc::clone(&set_gate));
+        let cache = mock_l2_cache(
+            Arc::clone(&l2),
+            &BalanceCacheConfig::default(),
+            [
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+            ],
+            (0, 0),
+        );
+        let tenant = Uuid::now_v7();
+        cache.put_available(tenant, Decimal::from(600));
+        set_started.notified().await;
+
+        cache.reserve(tenant, Decimal::from(5));
+        assert_eq!(
+            cache.inner.flush_all_pending_to_redis().await,
+            FlushOutcome::DeferredOnly
+        );
+        assert_eq!(cache.inner.pending_delta(tenant), -5_000_000);
+
+        // Release async SET (high tier: 600 >= 500 -> TTL 120s); worker wakes and flushes -5.
+        set_gate.notify_one();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(cache.inner.pending_delta(tenant), 0);
+        let l2_key = cache.inner.redis_key(tenant);
+        let (l2_micros, _, l2_ttl) = l2.get_entry(&l2_key).expect("l2 entry synced and adjusted");
+        assert_eq!(micros_to_decimal(l2_micros), Decimal::from(595));
+        assert_eq!(l2_ttl, 120);
+    }
+
+    /// `put_warm_balances` writes L1 + async L2 directly without extra L3 queries and never
+    /// overwrites tenants already touched by hot traffic or `bal_inv`.
+    #[tokio::test]
+    async fn put_warm_balances_skips_hot_and_invalidated_tenants_with_zero_l3_calls() {
+        let l2 = ArcMockL2Backend::new();
+        let l3_calls = Arc::new(AtomicU64::new(0));
+        let cache = mock_l2_cache(
+            Arc::clone(&l2),
+            &BalanceCacheConfig::default(),
+            [
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+            ],
+            (500, 500),
+        )
+        .with_l3_fetcher({
+            let l3_calls = Arc::clone(&l3_calls);
+            move |_tid| {
+                let l3_calls = Arc::clone(&l3_calls);
+                async move {
+                    l3_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(Decimal::from(999))
+                }
+            }
+        });
+
+        let hot_tenant = Uuid::now_v7();
+        let invalidated_tenant = Uuid::now_v7();
+        let cold_high_tenant = Uuid::now_v7();
+        let cold_low_tenant = Uuid::now_v7();
+
+        cache.put_available(hot_tenant, Decimal::from(77));
+        cache.apply_invalidation_payload(&invalidated_tenant.to_string());
+
+        let installed = cache.put_warm_balances(vec![
+            (hot_tenant, Decimal::from(1000)),
+            (invalidated_tenant, Decimal::from(1000)),
+            (cold_high_tenant, Decimal::from(800)),
+            (cold_low_tenant, Decimal::from(20)),
+        ]);
+        assert_eq!(installed, 2);
+
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(l3_calls.load(Ordering::SeqCst), 0);
+
+        let (hot_bal, _) = cache.get_available(hot_tenant).await.expect("hot untouched");
+        assert_eq!(hot_bal, Decimal::from(77));
+        assert!(
+            cache.inner.l1.get(&invalidated_tenant).is_none(),
+            "invalidated tenant must not be overwritten by stale warmup row"
+        );
+        let (high_bal, _) = cache
+            .get_available(cold_high_tenant)
+            .await
+            .expect("warm high");
+        assert_eq!(high_bal, Decimal::from(800));
+        let (low_bal, _) = cache
+            .get_available(cold_low_tenant)
+            .await
+            .expect("warm low");
+        assert_eq!(low_bal, Decimal::from(20));
+
+        let (_, _, high_ttl) = l2
+            .get_entry(&cache.inner.redis_key(cold_high_tenant))
+            .expect("high l2 synced");
+        let (_, _, low_ttl) = l2
+            .get_entry(&cache.inner.redis_key(cold_low_tenant))
+            .expect("low l2 synced");
+        assert_eq!(high_ttl, 120);
+        assert_eq!(low_ttl, 10);
     }
 }

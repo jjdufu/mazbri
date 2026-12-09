@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 use tracing::Instrument as _;
 use uuid::Uuid;
 
-pub(super) async fn run_route_match_stage(
+pub(super) fn run_route_match_stage(
     ctx: &HandlerCtx<'_>,
     tenant_uuid: Uuid,
     is_encrypted_tenant: bool,
     timing: &mut GatewayRequestTiming,
 ) -> (bool, String) {
     let started_at = Instant::now();
-    let out = resolve_request_cache_key(ctx, tenant_uuid, is_encrypted_tenant).await;
+    let out = resolve_request_cache_key(ctx, tenant_uuid, is_encrypted_tenant);
     timing.route_match_us = mazbri_core::num::micros_u64(started_at.elapsed());
     out
 }
@@ -65,7 +65,7 @@ fn evaluate_cache_decision(
     (true, cache_key)
 }
 
-async fn resolve_request_cache_key(
+fn resolve_request_cache_key(
     ctx: &HandlerCtx<'_>,
     tenant_uuid: Uuid,
     is_encrypted_tenant: bool,
@@ -74,8 +74,7 @@ async fn resolve_request_cache_key(
         ctx.state
             .proxy_state
             .product_service
-            .get_tenant_cache_config(tenant_uuid)
-            .await,
+            .get_tenant_cache_config(tenant_uuid),
     );
     evaluate_cache_decision(
         &cache_policy,

@@ -412,7 +412,19 @@ async fn cleanup_tenant_satellite_records(
             tenant_id = %tenant_id,
             channel = %inv_channel,
             error = %err,
-            "Failed to publish cache L1 invalidation after tenant cache_configs delete (will converge via L1 TTL)"
+            "Failed to publish cache L1 invalidation after tenant cache_configs delete (will converge via config watch / periodic refresh)"
+        );
+    }
+    if let Err(err) = mazbri_core::config_watch::bump_config_version_and_notify(
+        params.pool,
+        mazbri_core::config_watch::CACHE_L1_VERSION_KEY,
+    )
+    .await
+    {
+        tracing::warn!(
+            tenant_id = %tenant_id,
+            error = %err,
+            "Failed to bump cache_l1_version after tenant cache_configs delete"
         );
     }
 
