@@ -1,16 +1,18 @@
-use super::mapping::{
-    map_account_balance_row, map_bill_info, map_bill_line_item, map_usage_breakdown_item,
-    map_usage_summary,
-};
+use super::mapping::{map_account_balance_row, map_bill_info, map_bill_line_item};
 use super::transactions;
 use super::{BillingRepository, PgBillingRepository};
+use crate::rollup::{
+    USAGE_HOURLY_ROLLUP_WATERMARK, floor_utc_hour, floor_utc_minute, load_rollup_watermark,
+    minute_stats_shard, split_hourly_window,
+};
 use crate::service::{UsageOutboxEvent, UsageRecord};
 use crate::types::{AdjustmentDirection, RecordUsageOutcome};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use mazbri_core::CoreError;
 use rust_decimal::Decimal;
-use sqlx::Row;
+use sqlx::{Postgres, Row, Transaction};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub(crate) const USAGE_SUMMARY_SQL: &str = "SELECT
@@ -21,17 +23,29 @@ pub(crate) const USAGE_SUMMARY_SQL: &str = "SELECT
     COALESCE(SUM(billable_amount), 0) as total_cost
  FROM usage_records
  WHERE tenant_id = $1
-   AND recorded_at >= to_timestamp($2)
-   AND recorded_at < to_timestamp($3)
+   AND recorded_at >= $2
+   AND recorded_at < $3
    AND charge_status = 'charged'
    AND billable_amount > 0";
+
+pub(crate) const USAGE_SUMMARY_ROLLUP_SQL: &str = "SELECT
+    COALESCE(SUM(billable_call_count), 0)::BIGINT as total_requests,
+    COALESCE(SUM(request_bytes), 0)::BIGINT as total_bytes_in,
+    COALESCE(SUM(response_bytes), 0)::BIGINT as total_bytes_out,
+    COALESCE(SUM(duration_ms), 0)::BIGINT as total_billing_service_duration_ms,
+    COALESCE(SUM(revenue), 0) as total_cost
+ FROM usage_hourly_rollup
+ WHERE tenant_id = $1
+   AND bucket_hour >= $2
+   AND bucket_hour < $3
+   AND billable_call_count > 0";
 
 pub(crate) const BILL_ITEMS_FROM_USAGE_SQL: &str = "SELECT
     api_endpoint,
     COUNT(*) as call_count,
-    COALESCE(SUM(billable_units), 0) as total_units,
+    COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
     COALESCE(SUM(billable_amount), 0) as total_amount,
-    COALESCE(MIN(unit_price), 0) as unit_price
+    MIN(unit_price) as unit_price
  FROM usage_records
  WHERE tenant_id = $1
    AND recorded_at >= $2
@@ -41,14 +55,19 @@ pub(crate) const BILL_ITEMS_FROM_USAGE_SQL: &str = "SELECT
  GROUP BY api_endpoint
  ORDER BY total_amount DESC, api_endpoint ASC";
 
-pub(crate) const USAGE_BREAKDOWN_TOTAL_SQL: &str =
-    "SELECT COALESCE(SUM(billable_amount), 0) as total_cost
- FROM usage_records
+pub(crate) const BILL_ITEMS_FROM_ROLLUP_SQL: &str = "SELECT
+    api_endpoint,
+    COALESCE(SUM(billable_call_count), 0)::BIGINT as call_count,
+    COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
+    COALESCE(SUM(revenue), 0) as total_amount,
+    MIN(min_unit_price) as unit_price
+ FROM usage_hourly_rollup
  WHERE tenant_id = $1
-   AND recorded_at >= to_timestamp($2)
-   AND recorded_at < to_timestamp($3)
-   AND charge_status = 'charged'
-   AND billable_amount > 0";
+   AND bucket_hour >= $2
+   AND bucket_hour < $3
+   AND billable_call_count > 0
+ GROUP BY api_endpoint
+ ORDER BY total_amount DESC, api_endpoint ASC";
 
 pub(crate) const USAGE_BREAKDOWN_GROUPS_SQL: &str = "SELECT
     api_endpoint as category,
@@ -56,12 +75,65 @@ pub(crate) const USAGE_BREAKDOWN_GROUPS_SQL: &str = "SELECT
     COALESCE(SUM(billable_amount), 0) as cost
  FROM usage_records
  WHERE tenant_id = $1
-   AND recorded_at >= to_timestamp($2)
-   AND recorded_at < to_timestamp($3)
+   AND recorded_at >= $2
+   AND recorded_at < $3
    AND charge_status = 'charged'
    AND billable_amount > 0
  GROUP BY api_endpoint
  ORDER BY cost DESC";
+
+pub(crate) const USAGE_BREAKDOWN_ROLLUP_SQL: &str = "SELECT
+    api_endpoint as category,
+    COALESCE(SUM(billable_call_count), 0)::BIGINT as request_count,
+    COALESCE(SUM(revenue), 0) as cost
+ FROM usage_hourly_rollup
+ WHERE tenant_id = $1
+   AND bucket_hour >= $2
+   AND bucket_hour < $3
+   AND billable_call_count > 0
+ GROUP BY api_endpoint
+ ORDER BY cost DESC";
+
+async fn increment_usage_total_rollups_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    product_id: Option<&str>,
+    api_endpoint: &str,
+    recorded_at: DateTime<Utc>,
+) -> Result<(), CoreError> {
+    let bucket_hour = floor_utc_hour(recorded_at);
+    let bucket_1m = floor_utc_minute(recorded_at);
+    let shard = minute_stats_shard(tenant_id);
+    sqlx::query(
+        r"INSERT INTO mazbri_billing.usage_hourly_rollup (
+            bucket_hour, tenant_id, product_id, api_endpoint, usage_total_count, updated_at
+        ) VALUES ($1, $2, $3, $4, 1, NOW())
+        ON CONFLICT (bucket_hour, tenant_id, product_id, api_endpoint) DO UPDATE SET
+            usage_total_count = usage_hourly_rollup.usage_total_count + 1,
+            updated_at = NOW()",
+    )
+    .bind(bucket_hour)
+    .bind(tenant_id)
+    .bind(product_id.unwrap_or(""))
+    .bind(api_endpoint)
+    .execute(&mut **tx)
+    .await
+    .map_err(PgBillingRepository::map_error)?;
+
+    sqlx::query(
+        r"INSERT INTO mazbri_billing.billing_pipeline_minute_stats
+            (bucket_1m, shard, usage_count, ledger_charge_count)
+        VALUES ($1, $2, 1, 0)
+        ON CONFLICT (bucket_1m, shard) DO UPDATE SET
+            usage_count = billing_pipeline_minute_stats.usage_count + 1",
+    )
+    .bind(bucket_1m)
+    .bind(shard)
+    .execute(&mut **tx)
+    .await
+    .map_err(PgBillingRepository::map_error)?;
+    Ok(())
+}
 
 /// 从事件 `UUID` 提取确定性的事件发生 UTC 时间（UUIDv7 精确到毫秒；非时序测试 UUID 归一至当日 UTC 零点，保障重试幂等）。
 #[must_use]
@@ -79,6 +151,65 @@ pub(crate) fn deterministic_recorded_at(event_id: Uuid) -> DateTime<Utc> {
         .and_hms_opt(0, 0, 0)
         .expect("valid utc midnight")
         .and_utc()
+}
+
+async fn record_usage_with_event_id(
+    pool: &sqlx::PgPool,
+    record: &UsageRecord,
+    units: i64,
+    event_id: Uuid,
+) -> Result<i64, CoreError> {
+    let recorded_at = deterministic_recorded_at(event_id);
+    let mut tx = pool.begin().await.map_err(PgBillingRepository::map_error)?;
+    let inserted: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO usage_records (
+            tenant_id, account_id, api_endpoint, http_method, response_status,
+            request_size, response_size, billing_service_duration_ms,
+            unit_price, billable_amount, billable_units,
+            product_id, billing_code, event_id, recorded_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        ON CONFLICT (event_id, recorded_at) WHERE event_id IS NOT NULL DO NOTHING
+        RETURNING id",
+    )
+    .bind(record.tenant_id)
+    .bind(record.account_id)
+    .bind(&record.api_endpoint)
+    .bind(&record.http_method)
+    .bind(i32::from(record.response_status))
+    .bind(record.request_size)
+    .bind(record.response_size)
+    .bind(record.billing_service_duration_ms)
+    .bind(record.billing_result.unit_price)
+    .bind(record.billing_result.amount)
+    .bind(units)
+    .bind(&record.product_id)
+    .bind(record.billing_code)
+    .bind(event_id)
+    .bind(recorded_at)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(PgBillingRepository::map_error)?;
+    if let Some(id) = inserted {
+        increment_usage_total_rollups_in_tx(
+            &mut tx,
+            record.tenant_id,
+            record.product_id.as_deref(),
+            &record.api_endpoint,
+            recorded_at,
+        )
+        .await?;
+        tx.commit().await.map_err(PgBillingRepository::map_error)?;
+        return Ok(id);
+    }
+    let existing_id: i64 =
+        sqlx::query_scalar("SELECT id FROM usage_records WHERE event_id = $1 AND recorded_at = $2")
+            .bind(event_id)
+            .bind(recorded_at)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(PgBillingRepository::map_error)?;
+    tx.commit().await.map_err(PgBillingRepository::map_error)?;
+    Ok(existing_id)
 }
 
 #[async_trait]
@@ -106,48 +237,9 @@ impl BillingRepository for PgBillingRepository {
             ))
         })?;
         if let Some(event_id) = record.event_id {
-            let recorded_at = deterministic_recorded_at(event_id);
-            let inserted: Option<i64> = sqlx::query_scalar(
-                "INSERT INTO usage_records (
-                    tenant_id, account_id, api_endpoint, http_method, response_status,
-                    request_size, response_size, billing_service_duration_ms,
-                    unit_price, billable_amount, billable_units,
-                    product_id, billing_code, event_id, recorded_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-                ON CONFLICT (event_id, recorded_at) WHERE event_id IS NOT NULL DO NOTHING
-                RETURNING id",
-            )
-            .bind(record.tenant_id)
-            .bind(record.account_id)
-            .bind(&record.api_endpoint)
-            .bind(&record.http_method)
-            .bind(i32::from(record.response_status))
-            .bind(record.request_size)
-            .bind(record.response_size)
-            .bind(record.billing_service_duration_ms)
-            .bind(record.billing_result.unit_price)
-            .bind(record.billing_result.amount)
-            .bind(units)
-            .bind(&record.product_id)
-            .bind(record.billing_code)
-            .bind(event_id)
-            .bind(recorded_at)
-            .fetch_optional(&*self.pool)
-            .await
-            .map_err(Self::map_error)?;
-            if let Some(id) = inserted {
-                return Ok(id);
-            }
-            let existing_id: i64 = sqlx::query_scalar(
-                "SELECT id FROM usage_records WHERE event_id = $1 AND recorded_at = $2",
-            )
-            .bind(event_id)
-            .bind(recorded_at)
-            .fetch_one(&*self.pool)
-            .await
-            .map_err(Self::map_error)?;
-            return Ok(existing_id);
+            return record_usage_with_event_id(&self.pool, record, units, event_id).await;
         }
+        let mut tx = self.pool.begin().await.map_err(Self::map_error)?;
         let row = sqlx::query(
             "INSERT INTO usage_records (
                 tenant_id, account_id, api_endpoint, http_method, response_status,
@@ -155,7 +247,7 @@ impl BillingRepository for PgBillingRepository {
                 unit_price, billable_amount, billable_units,
                 product_id, billing_code, event_id
             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-            RETURNING id",
+            RETURNING id, recorded_at",
         )
         .bind(record.tenant_id)
         .bind(record.account_id)
@@ -171,10 +263,21 @@ impl BillingRepository for PgBillingRepository {
         .bind(&record.product_id)
         .bind(record.billing_code)
         .bind(record.event_id)
-        .fetch_one(&*self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(Self::map_error)?;
-        Ok(row.get("id"))
+        let id: i64 = row.get("id");
+        let recorded_at: DateTime<Utc> = row.get("recorded_at");
+        increment_usage_total_rollups_in_tx(
+            &mut tx,
+            record.tenant_id,
+            record.product_id.as_deref(),
+            &record.api_endpoint,
+            recorded_at,
+        )
+        .await?;
+        tx.commit().await.map_err(Self::map_error)?;
+        Ok(id)
     }
     async fn record_usage_and_charge(
         &self,
@@ -329,14 +432,59 @@ impl BillingRepository for PgBillingRepository {
         start_time: i64,
         end_time: i64,
     ) -> Result<crate::service::UsageSummaryInfo, CoreError> {
-        let row = sqlx::query(USAGE_SUMMARY_SQL)
-            .bind(tenant_id)
-            .bind(start_time)
-            .bind(end_time)
-            .fetch_one(&*self.read_pool)
+        let Some(t_start) = DateTime::from_timestamp(start_time, 0) else {
+            return Err(CoreError::Validation(format!(
+                "invalid start_time: {start_time}"
+            )));
+        };
+        let Some(t_end) = DateTime::from_timestamp(end_time, 0) else {
+            return Err(CoreError::Validation(format!(
+                "invalid end_time: {end_time}"
+            )));
+        };
+        let wm = load_rollup_watermark(&*self.read_pool, USAGE_HOURLY_ROLLUP_WATERMARK)
             .await
             .map_err(Self::map_error)?;
-        Ok(map_usage_summary(&row))
+        let split = split_hourly_window(t_start, t_end, wm);
+
+        let mut summary = crate::service::UsageSummaryInfo {
+            total_requests: 0,
+            total_bytes_in: 0,
+            total_bytes_out: 0,
+            total_billing_service_duration_ms: 0,
+            total_cost: Decimal::ZERO,
+        };
+        if let Some((rs, re)) = split.rollup_range {
+            let row = sqlx::query(USAGE_SUMMARY_ROLLUP_SQL)
+                .bind(tenant_id)
+                .bind(rs)
+                .bind(re)
+                .fetch_one(&*self.read_pool)
+                .await
+                .map_err(Self::map_error)?;
+            summary.total_requests += row.get::<i64, _>("total_requests");
+            summary.total_bytes_in += row.get::<i64, _>("total_bytes_in");
+            summary.total_bytes_out += row.get::<i64, _>("total_bytes_out");
+            summary.total_billing_service_duration_ms +=
+                row.get::<i64, _>("total_billing_service_duration_ms");
+            summary.total_cost += row.get::<Decimal, _>("total_cost");
+        }
+        for (start, end) in split.residuals() {
+            let row = sqlx::query(USAGE_SUMMARY_SQL)
+                .bind(tenant_id)
+                .bind(start)
+                .bind(end)
+                .fetch_one(&*self.read_pool)
+                .await
+                .map_err(Self::map_error)?;
+            summary.total_requests += row.get::<i64, _>("total_requests");
+            summary.total_bytes_in += row.get::<i64, _>("total_bytes_in");
+            summary.total_bytes_out += row.get::<i64, _>("total_bytes_out");
+            summary.total_billing_service_duration_ms +=
+                row.get::<i64, _>("total_billing_service_duration_ms");
+            summary.total_cost += row.get::<Decimal, _>("total_cost");
+        }
+        Ok(summary)
     }
     async fn get_bill_items(
         &self,
@@ -382,14 +530,67 @@ impl BillingRepository for PgBillingRepository {
         }
         let period_start: chrono::DateTime<chrono::Utc> = bill_row.get("billing_period_start");
         let period_end: chrono::DateTime<chrono::Utc> = bill_row.get("billing_period_end");
-        let rows = sqlx::query(BILL_ITEMS_FROM_USAGE_SQL)
-            .bind(tenant_id)
-            .bind(period_start)
-            .bind(period_end)
-            .fetch_all(&*self.read_pool)
+        let wm = load_rollup_watermark(&*self.read_pool, USAGE_HOURLY_ROLLUP_WATERMARK)
             .await
             .map_err(Self::map_error)?;
-        Ok(rows.into_iter().map(|r| map_bill_line_item(&r)).collect())
+        let split = split_hourly_window(period_start, period_end, wm);
+        let mut merged: HashMap<String, (i64, i64, Option<Decimal>, Decimal)> = HashMap::new();
+        let mut fold_rows = |rows: Vec<sqlx::postgres::PgRow>| {
+            for r in rows {
+                let ep: String = r.get("api_endpoint");
+                let calls: i64 = r.get("call_count");
+                let units: i64 = r.get("total_units");
+                let price: Option<Decimal> = r.get("unit_price");
+                let total: Decimal = r.get("total_amount");
+                let entry = merged.entry(ep).or_insert((0, 0, None, Decimal::ZERO));
+                entry.0 += calls;
+                entry.1 += units;
+                if let Some(p) = price {
+                    entry.2 = Some(entry.2.map_or(p, |cur| cur.min(p)));
+                }
+                entry.3 += total;
+            }
+        };
+        if let Some((rs, re)) = split.rollup_range {
+            let rows = sqlx::query(BILL_ITEMS_FROM_ROLLUP_SQL)
+                .bind(tenant_id)
+                .bind(rs)
+                .bind(re)
+                .fetch_all(&*self.read_pool)
+                .await
+                .map_err(Self::map_error)?;
+            fold_rows(rows);
+        }
+        for (start, end) in split.residuals() {
+            let rows = sqlx::query(BILL_ITEMS_FROM_USAGE_SQL)
+                .bind(tenant_id)
+                .bind(start)
+                .bind(end)
+                .fetch_all(&*self.read_pool)
+                .await
+                .map_err(Self::map_error)?;
+            fold_rows(rows);
+        }
+        let mut items: Vec<crate::service::BillLineItem> = merged
+            .into_iter()
+            .map(
+                |(api_endpoint, (call_count, total_units, unit_price, total_amount))| {
+                    crate::service::BillLineItem {
+                        api_endpoint,
+                        call_count,
+                        total_units,
+                        unit_price: unit_price.unwrap_or(Decimal::ZERO),
+                        total_amount,
+                    }
+                },
+            )
+            .collect();
+        items.sort_by(|a, b| {
+            b.total_amount
+                .cmp(&a.total_amount)
+                .then_with(|| a.api_endpoint.cmp(&b.api_endpoint))
+        });
+        Ok(items)
     }
     async fn get_usage_breakdown(
         &self,
@@ -397,25 +598,71 @@ impl BillingRepository for PgBillingRepository {
         start_time: i64,
         end_time: i64,
     ) -> Result<Vec<crate::service::UsageBreakdownItem>, CoreError> {
-        let total_row = sqlx::query(USAGE_BREAKDOWN_TOTAL_SQL)
-            .bind(tenant_id)
-            .bind(start_time)
-            .bind(end_time)
-            .fetch_one(&*self.read_pool)
+        let Some(t_start) = DateTime::from_timestamp(start_time, 0) else {
+            return Err(CoreError::Validation(format!(
+                "invalid start_time: {start_time}"
+            )));
+        };
+        let Some(t_end) = DateTime::from_timestamp(end_time, 0) else {
+            return Err(CoreError::Validation(format!(
+                "invalid end_time: {end_time}"
+            )));
+        };
+        let wm = load_rollup_watermark(&*self.read_pool, USAGE_HOURLY_ROLLUP_WATERMARK)
             .await
             .map_err(Self::map_error)?;
-        let total_cost: Decimal = total_row.get("total_cost");
-        let rows = sqlx::query(USAGE_BREAKDOWN_GROUPS_SQL)
-            .bind(tenant_id)
-            .bind(start_time)
-            .bind(end_time)
-            .fetch_all(&*self.read_pool)
-            .await
-            .map_err(Self::map_error)?;
-        Ok(rows
+        let split = split_hourly_window(t_start, t_end, wm);
+
+        let mut merged: HashMap<String, (i64, Decimal)> = HashMap::new();
+        let mut fold_rows = |rows: Vec<sqlx::postgres::PgRow>| {
+            for r in rows {
+                let category: String = r.get("category");
+                let request_count: i64 = r.get("request_count");
+                let cost: Decimal = r.get("cost");
+                let entry = merged.entry(category).or_insert((0, Decimal::ZERO));
+                entry.0 += request_count;
+                entry.1 += cost;
+            }
+        };
+        if let Some((rs, re)) = split.rollup_range {
+            let rows = sqlx::query(USAGE_BREAKDOWN_ROLLUP_SQL)
+                .bind(tenant_id)
+                .bind(rs)
+                .bind(re)
+                .fetch_all(&*self.read_pool)
+                .await
+                .map_err(Self::map_error)?;
+            fold_rows(rows);
+        }
+        for (start, end) in split.residuals() {
+            let rows = sqlx::query(USAGE_BREAKDOWN_GROUPS_SQL)
+                .bind(tenant_id)
+                .bind(start)
+                .bind(end)
+                .fetch_all(&*self.read_pool)
+                .await
+                .map_err(Self::map_error)?;
+            fold_rows(rows);
+        }
+        let total_cost: Decimal = merged.values().map(|(_, c)| *c).sum();
+        let mut items: Vec<crate::service::UsageBreakdownItem> = merged
             .into_iter()
-            .map(|r| map_usage_breakdown_item(&r, total_cost))
-            .collect())
+            .map(|(category, (request_count, cost))| {
+                let percentage = crate::metrics::decimal_ratio_to_percentage_f64(cost, total_cost);
+                crate::service::UsageBreakdownItem {
+                    category,
+                    request_count,
+                    cost,
+                    percentage,
+                }
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            b.cost
+                .cmp(&a.cost)
+                .then_with(|| a.category.cmp(&b.category))
+        });
+        Ok(items)
     }
     async fn account_exists(&self, tenant_id: Uuid) -> Result<bool, CoreError> {
         let exists: bool =
@@ -510,8 +757,8 @@ pub(crate) fn outbox_insert_query(
 #[cfg(test)]
 mod query_predicate_tests {
     use super::{
-        BILL_ITEMS_FROM_USAGE_SQL, USAGE_BREAKDOWN_GROUPS_SQL, USAGE_BREAKDOWN_TOTAL_SQL,
-        USAGE_SUMMARY_SQL,
+        BILL_ITEMS_FROM_ROLLUP_SQL, BILL_ITEMS_FROM_USAGE_SQL, USAGE_BREAKDOWN_GROUPS_SQL,
+        USAGE_BREAKDOWN_ROLLUP_SQL, USAGE_SUMMARY_ROLLUP_SQL, USAGE_SUMMARY_SQL,
     };
 
     #[test]
@@ -519,7 +766,6 @@ mod query_predicate_tests {
         for sql in [
             USAGE_SUMMARY_SQL,
             BILL_ITEMS_FROM_USAGE_SQL,
-            USAGE_BREAKDOWN_TOTAL_SQL,
             USAGE_BREAKDOWN_GROUPS_SQL,
         ] {
             assert!(
@@ -537,6 +783,24 @@ mod query_predicate_tests {
             assert!(
                 sql.contains("recorded_at < "),
                 "missing half-open < end bound: {sql}"
+            );
+        }
+        for sql in [
+            USAGE_SUMMARY_ROLLUP_SQL,
+            BILL_ITEMS_FROM_ROLLUP_SQL,
+            USAGE_BREAKDOWN_ROLLUP_SQL,
+        ] {
+            assert!(
+                sql.contains("FROM usage_hourly_rollup"),
+                "missing rollup table: {sql}"
+            );
+            assert!(
+                sql.contains("billable_call_count > 0"),
+                "missing billable_call_count > 0: {sql}"
+            );
+            assert!(
+                sql.contains("bucket_hour >= $2") && sql.contains("bucket_hour < $3"),
+                "missing half-open bucket_hour bounds: {sql}"
             );
         }
     }

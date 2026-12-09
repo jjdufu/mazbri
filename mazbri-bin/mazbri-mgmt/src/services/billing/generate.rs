@@ -1,10 +1,14 @@
 use super::{BillingError, DateTime, Decimal, PgPool, Row, Serialize, Utc, error, repo};
+use mazbri_billing::rollup::{
+    USAGE_HOURLY_ROLLUP_WATERMARK, load_rollup_watermark, split_hourly_window,
+};
+use std::collections::HashMap;
 
 const CUSTOMER_BILL_SNAPSHOT_USAGE_SQL: &str = "SELECT
     api_endpoint,
     COUNT(*) as quantity,
     COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
-    COALESCE(MIN(unit_price), 0) as unit_price,
+    MIN(unit_price) as unit_price,
     COALESCE(SUM(billable_amount), 0) as total
  FROM usage_records
  WHERE tenant_id = $1
@@ -12,6 +16,20 @@ const CUSTOMER_BILL_SNAPSHOT_USAGE_SQL: &str = "SELECT
    AND recorded_at < $3
    AND charge_status = 'charged'
    AND billable_amount > 0
+ GROUP BY api_endpoint
+ ORDER BY total DESC, api_endpoint ASC";
+
+const CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL: &str = "SELECT
+    api_endpoint,
+    COALESCE(SUM(billable_call_count), 0)::BIGINT as quantity,
+    COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
+    MIN(min_unit_price) as unit_price,
+    COALESCE(SUM(revenue), 0) as total
+ FROM usage_hourly_rollup
+ WHERE tenant_id = $1
+   AND bucket_hour >= $2
+   AND bucket_hour < $3
+   AND billable_call_count > 0
  GROUP BY api_endpoint
  ORDER BY total DESC, api_endpoint ASC";
 
@@ -50,13 +68,75 @@ pub async fn generate_bill(
         })
 }
 
+async fn load_snapshot_items_hybrid_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: uuid::Uuid,
+    period_start: DateTime<Utc>,
+    period_end: DateTime<Utc>,
+) -> Result<Vec<(String, i64, i64, Option<Decimal>, Decimal)>, BillingError> {
+    let wm = load_rollup_watermark(&mut **tx, USAGE_HOURLY_ROLLUP_WATERMARK)
+        .await
+        .map_err(|e| {
+            error!("Database error loading rollup watermark for bill snapshot: {e}");
+            BillingError::Database
+        })?;
+    let split = split_hourly_window(period_start, period_end, wm);
+    let mut merged: HashMap<String, (i64, i64, Option<Decimal>, Decimal)> = HashMap::new();
+    let mut fold_rows = |rows: Vec<sqlx::postgres::PgRow>| {
+        for row in rows {
+            let endpoint: String = row.get("api_endpoint");
+            let entry = merged
+                .entry(endpoint)
+                .or_insert((0, 0, None, Decimal::ZERO));
+            entry.0 += row.get::<i64, _>("quantity");
+            entry.1 += row.get::<i64, _>("total_units");
+            if let Some(p) = row.get::<Option<Decimal>, _>("unit_price") {
+                entry.2 = Some(entry.2.map_or(p, |cur| cur.min(p)));
+            }
+            entry.3 += row.get::<Decimal, _>("total");
+        }
+    };
+    if let Some((rs, re)) = split.rollup_range {
+        let rows = sqlx::query(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL)
+            .bind(tenant_id)
+            .bind(rs)
+            .bind(re)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| {
+                error!("Database error listing customer bill rollup items: {e}");
+                BillingError::Database
+            })?;
+        fold_rows(rows);
+    }
+    for (start, end) in split.residuals() {
+        let rows = sqlx::query(CUSTOMER_BILL_SNAPSHOT_USAGE_SQL)
+            .bind(tenant_id)
+            .bind(start)
+            .bind(end)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| {
+                error!("Database error listing customer bill items: {e}");
+                BillingError::Database
+            })?;
+        fold_rows(rows);
+    }
+    let mut ordered: Vec<(String, i64, i64, Option<Decimal>, Decimal)> = merged
+        .into_iter()
+        .map(|(ep, (q, u, p, t))| (ep, q, u, p, t))
+        .collect();
+    ordered.sort_by(|a, b| b.4.cmp(&a.4).then_with(|| a.0.cmp(&b.0)));
+    Ok(ordered)
+}
+
 /// Idempotent single-transaction snapshot helper for customer `bill_items`.
 ///
 /// [`generate_bill`] already writes `bills` and `bill_items` atomically in one transaction;
 /// when `bill_items` are already present (or `total_calls == 0`), this helper preserves that
 /// exact atomic snapshot. If invoked standalone on a bill row without items, it snapshots
-/// `usage_records` inside a single transaction using `charge_status = 'charged' AND billable_amount > 0`
-/// and half-open `[period_start, period_end)`.
+/// `usage_hourly_rollup` (plus sub-hour `usage_records` residuals) inside a single transaction
+/// over half-open `[period_start, period_end)`.
 ///
 /// # Errors
 ///
@@ -115,17 +195,12 @@ pub async fn snapshot_customer_bill_items(
         return Ok(());
     }
 
-    let rows = sqlx::query(CUSTOMER_BILL_SNAPSHOT_USAGE_SQL)
-        .bind(tenant_id)
-        .bind(period_start)
-        .bind(period_end)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| {
-            error!("Database error listing customer bill items: {}", e);
-            BillingError::Database
-        })?;
-    for (index, row) in rows.into_iter().enumerate() {
+    let ordered =
+        load_snapshot_items_hybrid_in_tx(&mut tx, tenant_id, period_start, period_end).await?;
+
+    for (index, (api_endpoint, quantity, total_units, unit_price, total)) in
+        ordered.into_iter().enumerate()
+    {
         sqlx::query(
             "INSERT INTO bill_items (
                 bill_id, item_key, description,
@@ -134,11 +209,11 @@ pub async fn snapshot_customer_bill_items(
         )
         .bind(bill_id)
         .bind(format!("item-{}", index + 1))
-        .bind(row.get::<String, _>("api_endpoint"))
-        .bind(row.get::<i64, _>("quantity"))
-        .bind(row.get::<i64, _>("total_units"))
-        .bind(row.get::<Decimal, _>("unit_price"))
-        .bind(row.get::<Decimal, _>("total"))
+        .bind(api_endpoint)
+        .bind(quantity)
+        .bind(total_units)
+        .bind(unit_price.unwrap_or(Decimal::ZERO))
+        .bind(total)
         .bind(serde_json::json!({ "source": "customer_usage" }))
         .execute(&mut *tx)
         .await
@@ -208,7 +283,7 @@ pub struct BillingAdjustmentListResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::CUSTOMER_BILL_SNAPSHOT_USAGE_SQL;
+    use super::{CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL, CUSTOMER_BILL_SNAPSHOT_USAGE_SQL};
 
     #[test]
     fn snapshot_sql_uses_charged_predicate_and_half_open_window() {
@@ -217,5 +292,10 @@ mod tests {
         assert!(CUSTOMER_BILL_SNAPSHOT_USAGE_SQL.contains("recorded_at >= $2"));
         assert!(CUSTOMER_BILL_SNAPSHOT_USAGE_SQL.contains("recorded_at < $3"));
         assert!(!CUSTOMER_BILL_SNAPSHOT_USAGE_SQL.contains("recorded_at <="));
+        assert!(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL.contains("FROM usage_hourly_rollup"));
+        assert!(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL.contains("GROUP BY api_endpoint"));
+        assert!(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL.contains("bucket_hour >= $2"));
+        assert!(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL.contains("bucket_hour < $3"));
+        assert!(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL.contains("billable_call_count > 0"));
     }
 }

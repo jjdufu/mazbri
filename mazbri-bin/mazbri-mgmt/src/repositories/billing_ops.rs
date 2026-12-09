@@ -57,19 +57,167 @@ pub async fn outbox_by_status(
     .await
 }
 
-/// 窗口内 `usage_records` 总数（用于全 6 档漏斗统计，配合服务层单飞缓存）。
+async fn funnel_short_medium_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    since: DateTime<Utc>,
+) -> Result<(i64, i64), sqlx::Error> {
+    let full_min_start = mazbri_billing::rollup::ceil_utc_minute(since);
+    let (mut usage_cnt, mut ledger_cnt): (i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(usage_count), 0)::bigint, \
+                COALESCE(SUM(ledger_charge_count), 0)::bigint \
+         FROM billing_pipeline_minute_stats \
+         WHERE bucket_1m >= $1",
+    )
+    .bind(full_min_start)
+    .fetch_one(&mut **tx)
+    .await?;
+    if since < full_min_start {
+        let head_usage: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM usage_records WHERE recorded_at >= $1 AND recorded_at < $2",
+        )
+        .bind(since)
+        .bind(full_min_start)
+        .fetch_one(&mut **tx)
+        .await?;
+        let head_ledger: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(item_count), 0)::bigint \
+             FROM ledger_entries \
+             WHERE entry_type = 'CHARGE' AND created_at >= $1 AND created_at < $2",
+        )
+        .bind(since)
+        .bind(full_min_start)
+        .fetch_one(&mut **tx)
+        .await?;
+        usage_cnt += head_usage;
+        ledger_cnt += head_ledger;
+    }
+    Ok((usage_cnt, ledger_cnt))
+}
+
+async fn funnel_long_range_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+    min_wm: Option<DateTime<Utc>>,
+) -> Result<(i64, i64), sqlx::Error> {
+    let mid_hour = mazbri_billing::rollup::floor_utc_hour(now - chrono::Duration::hours(24));
+    let h_start = mazbri_billing::rollup::ceil_utc_hour(since);
+    let mut usage_cnt = 0i64;
+    if since < h_start {
+        let head_usage: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM usage_records WHERE recorded_at >= $1 AND recorded_at < $2",
+        )
+        .bind(since)
+        .bind(h_start)
+        .fetch_one(&mut **tx)
+        .await?;
+        usage_cnt += head_usage;
+    }
+    if h_start < mid_hour {
+        let hourly_usage: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(usage_total_count), 0)::bigint \
+             FROM usage_hourly_rollup \
+             WHERE bucket_hour >= $1 AND bucket_hour < $2",
+        )
+        .bind(h_start)
+        .bind(mid_hour)
+        .fetch_one(&mut **tx)
+        .await?;
+        usage_cnt += hourly_usage;
+    }
+    let recent_start = h_start.max(mid_hour);
+    let tail_usage: i64 = if min_wm.is_some_and(|w| recent_start >= w) {
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(usage_count), 0)::bigint \
+             FROM billing_pipeline_minute_stats \
+             WHERE bucket_1m >= $1",
+        )
+        .bind(recent_start)
+        .fetch_one(&mut **tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(usage_total_count), 0)::bigint \
+             FROM usage_hourly_rollup \
+             WHERE bucket_hour >= $1",
+        )
+        .bind(recent_start)
+        .fetch_one(&mut **tx)
+        .await?
+    };
+    usage_cnt += tail_usage;
+    let ledger_cnt: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(item_count), 0)::bigint \
+         FROM ledger_entries \
+         WHERE entry_type = 'CHARGE' AND created_at >= $1",
+    )
+    .bind(since)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok((usage_cnt, ledger_cnt))
+}
+
+async fn funnel_raw_fallback_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    since: DateTime<Utc>,
+) -> Result<(i64, i64), sqlx::Error> {
+    let usage_cnt: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM usage_records WHERE recorded_at >= $1")
+            .bind(since)
+            .fetch_one(&mut **tx)
+            .await?;
+    let ledger_cnt: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(item_count), 0)::bigint \
+         FROM ledger_entries \
+         WHERE entry_type = 'CHARGE' AND created_at >= $1",
+    )
+    .bind(since)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok((usage_cnt, ledger_cnt))
+}
+
+/// 窗口内 `usage_records` 与 `ledger_entries` 漏斗计数分层加速查询（显式只读事务内 `SET LOCAL statement_timeout = '8s'`）。
+///
+/// - 短中周期（`<= 24h`）：读 `billing_pipeline_minute_stats` + `<60s` 首分钟残差；
+/// - 长周期（`7d / 30d`）：`<1h` 首残差 + `usage_hourly_rollup` + 近 24h `billing_pipeline_minute_stats`，
+///   账本计数走 `idx_ledger_entries_type_created` 覆盖索引 `SUM(item_count)`。
 ///
 /// # Errors
 ///
-/// 数据库查询失败时返回错误。
-pub async fn usage_records_funnel_count(
+/// 数据库查询或超时失败时返回错误（调用方不得写入缓存）。
+pub async fn funnel_usage_and_ledger_counts(
     pool: &PgPool,
+    is_short_medium: bool,
     since: DateTime<Utc>,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM usage_records WHERE recorded_at >= $1")
-        .bind(since)
-        .fetch_one(pool)
-        .await
+    now: DateTime<Utc>,
+) -> Result<(i64, i64), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::raw_sql("SET LOCAL TRANSACTION READ ONLY; SET LOCAL statement_timeout = '8s';")
+        .execute(&mut *tx)
+        .await?;
+
+    let min_wm = mazbri_billing::rollup::load_rollup_watermark(
+        &mut *tx,
+        mazbri_billing::rollup::PIPELINE_MINUTE_STATS_WATERMARK,
+    )
+    .await?;
+    let hour_wm = mazbri_billing::rollup::load_rollup_watermark(
+        &mut *tx,
+        mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
+    )
+    .await?;
+
+    let counts = if is_short_medium && min_wm.is_some_and(|w| since >= w) {
+        funnel_short_medium_in_tx(&mut tx, since).await?
+    } else if !is_short_medium && hour_wm.is_some_and(|w| since >= w) {
+        funnel_long_range_in_tx(&mut tx, since, now, min_wm).await?
+    } else {
+        funnel_raw_fallback_in_tx(&mut tx, since).await?
+    };
+
+    tx.commit().await?;
+    Ok(counts)
 }
 
 /// 窗口内尚未进入 `usage_records` 的在途/失败 `usage_outbox` 数量。
@@ -96,18 +244,6 @@ pub async fn unrecorded_inflight_outbox_count(
         .bind(since)
         .fetch_one(pool)
         .await
-}
-
-/// # Errors
-///
-/// 数据库查询失败时返回错误。
-pub async fn ledger_charge_count(pool: &PgPool, since: DateTime<Utc>) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM ledger_entries WHERE created_at >= $1 AND entry_type = 'CHARGE'",
-    )
-    .bind(since)
-    .fetch_one(pool)
-    .await
 }
 
 /// # Errors

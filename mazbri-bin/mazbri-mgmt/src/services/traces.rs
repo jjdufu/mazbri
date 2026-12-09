@@ -322,6 +322,48 @@ const fn build_trace_billing_sql(has_tenant_ids: bool) -> &'static str {
     }
 }
 
+/// 当所有 `request_ids` 均为 `UUIDv7` 且时间戳落在 `[win_start, win_end]` 内时，
+/// 将未指定 `tenant_ids` 的 `usage_records` 扫描边界收紧至 `[min_v7 - 60s, max_v7 + 120s]`。
+fn tighten_window_from_uuidv7(
+    ids: &[String],
+    win_start: chrono::DateTime<chrono::Utc>,
+    win_end: chrono::DateTime<chrono::Utc>,
+) -> (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) {
+    if ids.is_empty() {
+        return (win_start, win_end);
+    }
+    let mut min_v7: Option<chrono::DateTime<chrono::Utc>> = None;
+    let mut max_v7: Option<chrono::DateTime<chrono::Utc>> = None;
+    for raw in ids {
+        let Ok(u) = uuid::Uuid::parse_str(raw) else {
+            return (win_start, win_end);
+        };
+        let Some(ts) = u.get_timestamp() else {
+            return (win_start, win_end);
+        };
+        let (secs, nanos) = ts.to_unix();
+        let Ok(secs_i64) = i64::try_from(secs) else {
+            return (win_start, win_end);
+        };
+        let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs_i64, nanos) else {
+            return (win_start, win_end);
+        };
+        if dt < win_start || dt > win_end {
+            return (win_start, win_end);
+        }
+        min_v7 = Some(min_v7.map_or(dt, |cur| cur.min(dt)));
+        max_v7 = Some(max_v7.map_or(dt, |cur| cur.max(dt)));
+    }
+    if let (Some(min_dt), Some(max_dt)) = (min_v7, max_v7) {
+        let tight_start = win_start.max(min_dt - chrono::Duration::seconds(60));
+        let tight_end = win_end.min(max_dt + chrono::Duration::seconds(120));
+        if tight_start < tight_end {
+            return (tight_start, tight_end);
+        }
+    }
+    (win_start, win_end)
+}
+
 pub async fn billing(pool: &PgPool, params: &TraceBillingParams) -> axum::response::Response {
     let ids = match parse_request_ids(&params.request_ids) {
         Ok(ids) => ids,
@@ -337,10 +379,11 @@ pub async fn billing(pool: &PgPool, params: &TraceBillingParams) -> axum::respon
             Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e),
         };
     let rows = if tenant_ids.is_empty() {
+        let (q_start, q_end) = tighten_window_from_uuidv7(&ids, win_start, win_end);
         sqlx::query_as::<_, TraceBillingRow>(build_trace_billing_sql(false))
             .bind(&ids)
-            .bind(win_start)
-            .bind(win_end)
+            .bind(q_start)
+            .bind(q_end)
             .fetch_all(pool)
             .await
     } else {

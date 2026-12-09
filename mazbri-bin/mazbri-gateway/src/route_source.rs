@@ -57,8 +57,6 @@ pub enum PreparedChannel {
         supplier_hash: Arc<str>,
         egress_json: Arc<str>,
         egress_hash: Arc<str>,
-        supplier_sync_key: Arc<str>,
-        egress_sync_key: Arc<str>,
     },
     Microservice {
         contract_id: Arc<str>,
@@ -104,12 +102,7 @@ fn sha256_hex(json: &str) -> Arc<str> {
 }
 
 #[must_use]
-pub fn prepare_channel(
-    channel_id: &str,
-    supplier_code: &str,
-    supplier_config: &Value,
-    channel_config: &Value,
-) -> PreparedChannel {
+pub fn prepare_channel(supplier_config: &Value, channel_config: &Value) -> PreparedChannel {
     let cfg = match SupplierConfig::deserialize(supplier_config) {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -155,8 +148,6 @@ pub fn prepare_channel(
             supplier_hash,
             egress_json: Arc::from(egress_json_str),
             egress_hash,
-            supplier_sync_key: Arc::from(format!("supplier:{supplier_code}")),
-            egress_sync_key: Arc::from(format!("egress:{channel_id}")),
         };
     }
 
@@ -351,12 +342,7 @@ fn build_route_map(rows: Vec<RouteSourceRow>) -> anyhow::Result<RouteMapPair> {
             None => RouteKey::product_default(row.product_id),
         };
         let rate_limit = ChannelRateLimitOverrides::from_channel_config(&row.channel_config);
-        let prepared = prepare_channel(
-            &row.channel_id,
-            &row.supplier_code,
-            &row.supplier_config,
-            &row.channel_config,
-        );
+        let prepared = prepare_channel(&row.supplier_config, &row.channel_config);
         let switch_condition = parse_switch_condition(&row.channel_id, row.switch_condition)?;
         routes.entry(key).or_default().push(CandidateChannel {
             channel_id: row.channel_id,
@@ -432,8 +418,6 @@ mod tests {
     #[test]
     fn prepare_channel_isolates_invalid_channel_without_failing_others() {
         let good = prepare_channel(
-            "ch-1",
-            "SUP-1",
             &json!({"upstream_type": "transparent"}),
             &json!({"egress": {"adapter": "http_json", "base_url": "https://api.example.com", "request": {"method": "POST", "path": "/v1", "body_encoding": "json"}}}),
         );
@@ -442,22 +426,16 @@ mod tests {
                 adapter,
                 egress_hash,
                 supplier_hash,
-                egress_sync_key,
-                supplier_sync_key,
                 ..
             } => {
                 assert_eq!(adapter.as_ref(), "http_json");
                 assert!(!egress_hash.is_empty());
                 assert!(!supplier_hash.is_empty());
-                assert_eq!(egress_sync_key.as_ref(), "egress:ch-1");
-                assert_eq!(supplier_sync_key.as_ref(), "supplier:SUP-1");
             }
             other => panic!("expected Transparent, got {other:?}"),
         }
 
         let bad = prepare_channel(
-            "ch-bad",
-            "SUP-BAD",
             &json!({"upstream_type": "microservice", "contract_id": "NO_SUCH_CONTRACT"}),
             &json!({}),
         );

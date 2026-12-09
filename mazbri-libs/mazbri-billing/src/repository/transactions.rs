@@ -1,8 +1,12 @@
 use super::PgBillingRepository;
 use crate::metrics::DeductionRecorder;
+use crate::rollup::{
+    USAGE_HOURLY_ROLLUP_WATERMARK, floor_utc_hour, floor_utc_minute, load_rollup_watermark,
+    minute_stats_shard, split_hourly_window,
+};
 use crate::service::UsageRecord;
 use crate::types::{AdjustmentDirection, RecordUsageOutcome};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use mazbri_core::CoreError;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
@@ -20,11 +24,21 @@ pub(crate) const BILL_USAGE_TOTALS_SQL: &str = "SELECT
    AND charge_status = 'charged'
    AND billable_amount > 0";
 
+pub(crate) const BILL_USAGE_TOTALS_ROLLUP_SQL: &str = "SELECT
+    COALESCE(SUM(billable_call_count), 0)::BIGINT as total_calls,
+    COALESCE(SUM(request_bytes + response_bytes), 0)::BIGINT as total_data_bytes,
+    COALESCE(SUM(revenue), 0) as base_amount
+ FROM usage_hourly_rollup
+ WHERE tenant_id = $1
+   AND bucket_hour >= $2
+   AND bucket_hour < $3
+   AND billable_call_count > 0";
+
 pub(crate) const BILL_SNAPSHOT_ITEMS_SQL: &str = "SELECT
     api_endpoint,
     COUNT(*) as quantity,
     COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
-    COALESCE(MIN(unit_price), 0) as unit_price,
+    MIN(unit_price) as unit_price,
     COALESCE(SUM(billable_amount), 0) as total
  FROM usage_records
  WHERE tenant_id = $1
@@ -32,6 +46,20 @@ pub(crate) const BILL_SNAPSHOT_ITEMS_SQL: &str = "SELECT
    AND recorded_at < $3
    AND charge_status = 'charged'
    AND billable_amount > 0
+ GROUP BY api_endpoint
+ ORDER BY total DESC, api_endpoint ASC";
+
+pub(crate) const BILL_SNAPSHOT_ITEMS_ROLLUP_SQL: &str = "SELECT
+    api_endpoint,
+    COALESCE(SUM(billable_call_count), 0)::BIGINT as quantity,
+    COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
+    MIN(min_unit_price) as unit_price,
+    COALESCE(SUM(revenue), 0) as total
+ FROM usage_hourly_rollup
+ WHERE tenant_id = $1
+   AND bucket_hour >= $2
+   AND bucket_hour < $3
+   AND billable_call_count > 0
  GROUP BY api_endpoint
  ORDER BY total DESC, api_endpoint ASC";
 
@@ -175,23 +203,68 @@ pub(crate) async fn deduct_balance(
     Ok(new_balance)
 }
 
+#[derive(Default)]
+struct BillItemAccum {
+    quantity: i64,
+    total_units: i64,
+    unit_price: Option<Decimal>,
+    total: Decimal,
+}
+
+impl BillItemAccum {
+    fn add_row(&mut self, row: &sqlx::postgres::PgRow) {
+        self.quantity += row.get::<i64, _>("quantity");
+        self.total_units += row.get::<i64, _>("total_units");
+        if let Some(p) = row.get::<Option<Decimal>, _>("unit_price") {
+            self.unit_price = Some(self.unit_price.map_or(p, |cur| cur.min(p)));
+        }
+        self.total += row.get::<Decimal, _>("total");
+    }
+}
+
 /// 统计账期内已入账且正金额的调用数、数据量与基础费用（左闭右开 `[period_start, period_end)`）。
+/// 整点覆盖段读取 `usage_hourly_rollup`，首尾 `<1h` 残差回读 `usage_records`。
 async fn usage_totals(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
 ) -> Result<(i64, i64, Decimal), CoreError> {
-    let usage_row = sqlx::query(BILL_USAGE_TOTALS_SQL)
-        .bind(tenant_id)
-        .bind(period_start)
-        .bind(period_end)
-        .fetch_one(&mut **tx)
+    let wm = load_rollup_watermark(&mut **tx, USAGE_HOURLY_ROLLUP_WATERMARK)
         .await
         .map_err(PgBillingRepository::map_error)?;
-    let total_calls: i64 = usage_row.get("total_calls");
-    let total_data_bytes: i64 = usage_row.get("total_data_bytes");
-    let base_amount: Decimal = usage_row.get("base_amount");
+    let split = split_hourly_window(period_start, period_end, wm);
+
+    let mut total_calls = 0i64;
+    let mut total_data_bytes = 0i64;
+    let mut base_amount = Decimal::ZERO;
+
+    if let Some((rs, re)) = split.rollup_range {
+        let row = sqlx::query(BILL_USAGE_TOTALS_ROLLUP_SQL)
+            .bind(tenant_id)
+            .bind(rs)
+            .bind(re)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(PgBillingRepository::map_error)?;
+        total_calls += row.get::<i64, _>("total_calls");
+        total_data_bytes += row.get::<i64, _>("total_data_bytes");
+        base_amount += row.get::<Decimal, _>("base_amount");
+    }
+
+    for (start, end) in split.residuals() {
+        let row = sqlx::query(BILL_USAGE_TOTALS_SQL)
+            .bind(tenant_id)
+            .bind(start)
+            .bind(end)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(PgBillingRepository::map_error)?;
+        total_calls += row.get::<i64, _>("total_calls");
+        total_data_bytes += row.get::<i64, _>("total_data_bytes");
+        base_amount += row.get::<Decimal, _>("base_amount");
+    }
+
     Ok((total_calls, total_data_bytes, base_amount))
 }
 
@@ -202,19 +275,49 @@ async fn snapshot_bill_items_in_tx(
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
 ) -> Result<(), CoreError> {
-    let rows = sqlx::query(BILL_SNAPSHOT_ITEMS_SQL)
-        .bind(tenant_id)
-        .bind(period_start)
-        .bind(period_end)
-        .fetch_all(&mut **tx)
+    let wm = load_rollup_watermark(&mut **tx, USAGE_HOURLY_ROLLUP_WATERMARK)
         .await
         .map_err(PgBillingRepository::map_error)?;
+    let split = split_hourly_window(period_start, period_end, wm);
+    let mut merged: HashMap<String, BillItemAccum> = HashMap::new();
+
+    if let Some((rs, re)) = split.rollup_range {
+        let rows = sqlx::query(BILL_SNAPSHOT_ITEMS_ROLLUP_SQL)
+            .bind(tenant_id)
+            .bind(rs)
+            .bind(re)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(PgBillingRepository::map_error)?;
+        for row in rows {
+            let endpoint: String = row.get("api_endpoint");
+            merged.entry(endpoint).or_default().add_row(&row);
+        }
+    }
+
+    for (start, end) in split.residuals() {
+        let rows = sqlx::query(BILL_SNAPSHOT_ITEMS_SQL)
+            .bind(tenant_id)
+            .bind(start)
+            .bind(end)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(PgBillingRepository::map_error)?;
+        for row in rows {
+            let endpoint: String = row.get("api_endpoint");
+            merged.entry(endpoint).or_default().add_row(&row);
+        }
+    }
+
+    let mut ordered: Vec<(String, BillItemAccum)> = merged.into_iter().collect();
+    ordered.sort_by(|(ep_a, a), (ep_b, b)| b.total.cmp(&a.total).then_with(|| ep_a.cmp(ep_b)));
+
     sqlx::query("DELETE FROM bill_items WHERE bill_id = $1")
         .bind(bill_id)
         .execute(&mut **tx)
         .await
         .map_err(PgBillingRepository::map_error)?;
-    for (index, row) in rows.into_iter().enumerate() {
+    for (index, (api_endpoint, acc)) in ordered.into_iter().enumerate() {
         sqlx::query(
             "INSERT INTO bill_items (
                 bill_id, item_key, description,
@@ -223,11 +326,11 @@ async fn snapshot_bill_items_in_tx(
         )
         .bind(bill_id)
         .bind(format!("item-{}", index + 1))
-        .bind(row.get::<String, _>("api_endpoint"))
-        .bind(row.get::<i64, _>("quantity"))
-        .bind(row.get::<i64, _>("total_units"))
-        .bind(row.get::<Decimal, _>("unit_price"))
-        .bind(row.get::<Decimal, _>("total"))
+        .bind(api_endpoint)
+        .bind(acc.quantity)
+        .bind(acc.total_units)
+        .bind(acc.unit_price.unwrap_or(Decimal::ZERO))
+        .bind(acc.total)
         .bind(serde_json::json!({ "source": "customer_usage" }))
         .execute(&mut **tx)
         .await
@@ -478,7 +581,9 @@ pub(crate) const DIRECT_CHARGE_LOCK_ACCOUNT_SQL: &str = "SELECT id, balance, cre
 pub(crate) const DIRECT_CHARGE_PREQUERY_USAGE_SQL: &str = "SELECT id, event_id, charge_status, \
      billable_amount \
      FROM usage_records \
-     WHERE recorded_at >= $2 AND recorded_at <= $3 AND event_id = ANY($1)";
+     WHERE recorded_at >= $2 AND recorded_at <= $3 \
+       AND event_id = ANY($1) \
+       AND event_id IS NOT NULL";
 
 pub(crate) const DIRECT_CHARGE_INSERT_USAGE_SQL: &str = r"INSERT INTO usage_records (
     tenant_id, account_id, api_endpoint, http_method, response_status,
@@ -505,7 +610,9 @@ FROM UNNEST(
     product_id, billing_code, event_id, request_id, recorded_at
 )
 ON CONFLICT (event_id, recorded_at) WHERE event_id IS NOT NULL DO NOTHING
-RETURNING id, event_id, billable_amount";
+RETURNING id, event_id, product_id, api_endpoint,
+          request_size, response_size, billing_service_duration_ms,
+          unit_price, billable_units, billable_amount, recorded_at";
 
 pub(crate) const DIRECT_CHARGE_UPDATE_EXISTING_USAGE_SQL: &str = r"UPDATE usage_records r
 SET charge_status = 'charged', charged_at = NOW()
@@ -515,7 +622,24 @@ WHERE r.id = u.rid
   AND r.recorded_at >= $3
   AND r.recorded_at <= $4
   AND r.charge_status IS DISTINCT FROM 'charged'
-RETURNING r.id, r.event_id, r.billable_amount";
+RETURNING r.id, r.event_id, r.product_id, r.api_endpoint,
+          r.request_size, r.response_size, r.billing_service_duration_ms,
+          r.unit_price, r.billable_units, r.billable_amount, r.recorded_at";
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct TransitionedUsageRow {
+    id: i64,
+    event_id: Option<Uuid>,
+    product_id: Option<String>,
+    api_endpoint: String,
+    request_size: i64,
+    response_size: i64,
+    billing_service_duration_ms: i32,
+    unit_price: Decimal,
+    billable_units: i64,
+    billable_amount: Decimal,
+    recorded_at: DateTime<Utc>,
+}
 
 /// Deduplicate by `event_id`, group by ascending `tenant_id`, and sort each tenant group by
 /// ascending `event_id` (eliminates cross-path unique index deadlocks and preserves `UUIDv7` order).
@@ -615,9 +739,39 @@ struct TenantSavepointCharge {
     tenant_id: Uuid,
     account_id: Uuid,
     balance: Decimal,
+    available: Decimal,
+    fast_path: bool,
     to_insert: Vec<(DirectChargeItem, DateTime<Utc>)>,
     to_update: Vec<(i64, DirectChargeItem, DateTime<Utc>, Decimal)>,
     bounds: (DateTime<Utc>, DateTime<Utc>),
+}
+
+enum SavepointChargeOutcome {
+    Committed(Vec<DirectChargeProcessed>),
+    InsufficientBalance {
+        required: Decimal,
+        already_charged: Vec<DirectChargeProcessed>,
+    },
+}
+
+fn record_insufficient_balance_metrics(required: Decimal) {
+    DeductionRecorder::new(required).record_insufficient();
+    crate::metrics::BILLING_CHARGE_BATCH_TOTAL
+        .with_label_values(&["insufficient"])
+        .inc();
+    crate::metrics::record_charge_failure(crate::metrics::ChargeFailureReason::InsufficientBalance);
+}
+
+async fn rollback_tenant_savepoint(tx: &mut Transaction<'_, Postgres>) -> Result<(), CoreError> {
+    sqlx::raw_sql("ROLLBACK TO SAVEPOINT tenant_charge")
+        .execute(&mut **tx)
+        .await
+        .map_err(PgBillingRepository::map_error)?;
+    sqlx::raw_sql("RELEASE SAVEPOINT tenant_charge")
+        .execute(&mut **tx)
+        .await
+        .map_err(PgBillingRepository::map_error)?;
+    Ok(())
 }
 
 async fn run_tenant_savepoint_direct_charge(
@@ -625,52 +779,142 @@ async fn run_tenant_savepoint_direct_charge(
     plan: TenantSavepointCharge,
     outcome: &mut DirectChargeBatchOutcome,
 ) -> Result<(), CoreError> {
-    let TenantSavepointCharge {
-        tenant_id,
-        account_id,
-        balance,
-        to_insert,
-        to_update,
-        bounds,
-    } = plan;
     sqlx::raw_sql("SAVEPOINT tenant_charge")
         .execute(&mut **tx)
         .await
         .map_err(PgBillingRepository::map_error)?;
 
-    match execute_tenant_direct_charge_savepoint(
-        tx, tenant_id, account_id, balance, &to_insert, &to_update, bounds,
-    )
-    .await
-    {
-        Ok(processed) => {
+    match execute_tenant_direct_charge_savepoint(tx, &plan).await {
+        Ok(SavepointChargeOutcome::Committed(processed)) => {
             sqlx::raw_sql("RELEASE SAVEPOINT tenant_charge")
                 .execute(&mut **tx)
                 .await
                 .map_err(PgBillingRepository::map_error)?;
             outcome.processed.extend(processed);
         }
+        Ok(SavepointChargeOutcome::InsufficientBalance {
+            required,
+            already_charged,
+        }) => {
+            rollback_tenant_savepoint(tx).await?;
+            record_insufficient_balance_metrics(required);
+            let already_ids: HashSet<Uuid> = already_charged.iter().map(|p| p.event_id).collect();
+            outcome.processed.extend(already_charged);
+            let reason = DirectChargeFallbackReason::InsufficientBalance {
+                required,
+                available: plan.available,
+                account_id: plan.account_id,
+            };
+            let remaining_insert: Vec<_> = plan
+                .to_insert
+                .into_iter()
+                .filter(|(i, _)| !already_ids.contains(&i.event_id))
+                .collect();
+            let remaining_update: Vec<_> = plan
+                .to_update
+                .into_iter()
+                .filter(|(_, i, _, _)| !already_ids.contains(&i.event_id))
+                .collect();
+            push_pending_fallbacks(outcome, remaining_insert, remaining_update, &reason);
+        }
         Err(err) => {
-            sqlx::raw_sql("ROLLBACK TO SAVEPOINT tenant_charge")
-                .execute(&mut **tx)
-                .await
-                .map_err(PgBillingRepository::map_error)?;
-            sqlx::raw_sql("RELEASE SAVEPOINT tenant_charge")
-                .execute(&mut **tx)
-                .await
-                .map_err(PgBillingRepository::map_error)?;
+            rollback_tenant_savepoint(tx).await?;
             crate::metrics::BILLING_CHARGE_BATCH_TOTAL
                 .with_label_values(&["failed"])
                 .inc();
             crate::metrics::record_charge_failure(crate::metrics::ChargeFailureReason::Database);
             let reason = DirectChargeFallbackReason::Database {
                 message: err.to_string(),
-                account_id: Some(account_id),
+                account_id: Some(plan.account_id),
             };
-            push_pending_fallbacks(outcome, to_insert, to_update, &reason);
+            push_pending_fallbacks(outcome, plan.to_insert, plan.to_update, &reason);
         }
     }
     Ok(())
+}
+
+struct SlowPathContext {
+    tenant_id: Uuid,
+    account_id: Uuid,
+    balance: Decimal,
+    available: Decimal,
+    bounds: (DateTime<Utc>, DateTime<Utc>),
+}
+
+async fn direct_charge_slow_path_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: SlowPathContext,
+    group: Vec<DirectChargeItem>,
+    recorded_ats: Vec<DateTime<Utc>>,
+    outcome: &mut DirectChargeBatchOutcome,
+) -> Result<(), CoreError> {
+    let event_ids: Vec<Uuid> = group.iter().map(|i| i.event_id).collect();
+    let existing =
+        prequery_existing_usage_in_tx(tx, &event_ids, ctx.bounds.0, ctx.bounds.1).await?;
+    let mut to_insert: Vec<(DirectChargeItem, DateTime<Utc>)> = Vec::new();
+    let mut to_update: Vec<(i64, DirectChargeItem, DateTime<Utc>, Decimal)> = Vec::new();
+
+    for (item, rec_at) in group.into_iter().zip(recorded_ats) {
+        if let Some(ex) = existing.get(&item.event_id) {
+            if ex.charge_status.as_deref() == Some("charged") {
+                outcome.processed.push(DirectChargeProcessed {
+                    event_id: item.event_id,
+                    usage_record_id: ex.id,
+                    transaction_id: None,
+                    charged_amount: ex.billable_amount,
+                    balance_after: ctx.balance,
+                    newly_charged: false,
+                    fallback_enqueued_at: item.fallback_enqueued_at,
+                });
+            } else {
+                to_update.push((ex.id, item, rec_at, ex.billable_amount));
+            }
+        } else {
+            to_insert.push((item, rec_at));
+        }
+    }
+
+    if to_insert.is_empty() && to_update.is_empty() {
+        return Ok(());
+    }
+
+    let requested_total: Decimal = to_insert
+        .iter()
+        .filter(|(i, _)| i.billable_amount > Decimal::ZERO)
+        .map(|(i, _)| i.billable_amount)
+        .chain(
+            to_update
+                .iter()
+                .filter(|(_, _, _, amt)| *amt > Decimal::ZERO)
+                .map(|(_, _, _, amt)| *amt),
+        )
+        .sum();
+    if requested_total > Decimal::ZERO && ctx.available < requested_total {
+        record_insufficient_balance_metrics(requested_total);
+        let reason = DirectChargeFallbackReason::InsufficientBalance {
+            required: requested_total,
+            available: ctx.available,
+            account_id: ctx.account_id,
+        };
+        push_pending_fallbacks(outcome, to_insert, to_update, &reason);
+        return Ok(());
+    }
+
+    run_tenant_savepoint_direct_charge(
+        tx,
+        TenantSavepointCharge {
+            tenant_id: ctx.tenant_id,
+            account_id: ctx.account_id,
+            balance: ctx.balance,
+            available: ctx.available,
+            fast_path: false,
+            to_insert,
+            to_update,
+            bounds: ctx.bounds,
+        },
+        outcome,
+    )
+    .await
 }
 
 async fn direct_charge_single_tenant_group_in_tx(
@@ -700,82 +944,51 @@ async fn direct_charge_single_tenant_group_in_tx(
     let account_id: Uuid = account_row.get("id");
     let balance: Decimal = account_row.get("balance");
     let credit_limit: Decimal = account_row.get("credit_limit");
+    let available = balance + credit_limit;
 
-    let event_ids: Vec<Uuid> = group.iter().map(|i| i.event_id).collect();
     let recorded_ats: Vec<DateTime<Utc>> = group
         .iter()
         .map(|i| super::queries::deterministic_recorded_at(i.event_id))
         .collect();
     let min_ts = *recorded_ats.iter().min().expect("non-empty group");
     let max_ts = *recorded_ats.iter().max().expect("non-empty group");
-
-    let existing = prequery_existing_usage_in_tx(tx, &event_ids, min_ts, max_ts).await?;
-    let mut to_insert: Vec<(DirectChargeItem, DateTime<Utc>)> = Vec::new();
-    let mut to_update: Vec<(i64, DirectChargeItem, DateTime<Utc>, Decimal)> = Vec::new();
-
-    for (item, rec_at) in group.into_iter().zip(recorded_ats) {
-        if let Some(ex) = existing.get(&item.event_id) {
-            if ex.charge_status.as_deref() == Some("charged") {
-                outcome.processed.push(DirectChargeProcessed {
-                    event_id: item.event_id,
-                    usage_record_id: ex.id,
-                    transaction_id: None,
-                    charged_amount: ex.billable_amount,
-                    balance_after: balance,
-                    newly_charged: false,
-                    fallback_enqueued_at: item.fallback_enqueued_at,
-                });
-            } else {
-                to_update.push((ex.id, item, rec_at, ex.billable_amount));
-            }
-        } else {
-            to_insert.push((item, rec_at));
-        }
-    }
-
-    if to_insert.is_empty() && to_update.is_empty() {
-        return Ok(());
-    }
-
-    let requested_total: Decimal = to_insert
+    let raw_group_total: Decimal = group
         .iter()
-        .filter(|(i, _)| i.billable_amount > Decimal::ZERO)
-        .map(|(i, _)| i.billable_amount)
-        .chain(
-            to_update
-                .iter()
-                .filter(|(_, _, _, amt)| *amt > Decimal::ZERO)
-                .map(|(_, _, _, amt)| *amt),
-        )
+        .filter(|i| i.billable_amount > Decimal::ZERO)
+        .map(|i| i.billable_amount)
         .sum();
-    let available = balance + credit_limit;
-    if requested_total > Decimal::ZERO && available < requested_total {
-        DeductionRecorder::new(requested_total).record_insufficient();
-        crate::metrics::BILLING_CHARGE_BATCH_TOTAL
-            .with_label_values(&["insufficient"])
-            .inc();
-        crate::metrics::record_charge_failure(
-            crate::metrics::ChargeFailureReason::InsufficientBalance,
-        );
-        let reason = DirectChargeFallbackReason::InsufficientBalance {
-            required: requested_total,
-            available,
-            account_id,
-        };
-        push_pending_fallbacks(outcome, to_insert, to_update, &reason);
-        return Ok(());
+
+    if raw_group_total <= Decimal::ZERO || available >= raw_group_total {
+        let to_insert: Vec<(DirectChargeItem, DateTime<Utc>)> =
+            group.into_iter().zip(recorded_ats).collect();
+        return run_tenant_savepoint_direct_charge(
+            tx,
+            TenantSavepointCharge {
+                tenant_id,
+                account_id,
+                balance,
+                available,
+                fast_path: true,
+                to_insert,
+                to_update: Vec::new(),
+                bounds: (min_ts, max_ts),
+            },
+            outcome,
+        )
+        .await;
     }
 
-    run_tenant_savepoint_direct_charge(
+    direct_charge_slow_path_in_tx(
         tx,
-        TenantSavepointCharge {
+        SlowPathContext {
             tenant_id,
             account_id,
             balance,
-            to_insert,
-            to_update,
+            available,
             bounds: (min_ts, max_ts),
         },
+        group,
+        recorded_ats,
         outcome,
     )
     .await
@@ -785,7 +998,7 @@ async fn insert_direct_usage_rows_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
     to_insert: &[(DirectChargeItem, DateTime<Utc>)],
-) -> Result<Vec<(i64, Uuid, Decimal)>, CoreError> {
+) -> Result<Vec<TransitionedUsageRow>, CoreError> {
     if to_insert.is_empty() {
         return Ok(Vec::new());
     }
@@ -848,105 +1061,429 @@ async fn insert_direct_usage_rows_in_tx(
         .map_err(PgBillingRepository::map_error)
 }
 
-async fn execute_tenant_direct_charge_savepoint(
+#[derive(Default)]
+struct HourlyRollupDelta {
+    usage_total_count: i64,
+    charged_total_count: i64,
+    billable_call_count: i64,
+    billable_units: i64,
+    request_bytes: i64,
+    response_bytes: i64,
+    duration_ms: i64,
+    revenue: Decimal,
+    min_unit_price: Option<Decimal>,
+}
+
+impl HourlyRollupDelta {
+    fn accumulate(&mut self, row: &TransitionedUsageRow, is_newly_inserted: bool) {
+        if is_newly_inserted {
+            self.usage_total_count += 1;
+        }
+        self.charged_total_count += 1;
+        if row.billable_amount > Decimal::ZERO {
+            self.billable_call_count += 1;
+            self.billable_units += row.billable_units;
+            self.request_bytes += row.request_size;
+            self.response_bytes += row.response_size;
+            self.duration_ms += i64::from(row.billing_service_duration_ms);
+            self.revenue += row.billable_amount;
+            self.min_unit_price = Some(
+                self.min_unit_price
+                    .map_or(row.unit_price, |cur| cur.min(row.unit_price)),
+            );
+        }
+    }
+}
+
+async fn upsert_usage_hourly_rollup_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
-    account_id: Uuid,
-    current_balance: Decimal,
-    to_insert: &[(DirectChargeItem, DateTime<Utc>)],
-    to_update: &[(i64, DirectChargeItem, DateTime<Utc>, Decimal)],
-    (min_ts, max_ts): (DateTime<Utc>, DateTime<Utc>),
-) -> Result<Vec<DirectChargeProcessed>, CoreError> {
-    let mut transitioned: HashMap<Uuid, (i64, Decimal)> =
-        HashMap::with_capacity(to_insert.len() + to_update.len());
-    for (rid, ev, amt) in insert_direct_usage_rows_in_tx(tx, account_id, to_insert).await? {
-        transitioned.insert(ev, (rid, amt));
+    newly_inserted_rows: &[TransitionedUsageRow],
+    updated_existing_rows: &[TransitionedUsageRow],
+) -> Result<(), CoreError> {
+    if newly_inserted_rows.is_empty() && updated_existing_rows.is_empty() {
+        return Ok(());
     }
-    if !to_update.is_empty() {
-        let rids: Vec<i64> = to_update.iter().map(|(rid, _, _, _)| *rid).collect();
-        let rec_ats: Vec<DateTime<Utc>> = to_update.iter().map(|(_, _, ts, _)| *ts).collect();
-        let updated_rows: Vec<(i64, Option<Uuid>, Decimal)> =
-            sqlx::query_as(DIRECT_CHARGE_UPDATE_EXISTING_USAGE_SQL)
-                .bind(&rids)
-                .bind(&rec_ats)
-                .bind(min_ts)
-                .bind(max_ts)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(PgBillingRepository::map_error)?;
-        for (rid, ev_opt, amt) in updated_rows {
-            if let Some(ev) = ev_opt {
-                transitioned.insert(ev, (rid, amt));
+    let mut by_key: BTreeMap<(DateTime<Utc>, &str, &str), HourlyRollupDelta> = BTreeMap::new();
+    for row in newly_inserted_rows {
+        let key = (
+            floor_utc_hour(row.recorded_at),
+            row.product_id.as_deref().unwrap_or(""),
+            row.api_endpoint.as_str(),
+        );
+        by_key.entry(key).or_default().accumulate(row, true);
+    }
+    for row in updated_existing_rows {
+        let key = (
+            floor_utc_hour(row.recorded_at),
+            row.product_id.as_deref().unwrap_or(""),
+            row.api_endpoint.as_str(),
+        );
+        by_key.entry(key).or_default().accumulate(row, false);
+    }
+
+    let n = by_key.len();
+    let mut bucket_hours = Vec::with_capacity(n);
+    let mut product_ids = Vec::with_capacity(n);
+    let mut api_endpoints = Vec::with_capacity(n);
+    let mut usage_totals = Vec::with_capacity(n);
+    let mut charged_totals = Vec::with_capacity(n);
+    let mut billable_calls = Vec::with_capacity(n);
+    let mut billable_units = Vec::with_capacity(n);
+    let mut request_bytes = Vec::with_capacity(n);
+    let mut response_bytes = Vec::with_capacity(n);
+    let mut duration_ms = Vec::with_capacity(n);
+    let mut revenues = Vec::with_capacity(n);
+    let mut min_prices = Vec::with_capacity(n);
+
+    for ((bucket_hour, product_id, api_endpoint), d) in by_key {
+        bucket_hours.push(bucket_hour);
+        product_ids.push(product_id);
+        api_endpoints.push(api_endpoint);
+        usage_totals.push(d.usage_total_count);
+        charged_totals.push(d.charged_total_count);
+        billable_calls.push(d.billable_call_count);
+        billable_units.push(d.billable_units);
+        request_bytes.push(d.request_bytes);
+        response_bytes.push(d.response_bytes);
+        duration_ms.push(d.duration_ms);
+        revenues.push(d.revenue);
+        min_prices.push(d.min_unit_price);
+    }
+
+    sqlx::query(
+        r"INSERT INTO mazbri_billing.usage_hourly_rollup (
+            bucket_hour, tenant_id, product_id, api_endpoint,
+            usage_total_count, charged_total_count, billable_call_count, billable_units,
+            request_bytes, response_bytes, duration_ms, revenue, min_unit_price, updated_at
+        )
+        SELECT u.bucket_hour, $1, u.product_id, u.api_endpoint,
+               u.usage_total, u.charged_total, u.billable_calls, u.units,
+               u.req_bytes, u.resp_bytes, u.dur_ms, u.rev, u.min_price, NOW()
+        FROM UNNEST(
+            $2::timestamptz[], $3::varchar[], $4::varchar[],
+            $5::bigint[], $6::bigint[], $7::bigint[], $8::bigint[],
+            $9::bigint[], $10::bigint[], $11::bigint[], $12::numeric[], $13::numeric[]
+        ) AS u(
+            bucket_hour, product_id, api_endpoint,
+            usage_total, charged_total, billable_calls, units,
+            req_bytes, resp_bytes, dur_ms, rev, min_price
+        )
+        ON CONFLICT (bucket_hour, tenant_id, product_id, api_endpoint) DO UPDATE SET
+            usage_total_count   = usage_hourly_rollup.usage_total_count   + EXCLUDED.usage_total_count,
+            charged_total_count = usage_hourly_rollup.charged_total_count + EXCLUDED.charged_total_count,
+            billable_call_count = usage_hourly_rollup.billable_call_count + EXCLUDED.billable_call_count,
+            billable_units      = usage_hourly_rollup.billable_units      + EXCLUDED.billable_units,
+            request_bytes       = usage_hourly_rollup.request_bytes       + EXCLUDED.request_bytes,
+            response_bytes      = usage_hourly_rollup.response_bytes      + EXCLUDED.response_bytes,
+            duration_ms         = usage_hourly_rollup.duration_ms         + EXCLUDED.duration_ms,
+            revenue             = usage_hourly_rollup.revenue             + EXCLUDED.revenue,
+            min_unit_price      = CASE
+                WHEN usage_hourly_rollup.min_unit_price IS NULL THEN EXCLUDED.min_unit_price
+                WHEN EXCLUDED.min_unit_price IS NULL THEN usage_hourly_rollup.min_unit_price
+                ELSE LEAST(usage_hourly_rollup.min_unit_price, EXCLUDED.min_unit_price)
+            END,
+            updated_at          = NOW()",
+    )
+    .bind(tenant_id)
+    .bind(&bucket_hours)
+    .bind(&product_ids)
+    .bind(&api_endpoints)
+    .bind(&usage_totals)
+    .bind(&charged_totals)
+    .bind(&billable_calls)
+    .bind(&billable_units)
+    .bind(&request_bytes)
+    .bind(&response_bytes)
+    .bind(&duration_ms)
+    .bind(&revenues)
+    .bind(&min_prices)
+    .execute(&mut **tx)
+    .await
+    .map_err(PgBillingRepository::map_error)?;
+    Ok(())
+}
+
+async fn upsert_daily_revenue_cost_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    positive_rows: &[&TransitionedUsageRow],
+) -> Result<(), CoreError> {
+    if positive_rows.is_empty() {
+        return Ok(());
+    }
+    let mut by_key: BTreeMap<(NaiveDate, &str), Decimal> = BTreeMap::new();
+    for row in positive_rows {
+        let day = (row.recorded_at + chrono::Duration::hours(8)).date_naive();
+        let product_id = row.product_id.as_deref().unwrap_or("");
+        *by_key.entry((day, product_id)).or_insert(Decimal::ZERO) += row.billable_amount;
+    }
+
+    let n = by_key.len();
+    let mut days = Vec::with_capacity(n);
+    let mut product_ids = Vec::with_capacity(n);
+    let mut revenues = Vec::with_capacity(n);
+    for ((day, product_id), rev) in by_key {
+        days.push(day);
+        product_ids.push(product_id);
+        revenues.push(rev);
+    }
+
+    sqlx::query(
+        r"INSERT INTO mazbri_billing.daily_revenue_cost
+            (day, tenant_id, product_id, supplier_code, revenue, cost, has_cost, updated_at)
+        SELECT u.day, $1, u.product_id, '', u.rev, 0::numeric(18, 6), false, NOW()
+        FROM UNNEST($2::date[], $3::varchar[], $4::numeric[]) AS u(day, product_id, rev)
+        ON CONFLICT (day, tenant_id, product_id, supplier_code) DO UPDATE SET
+            revenue = daily_revenue_cost.revenue + EXCLUDED.revenue,
+            updated_at = NOW()",
+    )
+    .bind(tenant_id)
+    .bind(&days)
+    .bind(&product_ids)
+    .bind(&revenues)
+    .execute(&mut **tx)
+    .await
+    .map_err(PgBillingRepository::map_error)?;
+    Ok(())
+}
+
+async fn upsert_pipeline_minute_stats_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    newly_inserted_rows: &[TransitionedUsageRow],
+    ledger_charge_count: usize,
+) -> Result<(), CoreError> {
+    if newly_inserted_rows.is_empty() && ledger_charge_count == 0 {
+        return Ok(());
+    }
+    let shard = minute_stats_shard(tenant_id);
+    let mut usage_by_min: BTreeMap<DateTime<Utc>, i64> = BTreeMap::new();
+    for row in newly_inserted_rows {
+        *usage_by_min
+            .entry(floor_utc_minute(row.recorded_at))
+            .or_insert(0) += 1;
+    }
+    let buckets: Vec<DateTime<Utc>> = usage_by_min.keys().copied().collect();
+    let counts: Vec<i64> = usage_by_min.values().copied().collect();
+    let ledger_cnt = i64::try_from(ledger_charge_count).unwrap_or(i64::MAX);
+
+    sqlx::query(
+        r"WITH deltas AS (
+            SELECT u.bucket_1m, u.usage_cnt, 0::bigint AS ledger_cnt
+            FROM UNNEST($2::timestamptz[], $3::bigint[]) AS u(bucket_1m, usage_cnt)
+            UNION ALL
+            SELECT date_trunc('minute', NOW()) AS bucket_1m, 0::bigint AS usage_cnt, $4::bigint AS ledger_cnt
+            WHERE $4 > 0
+        ),
+        merged AS (
+            SELECT bucket_1m, SUM(usage_cnt)::bigint AS usage_cnt, SUM(ledger_cnt)::bigint AS ledger_cnt
+            FROM deltas
+            GROUP BY bucket_1m
+            ORDER BY bucket_1m ASC
+        )
+        INSERT INTO mazbri_billing.billing_pipeline_minute_stats
+            (bucket_1m, shard, usage_count, ledger_charge_count)
+        SELECT bucket_1m, $1, usage_cnt, ledger_cnt
+        FROM merged
+        ON CONFLICT (bucket_1m, shard) DO UPDATE SET
+            usage_count = billing_pipeline_minute_stats.usage_count + EXCLUDED.usage_count,
+            ledger_charge_count = billing_pipeline_minute_stats.ledger_charge_count + EXCLUDED.ledger_charge_count",
+    )
+    .bind(shard)
+    .bind(&buckets)
+    .bind(&counts)
+    .bind(ledger_cnt)
+    .execute(&mut **tx)
+    .await
+    .map_err(PgBillingRepository::map_error)?;
+    Ok(())
+}
+
+async fn resolve_fast_path_conflicts_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    plan: &TenantSavepointCharge,
+    inserted_ids: &HashSet<Uuid>,
+) -> Result<(Vec<DirectChargeProcessed>, Vec<(i64, DateTime<Utc>)>), CoreError> {
+    let missing: Vec<&(DirectChargeItem, DateTime<Utc>)> = plan
+        .to_insert
+        .iter()
+        .filter(|(item, _)| !inserted_ids.contains(&item.event_id))
+        .collect();
+    if missing.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let missing_ids: Vec<Uuid> = missing.iter().map(|(i, _)| i.event_id).collect();
+    let existing =
+        prequery_existing_usage_in_tx(tx, &missing_ids, plan.bounds.0, plan.bounds.1).await?;
+    let mut already_charged = Vec::new();
+    let mut extra_updates = Vec::new();
+    for (item, rec_at) in missing {
+        if let Some(ex) = existing.get(&item.event_id) {
+            if ex.charge_status.as_deref() == Some("charged") {
+                already_charged.push(DirectChargeProcessed {
+                    event_id: item.event_id,
+                    usage_record_id: ex.id,
+                    transaction_id: None,
+                    charged_amount: ex.billable_amount,
+                    balance_after: plan.balance,
+                    newly_charged: false,
+                    fallback_enqueued_at: item.fallback_enqueued_at,
+                });
+            } else {
+                extra_updates.push((ex.id, *rec_at));
             }
         }
     }
+    Ok((already_charged, extra_updates))
+}
 
-    let mut ordered_items: Vec<(&DirectChargeItem, i64, Decimal)> =
-        Vec::with_capacity(transitioned.len());
-    for (item, _) in to_insert {
-        if let Some(&(rid, amt)) = transitioned.get(&item.event_id) {
-            ordered_items.push((item, rid, amt));
-        }
+async fn debit_and_record_batch_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    plan: &TenantSavepointCharge,
+    actual_total: Decimal,
+    positive_rows: &[&TransitionedUsageRow],
+) -> Result<(Option<Uuid>, Decimal), CoreError> {
+    if actual_total <= Decimal::ZERO {
+        return Ok((None, plan.balance));
     }
-    for (_, item, _, _) in to_update {
-        if let Some(&(rid, amt)) = transitioned.get(&item.event_id) {
-            ordered_items.push((item, rid, amt));
-        }
+    let (balance_before_batch, balance_after_final) =
+        debit_balance(tx, plan.tenant_id, actual_total).await?;
+    let tx_id = insert_batch_charge_rows(
+        tx,
+        plan.tenant_id,
+        plan.account_id,
+        balance_before_batch,
+        balance_after_final,
+        positive_rows,
+    )
+    .await?;
+    let recorder = DeductionRecorder::new(actual_total);
+    for _ in 0..positive_rows.len() {
+        recorder.record_success();
     }
-    ordered_items.sort_by_key(|(item, _, _)| item.event_id);
+    crate::metrics::BILLING_CHARGE_BATCH_TOTAL
+        .with_label_values(&["success"])
+        .inc();
+    crate::metrics::BILLING_CHARGE_BATCH_ITEMS
+        .with_label_values(&["success"])
+        .inc_by(mazbri_core::num::usize_to_f64(positive_rows.len()));
+    Ok((tx_id, balance_after_final))
+}
 
-    let positive_rows: Vec<(&DirectChargeItem, i64, Decimal)> = ordered_items
+async fn execute_tenant_direct_charge_savepoint(
+    tx: &mut Transaction<'_, Postgres>,
+    plan: &TenantSavepointCharge,
+) -> Result<SavepointChargeOutcome, CoreError> {
+    let newly_inserted_rows =
+        insert_direct_usage_rows_in_tx(tx, plan.account_id, &plan.to_insert).await?;
+
+    let mut already_charged = Vec::new();
+    let mut update_pairs: Vec<(i64, DateTime<Utc>)> = plan
+        .to_update
         .iter()
-        .copied()
-        .filter(|(_, _, amt)| *amt > Decimal::ZERO)
+        .map(|(rid, _, ts, _)| (*rid, *ts))
         .collect();
-    let actual_total: Decimal = positive_rows.iter().map(|(_, _, amt)| *amt).sum();
 
-    let (batch_tx_id, final_balance) = if actual_total > Decimal::ZERO {
-        let (balance_before_batch, balance_after_final) =
-            debit_balance(tx, tenant_id, actual_total).await?;
-        let plan_inputs: Vec<(Uuid, i64, Decimal)> = positive_rows
+    if plan.fast_path && newly_inserted_rows.len() < plan.to_insert.len() {
+        let inserted_ids: HashSet<Uuid> = newly_inserted_rows
             .iter()
-            .map(|(item, rid, amt)| (item.event_id, *rid, *amt))
+            .filter_map(|r| r.event_id)
             .collect();
-        let event_ids: Vec<Uuid> = positive_rows
-            .iter()
-            .map(|(item, _, _)| item.event_id)
-            .collect();
-        let (plan, cursor) = plan_batch_charges(balance_before_batch, &plan_inputs, Uuid::now_v7);
-        if cursor != balance_after_final {
-            return Err(CoreError::Validation(format!(
-                "batch balance cursor mismatch: cursor {cursor} != db {balance_after_final}"
-            )));
-        }
-        let tx_id = insert_batch_charge_rows(tx, tenant_id, account_id, &plan, &event_ids).await?;
-        let recorder = DeductionRecorder::new(actual_total);
-        for _ in 0..positive_rows.len() {
-            recorder.record_success();
-        }
-        crate::metrics::BILLING_CHARGE_BATCH_TOTAL
-            .with_label_values(&["success"])
-            .inc();
-        crate::metrics::BILLING_CHARGE_BATCH_ITEMS
-            .with_label_values(&["success"])
-            .inc_by(mazbri_core::num::usize_to_f64(positive_rows.len()));
-        (tx_id, balance_after_final)
+        let (charged_dups, extra_updates) =
+            resolve_fast_path_conflicts_in_tx(tx, plan, &inserted_ids).await?;
+        already_charged = charged_dups;
+        update_pairs.extend(extra_updates);
+    }
+
+    let updated_existing_rows: Vec<TransitionedUsageRow> = if update_pairs.is_empty() {
+        Vec::new()
     } else {
-        (None, current_balance)
+        let rids: Vec<i64> = update_pairs.iter().map(|(rid, _)| *rid).collect();
+        let rec_ats: Vec<DateTime<Utc>> = update_pairs.iter().map(|(_, ts)| *ts).collect();
+        sqlx::query_as(DIRECT_CHARGE_UPDATE_EXISTING_USAGE_SQL)
+            .bind(&rids)
+            .bind(&rec_ats)
+            .bind(plan.bounds.0)
+            .bind(plan.bounds.1)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(PgBillingRepository::map_error)?
     };
 
-    Ok(ordered_items
-        .into_iter()
-        .map(|(item, rid, amt)| DirectChargeProcessed {
-            event_id: item.event_id,
-            usage_record_id: rid,
-            transaction_id: (amt > Decimal::ZERO).then_some(batch_tx_id).flatten(),
-            charged_amount: amt,
+    let mut transitioned_rows: Vec<&TransitionedUsageRow> =
+        Vec::with_capacity(newly_inserted_rows.len() + updated_existing_rows.len());
+    transitioned_rows.extend(newly_inserted_rows.iter());
+    transitioned_rows.extend(updated_existing_rows.iter());
+    transitioned_rows.sort_by_key(|r| r.event_id);
+
+    let positive_rows: Vec<&TransitionedUsageRow> = transitioned_rows
+        .iter()
+        .copied()
+        .filter(|r| r.billable_amount > Decimal::ZERO)
+        .collect();
+    let actual_total: Decimal = positive_rows.iter().map(|r| r.billable_amount).sum();
+
+    if actual_total > Decimal::ZERO && plan.available < actual_total {
+        return Ok(SavepointChargeOutcome::InsufficientBalance {
+            required: actual_total,
+            already_charged,
+        });
+    }
+
+    let (batch_tx_id, final_balance) =
+        debit_and_record_batch_in_tx(tx, plan, actual_total, &positive_rows).await?;
+
+    upsert_usage_hourly_rollup_in_tx(
+        tx,
+        plan.tenant_id,
+        &newly_inserted_rows,
+        &updated_existing_rows,
+    )
+    .await?;
+    upsert_daily_revenue_cost_in_tx(tx, plan.tenant_id, &positive_rows).await?;
+    upsert_pipeline_minute_stats_in_tx(
+        tx,
+        plan.tenant_id,
+        &newly_inserted_rows,
+        positive_rows.len(),
+    )
+    .await?;
+
+    let fallback_ts_by_event: HashMap<Uuid, DateTime<Utc>> = plan
+        .to_insert
+        .iter()
+        .map(|(i, _)| (i.event_id, i.fallback_enqueued_at))
+        .chain(
+            plan.to_update
+                .iter()
+                .map(|(_, i, _, _)| (i.event_id, i.fallback_enqueued_at)),
+        )
+        .collect();
+
+    let mut processed = already_charged;
+    processed.reserve(transitioned_rows.len());
+    for row in transitioned_rows {
+        let Some(event_id) = row.event_id else {
+            continue;
+        };
+        let fallback_enqueued_at = fallback_ts_by_event
+            .get(&event_id)
+            .copied()
+            .unwrap_or(row.recorded_at);
+        processed.push(DirectChargeProcessed {
+            event_id,
+            usage_record_id: row.id,
+            transaction_id: (row.billable_amount > Decimal::ZERO)
+                .then_some(batch_tx_id)
+                .flatten(),
+            charged_amount: row.billable_amount,
             balance_after: final_balance,
-            newly_charged: amt > Decimal::ZERO,
-            fallback_enqueued_at: item.fallback_enqueued_at,
-        })
-        .collect())
+            newly_charged: row.billable_amount > Decimal::ZERO,
+            fallback_enqueued_at,
+        });
+    }
+    Ok(SavepointChargeOutcome::Committed(processed))
 }
 
 pub(crate) async fn record_usage_and_charge(
@@ -1054,73 +1591,75 @@ pub(crate) async fn record_usage_and_charge(
     })
 }
 
-/// One planned charge line inside a tenant batch (pure, computed before balance cursor commit).
+/// One micro-batch ledger entry grouped by `(batch transaction, product_id)` with closed balance chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PlannedCharge {
-    pub queue_id: Uuid,
-    pub usage_record_id: i64,
+pub(crate) struct PlannedLedgerGroup<'a> {
+    pub product_id: &'a str,
+    pub item_count: i32,
     pub amount: Decimal,
     pub balance_before: Decimal,
     pub balance_after: Decimal,
-    /// `None` for zero amounts: only queue/usage status is updated.
-    pub transaction_id: Option<Uuid>,
 }
 
-/// Walks the balance cursor in input order over fenced, uncharged items.
-pub(crate) fn plan_batch_charges(
+/// Group positive charges by ascending `product_id` and walk a contiguous balance cursor.
+pub(crate) fn plan_microbatch_ledger_rows<'a>(
     balance_before_batch: Decimal,
-    items: &[(Uuid, i64, Decimal)],
-    mut new_id: impl FnMut() -> Uuid,
-) -> (Vec<PlannedCharge>, Decimal) {
-    let mut cursor = balance_before_batch;
-    let mut out = Vec::with_capacity(items.len());
-    for &(queue_id, usage_record_id, amount) in items {
+    items: &[(&'a str, Decimal)],
+) -> (Vec<PlannedLedgerGroup<'a>>, Decimal) {
+    let mut by_product: BTreeMap<&'a str, (i32, Decimal)> = BTreeMap::new();
+    for &(product_id, amount) in items {
         if amount <= Decimal::ZERO {
-            out.push(PlannedCharge {
-                queue_id,
-                usage_record_id,
-                amount,
-                balance_before: cursor,
-                balance_after: cursor,
-                transaction_id: None,
-            });
             continue;
         }
-        let before = cursor;
+        let entry = by_product
+            .entry(product_id)
+            .or_insert((0i32, Decimal::ZERO));
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 += amount;
+    }
+    let mut cursor = balance_before_batch;
+    let mut out = Vec::with_capacity(by_product.len());
+    for (product_id, (item_count, amount)) in by_product {
+        let balance_before = cursor;
         cursor -= amount;
-        out.push(PlannedCharge {
-            queue_id,
-            usage_record_id,
+        out.push(PlannedLedgerGroup {
+            product_id,
+            item_count,
             amount,
-            balance_before: before,
+            balance_before,
             balance_after: cursor,
-            transaction_id: Some(new_id()),
         });
     }
     (out, cursor)
 }
 
-/// Set-based INSERT of 1 batch-level `transactions` row + per-event `ledger_entries` rows.
+/// Set-based INSERT of 1 batch-level `transactions` row + per-product micro-batch `ledger_entries` rows.
 async fn insert_batch_charge_rows(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     account_id: Uuid,
-    charged: &[PlannedCharge],
-    event_ids: &[Uuid],
+    balance_before_batch: Decimal,
+    balance_after_final: Decimal,
+    positive_rows: &[&TransitionedUsageRow],
 ) -> Result<Option<Uuid>, CoreError> {
-    let active: Vec<(&PlannedCharge, Uuid)> = charged
-        .iter()
-        .zip(event_ids.iter().copied())
-        .filter(|(p, _)| p.transaction_id.is_some())
-        .collect();
-    let Some((first, _)) = active.first() else {
+    let Some(first) = positive_rows.first() else {
         return Ok(None);
     };
-    let last = active.last().expect("non-empty active").0;
-    let batch_tx_id = first.transaction_id.expect("filtered Some");
-    let total_amount: Decimal = active.iter().map(|(p, _)| p.amount).sum();
-    let batch_desc = format!("Batch charge ({} items)", active.len());
-    let batch_ref_id = first.usage_record_id.to_string();
+    let product_amounts: Vec<(&str, Decimal)> = positive_rows
+        .iter()
+        .map(|row| (row.product_id.as_deref().unwrap_or(""), row.billable_amount))
+        .collect();
+    let (groups, cursor) = plan_microbatch_ledger_rows(balance_before_batch, &product_amounts);
+    if cursor != balance_after_final {
+        return Err(CoreError::Validation(format!(
+            "batch balance cursor mismatch: cursor {cursor} != db {balance_after_final}"
+        )));
+    }
+
+    let batch_tx_id = Uuid::now_v7();
+    let total_amount: Decimal = positive_rows.iter().map(|r| r.billable_amount).sum();
+    let batch_desc = format!("Batch charge ({} items)", positive_rows.len());
+    let batch_ref_id = first.id.to_string();
 
     sqlx::query(
         r"INSERT INTO transactions
@@ -1133,28 +1672,33 @@ async fn insert_batch_charge_rows(
     .bind(tenant_id)
     .bind(account_id)
     .bind(total_amount)
-    .bind(first.balance_before)
-    .bind(last.balance_after)
+    .bind(balance_before_batch)
+    .bind(balance_after_final)
     .bind(&batch_ref_id)
     .bind(&batch_desc)
     .execute(&mut **tx)
     .await
     .map_err(PgBillingRepository::map_error)?;
 
-    let active_events: Vec<Uuid> = active.iter().map(|(_, ev)| *ev).collect();
-    let amounts: Vec<Decimal> = active.iter().map(|(p, _)| p.amount).collect();
-    let befores: Vec<Decimal> = active.iter().map(|(p, _)| p.balance_before).collect();
-    let afters: Vec<Decimal> = active.iter().map(|(p, _)| p.balance_after).collect();
+    let product_ids: Vec<&str> = groups.iter().map(|g| g.product_id).collect();
+    let item_counts: Vec<i32> = groups.iter().map(|g| g.item_count).collect();
+    let amounts: Vec<Decimal> = groups.iter().map(|g| g.amount).collect();
+    let befores: Vec<Decimal> = groups.iter().map(|g| g.balance_before).collect();
+    let afters: Vec<Decimal> = groups.iter().map(|g| g.balance_after).collect();
 
     sqlx::query(
         r"INSERT INTO mazbri_billing.ledger_entries
-           (tenant_id, interaction_event_id, entry_type, amount, direction, balance_before, balance_after, description)
-           SELECT $1, u.ev, 'CHARGE', u.amount, 'DEBIT', u.bb, u.ba, NULL
-           FROM UNNEST($2::uuid[], $3::numeric[], $4::numeric[], $5::numeric[])
-                AS u(ev, amount, bb, ba)",
+           (tenant_id, interaction_event_id, transaction_id, product_id, item_count,
+            entry_type, amount, direction, balance_before, balance_after, description)
+           SELECT $1, NULL, $2, u.product_id, u.item_count,
+                  'CHARGE', u.amount, 'DEBIT', u.bb, u.ba, NULL
+           FROM UNNEST($3::varchar[], $4::int4[], $5::numeric[], $6::numeric[], $7::numeric[])
+                AS u(product_id, item_count, amount, bb, ba)",
     )
     .bind(tenant_id)
-    .bind(&active_events)
+    .bind(batch_tx_id)
+    .bind(&product_ids)
+    .bind(&item_counts)
     .bind(&amounts)
     .bind(&befores)
     .bind(&afters)
@@ -1253,35 +1797,37 @@ mod batch_plan_tests {
     }
 
     #[test]
-    fn cursor_walks_in_order_and_skips_zero() {
-        let q = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    fn cursor_groups_by_product_and_skips_zero() {
         let items = [
-            (q[0], 1, d("0.001")),
-            (q[1], 2, d("0")),
-            (q[2], 3, d("0.002")),
+            ("P-B", d("0.002")),
+            ("P-A", d("0")),
+            ("P-A", d("0.001")),
+            ("P-B", d("0.003")),
         ];
-        let mut n = 0u128;
-        let (plan, cursor) = plan_batch_charges(d("10"), &items, || {
-            n += 1;
-            Uuid::from_u128(n)
-        });
-        assert_eq!(cursor, d("9.997"));
-        assert_eq!(plan[0].balance_before, d("10"));
-        assert_eq!(plan[0].balance_after, d("9.999"));
-        assert_eq!(plan[1].transaction_id, None);
-        assert_eq!(plan[1].balance_before, d("9.999"));
-        assert_eq!(plan[2].balance_before, d("9.999"));
-        assert_eq!(plan[2].balance_after, d("9.997"));
-        assert_eq!(plan[2].transaction_id, Some(Uuid::from_u128(2)));
+        let (groups, cursor) = plan_microbatch_ledger_rows(d("10"), &items);
+        assert_eq!(cursor, d("9.994"));
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].product_id, "P-A");
+        assert_eq!(groups[0].item_count, 1);
+        assert_eq!(groups[0].amount, d("0.001"));
+        assert_eq!(groups[0].balance_before, d("10"));
+        assert_eq!(groups[0].balance_after, d("9.999"));
+        assert_eq!(groups[1].product_id, "P-B");
+        assert_eq!(groups[1].item_count, 2);
+        assert_eq!(groups[1].amount, d("0.005"));
+        assert_eq!(groups[1].balance_before, d("9.999"));
+        assert_eq!(groups[1].balance_after, d("9.994"));
     }
 
     #[test]
     fn chain_is_contiguous_at_micro_precision() {
-        let items: Vec<_> = (0..500)
-            .map(|i| (Uuid::new_v4(), i, d("0.000040")))
+        let products: Vec<String> = (0..50).map(|i| format!("P-{i:03}")).collect();
+        let items: Vec<(&str, Decimal)> = (0..500)
+            .map(|i| (products[i % products.len()].as_str(), d("0.000040")))
             .collect();
-        let (plan, cursor) = plan_batch_charges(d("100.000123"), &items, Uuid::new_v4);
-        for w in plan.windows(2) {
+        let (groups, cursor) = plan_microbatch_ledger_rows(d("100.000123"), &items);
+        assert_eq!(groups.len(), 50);
+        for w in groups.windows(2) {
             assert_eq!(w[0].balance_after, w[1].balance_before);
         }
         assert_eq!(cursor, d("99.980123"));
@@ -1358,6 +1904,7 @@ mod batch_plan_tests {
         assert!(
             DIRECT_CHARGE_PREQUERY_USAGE_SQL.contains("recorded_at >= $2 AND recorded_at <= $3")
         );
+        assert!(DIRECT_CHARGE_PREQUERY_USAGE_SQL.contains("event_id IS NOT NULL"));
         assert!(DIRECT_CHARGE_INSERT_USAGE_SQL.contains("'charged', NOW()"));
         assert!(
             DIRECT_CHARGE_UPDATE_EXISTING_USAGE_SQL
@@ -1371,6 +1918,13 @@ mod batch_plan_tests {
             assert!(!sql.contains("recorded_at <="));
             assert!(!sql.contains("response_status < 400"));
         }
+        for sql in [BILL_USAGE_TOTALS_ROLLUP_SQL, BILL_SNAPSHOT_ITEMS_ROLLUP_SQL] {
+            assert!(sql.contains("FROM usage_hourly_rollup"));
+            assert!(sql.contains("bucket_hour >= $2"));
+            assert!(sql.contains("bucket_hour < $3"));
+            assert!(sql.contains("billable_call_count > 0"));
+        }
+        assert!(BILL_SNAPSHOT_ITEMS_ROLLUP_SQL.contains("GROUP BY api_endpoint"));
     }
 }
 
@@ -1534,17 +2088,55 @@ mod real_db_concurrency_tests {
         assert_eq!(bal_a, Decimal::new(875, 2));
         assert_eq!(bal_b, Decimal::new(750, 2));
 
-        let ledger_cnt: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM ledger_entries WHERE event_id IN ($1, $2)")
-                .bind(first_event_id)
-                .bind(second_event_id)
-                .fetch_one(&pool)
-                .await
-                .expect("ledger_cnt");
+        let ledger_items: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(item_count), 0)::bigint \
+             FROM ledger_entries \
+             WHERE tenant_id IN ($1, $2) AND entry_type = 'CHARGE'",
+        )
+        .bind(tenant_a)
+        .bind(tenant_b)
+        .fetch_one(&pool)
+        .await
+        .expect("ledger_items");
         assert_eq!(
-            ledger_cnt, 2,
-            "each overlapping event_id must produce exactly one ledger entry"
+            ledger_items, 2,
+            "overlapping batches must sum to exactly 2 charged ledger items"
         );
+
+        let usage_charged: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM usage_records \
+             WHERE event_id IN ($1, $2) AND charge_status = 'charged'",
+        )
+        .bind(first_event_id)
+        .bind(second_event_id)
+        .fetch_one(&pool)
+        .await
+        .expect("usage_charged");
+        assert_eq!(usage_charged, 2);
+
+        for (tid, expected_rev) in [
+            (tenant_a, Decimal::new(125, 2)),
+            (tenant_b, Decimal::new(250, 2)),
+        ] {
+            let rollup_rev: Decimal = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(revenue), 0) FROM usage_hourly_rollup WHERE tenant_id = $1",
+            )
+            .bind(tid)
+            .fetch_one(&pool)
+            .await
+            .expect("rollup_rev");
+            assert_eq!(rollup_rev, expected_rev);
+
+            let daily_rev: Decimal = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(revenue), 0) FROM daily_revenue_cost \
+                 WHERE tenant_id = $1 AND has_cost = false",
+            )
+            .bind(tid)
+            .fetch_one(&pool)
+            .await
+            .expect("daily_rev");
+            assert_eq!(daily_rev, expected_rev);
+        }
     }
 
     #[tokio::test]

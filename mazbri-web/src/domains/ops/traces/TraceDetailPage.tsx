@@ -279,6 +279,11 @@ export function TraceDetailPage() {
             ),
           ].slice(0, 50);
 
+          if (rows.length > 0 && tenantIds.length === 0) {
+            setBilling([]);
+            return;
+          }
+
           const callTs = rows
             .map((c) => Date.parse(c.timestamp))
             .filter((ms) => Number.isFinite(ms) && ms > 0)
@@ -289,21 +294,19 @@ export function TraceDetailPage() {
           if (callTs.length > 0) {
             const minTs = Math.min(...callTs);
             const maxTs = Math.max(...callTs);
-            if (maxTs - minTs === 0) {
-              winStart = Math.max(1, minTs - 3600);
-              winEnd = maxTs + 3600;
-            } else {
-              const mid = Math.floor((minTs + maxTs) / 2);
-              winStart = Math.max(1, mid - 3600);
-              winEnd = winStart + 7200;
-            }
+            winStart = Math.max(1, minTs - 120);
+            winEnd = Math.min(maxTs + 120, winStart + 7200);
           } else {
             const traceDetail = await tracePromise;
             if (mine !== seqRef.current || ctrl.signal.aborted) return;
             if (traceDetail && traceDetail.start_ns > 0) {
-              const center = Math.floor(traceDetail.start_ns / 1e9);
-              winStart = Math.max(1, center - 3600);
-              winEnd = winStart + 7200;
+              const startSec = Math.floor(traceDetail.start_ns / 1e9);
+              const endSec =
+                traceDetail.end_ns >= traceDetail.start_ns
+                  ? Math.ceil(traceDetail.end_ns / 1e9)
+                  : startSec;
+              winStart = Math.max(1, startSec - 120);
+              winEnd = Math.min(endSec + 120, winStart + 7200);
             } else if (
               startHint.start !== undefined &&
               startHint.end !== undefined

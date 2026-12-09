@@ -4,6 +4,7 @@ mod metrics;
 mod pipeline_health;
 mod reconcile;
 mod repository;
+pub mod rollup;
 mod service;
 mod types;
 mod usage_events;

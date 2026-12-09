@@ -24,6 +24,7 @@ use tracing_subscriber::{EnvFilter, Layer, Registry};
 /// Generic over `S` so it can sit on top of other layers (not only bare `Registry`).
 fn build_filtered_otel_layer<S>(
     tracer: opentelemetry_sdk::trace::Tracer,
+    otel_debug_attrs: bool,
 ) -> impl Layer<S> + Send + Sync
 where
     S: tracing::Subscriber
@@ -33,6 +34,9 @@ where
 {
     crate::trace_spans::install_tracer(tracer.clone());
     tracing_opentelemetry::layer()
+        .with_tracked_inactivity(otel_debug_attrs)
+        .with_threads(otel_debug_attrs)
+        .with_location(true)
         .with_tracer(tracer)
         .with_filter(filter_fn(|metadata| {
             if metadata.is_span() {
@@ -320,7 +324,13 @@ pub fn init_tracing_with_routes(
     let (guard, cleanup_task, cleanup_shutdown) = if config.rotation_enabled {
         setup_file_logging(config, service_name, &env_filter, routes, otlp_tracer)?
     } else {
-        setup_console_only(&config.format, service_name, env_filter, otlp_tracer)
+        setup_console_only(
+            &config.format,
+            service_name,
+            env_filter,
+            otlp_tracer,
+            config.otel_debug_attrs,
+        )
     };
     // 所有服务入口都经由这里初始化日志，因此在此统一安装 panic 策略：
     // 请求范围内的 panic 可恢复，其余 panic 终止进程（见 `panic_policy`）。
@@ -394,9 +404,23 @@ fn setup_file_logging(
         rotate_old_log_if_needed(log_dir, basename)?;
     }
     let guards = if config.format == "json" {
-        setup_json_layers(log_dir, &base_name, env_filter, routes, otlp_tracer)?
+        setup_json_layers(
+            log_dir,
+            &base_name,
+            env_filter,
+            routes,
+            otlp_tracer,
+            config.otel_debug_attrs,
+        )?
     } else {
-        setup_pretty_layers(log_dir, &base_name, env_filter, routes, otlp_tracer)?
+        setup_pretty_layers(
+            log_dir,
+            &base_name,
+            env_filter,
+            routes,
+            otlp_tracer,
+            config.otel_debug_attrs,
+        )?
     };
     let log_dir_path = log_dir.to_path_buf();
     let basenames_for_task = basenames.clone();
@@ -499,6 +523,7 @@ fn setup_json_layers(
     env_filter: &EnvFilter,
     routes: &[LogRoute],
     otlp_tracer: Option<opentelemetry_sdk::trace::Tracer>,
+    otel_debug_attrs: bool,
 ) -> Result<Vec<WorkerGuard>> {
     let (default_writer, default_guard) = non_blocking_file_writer(DailyRollingWriter::new(
         log_dir.to_path_buf(),
@@ -586,7 +611,7 @@ fn setup_json_layers(
         file_layers.push(layer_debug);
     }
     file_layers.extend(json_console_layers(env_filter, routes, &mut guards));
-    let otel_layer = otlp_tracer.map(build_filtered_otel_layer);
+    let otel_layer = otlp_tracer.map(|t| build_filtered_otel_layer(t, otel_debug_attrs));
     let subscriber = Registry::default().with(file_layers).with(otel_layer);
     subscriber.try_init()?;
     Ok(guards)
@@ -597,6 +622,7 @@ fn setup_pretty_layers(
     env_filter: &EnvFilter,
     routes: &[LogRoute],
     otlp_tracer: Option<opentelemetry_sdk::trace::Tracer>,
+    otel_debug_attrs: bool,
 ) -> Result<Vec<WorkerGuard>> {
     let console_layer = fmt::layer()
         .with_writer(io::stdout)
@@ -637,7 +663,7 @@ fn setup_pretty_layers(
             }));
         file_layers.push(layer.boxed());
     }
-    let otel_layer = otlp_tracer.map(build_filtered_otel_layer);
+    let otel_layer = otlp_tracer.map(|t| build_filtered_otel_layer(t, otel_debug_attrs));
     let subscriber = Registry::default()
         .with(file_layers)
         .with(console_layer)
@@ -783,6 +809,7 @@ fn setup_console_only(
     service_name: &str,
     env_filter: EnvFilter,
     otlp_tracer: Option<opentelemetry_sdk::trace::Tracer>,
+    otel_debug_attrs: bool,
 ) -> FileLoggingHandles {
     if format == "json" {
         let console_info_filter = env_filter
@@ -796,7 +823,7 @@ fn setup_console_only(
 
         let console_layer_debug = json_layer(io::stdout, true).with_filter(console_debug_filter);
 
-        let otel_layer = otlp_tracer.map(build_filtered_otel_layer);
+        let otel_layer = otlp_tracer.map(|t| build_filtered_otel_layer(t, otel_debug_attrs));
         let subscriber = Registry::default()
             .with(console_layer_info)
             .with(console_layer_debug)
@@ -807,7 +834,7 @@ fn setup_console_only(
             .with_writer(io::stdout)
             .with_target(true)
             .with_filter(env_filter);
-        let otel_layer = otlp_tracer.map(build_filtered_otel_layer);
+        let otel_layer = otlp_tracer.map(|t| build_filtered_otel_layer(t, otel_debug_attrs));
         let subscriber = Registry::default().with(console_layer).with(otel_layer);
         let _ = subscriber.try_init();
     }

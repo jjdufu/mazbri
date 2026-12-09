@@ -349,6 +349,9 @@ async fn run_outbox_direct_charge_tx(
     ready: &[UsageOutboxItem],
 ) -> Result<OutboxTxResult, BillingError> {
     let mut tx = db.begin().await?;
+    sqlx::raw_sql("SET LOCAL synchronous_commit = off")
+        .execute(&mut *tx)
+        .await?;
     let outbox_ids: Vec<i64> = ready.iter().map(|i| i.id).collect();
     let lease_seqs: Vec<i64> = ready.iter().map(|i| i.lease_seq).collect();
     let fenced_ids: Vec<i64> = sqlx::query_scalar(FENCE_OUTBOX_ROWS_SQL)

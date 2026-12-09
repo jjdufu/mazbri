@@ -1,6 +1,4 @@
-use crate::service::{
-    AccountBalance, BillInfo, BillLineItem, UsageBreakdownItem, UsageSummaryInfo,
-};
+use crate::service::{AccountBalance, BillInfo, BillLineItem};
 use rust_decimal::Decimal;
 use sqlx::Row;
 #[derive(Debug, Clone)]
@@ -38,15 +36,6 @@ pub fn map_bill_info(r: &sqlx::postgres::PgRow) -> BillInfo {
         paid_at: r.get("paid_at"),
     }
 }
-pub fn map_usage_summary(r: &sqlx::postgres::PgRow) -> UsageSummaryInfo {
-    UsageSummaryInfo {
-        total_requests: r.get("total_requests"),
-        total_bytes_in: r.get("total_bytes_in"),
-        total_bytes_out: r.get("total_bytes_out"),
-        total_billing_service_duration_ms: r.get("total_billing_service_duration_ms"),
-        total_cost: r.get("total_cost"),
-    }
-}
 pub fn map_bill_line_item(r: &sqlx::postgres::PgRow) -> BillLineItem {
     BillLineItem {
         api_endpoint: r.get("api_endpoint"),
@@ -54,18 +43,5 @@ pub fn map_bill_line_item(r: &sqlx::postgres::PgRow) -> BillLineItem {
         total_units: r.get("total_units"),
         unit_price: r.get("unit_price"),
         total_amount: r.get("total_amount"),
-    }
-}
-pub fn map_usage_breakdown_item(
-    r: &sqlx::postgres::PgRow,
-    total_cost: Decimal,
-) -> UsageBreakdownItem {
-    let cost: Decimal = r.get("cost");
-    let percentage = crate::metrics::decimal_ratio_to_percentage_f64(cost, total_cost);
-    UsageBreakdownItem {
-        category: r.get("category"),
-        request_count: r.get("request_count"),
-        cost,
-        percentage,
     }
 }

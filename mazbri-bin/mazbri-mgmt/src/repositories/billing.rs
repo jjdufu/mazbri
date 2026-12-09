@@ -312,40 +312,102 @@ pub async fn list_bill_items(
     let Some(tenant_id) = bill.tenant_id else {
         return Ok(Vec::new());
     };
-    let rows = sqlx::query(
-        "SELECT
-            api_endpoint,
-            COUNT(*) as quantity,
-            COALESCE(SUM(billable_units), 0) as total_units,
-            COALESCE(MIN(unit_price), 0) as unit_price,
-            COALESCE(SUM(billable_amount), 0) as total
-         FROM usage_records
-         WHERE tenant_id = $1
-           AND recorded_at >= $2
-           AND recorded_at < $3
-           AND charge_status = 'charged'
-           AND billable_amount > 0
-         GROUP BY api_endpoint
-         ORDER BY total DESC, api_endpoint ASC",
+    query_bill_items_from_usage_hybrid(pool, tenant_id, bill.period_start, bill.period_end).await
+}
+async fn query_bill_items_from_usage_hybrid(
+    pool: &PgPool,
+    tenant_id: uuid::Uuid,
+    period_start: DateTime<Utc>,
+    period_end: DateTime<Utc>,
+) -> Result<Vec<BillLineItemRow>, sqlx::Error> {
+    let wm = mazbri_billing::rollup::load_rollup_watermark(
+        pool,
+        mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
     )
-    .bind(tenant_id)
-    .bind(bill.period_start)
-    .bind(bill.period_end)
-    .fetch_all(pool)
     .await?;
-    Ok(rows
+    let split = mazbri_billing::rollup::split_hourly_window(period_start, period_end, wm);
+    let mut merged: std::collections::HashMap<String, (i64, i64, Option<Decimal>, Decimal)> =
+        std::collections::HashMap::new();
+    let mut fold_rows = |rows: Vec<sqlx::postgres::PgRow>| {
+        for row in rows {
+            let ep: String = row.get("api_endpoint");
+            let entry = merged.entry(ep).or_insert((0, 0, None, Decimal::ZERO));
+            entry.0 += row.get::<i64, _>("quantity");
+            entry.1 += row.get::<i64, _>("total_units");
+            if let Some(p) = row.get::<Option<Decimal>, _>("unit_price") {
+                entry.2 = Some(entry.2.map_or(p, |cur| cur.min(p)));
+            }
+            entry.3 += row.get::<Decimal, _>("total");
+        }
+    };
+    if let Some((rs, re)) = split.rollup_range {
+        let rows = sqlx::query(
+            "SELECT
+                api_endpoint,
+                COALESCE(SUM(billable_call_count), 0)::BIGINT as quantity,
+                COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
+                MIN(min_unit_price) as unit_price,
+                COALESCE(SUM(revenue), 0) as total
+             FROM usage_hourly_rollup
+             WHERE tenant_id = $1
+               AND bucket_hour >= $2
+               AND bucket_hour < $3
+               AND billable_call_count > 0
+             GROUP BY api_endpoint
+             ORDER BY total DESC, api_endpoint ASC",
+        )
+        .bind(tenant_id)
+        .bind(rs)
+        .bind(re)
+        .fetch_all(pool)
+        .await?;
+        fold_rows(rows);
+    }
+    for (start, end) in split.residuals() {
+        let rows = sqlx::query(
+            "SELECT
+                api_endpoint,
+                COUNT(*) as quantity,
+                COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
+                MIN(unit_price) as unit_price,
+                COALESCE(SUM(billable_amount), 0) as total
+             FROM usage_records
+             WHERE tenant_id = $1
+               AND recorded_at >= $2
+               AND recorded_at < $3
+               AND charge_status = 'charged'
+               AND billable_amount > 0
+             GROUP BY api_endpoint
+             ORDER BY total DESC, api_endpoint ASC",
+        )
+        .bind(tenant_id)
+        .bind(start)
+        .bind(end)
+        .fetch_all(pool)
+        .await?;
+        fold_rows(rows);
+    }
+    let mut ordered: Vec<(String, i64, i64, Option<Decimal>, Decimal)> = merged
+        .into_iter()
+        .map(|(ep, (q, u, p, t))| (ep, q, u, p, t))
+        .collect();
+    ordered.sort_by(|a, b| b.4.cmp(&a.4).then_with(|| a.0.cmp(&b.0)));
+    Ok(ordered
         .into_iter()
         .enumerate()
-        .map(|(index, row)| BillLineItemRow {
-            item_id: format!("item-{}", index + 1),
-            description: row.get("api_endpoint"),
-            quantity: row.get("quantity"),
-            total_units: row.get("total_units"),
-            unit_price: row.get("unit_price"),
-            total: row.get("total"),
-        })
+        .map(
+            |(index, (description, quantity, total_units, unit_price, total))| BillLineItemRow {
+                item_id: format!("item-{}", index + 1),
+                description,
+                quantity,
+                total_units,
+                unit_price: unit_price.unwrap_or(Decimal::ZERO),
+                total,
+            },
+        )
         .collect())
 }
+
 trait EmptyFallback {
     fn if_empty(self, fallback: String) -> String;
 }
@@ -629,24 +691,144 @@ pub async fn unbilled_usage_amount(
     pool: &PgPool,
     since: DateTime<Utc>,
 ) -> Result<Decimal, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT COALESCE(SUM(ur.billable_amount), 0)::numeric
-         FROM usage_records ur
-         WHERE ur.recorded_at >= $1
-           AND ur.charge_status = 'charged'
-           AND ur.billable_amount > 0
+    let wm = mazbri_billing::rollup::load_rollup_watermark(
+        pool,
+        mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
+    )
+    .await?;
+    let Some(wm_ts) = wm else {
+        return unbilled_usage_raw_range(pool, since, None).await;
+    };
+
+    let cov_hour = since.max(mazbri_billing::rollup::ceil_utc_hour(wm_ts));
+    let mut total = Decimal::ZERO;
+    if since < cov_hour {
+        total += unbilled_usage_raw_range(pool, since, Some(cov_hour)).await?;
+    }
+
+    let rollup_unbilled: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(r.revenue), 0)::numeric
+         FROM usage_hourly_rollup r
+         WHERE r.bucket_hour >= $1
+           AND r.billable_call_count > 0
            AND NOT EXISTS (
                SELECT 1 FROM bills b
-               WHERE b.tenant_id = ur.tenant_id
+               WHERE b.tenant_id = r.tenant_id
                  AND b.bill_kind = 'customer'
                  AND b.status <> 'cancelled'
-                 AND ur.recorded_at >= b.billing_period_start
-                 AND ur.recorded_at < b.billing_period_end
+                 AND b.billing_period_end > r.bucket_hour
+                 AND b.billing_period_start < r.bucket_hour + INTERVAL '1 hour'
            )",
     )
-    .bind(since)
+    .bind(cov_hour)
     .fetch_one(pool)
-    .await
+    .await?;
+    total += rollup_unbilled;
+
+    let sub_hour_bills: Vec<(uuid::Uuid, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT DISTINCT b.tenant_id, b.billing_period_start, b.billing_period_end
+         FROM bills b
+         WHERE b.bill_kind = 'customer'
+           AND b.status <> 'cancelled'
+           AND b.tenant_id IS NOT NULL
+           AND b.billing_period_end > $1
+           AND (
+               b.billing_period_start <> date_trunc('hour', b.billing_period_start)
+               OR b.billing_period_end <> date_trunc('hour', b.billing_period_end)
+           )",
+    )
+    .bind(cov_hour)
+    .fetch_all(pool)
+    .await?;
+
+    let mut boundary_buckets = std::collections::BTreeSet::new();
+    for (tid, b_start, b_end) in sub_hour_bills {
+        let start_floor = mazbri_billing::rollup::floor_utc_hour(b_start);
+        if start_floor != b_start && start_floor >= cov_hour {
+            boundary_buckets.insert((tid, start_floor));
+        }
+        let end_floor = mazbri_billing::rollup::floor_utc_hour(b_end);
+        if end_floor != b_end && end_floor >= cov_hour {
+            boundary_buckets.insert((tid, end_floor));
+        }
+    }
+
+    for (tid, b_hour) in boundary_buckets {
+        let b_end = b_hour + chrono::Duration::hours(1);
+        let remainder: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(ur.billable_amount), 0)::numeric
+             FROM usage_records ur
+             WHERE ur.tenant_id = $1
+               AND ur.recorded_at >= $2
+               AND ur.recorded_at < $3
+               AND ur.charge_status = 'charged'
+               AND ur.billable_amount > 0
+               AND NOT EXISTS (
+                   SELECT 1 FROM bills b
+                   WHERE b.tenant_id = ur.tenant_id
+                     AND b.bill_kind = 'customer'
+                     AND b.status <> 'cancelled'
+                     AND ur.recorded_at >= b.billing_period_start
+                     AND ur.recorded_at < b.billing_period_end
+               )",
+        )
+        .bind(tid)
+        .bind(b_hour)
+        .bind(b_end)
+        .fetch_one(pool)
+        .await?;
+        total += remainder;
+    }
+
+    Ok(total)
+}
+
+async fn unbilled_usage_raw_range(
+    pool: &PgPool,
+    since: DateTime<Utc>,
+    until: Option<DateTime<Utc>>,
+) -> Result<Decimal, sqlx::Error> {
+    if let Some(end_ts) = until {
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(ur.billable_amount), 0)::numeric
+             FROM usage_records ur
+             WHERE ur.recorded_at >= $1
+               AND ur.recorded_at < $2
+               AND ur.charge_status = 'charged'
+               AND ur.billable_amount > 0
+               AND NOT EXISTS (
+                   SELECT 1 FROM bills b
+                   WHERE b.tenant_id = ur.tenant_id
+                     AND b.bill_kind = 'customer'
+                     AND b.status <> 'cancelled'
+                     AND ur.recorded_at >= b.billing_period_start
+                     AND ur.recorded_at < b.billing_period_end
+               )",
+        )
+        .bind(since)
+        .bind(end_ts)
+        .fetch_one(pool)
+        .await
+    } else {
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(ur.billable_amount), 0)::numeric
+             FROM usage_records ur
+             WHERE ur.recorded_at >= $1
+               AND ur.charge_status = 'charged'
+               AND ur.billable_amount > 0
+               AND NOT EXISTS (
+                   SELECT 1 FROM bills b
+                   WHERE b.tenant_id = ur.tenant_id
+                     AND b.bill_kind = 'customer'
+                     AND b.status <> 'cancelled'
+                     AND ur.recorded_at >= b.billing_period_start
+                     AND ur.recorded_at < b.billing_period_end
+               )",
+        )
+        .bind(since)
+        .fetch_one(pool)
+        .await
+    }
 }
 
 /// Sum of charged billable amounts in `usage_records` for a half-open `[day_start, day_end)` window.
@@ -674,27 +856,106 @@ pub async fn sum_usage_billable_amount_scoped(
     tenant_id: Option<uuid::Uuid>,
     product_id: Option<&str>,
 ) -> Result<Decimal, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT COALESCE(SUM(billable_amount), 0)::numeric
-         FROM usage_records
-         WHERE recorded_at >= $1
-           AND recorded_at < $2
-           AND charge_status = 'charged'
-           AND billable_amount > 0
-           AND ($3::uuid IS NULL OR tenant_id = $3)
-           AND ($4::text IS NULL OR product_id = $4)",
+    let wm = mazbri_billing::rollup::load_rollup_watermark(
+        pool,
+        mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
     )
-    .bind(day_start)
-    .bind(day_end)
-    .bind(tenant_id)
-    .bind(product_id)
-    .fetch_one(pool)
-    .await
+    .await?;
+    let split = mazbri_billing::rollup::split_hourly_window(day_start, day_end, wm);
+    let mut total = Decimal::ZERO;
+
+    if let Some((rs, re)) = split.rollup_range {
+        let rollup_sum: Decimal = match (tenant_id, product_id) {
+            (None, None) => {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(revenue), 0)::numeric
+                     FROM usage_hourly_rollup
+                     WHERE bucket_hour >= $1
+                       AND bucket_hour < $2
+                       AND billable_call_count > 0",
+                )
+                .bind(rs)
+                .bind(re)
+                .fetch_one(pool)
+                .await?
+            }
+            (Some(tid), None) => {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(revenue), 0)::numeric
+                     FROM usage_hourly_rollup
+                     WHERE tenant_id = $3
+                       AND bucket_hour >= $1
+                       AND bucket_hour < $2
+                       AND billable_call_count > 0",
+                )
+                .bind(rs)
+                .bind(re)
+                .bind(tid)
+                .fetch_one(pool)
+                .await?
+            }
+            (None, Some(pid)) => {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(revenue), 0)::numeric
+                     FROM usage_hourly_rollup
+                     WHERE bucket_hour >= $1
+                       AND bucket_hour < $2
+                       AND billable_call_count > 0
+                       AND product_id = $3",
+                )
+                .bind(rs)
+                .bind(re)
+                .bind(pid)
+                .fetch_one(pool)
+                .await?
+            }
+            (Some(tid), Some(pid)) => {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(revenue), 0)::numeric
+                     FROM usage_hourly_rollup
+                     WHERE tenant_id = $3
+                       AND bucket_hour >= $1
+                       AND bucket_hour < $2
+                       AND billable_call_count > 0
+                       AND product_id = $4",
+                )
+                .bind(rs)
+                .bind(re)
+                .bind(tid)
+                .bind(pid)
+                .fetch_one(pool)
+                .await?
+            }
+        };
+        total += rollup_sum;
+    }
+
+    for (start, end) in split.residuals() {
+        let raw_sum: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(billable_amount), 0)::numeric
+             FROM usage_records
+             WHERE recorded_at >= $1
+               AND recorded_at < $2
+               AND charge_status = 'charged'
+               AND billable_amount > 0
+               AND ($3::uuid IS NULL OR tenant_id = $3)
+               AND ($4::text IS NULL OR product_id = $4)",
+        )
+        .bind(start)
+        .bind(end)
+        .bind(tenant_id)
+        .bind(product_id)
+        .fetch_one(pool)
+        .await?;
+        total += raw_sum;
+    }
+
+    Ok(total)
 }
 
 /// Scoped sum of `ledger_entries.amount` (`entry_type = 'CHARGE'`) in `[day_start, day_end)`.
-/// When `product_id` is specified, joins `usage_records` on `interaction_event_id = event_id`
-/// with same-day `recorded_at` partition bounds to filter by `product_id`.
+/// Micro-batch rows carry `product_id` directly for Index-Only Scans; legacy rows with
+/// `product_id IS NULL` join `usage_records` with a 72h partition lookback window.
 ///
 /// # Errors
 ///
@@ -706,40 +967,92 @@ pub async fn sum_ledger_charge_amount_scoped(
     tenant_id: Option<uuid::Uuid>,
     product_id: Option<&str>,
 ) -> Result<Decimal, sqlx::Error> {
-    if let Some(pid) = product_id {
-        sqlx::query_scalar(
-            "SELECT COALESCE(SUM(le.amount), 0)::numeric
-             FROM ledger_entries le
-             INNER JOIN usage_records ur
-               ON ur.event_id = le.interaction_event_id
-              AND ur.recorded_at >= $1
-              AND ur.recorded_at < $2
-             WHERE le.entry_type = 'CHARGE'
-               AND le.created_at >= $1
-               AND le.created_at < $2
-               AND ($3::uuid IS NULL OR le.tenant_id = $3)
-               AND ur.product_id = $4",
-        )
-        .bind(day_start)
-        .bind(day_end)
-        .bind(tenant_id)
-        .bind(pid)
-        .fetch_one(pool)
-        .await
-    } else {
-        sqlx::query_scalar(
-            "SELECT COALESCE(SUM(amount), 0)::numeric
-             FROM ledger_entries
-             WHERE entry_type = 'CHARGE'
-               AND created_at >= $1
-               AND created_at < $2
-               AND ($3::uuid IS NULL OR tenant_id = $3)",
-        )
-        .bind(day_start)
-        .bind(day_end)
-        .bind(tenant_id)
-        .fetch_one(pool)
-        .await
+    match (tenant_id, product_id) {
+        (None, None) => {
+            sqlx::query_scalar(
+                "SELECT COALESCE(SUM(amount), 0)::numeric
+                 FROM ledger_entries
+                 WHERE entry_type = 'CHARGE'
+                   AND created_at >= $1
+                   AND created_at < $2",
+            )
+            .bind(day_start)
+            .bind(day_end)
+            .fetch_one(pool)
+            .await
+        }
+        (Some(tid), None) => {
+            sqlx::query_scalar(
+                "SELECT COALESCE(SUM(amount), 0)::numeric
+                 FROM ledger_entries
+                 WHERE tenant_id = $3
+                   AND entry_type = 'CHARGE'
+                   AND created_at >= $1
+                   AND created_at < $2",
+            )
+            .bind(day_start)
+            .bind(day_end)
+            .bind(tid)
+            .fetch_one(pool)
+            .await
+        }
+        (None, Some(pid)) => {
+            sqlx::query_scalar(
+                "SELECT COALESCE((
+                     SELECT SUM(le.amount)
+                     FROM ledger_entries le
+                     WHERE le.entry_type = 'CHARGE'
+                       AND le.created_at >= $1 AND le.created_at < $2
+                       AND le.product_id = $3
+                 ), 0)::numeric + COALESCE((
+                     SELECT SUM(le.amount)
+                     FROM ledger_entries le
+                     INNER JOIN usage_records ur
+                       ON ur.event_id = le.interaction_event_id
+                      AND ur.recorded_at >= $1 - INTERVAL '72 hours'
+                      AND ur.recorded_at < $2 + INTERVAL '1 hour'
+                     WHERE le.entry_type = 'CHARGE'
+                       AND le.created_at >= $1 AND le.created_at < $2
+                       AND le.product_id IS NULL
+                       AND ur.product_id = $3
+                 ), 0)::numeric",
+            )
+            .bind(day_start)
+            .bind(day_end)
+            .bind(pid)
+            .fetch_one(pool)
+            .await
+        }
+        (Some(tid), Some(pid)) => {
+            sqlx::query_scalar(
+                "SELECT COALESCE((
+                     SELECT SUM(le.amount)
+                     FROM ledger_entries le
+                     WHERE le.tenant_id = $3
+                       AND le.entry_type = 'CHARGE'
+                       AND le.created_at >= $1 AND le.created_at < $2
+                       AND le.product_id = $4
+                 ), 0)::numeric + COALESCE((
+                     SELECT SUM(le.amount)
+                     FROM ledger_entries le
+                     INNER JOIN usage_records ur
+                       ON ur.event_id = le.interaction_event_id
+                      AND ur.recorded_at >= $1 - INTERVAL '72 hours'
+                      AND ur.recorded_at < $2 + INTERVAL '1 hour'
+                     WHERE le.tenant_id = $3
+                       AND le.entry_type = 'CHARGE'
+                       AND le.created_at >= $1 AND le.created_at < $2
+                       AND le.product_id IS NULL
+                       AND ur.product_id = $4
+                 ), 0)::numeric",
+            )
+            .bind(day_start)
+            .bind(day_end)
+            .bind(tid)
+            .bind(pid)
+            .fetch_one(pool)
+            .await
+        }
     }
 }
 

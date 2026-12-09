@@ -2,6 +2,7 @@
 // Gateway ↔ Bypass 及内部上游统一采用 DNS / K8s Service / VIP 逻辑寻址 + TCP 动态 mTLS 长连接池。
 // 严禁引入 unix:// (UDS + h2c) 分支或跨容器共享 socket 挂载，禁止破坏多副本 / K8s Deployment 独立扩缩容与 mTLS 零信任边界。
 
+use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use hyper_util::rt::TokioIo;
 use mazbri_core::CoreError;
@@ -9,7 +10,7 @@ use mazbri_tls::{
     ManagedCertHandle, ManagedCertificate, TlsConfig, TlsConnector, resolve_connect_target,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tonic::Request;
 use tonic::transport::{Channel, Endpoint};
@@ -49,71 +50,65 @@ pub const CHANNELS_PER_ENDPOINT: usize = 16;
 /// Refresh starts this fraction (1/N) of the TTL before expiry, in the background.
 const REFRESH_LEAD_DIVISOR: u64 = 10;
 
-/// 单条 HTTP/2 长连接及其与对端 bypass 实例已确认的配置哈希账本。
-///
-/// 哈希随连接生命周期绑定：连接轮换新建时为空，传输层错误或重连迹象发生时清空，
-/// 且仅在对端成功响应（非 `CONFIG_CACHE_MISS`）后写入确认状态。
+/// 单条 HTTP/2 长连接及其独立生命周期与预绑定指标句柄。
 pub struct PooledChannel {
     channel: Channel,
-    synced_hashes: DashMap<Arc<str>, Arc<str>>,
+    created_at: Instant,
+    refreshing: AtomicBool,
+    ready_wait_hist: prometheus::Histogram,
+    streams_in_use_gauge: prometheus::IntGauge,
 }
 
 impl PooledChannel {
-    fn new(channel: Channel) -> Self {
+    fn new(channel: Channel, endpoint: &str) -> Self {
         Self {
             channel,
-            synced_hashes: DashMap::new(),
+            created_at: Instant::now(),
+            refreshing: AtomicBool::new(false),
+            ready_wait_hist: GATEWAY_UPSTREAM_H2_READY_WAIT_SECONDS.with_label_values(&[endpoint]),
+            streams_in_use_gauge: GATEWAY_UPSTREAM_H2_STREAMS_IN_USE.with_label_values(&[endpoint]),
         }
-    }
-
-    #[must_use]
-    pub fn is_synced(&self, key: &str, hash: &str) -> bool {
-        self.synced_hashes
-            .get(key)
-            .is_some_and(|entry| entry.value().as_ref() == hash)
-    }
-
-    pub fn mark_synced(&self, key: Arc<str>, hash: Arc<str>) {
-        self.synced_hashes.insert(key, hash);
-    }
-
-    pub fn invalidate_key(&self, key: &str) {
-        self.synced_hashes.remove(key);
-    }
-
-    pub fn clear_synced(&self) {
-        self.synced_hashes.clear();
     }
 }
 
-/// A set of channels to one endpoint plus round-robin cursor and refresh state.
+/// A set of lock-free single-slot swappable channels to one endpoint.
 struct ChannelSet {
-    channels: Vec<Arc<PooledChannel>>,
+    channels: Vec<ArcSwap<PooledChannel>>,
     next: AtomicUsize,
-    created_at: Instant,
-    refreshing: AtomicBool,
+    started_at: Instant,
+    last_used_secs: AtomicU64,
 }
 
 impl ChannelSet {
-    fn new(channels: Vec<Arc<PooledChannel>>) -> Self {
+    fn new(channels: Vec<PooledChannel>) -> Self {
         Self {
-            channels,
+            channels: channels.into_iter().map(ArcSwap::from_pointee).collect(),
             next: AtomicUsize::new(0),
-            created_at: Instant::now(),
-            refreshing: AtomicBool::new(false),
+            started_at: Instant::now(),
+            last_used_secs: AtomicU64::new(0),
         }
     }
 
-    fn pick(&self) -> Arc<PooledChannel> {
-        let i = self.next.fetch_add(1, Ordering::Relaxed) % self.channels.len();
-        Arc::clone(&self.channels[i])
+    fn touch(&self) {
+        self.last_used_secs
+            .store(self.started_at.elapsed().as_secs(), Ordering::Relaxed);
+    }
+
+    fn pick_with_index(&self) -> (usize, Arc<PooledChannel>) {
+        let slot_idx = self.next.fetch_add(1, Ordering::Relaxed) % self.channels.len();
+        (slot_idx, self.channels[slot_idx].load_full())
     }
 }
 
-/// Whether a set of the given age should be refreshed in the background.
-fn needs_refresh(age_secs: u64, ttl_secs: u64) -> bool {
+/// Per-slot staggered refresh threshold in seconds: spreads slot reconnects evenly across
+/// `[ttl_secs - lead, ttl_secs)` so only one connection refreshes at a time.
+fn slot_refresh_threshold_secs(slot_idx: usize, count: usize, ttl_secs: u64) -> u64 {
     let lead = (ttl_secs / REFRESH_LEAD_DIVISOR).max(1);
-    age_secs.saturating_add(lead) >= ttl_secs
+    let slot_u64 = u64::try_from(slot_idx).unwrap_or(0);
+    let count_u64 = u64::try_from(count.max(1)).unwrap_or(1);
+    ttl_secs
+        .saturating_sub(lead)
+        .saturating_add(slot_u64.saturating_mul(lead) / count_u64)
 }
 
 #[derive(Clone)]
@@ -172,25 +167,35 @@ impl UpstreamHttp2ClientPool {
     ) -> Result<Arc<PooledChannel>, CoreError> {
         let set = self.clients.get(endpoint).map(|e| Arc::clone(e.value()));
         if let Some(set) = set {
-            if needs_refresh(set.created_at.elapsed().as_secs(), self.client_ttl_secs)
-                && !set.refreshing.swap(true, Ordering::AcqRel)
+            set.touch();
+            let (slot_idx, slot) = set.pick_with_index();
+            let slot_refresh_at =
+                slot_refresh_threshold_secs(slot_idx, set.channels.len(), self.client_ttl_secs);
+            if slot.created_at.elapsed().as_secs() >= slot_refresh_at
+                && !slot.refreshing.swap(true, Ordering::AcqRel)
             {
                 let pool = self.clone();
                 let (contract, ep) = (contract_id.to_string(), endpoint.to_string());
-                let old = Arc::clone(&set);
+                let set_for_task = Arc::clone(&set);
+                let old_slot = Arc::clone(&slot);
                 tokio::spawn(async move {
-                    match pool.connect_set(&contract, &ep, "refresh").await {
-                        Ok(new_set) => {
-                            pool.clients.insert(ep, Arc::new(new_set));
+                    match pool.connect_slot(&contract, &ep, "refresh").await {
+                        Ok(new_slot) => {
+                            set_for_task.channels[slot_idx].store(Arc::new(new_slot));
                         }
                         Err(error) => {
-                            tracing::warn!(%error, endpoint = %ep, "background upstream refresh failed; keep old channels");
-                            old.refreshing.store(false, Ordering::Release);
+                            tracing::warn!(
+                                %error,
+                                endpoint = %ep,
+                                slot_idx,
+                                "background upstream slot refresh failed; keep old channel"
+                            );
+                            old_slot.refreshing.store(false, Ordering::Release);
                         }
                     }
                 });
             }
-            return Ok(set.pick());
+            return Ok(slot);
         }
         let connect_gate = Arc::clone(
             self.connect_locks
@@ -201,17 +206,37 @@ impl UpstreamHttp2ClientPool {
         let result = {
             let _guard = connect_gate.lock().await;
             if let Some(existing) = self.clients.get(endpoint).map(|e| Arc::clone(e.value())) {
-                Ok(existing.pick())
+                existing.touch();
+                Ok(existing.pick_with_index().1)
             } else {
                 let new_set = Arc::new(self.connect_set(contract_id, endpoint, "initial").await?);
                 self.clients
                     .insert(endpoint.to_string(), Arc::clone(&new_set));
-                Ok(new_set.pick())
+                new_set.touch();
+                Ok(new_set.pick_with_index().1)
             }
         };
         self.connect_locks
             .remove_if(endpoint, |_, gate| Arc::strong_count(gate) <= 2);
         result
+    }
+
+    async fn connect_slot(
+        &self,
+        contract_id: &str,
+        endpoint: &str,
+        reason: &str,
+    ) -> Result<PooledChannel, CoreError> {
+        let started = Instant::now();
+        let result = self.connect_one(contract_id, endpoint).await;
+        let label = if result.is_ok() { "ok" } else { "error" };
+        GATEWAY_UPSTREAM_H2_CONNECT_SECONDS
+            .with_label_values(&[endpoint, label])
+            .observe(started.elapsed().as_secs_f64());
+        GATEWAY_UPSTREAM_H2_CONNECTS_TOTAL
+            .with_label_values(&[endpoint, reason, label])
+            .inc();
+        result.map(|ch| PooledChannel::new(ch, endpoint))
     }
 
     async fn connect_set(
@@ -221,18 +246,7 @@ impl UpstreamHttp2ClientPool {
         reason: &str,
     ) -> Result<ChannelSet, CoreError> {
         let count = self.channels_per_endpoint.max(1);
-        let futs = (0..count).map(|_| async move {
-            let started = Instant::now();
-            let result = self.connect_one(contract_id, endpoint).await;
-            let label = if result.is_ok() { "ok" } else { "error" };
-            GATEWAY_UPSTREAM_H2_CONNECT_SECONDS
-                .with_label_values(&[endpoint, label])
-                .observe(started.elapsed().as_secs_f64());
-            GATEWAY_UPSTREAM_H2_CONNECTS_TOTAL
-                .with_label_values(&[endpoint, reason, label])
-                .inc();
-            result.map(|ch| Arc::new(PooledChannel::new(ch)))
-        });
+        let futs = (0..count).map(|_| self.connect_slot(contract_id, endpoint, reason));
         let channels = futures::future::try_join_all(futs).await?;
         Ok(ChannelSet::new(channels))
     }
@@ -330,11 +344,11 @@ impl UpstreamHttp2ClientPool {
         .await
     }
 
-    /// 在指定连接槽位上执行 `BypassHttpProxyService/Execute`（用于按连接追踪配置同步状态）。
+    /// 在指定连接槽位上执行 `BypassHttpProxyService/Execute`。
     ///
     /// # Errors
     ///
-    /// 契约未知或传输层失败时返回错误（失败时自动清空该连接已确认哈希）。
+    /// 契约未知或传输层失败时返回错误。
     pub async fn execute_invoke_on_slot(
         &self,
         slot: &PooledChannel,
@@ -366,11 +380,9 @@ impl UpstreamHttp2ClientPool {
             .max_encoding_message_size(MAX_GRPC_MESSAGE_BYTES);
         let ready_started = Instant::now();
         let ready = client.ready().await;
-        GATEWAY_UPSTREAM_H2_READY_WAIT_SECONDS
-            .with_label_values(&[endpoint])
+        slot.ready_wait_hist
             .observe(ready_started.elapsed().as_secs_f64());
         ready.map_err(|error| {
-            slot.clear_synced();
             let msg = format!("{error:?}");
             GATEWAY_UPSTREAM_H2_ERRORS_TOTAL
                 .with_label_values(&[endpoint, "ready", classify_h2_error(&msg)])
@@ -378,12 +390,9 @@ impl UpstreamHttp2ClientPool {
             CoreError::Network(error.to_string())
         })?;
         let codec = ProstCodec::<Req, Resp>::default();
-        let _in_use_guard = StreamInUseGuard::acquire(
-            GATEWAY_UPSTREAM_H2_STREAMS_IN_USE.with_label_values(&[endpoint]),
-        );
+        let _in_use_guard = StreamInUseGuard::acquire(slot.streams_in_use_gauge.clone());
         let response = client.unary(Request::new(request), path, codec).await;
         let response = response.map_err(|status| {
-            slot.clear_synced();
             let msg = format!("{} {:?}", status.message(), status);
             GATEWAY_UPSTREAM_H2_ERRORS_TOTAL
                 .with_label_values(&[endpoint, "call", classify_h2_error(&msg)])
@@ -394,11 +403,17 @@ impl UpstreamHttp2ClientPool {
     }
 
     pub fn cleanup_stale(&self) {
+        let idle_limit = self.client_ttl_secs.saturating_mul(2);
         let removed_count = self
             .clients
             .iter()
             .filter(|entry| {
-                entry.created_at.elapsed().as_secs() >= self.client_ttl_secs.saturating_mul(2)
+                entry
+                    .started_at
+                    .elapsed()
+                    .as_secs()
+                    .saturating_sub(entry.last_used_secs.load(Ordering::Relaxed))
+                    >= idle_limit
             })
             .map(|entry| entry.key().clone())
             .collect::<Vec<_>>()
@@ -429,14 +444,16 @@ impl UpstreamHttp2ClientPool {
 #[cfg(test)]
 mod tests {
     use super::{
-        GATEWAY_UPSTREAM_H2_STREAMS_IN_USE, PooledChannel, StreamInUseGuard, needs_refresh,
+        CHANNELS_PER_ENDPOINT, ChannelSet, GATEWAY_UPSTREAM_H2_STREAMS_IN_USE, PooledChannel,
+        StreamInUseGuard, slot_refresh_threshold_secs,
     };
-    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
     use tonic::transport::Endpoint;
 
-    fn dummy_slot() -> PooledChannel {
+    fn dummy_slot(endpoint: &str) -> PooledChannel {
         let ch = Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
-        PooledChannel::new(ch)
+        PooledChannel::new(ch, endpoint)
     }
 
     #[test]
@@ -451,35 +468,39 @@ mod tests {
     }
 
     #[test]
-    fn refresh_starts_before_ttl() {
-        assert!(!needs_refresh(0, 300));
-        assert!(!needs_refresh(269, 300));
-        assert!(needs_refresh(270, 300));
-        assert!(needs_refresh(400, 300));
-        assert!(needs_refresh(0, 0));
+    fn slot_refresh_thresholds_stagger_monotonically_across_16_slots() {
+        let ttl = 1800;
+        let thresholds: Vec<u64> = (0..CHANNELS_PER_ENDPOINT)
+            .map(|idx| slot_refresh_threshold_secs(idx, CHANNELS_PER_ENDPOINT, ttl))
+            .collect();
+        assert_eq!(thresholds[0], 1620);
+        assert!(*thresholds.last().expect("non-empty") < ttl);
+        for pair in thresholds.windows(2) {
+            assert!(pair[0] < pair[1], "expected strict stagger: {thresholds:?}");
+        }
+        assert_eq!(slot_refresh_threshold_secs(0, 1, 0), 0);
     }
 
     #[tokio::test]
-    async fn pooled_channel_sync_tracks_confirm_invalidate_and_reconnect_clear() {
-        let slot = dummy_slot();
-        let key: Arc<str> = Arc::from("egress:ch-1");
-        let h1: Arc<str> = Arc::from("hash-v1");
-        let h2: Arc<str> = Arc::from("hash-v2");
+    async fn channel_set_idle_tracking_distinguishes_active_and_stale() {
+        let mut stale_set = ChannelSet::new(vec![dummy_slot("https://stale:9")]);
+        stale_set.started_at = Instant::now()
+            .checked_sub(Duration::from_secs(100))
+            .expect("sub");
+        stale_set.last_used_secs.store(10, Ordering::Relaxed);
+        let stale_idle = stale_set
+            .started_at
+            .elapsed()
+            .as_secs()
+            .saturating_sub(stale_set.last_used_secs.load(Ordering::Relaxed));
+        assert!(stale_idle >= 60);
 
-        // Unconfirmed slot forces full send for all concurrent callers.
-        assert!(!slot.is_synced(&key, &h1));
-        assert!(!slot.is_synced(&key, &h1));
-
-        slot.mark_synced(Arc::clone(&key), Arc::clone(&h1));
-        assert!(slot.is_synced(&key, &h1));
-        assert!(!slot.is_synced(&key, &h2));
-
-        slot.invalidate_key(&key);
-        assert!(!slot.is_synced(&key, &h1));
-
-        slot.mark_synced(Arc::clone(&key), Arc::clone(&h2));
-        assert!(slot.is_synced(&key, &h2));
-        slot.clear_synced();
-        assert!(!slot.is_synced(&key, &h2));
+        stale_set.touch();
+        let active_idle = stale_set
+            .started_at
+            .elapsed()
+            .as_secs()
+            .saturating_sub(stale_set.last_used_secs.load(Ordering::Relaxed));
+        assert!(active_idle < 5);
     }
 }

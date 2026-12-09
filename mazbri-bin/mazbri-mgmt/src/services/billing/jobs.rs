@@ -18,6 +18,91 @@ const RECON_USAGE_COUNT_SQL: &str = "SELECT COALESCE(COUNT(*), 0)::BIGINT
        AND ($3::uuid IS NULL OR tenant_id = $3)
        AND ($4::text IS NULL OR product_id = $4)";
 
+async fn count_reconciliation_usage(
+    billing_db: &PgPool,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    tenant_filter: Option<uuid::Uuid>,
+    product_filter: Option<&str>,
+) -> Result<i64, sqlx::Error> {
+    let wm = mazbri_billing::rollup::load_rollup_watermark(
+        billing_db,
+        mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
+    )
+    .await?;
+    if wm.is_some_and(|w| day_start >= w) {
+        return match (tenant_filter, product_filter) {
+            (None, None) => {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(billable_call_count), 0)::BIGINT
+                     FROM usage_hourly_rollup
+                     WHERE bucket_hour >= $1
+                       AND bucket_hour < $2
+                       AND billable_call_count > 0",
+                )
+                .bind(day_start)
+                .bind(day_end)
+                .fetch_one(billing_db)
+                .await
+            }
+            (Some(tid), None) => {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(billable_call_count), 0)::BIGINT
+                     FROM usage_hourly_rollup
+                     WHERE tenant_id = $3
+                       AND bucket_hour >= $1
+                       AND bucket_hour < $2
+                       AND billable_call_count > 0",
+                )
+                .bind(day_start)
+                .bind(day_end)
+                .bind(tid)
+                .fetch_one(billing_db)
+                .await
+            }
+            (None, Some(pid)) => {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(billable_call_count), 0)::BIGINT
+                     FROM usage_hourly_rollup
+                     WHERE bucket_hour >= $1
+                       AND bucket_hour < $2
+                       AND billable_call_count > 0
+                       AND product_id = $3",
+                )
+                .bind(day_start)
+                .bind(day_end)
+                .bind(pid)
+                .fetch_one(billing_db)
+                .await
+            }
+            (Some(tid), Some(pid)) => {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(billable_call_count), 0)::BIGINT
+                     FROM usage_hourly_rollup
+                     WHERE tenant_id = $3
+                       AND bucket_hour >= $1
+                       AND bucket_hour < $2
+                       AND billable_call_count > 0
+                       AND product_id = $4",
+                )
+                .bind(day_start)
+                .bind(day_end)
+                .bind(tid)
+                .bind(pid)
+                .fetch_one(billing_db)
+                .await
+            }
+        };
+    }
+    sqlx::query_scalar(RECON_USAGE_COUNT_SQL)
+        .bind(day_start)
+        .bind(day_end)
+        .bind(tenant_filter)
+        .bind(product_filter)
+        .fetch_one(billing_db)
+        .await
+}
+
 /// Structured scope pushed down identically to OLTP `usage_records` and OLAP `ClickHouse` queries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReconciliationScope {
@@ -678,20 +763,21 @@ pub async fn execute_reconciliation_audit(
         ReconciliationScope::Product { product_id } => (None, Some(product_id.as_str())),
     };
 
-    let billable_call_count: i64 = sqlx::query_scalar(RECON_USAGE_COUNT_SQL)
-        .bind(day_start)
-        .bind(day_end)
-        .bind(tenant_filter)
-        .bind(product_filter)
-        .fetch_one(billing_db)
-        .await
-        .map_err(|e| {
-            error!(
-                "Database error counting usage_records for reconciliation: {}",
-                e
-            );
-            BillingError::Database
-        })?;
+    let billable_call_count: i64 = count_reconciliation_usage(
+        billing_db,
+        day_start,
+        day_end,
+        tenant_filter,
+        product_filter,
+    )
+    .await
+    .map_err(|e| {
+        error!(
+            "Database error counting usage_records for reconciliation: {}",
+            e
+        );
+        BillingError::Database
+    })?;
 
     let gateway = fetch_gateway_billable_count(analytics_client, day_start, day_end, &scope).await;
     let upstream_preagg =

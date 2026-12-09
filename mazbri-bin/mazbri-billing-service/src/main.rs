@@ -15,19 +15,22 @@ fn assert_port_available(addr: SocketAddr, label: &str) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("Failed to reserve {label} at {addr} before startup: {e}"))
 }
 
-async fn precreate_usage_partitions_on_startup(db: &PgPool) -> Result<()> {
-    let changed: i32 =
-        sqlx::query_scalar("SELECT mazbri_billing.maintain_usage_records_partitions(-3, 7, 95)")
-            .fetch_one(db)
-            .await
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "Startup usage_records partition maintenance (-3, 7, 95) failed: {e}"
-                )
-            })?;
+async fn precreate_usage_partitions_on_startup(db: &PgPool, retention_days: i32) -> Result<()> {
+    let changed: i32 = sqlx::query_scalar(
+        "SELECT mazbri_billing.maintain_usage_records_partitions(-3, 7, $1)",
+    )
+    .bind(retention_days)
+    .fetch_one(db)
+    .await
+    .map_err(|e| {
+        anyhow::anyhow!(
+            "Startup usage_records partition maintenance (-3, 7, {retention_days}) failed: {e}"
+        )
+    })?;
     tracing::info!(
         changed,
-        "Pre-maintained usage_records daily partitions (-3..+7, retention=95) before spawning workers"
+        retention_days,
+        "Pre-maintained usage_records daily partitions (-3..+7) before spawning workers"
     );
     Ok(())
 }
@@ -108,6 +111,27 @@ fn spawn_terminal_queue_cleanup(cleanup_db: Arc<PgPool>, cleanup_cfg: &CleanupCo
                     "Cleaned up terminal billing queue rows"
                 );
             }
+            match sqlx::query(
+                "DELETE FROM mazbri_billing.billing_pipeline_minute_stats \
+                 WHERE bucket_1m < NOW() - INTERVAL '48 hours'",
+            )
+            .execute(&*cleanup_db)
+            .await
+            {
+                Ok(res) if res.rows_affected() > 0 => {
+                    tracing::debug!(
+                        deleted = res.rows_affected(),
+                        "Cleaned up expired billing_pipeline_minute_stats rows (>48h)"
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "billing_pipeline_minute_stats cleanup failed"
+                    );
+                }
+            }
             match sqlx::query_scalar::<_, i32>(
                 "SELECT mazbri_billing.maintain_usage_records_partitions(0, 7, $1)",
             )
@@ -152,7 +176,11 @@ async fn main() -> Result<()> {
             acquire = ?runtime.ctx.config.database.acquire_timeout(),
             "Connected to billing write database"
         );
-        precreate_usage_partitions_on_startup(&db).await?;
+        precreate_usage_partitions_on_startup(
+            &db,
+            runtime.ctx.config.cleanup.usage_records_retention_days,
+        )
+        .await?;
         if runtime.ctx.config.database_read.is_some() {
             tracing::debug!(
                 "database_read configured (ignored; billing tarpc only exposes health)"

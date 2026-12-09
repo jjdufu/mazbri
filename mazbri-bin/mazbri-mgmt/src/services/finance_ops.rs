@@ -124,6 +124,9 @@ pub struct ReconcileCalendarDay {
 /// 按东八区（`Asia/Shanghai`）自然日闭区间 `[start_day, end_day]`（对应半开时间窗
 /// `[start 00:00:00+08:00, (end + 1d) 00:00:00+08:00)`）增量同步收入与上游成本至 `daily_revenue_cost`。
 ///
+/// 当日期已被 `usage_hourly_rollup` 水位覆盖时，收入已在扣费事务内实时累加，本任务仅刷新 `has_cost = true` 的上游成本行；
+/// 仅当手动回填早于水位的历史自然日时，对 `< watermark_ts` 前缀段回读 `usage_records`。
+///
 /// # Errors
 ///
 /// 数据库执行失败时返回 [`BillingError::Database`]。
@@ -135,9 +138,6 @@ pub async fn sync_daily_revenue_cost_window(
     if start_day > end_day {
         return Ok(());
     }
-    let start_ts = shanghai_day_start_utc(start_day);
-    let end_exclusive_day = end_day.succ_opt().unwrap_or(end_day);
-    let end_ts = shanghai_day_start_utc(end_exclusive_day);
 
     let mut tx = pool
         .begin()
@@ -150,10 +150,107 @@ pub async fn sync_daily_revenue_cost_window(
         .await
         .map_err(db_err("lock sync_daily_revenue_cost_window"))?;
 
+    let wm = mazbri_billing::rollup::load_rollup_watermark(
+        &mut *tx,
+        mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
+    )
+    .await
+    .map_err(db_err("load usage_hourly_rollup watermark"))?;
+
+    let mut uncovered_end: Option<NaiveDate> = None;
+    let mut covered_start: Option<NaiveDate> = None;
+    match wm {
+        Some(wm_ts) => {
+            let mut d = start_day;
+            while d <= end_day {
+                if shanghai_day_start_utc(d) >= wm_ts {
+                    covered_start = Some(d);
+                    break;
+                }
+                uncovered_end = Some(d);
+                let Some(next) = d.succ_opt() else { break };
+                d = next;
+            }
+        }
+        None => {
+            uncovered_end = Some(end_day);
+        }
+    }
+
+    if let Some(u_end) = uncovered_end {
+        sync_daily_revenue_cost_raw_range(&mut tx, start_day, u_end).await?;
+    }
+    if let Some(c_start) = covered_start {
+        sync_daily_upstream_cost_only_range(&mut tx, c_start, end_day).await?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(db_err("commit sync_daily_revenue_cost_window"))?;
+    info!(%start_day, %end_day, "synced daily_revenue_cost window");
+    Ok(())
+}
+
+async fn sync_daily_upstream_cost_only_range(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    start_day: NaiveDate,
+    end_day: NaiveDate,
+) -> Result<(), BillingError> {
+    let start_ts = shanghai_day_start_utc(start_day);
+    let end_exclusive_day = end_day.succ_opt().unwrap_or(end_day);
+    let end_ts = shanghai_day_start_utc(end_exclusive_day);
+
+    sqlx::query("DELETE FROM daily_revenue_cost WHERE day >= $1 AND day <= $2 AND has_cost = true")
+        .bind(start_day)
+        .bind(end_day)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err("delete daily_revenue_cost upstream rows"))?;
+
+    sqlx::query(
+        "INSERT INTO daily_revenue_cost \
+            (day, tenant_id, product_id, supplier_code, revenue, cost, has_cost, updated_at) \
+         SELECT \
+            (window_start AT TIME ZONE 'Asia/Shanghai')::date AS day, \
+            '00000000-0000-0000-0000-000000000000'::uuid AS tenant_id, \
+            ''::varchar(100) AS product_id, \
+            supplier_code, \
+            0::numeric(18, 6) AS revenue, \
+            SUM(settlement_amount)::numeric(18, 6) AS cost, \
+            true AS has_cost, \
+            NOW() \
+         FROM upstream_hourly_settlements \
+         WHERE window_start >= $1 AND window_start < $2 \
+         GROUP BY 1, 2, 3, 4 \
+         ON CONFLICT (day, tenant_id, product_id, supplier_code) DO UPDATE \
+         SET cost = EXCLUDED.cost, has_cost = true, updated_at = NOW()",
+    )
+    .bind(start_ts)
+    .bind(end_ts)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err("upsert daily_revenue_cost upstream rows"))?;
+    Ok(())
+}
+
+async fn sync_daily_revenue_cost_raw_range(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    start_day: NaiveDate,
+    end_day: NaiveDate,
+) -> Result<(), BillingError> {
+    let start_ts = shanghai_day_start_utc(start_day);
+    let end_exclusive_day = end_day.succ_opt().unwrap_or(end_day);
+    let end_ts = shanghai_day_start_utc(end_exclusive_day);
+
+    sqlx::raw_sql("SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL work_mem = '64MB';")
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err("tune raw daily_revenue_cost sync"))?;
+
     sqlx::query("DELETE FROM daily_revenue_cost WHERE day >= $1 AND day <= $2")
         .bind(start_day)
         .bind(end_day)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db_err("delete daily_revenue_cost window"))?;
 
@@ -204,14 +301,9 @@ pub async fn sync_daily_revenue_cost_window(
     )
     .bind(start_ts)
     .bind(end_ts)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(db_err("upsert daily_revenue_cost window"))?;
-
-    tx.commit()
-        .await
-        .map_err(db_err("commit sync_daily_revenue_cost_window"))?;
-    info!(%start_day, %end_day, "synced daily_revenue_cost window");
     Ok(())
 }
 

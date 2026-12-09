@@ -28,18 +28,18 @@ const fn usage_records_cache_ttl(range: OpsRange) -> StdDuration {
 
 struct UsageFunnelExpiry;
 
-impl Expiry<OpsRange, i64> for UsageFunnelExpiry {
+impl Expiry<OpsRange, (i64, i64)> for UsageFunnelExpiry {
     fn expire_after_create(
         &self,
         key: &OpsRange,
-        _value: &i64,
+        _value: &(i64, i64),
         _created_at: Instant,
     ) -> Option<StdDuration> {
         Some(usage_records_cache_ttl(*key))
     }
 }
 
-static USAGE_FUNNEL_CACHE: LazyLock<Cache<OpsRange, i64>> = LazyLock::new(|| {
+static USAGE_FUNNEL_CACHE: LazyLock<Cache<OpsRange, (i64, i64)>> = LazyLock::new(|| {
     Cache::builder()
         .max_capacity(16)
         .expire_after(UsageFunnelExpiry)
@@ -207,16 +207,15 @@ pub async fn billing_funnel_pg(
 ) -> Result<BillingFunnelPg, BillingError> {
     let end = Utc::now();
     let start = range.since(end);
-    let (outbox, ledger, failures, recorded_total, unrecorded_outbox) = tokio::try_join!(
+    let is_short_medium = matches!(
+        range,
+        OpsRange::M15 | OpsRange::H1 | OpsRange::H6 | OpsRange::H24
+    );
+    let (outbox, failures, (recorded_total, ledger), unrecorded_outbox) = tokio::try_join!(
         async {
             repo::outbox_by_status(pool, start)
                 .await
                 .map_err(db_err("usage_outbox"))
-        },
-        async {
-            repo::ledger_charge_count(pool, start)
-                .await
-                .map_err(db_err("ledger_entries"))
         },
         async {
             repo::charge_failure_count(pool, start)
@@ -224,14 +223,18 @@ pub async fn billing_funnel_pg(
                 .map_err(db_err("charge_failures"))
         },
         async {
-            USAGE_FUNNEL_CACHE
-                .try_get_with(range, async {
-                    repo::usage_records_funnel_count(pool, start)
-                        .await
-                        .map_err(db_err("usage_records"))
-                })
+            Box::pin(USAGE_FUNNEL_CACHE.try_get_with(range, async {
+                Box::pin(repo::funnel_usage_and_ledger_counts(
+                    pool,
+                    is_short_medium,
+                    start,
+                    end,
+                ))
                 .await
-                .map_err(|_| BillingError::Database)
+                .map_err(db_err("usage_funnel"))
+            }))
+            .await
+            .map_err(|_| BillingError::Database)
         },
         async {
             repo::unrecorded_inflight_outbox_count(pool, start)

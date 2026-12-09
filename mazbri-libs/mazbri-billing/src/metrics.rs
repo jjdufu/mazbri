@@ -42,6 +42,14 @@ pub static BILLING_OUTBOX_PENDING: LazyLock<IntGaugeVec> = LazyLock::new(|| {
         &["stage"],
     )
 });
+/// Redpanda `mazbri-usage-events` 各分区未消费滞后量（`high_watermark - next_offset`）。
+pub static BILLING_USAGE_EVENTS_LAG: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    MetricsBuilder::new().gauge_vec(
+        "billing_usage_events_lag",
+        "Unconsumed Redpanda usage-event records (high_watermark - next_offset) by partition",
+        &["partition"],
+    )
+});
 /// 最老未处理记录年龄（秒，`now() - created_at`），无积压时为 0。
 pub static BILLING_OLDEST_PENDING_AGE_SECONDS: LazyLock<IntGaugeVec> = LazyLock::new(|| {
     MetricsBuilder::new().gauge_vec(
@@ -100,6 +108,7 @@ pub fn register_billing_metrics() -> Result<(), PrometheusError> {
     register_collector_once(&REGISTRY, Box::new(BILLING_DEDUCTION_AMOUNTS.clone()))?;
     register_collector_once(&REGISTRY, Box::new(BILLING_RECHARGES_TOTAL.clone()))?;
     register_collector_once(&REGISTRY, Box::new(BILLING_OUTBOX_PENDING.clone()))?;
+    register_collector_once(&REGISTRY, Box::new(BILLING_USAGE_EVENTS_LAG.clone()))?;
     register_collector_once(
         &REGISTRY,
         Box::new(BILLING_OLDEST_PENDING_AGE_SECONDS.clone()),

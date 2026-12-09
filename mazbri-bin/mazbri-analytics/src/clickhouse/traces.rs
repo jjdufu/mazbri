@@ -216,8 +216,19 @@ pub struct DependencyGraph {
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct Stage1Row {
     trace_id: String,
-    #[allow(dead_code)]
+}
+
+#[derive(Debug, Clone, clickhouse::Row, Deserialize)]
+struct Stage2SpanRow {
+    trace_id: String,
+    span_id: String,
+    parent_span_id: String,
+    service_name: String,
+    span_name: String,
+    status_code: String,
     start_ns: i64,
+    end_ns: i64,
+    duration_ns: i64,
 }
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
@@ -325,36 +336,67 @@ pub fn build_fast_stage1_bound(f: &TraceSearchFilter, limit: u64, offset: u64) -
     binds.push(BoundValue::U64(limit));
     binds.push(BoundValue::U64(offset));
     let sql = format!(
-        "SELECT trace_id, toUnixTimestamp64Nano(timestamp) AS start_ns \
+        "SELECT trace_id \
          FROM {TRACE_TABLE} \
          WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
            {extra} \
-         ORDER BY timestamp DESC \
+         ORDER BY timestamp DESC, trace_id DESC \
          LIMIT ? OFFSET ?"
     );
     BoundCond::with_binds(sql, binds)
 }
 
-/// 快路径 Stage 2：按命中的候选 `trace_id` 拉取聚合统计。
+/// 快路径 Stage 2 前置定位：通过 `(day, trace_id)` 索引表收缩本页候选 `trace_id` 的真实时间包络。
 #[must_use]
-pub fn build_stage2_stats_bound(ids: &[String], start: i64, end: i64) -> BoundCond {
+pub fn build_stage2_trace_id_ts_bound(ids: &[String], start: i64, end: i64) -> BoundCond {
     let mut binds = vec![BoundValue::I64(start), BoundValue::I64(end)];
     push_ids(&mut binds, ids);
     let sql = format!(
-        "SELECT \
-             trace_id, \
-             toUnixTimestamp64Nano(min(timestamp)) AS start_ns, \
-             {DURATION_EXPR} AS duration_ns, \
-             count() AS span_count, \
-             uniqExact(service_name) AS service_count, \
-             countIf(status_code = '{STATUS_ERROR}') AS error_count \
-         FROM {TRACE_TABLE} \
-         WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
-           AND trace_id IN ({}) \
-         GROUP BY trace_id",
+        "SELECT count() AS cnt, \
+                toInt64(toUnixTimestamp(min(start))) AS min_s, \
+                toInt64(toUnixTimestamp(max(end))) AS max_s \
+         FROM {TRACE_ID_TS_TABLE} \
+         WHERE day >= toDate(toDateTime(?, 'UTC')) \
+           AND day <= toDate(toDateTime(?, 'UTC')) \
+           AND trace_id IN ({})",
         placeholders(ids.len()),
     );
     BoundCond::with_binds(sql, binds)
+}
+
+/// 快路径 Stage 2 合并单查询：在精准窄窗内一次性拉取本页候选 `trace_id` 的全部 span 摘要字段。
+#[must_use]
+pub fn build_stage2_spans_bound(ids: &[String], start: i64, end: i64) -> BoundCond {
+    let mut binds = vec![BoundValue::I64(start), BoundValue::I64(end)];
+    push_ids(&mut binds, ids);
+    let sql = format!(
+        "SELECT trace_id, span_id, parent_span_id, service_name, span_name, status_code, \
+                toUnixTimestamp64Nano(timestamp) AS start_ns, \
+                toUnixTimestamp64Nano(timestamp_end) AS end_ns, \
+                duration_ns \
+         FROM {TRACE_TABLE} \
+         WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
+           AND trace_id IN ({})",
+        placeholders(ids.len()),
+    );
+    BoundCond::with_binds(sql, binds)
+}
+
+fn progressive_stage1_starts(start: i64, end: i64, offset: u64, fetch_limit: u64) -> Vec<i64> {
+    if end - start <= 60 || offset.saturating_add(fetch_limit) > 500 {
+        return vec![start];
+    }
+    let mut starts = Vec::with_capacity(4);
+    for tail in [15_i64, 120, 600] {
+        let candidate = start.max(end.saturating_sub(tail));
+        if starts.last().copied() != Some(candidate) {
+            starts.push(candidate);
+        }
+    }
+    if starts.last().copied() != Some(start) {
+        starts.push(start);
+    }
+    starts
 }
 
 fn search_where_and_having(f: &TraceSearchFilter) -> (String, String, Vec<BoundValue>) {
@@ -686,6 +728,52 @@ fn pick_roots(rows: &[SkeletonRow]) -> HashMap<String, (String, String)> {
             ))
         })
         .collect()
+}
+
+fn summaries_from_stage2_spans(rows: &[Stage2SpanRow]) -> Vec<TraceSummary> {
+    let mut by_trace: HashMap<&str, Vec<&Stage2SpanRow>> = HashMap::new();
+    for row in rows {
+        by_trace.entry(row.trace_id.as_str()).or_default().push(row);
+    }
+    let mut out = Vec::with_capacity(by_trace.len());
+    for (trace_id, spans) in by_trace {
+        let mut min_start_ns = i64::MAX;
+        let mut max_end_ns = i64::MIN;
+        let mut error_count = 0u64;
+        let mut services: HashSet<&str> = HashSet::new();
+        let mut span_ids: HashSet<&str> = HashSet::with_capacity(spans.len());
+        for s in &spans {
+            min_start_ns = min_start_ns.min(s.start_ns);
+            max_end_ns = max_end_ns.max(s.end_ns);
+            if s.status_code == STATUS_ERROR {
+                error_count += 1;
+            }
+            services.insert(s.service_name.as_str());
+            span_ids.insert(s.span_id.as_str());
+        }
+        let duration_ns = max_end_ns.saturating_sub(min_start_ns).max(0);
+        let root = spans
+            .iter()
+            .filter(|r| {
+                r.parent_span_id.is_empty() || !span_ids.contains(r.parent_span_id.as_str())
+            })
+            .min_by_key(|r| (r.start_ns, std::cmp::Reverse(r.duration_ns)));
+        let (root_service, root_span) = root.map_or_else(
+            || (String::new(), String::new()),
+            |r| (r.service_name.clone(), r.span_name.clone()),
+        );
+        out.push(TraceSummary {
+            start_ms: ns_to_ms(min_start_ns),
+            duration_ms: ns_to_ms(duration_ns),
+            span_count: u64::try_from(spans.len()).unwrap_or(0),
+            service_count: u64::try_from(services.len()).unwrap_or(0),
+            error_count,
+            trace_id: trace_id.to_string(),
+            root_service,
+            root_span,
+        });
+    }
+    out
 }
 
 fn summaries_from_rows(
@@ -1347,10 +1435,21 @@ impl ClickHouseClient {
     ) -> Result<TraceSearchPage> {
         let offset = u64::from(page - 1) * u64::from(page_size);
         let fetch_limit = u64::from(page_size) + 1;
-        let stage1 = build_fast_stage1_bound(filter, fetch_limit, offset);
-        let candidate_rows = self
-            .execute_bound_query::<Stage1Row>(&stage1.sql, &stage1.binds)
-            .await?;
+        let probe_starts = progressive_stage1_starts(filter.start, filter.end, offset, fetch_limit);
+        let mut candidate_rows = Vec::new();
+        for w_start in probe_starts {
+            let mut probe_filter = filter.clone();
+            probe_filter.start = w_start;
+            let stage1 = build_fast_stage1_bound(&probe_filter, fetch_limit, offset);
+            candidate_rows = self
+                .execute_bound_query::<Stage1Row>(&stage1.sql, &stage1.binds)
+                .await?;
+            if u64::try_from(candidate_rows.len()).unwrap_or(0) >= fetch_limit
+                || w_start == filter.start
+            {
+                break;
+            }
+        }
         if candidate_rows.is_empty() {
             return Ok(TraceSearchPage {
                 total: offset,
@@ -1377,13 +1476,29 @@ impl ClickHouseClient {
                 traces: Vec::new(),
             });
         }
-        let stats_q = build_stage2_stats_bound(&ids, filter.start, filter.end);
-        let skeleton_q = build_skeleton_bound(&ids, filter.start, filter.end);
-        let (stat_rows, skeleton_rows) = tokio::try_join!(
-            self.execute_bound_query::<TraceAggRow>(&stats_q.sql, &stats_q.binds),
-            self.execute_bound_query::<SkeletonRow>(&skeleton_q.sql, &skeleton_q.binds),
-        )?;
-        let mut summaries = summaries_from_rows(&stat_rows, &pick_roots(&skeleton_rows));
+
+        let ts_q = build_stage2_trace_id_ts_bound(&ids, filter.start, filter.end);
+        let ts_rows = self
+            .execute_bound_query::<TraceIdTsRow>(&ts_q.sql, &ts_q.binds)
+            .await?;
+        let (win_start, win_end) = match ts_rows.first() {
+            Some(row) if row.cnt > 0 => {
+                let s = row.min_s.saturating_sub(1).max(filter.start);
+                let e = row.max_s.saturating_add(2).min(filter.end);
+                if s < e {
+                    (s, e)
+                } else {
+                    (filter.start, filter.end)
+                }
+            }
+            _ => (filter.start, filter.end),
+        };
+
+        let spans_q = build_stage2_spans_bound(&ids, win_start, win_end);
+        let span_rows = self
+            .execute_bound_query::<Stage2SpanRow>(&spans_q.sql, &spans_q.binds)
+            .await?;
+        let mut summaries = summaries_from_stage2_spans(&span_rows);
         let order_map: HashMap<&str, usize> = ids
             .iter()
             .enumerate()
@@ -2047,7 +2162,11 @@ mod tests {
         assert!(q.sql.contains("FROM otel_traces"));
         assert!(q.sql.contains("service_name = 'mazbri-gateway'"));
         assert!(q.sql.contains("NOT startsWith(http_path, '/api/v1/mgmt/')"));
-        assert!(q.sql.contains("ORDER BY timestamp DESC LIMIT ? OFFSET ?"));
+        assert!(
+            q.sql
+                .contains("ORDER BY timestamp DESC, trace_id DESC LIMIT ? OFFSET ?")
+        );
+        assert!(!q.sql.contains("AS start_ns"));
         assert_eq!(
             q.binds,
             vec![
@@ -2057,6 +2176,21 @@ mod tests {
                 BoundValue::U64(0),
             ]
         );
+
+        assert_eq!(
+            progressive_stage1_starts(0, 3600, 0, 21),
+            vec![3585, 3480, 3000, 0]
+        );
+        assert_eq!(progressive_stage1_starts(100, 150, 0, 21), vec![100]);
+        assert_eq!(progressive_stage1_starts(0, 3600, 500, 21), vec![0]);
+
+        let ids = vec!["trace-1".to_string(), "trace-2".to_string()];
+        let ts_q = build_stage2_trace_id_ts_bound(&ids, 100, 200);
+        assert!(ts_q.sql.contains("FROM otel_traces_trace_id_ts"));
+        assert!(ts_q.sql.contains("count() AS cnt"));
+        let spans_q = build_stage2_spans_bound(&ids, 100, 200);
+        assert!(spans_q.sql.contains("FROM otel_traces"));
+        assert!(spans_q.sql.contains("status_code"));
 
         let with_internal = TraceSearchFilter {
             start: 100,

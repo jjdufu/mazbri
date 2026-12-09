@@ -758,6 +758,103 @@ fn reset_partition_buffer(
     *batch_deadline = None;
 }
 
+fn update_lag_gauge(gauge: &prometheus::IntGauge, hwm: Option<i64>, next_offset: Option<i64>) {
+    if let (Some(h), Some(off)) = (hwm, next_offset) {
+        gauge.set(h.saturating_sub(off).max(0));
+    }
+}
+
+struct PartitionBufState {
+    offset: Option<i64>,
+    last_hwm: Option<i64>,
+    buf: Vec<rskafka::record::RecordAndOffset>,
+    batch_deadline: Option<tokio::time::Instant>,
+    lag_gauge: prometheus::IntGauge,
+}
+
+impl PartitionBufState {
+    fn new(partition: i32) -> Self {
+        let label = partition.to_string();
+        Self {
+            offset: None,
+            last_hwm: None,
+            buf: Vec::new(),
+            batch_deadline: None,
+            lag_gauge: crate::metrics::BILLING_USAGE_EVENTS_LAG
+                .with_label_values(&[label.as_str()]),
+        }
+    }
+
+    fn reset_on_lock_lost(&mut self, partition: i32) {
+        self.lag_gauge.set(0);
+        self.last_hwm = None;
+        reset_partition_buffer(
+            partition,
+            &mut self.offset,
+            &mut self.buf,
+            &mut self.batch_deadline,
+        );
+    }
+
+    async fn flush(
+        &mut self,
+        db: &PgPool,
+        topic: &str,
+        partition: i32,
+        locks: &PartitionLocks,
+        slot: usize,
+        batch_max: usize,
+    ) {
+        let pending = std::mem::take(&mut self.buf);
+        self.batch_deadline = None;
+        self.offset =
+            flush_or_reset_offset(db, topic, partition, locks, slot, batch_max, pending).await;
+        update_lag_gauge(&self.lag_gauge, self.last_hwm, self.offset);
+    }
+}
+
+enum FetchStep {
+    Records(Vec<rskafka::record::RecordAndOffset>, i64),
+    ResetOffset(Option<i64>),
+    RetryLater,
+    Shutdown,
+}
+
+async fn fetch_partition_step(
+    pc: &PartitionClient,
+    partition: i32,
+    cur: i64,
+    fetch_cur: i64,
+    bytes: std::ops::Range<i32>,
+    wait_ms: i32,
+    shutdown: &mut watch::Receiver<bool>,
+) -> FetchStep {
+    let fetch_started = Instant::now();
+    let fetched = tokio::select! {
+        r = pc.fetch_records(fetch_cur, bytes, wait_ms) => r,
+        _ = shutdown.changed() => return FetchStep::Shutdown,
+    };
+    match fetched {
+        Ok((records, hwm)) => {
+            mazbri_core::metrics::observe_dep("kafka", "consume", fetch_started, true);
+            FetchStep::Records(records, hwm)
+        }
+        Err(rskafka::client::error::Error::ServerError {
+            protocol_error: rskafka::client::error::ProtocolError::OffsetOutOfRange,
+            ..
+        }) => {
+            mazbri_core::metrics::observe_dep("kafka", "consume", fetch_started, false);
+            FetchStep::ResetOffset(handle_offset_out_of_range(pc, partition, cur).await)
+        }
+        Err(e) => {
+            mazbri_core::metrics::observe_dep("kafka", "consume", fetch_started, false);
+            warn!(partition, error = %e, "usage event fetch failed; retry");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            FetchStep::RetryLater
+        }
+    }
+}
+
 async fn partition_loop(
     cfg: UsageEventsConfig,
     db: PgPool,
@@ -772,22 +869,18 @@ async fn partition_loop(
     let max_wait_ms = cfg.fetch_max_wait_ms.max(10);
     let batch_max = cfg.consume_batch_max.max(1);
     let linger = Duration::from_millis(cfg.consume_linger_ms.max(1));
-
-    let mut offset: Option<i64> = None;
-    let mut buf: Vec<rskafka::record::RecordAndOffset> = Vec::new();
-    let mut batch_deadline: Option<tokio::time::Instant> = None;
+    let mut state = PartitionBufState::new(partition);
 
     while !*shutdown.borrow() {
         if !locks.is_owned(slot) {
-            reset_partition_buffer(partition, &mut offset, &mut buf, &mut batch_deadline);
+            state.reset_on_lock_lost(partition);
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_millis(200)) => {}
                 _ = shutdown.changed() => break,
             }
             continue;
         }
-
-        let cur = if let Some(o) = offset {
+        let cur = if let Some(o) = state.offset {
             o
         } else {
             let Some(loaded) = resolve_initial_offset(&db, &pc, &cfg.topic, partition).await else {
@@ -799,76 +892,83 @@ async fn partition_loop(
                 offset = loaded,
                 "usage event partition consumer running"
             );
-            offset = Some(loaded);
+            state.offset = Some(loaded);
             loaded
         };
-
-        let deadline = *batch_deadline.get_or_insert_with(|| tokio::time::Instant::now() + linger);
-        let Some(wait_ms) = compute_fetch_wait_ms(buf.is_empty(), deadline, max_wait_ms) else {
-            let pending = std::mem::take(&mut buf);
-            batch_deadline = None;
-            offset =
-                flush_or_reset_offset(&db, &cfg.topic, partition, &locks, slot, batch_max, pending)
+        let wait_ms = if state.buf.is_empty() {
+            max_wait_ms
+        } else {
+            let deadline = *state
+                .batch_deadline
+                .get_or_insert_with(|| tokio::time::Instant::now() + linger);
+            let Some(wait) = compute_fetch_wait_ms(false, deadline, max_wait_ms) else {
+                state
+                    .flush(&db, &cfg.topic, partition, &locks, slot, batch_max)
                     .await;
-            continue;
+                continue;
+            };
+            wait
         };
 
-        let fetch_cur = buf.last().map_or(cur, |r| r.offset + 1);
-        let fetch_started = Instant::now();
-        let fetched = tokio::select! {
-            r = pc.fetch_records(fetch_cur, min_bytes..max_bytes, wait_ms) => r,
-            _ = shutdown.changed() => break,
-        };
-        let (records, _hwm) = match fetched {
-            Ok(r) => {
-                mazbri_core::metrics::observe_dep("kafka", "consume", fetch_started, true);
-                r
-            }
-            Err(rskafka::client::error::Error::ServerError {
-                protocol_error: rskafka::client::error::ProtocolError::OffsetOutOfRange,
-                ..
-            }) => {
-                mazbri_core::metrics::observe_dep("kafka", "consume", fetch_started, false);
-                buf.clear();
-                batch_deadline = None;
-                offset = handle_offset_out_of_range(&pc, partition, cur).await;
+        let fetch_cur = state.buf.last().map_or(cur, |r| r.offset + 1);
+        let (records, hwm) = match fetch_partition_step(
+            &pc,
+            partition,
+            cur,
+            fetch_cur,
+            min_bytes..max_bytes,
+            wait_ms,
+            &mut shutdown,
+        )
+        .await
+        {
+            FetchStep::Records(records, hwm) => (records, hwm),
+            FetchStep::ResetOffset(next_off) => {
+                state.buf.clear();
+                state.batch_deadline = None;
+                state.offset = next_off;
                 continue;
             }
-            Err(e) => {
-                mazbri_core::metrics::observe_dep("kafka", "consume", fetch_started, false);
-                warn!(partition, error = %e, "usage event fetch failed; retry");
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                continue;
-            }
+            FetchStep::RetryLater => continue,
+            FetchStep::Shutdown => break,
         };
-
         if !locks.is_owned(slot) {
-            buf.clear();
-            batch_deadline = None;
-            offset = None;
+            state.reset_on_lock_lost(partition);
             continue;
         }
+        state.last_hwm = Some(hwm);
+        state.lag_gauge.set(hwm.saturating_sub(cur).max(0));
 
         let new_records: Vec<_> = records
             .into_iter()
             .filter(|r| r.offset >= fetch_cur)
             .collect();
+        let was_empty = state.buf.is_empty();
         let got_empty = new_records.is_empty();
-        buf.extend(new_records);
-        if buf.is_empty() {
-            batch_deadline = None;
+        state.buf.extend(new_records);
+        if state.buf.is_empty() {
+            state.batch_deadline = None;
             continue;
         }
-        if buf.len() >= batch_max || got_empty || tokio::time::Instant::now() >= deadline {
-            let pending = std::mem::take(&mut buf);
-            batch_deadline = None;
-            offset =
-                flush_or_reset_offset(&db, &cfg.topic, partition, &locks, slot, batch_max, pending)
-                    .await;
+        if was_empty {
+            state.batch_deadline = Some(tokio::time::Instant::now() + linger);
+        }
+        if state.buf.len() >= batch_max
+            || got_empty
+            || state
+                .batch_deadline
+                .is_some_and(|d| tokio::time::Instant::now() >= d)
+        {
+            state
+                .flush(&db, &cfg.topic, partition, &locks, slot, batch_max)
+                .await;
         }
     }
 
-    flush_remaining_on_shutdown(&db, &cfg.topic, partition, &locks, slot, batch_max, buf).await;
+    flush_remaining_on_shutdown(
+        &db, &cfg.topic, partition, &locks, slot, batch_max, state.buf,
+    )
+    .await;
 }
 
 async fn load_offset(db: &PgPool, topic: &str, partition: i32) -> Result<Option<i64>, sqlx::Error> {
@@ -1029,6 +1129,10 @@ async fn store_batch(
 
     let outcome = async {
         let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+        sqlx::raw_sql("SET LOCAL synchronous_commit = off")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
         let still_owner: bool = sqlx::query_scalar(LOCK_FENCE_SQL)
             .bind(lock_pid)
             .bind(lock_key)

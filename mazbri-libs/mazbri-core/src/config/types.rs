@@ -224,6 +224,10 @@ pub struct TracingConfig {
     /// Export interval in milliseconds. Default `1000`.
     #[serde(default = "default_otel_scheduled_delay_ms")]
     pub otel_scheduled_delay_ms: u64,
+    /// Export SDK poll-timing (`busy_ns` / `idle_ns`) and OS thread attributes on `OTel` spans.
+    /// Default `false`; source location (`code.file.path`) stays enabled regardless.
+    #[serde(default)]
+    pub otel_debug_attrs: bool,
     #[serde(default = "default_log_dir")]
     pub log_dir: String,
     #[serde(default = "default_log_rotation_enabled")]
@@ -240,6 +244,7 @@ impl Default for TracingConfig {
             otel_max_queue_size: default_otel_max_queue_size(),
             otel_max_export_batch_size: default_otel_max_export_batch_size(),
             otel_scheduled_delay_ms: default_otel_scheduled_delay_ms(),
+            otel_debug_attrs: false,
             log_dir: default_log_dir(),
             rotation_enabled: default_log_rotation_enabled(),
         }

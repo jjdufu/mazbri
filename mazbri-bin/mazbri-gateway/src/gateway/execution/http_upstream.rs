@@ -4,7 +4,6 @@ use super::{
     PreparedChannel, ProxyBody, ProxyState, RetryReason, RngExt, TraceContext, UpstreamResponse,
     record_internal_retries, record_retry, record_timeout_if_any, upstream_proto,
 };
-use crate::http2_upstream_client::PooledChannel;
 use mazbri_core::num::SaturatingFrom;
 
 pub(super) async fn execute_http_upstream_request(
@@ -35,8 +34,6 @@ pub(super) async fn execute_http_upstream_request(
             supplier_hash,
             egress_json,
             egress_hash,
-            supplier_sync_key,
-            egress_sync_key,
             ..
         } => {
             let span_id = current_attempt_span_id(trace_context);
@@ -62,8 +59,6 @@ pub(super) async fn execute_http_upstream_request(
                 supplier_hash,
                 egress_json,
                 egress_hash,
-                supplier_sync_key,
-                egress_sync_key,
             };
             invoke_bypass(state, &bypass_addr, &target, attempt).await
         }
@@ -134,24 +129,12 @@ struct TransparentInvokeSpec<'a> {
     supplier_hash: &'a Arc<str>,
     egress_json: &'a Arc<str>,
     egress_hash: &'a Arc<str>,
-    supplier_sync_key: &'a Arc<str>,
-    egress_sync_key: &'a Arc<str>,
-}
-
-struct BuiltInvokeRequest {
-    request: upstream_proto::InvokeRequest,
-    sent_egress_full: bool,
-    sent_supplier_full: bool,
 }
 
 impl TransparentInvokeSpec<'_> {
-    fn build_request_for_slot(&self, slot: &PooledChannel, force_full: bool) -> BuiltInvokeRequest {
+    fn build_request_for_slot(&self, force_full: bool) -> upstream_proto::InvokeRequest {
         let _ = self.adapter;
-        let send_egress_full =
-            force_full || !slot.is_synced(self.egress_sync_key, self.egress_hash);
-        let send_supplier_full =
-            force_full || !slot.is_synced(self.supplier_sync_key, self.supplier_hash);
-        let request = upstream_proto::InvokeRequest {
+        upstream_proto::InvokeRequest {
             product_id: self.req.product_id.clone(),
             tenant_id: self.claims.tenant_id.clone(),
             channel_id: self.channel.channel_id.clone(),
@@ -166,7 +149,7 @@ impl TransparentInvokeSpec<'_> {
             timeout_ms: self.timeout_ms,
             payload_json: self.payload_json.to_string(),
             egress_spec_hash: self.egress_hash.to_string(),
-            egress_spec_json: if send_egress_full {
+            egress_spec_json: if force_full {
                 self.egress_json.to_string()
             } else {
                 String::new()
@@ -174,7 +157,7 @@ impl TransparentInvokeSpec<'_> {
             supplier_id: self.channel.supplier_id.clone(),
             supplier_code: self.channel.supplier_code.clone(),
             supplier_config_hash: self.supplier_hash.to_string(),
-            supplier_config_json: if send_supplier_full {
+            supplier_config_json: if force_full {
                 self.supplier_json.to_string()
             } else {
                 String::new()
@@ -182,11 +165,6 @@ impl TransparentInvokeSpec<'_> {
             attempt_order: self.attempt_order,
             tenant_code: self.claims.tenant_code.clone(),
             channel_code: self.channel.channel_code.clone(),
-        };
-        BuiltInvokeRequest {
-            request,
-            sent_egress_full: send_egress_full,
-            sent_supplier_full: send_supplier_full,
         }
     }
 }
@@ -270,11 +248,11 @@ async fn invoke_bypass(
         .map_err(|e| format!("upstream HTTP/2 request failed: {e}"))?;
 
     loop {
-        // 正常单次路径直接移动 `InvokeRequest`，零多余克隆。
-        let built = target.build_request_for_slot(&slot, forced_full_config);
+        // 正常单次路径乐观只发配置 Hash，零全量 JSON 传输；命中 CONFIG_CACHE_MISS 时在同槽原地单次补发。
+        let request = target.build_request_for_slot(forced_full_config);
         let response = state
             .upstream_http2_pool
-            .execute_invoke_on_slot(&slot, BYPASS_CONTRACT_ID, bypass_addr, built.request)
+            .execute_invoke_on_slot(&slot, BYPASS_CONTRACT_ID, bypass_addr, request)
             .await;
         if let Ok(ref response) = response {
             record_internal_retries(ctx.mode, response.internal_retries, &response.retry_reasons);
@@ -290,8 +268,6 @@ async fn invoke_bypass(
                     response.error
                 };
                 if !forced_full_config && error.contains("CONFIG_CACHE_MISS") {
-                    slot.invalidate_key(target.egress_sync_key);
-                    slot.invalidate_key(target.supplier_sync_key);
                     forced_full_config = true;
                     record_retry(ctx.mode, RetryReason::ConfigCacheMiss);
                     continue;
@@ -300,18 +276,6 @@ async fn invoke_bypass(
                 return Err(error);
             }
             Ok(response) => {
-                if built.sent_egress_full {
-                    slot.mark_synced(
-                        Arc::clone(target.egress_sync_key),
-                        Arc::clone(target.egress_hash),
-                    );
-                }
-                if built.sent_supplier_full {
-                    slot.mark_synced(
-                        Arc::clone(target.supplier_sync_key),
-                        Arc::clone(target.supplier_hash),
-                    );
-                }
                 return Ok(invoke_response_to_upstream(response));
             }
             Err(error) => {
