@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Debug, FromRow, Serialize, Deserialize)]
@@ -166,6 +167,32 @@ pub async fn find_active_subscription(
     .bind(product_id)
     .fetch_optional(pool)
     .await
+}
+
+/// 一次性加载全部活跃回调订阅映射 `(tenant_id, product_id) -> subscription_id`。
+/// 同一 `(tenant_id, product_id)` 存在多条活跃记录时，取 `created_at DESC NULLS LAST, id DESC` 最新一条。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回错误。
+pub async fn list_active_subscription_ids(
+    pool: &PgPool,
+) -> sqlx::Result<HashMap<(Uuid, Uuid), Uuid>> {
+    let rows: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        r"
+        SELECT DISTINCT ON (tenant_id, product_id)
+            tenant_id, product_id, id
+        FROM mazbri_platform.callback_subscriptions
+        WHERE is_active = true
+        ORDER BY tenant_id, product_id, created_at DESC NULLS LAST, id DESC
+        ",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(tenant_id, product_id, id)| ((tenant_id, product_id), id))
+        .collect())
 }
 
 /// # Errors

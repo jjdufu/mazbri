@@ -60,6 +60,9 @@ pub struct BalanceCacheConfig {
     /// 启动一次性有界预热最大账户数（0 关闭预热）
     #[serde(default = "default_balance_cache_warmup_limit")]
     pub warmup_limit: usize,
+    /// 后台低频保活周期（秒）；0 = 关闭周期保活（仅保留启动预热 + `bal_inv` 预填）
+    #[serde(default = "default_idle_refresh_interval_secs")]
+    pub idle_refresh_interval_secs: u64,
 }
 
 impl BalanceCacheConfig {
@@ -114,6 +117,21 @@ impl BalanceCacheConfig {
                 self.warmup_limit
             );
         }
+        if self.idle_refresh_interval_secs > 0 {
+            if self.idle_refresh_interval_secs < 15 {
+                anyhow::bail!(
+                    "billing.balance_check.cache.idle_refresh_interval_secs ({}) must be 0 or >= 15",
+                    self.idle_refresh_interval_secs
+                );
+            }
+            if self.idle_refresh_interval_secs.saturating_add(15) > self.high_balance_l1_ttl_secs {
+                anyhow::bail!(
+                    "billing.balance_check.cache.idle_refresh_interval_secs + 15 ({}) must be <= high_balance_l1_ttl_secs ({})",
+                    self.idle_refresh_interval_secs.saturating_add(15),
+                    self.high_balance_l1_ttl_secs
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -136,13 +154,16 @@ fn default_high_balance_threshold_yuan() -> u64 {
     500
 }
 fn default_high_balance_l1_ttl_secs() -> u64 {
-    35
+    120
 }
 fn default_high_balance_l2_ttl_secs() -> u64 {
-    120
+    600
 }
 fn default_balance_cache_warmup_limit() -> usize {
     5000
+}
+fn default_idle_refresh_interval_secs() -> u64 {
+    45
 }
 fn default_balance_check_timeout_ms() -> u64 {
     500
@@ -180,6 +201,7 @@ impl Default for BalanceCacheConfig {
             high_balance_l1_ttl_secs: default_high_balance_l1_ttl_secs(),
             high_balance_l2_ttl_secs: default_high_balance_l2_ttl_secs(),
             warmup_limit: default_balance_cache_warmup_limit(),
+            idle_refresh_interval_secs: default_idle_refresh_interval_secs(),
         }
     }
 }
@@ -202,11 +224,36 @@ mod tests {
         assert_eq!(cfg.balance_check.cache.l1_ttl_ms, 2000);
         assert_eq!(cfg.balance_check.cache.l2_ttl_secs, 10);
         assert_eq!(cfg.balance_check.cache.high_balance_threshold_yuan, 500);
-        assert_eq!(cfg.balance_check.cache.high_balance_l1_ttl_secs, 35);
-        assert_eq!(cfg.balance_check.cache.high_balance_l2_ttl_secs, 120);
+        assert_eq!(cfg.balance_check.cache.high_balance_l1_ttl_secs, 120);
+        assert_eq!(cfg.balance_check.cache.high_balance_l2_ttl_secs, 600);
         assert_eq!(cfg.balance_check.cache.warmup_limit, 5000);
+        assert_eq!(cfg.balance_check.cache.idle_refresh_interval_secs, 45);
         cfg.balance_check.cache.validate().expect("defaults valid");
         Ok(())
+    }
+
+    #[test]
+    fn idle_refresh_interval_validation_bounds() {
+        let mut cfg = BalanceCacheConfig {
+            idle_refresh_interval_secs: 0,
+            ..BalanceCacheConfig::default()
+        };
+        cfg.validate().expect("0 disables idle refresh");
+
+        cfg.idle_refresh_interval_secs = 14;
+        assert!(cfg.validate().is_err(), "< 15 must be rejected");
+
+        cfg.idle_refresh_interval_secs = 15;
+        cfg.validate().expect("15 is valid when high_l1_ttl == 120");
+
+        cfg.idle_refresh_interval_secs = 105;
+        cfg.validate().expect("105 + 15 == 120 is valid");
+
+        cfg.idle_refresh_interval_secs = 106;
+        assert!(
+            cfg.validate().is_err(),
+            "106 + 15 > 120 must be rejected to prevent expiry window"
+        );
     }
 
     #[test]

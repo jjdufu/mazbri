@@ -171,8 +171,9 @@ pub(super) fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'
     } else {
         0
     };
-    let upstream_service_time_us = raw_wire_us.min(duration_us);
-    let internal_us = duration_us.saturating_sub(upstream_service_time_us);
+    let (client_body_read_us, upstream_service_time_us, internal_us) =
+        compute_completed_timing(duration_us, raw_wire_us, timing.client_body_read_us);
+    let _ = client_body_read_us;
     record_root_span_timing(timing, upstream_service_time_us);
     let upstream_mode = fetched
         .upstream_route
@@ -199,6 +200,19 @@ pub(super) fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'
     );
 }
 
+fn compute_completed_timing(
+    duration_us: u64,
+    raw_wire_us: u64,
+    raw_client_body_read_us: u64,
+) -> (u64, u64, u64) {
+    let client_body_read_us = raw_client_body_read_us.min(duration_us);
+    let upstream_service_time_us = raw_wire_us.min(duration_us.saturating_sub(client_body_read_us));
+    let internal_us = duration_us
+        .saturating_sub(upstream_service_time_us)
+        .saturating_sub(client_body_read_us);
+    (client_body_read_us, upstream_service_time_us, internal_us)
+}
+
 fn record_root_span_timing(timing: &GatewayRequestTiming, upstream_service_time_us: u64) {
     let root_span = tracing::Span::current();
     let set_us = |key: &'static str, val: u64| {
@@ -208,6 +222,7 @@ fn record_root_span_timing(timing: &GatewayRequestTiming, upstream_service_time_
             i64::try_from(val).unwrap_or(i64::MAX),
         );
     };
+    set_us("client_body_read_us", timing.client_body_read_us);
     set_us("ratelimit_us", timing.ratelimit_us);
     set_us("nonce_check_us", timing.nonce_check_us);
     set_us("balance_check_us", timing.balance_check_us);
@@ -450,4 +465,25 @@ fn emit_gateway_access_log(
         })
         .build();
     emit_access_log("gateway.access", &event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_timing_deducts_client_read_and_upstream_wire_preserving_sum() {
+        let (read_us, wire_us, internal_us) = compute_completed_timing(1_273_460, 73_180, 1_167_660);
+        assert_eq!(read_us, 1_167_660);
+        assert_eq!(wire_us, 73_180);
+        assert_eq!(internal_us, 32_620);
+        assert_eq!(read_us + wire_us + internal_us, 1_273_460);
+
+        // When wire + read exceeds duration_us due to clock clamping, identity still holds.
+        let (read_us, wire_us, internal_us) = compute_completed_timing(100_000, 60_000, 50_000);
+        assert_eq!(read_us, 50_000);
+        assert_eq!(wire_us, 50_000);
+        assert_eq!(internal_us, 0);
+        assert_eq!(read_us + wire_us + internal_us, 100_000);
+    }
 }

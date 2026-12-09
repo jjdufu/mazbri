@@ -26,6 +26,11 @@ pub trait BillingRepository: Send + Sync + std::fmt::Debug {
     async fn deduct_balance(&self, tenant_id: Uuid, amount: Decimal) -> Result<Decimal, CoreError>;
     async fn get_balance(&self, tenant_id: Uuid) -> Result<Option<AccountBalanceRow>, CoreError>;
     async fn list_active_balances(&self, limit: i64) -> Result<Vec<(Uuid, Decimal)>, CoreError>;
+    async fn list_high_balances(
+        &self,
+        min_available: Decimal,
+        limit: i64,
+    ) -> Result<Vec<(Uuid, Decimal)>, CoreError>;
     async fn get_bill(&self, tenant_id: Uuid, bill_id: Uuid)
     -> Result<Option<BillInfo>, CoreError>;
     async fn list_bills(

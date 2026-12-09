@@ -11,7 +11,7 @@ use mazbri_product::service::TenantProductDetail;
 use mazbri_rpc::BillingCode;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -84,190 +84,73 @@ impl CallbackPayloadContext<'_> {
     }
 }
 
-/// Monotonic invalidation generation for callback subscription cache.
-static CALLBACK_CACHE_GEN: AtomicU64 = AtomicU64::new(1);
-static CALLBACK_NEXT_SLOT_ID: AtomicU64 = AtomicU64::new(1);
-
-const CALLBACK_CACHE_BASE_TTL: Duration = Duration::from_secs(30);
 const CALLBACK_DB_HARD_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Copy)]
-struct CachedCallbackSubscription {
-    subscription_id: Option<Uuid>,
-    refreshed_at: Instant,
-    ttl: Duration,
-    generation: u64,
-}
-
-struct CallbackInflightSlot {
-    slot_id: u64,
-    captured_gen: u64,
-    rx: tokio::sync::watch::Receiver<Option<Result<Option<Uuid>, String>>>,
-}
+/// 全量活跃回调订阅快照：`None` 表示尚未完成首次成功加载（降级回源兜底）。
+type ActiveSubscriptionMap = HashMap<(Uuid, Uuid), Uuid>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CallbackCacheLookup {
-    Fresh(Option<Uuid>),
-    StaleTtl(Option<Uuid>),
-    MustFetch,
+enum SnapshotLookup {
+    Ready(Option<Uuid>),
+    NotLoaded,
 }
 
-fn classify_cached_subscription(
-    entry: Option<CachedCallbackSubscription>,
-    cache_gen: u64,
-    now: Instant,
-) -> CallbackCacheLookup {
-    let Some(entry) = entry else {
-        return CallbackCacheLookup::MustFetch;
-    };
-    if entry.generation < cache_gen {
-        return CallbackCacheLookup::MustFetch;
+struct CallbackSubscriptionSnapshot(arc_swap::ArcSwapOption<ActiveSubscriptionMap>);
+
+impl CallbackSubscriptionSnapshot {
+    fn empty() -> Self {
+        Self(arc_swap::ArcSwapOption::empty())
     }
-    if now.saturating_duration_since(entry.refreshed_at) >= entry.ttl {
-        CallbackCacheLookup::StaleTtl(entry.subscription_id)
-    } else {
-        CallbackCacheLookup::Fresh(entry.subscription_id)
+
+    fn is_known_absent(&self, tenant_id: Uuid, product_id: Uuid) -> bool {
+        self.0
+            .load()
+            .as_ref()
+            .is_some_and(|map| !map.contains_key(&(tenant_id, product_id)))
+    }
+
+    fn lookup(&self, tenant_id: Uuid, product_id: Uuid) -> SnapshotLookup {
+        self.0.load().as_ref().map_or(SnapshotLookup::NotLoaded, |map| {
+            SnapshotLookup::Ready(map.get(&(tenant_id, product_id)).copied())
+        })
+    }
+
+    async fn refresh_with<F, Fut>(&self, loader: F) -> Result<usize, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<ActiveSubscriptionMap, String>>,
+    {
+        let map = tokio::time::timeout(CALLBACK_DB_HARD_TIMEOUT, loader())
+            .await
+            .map_err(|_| {
+                format!(
+                    "list_active_subscription_ids timed out after {}ms",
+                    CALLBACK_DB_HARD_TIMEOUT.as_millis()
+                )
+            })??;
+        let count = map.len();
+        self.0.store(Some(Arc::new(map)));
+        Ok(count)
     }
 }
 
-/// Synchronous SWR cache keyed solely by `(tenant_id, product_id)` with internal generation.
-static CALLBACK_SUBSCRIPTION_CACHE: LazyLock<
-    moka::sync::Cache<(Uuid, Uuid), CachedCallbackSubscription>,
-> = LazyLock::new(|| moka::sync::Cache::builder().max_capacity(100_000).build());
+static CALLBACK_SUBSCRIPTION_SNAPSHOT: LazyLock<CallbackSubscriptionSnapshot> =
+    LazyLock::new(CallbackSubscriptionSnapshot::empty);
 
-static CALLBACK_SUBSCRIPTION_INFLIGHT: LazyLock<
-    Mutex<HashMap<(Uuid, Uuid), CallbackInflightSlot>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-static CALLBACK_TTL_HASHER: LazyLock<std::collections::hash_map::RandomState> =
-    LazyLock::new(std::collections::hash_map::RandomState::new);
-
-fn jittered_callback_ttl(key: &(Uuid, Uuid)) -> Duration {
-    use std::hash::BuildHasher as _;
-    let base_ms = u64::try_from(CALLBACK_CACHE_BASE_TTL.as_millis()).unwrap_or(30_000);
-    let span_ms = (base_ms * 3) / 10; // ±15%
-    let offset_ms = CALLBACK_TTL_HASHER.hash_one(key) % (span_ms + 1);
-    let min_ms = base_ms.saturating_sub(span_ms / 2);
-    Duration::from_millis(min_ms.saturating_add(offset_ms).max(1_000))
-}
-
-struct CallbackCleanupGuard {
-    key: (Uuid, Uuid),
-    slot_id: u64,
-    tx: tokio::sync::watch::Sender<Option<Result<Option<Uuid>, String>>>,
-    sent: bool,
-}
-
-impl Drop for CallbackCleanupGuard {
-    fn drop(&mut self) {
-        {
-            let mut map = CALLBACK_SUBSCRIPTION_INFLIGHT
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if map
-                .get(&self.key)
-                .is_some_and(|slot| slot.slot_id == self.slot_id)
-            {
-                map.remove(&self.key);
-            }
-        }
-        if !self.sent {
-            let _ = self.tx.send(Some(Err("cancelled".to_string())));
-        }
-    }
+pub(crate) async fn refresh_callback_subscription_snapshot(
+    db: &sqlx::PgPool,
+) -> Result<usize, String> {
+    CALLBACK_SUBSCRIPTION_SNAPSHOT
+        .refresh_with(|| async {
+            repository::list_active_subscription_ids(db)
+                .await
+                .map_err(|err| err.to_string())
+        })
+        .await
 }
 
 pub(crate) fn is_callback_known_absent(tenant_id: Uuid, product_id: Uuid) -> bool {
-    let cache_gen = CALLBACK_CACHE_GEN.load(Ordering::Acquire);
-    CALLBACK_SUBSCRIPTION_CACHE
-        .get(&(tenant_id, product_id))
-        .is_some_and(|entry| {
-            entry.subscription_id.is_none()
-                && entry.generation >= cache_gen
-                && entry.refreshed_at.elapsed() < entry.ttl
-        })
-}
-
-pub(crate) fn clear_callback_subscription_cache() {
-    CALLBACK_CACHE_GEN.fetch_add(1, Ordering::AcqRel);
-}
-
-fn spawn_callback_subscription_refresh(
-    db: Arc<sqlx::PgPool>,
-    tenant_id: Uuid,
-    product_id: Uuid,
-) -> tokio::sync::watch::Receiver<Option<Result<Option<Uuid>, String>>> {
-    let key = (tenant_id, product_id);
-    let (slot_id, captured_gen, tx, rx) = {
-        let mut map = CALLBACK_SUBSCRIPTION_INFLIGHT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current_gen = CALLBACK_CACHE_GEN.load(Ordering::Acquire);
-        if let Some(existing) = map.get(&key)
-            && existing.captured_gen >= current_gen
-        {
-            return existing.rx.clone();
-        }
-        let slot_id = CALLBACK_NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = tokio::sync::watch::channel(None);
-        map.insert(
-            key,
-            CallbackInflightSlot {
-                slot_id,
-                captured_gen: current_gen,
-                rx: rx.clone(),
-            },
-        );
-        (slot_id, current_gen, tx, rx)
-    };
-
-    let mut guard = CallbackCleanupGuard {
-        key,
-        slot_id,
-        tx,
-        sent: false,
-    };
-    tokio::spawn(async move {
-        let result = match tokio::time::timeout(
-            CALLBACK_DB_HARD_TIMEOUT,
-            repository::find_active_subscription(&db, tenant_id, product_id),
-        )
-        .await
-        {
-            Ok(Ok(sub)) => Ok(sub.map(|s| s.id)),
-            Ok(Err(err)) => Err(err.to_string()),
-            Err(_) => Err(format!(
-                "find_active_subscription timed out after {}ms",
-                CALLBACK_DB_HARD_TIMEOUT.as_millis()
-            )),
-        };
-        {
-            let mut map = CALLBACK_SUBSCRIPTION_INFLIGHT
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if map.get(&key).is_some_and(|slot| slot.slot_id == slot_id) {
-                map.remove(&key);
-                if let Ok(sub_id) = result
-                    && captured_gen >= CALLBACK_CACHE_GEN.load(Ordering::Acquire)
-                {
-                    let ttl = jittered_callback_ttl(&key);
-                    CALLBACK_SUBSCRIPTION_CACHE.insert(
-                        key,
-                        CachedCallbackSubscription {
-                            subscription_id: sub_id,
-                            refreshed_at: Instant::now(),
-                            ttl,
-                            generation: captured_gen,
-                        },
-                    );
-                }
-            }
-        }
-        guard.sent = true;
-        let _ = guard.tx.send(Some(result));
-    });
-
-    rx
+    CALLBACK_SUBSCRIPTION_SNAPSHOT.is_known_absent(tenant_id, product_id)
 }
 
 pub(crate) async fn enqueue_callback_delivery(
@@ -275,54 +158,36 @@ pub(crate) async fn enqueue_callback_delivery(
     product_id: Uuid,
     ctx: CallbackPayloadContext<'_>,
 ) {
-    let cache_gen = CALLBACK_CACHE_GEN.load(Ordering::Acquire);
-    let cache_key = (ctx.tenant_id, product_id);
-    let subscription_id = match classify_cached_subscription(
-        CALLBACK_SUBSCRIPTION_CACHE.get(&cache_key),
-        cache_gen,
-        Instant::now(),
-    ) {
-        CallbackCacheLookup::Fresh(id) => id,
-        CallbackCacheLookup::StaleTtl(id) => {
-            let _ = spawn_callback_subscription_refresh(
-                Arc::clone(&state.db),
-                ctx.tenant_id,
-                product_id,
-            );
-            id
-        }
-        CallbackCacheLookup::MustFetch => {
-            let mut rx = spawn_callback_subscription_refresh(
-                Arc::clone(&state.db),
-                ctx.tenant_id,
-                product_id,
-            );
-            if let Ok(Ok(val)) =
-                tokio::time::timeout(CALLBACK_DB_HARD_TIMEOUT, rx.wait_for(Option::is_some)).await
+    let subscription_id =
+        match CALLBACK_SUBSCRIPTION_SNAPSHOT.lookup(ctx.tenant_id, product_id) {
+            SnapshotLookup::Ready(sub_id) => sub_id,
+            SnapshotLookup::NotLoaded => match tokio::time::timeout(
+                CALLBACK_DB_HARD_TIMEOUT,
+                repository::find_active_subscription(&state.db, ctx.tenant_id, product_id),
+            )
+            .await
             {
-                match val.as_ref() {
-                    Some(Ok(id)) => *id,
-                    Some(Err(error)) => {
-                        warn!(
-                            tenant_id = %ctx.tenant_id,
-                            product_id = %ctx.product_code,
-                            error = %error,
-                            "Failed to query callback subscription"
-                        );
-                        return;
-                    }
-                    None => return,
+                Ok(Ok(sub)) => sub.map(|s| s.id),
+                Ok(Err(error)) => {
+                    warn!(
+                        tenant_id = %ctx.tenant_id,
+                        product_id = %ctx.product_code,
+                        error = %error,
+                        "Failed to query callback subscription (snapshot not ready)"
+                    );
+                    return;
                 }
-            } else {
-                warn!(
-                    tenant_id = %ctx.tenant_id,
-                    product_id = %ctx.product_code,
-                    "Callback subscription lookup timed out"
-                );
-                return;
-            }
-        }
-    };
+                Err(_) => {
+                    warn!(
+                        tenant_id = %ctx.tenant_id,
+                        product_id = %ctx.product_code,
+                        timeout_ms = CALLBACK_DB_HARD_TIMEOUT.as_millis(),
+                        "Callback subscription fallback lookup timed out"
+                    );
+                    return;
+                }
+            },
+        };
     let Some(subscription_id) = subscription_id else {
         return;
     };
@@ -933,37 +798,69 @@ mod charge_retry_tests {
         );
     }
 
-    #[test]
-    fn callback_cache_invalidation_generation_forces_sync_fetch_while_ttl_uses_swr() {
-        use super::{
-            CachedCallbackSubscription, CallbackCacheLookup, classify_cached_subscription,
-        };
-        use std::time::Instant;
+    #[tokio::test]
+    async fn callback_subscription_snapshot_lifecycle_and_error_retention() {
+        use super::{ActiveSubscriptionMap, CallbackSubscriptionSnapshot, SnapshotLookup};
 
-        let now = Instant::now();
+        let snapshot = CallbackSubscriptionSnapshot::empty();
+        let tenant = Uuid::now_v7();
+        let product = Uuid::now_v7();
         let sub_id = Uuid::now_v7();
-        let entry = CachedCallbackSubscription {
-            subscription_id: Some(sub_id),
-            refreshed_at: now,
-            ttl: Duration::from_secs(30),
-            generation: 5,
-        };
+
+        // 1. Before initial load: unknown (not known absent), lookup returns NotLoaded -> DB fallback.
+        assert!(!snapshot.is_known_absent(tenant, product));
+        assert_eq!(snapshot.lookup(tenant, product), SnapshotLookup::NotLoaded);
+
+        // 2. Loaded empty table: known absent -> hot path skips DB and task spawn.
+        let count = snapshot
+            .refresh_with(|| async { Ok(ActiveSubscriptionMap::new()) })
+            .await
+            .expect("empty refresh ok");
+        assert_eq!(count, 0);
+        assert!(snapshot.is_known_absent(tenant, product));
         assert_eq!(
-            classify_cached_subscription(None, 5, now),
-            CallbackCacheLookup::MustFetch
+            snapshot.lookup(tenant, product),
+            SnapshotLookup::Ready(None)
         );
+
+        // 3. Added subscription becomes immediately visible on refresh.
+        let count = snapshot
+            .refresh_with(|| async move {
+                let mut m = ActiveSubscriptionMap::new();
+                m.insert((tenant, product), sub_id);
+                Ok(m)
+            })
+            .await
+            .expect("populated refresh ok");
+        assert_eq!(count, 1);
+        assert!(!snapshot.is_known_absent(tenant, product));
         assert_eq!(
-            classify_cached_subscription(Some(entry), 5, now + Duration::from_secs(10)),
-            CallbackCacheLookup::Fresh(Some(sub_id))
+            snapshot.lookup(tenant, product),
+            SnapshotLookup::Ready(Some(sub_id))
         );
+
+        // 4. Refresh error retains previous valid snapshot and propagates Err for backoff retry.
+        let err = snapshot
+            .refresh_with(|| async { Err("db connection lost".to_string()) })
+            .await
+            .expect_err("must propagate error");
+        assert!(err.contains("db connection lost"));
+        assert!(!snapshot.is_known_absent(tenant, product));
         assert_eq!(
-            classify_cached_subscription(Some(entry), 5, now + Duration::from_secs(31)),
-            CallbackCacheLookup::StaleTtl(Some(sub_id))
+            snapshot.lookup(tenant, product),
+            SnapshotLookup::Ready(Some(sub_id))
         );
-        // Explicit generation bump (create/update/delete) must never serve stale/deleted subscription.
+
+        // 5. Deleting subscription and refreshing immediately removes entry.
+        let count = snapshot
+            .refresh_with(|| async { Ok(ActiveSubscriptionMap::new()) })
+            .await
+            .expect("delete refresh ok");
+        assert_eq!(count, 0);
+        assert!(snapshot.is_known_absent(tenant, product));
         assert_eq!(
-            classify_cached_subscription(Some(entry), 6, now + Duration::from_secs(1)),
-            CallbackCacheLookup::MustFetch
+            snapshot.lookup(tenant, product),
+            SnapshotLookup::Ready(None)
         );
     }
 }

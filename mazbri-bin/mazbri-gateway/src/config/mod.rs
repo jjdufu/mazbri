@@ -444,6 +444,7 @@ high_balance_threshold_yuan = 1
 high_balance_l1_ttl_secs = 1
 high_balance_l2_ttl_secs = 600
 warmup_limit = 50000
+idle_refresh_interval_secs = 0
 ",
         ))
         .expect("parse valid boundary config");
@@ -458,6 +459,8 @@ warmup_limit = 50000
             "[billing.balance_check.cache]\nl2_ttl_secs = 30\nhigh_balance_l1_ttl_secs = 20\nhigh_balance_l2_ttl_secs = 25\n",
             "[billing.balance_check.cache]\nhigh_balance_l2_ttl_secs = 601\n",
             "[billing.balance_check.cache]\nwarmup_limit = 50001\n",
+            "[billing.balance_check.cache]\nidle_refresh_interval_secs = 14\n",
+            "[billing.balance_check.cache]\nhigh_balance_l1_ttl_secs = 50\nidle_refresh_interval_secs = 40\n",
         ] {
             let cfg: GatewayConfig =
                 toml::from_str(&minimal_gateway_toml(bad_cache_toml)).expect("parse bad cache");

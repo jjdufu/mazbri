@@ -174,6 +174,13 @@ pub static BALANCE_PRECHECK_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
         &["source", "result"],
     )
 });
+pub static BALANCE_IDLE_REFRESH_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
+    MetricsBuilder::new().counter(
+        "gateway_balance_idle_refresh_total",
+        "Balance precheck cache background idle keepalive outcomes",
+        &["result"],
+    )
+});
 /// Client TCP disconnect before HTTP message completed (phase × reason).
 pub static GATEWAY_HTTP_CLIENT_DISCONNECT_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
     MetricsBuilder::new().counter(
@@ -339,6 +346,7 @@ pub fn register_proxy_metrics() -> Result<(), prometheus::Error> {
         Box::new(GATEWAY_UPSTREAM_CONTRACT_ERRORS_TOTAL.clone()),
     )?;
     register_collector_once(&REGISTRY, Box::new(BALANCE_PRECHECK_TOTAL.clone()))?;
+    register_collector_once(&REGISTRY, Box::new(BALANCE_IDLE_REFRESH_TOTAL.clone()))?;
     register_collector_once(
         &REGISTRY,
         Box::new(GATEWAY_HTTP_CLIENT_DISCONNECT_TOTAL.clone()),

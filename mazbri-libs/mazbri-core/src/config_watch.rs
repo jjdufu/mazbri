@@ -99,13 +99,16 @@ pub async fn fetch_config_version(pool: &PgPool, key: &str) -> Result<Option<i64
     Ok(row.map(|row| row.get("version")))
 }
 
-/// 幂等写入或递增配置版本号并发送 `pg_notify` 广播唤醒监听进程。
+/// 幂等写入或递增配置版本号（支持传入事务 `&mut *tx` 或连接池 `&PgPool` 原子提交）。
 ///
 /// # Errors
 ///
-/// 数据库写入或通知发送失败时返回错误。
-pub async fn bump_config_version_and_notify(pool: &PgPool, key: &str) -> Result<i64, sqlx::Error> {
-    let version: i64 = sqlx::query_scalar(
+/// 数据库写入失败时返回错误。
+pub async fn bump_config_version<'e, E>(executor: E, key: &str) -> Result<i64, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    sqlx::query_scalar(
         r"
         INSERT INTO route_sync_metadata (key, version, updated_at)
         VALUES ($1, 1, CURRENT_TIMESTAMP)
@@ -116,13 +119,32 @@ pub async fn bump_config_version_and_notify(pool: &PgPool, key: &str) -> Result<
         ",
     )
     .bind(key)
-    .fetch_one(pool)
-    .await?;
+    .fetch_one(executor)
+    .await
+}
+
+/// 发送 `pg_notify` 广播唤醒配置版本监听进程（建议在数据库事务提交后调用）。
+///
+/// # Errors
+///
+/// 通知发送失败时返回错误。
+pub async fn notify_config_changed(pool: &PgPool, key: &str) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_notify($1, $2)")
         .bind(CONFIG_CHANGED_CHANNEL)
         .bind(key)
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+/// 幂等写入或递增配置版本号并发送 `pg_notify` 广播唤醒监听进程。
+///
+/// # Errors
+///
+/// 数据库写入或通知发送失败时返回错误。
+pub async fn bump_config_version_and_notify(pool: &PgPool, key: &str) -> Result<i64, sqlx::Error> {
+    let version = bump_config_version(pool, key).await?;
+    notify_config_changed(pool, key).await?;
     Ok(version)
 }
 

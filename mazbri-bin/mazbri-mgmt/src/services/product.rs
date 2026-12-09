@@ -282,6 +282,18 @@ pub async fn delete_product(
     match product_service.delete_product(product_id).await {
         Ok(true) => {
             notify_product_detail_invalidation(db).await;
+            if let Err(err) = mazbri_core::config_watch::bump_config_version_and_notify(
+                db,
+                mazbri_core::config_watch::CALLBACK_SUBSCRIPTION_VERSION_KEY,
+            )
+            .await
+            {
+                tracing::warn!(
+                    product_id = %product_id,
+                    error = %err,
+                    "Failed to bump callback_subscription_version after product delete"
+                );
+            }
             audit.log(create_audit_log(
                 operator_id,
                 AuditAction::ProductDelete,

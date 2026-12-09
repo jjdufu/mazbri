@@ -376,6 +376,10 @@ pub async fn create_subscription(
     let product_id = resolve_product_id(pool, &req.product_code).await?;
     let sub_id = Uuid::now_v7();
     let encrypted_secret = encrypt_callback_secret(sub_id, validated_secret, keyring)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to start transaction: {e}")))?;
     let row = sqlx::query(
             r"
         WITH inserted AS (
@@ -395,12 +399,25 @@ pub async fn create_subscription(
         .bind(trimmed_url)
         .bind(encrypted_secret)
         .bind(retry_policy)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| ApiError::internal(
             format!("Failed to create subscription: {e}"),
         ))?;
-    if let Err(error) = mazbri_core::config_watch::bump_config_version_and_notify(
+    mazbri_core::config_watch::bump_config_version(
+        &mut *tx,
+        mazbri_core::config_watch::CALLBACK_SUBSCRIPTION_VERSION_KEY,
+    )
+    .await
+    .map_err(|e| {
+        ApiError::internal(format!(
+            "Failed to bump callback_subscription_version: {e}"
+        ))
+    })?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to commit subscription create: {e}")))?;
+    if let Err(error) = mazbri_core::config_watch::notify_config_changed(
         pool,
         mazbri_core::config_watch::CALLBACK_SUBSCRIPTION_VERSION_KEY,
     )
@@ -408,7 +425,7 @@ pub async fn create_subscription(
     {
         tracing::warn!(
             error = %error,
-            "Failed to bump callback_subscription_version after subscription create"
+            "Failed to notify callback_subscription_version after subscription create (will converge via version polling)"
         );
     }
     let resp = SubscriptionResponse {
@@ -443,11 +460,15 @@ pub async fn delete_subscription(
     _username: &str,
     client_ip: Option<String>,
 ) -> Result<(), ApiError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to start transaction: {e}")))?;
     let has_deliveries: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM mazbri_platform.callback_delivery_logs WHERE subscription_id = $1)",
     )
     .bind(id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| ApiError::internal(format!("Failed to check callback deliveries: {e}")))?;
 
@@ -458,14 +479,14 @@ pub async fn delete_subscription(
              WHERE id = $1 AND is_active = true",
         )
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| ApiError::internal(format!("Failed to deactivate subscription: {e}")))?
         .rows_affected()
     } else {
         sqlx::query("DELETE FROM mazbri_platform.callback_subscriptions WHERE id = $1")
             .bind(id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| ApiError::internal(format!("Failed to delete subscription: {e}")))?
             .rows_affected()
@@ -476,7 +497,20 @@ pub async fn delete_subscription(
             id.to_string(),
         ));
     }
-    if let Err(error) = mazbri_core::config_watch::bump_config_version_and_notify(
+    mazbri_core::config_watch::bump_config_version(
+        &mut *tx,
+        mazbri_core::config_watch::CALLBACK_SUBSCRIPTION_VERSION_KEY,
+    )
+    .await
+    .map_err(|e| {
+        ApiError::internal(format!(
+            "Failed to bump callback_subscription_version: {e}"
+        ))
+    })?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to commit subscription delete: {e}")))?;
+    if let Err(error) = mazbri_core::config_watch::notify_config_changed(
         pool,
         mazbri_core::config_watch::CALLBACK_SUBSCRIPTION_VERSION_KEY,
     )
@@ -484,7 +518,7 @@ pub async fn delete_subscription(
     {
         tracing::warn!(
             error = %error,
-            "Failed to bump callback_subscription_version after subscription delete"
+            "Failed to notify callback_subscription_version after subscription delete (will converge via version polling)"
         );
     }
     audit.log(create_audit_log(

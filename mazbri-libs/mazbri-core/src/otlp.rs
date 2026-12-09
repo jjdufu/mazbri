@@ -75,6 +75,7 @@ pub struct OtlpBatchOptions {
 /// Gateway & bypass stage span names.
 const GATEWAY_STAGE_NAMES: &[&str] = &[
     "auth",
+    "client_body_read",
     "ratelimit",
     "ratelimit_inner",
     "check_channel_rate_limit",

@@ -232,6 +232,33 @@ impl BillingRepository for PgBillingRepository {
             })
             .collect())
     }
+    async fn list_high_balances(
+        &self,
+        min_available: Decimal,
+        limit: i64,
+    ) -> Result<Vec<(Uuid, Decimal)>, CoreError> {
+        let rows = sqlx::query(
+            "SELECT tenant_id, available_balance
+             FROM tenant_accounts
+             WHERE status = 'active' AND available_balance >= $1
+             ORDER BY updated_at ASC
+             LIMIT $2",
+        )
+        .bind(min_available)
+        .bind(limit)
+        .fetch_all(&*self.read_pool)
+        .await
+        .map_err(Self::map_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.get::<Uuid, _>("tenant_id"),
+                    r.get::<Decimal, _>("available_balance"),
+                )
+            })
+            .collect())
+    }
     async fn get_bill(
         &self,
         tenant_id: Uuid,

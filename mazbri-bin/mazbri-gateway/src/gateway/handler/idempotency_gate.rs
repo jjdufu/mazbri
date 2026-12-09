@@ -82,9 +82,25 @@ pub(super) async fn build_idempotency_replay_response(
     Ok(response)
 }
 
+pub(super) fn compute_replay_timing(
+    elapsed_us: u64,
+    raw_client_body_read_us: u64,
+) -> (u64, u64) {
+    let client_body_read_us = raw_client_body_read_us.min(elapsed_us);
+    let internal_us = elapsed_us.saturating_sub(client_body_read_us);
+    (client_body_read_us, internal_us)
+}
+
 pub(super) fn emit_replay_access_log(ctx: &HandlerCtx<'_>, args: &ReplayResponseArgs<'_>) {
     let serialized = &args.replayed.serialized;
     let elapsed_us = mazbri_core::num::micros_u64(args.timing.started_at.elapsed());
+    let (client_body_read_us, internal_us) =
+        compute_replay_timing(elapsed_us, args.timing.client_body_read_us);
+    mazbri_core::trace_spans::set_span_attr(
+        &tracing::Span::current(),
+        "client_body_read_us",
+        i64::try_from(client_body_read_us).unwrap_or(i64::MAX),
+    );
     let dependency_wait_us = args.timing.dependency_wait_us();
     let header_str = |name: &str| {
         args.headers
@@ -117,7 +133,7 @@ pub(super) fn emit_replay_access_log(ctx: &HandlerCtx<'_>, args: &ReplayResponse
             duration_us: elapsed_us,
             upstream_service_time_us: Some(0),
             dependency_wait_us,
-            internal_us: elapsed_us,
+            internal_us,
             post_response_us: 0,
         })
         .billing(AccessBillingFields {
@@ -183,5 +199,23 @@ pub(super) async fn idempotency_stage(
     match outcome {
         IdempotencyCheckOutcome::Replay(replayed) => Ok(IdempotencyStage::Replay(replayed)),
         IdempotencyCheckOutcome::Acquired(guard) => Ok(IdempotencyStage::Proceed(Some(guard))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_timing_deducts_client_body_read_us_and_preserves_identity() {
+        let (read_us, internal_us) = compute_replay_timing(65_000, 52_000);
+        assert_eq!(read_us, 52_000);
+        assert_eq!(internal_us, 13_000);
+        assert_eq!(read_us + internal_us, 65_000);
+
+        // Guard against clock skew / clamping when client_body_read_us > elapsed_us.
+        let (clamped_read_us, clamped_internal_us) = compute_replay_timing(40_000, 52_000);
+        assert_eq!(clamped_read_us, 40_000);
+        assert_eq!(clamped_internal_us, 0);
     }
 }

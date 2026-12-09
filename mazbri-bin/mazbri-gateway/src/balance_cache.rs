@@ -102,6 +102,18 @@ redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
 return new_gen
 ";
 
+/// Idempotent L2 backfill for background idle keepalive: writes Hash ONLY if key does not exist.
+/// Returns `req_gen` on insert, or `0` when another replica already holds an active L2 key.
+const SET_BALANCE_NX_LUA: &str = r"
+if redis.call('EXISTS', KEYS[1]) == 1 then
+    return 0
+end
+local req_gen = tonumber(ARGV[2]) or 1
+redis.call('HSET', KEYS[1], 'micros', ARGV[1], 'l3_gen', req_gen)
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
+return req_gen
+";
+
 /// Outcome of an atomic L1 balance compare-and-reserve attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum L1ReserveOutcome {
@@ -123,6 +135,13 @@ trait L2BalanceBackend: Send + Sync {
     fn get_balance(&self, key: String) -> L2GetFuture;
     fn set_balance(&self, key: String, micros: i64, local_gen: u64, ttl_secs: usize)
     -> L2SetFuture;
+    fn set_balance_nx(
+        &self,
+        key: String,
+        micros: i64,
+        local_gen: u64,
+        ttl_secs: usize,
+    ) -> L2SetFuture;
     fn adjust_batch(&self, keys_and_args: Vec<(String, i64, u64)>) -> L2AdjustBatchFuture;
 }
 
@@ -161,6 +180,27 @@ impl L2BalanceBackend for RedisL2Backend {
             ];
             redis
                 .eval_u64(SET_BALANCE_LUA, std::slice::from_ref(&key), &args)
+                .await
+                .map_err(anyhow::Error::from)
+        })
+    }
+
+    fn set_balance_nx(
+        &self,
+        key: String,
+        micros: i64,
+        local_gen: u64,
+        ttl_secs: usize,
+    ) -> L2SetFuture {
+        let redis = self.redis.clone();
+        Box::pin(async move {
+            let args = [
+                micros.to_string(),
+                local_gen.to_string(),
+                ttl_secs.to_string(),
+            ];
+            redis
+                .eval_u64(SET_BALANCE_NX_LUA, std::slice::from_ref(&key), &args)
                 .await
                 .map_err(anyhow::Error::from)
         })
@@ -296,9 +336,9 @@ pub struct BalanceCacheConfig {
     pub l2_ttl_secs: u64,
     /// 充裕余额判定阈值（元）
     pub high_balance_threshold: Decimal,
-    /// 充裕余额档 L1 内存 TTL（默认 35s）
+    /// 充裕余额档 L1 内存 TTL（默认 120s）
     pub high_balance_l1_ttl: Duration,
-    /// 充裕余额档 L2 Redis TTL（秒，默认 120s）
+    /// 充裕余额档 L2 Redis TTL（秒，默认 600s）
     pub high_balance_l2_ttl_secs: u64,
     pub l1_max_capacity: u64,
 }
@@ -310,11 +350,49 @@ impl Default for BalanceCacheConfig {
             l1_ttl: Duration::from_millis(5000),
             l2_ttl_secs: 10,
             high_balance_threshold: Decimal::from(500),
-            high_balance_l1_ttl: Duration::from_secs(35),
-            high_balance_l2_ttl_secs: 120,
+            high_balance_l1_ttl: Duration::from_secs(120),
+            high_balance_l2_ttl_secs: 600,
             l1_max_capacity: 50_000,
         }
     }
+}
+
+/// Epoch fence captured before querying PG for background idle keepalive.
+#[derive(Debug, Clone)]
+pub struct IdleRefreshFence {
+    global_min_epoch: u64,
+    tenant_epochs: std::collections::HashMap<Uuid, u64>,
+}
+
+impl IdleRefreshFence {
+    fn tenant_epoch(&self, tenant_id: Uuid) -> Option<u64> {
+        self.tenant_epochs.get(&tenant_id).copied()
+    }
+}
+
+/// Summary counters returned by a background idle keepalive round.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct IdleRefreshStats {
+    pub filled_from_l2: usize,
+    pub installed_from_l3: usize,
+    pub skipped_hot_or_pending: usize,
+    pub skipped_fenced: usize,
+    pub skipped_low_tier: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExpectedL1Fingerprint {
+    Any,
+    MustMatch(Option<(u64, i64)>),
+}
+
+enum IdleL2RefreshOutcome {
+    FilledFromL2,
+    Miss(Option<(u64, i64)>),
+    HotOrPending,
+    Fenced,
+    LowTier,
+    Error,
 }
 
 #[derive(Clone)]
@@ -1282,6 +1360,9 @@ impl BalancePrecheckCache {
                     );
                     effective_micros
                 };
+                if self.inner.pending_delta(tenant_id) != 0 {
+                    self.inner.flush_wake_notify.notify_one();
+                }
                 let available = micros_to_decimal(effective_micros);
                 debug!(%tenant_id, %available, l3_gen, source = "l2", "balance precheck redis hit");
                 true
@@ -1378,6 +1459,318 @@ impl BalancePrecheckCache {
         installed_count
     }
 
+    /// Captures a consistent epoch fence under `install_lock` prior to querying PG
+    /// for background idle keepalive.
+    #[must_use]
+    pub fn snapshot_idle_refresh_fence(&self) -> IdleRefreshFence {
+        let _install_guard = self.inner.install_lock.lock();
+        let global_min_epoch = self.inner.global_min_epoch.load(Ordering::Acquire);
+        let tenant_epochs = self
+            .inner
+            .tenant_epochs
+            .iter()
+            .map(|entry| (*entry.key(), *entry.value()))
+            .collect();
+        IdleRefreshFence {
+            global_min_epoch,
+            tenant_epochs,
+        }
+    }
+
+    fn is_fenced_for_idle_refresh(&self, tenant_id: Uuid, fence: &IdleRefreshFence) -> bool {
+        self.inner.global_min_epoch.load(Ordering::Acquire) != fence.global_min_epoch
+            || self.inner.exact_recorded_tenant_epoch(tenant_id) != fence.tenant_epoch(tenant_id)
+    }
+
+    fn is_hot_or_pending_for_idle_refresh(&self, tenant_id: Uuid) -> bool {
+        if self.inner.pending_delta(tenant_id) != 0
+            || self.inner.l3_inflight.contains_key(&tenant_id)
+            || self.inner.l2_inflight.contains_key(&tenant_id)
+        {
+            return true;
+        }
+        let half_life = self.inner.high_balance_l1_ttl / 2;
+        self.inner
+            .l1
+            .get(&tenant_id)
+            .is_some_and(|slot| slot.fetched_at.elapsed() < half_life)
+    }
+
+    fn l1_slot_fingerprint(&self, tenant_id: Uuid) -> Option<(u64, i64)> {
+        self.inner
+            .l1
+            .get(&tenant_id)
+            .map(|slot| (slot.epoch, slot.micros.load(Ordering::Acquire)))
+    }
+
+    async fn refresh_l1_from_l2_if_idle(
+        &self,
+        tenant_id: Uuid,
+        fence: &IdleRefreshFence,
+    ) -> IdleL2RefreshOutcome {
+        let before_l1 = self.l1_slot_fingerprint(tenant_id);
+        let key = self.inner.redis_key(tenant_id);
+        match self.inner.l2.get_balance(key).await {
+            Ok(Some((l2_micros, l3_gen))) => {
+                if l2_micros < self.inner.high_balance_threshold_micros {
+                    return IdleL2RefreshOutcome::LowTier;
+                }
+                let _install_guard = self.inner.install_lock.lock();
+                if self.is_fenced_for_idle_refresh(tenant_id, fence) {
+                    return IdleL2RefreshOutcome::Fenced;
+                }
+                if self.is_hot_or_pending_for_idle_refresh(tenant_id)
+                    || self.l1_slot_fingerprint(tenant_id) != before_l1
+                {
+                    return IdleL2RefreshOutcome::HotOrPending;
+                }
+                let epoch = self.inner.allocate_tenant_epoch(tenant_id);
+                self.inner.l1.insert(
+                    tenant_id,
+                    Arc::new(L1BalanceSlot {
+                        micros: AtomicI64::new(l2_micros),
+                        last_l2_micros: AtomicI64::new(l2_micros),
+                        l3_gen: AtomicU64::new(l3_gen),
+                        epoch,
+                        fetched_at: Instant::now(),
+                        l2_synced: AtomicBool::new(true),
+                        high_tier: AtomicBool::new(true),
+                    }),
+                );
+                IdleL2RefreshOutcome::FilledFromL2
+            }
+            Ok(None) => IdleL2RefreshOutcome::Miss(before_l1),
+            Err(error) => {
+                warn!(
+                    %tenant_id,
+                    error = %error,
+                    "balance idle keepalive L2 read failed; skipping tenant"
+                );
+                IdleL2RefreshOutcome::Error
+            }
+        }
+    }
+
+    async fn sync_l2_balance_nx_with_retry(&self, sync: PendingL2Sync) {
+        let key = self.inner.redis_key(sync.tenant_id);
+        let mut last_error: Option<anyhow::Error> = None;
+        for attempt in 0..=self.inner.l2_set_retry_backoffs.len() {
+            if !self
+                .inner
+                .is_exact_tenant_epoch(sync.tenant_id, sync.installed_epoch)
+            {
+                return;
+            }
+            match self
+                .inner
+                .l2
+                .set_balance_nx(
+                    key.clone(),
+                    sync.l3_micros,
+                    sync.local_gen,
+                    sync.l2_ttl_secs,
+                )
+                .await
+            {
+                Ok(redis_gen) if redis_gen > 0 => {
+                    if !self
+                        .inner
+                        .is_exact_tenant_epoch(sync.tenant_id, sync.installed_epoch)
+                    {
+                        return;
+                    }
+                    if let Some(slot) = self.inner.l1.get(&sync.tenant_id)
+                        && slot.epoch == sync.installed_epoch
+                    {
+                        slot.l3_gen
+                            .fetch_max(redis_gen.max(sync.local_gen), Ordering::AcqRel);
+                        slot.l2_synced.store(true, Ordering::Release);
+                        if self.inner.pending_delta(sync.tenant_id) != 0 {
+                            self.inner.flush_wake_notify.notify_one();
+                        }
+                    }
+                    return;
+                }
+                Ok(_) => {
+                    // Another replica already populated L2 concurrently; align L1 to Redis.
+                    if !self
+                        .inner
+                        .is_exact_tenant_epoch(sync.tenant_id, sync.installed_epoch)
+                    {
+                        return;
+                    }
+                    let aligned = self.fetch_l2_hash_into_l1(sync.tenant_id).await;
+                    if !aligned
+                        && self
+                            .inner
+                            .is_exact_tenant_epoch(sync.tenant_id, sync.installed_epoch)
+                    {
+                        if let Some(slot) = self.inner.l1.get(&sync.tenant_id)
+                            && slot.epoch == sync.installed_epoch
+                        {
+                            self.inner.l1.invalidate(&sync.tenant_id);
+                        }
+                        self.inner.flush_wake_notify.notify_one();
+                    }
+                    return;
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    if let Some(&backoff) = self.inner.l2_set_retry_backoffs.get(attempt) {
+                        tokio::time::sleep(backoff).await;
+                    }
+                }
+            }
+        }
+        if self
+            .inner
+            .is_exact_tenant_epoch(sync.tenant_id, sync.installed_epoch)
+        {
+            if let Some(slot) = self.inner.l1.get(&sync.tenant_id)
+                && slot.epoch == sync.installed_epoch
+            {
+                self.inner.l1.invalidate(&sync.tenant_id);
+            }
+            warn!(
+                tenant_id = %sync.tenant_id,
+                error = ?last_error,
+                "balance idle keepalive Redis SET NX failed after retries; evicted L1 slot"
+            );
+            self.inner.flush_wake_notify.notify_one();
+        }
+    }
+
+    fn try_install_idle_l3_slot(
+        &self,
+        tenant_id: Uuid,
+        l3_micros: i64,
+        fence: &IdleRefreshFence,
+        expected_l1: ExpectedL1Fingerprint,
+    ) -> Result<Option<PendingL2Sync>, bool> {
+        let _install_guard = self.inner.install_lock.lock();
+        if self.is_fenced_for_idle_refresh(tenant_id, fence) {
+            return Err(true);
+        }
+        let l1_changed = match expected_l1 {
+            ExpectedL1Fingerprint::Any => false,
+            ExpectedL1Fingerprint::MustMatch(before) => {
+                self.l1_slot_fingerprint(tenant_id) != before
+            }
+        };
+        if self.is_hot_or_pending_for_idle_refresh(tenant_id) || l1_changed {
+            return Err(false);
+        }
+        let installed_epoch = self.inner.allocate_tenant_epoch(tenant_id);
+        let local_gen = self.inner.allocate_l3_gen();
+        let l2_connected = self.inner.l2.is_connected();
+        self.inner.l1.insert(
+            tenant_id,
+            Arc::new(L1BalanceSlot {
+                micros: AtomicI64::new(l3_micros),
+                last_l2_micros: AtomicI64::new(l3_micros),
+                l3_gen: AtomicU64::new(local_gen),
+                epoch: installed_epoch,
+                fetched_at: Instant::now(),
+                l2_synced: AtomicBool::new(!l2_connected),
+                high_tier: AtomicBool::new(true),
+            }),
+        );
+        self.inner.last_l3_fetch.insert(tenant_id, Instant::now());
+        Ok(l2_connected.then_some(PendingL2Sync {
+            tenant_id,
+            l3_micros,
+            local_gen,
+            l2_ttl_secs: self.inner.high_balance_l2_ttl_secs,
+            installed_epoch,
+        }))
+    }
+
+    /// Background low-frequency idempotent keepalive for idle high-balance tenants.
+    ///
+    /// Enforces all four non-interference fences:
+    /// 1. Skips fresh L1 slots (`elapsed < high_balance_l1_ttl / 2`), pending deltas, and inflight fetches.
+    /// 2. Verifies epoch monotonicity and zero concurrent L1 mutation against `fence`.
+    /// 3. Prefers read-only Redis L2 refresh; backfills L2 only via `SET_BALANCE_NX_LUA` on L2 miss.
+    /// 4. Restricts keepalive strictly to high-balance accounts (`>= high_balance_threshold`).
+    pub async fn refresh_idle_balances(
+        &self,
+        fence: IdleRefreshFence,
+        rows: Vec<(Uuid, Decimal)>,
+    ) -> IdleRefreshStats {
+        let mut stats = IdleRefreshStats::default();
+        if !self.inner.enabled || rows.is_empty() {
+            return stats;
+        }
+        let mut pending_l2_nx_syncs = Vec::new();
+        for (tenant_id, available) in rows {
+            let l3_micros = decimal_to_micros(available);
+            if l3_micros < self.inner.high_balance_threshold_micros {
+                stats.skipped_low_tier += 1;
+                continue;
+            }
+            if self.is_fenced_for_idle_refresh(tenant_id, &fence) {
+                stats.skipped_fenced += 1;
+                continue;
+            }
+            if self.is_hot_or_pending_for_idle_refresh(tenant_id) {
+                stats.skipped_hot_or_pending += 1;
+                continue;
+            }
+            let expected_l1 = if self.inner.l2.is_connected() {
+                match self.refresh_l1_from_l2_if_idle(tenant_id, &fence).await {
+                    IdleL2RefreshOutcome::FilledFromL2 => {
+                        stats.filled_from_l2 += 1;
+                        continue;
+                    }
+                    IdleL2RefreshOutcome::HotOrPending => {
+                        stats.skipped_hot_or_pending += 1;
+                        continue;
+                    }
+                    IdleL2RefreshOutcome::Fenced => {
+                        stats.skipped_fenced += 1;
+                        continue;
+                    }
+                    IdleL2RefreshOutcome::LowTier => {
+                        stats.skipped_low_tier += 1;
+                        continue;
+                    }
+                    IdleL2RefreshOutcome::Error => continue,
+                    IdleL2RefreshOutcome::Miss(before_l1) => {
+                        ExpectedL1Fingerprint::MustMatch(before_l1)
+                    }
+                }
+            } else {
+                ExpectedL1Fingerprint::Any
+            };
+            match self.try_install_idle_l3_slot(tenant_id, l3_micros, &fence, expected_l1) {
+                Ok(maybe_sync) => {
+                    stats.installed_from_l3 += 1;
+                    if let Some(sync) = maybe_sync {
+                        pending_l2_nx_syncs.push(sync);
+                    }
+                }
+                Err(true) => stats.skipped_fenced += 1,
+                Err(false) => stats.skipped_hot_or_pending += 1,
+            }
+        }
+        if !pending_l2_nx_syncs.is_empty() {
+            let sem = Arc::new(Semaphore::new(WARMUP_L2_CONCURRENCY));
+            let mut set = tokio::task::JoinSet::new();
+            for sync in pending_l2_nx_syncs {
+                let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+                    break;
+                };
+                let cache = self.clone();
+                set.spawn(async move {
+                    let _permit = permit;
+                    cache.sync_l2_balance_nx_with_retry(sync).await;
+                });
+            }
+            while set.join_next().await.is_some() {}
+        }
+        stats
+    }
+
     /// 请求前单次本地原子预占（`0 ms` 无网络 IO）：扣减 L1 槽位并排队后台 `25 ms` 微批同步 L2。
     pub fn reserve(&self, tenant_id: Uuid, estimated: Decimal) {
         if !self.inner.enabled || estimated <= Decimal::ZERO {
@@ -1431,6 +1824,8 @@ mod tests {
     struct MockL2State {
         entries: HashMap<String, (i64, u64, usize)>,
         set_calls: usize,
+        set_nx_calls: usize,
+        get_gate_used: bool,
         fail_next_sets: usize,
         always_fail_set: bool,
     }
@@ -1439,6 +1834,10 @@ mod tests {
         state: Arc<Mutex<MockL2State>>,
         set_gate: Option<Arc<Notify>>,
         set_started: Option<Arc<Notify>>,
+        get_gate: Option<Arc<Notify>>,
+        get_started: Option<Arc<Notify>>,
+        set_nx_gate: Option<Arc<Notify>>,
+        set_nx_started: Option<Arc<Notify>>,
     }
 
     impl ArcMockL2Backend {
@@ -1447,6 +1846,10 @@ mod tests {
                 state: Arc::new(Mutex::new(MockL2State::default())),
                 set_gate: None,
                 set_started: None,
+                get_gate: None,
+                get_started: None,
+                set_nx_gate: None,
+                set_nx_started: None,
             })
         }
 
@@ -1455,7 +1858,42 @@ mod tests {
                 state: Arc::new(Mutex::new(MockL2State::default())),
                 set_gate: Some(set_gate),
                 set_started: Some(set_started),
+                get_gate: None,
+                get_started: None,
+                set_nx_gate: None,
+                set_nx_started: None,
             })
+        }
+
+        fn with_get_gate(get_started: Arc<Notify>, get_gate: Arc<Notify>) -> Arc<Self> {
+            Arc::new(Self {
+                state: Arc::new(Mutex::new(MockL2State::default())),
+                set_gate: None,
+                set_started: None,
+                get_gate: Some(get_gate),
+                get_started: Some(get_started),
+                set_nx_gate: None,
+                set_nx_started: None,
+            })
+        }
+
+        fn with_set_nx_gate(set_nx_started: Arc<Notify>, set_nx_gate: Arc<Notify>) -> Arc<Self> {
+            Arc::new(Self {
+                state: Arc::new(Mutex::new(MockL2State::default())),
+                set_gate: None,
+                set_started: None,
+                get_gate: None,
+                get_started: None,
+                set_nx_gate: Some(set_nx_gate),
+                set_nx_started: Some(set_nx_started),
+            })
+        }
+
+        fn seed_entry(&self, key: String, micros: i64, l3_gen: u64, ttl_secs: usize) {
+            self.state
+                .lock()
+                .entries
+                .insert(key, (micros, l3_gen, ttl_secs));
         }
 
         fn get_entry(&self, key: &str) -> Option<(i64, u64, usize)> {
@@ -1464,6 +1902,10 @@ mod tests {
 
         fn set_calls(&self) -> usize {
             self.state.lock().set_calls
+        }
+
+        fn set_nx_calls(&self) -> usize {
+            self.state.lock().set_nx_calls
         }
 
         fn set_fail_next(&self, count: usize) {
@@ -1482,7 +1924,28 @@ mod tests {
 
         fn get_balance(&self, key: String) -> L2GetFuture {
             let state = Arc::clone(&self.state);
-            Box::pin(async move { Ok(state.lock().entries.get(&key).map(|&(m, g, _)| (m, g))) })
+            let get_gate = self.get_gate.clone();
+            let get_started = self.get_started.clone();
+            Box::pin(async move {
+                let (snapshot, should_gate) = {
+                    let mut st = state.lock();
+                    let snap = st.entries.get(&key).map(|&(m, g, _)| (m, g));
+                    let gate_now = get_gate.is_some() && !st.get_gate_used;
+                    if gate_now {
+                        st.get_gate_used = true;
+                    }
+                    (snap, gate_now)
+                };
+                if should_gate {
+                    if let Some(started) = get_started {
+                        started.notify_one();
+                    }
+                    if let Some(gate) = get_gate {
+                        gate.notified().await;
+                    }
+                }
+                Ok(snapshot)
+            })
         }
 
         fn set_balance(
@@ -1515,6 +1978,40 @@ mod tests {
                 let new_gen = (prev_gen + 1).max(local_gen);
                 st.entries.insert(key, (micros, new_gen, ttl_secs));
                 Ok(new_gen)
+            })
+        }
+
+        fn set_balance_nx(
+            &self,
+            key: String,
+            micros: i64,
+            local_gen: u64,
+            ttl_secs: usize,
+        ) -> L2SetFuture {
+            let state = Arc::clone(&self.state);
+            let set_nx_gate = self.set_nx_gate.clone();
+            let set_nx_started = self.set_nx_started.clone();
+            Box::pin(async move {
+                if let Some(started) = set_nx_started {
+                    started.notify_one();
+                }
+                if let Some(gate) = set_nx_gate {
+                    gate.notified().await;
+                }
+                let mut st = state.lock();
+                st.set_nx_calls += 1;
+                if st.always_fail_set {
+                    anyhow::bail!("simulated redis SET NX failure");
+                }
+                if st.fail_next_sets > 0 {
+                    st.fail_next_sets -= 1;
+                    anyhow::bail!("simulated transient redis SET NX failure");
+                }
+                if st.entries.contains_key(&key) {
+                    return Ok(0);
+                }
+                st.entries.insert(key, (micros, local_gen, ttl_secs));
+                Ok(local_gen)
             })
         }
 
@@ -2028,14 +2525,14 @@ mod tests {
         );
         assert_eq!(cache.inner.pending_delta(tenant), -5_000_000);
 
-        // Release async SET (high tier: 600 >= 500 -> TTL 120s); worker wakes and flushes -5.
+        // Release async SET (high tier: 600 >= 500 -> TTL 600s); worker wakes and flushes -5.
         set_gate.notify_one();
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(cache.inner.pending_delta(tenant), 0);
         let l2_key = cache.inner.redis_key(tenant);
         let (l2_micros, _, l2_ttl) = l2.get_entry(&l2_key).expect("l2 entry synced and adjusted");
         assert_eq!(micros_to_decimal(l2_micros), Decimal::from(595));
-        assert_eq!(l2_ttl, 120);
+        assert_eq!(l2_ttl, 600);
     }
 
     /// `put_warm_balances` writes L1 + async L2 directly without extra L3 queries and never
@@ -2110,7 +2607,192 @@ mod tests {
         let (_, _, low_ttl) = l2
             .get_entry(&cache.inner.redis_key(cold_low_tenant))
             .expect("low l2 synced");
-        assert_eq!(high_ttl, 120);
+        assert_eq!(high_ttl, 600);
         assert_eq!(low_ttl, 10);
+    }
+
+    #[tokio::test]
+    async fn idle_refresh_skips_hot_or_pending_tenant_without_touching_l1_or_l2() {
+        let l2 = ArcMockL2Backend::new();
+        let cfg = BalanceCacheConfig {
+            high_balance_l1_ttl: Duration::from_secs(120),
+            high_balance_l2_ttl_secs: 600,
+            ..BalanceCacheConfig::default()
+        };
+        let cache = mock_l2_cache(
+            Arc::clone(&l2),
+            &cfg,
+            [Duration::from_millis(5); 3],
+            (0, 0),
+        );
+        let tenant = Uuid::now_v7();
+        cache.put_available(tenant, Decimal::from(1000));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let set_calls_before = l2.set_calls();
+
+        cache.reserve(tenant, Decimal::from(50));
+        let fence = cache.snapshot_idle_refresh_fence();
+        let stats = cache
+            .refresh_idle_balances(fence, vec![(tenant, Decimal::from(1000))])
+            .await;
+
+        assert_eq!(stats.skipped_hot_or_pending, 1);
+        assert_eq!(stats.filled_from_l2, 0);
+        assert_eq!(stats.installed_from_l3, 0);
+        assert_eq!(l2.set_calls(), set_calls_before);
+        assert_eq!(l2.set_nx_calls(), 0);
+        let (bal, _) = cache.get_available(tenant).await.expect("l1 hit");
+        assert_eq!(bal, Decimal::from(950));
+    }
+
+    #[tokio::test]
+    async fn idle_refresh_aborts_l2_overwrite_on_concurrent_reserve_and_flush() {
+        let get_started = Arc::new(Notify::new());
+        let get_gate = Arc::new(Notify::new());
+        let l2 = ArcMockL2Backend::with_get_gate(Arc::clone(&get_started), Arc::clone(&get_gate));
+        let cfg = BalanceCacheConfig {
+            l1_ttl: Duration::from_millis(100),
+            high_balance_l1_ttl: Duration::from_millis(800),
+            high_balance_l2_ttl_secs: 600,
+            ..BalanceCacheConfig::default()
+        };
+        let cache = mock_l2_cache(
+            Arc::clone(&l2),
+            &cfg,
+            [Duration::from_millis(5); 3],
+            (0, 0),
+        );
+        let tenant = Uuid::now_v7();
+        cache.put_available(tenant, Decimal::from(1000));
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        assert!(
+            cache.inner.l1.get(&tenant).is_some(),
+            "L1 slot must still be alive past half-life"
+        );
+
+        let fence = cache.snapshot_idle_refresh_fence();
+        let cache_bg = cache.clone();
+        let handle = tokio::spawn(async move {
+            cache_bg
+                .refresh_idle_balances(fence, vec![(tenant, Decimal::from(1000))])
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(3), get_started.notified())
+            .await
+            .expect("get_balance should start");
+        cache.reserve(tenant, Decimal::from(50));
+        let _ = cache.inner.flush_all_pending_to_redis().await;
+        assert_eq!(cache.inner.pending_delta(tenant), 0);
+
+        get_gate.notify_one();
+        let stats = tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("idle refresh should complete")
+            .expect("join ok");
+        assert_eq!(stats.skipped_hot_or_pending, 1);
+        assert_eq!(stats.filled_from_l2, 0);
+        let (bal, _) = cache.get_available(tenant).await.expect("l1 hit");
+        assert_eq!(bal, Decimal::from(950));
+    }
+
+    #[tokio::test]
+    async fn idle_refresh_rejects_fenced_epoch_after_invalidation() {
+        let l2 = ArcMockL2Backend::new();
+        let cache = mock_l2_cache(
+            Arc::clone(&l2),
+            &BalanceCacheConfig::default(),
+            [Duration::from_millis(5); 3],
+            (0, 0),
+        );
+        let tenant = Uuid::now_v7();
+        let fence = cache.snapshot_idle_refresh_fence();
+        cache.apply_invalidation_payload(&tenant.to_string());
+
+        let stats = cache
+            .refresh_idle_balances(fence, vec![(tenant, Decimal::from(1000))])
+            .await;
+        assert_eq!(stats.skipped_fenced, 1);
+        assert_eq!(stats.installed_from_l3, 0);
+        assert!(cache.inner.l1.get(&tenant).is_none());
+        assert_eq!(l2.set_nx_calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn idle_refresh_prefers_readonly_l2_and_nx_conflict_aligns_and_flushes_pending_delta() {
+        let l2_readonly = ArcMockL2Backend::new();
+        let cache_a = mock_l2_cache(
+            Arc::clone(&l2_readonly),
+            &BalanceCacheConfig::default(),
+            [Duration::from_millis(5); 3],
+            (0, 0),
+        );
+        let tenant_a = Uuid::now_v7();
+        let low_tenant = Uuid::now_v7();
+        l2_readonly.seed_entry(
+            cache_a.inner.redis_key(tenant_a),
+            decimal_to_micros(Decimal::from(800)),
+            42,
+            600,
+        );
+        let fence_a = cache_a.snapshot_idle_refresh_fence();
+        let stats_a = cache_a
+            .refresh_idle_balances(
+                fence_a,
+                vec![
+                    (tenant_a, Decimal::from(1000)),
+                    (low_tenant, Decimal::from(100)),
+                ],
+            )
+            .await;
+        assert_eq!(stats_a.filled_from_l2, 1);
+        assert_eq!(stats_a.skipped_low_tier, 1);
+        assert_eq!(l2_readonly.set_calls(), 0);
+        assert_eq!(l2_readonly.set_nx_calls(), 0);
+        let (bal_a, _) = cache_a.get_available(tenant_a).await.expect("l1 hit");
+        assert_eq!(bal_a, Decimal::from(800));
+        let (l2_m, _, _) = l2_readonly
+            .get_entry(&cache_a.inner.redis_key(tenant_a))
+            .expect("l2 preserved");
+        assert_eq!(l2_m, decimal_to_micros(Decimal::from(800)));
+
+        let nx_started = Arc::new(Notify::new());
+        let nx_gate = Arc::new(Notify::new());
+        let l2_race = ArcMockL2Backend::with_set_nx_gate(Arc::clone(&nx_started), Arc::clone(&nx_gate));
+        let cache_b = mock_l2_cache(
+            Arc::clone(&l2_race),
+            &BalanceCacheConfig::default(),
+            [Duration::from_millis(5); 3],
+            (0, 0),
+        );
+        let tenant_b = Uuid::now_v7();
+        let fence_b = cache_b.snapshot_idle_refresh_fence();
+        let cache_b_bg = cache_b.clone();
+        let handle = tokio::spawn(async move {
+            cache_b_bg
+                .refresh_idle_balances(fence_b, vec![(tenant_b, Decimal::from(1000))])
+                .await
+        });
+
+        nx_started.notified().await;
+        l2_race.seed_entry(
+            cache_b.inner.redis_key(tenant_b),
+            decimal_to_micros(Decimal::from(800)),
+            999,
+            600,
+        );
+        cache_b.reserve(tenant_b, Decimal::from(50));
+        nx_gate.notify_one();
+
+        let stats_b = handle.await.expect("join ok");
+        assert_eq!(stats_b.installed_from_l3, 1);
+        assert_eq!(l2_race.set_nx_calls(), 1);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let (bal_b, _) = cache_b.get_available(tenant_b).await.expect("l1 hit");
+        assert_eq!(bal_b, Decimal::from(750));
+        let (l2_b_micros, _, _) = l2_race
+            .get_entry(&cache_b.inner.redis_key(tenant_b))
+            .expect("l2 aligned");
+        assert_eq!(l2_b_micros, decimal_to_micros(Decimal::from(750)));
     }
 }

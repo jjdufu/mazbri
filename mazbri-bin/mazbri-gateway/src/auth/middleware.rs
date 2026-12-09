@@ -241,6 +241,14 @@ fn prepare_gateway_invoke_request(
     prepare_gateway_invoke_extensions(parts, claims, tenant_context, body_bytes)
 }
 
+struct AuthedRequest {
+    started_at: Instant,
+    request_id: String,
+    claims: MazbriClaims,
+    tenant_context: TenantContext,
+    req: Request,
+}
+
 /// # Errors
 ///
 /// 鉴权、租户活性/IP 白名单或请求体校验失败时返回拒绝响应。
@@ -250,27 +258,65 @@ pub async fn jwt_auth_middleware(
     next: Next,
 ) -> Result<Response, MiddlewareRejection> {
     let auth_span = tracing::info_span!("auth");
-    let authed_req = jwt_auth_stage(&state, req, &auth_span)
+    let authed = match jwt_auth_stage(&state, req, &auth_span)
         .instrument(auth_span.clone())
-        .await;
-    match authed_req {
-        Ok(req) => {
+        .await
+    {
+        Ok(authed) => {
             drop(auth_span);
-            Ok(next.run(req).await)
+            authed
         }
         Err(rejection) => {
             crate::gateway::stage_log::mark_stage_span_failed(&auth_span, "auth");
             drop(auth_span);
-            Err(rejection)
+            return Err(rejection);
         }
+    };
+    let AuthedRequest {
+        started_at,
+        request_id,
+        claims,
+        tenant_context,
+        req,
+    } = authed;
+    let (mut parts, body) = req.into_parts();
+    let (body_bytes, client_body_read_us) = read_client_body_stage(
+        &parts.extensions,
+        &request_id,
+        &claims.tenant_code,
+        body,
+        MAX_BODY_SIZE,
+    )
+    .await?;
+    let mut timing = GatewayRequestTiming::new(started_at);
+    timing.client_body_read_us = client_body_read_us;
+    parts.extensions.insert(claims.clone());
+    parts.extensions.insert(timing);
+    parts
+        .extensions
+        .insert(ActualRequestBytes(body_bytes.len()));
+    let path_and_query = parts.uri.path_and_query().map_or_else(
+        || parts.uri.path().to_string(),
+        |value| value.as_str().to_string(),
+    );
+    parts
+        .extensions
+        .insert(GatewayHttpPath(path_and_query));
+    if parts.uri.path() == "/api/v1/gateway" {
+        prepare_gateway_invoke_request(&mut parts, &claims, tenant_context, &body_bytes)?;
+    } else {
+        parts.extensions.insert(tenant_context);
     }
+    Ok(next
+        .run(Request::from_parts(parts, Body::from(body_bytes)))
+        .await)
 }
 
 async fn jwt_auth_stage(
     state: &AppState,
     req: Request,
     auth_span: &tracing::Span,
-) -> Result<Request, MiddlewareRejection> {
+) -> Result<AuthedRequest, MiddlewareRejection> {
     let started_at = Instant::now();
     let request_id = current_request_id(req.headers());
     mazbri_core::trace_spans::set_span_attr(auth_span, "request_id", request_id.clone());
@@ -290,33 +336,49 @@ async fn jwt_auth_stage(
     })?;
     enforce_gateway_tenant_security(state, req.extensions(), &claims, tenant_uuid, client_ip)
         .await?;
+    mazbri_core::trace_spans::set_span_attr(auth_span, "tenant_code", claims.tenant_code.clone());
+    record_caller_rejection_scope(req.extensions(), &claims);
 
     let tenant_context = TenantContext::new(tenant_uuid, CredentialType::Jwt);
-    let (mut parts, body) = req.into_parts();
-    parts.extensions.insert(claims.clone());
-    parts
-        .extensions
-        .insert(GatewayRequestTiming::new(started_at));
-    let body_bytes = body::to_bytes(body, MAX_BODY_SIZE)
-        .await
-        .map_err(|_| JwtAuthError::InvalidRequestBody.into_response())?;
-    parts
-        .extensions
-        .insert(ActualRequestBytes(body_bytes.len()));
-    let path_and_query = parts.uri.path_and_query().map_or_else(
-        || parts.uri.path().to_string(),
-        |value| value.as_str().to_string(),
+    Ok(AuthedRequest {
+        started_at,
+        request_id,
+        claims,
+        tenant_context,
+        req,
+    })
+}
+
+async fn read_client_body_stage(
+    extensions: &axum::http::Extensions,
+    request_id: &str,
+    tenant_code: &str,
+    body: Body,
+    max_body_size: usize,
+) -> Result<(axum::body::Bytes, u64), MiddlewareRejection> {
+    let read_started = Instant::now();
+    let read_span = tracing::info_span!(
+        "client_body_read",
+        request_id = %request_id,
+        tenant_code = %tenant_code,
+        body_bytes = tracing::field::Empty,
     );
-    parts
-        .extensions
-        .insert(GatewayHttpPath(path_and_query.clone()));
-    if parts.uri.path() == "/api/v1/gateway" {
-        prepare_gateway_invoke_request(&mut parts, &claims, tenant_context, &body_bytes)?;
-    } else {
-        parts.extensions.insert(tenant_context);
+    let read_result = body::to_bytes(body, max_body_size)
+        .instrument(read_span.clone())
+        .await;
+    let client_body_read_us = mazbri_core::num::micros_u64(read_started.elapsed());
+    if let Some(slot) = extensions.get::<crate::gateway::rejection_log::RejectionSlot>() {
+        slot.set_client_body_read_us(client_body_read_us);
     }
-    mazbri_core::trace_spans::set_span_attr(auth_span, "tenant_code", claims.tenant_code.clone());
-    Ok(Request::from_parts(parts, Body::from(body_bytes)))
+    if let Ok(bytes) = read_result {
+        read_span.record("body_bytes", bytes.len() as u64);
+        drop(read_span);
+        Ok((bytes, client_body_read_us))
+    } else {
+        crate::gateway::stage_log::mark_stage_span_failed(&read_span, "client_body_read");
+        drop(read_span);
+        Err(JwtAuthError::InvalidRequestBody.into_response().into())
+    }
 }
 
 fn prepare_gateway_invoke_extensions(
@@ -557,6 +619,7 @@ fn record_caller_rejection_scope_with_bytes(
         path: None,
         request_bytes,
         dependency_wait_us: 0,
+        client_body_read_us: 0,
     });
 }
 
@@ -587,6 +650,7 @@ fn record_rejection_scope(
         path,
         request_bytes: Some(request_bytes),
         dependency_wait_us: 0,
+        client_body_read_us: 0,
     });
 }
 
@@ -682,4 +746,115 @@ fn trim_leading_ascii_whitespace(bytes: &[u8]) -> &[u8] {
         .position(|byte| !byte.is_ascii_whitespace())
         .unwrap_or(bytes.len());
     &bytes[start..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Bytes;
+    use futures::stream;
+
+    fn slow_chunked_body(chunks: Vec<(Duration, Result<Bytes, std::io::Error>)>) -> Body {
+        let s = stream::unfold(chunks.into_iter(), |mut iter| async move {
+            let (delay, item) = iter.next()?;
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            Some((item, iter))
+        });
+        Body::from_stream(s)
+    }
+
+    #[tokio::test]
+    async fn slow_chunked_normal_body_separates_client_read_from_auth_and_internal() {
+        let started_at = Instant::now();
+        let auth_span = tracing::info_span!("auth");
+        // Stage A finishes before body reading starts.
+        let auth_elapsed_us = mazbri_core::num::micros_u64(started_at.elapsed());
+        drop(auth_span);
+
+        let mut extensions = axum::http::Extensions::new();
+        let slot = crate::gateway::rejection_log::RejectionSlot::default();
+        extensions.insert(slot);
+
+        let body = slow_chunked_body(vec![
+            (Duration::ZERO, Ok(Bytes::from_static(b"{\"product_id\":"))),
+            (
+                Duration::from_millis(50),
+                Ok(Bytes::from_static(b"\"8000000001\"}")),
+            ),
+        ]);
+        let (bytes, client_body_read_us) =
+            read_client_body_stage(&extensions, "req-slow-ok", "T1", body, 1024)
+                .await
+                .ok()
+                .expect("read ok");
+        assert_eq!(&bytes[..], br#"{"product_id":"8000000001"}"#);
+        assert!(
+            auth_elapsed_us < 10_000,
+            "auth span must not include body read delay: {auth_elapsed_us}us"
+        );
+        assert!(
+            client_body_read_us >= 45_000,
+            "expected >= 45_000us client read, got {client_body_read_us}us"
+        );
+
+        let duration_us = mazbri_core::num::micros_u64(started_at.elapsed());
+        let internal_us = duration_us.saturating_sub(client_body_read_us.min(duration_us));
+        assert!(
+            internal_us < 10_000,
+            "internal_us must exclude client body read wait: {internal_us}us"
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_chunked_failed_body_records_client_read_us_and_survives_downstream_rejection() {
+        let started_at = Instant::now();
+        let mut extensions = axum::http::Extensions::new();
+        let slot = crate::gateway::rejection_log::RejectionSlot::default();
+        extensions.insert(slot.clone());
+
+        // Stream fails after 50ms delay (simulating client disconnect or body over limit).
+        let body = slow_chunked_body(vec![
+            (Duration::ZERO, Ok(Bytes::from_static(b"partial-"))),
+            (
+                Duration::from_millis(50),
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "client disconnected",
+                )),
+            ),
+        ]);
+        let err = read_client_body_stage(&extensions, "req-slow-err", "T2", body, 1024)
+            .await
+            .expect_err("must fail");
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        // Overwrite scope as downstream 403/429 paths do; recorded client_body_read_us must survive.
+        let claims = MazbriClaims {
+            sub: "u1".into(),
+            exp: 0,
+            iat: 0,
+            iss: "mazbri.com".into(),
+            jti: "jti-1".into(),
+            tenant_id: uuid::Uuid::now_v7().to_string(),
+            tenant_code: "T2".into(),
+            tenant_name: "Tenant 2".into(),
+            api_key_id: "k1".into(),
+            account_type: super::super::claims::AccountType::Standard,
+            scopes: vec!["api:write".into()],
+        };
+        record_caller_rejection_scope_with_bytes(&extensions, &claims, Some(8));
+        let duration_us = mazbri_core::num::micros_u64(started_at.elapsed());
+        let (read_us, wire_us, internal_us) = crate::gateway::rejection_log::compute_rejection_timing(
+            duration_us,
+            0,
+            slot.peek_client_body_read_us(),
+        );
+        assert!(read_us >= 45_000, "got {read_us}us");
+        assert_eq!(wire_us, 0);
+        assert!(internal_us < 10_000, "got {internal_us}us");
+        assert_eq!(read_us + wire_us + internal_us, duration_us);
+    }
 }

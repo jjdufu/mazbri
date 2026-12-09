@@ -352,6 +352,18 @@ async fn cleanup_tenant_callback_subscriptions(
                 "Failed to delete tenant callback subscriptions: {e}"
             ))
         })?;
+    if let Err(err) = mazbri_core::config_watch::bump_config_version_and_notify(
+        pool,
+        mazbri_core::config_watch::CALLBACK_SUBSCRIPTION_VERSION_KEY,
+    )
+    .await
+    {
+        tracing::warn!(
+            tenant_id = %tenant_id,
+            error = %err,
+            "Failed to bump callback_subscription_version after tenant callback subscriptions cleanup"
+        );
+    }
     Ok(())
 }
 

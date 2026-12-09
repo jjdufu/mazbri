@@ -228,6 +228,7 @@ async fn build_app_state(
             config.services.ratelimit.clone(),
         );
     }
+    warmup_callback_subscription_snapshot(&db, shutdown_rx.clone()).await;
     let callback_worker = spawn_background_workers(
         &config,
         &db,
@@ -237,12 +238,12 @@ async fn build_app_state(
         shutdown_rx.clone(),
     )?;
     let (auth_state, auth_service, tenant_security) =
-        init_auth(&config, &db, jwt_secret, tarpc_pool, shutdown_rx).await;
+        init_auth(&config, &db, jwt_secret, tarpc_pool, shutdown_rx.clone()).await;
     let (billing_state, billing_db_independent) = create_billing_state(&config, &db).await?;
     let billing_active = config.billing.enabled && billing_state.is_some();
     let balance_check_enabled = billing_active && config.billing.balance_check.enabled;
     let usage_record_enabled = billing_active && config.billing.usage_record_enabled;
-    let balance_cache = build_balance_cache(&config, &redis, billing_state.as_ref());
+    let balance_cache = build_balance_cache(&config, &redis, billing_state.as_ref(), shutdown_rx);
     let usage_event_producer = if usage_record_enabled {
         build_usage_event_producer(&config, billing_state.as_ref()).await
     } else {
@@ -802,8 +803,12 @@ fn spawn_background_workers(
         shutdown_rx.clone(),
     );
     if config.cache_database.is_some() {
-        spawn_periodic_cache_config_refresh(proxy_state.product_service.clone(), shutdown_rx);
+        spawn_periodic_cache_config_refresh(
+            proxy_state.product_service.clone(),
+            shutdown_rx.clone(),
+        );
     }
+    spawn_periodic_callback_subscription_refresh(db.clone(), shutdown_rx);
     tracing::info!(
         worker_count = config.callback.worker_count,
         batch_size = config.callback.batch_size,
@@ -893,14 +898,37 @@ fn spawn_config_watches(config: &GatewayConfig, db: &PgPool, proxy_state: &Proxy
             }
         },
     );
-    mazbri_core::config_watch::spawn_config_watch(
+    let db_for_callback_watch = db.clone();
+    mazbri_core::config_watch::spawn_config_watch_fallible(
         db.clone(),
         config.database.clone(),
         config.config_watch.clone(),
         mazbri_core::config_watch::CALLBACK_SUBSCRIPTION_VERSION_KEY,
         "gateway-callback-subscription",
-        || async {
-            crate::gateway::post_response::clear_callback_subscription_cache();
+        move |version| {
+            let db = db_for_callback_watch.clone();
+            async move {
+                match crate::gateway::post_response::refresh_callback_subscription_snapshot(&db)
+                    .await
+                {
+                    Ok(count) => {
+                        tracing::info!(
+                            version,
+                            active_subscriptions = count,
+                            "Refreshed callback_subscriptions active snapshot after config watch update"
+                        );
+                        true
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            version,
+                            error = %error,
+                            "callback_subscriptions active snapshot refresh after config watch failed; scheduling backoff retry"
+                        );
+                        false
+                    }
+                }
+            }
         },
     );
     tracing::info!(
@@ -1003,6 +1031,98 @@ fn spawn_periodic_cache_config_refresh(
     );
 }
 
+const CALLBACK_SUBSCRIPTION_PERIODIC_REFRESH_INTERVAL: Duration = Duration::from_secs(600);
+
+async fn warmup_callback_subscription_snapshot(
+    db: &PgPool,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    let (ready_tx, mut ready_rx) = tokio::sync::watch::channel(false);
+    let db_owned = db.clone();
+    tokio::spawn(async move {
+        let mut backoff_secs = 1_u64;
+        loop {
+            match crate::gateway::post_response::refresh_callback_subscription_snapshot(&db_owned)
+                .await
+            {
+                Ok(count) => {
+                    tracing::info!(
+                        active_subscriptions = count,
+                        "Initial callback_subscriptions active snapshot loaded"
+                    );
+                    let _ = ready_tx.send(true);
+                    break;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        retry_in_secs = backoff_secs,
+                        "Initial callback_subscriptions active snapshot load failed; retrying with backoff"
+                    );
+                    tokio::select! {
+                        () = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+                        res = shutdown_rx.changed() => {
+                            if res.is_err() || *shutdown_rx.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                    backoff_secs = (backoff_secs.saturating_mul(2)).min(30);
+                }
+            }
+        }
+    });
+    if tokio::time::timeout(Duration::from_millis(800), ready_rx.wait_for(|ready| *ready))
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            "Initial callback_subscriptions active snapshot warmup exceeded 800ms budget; continuing startup while background load completes"
+        );
+    }
+}
+
+fn spawn_periodic_callback_subscription_refresh(
+    db: PgPool,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    spawn_supervised("callback-subscription-periodic-refresh", async move {
+        let mut interval = tokio::time::interval(CALLBACK_SUBSCRIPTION_PERIODIC_REFRESH_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Skip immediate first tick because startup already triggered the initial snapshot load.
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    match crate::gateway::post_response::refresh_callback_subscription_snapshot(&db).await {
+                        Ok(count) => {
+                            tracing::debug!(
+                                active_subscriptions = count,
+                                "Periodic callback_subscriptions active snapshot refresh succeeded"
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %error,
+                                "Periodic callback_subscriptions active snapshot refresh failed; retaining previous snapshot"
+                            );
+                        }
+                    }
+                }
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    tracing::info!(
+        interval_secs = CALLBACK_SUBSCRIPTION_PERIODIC_REFRESH_INTERVAL.as_secs(),
+        "Periodic callback_subscriptions active snapshot refresh task started"
+    );
+}
+
 fn spawn_periodic_tenant_security_refresh(
     tenant_security: TenantStatusAndWhitelistCache,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
@@ -1049,6 +1169,7 @@ fn build_balance_cache(
     config: &GatewayConfig,
     redis: &mazbri_core::redis::RedisClient,
     billing_state: Option<&BillingMiddlewareState>,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Option<SharedBalancePrecheckCache> {
     if config.billing.enabled
         && config.billing.balance_check.enabled
@@ -1071,6 +1192,7 @@ fn build_balance_cache(
             high_balance_l1_ttl_secs = cfg.high_balance_l1_ttl_secs,
             high_balance_l2_ttl_secs = cfg.high_balance_l2_ttl_secs,
             warmup_limit = cfg.warmup_limit,
+            idle_refresh_interval_secs = cfg.idle_refresh_interval_secs,
             "Balance precheck cache enabled (tiered L1 memory + async L2 Redis)"
         );
         let mut cache = BalancePrecheckCache::new(redis.clone(), &cache_cfg);
@@ -1091,53 +1213,155 @@ fn build_balance_cache(
         if cfg.warmup_limit > 0
             && let Some(billing) = billing_state
         {
-            let warmup_limit = cfg.warmup_limit;
-            let warmup_cache = Arc::clone(&shared_cache);
-            let warmup_billing = Arc::clone(&billing.billing_service);
-            tokio::spawn(async move {
-                use rand::RngExt;
-                let jitter_ms = rand::rng().random_range(0_u64..=500);
-                if jitter_ms > 0 {
-                    tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
-                }
-                match tokio::time::timeout(
-                    Duration::from_secs(5),
-                    warmup_billing.list_active_balances(warmup_limit),
-                )
-                .await
-                {
-                    Ok(Ok(rows)) => {
-                        let fetched = rows.len();
-                        let installed = warmup_cache.put_warm_balances(rows);
-                        tracing::info!(
-                            fetched,
-                            installed,
-                            warmup_limit,
-                            jitter_ms,
-                            "Balance precheck cache startup warmup completed"
-                        );
-                    }
-                    Ok(Err(error)) => {
-                        tracing::warn!(
-                            error = %error,
-                            warmup_limit,
-                            "Balance precheck cache startup warmup query failed; continuing fail-open"
-                        );
-                    }
-                    Err(_) => {
-                        tracing::warn!(
-                            warmup_limit,
-                            "Balance precheck cache startup warmup timed out after 5s; continuing fail-open"
-                        );
-                    }
-                }
-            });
+            spawn_balance_cache_startup_warmup(
+                Arc::clone(&shared_cache),
+                Arc::clone(&billing.billing_service),
+                cfg.warmup_limit,
+            );
+            if cfg.idle_refresh_interval_secs > 0 {
+                spawn_balance_cache_idle_refresh(
+                    Arc::clone(&shared_cache),
+                    Arc::clone(&billing.billing_service),
+                    cache_cfg.high_balance_threshold,
+                    cfg.warmup_limit,
+                    cfg.idle_refresh_interval_secs,
+                    shutdown_rx,
+                );
+            }
         }
         Some(shared_cache)
     } else {
         tracing::info!("Balance precheck cache disabled");
         None
     }
+}
+
+fn spawn_balance_cache_startup_warmup(
+    warmup_cache: SharedBalancePrecheckCache,
+    warmup_billing: Arc<BillingService>,
+    warmup_limit: usize,
+) {
+    tokio::spawn(async move {
+        use rand::RngExt;
+        let jitter_ms = rand::rng().random_range(0_u64..=500);
+        if jitter_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+        }
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            warmup_billing.list_active_balances(warmup_limit),
+        )
+        .await
+        {
+            Ok(Ok(rows)) => {
+                let fetched = rows.len();
+                let installed = warmup_cache.put_warm_balances(rows);
+                tracing::info!(
+                    fetched,
+                    installed,
+                    warmup_limit,
+                    jitter_ms,
+                    "Balance precheck cache startup warmup completed"
+                );
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    error = %error,
+                    warmup_limit,
+                    "Balance precheck cache startup warmup query failed; continuing fail-open"
+                );
+            }
+            Err(_) => {
+                tracing::warn!(
+                    warmup_limit,
+                    "Balance precheck cache startup warmup timed out after 5s; continuing fail-open"
+                );
+            }
+        }
+    });
+}
+
+fn record_idle_refresh_metric(result: &'static str, count: usize) {
+    if count > 0 {
+        crate::gateway::metrics::BALANCE_IDLE_REFRESH_TOTAL
+            .with_label_values(&[result])
+            .inc_by(f64::from(u32::try_from(count).unwrap_or(u32::MAX)));
+    }
+}
+
+fn spawn_balance_cache_idle_refresh(
+    cache: SharedBalancePrecheckCache,
+    billing_service: Arc<BillingService>,
+    high_balance_threshold: rust_decimal::Decimal,
+    warmup_limit: usize,
+    interval_secs: u64,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    spawn_supervised("balance-cache-idle-refresh", async move {
+        use rand::RngExt;
+        loop {
+            let jitter_secs = rand::rng().random_range(0_u64..=15);
+            let sleep_dur = Duration::from_secs(interval_secs.saturating_add(jitter_secs));
+            tokio::select! {
+                () = tokio::time::sleep(sleep_dur) => {}
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+            let fence = cache.snapshot_idle_refresh_fence();
+            match tokio::time::timeout(
+                Duration::from_secs(5),
+                billing_service.list_high_balances(high_balance_threshold, warmup_limit),
+            )
+            .await
+            {
+                Ok(Ok(rows)) => {
+                    let fetched = rows.len();
+                    let stats = cache.refresh_idle_balances(fence, rows).await;
+                    record_idle_refresh_metric("filled_from_l2", stats.filled_from_l2);
+                    record_idle_refresh_metric("installed_from_l3", stats.installed_from_l3);
+                    record_idle_refresh_metric(
+                        "skipped_hot_or_pending",
+                        stats.skipped_hot_or_pending,
+                    );
+                    record_idle_refresh_metric("skipped_fenced", stats.skipped_fenced);
+                    record_idle_refresh_metric("skipped_low_tier", stats.skipped_low_tier);
+                    tracing::debug!(
+                        fetched,
+                        filled_from_l2 = stats.filled_from_l2,
+                        installed_from_l3 = stats.installed_from_l3,
+                        skipped_hot_or_pending = stats.skipped_hot_or_pending,
+                        skipped_fenced = stats.skipped_fenced,
+                        skipped_low_tier = stats.skipped_low_tier,
+                        "Balance cache idle keepalive round completed"
+                    );
+                }
+                Ok(Err(error)) => {
+                    record_idle_refresh_metric("error", 1);
+                    tracing::warn!(
+                        error = %error,
+                        warmup_limit,
+                        "Balance cache idle keepalive query failed; skipping round"
+                    );
+                }
+                Err(_) => {
+                    record_idle_refresh_metric("timeout", 1);
+                    tracing::warn!(
+                        warmup_limit,
+                        "Balance cache idle keepalive query timed out after 5s; skipping round"
+                    );
+                }
+            }
+        }
+    });
+    tracing::info!(
+        interval_secs,
+        warmup_limit,
+        %high_balance_threshold,
+        "Balance precheck cache background idle keepalive task started"
+    );
 }
 
 fn build_protected_routes(app_state: &AppState, _config: &GatewayConfig) -> Router<AppState> {

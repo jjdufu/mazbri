@@ -22,6 +22,8 @@ pub struct GatewayHttpPath(pub String);
 #[derive(Debug, Clone)]
 pub struct GatewayRequestTiming {
     pub started_at: Instant,
+    /// Time spent reading client HTTP request body bytes from the socket (`client_body_read_us`).
+    pub client_body_read_us: u64,
     pub ratelimit_us: u64,
     pub nonce_check_us: u64,
     pub balance_check_us: u64,
@@ -40,6 +42,7 @@ impl GatewayRequestTiming {
     pub fn new(started_at: Instant) -> Self {
         Self {
             started_at,
+            client_body_read_us: 0,
             ratelimit_us: 0,
             nonce_check_us: 0,
             balance_check_us: 0,

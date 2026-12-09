@@ -341,6 +341,24 @@ impl BillingService {
             .await
             .map_err(BillingError::from)
     }
+    /// Lists up to `limit` (clamped to `1..=50_000`) active accounts with
+    /// `available_balance >= min_available`, ordered by `updated_at ASC` so the
+    /// longest-idle high-balance accounts are refreshed first.
+    ///
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn list_high_balances(
+        &self,
+        min_available: Decimal,
+        limit: usize,
+    ) -> BillingResult<Vec<(Uuid, Decimal)>> {
+        let clamped = i64::try_from(limit.clamp(1, 50_000)).unwrap_or(50_000);
+        self.repo
+            .list_high_balances(min_available, clamped)
+            .await
+            .map_err(BillingError::from)
+    }
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -700,6 +718,29 @@ mod tests {
             Ok(out)
         }
 
+        async fn list_high_balances(
+            &self,
+            min_available: Decimal,
+            limit: i64,
+        ) -> Result<Vec<(Uuid, Decimal)>, CoreError> {
+            let mut st = self.state.lock().expect("lock");
+            st.last_list_limit = Some(limit);
+            let max_items = usize::try_from(limit.max(0)).unwrap_or(0);
+            let mut out = Vec::new();
+            // Simulate `ORDER BY updated_at ASC`: iterate extra_accounts (older first) then primary.
+            for (tid, status, avail) in st.extra_accounts.iter().rev() {
+                if status == "active" && *avail >= min_available {
+                    out.push((*tid, *avail));
+                }
+            }
+            let primary_avail = st.balance + st.credit_limit;
+            if primary_avail >= min_available {
+                out.push((self.tenant_id, primary_avail));
+            }
+            out.truncate(max_items);
+            Ok(out)
+        }
+
         async fn get_bill(
             &self,
             _tenant_id: Uuid,
@@ -935,6 +976,56 @@ mod tests {
         assert_eq!(
             all,
             vec![(primary, dec("15.00")), (active_positive, dec("100.50"))]
+        );
+    }
+
+    #[tokio::test]
+    async fn list_high_balances_filters_threshold_and_prioritizes_oldest_idle() {
+        let primary_recent = Uuid::now_v7();
+        let active_low = Uuid::now_v7();
+        let active_high_newer = Uuid::now_v7();
+        let active_high_oldest = Uuid::now_v7();
+        let suspended_high = Uuid::now_v7();
+        let repo = Arc::new(MockBillingRepo::new(
+            primary_recent,
+            dec("800.00"),
+            Decimal::ZERO,
+        ));
+        {
+            let mut st = repo.state.lock().expect("lock");
+            st.extra_accounts = vec![
+                (active_high_newer, "active".to_string(), dec("600.00")),
+                (active_low, "active".to_string(), dec("499.99")),
+                (suspended_high, "suspended".to_string(), dec("999.00")),
+                (active_high_oldest, "active".to_string(), dec("500.00")),
+            ];
+        }
+        let svc = BillingService::new(repo.clone(), BillingServiceConfig::default());
+
+        let top2 = svc
+            .list_high_balances(dec("500"), 2)
+            .await
+            .expect("list high ok");
+        assert_eq!(repo.state.lock().expect("lock").last_list_limit, Some(2));
+        assert_eq!(
+            top2,
+            vec![
+                (active_high_oldest, dec("500.00")),
+                (active_high_newer, dec("600.00")),
+            ]
+        );
+
+        let all = svc
+            .list_high_balances(dec("500"), 100)
+            .await
+            .expect("list high all ok");
+        assert_eq!(
+            all,
+            vec![
+                (active_high_oldest, dec("500.00")),
+                (active_high_newer, dec("600.00")),
+                (primary_recent, dec("800.00")),
+            ]
         );
     }
 }

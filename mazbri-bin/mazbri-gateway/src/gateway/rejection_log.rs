@@ -37,6 +37,7 @@ pub struct RejectionScope {
     pub path: Option<String>,
     pub request_bytes: Option<u64>,
     pub dependency_wait_us: u64,
+    pub client_body_read_us: u64,
 }
 
 /// Shared slot inserted into request extensions; the auth layer fills it once the caller
@@ -45,8 +46,12 @@ pub struct RejectionScope {
 pub struct RejectionSlot(Arc<Mutex<RejectionScope>>);
 
 impl RejectionSlot {
-    pub fn set(&self, scope: RejectionScope) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = scope;
+    pub fn set(&self, mut scope: RejectionScope) {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if scope.client_body_read_us == 0 {
+            scope.client_body_read_us = guard.client_body_read_us;
+        }
+        *guard = scope;
     }
 
     pub fn update_inner_request(&self, product_id: String, method: String, path: String) {
@@ -63,9 +68,40 @@ impl RejectionSlot {
             .dependency_wait_us = dependency_wait_us;
     }
 
+    pub fn set_client_body_read_us(&self, client_body_read_us: u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .client_body_read_us = client_body_read_us;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn peek_client_body_read_us(&self) -> u64 {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .client_body_read_us
+    }
+
     fn take(&self) -> RejectionScope {
         std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
+}
+
+/// Compute `(upstream_service_time_us, internal_us)` preserving
+/// `duration_us == client_body_read_us.min(duration_us) + upstream_service_time_us + internal_us`.
+#[must_use]
+pub(crate) fn compute_rejection_timing(
+    duration_us: u64,
+    raw_wire_us: u64,
+    raw_client_body_read_us: u64,
+) -> (u64, u64, u64) {
+    let client_body_read_us = raw_client_body_read_us.min(duration_us);
+    let upstream_service_time_us = raw_wire_us.min(duration_us.saturating_sub(client_body_read_us));
+    let internal_us = duration_us
+        .saturating_sub(upstream_service_time_us)
+        .saturating_sub(client_body_read_us);
+    (client_body_read_us, upstream_service_time_us, internal_us)
 }
 
 /// Stage label for a rejection, from its status.
@@ -127,8 +163,15 @@ pub async fn rejection_access_log_middleware(
         |o| o.0,
     );
     let duration_us = mazbri_core::num::micros_u64(started_at.elapsed());
-    let upstream_service_time_us = ledger.upstream_wire_us().min(duration_us);
-    let internal_us = duration_us.saturating_sub(upstream_service_time_us);
+    let (client_body_read_us, upstream_service_time_us, internal_us) =
+        compute_rejection_timing(duration_us, ledger.upstream_wire_us(), scope.client_body_read_us);
+    if client_body_read_us > 0 {
+        mazbri_core::trace_spans::set_span_attr(
+            &tracing::Span::current(),
+            "client_body_read_us",
+            i64::try_from(client_body_read_us).unwrap_or(i64::MAX),
+        );
+    }
     emit_rejection_log(&RejectionLog {
         trace_context: &trace_context,
         headers: &headers,
@@ -289,10 +332,34 @@ mod tests {
         })
         .await;
         let duration_us = 15_000_u64;
-        let upstream_us = ledger.upstream_wire_us().min(duration_us);
-        let internal_us = duration_us.saturating_sub(upstream_us);
+        let (client_read_us, upstream_us, internal_us) =
+            compute_rejection_timing(duration_us, ledger.upstream_wire_us(), 0);
+        assert_eq!(client_read_us, 0);
         assert_eq!(upstream_us, 12_500);
         assert_eq!(internal_us, 2_500);
-        assert_eq!(upstream_us + internal_us, duration_us);
+        assert_eq!(client_read_us + upstream_us + internal_us, duration_us);
+    }
+
+    #[test]
+    fn slot_preserves_client_body_read_us_across_scope_overwrite_and_deducts_internal() {
+        let slot = RejectionSlot::default();
+        slot.set_client_body_read_us(52_000);
+        // Subsequent full-scope overwrite with client_body_read_us = 0 must preserve recorded value.
+        slot.set(RejectionScope {
+            tenant_code: Some("T-SLOW".into()),
+            request_bytes: Some(15_360),
+            ..RejectionScope::default()
+        });
+        let taken = slot.take();
+        assert_eq!(taken.tenant_code.as_deref(), Some("T-SLOW"));
+        assert_eq!(taken.client_body_read_us, 52_000);
+
+        let duration_us = 58_000_u64;
+        let (read_us, wire_us, internal_us) =
+            compute_rejection_timing(duration_us, 0, taken.client_body_read_us);
+        assert_eq!(read_us, 52_000);
+        assert_eq!(wire_us, 0);
+        assert_eq!(internal_us, 6_000);
+        assert_eq!(read_us + wire_us + internal_us, duration_us);
     }
 }
