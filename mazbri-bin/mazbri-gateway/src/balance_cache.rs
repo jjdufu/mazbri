@@ -121,13 +121,8 @@ type L2AdjustBatchFuture =
 trait L2BalanceBackend: Send + Sync {
     fn is_connected(&self) -> bool;
     fn get_balance(&self, key: String) -> L2GetFuture;
-    fn set_balance(
-        &self,
-        key: String,
-        micros: i64,
-        local_gen: u64,
-        ttl_secs: usize,
-    ) -> L2SetFuture;
+    fn set_balance(&self, key: String, micros: i64, local_gen: u64, ttl_secs: usize)
+    -> L2SetFuture;
     fn adjust_batch(&self, keys_and_args: Vec<(String, i64, u64)>) -> L2AdjustBatchFuture;
 }
 
@@ -159,7 +154,11 @@ impl L2BalanceBackend for RedisL2Backend {
     ) -> L2SetFuture {
         let redis = self.redis.clone();
         Box::pin(async move {
-            let args = [micros.to_string(), local_gen.to_string(), ttl_secs.to_string()];
+            let args = [
+                micros.to_string(),
+                local_gen.to_string(),
+                ttl_secs.to_string(),
+            ];
             redis
                 .eval_u64(SET_BALANCE_LUA, std::slice::from_ref(&key), &args)
                 .await
@@ -712,7 +711,13 @@ impl BalancePrecheckCache {
         let l2: Arc<dyn L2BalanceBackend> = Arc::new(RedisL2Backend {
             redis: redis.clone(),
         });
-        Self::with_backend(redis, l2, config, L2_SET_RETRY_BACKOFFS, (BAL_INV_JITTER_MIN_MS, BAL_INV_JITTER_MAX_MS))
+        Self::with_backend(
+            redis,
+            l2,
+            config,
+            L2_SET_RETRY_BACKOFFS,
+            (BAL_INV_JITTER_MIN_MS, BAL_INV_JITTER_MAX_MS),
+        )
     }
 
     fn with_backend(
@@ -733,8 +738,11 @@ impl BalancePrecheckCache {
             .time_to_idle(Duration::from_secs(600))
             .build();
         let l2_ttl_secs = usize::saturating_from(config.l2_ttl_secs.max(1));
-        let high_balance_l2_ttl_secs =
-            usize::saturating_from(config.high_balance_l2_ttl_secs.max(config.l2_ttl_secs.max(1)));
+        let high_balance_l2_ttl_secs = usize::saturating_from(
+            config
+                .high_balance_l2_ttl_secs
+                .max(config.l2_ttl_secs.max(1)),
+        );
         let high_balance_threshold_micros =
             decimal_to_micros(config.high_balance_threshold.max(Decimal::ZERO));
         let inner = Arc::new(BalanceCacheInner {
@@ -1071,12 +1079,8 @@ impl BalancePrecheckCache {
         Fut: Future<Output = Result<Decimal, String>> + Send + 'static,
     {
         let (captured_epoch, captured_min_epoch) = self.capture_fence(tenant_id);
-        let _ = self.spawn_l3_singleflight_fenced(
-            tenant_id,
-            captured_epoch,
-            captured_min_epoch,
-            fetch,
-        );
+        let _ =
+            self.spawn_l3_singleflight_fenced(tenant_id, captured_epoch, captured_min_epoch, fetch);
     }
 
     /// Singleflight L3 回源（后台 `tokio::spawn` 执行，不随调用方 500ms 超时取消）。
@@ -1094,12 +1098,8 @@ impl BalancePrecheckCache {
         Fut: Future<Output = Result<Decimal, String>> + Send + 'static,
     {
         let (captured_epoch, captured_min_epoch) = self.capture_fence(tenant_id);
-        let mut rx = self.spawn_l3_singleflight_fenced(
-            tenant_id,
-            captured_epoch,
-            captured_min_epoch,
-            fetch,
-        );
+        let mut rx =
+            self.spawn_l3_singleflight_fenced(tenant_id, captured_epoch, captured_min_epoch, fetch);
         match rx.wait_for(Option::is_some).await {
             Ok(guard) => guard
                 .as_ref()
@@ -1182,9 +1182,10 @@ impl BalancePrecheckCache {
                             self.inner.l1.insert(tenant_id, Arc::clone(&demoted));
                             // Preserve any concurrent L2 SET completion that landed on `slot` just before re-insert.
                             if slot.l2_synced.load(Ordering::Acquire) {
-                                demoted
-                                    .l3_gen
-                                    .fetch_max(slot.l3_gen.load(Ordering::Acquire), Ordering::AcqRel);
+                                demoted.l3_gen.fetch_max(
+                                    slot.l3_gen.load(Ordering::Acquire),
+                                    Ordering::AcqRel,
+                                );
                                 demoted.l2_synced.store(true, Ordering::Release);
                                 self.inner.flush_wake_notify.notify_one();
                             }
@@ -1481,9 +1482,7 @@ mod tests {
 
         fn get_balance(&self, key: String) -> L2GetFuture {
             let state = Arc::clone(&self.state);
-            Box::pin(async move {
-                Ok(state.lock().entries.get(&key).map(|&(m, g, _)| (m, g)))
-            })
+            Box::pin(async move { Ok(state.lock().entries.get(&key).map(|&(m, g, _)| (m, g))) })
         }
 
         fn set_balance(
@@ -2085,7 +2084,10 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert_eq!(l3_calls.load(Ordering::SeqCst), 0);
 
-        let (hot_bal, _) = cache.get_available(hot_tenant).await.expect("hot untouched");
+        let (hot_bal, _) = cache
+            .get_available(hot_tenant)
+            .await
+            .expect("hot untouched");
         assert_eq!(hot_bal, Decimal::from(77));
         assert!(
             cache.inner.l1.get(&invalidated_tenant).is_none(),

@@ -213,10 +213,8 @@ mod tests {
     fn legacy_flat_keys_and_unknown_cache_keys_rejected() {
         assert!(toml::from_str::<BillingMiddlewareConfig>("balance_check_enabled = true").is_err());
         assert!(
-            toml::from_str::<BillingMiddlewareConfig>(
-                "[balance_check.cache]\nunknown_key = 123\n"
-            )
-            .is_err()
+            toml::from_str::<BillingMiddlewareConfig>("[balance_check.cache]\nunknown_key = 123\n")
+                .is_err()
         );
     }
 }

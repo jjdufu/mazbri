@@ -670,11 +670,15 @@ impl mazbri_callback::CallbackSecretResolver for GatewayCallbackSecretResolver {
     ) -> Result<String, mazbri_callback::SecretResolveError> {
         let crypto_state = self.crypto_state.clone();
         let stored_secret = stored_secret.to_string();
-        Self::dispatch_on_handle(&self.main_handle, self.resolve_timeout, move || async move {
-            crypto_state
-                .decrypt_callback_secret(subscription_id, &stored_secret)
-                .await
-        })
+        Self::dispatch_on_handle(
+            &self.main_handle,
+            self.resolve_timeout,
+            move || async move {
+                crypto_state
+                    .decrypt_callback_secret(subscription_id, &stored_secret)
+                    .await
+            },
+        )
         .await
     }
 }
@@ -791,8 +795,7 @@ fn spawn_background_workers(
     if let Some(client) = proxy_state.cbpro_client.clone() {
         crate::warmup::spawn_cbpro_warmup(client);
     }
-    let callback_worker =
-        spawn_isolated_callback_worker(config, proxy_state, shutdown_rx.clone())?;
+    let callback_worker = spawn_isolated_callback_worker(config, proxy_state, shutdown_rx.clone())?;
     spawn_periodic_product_detail_refresh(
         proxy_state.product_service.clone(),
         config.product_cache.cache_ttl_secs,
@@ -1764,7 +1767,10 @@ mod watch_dedup_tests {
         .await
         .expect_err("must time out");
         assert!(
-            matches!(timeout_err, mazbri_callback::SecretResolveError::Transient(_)),
+            matches!(
+                timeout_err,
+                mazbri_callback::SecretResolveError::Transient(_)
+            ),
             "timeout must be Transient, got {timeout_err:?}"
         );
 

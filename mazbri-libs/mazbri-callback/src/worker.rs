@@ -324,11 +324,7 @@ impl CallbackWorker {
         let elapsed_ms = u64::saturating_from(batch_started.elapsed().as_millis());
         info!(
             worker_id,
-            claimed,
-            succeeded,
-            failed,
-            elapsed_ms,
-            "Callback batch completed"
+            claimed, succeeded, failed, elapsed_ms, "Callback batch completed"
         );
         Ok(claimed)
     }
