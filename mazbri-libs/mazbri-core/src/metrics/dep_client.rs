@@ -37,6 +37,14 @@ pub static DEP_CLIENT_ERRORS_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
     )
 });
 
+pub static REDIS_SLOT_REPLACE_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
+    MetricsBuilder::new().counter(
+        "mazbri_redis_slot_replace_total",
+        "Standalone Redis pool slot background replacements",
+        &["service", "result"],
+    )
+});
+
 /// Register dep client collectors (idempotent).
 pub fn register_dep_client_metrics() {
     if let Err(error) =
@@ -49,6 +57,20 @@ pub fn register_dep_client_metrics() {
     {
         tracing::warn!(%error, "mazbri_dep_client_errors_total registration failed");
     }
+    if let Err(error) =
+        register_collector_once(&REGISTRY, Box::new(REDIS_SLOT_REPLACE_TOTAL.clone()))
+    {
+        tracing::warn!(%error, "mazbri_redis_slot_replace_total registration failed");
+    }
+}
+
+/// Record one standalone Redis slot background replacement attempt.
+pub fn record_redis_slot_replace(ok: bool) {
+    let service = current_service();
+    let result = if ok { "ok" } else { "err" };
+    REDIS_SLOT_REPLACE_TOTAL
+        .with_label_values(&[service, result])
+        .inc();
 }
 
 /// Record one dependency call. `ok` false increments the error counter.

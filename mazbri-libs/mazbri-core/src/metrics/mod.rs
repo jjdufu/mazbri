@@ -33,8 +33,9 @@ pub use runtime::{register_runtime_metrics, spawn_runtime_metrics};
 pub use service::{BUILD_GIT_SHA, BUILD_INFO, BUILD_VERSION, init_service_metrics};
 
 pub use dep_client::{
-    DEP_CLIENT_DURATION_SECONDS, DEP_CLIENT_ERRORS_TOTAL, current_service, observe_dep,
-    observe_dep_duration, register_dep_client_metrics, set_current_service,
+    DEP_CLIENT_DURATION_SECONDS, DEP_CLIENT_ERRORS_TOTAL, REDIS_SLOT_REPLACE_TOTAL,
+    current_service, observe_dep, observe_dep_duration, record_redis_slot_replace,
+    register_dep_client_metrics, set_current_service,
 };
 pub use rpc_client::{
     RPC_CLIENT_DURATION_SECONDS, RPC_CLIENT_REQUESTS_TOTAL, RpcMetricsChannel, RpcMetricsStub,
