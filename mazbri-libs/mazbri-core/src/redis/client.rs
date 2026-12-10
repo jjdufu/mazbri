@@ -11,9 +11,9 @@ use parking_lot::{Mutex, RwLock};
 use redis::aio::MultiplexedConnection;
 use redis::cluster::ClusterClientBuilder;
 use redis::cluster_async::ClusterConnection;
+use redis::io::tcp::TcpSettings;
 #[cfg(not(target_family = "wasm"))]
 use redis::io::tcp::socket2::TcpKeepalive;
-use redis::io::tcp::TcpSettings;
 use redis::{AsyncCommands, AsyncConnectionConfig, IntoConnectionInfo};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -168,8 +168,7 @@ impl SlotControl {
         }
         let prev_ms = h.last_strike_ms;
         h.last_strike_ms = now_ms;
-        if prev_ms == NO_STRIKE_SENTINEL_MS
-            || now_ms.saturating_sub(prev_ms) > strike_decay_idle_ms
+        if prev_ms == NO_STRIKE_SENTINEL_MS || now_ms.saturating_sub(prev_ms) > strike_decay_idle_ms
         {
             h.timeout_strikes = 1;
         } else {
@@ -1677,11 +1676,11 @@ impl RedisClient {
 #[cfg(test)]
 mod tests {
     use super::{
-        InnerClient, MAX_POOL_SIZE, MIN_STRIKE_DECAY_IDLE_MS, NO_STRIKE_SENTINEL_MS,
-        RedisClient, ReplaceSlotGuard, ReplaceStart, SLOT_EVICT_STRIKES,
-        SLOT_REPLACE_RETRY_BACKOFF_MS, SlotControl, build_pool_tcp_settings,
-        build_pubsub_tcp_settings, build_redis_url_from_config, compute_dedup_window_ms,
-        compute_strike_decay_idle_ms, pick_slot_index, standalone_connection_config,
+        InnerClient, MAX_POOL_SIZE, MIN_STRIKE_DECAY_IDLE_MS, NO_STRIKE_SENTINEL_MS, RedisClient,
+        ReplaceSlotGuard, ReplaceStart, SLOT_EVICT_STRIKES, SLOT_REPLACE_RETRY_BACKOFF_MS,
+        SlotControl, build_pool_tcp_settings, build_pubsub_tcp_settings,
+        build_redis_url_from_config, compute_dedup_window_ms, compute_strike_decay_idle_ms,
+        pick_slot_index, standalone_connection_config,
     };
     use crate::redis::config::RedisConfig;
     use std::sync::Arc;
@@ -1736,7 +1735,10 @@ mod tests {
 
         #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
         {
-            assert_eq!(pool_short.user_timeout(), Some(Duration::from_millis(1_500)));
+            assert_eq!(
+                pool_short.user_timeout(),
+                Some(Duration::from_millis(1_500))
+            );
             assert_eq!(pool_long.user_timeout(), Some(Duration::from_millis(2_500)));
             assert!(pubsub.user_timeout().is_none());
         }
@@ -1828,8 +1830,7 @@ mod tests {
         let mut counts = [0usize; 64];
         let mut prev_pick: Option<usize> = None;
         for _ in 0..128 {
-            let (_, idx) =
-                pick_slot_index(&controls, |c| c, &next, &fallback, None).expect("pick");
+            let (_, idx) = pick_slot_index(&controls, |c| c, &next, &fallback, None).expect("pick");
             assert!(idx == 7 || idx == 41, "unexpected unhealthy slot {idx}");
             counts[idx] += 1;
             if let Some(prev) = prev_pick {
@@ -1868,9 +1869,8 @@ mod tests {
         let even_fallback = AtomicUsize::new(0);
         let mut even_counts = [0usize; 64];
         for _ in 0..128 {
-            let (_, idx) =
-                pick_slot_index(&even_controls, |c| c, &even_next, &even_fallback, None)
-                    .expect("pick");
+            let (_, idx) = pick_slot_index(&even_controls, |c| c, &even_next, &even_fallback, None)
+                .expect("pick");
             assert_eq!(idx % 2, 0);
             even_counts[idx] += 1;
         }
@@ -2147,7 +2147,11 @@ mod tests {
     ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let conn_hits = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let conn_hits = Arc::new([
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        ]);
         let replace_started = Arc::new(Notify::new());
         let replace_gate = Arc::new(Notify::new());
         let srv_hits = Arc::clone(&conn_hits);
@@ -2320,9 +2324,9 @@ mod tests {
         let mut handles = Vec::with_capacity(20);
         for i in 0..20 {
             let c = client.clone();
-            handles.push(tokio::spawn(async move {
-                c.get_bytes(&format!("k-{i}")).await
-            }));
+            handles.push(tokio::spawn(
+                async move { c.get_bytes(&format!("k-{i}")).await },
+            ));
         }
         for handle in handles {
             assert!(handle.await.unwrap().is_err());
@@ -2401,7 +2405,12 @@ mod tests {
             }));
         }
         for handle in handles {
-            assert!(handle.await.unwrap().expect("must succeed via healthy slot"));
+            assert!(
+                handle
+                    .await
+                    .unwrap()
+                    .expect("must succeed via healthy slot")
+            );
         }
         // Wait briefly for any singleflight background replace to settle.
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2413,7 +2422,9 @@ mod tests {
         );
     }
 
-    async fn spawn_single_slot_mock(fail_reconnect: bool) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+    async fn spawn_single_slot_mock(
+        fail_reconnect: bool,
+    ) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -2672,7 +2683,11 @@ mod tests {
 
         // Slot 0 drops -> retries on healthy slot 1; initial replace fails -> enters 300ms backoff.
         assert_eq!(
-            client.get_bytes("trigger").await.expect("retry ok").as_deref(),
+            client
+                .get_bytes("trigger")
+                .await
+                .expect("retry ok")
+                .as_deref(),
             Some(b"ok".as_slice())
         );
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -2699,7 +2714,10 @@ mod tests {
         }
         let deadline = Instant::now() + Duration::from_secs(2);
         while slot_snapshot(&client, 0).0 < 1 {
-            assert!(Instant::now() < deadline, "bypassed evicted slot did not heal");
+            assert!(
+                Instant::now() < deadline,
+                "bypassed evicted slot did not heal"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(slot_snapshot(&client, 0), (1, 0, true, false));
