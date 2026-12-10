@@ -673,10 +673,22 @@ pub(crate) async fn direct_charge_tenant_groups_in_tx(
     if items.is_empty() {
         return Ok(outcome);
     }
+    let mut minute_stats = MinuteStatsBatchDelta::default();
     let by_tenant = group_and_sort_direct_charge_items(items);
     for (tenant_id, group) in by_tenant {
-        direct_charge_single_tenant_group_in_tx(tx, tenant_id, group, &mut outcome).await?;
+        direct_charge_single_tenant_group_in_tx(
+            tx,
+            tenant_id,
+            group,
+            &mut outcome,
+            &mut minute_stats,
+        )
+        .await?;
     }
+    // Defer `billing_pipeline_minute_stats` upserts until all per-tenant `accounts` locks
+    // and rollups have finished, then lock `(bucket_1m, shard)` rows in strict global
+    // ascending order to prevent `shard <-> shard` and `account <-> shard` deadlocks.
+    upsert_pipeline_minute_stats_batch_in_tx(tx, &minute_stats).await?;
     Ok(outcome)
 }
 
@@ -746,8 +758,47 @@ struct TenantSavepointCharge {
     bounds: (DateTime<Utc>, DateTime<Utc>),
 }
 
+#[derive(Default)]
+struct TenantMinuteStatsDelta {
+    usage_by_min: BTreeMap<DateTime<Utc>, i64>,
+    ledger_charge_count: usize,
+}
+
+#[derive(Default)]
+struct MinuteStatsBatchDelta {
+    usage_by_bucket_shard: BTreeMap<(DateTime<Utc>, i16), i64>,
+    ledger_by_shard: BTreeMap<i16, i64>,
+}
+
+impl MinuteStatsBatchDelta {
+    fn merge_tenant(&mut self, tenant_id: Uuid, delta: TenantMinuteStatsDelta) {
+        let shard = minute_stats_shard(tenant_id);
+        for (bucket_1m, count) in delta.usage_by_min {
+            if count > 0 {
+                let entry = self
+                    .usage_by_bucket_shard
+                    .entry((bucket_1m, shard))
+                    .or_insert(0);
+                *entry = entry.saturating_add(count);
+            }
+        }
+        if delta.ledger_charge_count > 0 {
+            let ledger_cnt = i64::try_from(delta.ledger_charge_count).unwrap_or(i64::MAX);
+            let entry = self.ledger_by_shard.entry(shard).or_insert(0);
+            *entry = entry.saturating_add(ledger_cnt);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.usage_by_bucket_shard.is_empty() && self.ledger_by_shard.is_empty()
+    }
+}
+
 enum SavepointChargeOutcome {
-    Committed(Vec<DirectChargeProcessed>),
+    Committed {
+        processed: Vec<DirectChargeProcessed>,
+        minute_stats: TenantMinuteStatsDelta,
+    },
     InsufficientBalance {
         required: Decimal,
         already_charged: Vec<DirectChargeProcessed>,
@@ -778,6 +829,7 @@ async fn run_tenant_savepoint_direct_charge(
     tx: &mut Transaction<'_, Postgres>,
     plan: TenantSavepointCharge,
     outcome: &mut DirectChargeBatchOutcome,
+    batch_minute_stats: &mut MinuteStatsBatchDelta,
 ) -> Result<(), CoreError> {
     sqlx::raw_sql("SAVEPOINT tenant_charge")
         .execute(&mut **tx)
@@ -785,12 +837,16 @@ async fn run_tenant_savepoint_direct_charge(
         .map_err(PgBillingRepository::map_error)?;
 
     match execute_tenant_direct_charge_savepoint(tx, &plan).await {
-        Ok(SavepointChargeOutcome::Committed(processed)) => {
+        Ok(SavepointChargeOutcome::Committed {
+            processed,
+            minute_stats,
+        }) => {
             sqlx::raw_sql("RELEASE SAVEPOINT tenant_charge")
                 .execute(&mut **tx)
                 .await
                 .map_err(PgBillingRepository::map_error)?;
             outcome.processed.extend(processed);
+            batch_minute_stats.merge_tenant(plan.tenant_id, minute_stats);
         }
         Ok(SavepointChargeOutcome::InsufficientBalance {
             required,
@@ -847,6 +903,7 @@ async fn direct_charge_slow_path_in_tx(
     group: Vec<DirectChargeItem>,
     recorded_ats: Vec<DateTime<Utc>>,
     outcome: &mut DirectChargeBatchOutcome,
+    batch_minute_stats: &mut MinuteStatsBatchDelta,
 ) -> Result<(), CoreError> {
     let event_ids: Vec<Uuid> = group.iter().map(|i| i.event_id).collect();
     let existing =
@@ -913,6 +970,7 @@ async fn direct_charge_slow_path_in_tx(
             bounds: ctx.bounds,
         },
         outcome,
+        batch_minute_stats,
     )
     .await
 }
@@ -922,6 +980,7 @@ async fn direct_charge_single_tenant_group_in_tx(
     tenant_id: Uuid,
     group: Vec<DirectChargeItem>,
     outcome: &mut DirectChargeBatchOutcome,
+    batch_minute_stats: &mut MinuteStatsBatchDelta,
 ) -> Result<(), CoreError> {
     let account_row = sqlx::query(DIRECT_CHARGE_LOCK_ACCOUNT_SQL)
         .bind(tenant_id)
@@ -974,6 +1033,7 @@ async fn direct_charge_single_tenant_group_in_tx(
                 bounds: (min_ts, max_ts),
             },
             outcome,
+            batch_minute_stats,
         )
         .await;
     }
@@ -990,6 +1050,7 @@ async fn direct_charge_single_tenant_group_in_tx(
         group,
         recorded_ats,
         outcome,
+        batch_minute_stats,
     )
     .await
 }
@@ -1248,52 +1309,58 @@ async fn upsert_daily_revenue_cost_in_tx(
     Ok(())
 }
 
-async fn upsert_pipeline_minute_stats_in_tx(
+async fn upsert_pipeline_minute_stats_batch_in_tx(
     tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-    newly_inserted_rows: &[TransitionedUsageRow],
-    ledger_charge_count: usize,
+    deltas: &MinuteStatsBatchDelta,
 ) -> Result<(), CoreError> {
-    if newly_inserted_rows.is_empty() && ledger_charge_count == 0 {
+    if deltas.is_empty() {
         return Ok(());
     }
-    let shard = minute_stats_shard(tenant_id);
-    let mut usage_by_min: BTreeMap<DateTime<Utc>, i64> = BTreeMap::new();
-    for row in newly_inserted_rows {
-        *usage_by_min
-            .entry(floor_utc_minute(row.recorded_at))
-            .or_insert(0) += 1;
+    let u_len = deltas.usage_by_bucket_shard.len();
+    let mut usage_buckets = Vec::with_capacity(u_len);
+    let mut usage_shards = Vec::with_capacity(u_len);
+    let mut usage_counts = Vec::with_capacity(u_len);
+    for (&(bucket_1m, shard), &cnt) in &deltas.usage_by_bucket_shard {
+        usage_buckets.push(bucket_1m);
+        usage_shards.push(shard);
+        usage_counts.push(cnt);
     }
-    let buckets: Vec<DateTime<Utc>> = usage_by_min.keys().copied().collect();
-    let counts: Vec<i64> = usage_by_min.values().copied().collect();
-    let ledger_cnt = i64::try_from(ledger_charge_count).unwrap_or(i64::MAX);
+
+    let l_len = deltas.ledger_by_shard.len();
+    let mut ledger_shards = Vec::with_capacity(l_len);
+    let mut ledger_counts = Vec::with_capacity(l_len);
+    for (&shard, &cnt) in &deltas.ledger_by_shard {
+        ledger_shards.push(shard);
+        ledger_counts.push(cnt);
+    }
 
     sqlx::query(
         r"WITH deltas AS (
-            SELECT u.bucket_1m, u.usage_cnt, 0::bigint AS ledger_cnt
-            FROM UNNEST($2::timestamptz[], $3::bigint[]) AS u(bucket_1m, usage_cnt)
+            SELECT u.bucket_1m, u.shard, u.usage_cnt, 0::bigint AS ledger_cnt
+            FROM UNNEST($1::timestamptz[], $2::smallint[], $3::bigint[]) AS u(bucket_1m, shard, usage_cnt)
             UNION ALL
-            SELECT date_trunc('minute', NOW()) AS bucket_1m, 0::bigint AS usage_cnt, $4::bigint AS ledger_cnt
-            WHERE $4 > 0
+            SELECT date_trunc('minute', NOW()) AS bucket_1m, l.shard, 0::bigint AS usage_cnt, l.ledger_cnt
+            FROM UNNEST($4::smallint[], $5::bigint[]) AS l(shard, ledger_cnt)
         ),
-        merged AS (
-            SELECT bucket_1m, SUM(usage_cnt)::bigint AS usage_cnt, SUM(ledger_cnt)::bigint AS ledger_cnt
+        merged AS MATERIALIZED (
+            SELECT bucket_1m, shard, SUM(usage_cnt)::bigint AS usage_cnt, SUM(ledger_cnt)::bigint AS ledger_cnt
             FROM deltas
-            GROUP BY bucket_1m
-            ORDER BY bucket_1m ASC
+            GROUP BY bucket_1m, shard
+            ORDER BY bucket_1m ASC, shard ASC
         )
         INSERT INTO mazbri_billing.billing_pipeline_minute_stats
             (bucket_1m, shard, usage_count, ledger_charge_count)
-        SELECT bucket_1m, $1, usage_cnt, ledger_cnt
+        SELECT bucket_1m, shard, usage_cnt, ledger_cnt
         FROM merged
         ON CONFLICT (bucket_1m, shard) DO UPDATE SET
             usage_count = billing_pipeline_minute_stats.usage_count + EXCLUDED.usage_count,
             ledger_charge_count = billing_pipeline_minute_stats.ledger_charge_count + EXCLUDED.ledger_charge_count",
     )
-    .bind(shard)
-    .bind(&buckets)
-    .bind(&counts)
-    .bind(ledger_cnt)
+    .bind(&usage_buckets)
+    .bind(&usage_shards)
+    .bind(&usage_counts)
+    .bind(&ledger_shards)
+    .bind(&ledger_counts)
     .execute(&mut **tx)
     .await
     .map_err(PgBillingRepository::map_error)?;
@@ -1484,23 +1551,28 @@ async fn execute_tenant_direct_charge_savepoint(
     )
     .await?;
     upsert_daily_revenue_cost_in_tx(tx, plan.tenant_id, &positive_rows).await?;
-    upsert_pipeline_minute_stats_in_tx(
-        tx,
-        plan.tenant_id,
-        &newly_inserted_rows,
-        positive_rows.len(),
-    )
-    .await?;
 
-    Ok(SavepointChargeOutcome::Committed(
-        build_processed_direct_charges(
+    let mut usage_by_min: BTreeMap<DateTime<Utc>, i64> = BTreeMap::new();
+    for row in &newly_inserted_rows {
+        *usage_by_min
+            .entry(floor_utc_minute(row.recorded_at))
+            .or_insert(0) += 1;
+    }
+    let minute_stats = TenantMinuteStatsDelta {
+        usage_by_min,
+        ledger_charge_count: positive_rows.len(),
+    };
+
+    Ok(SavepointChargeOutcome::Committed {
+        processed: build_processed_direct_charges(
             plan,
             already_charged,
             &transitioned_rows,
             batch_tx_id,
             final_balance,
         ),
-    ))
+        minute_stats,
+    })
 }
 
 pub(crate) async fn record_usage_and_charge(
@@ -2243,5 +2315,52 @@ mod real_db_concurrency_tests {
             overwrite.is_err(),
             "generate_bill must refuse to overwrite a paid bill"
         );
+    }
+
+    #[test]
+    fn minute_stats_batch_delta_aggregates_colliding_shards_in_sorted_order() {
+        // Two tenants whose UUID order is inverted relative to `minute_stats_shard` (low 4 bits),
+        // plus a third tenant colliding on the same shard as the first.
+        let t_low_uuid_high_shard = Uuid::from_u128(0x0001_0000_0000_0000_0000_0000_0000_0007);
+        let t_mid_uuid_low_shard = Uuid::from_u128(0x0002_0000_0000_0000_0000_0000_0000_0002);
+        let t_high_uuid_colliding = Uuid::from_u128(0x0003_0000_0000_0000_0000_0000_0000_0007);
+
+        let m1 = DateTime::from_timestamp(1_700_000_040, 0).expect("m1");
+        let m2 = DateTime::from_timestamp(1_700_000_100, 0).expect("m2");
+
+        let mut batch = MinuteStatsBatchDelta::default();
+        assert!(batch.is_empty());
+
+        batch.merge_tenant(
+            t_low_uuid_high_shard,
+            TenantMinuteStatsDelta {
+                usage_by_min: BTreeMap::from([(m2, 3), (m1, 2)]),
+                ledger_charge_count: 5,
+            },
+        );
+        batch.merge_tenant(
+            t_mid_uuid_low_shard,
+            TenantMinuteStatsDelta {
+                usage_by_min: BTreeMap::from([(m1, 4)]),
+                ledger_charge_count: 4,
+            },
+        );
+        batch.merge_tenant(
+            t_high_uuid_colliding,
+            TenantMinuteStatsDelta {
+                usage_by_min: BTreeMap::from([(m1, 1)]),
+                ledger_charge_count: 2,
+            },
+        );
+
+        assert!(!batch.is_empty());
+        let usage_entries: Vec<((DateTime<Utc>, i16), i64)> =
+            batch.usage_by_bucket_shard.into_iter().collect();
+        assert_eq!(
+            usage_entries,
+            vec![((m1, 2), 4), ((m1, 7), 3), ((m2, 7), 3)]
+        );
+        let ledger_entries: Vec<(i16, i64)> = batch.ledger_by_shard.into_iter().collect();
+        assert_eq!(ledger_entries, vec![(2, 4), (7, 7)]);
     }
 }
