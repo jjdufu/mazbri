@@ -23,8 +23,8 @@ use tracing::info;
 /// Per-request overrides resolved from pre-parsed `channels.config` (+ global defaults).
 #[derive(Debug, Clone)]
 pub struct ChannelRateLimitRequest {
-    pub channel_id: String,
-    pub channel_code: String,
+    pub channel_id: Arc<str>,
+    pub channel_code: Arc<str>,
     pub qps_limit: i32,
     pub overrides: ChannelRateLimitOverrides,
 }
@@ -39,8 +39,8 @@ pub enum ChannelRateLimitDecision {
     Deny {
         retry_after_ms: u64,
         qps_limit: u64,
-        channel_id: String,
-        channel_code: String,
+        channel_id: Arc<str>,
+        channel_code: Arc<str>,
         /// `channel_qps` | `queue_timeout` | `queue_full`
         reason: &'static str,
         mode: ChannelRateLimitMode,
@@ -103,8 +103,8 @@ impl Drop for QueueSlot {
 #[derive(Clone)]
 pub struct ChannelRateLimitEngine {
     config: ChannelRateLimitConfig,
-    buckets: Arc<DashMap<String, Arc<Mutex<BucketCell>>>>,
-    queue_depths: Arc<DashMap<String, Arc<AtomicUsize>>>,
+    buckets: Arc<DashMap<Arc<str>, Arc<Mutex<BucketCell>>>>,
+    queue_depths: Arc<DashMap<Arc<str>, Arc<AtomicUsize>>>,
     bucket_idle_ttl: Duration,
 }
 
@@ -160,19 +160,22 @@ impl ChannelRateLimitEngine {
 
     fn load_or_create_bucket(
         &self,
-        channel_id: &str,
+        channel_id: &Arc<str>,
         spec: &BucketSpec,
         now: Instant,
     ) -> Arc<Mutex<BucketCell>> {
+        if let Some(existing) = self.buckets.get(channel_id.as_ref()) {
+            return Arc::clone(existing.value());
+        }
         self.buckets
-            .entry(channel_id.to_string())
+            .entry(Arc::clone(channel_id))
             .or_insert_with(|| Arc::new(Mutex::new(BucketCell::new(*spec, now))))
             .clone()
     }
 
     fn try_consume_once(
         &self,
-        channel_id: &str,
+        channel_id: &Arc<str>,
         spec: BucketSpec,
         now: Instant,
     ) -> Result<(), u64> {
@@ -281,11 +284,14 @@ impl ChannelRateLimitEngine {
         let max_wait = Duration::from_millis(self.resolve_max_wait_ms(req.overrides));
         let max_depth = usize::saturating_from(self.resolve_max_queue_depth(req.overrides));
 
-        let depth = self
-            .queue_depths
-            .entry(req.channel_id.clone())
-            .or_insert_with(|| Arc::new(AtomicUsize::new(0)))
-            .clone();
+        let depth = if let Some(existing) = self.queue_depths.get(req.channel_id.as_ref()) {
+            Arc::clone(existing.value())
+        } else {
+            self.queue_depths
+                .entry(Arc::clone(&req.channel_id))
+                .or_insert_with(|| Arc::new(AtomicUsize::new(0)))
+                .clone()
+        };
 
         // Reserve a queue slot (depth = waiters currently blocked).
         let prev = depth.fetch_add(1, Ordering::AcqRel);
@@ -362,12 +368,12 @@ impl ChannelRateLimitEngine {
             })
             .collect::<Vec<_>>();
         for key in &keys {
-            self.buckets.remove(key);
-            if let Some(entry) = self.queue_depths.get(key)
+            self.buckets.remove(key.as_ref());
+            if let Some(entry) = self.queue_depths.get(key.as_ref())
                 && entry.load(Ordering::Acquire) == 0
             {
                 drop(entry);
-                self.queue_depths.remove(key);
+                self.queue_depths.remove(key.as_ref());
             }
         }
         keys.len()
@@ -395,8 +401,8 @@ mod tests {
 
     fn req(id: &str, code: &str, qps: i32, config: &Value) -> ChannelRateLimitRequest {
         ChannelRateLimitRequest {
-            channel_id: id.to_string(),
-            channel_code: code.to_string(),
+            channel_id: id.into(),
+            channel_code: code.into(),
             qps_limit: qps,
             overrides: ChannelRateLimitOverrides::from_channel_config(config),
         }

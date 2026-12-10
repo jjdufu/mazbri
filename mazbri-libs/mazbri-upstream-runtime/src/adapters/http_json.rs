@@ -133,6 +133,15 @@ fn build_request_body(
         }
         return Ok(wire);
     }
+    if !ctx.trace_enabled()
+        && !method.eq_ignore_ascii_case("GET")
+        && !method.eq_ignore_ascii_case("HEAD")
+        && encoding == BodyEncoding::Json
+        && let Some(ref raw) = ctx.input.raw_payload_json
+    {
+        super::apply_json_content_type_override(headers, spec);
+        return Ok(Some(BodyKind::Json(raw.clone())));
+    }
     let body = outbound_body(method, encoding, &ctx.input.payload)?;
     if body.is_some() {
         if encoding == BodyEncoding::Form {
@@ -341,6 +350,7 @@ mod tests {
                 channel_id: "c".into(),
                 request_id: "r".into(),
                 payload: serde_json::json!({"ping": 1}),
+                raw_payload_json: None,
                 spec: Arc::new(spec),
                 spec_validated: true,
                 config: None,
@@ -365,5 +375,102 @@ mod tests {
         );
         let meta = result.upstream_meta.expect("upstream_meta");
         assert!(meta.latency_us > 0);
+    }
+
+    #[tokio::test]
+    async fn production_http_json_request_passthrough_skips_dom_and_rejects_non_object() {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let body = r#"{"ok":true}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let spec = Arc::new(mazbri_core::ChannelEgressSpec {
+            adapter: mazbri_core::ADAPTER_HTTP_JSON.into(),
+            base_url: format!("http://{addr}"),
+            request: mazbri_core::EgressRequestSpec {
+                method: "POST".into(),
+                path: "/compare".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert!(crate::types::can_passthrough_request_json(
+            &spec,
+            crate::types::ExecuteMode::Production,
+            &crate::types::ExecuteOptions::default()
+        ));
+
+        let ssrf = crate::ssrf::SsrfChecker::with_allow_private_and_loopback(true, true);
+        let client = Arc::new(reqwest::Client::builder().no_proxy().build().unwrap());
+        let engine = crate::engine::RuntimeEngine::new(client, ssrf);
+
+        let raw_in = r#"{"image_b64":"AAAA","nested":{"z":1,"a":2}}"#;
+        let ok_res = engine
+            .invoke(crate::types::InvokeInput {
+                supplier_id: "s".into(),
+                supplier_code: "S".into(),
+                channel_id: "c".into(),
+                request_id: "r-raw".into(),
+                payload: Value::Null,
+                raw_payload_json: Some(raw_in.to_string()),
+                spec: Arc::clone(&spec),
+                spec_validated: true,
+                config: None,
+                timeout: Duration::from_secs(2),
+                mode: crate::types::ExecuteMode::Production,
+                options: crate::types::ExecuteOptions::default(),
+                credentials: HashMap::new(),
+                pipeline_keys: None,
+                artifact_bytes: None,
+                descriptor_pool: None,
+                cache_key: None,
+            })
+            .await;
+        assert!(ok_res.ok, "{:?}", ok_res.error_message);
+        let wire_http = rx.await.expect("captured request");
+        assert!(
+            wire_http.ends_with(raw_in),
+            "wire body must preserve exact key order without Value round-trip: {wire_http}"
+        );
+
+        let bad_res = engine
+            .invoke(crate::types::InvokeInput {
+                supplier_id: "s".into(),
+                supplier_code: "S".into(),
+                channel_id: "c".into(),
+                request_id: "r-arr".into(),
+                payload: Value::Null,
+                raw_payload_json: Some("[1,2,3]".to_string()),
+                spec,
+                spec_validated: true,
+                config: None,
+                timeout: Duration::from_secs(2),
+                mode: crate::types::ExecuteMode::Production,
+                options: crate::types::ExecuteOptions::default(),
+                credentials: HashMap::new(),
+                pipeline_keys: None,
+                artifact_bytes: None,
+                descriptor_pool: None,
+                cache_key: None,
+            })
+            .await;
+        assert!(!bad_res.ok);
+        assert_eq!(bad_res.error_code.as_deref(), Some("SPEC_INVALID"));
     }
 }

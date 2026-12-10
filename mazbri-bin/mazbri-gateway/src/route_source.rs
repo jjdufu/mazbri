@@ -9,21 +9,24 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 pub type GatewayCandidateChannel = CandidateChannel<PreparedChannel>;
+
+static BYPASS_CONTRACT_ARC: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(BYPASS_CONTRACT_ID));
+static MICROSERVICE_MODE_ARC: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("microservice"));
 
 #[derive(Clone, Default)]
 pub struct GatewayRouteEngine {
     inner: RouteEngine<PreparedChannel>,
-    tenant_overrides: HashMap<String, HashSet<String>>,
+    tenant_overrides: HashMap<Arc<str>, HashSet<Arc<str>>>,
 }
 
 impl GatewayRouteEngine {
     #[must_use]
     pub fn from_scoped_routes(
         routes: HashMap<RouteKey, Vec<GatewayCandidateChannel>>,
-        tenant_overrides: HashMap<String, HashSet<String>>,
+        tenant_overrides: HashMap<Arc<str>, HashSet<Arc<str>>>,
     ) -> Self {
         Self {
             inner: RouteEngine::with_scoped_routes(routes),
@@ -92,6 +95,23 @@ impl PreparedChannel {
                 contract_hint,
                 ..
             } => (mode_hint.as_ref(), contract_hint.as_ref()),
+        }
+    }
+
+    #[must_use]
+    pub fn mode_and_contract_arc(&self) -> (Arc<str>, Arc<str>) {
+        match self {
+            Self::Transparent { adapter, .. } => {
+                (Arc::clone(adapter), Arc::clone(&BYPASS_CONTRACT_ARC))
+            }
+            Self::Microservice { contract_id, .. } => {
+                (Arc::clone(&MICROSERVICE_MODE_ARC), Arc::clone(contract_id))
+            }
+            Self::Invalid {
+                mode_hint,
+                contract_hint,
+                ..
+            } => (Arc::clone(mode_hint), Arc::clone(contract_hint)),
         }
     }
 }
@@ -324,41 +344,43 @@ fn map_route_source_row(row: &sqlx::postgres::PgRow) -> Result<RouteSourceRow, s
 
 type RouteMapPair = (
     HashMap<RouteKey, Vec<GatewayCandidateChannel>>,
-    HashMap<String, HashSet<String>>,
+    HashMap<Arc<str>, HashSet<Arc<str>>>,
 );
 
 fn build_route_map(rows: Vec<RouteSourceRow>) -> anyhow::Result<RouteMapPair> {
     let mut routes: HashMap<RouteKey, Vec<GatewayCandidateChannel>> = HashMap::new();
-    let mut tenant_overrides: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut tenant_overrides: HashMap<Arc<str>, HashSet<Arc<str>>> = HashMap::new();
     for row in rows {
+        let product_id: Arc<str> = Arc::from(row.product_id);
         let key = match row.tenant_route_key {
             Some(tenant_route_key) => {
+                let tenant_key: Arc<str> = Arc::from(tenant_route_key);
                 tenant_overrides
-                    .entry(tenant_route_key.clone())
+                    .entry(Arc::clone(&tenant_key))
                     .or_default()
-                    .insert(row.product_id.clone());
-                RouteKey::tenant_product(tenant_route_key, row.product_id)
+                    .insert(Arc::clone(&product_id));
+                RouteKey::tenant_product(tenant_key, product_id)
             }
-            None => RouteKey::product_default(row.product_id),
+            None => RouteKey::product_default(product_id),
         };
         let rate_limit = ChannelRateLimitOverrides::from_channel_config(&row.channel_config);
         let prepared = prepare_channel(&row.supplier_config, &row.channel_config);
         let switch_condition = parse_switch_condition(&row.channel_id, row.switch_condition)?;
         routes.entry(key).or_default().push(CandidateChannel {
-            channel_id: row.channel_id,
-            channel_code: row.channel_code,
+            channel_id: Arc::from(row.channel_id),
+            channel_code: Arc::from(row.channel_code),
             channel_name: row.channel_name,
-            supplier_id: row.supplier_id,
-            supplier_code: row.supplier_code,
+            supplier_id: Arc::from(row.supplier_id),
+            supplier_code: Arc::from(row.supplier_code),
             supplier_name: row.supplier_name,
-            supplier_upstream_url: row.supplier_upstream_url,
-            path_prefix: row.path_prefix,
+            supplier_upstream_url: Arc::from(row.supplier_upstream_url),
+            path_prefix: Arc::from(row.path_prefix),
             switch_condition,
             order: u32::saturating_from(row.channel_order.max(0)),
             version_tag: row.version_tag,
             weight: row.weight.map(|w| u32::saturating_from(w.max(0))),
             qps_limit: row.qps_limit.max(0),
-            cost_price: row.cost_price,
+            cost_price: Arc::from(row.cost_price),
             rate_limit,
             prepared,
         });

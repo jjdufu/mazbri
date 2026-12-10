@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::Arc;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MazbriClaims {
     pub sub: String,
@@ -8,11 +9,14 @@ pub struct MazbriClaims {
     #[serde(default = "default_issuer")]
     pub iss: String,
     pub jti: String,
-    pub tenant_id: String,
-    pub tenant_code: String,
+    #[serde(with = "mazbri_core::serde_arc_str")]
+    pub tenant_id: Arc<str>,
+    #[serde(with = "mazbri_core::serde_arc_str")]
+    pub tenant_code: Arc<str>,
     pub tenant_name: String,
     /// 换取本 token 的 API Key（`api_keys.id`）；不含密钥本身。访问日志按它做凭证维度统计。
-    pub api_key_id: String,
+    #[serde(with = "mazbri_core::serde_arc_str")]
+    pub api_key_id: Arc<str>,
     pub account_type: AccountType,
     pub scopes: Vec<String>,
 }

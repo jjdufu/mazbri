@@ -3,13 +3,14 @@ use axum::{
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
+use std::sync::Arc;
 use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct TenantContext {
     pub tenant_id: Uuid,
     pub credential_type: CredentialType,
     pub credential_id: Option<String>,
-    pub product_id: Option<String>,
+    pub product_id: Option<Arc<str>>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialType {
@@ -84,8 +85,8 @@ impl TenantContext {
         self.credential_type == CredentialType::Jwt
     }
     #[must_use]
-    pub fn with_product_id(mut self, product_id: String) -> Self {
-        self.product_id = Some(product_id);
+    pub fn with_product_id(mut self, product_id: impl Into<Arc<str>>) -> Self {
+        self.product_id = Some(product_id.into());
         self
     }
     #[must_use]

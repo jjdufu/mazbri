@@ -1,5 +1,6 @@
 use super::{CompletedRequest, FetchedResponse, HandlerCtx};
 use crate::crypto::TenantCryptoProfile;
+use crate::gateway::access_log::{GatewayAccessLogSnapshot, SnapshotStr};
 use crate::gateway::execution::UpstreamResponse;
 use crate::gateway::metrics::{
     API_PROXY_DURATION_SECONDS, GATEWAY_PLATFORM_LOCAL_SECONDS, GATEWAY_UPSTREAM_WAIT_SECONDS,
@@ -15,11 +16,9 @@ use crate::gateway::validation::GatewayRequest;
 use crate::ratelimit::TransferRecord;
 use mazbri_core::crypto::transport::TransportEnvelope;
 use mazbri_core::num::SaturatingFrom;
-use mazbri_core::{
-    AccessBillingFields, AccessHttpFields, AccessLogEvent, AccessNetworkFields,
-    AccessOutcomeFields, AccessRouteFields, AccessTimingFields, AccessUpstreamMetaFields,
-    classify_outcome, emit_access_log, normalize_upstream_host,
-};
+use mazbri_core::{AccessBillingFields, AccessTimingFields, classify_outcome};
+use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{Instrument as _, warn};
 use uuid::Uuid;
@@ -29,7 +28,7 @@ pub(super) fn serialize_stage(
     response: &UpstreamResponse,
     response_error: Option<&str>,
 ) -> Result<SerializedProxyResponse, ProxyError> {
-    let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
+    let (request_id, req) = (ctx.request_id, ctx.req);
     match serialize_proxy_response(
         response.status,
         request_id,
@@ -39,12 +38,8 @@ pub(super) fn serialize_stage(
     ) {
         Ok(s) => Ok(s),
         Err(err) => {
-            let ser_span = tracing::info_span!(
-                "response_serialize",
-                request_id = %request_id,
-                product_id = %req.product_id,
-                tenant_code = %claims.tenant_code,
-            );
+            let ser_span =
+                tracing::info_span!("response_serialize", product_id = %req.product_id);
             let _entered = ser_span.enter();
             super::super::stage_log::mark_stage_span_failed(&ser_span, "response_serialize");
             Err(err)
@@ -88,13 +83,8 @@ pub(super) async fn encrypt_stage(
     if crypto_profile.encryption_mode != "full" {
         return Ok(None);
     }
-    let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
-    let enc_span = tracing::info_span!(
-        "response_encrypt",
-        request_id = %request_id,
-        product_id = %req.product_id,
-        tenant_code = %claims.tenant_code,
-    );
+    let req = ctx.req;
+    let enc_span = tracing::info_span!("response_encrypt", product_id = %req.product_id);
     let encrypted = match ctx
         .state
         .proxy_state
@@ -144,7 +134,7 @@ pub(super) fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'
                 request_id: ctx.request_id.to_string(),
                 trace_context: done.trace_context.clone(),
                 tenant_id: done.tenant_uuid,
-                product_code: req.product_id.clone(),
+                product_code: Arc::clone(&req.product_id),
                 body: fetched.response.body.clone(),
                 status: fetched.response.status,
                 error: done.response_error.clone(),
@@ -178,7 +168,7 @@ pub(super) fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'
     let upstream_mode = fetched
         .upstream_route
         .as_ref()
-        .map_or("unknown", |r| r.upstream_mode.as_str());
+        .map_or("unknown", |r| r.upstream_mode.as_ref());
     observe_proxy_histograms(
         req,
         upstream_mode,
@@ -242,13 +232,13 @@ fn observe_proxy_histograms(
     wire_duration: Duration,
 ) {
     API_PROXY_DURATION_SECONDS
-        .with_label_values(&[&req.product_id, &req.method, upstream_mode])
+        .with_label_values(&[req.product_id.as_ref(), req.method.as_str(), upstream_mode])
         .observe(elapsed.as_secs_f64());
     GATEWAY_PLATFORM_LOCAL_SECONDS
-        .with_label_values(&[&req.product_id])
+        .with_label_values(&[req.product_id.as_ref()])
         .observe(internal_duration.as_secs_f64());
     GATEWAY_UPSTREAM_WAIT_SECONDS
-        .with_label_values(&[&req.product_id, upstream_mode])
+        .with_label_values(&[req.product_id.as_ref(), upstream_mode])
         .observe(wire_duration.as_secs_f64());
 }
 
@@ -349,7 +339,7 @@ fn prepare_usage_event(
 pub(super) fn upstream_cost(fetched: &FetchedResponse) -> String {
     let live_upstream = !(fetched.from_cache || fetched.from_cbpro_fallback);
     match fetched.upstream_route.as_ref() {
-        Some(route) if live_upstream => route.cost_price.clone(),
+        Some(route) if live_upstream => route.cost_price.to_string(),
         _ => "0".to_string(),
     }
 }
@@ -372,10 +362,10 @@ fn produce_usage_event(ctx: &HandlerCtx<'_>, event: mazbri_billing::UsageOutboxE
     }
 }
 
-pub(super) fn access_error_fields(done: &CompletedRequest<'_>) -> (String, String) {
+pub(super) fn access_error_fields(done: &CompletedRequest<'_>) -> (String, &'static str) {
     let fetched = done.fetched;
     if done.serialized.success {
-        return (String::new(), String::new());
+        return (String::new(), "");
     }
     let error_code = done
         .response_error
@@ -388,7 +378,7 @@ pub(super) fn access_error_fields(done: &CompletedRequest<'_>) -> (String, Strin
     } else {
         "routing"
     };
-    (error_code, error_stage.to_string())
+    (error_code, error_stage)
 }
 
 fn emit_gateway_access_log(
@@ -403,7 +393,7 @@ fn emit_gateway_access_log(
     let live_upstream = !(fetched.from_cache || fetched.from_cbpro_fallback);
     let status = fetched.response.status;
     let (error_code, error_stage) = access_error_fields(done);
-    let outcome = classify_outcome(&error_code, &error_stage, status);
+    let outcome = classify_outcome(&error_code, error_stage, status);
     let error_class = classify_error_class(status, done.serialized.success, &error_code);
     let header_str = |name: &str| {
         done.headers
@@ -411,60 +401,58 @@ fn emit_gateway_access_log(
             .and_then(|value| value.to_str().ok())
             .map(std::string::ToString::to_string)
     };
-    let event = AccessLogEvent::builder(ctx.state.proxy_state.service_name.as_ref().to_string())
-        .trace_context(done.trace_context)
-        .route(AccessRouteFields {
-            tenant_id: Some(claims.tenant_id.clone()),
-            tenant_code: Some(claims.tenant_code.clone()),
-            product_id: Some(req.product_id.clone()),
-            supplier_id: route.map(|r| r.supplier_id.clone()),
-            supplier_code: route.map(|r| r.supplier_code.clone()),
-            channel_id: route.map(|r| r.channel_id.clone()),
-            channel_code: route.map(|r| r.channel_code.clone()),
+    let service = if ctx.state.proxy_state.service_name.as_ref() == "mazbri-gateway" {
+        Cow::Borrowed("mazbri-gateway")
+    } else {
+        Cow::Owned(ctx.state.proxy_state.service_name.as_ref().to_string())
+    };
+    ctx.state
+        .proxy_state
+        .enqueue_access_log(GatewayAccessLogSnapshot {
+            message: "request_completed",
+            service,
+            trace_context: done.trace_context.clone(),
+            tenant_id: Some(Arc::clone(&claims.tenant_id)),
+            tenant_code: Some(Arc::clone(&claims.tenant_code)),
+            product_id: Some(Arc::clone(&req.product_id)),
+            supplier_id: route.map(|r| Arc::clone(&r.supplier_id)),
+            supplier_code: route.map(|r| Arc::clone(&r.supplier_code)),
+            channel_id: route.map(|r| Arc::clone(&r.channel_id)),
+            channel_code: route.map(|r| Arc::clone(&r.channel_code)),
             attempt_order: route.map(|r| r.attempt_order),
-            api_key_id: Some(claims.api_key_id.clone()).filter(|id| !id.is_empty()),
-        })
-        .http(AccessHttpFields {
+            api_key_id: (!claims.api_key_id.is_empty())
+                .then(|| Arc::clone(&claims.api_key_id)),
             method: req.method.clone(),
-            protocol: "HTTP/2".to_string(),
             host_header: header_str("host"),
             path: req.path.clone(),
-            route_template: route.map_or_else(|| req.path.clone(), |r| r.route_template.clone()),
+            route_template: route.map(|r| Arc::clone(&r.route_template)),
             status_code: done.serialized.status,
             request_bytes: done.request_size,
             response_bytes: done.serialized.response_bytes,
-            user_agent: Some(done.user_agent.to_string()),
-        })
-        .timing(timing_fields)
-        .billing(billing_fields)
-        .network(AccessNetworkFields {
-            upstream_host: route
-                .filter(|_| live_upstream)
-                .and_then(|r| normalize_upstream_host(&r.upstream_url)),
+            user_agent: (!done.user_agent.is_empty()).then(|| done.user_agent.to_string()),
+            timing: timing_fields,
+            billing: billing_fields,
+            upstream_url: route.map(|r| Arc::clone(&r.upstream_url)),
+            live_upstream,
             upstream_status_code: Some(if live_upstream { status } else { 0 }),
-            client_ip: Some(done.source_ip.to_string()),
+            client_ip: done.source_ip.to_string(),
             xff: header_str("x-forwarded-for"),
             cache_hit: fetched.from_cache,
             fallback_used: fetched.from_cbpro_fallback,
             retry_reasons: super::super::retry_ledger::current_retry_reasons(),
-            upstream_request_id: Some(fetched.response.upstream_request_id.clone())
-                .filter(|id| live_upstream && !id.is_empty()),
-        })
-        .upstream_meta(AccessUpstreamMetaFields {
-            upstream_mode: route
-                .map_or("unknown", |r| r.upstream_mode.as_str())
-                .to_string(),
-            contract_id: route.map_or("", |r| r.contract_id.as_str()).to_string(),
-        })
-        .outcome(AccessOutcomeFields {
+            upstream_request_id: (live_upstream && !fetched.response.upstream_request_id.is_empty())
+                .then(|| fetched.response.upstream_request_id.clone()),
+            upstream_mode: route.map_or(SnapshotStr::Static("unknown"), |r| {
+                SnapshotStr::Shared(Arc::clone(&r.upstream_mode))
+            }),
+            contract_id: route.map_or(SnapshotStr::Static(""), |r| {
+                SnapshotStr::Shared(Arc::clone(&r.contract_id))
+            }),
             error_code,
-            error_stage,
-            response_flags: outcome.response_flags.to_string(),
-            error_source: outcome.error_source.as_str().to_string(),
+            error_stage: Cow::Borrowed(error_stage),
+            outcome,
             error_class,
-        })
-        .build();
-    emit_access_log("gateway.access", &event);
+        });
 }
 
 #[cfg(test)]

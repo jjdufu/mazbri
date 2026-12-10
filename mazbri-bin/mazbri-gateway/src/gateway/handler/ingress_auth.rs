@@ -64,7 +64,6 @@ pub(super) async fn run_request_prepare_stage(
         decrypt_and_validate_payload(DecryptPayloadArgs {
             state: args.state,
             claims: args.claims,
-            request_id: args.request_id,
             tenant_uuid,
             body_payload: args.body_payload,
             http_path: args.http_path,
@@ -73,7 +72,7 @@ pub(super) async fn run_request_prepare_stage(
         })
         .await?;
     let root_span = tracing::Span::current();
-    mazbri_core::trace_spans::set_span_attr(&root_span, "product_id", req.product_id.clone());
+    mazbri_core::trace_spans::set_span_attr(&root_span, "product_id", req.product_id.to_string());
     let ctx = HandlerCtx {
         state: args.state,
         claims: args.claims,
@@ -139,7 +138,6 @@ pub(super) async fn run_request_prepare_stage(
 struct DecryptPayloadArgs<'a> {
     pub(super) state: &'a AppState,
     pub(super) claims: &'a MazbriClaims,
-    pub(super) request_id: &'a str,
     tenant_uuid: Uuid,
     body_payload: super::super::validation::GatewayRequestPayload,
     pub(super) http_path: &'a str,
@@ -154,8 +152,6 @@ async fn decrypt_and_validate_payload(
     let (req, crypto_profile, request_was_encrypted, crypto_timing) = if is_encrypted_payload {
         let transport_span = tracing::info_span!(
             "transport",
-            request_id = %args.request_id,
-            tenant_code = %args.claims.tenant_code,
             product_id = tracing::field::Empty,
         );
         let decrypted = args
@@ -167,7 +163,7 @@ async fn decrypt_and_validate_payload(
             .await;
         match decrypted {
             Ok(tuple) => {
-                transport_span.record("product_id", tuple.0.product_id.as_str());
+                transport_span.record("product_id", tuple.0.product_id.as_ref());
                 drop(transport_span);
                 tuple
             }
@@ -186,11 +182,7 @@ async fn decrypt_and_validate_payload(
         {
             Ok(tuple) => tuple,
             Err(err) => {
-                let err_span = tracing::info_span!(
-                    "transport",
-                    request_id = %args.request_id,
-                    tenant_code = %args.claims.tenant_code,
-                );
+                let err_span = tracing::info_span!("transport");
                 let _entered = err_span.enter();
                 super::super::stage_log::mark_stage_span_failed(&err_span, "transport");
                 return Err(err);
@@ -199,7 +191,11 @@ async fn decrypt_and_validate_payload(
     };
     args.timing.nonce_check_us = crypto_timing.nonce;
     if request_was_encrypted && let Some(slot) = args.rejection_slot {
-        slot.update_inner_request(req.product_id.clone(), req.method.clone(), req.path.clone());
+        slot.update_inner_request(
+            std::sync::Arc::clone(&req.product_id),
+            req.method.clone(),
+            req.path.clone(),
+        );
     }
     req.validate()?;
     if !args.claims.can_invoke_method(&req.method) {
@@ -231,7 +227,7 @@ fn check_post_decrypt_api_ratelimit(
         .local_ratelimiter
         .check_api_limit_only(&LocalRateLimitInput {
             tenant_id: tenant_uuid,
-            product_id: Some(ctx.req.product_id.clone()),
+            product_id: Some(std::sync::Arc::clone(&ctx.req.product_id)),
             api_endpoint: ctx.req.path.clone(),
             client_ip: source_ip.to_string(),
             request_bytes: request_size,
@@ -241,8 +237,6 @@ fn check_post_decrypt_api_ratelimit(
     };
     super::super::stage_log::stage_span("ratelimit_inner", Duration::ZERO)
         .product(&ctx.req.product_id)
-        .tenant(&ctx.claims.tenant_code)
-        .request_id(ctx.request_id)
         .error_code("RATE_LIMIT_EXCEEDED")
         .failed()
         .record();
@@ -270,8 +264,6 @@ async fn resolve_product_and_reserve_balance(
                 ctx.state,
                 tenant_uuid,
                 &ctx.req.product_id,
-                ctx.request_id,
-                &ctx.claims.tenant_code,
                 timing,
             )
             .await
@@ -335,8 +327,6 @@ async fn resolve_product_detail(
             if source == ProductLookupSource::ColdFetched {
                 super::super::stage_log::stage_span("product_detail_lookup", elapsed)
                     .product(&req.product_id)
-                    .tenant(&claims.tenant_code)
-                    .request_id(request_id)
                     .record();
             }
             Ok(detail)
@@ -351,8 +341,6 @@ async fn resolve_product_detail(
             let err = ProxyError::Forbidden(PRODUCT_ACCESS_DENIED.to_string());
             super::super::stage_log::stage_span("product_detail_lookup", elapsed)
                 .product(&req.product_id)
-                .tenant(&claims.tenant_code)
-                .request_id(request_id)
                 .error_code(err.error_code())
                 .failed()
                 .record();
@@ -368,8 +356,6 @@ async fn resolve_product_detail(
             let err = map_product_lookup_error(&error);
             super::super::stage_log::stage_span("product_detail_lookup", elapsed)
                 .product(&req.product_id)
-                .tenant(&claims.tenant_code)
-                .request_id(request_id)
                 .error_code(err.error_code())
                 .failed()
                 .record();

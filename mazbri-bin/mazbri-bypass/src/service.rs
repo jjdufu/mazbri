@@ -563,8 +563,10 @@ impl MazbriBypassServiceImpl {
             Ok(cfg) => cfg,
             Err(error) => return OnceOutcome::error(error),
         };
-        let payload = match parse_payload(&req.payload_json) {
-            Ok(v) => v,
+        let passthrough_req =
+            mazbri_upstream_runtime::can_passthrough_request_json(spec, mode, &options);
+        let prepared_payload = match prepare_invoke_payload(&req.payload_json, passthrough_req) {
+            Ok(pair) => pair,
             Err(error) => return OnceOutcome::error(error),
         };
         let artifact = match spec.artifact_id.as_deref().map(str::trim) {
@@ -575,8 +577,15 @@ impl MazbriBypassServiceImpl {
             _ => None,
         };
         let collect_probe_meta = options.collect_trace;
-        let input =
-            build_invoke_input(req, spec, cached_supplier, payload, artifact, mode, options);
+        let input = build_invoke_input(
+            req,
+            spec,
+            cached_supplier,
+            prepared_payload,
+            artifact,
+            mode,
+            options,
+        );
         let mut result = self.engine.invoke(input).await;
         let duration = start_time.elapsed().as_secs_f64();
         let retries = InternalRetries::of(&result);
@@ -597,7 +606,6 @@ impl MazbriBypassServiceImpl {
         };
         let decode_span = tracing::info_span!(
             "response_decode",
-            request_id = %req.request_id,
             attempt_order = i64::from(req.attempt_order),
             channel_id = %req.channel_id,
             adapter = %spec.adapter,
@@ -639,11 +647,12 @@ fn build_invoke_input(
     req: &upstream_proto::InvokeRequest,
     spec: &Arc<ChannelEgressSpec>,
     cached_supplier: Option<CachedSupplierConfig>,
-    payload: serde_json::Value,
+    prepared_payload: (serde_json::Value, Option<String>),
     artifact: Option<CachedArtifact>,
     mode: ExecuteMode,
     options: ExecuteOptions,
 ) -> InvokeInput {
+    let (payload, raw_payload_json) = prepared_payload;
     let (config, credentials, pipeline_keys) = match cached_supplier {
         Some(c) => (Some(c.config), c.credentials, Some(c.pipeline_keys)),
         None => (None, HashMap::new(), None),
@@ -671,6 +680,7 @@ fn build_invoke_input(
         channel_id: req.channel_id.clone(),
         request_id: req.request_id.clone(),
         payload,
+        raw_payload_json,
         spec: Arc::clone(spec),
         spec_validated: true,
         config,
@@ -832,6 +842,27 @@ fn invoke_success(
     }
 }
 
+/// 解析调用载荷；直通模式下通过 `RawValue` 零 DOM 校验 JSON 对象，空串规范化为 `"{}"`。
+fn prepare_invoke_payload(
+    payload_json: &str,
+    passthrough: bool,
+) -> Result<(serde_json::Value, Option<String>), String> {
+    if !passthrough {
+        return parse_payload(payload_json).map(|v| (v, None));
+    }
+    let trimmed = payload_json.trim_ascii();
+    if trimmed.is_empty() {
+        return Ok((serde_json::Value::Null, Some("{}".to_string())));
+    }
+    let raw = serde_json::from_str::<&serde_json::value::RawValue>(trimmed)
+        .map_err(|e| format!("invalid payload_json: {e}"))?;
+    if raw.get().starts_with('{') {
+        Ok((serde_json::Value::Null, Some(raw.get().to_owned())))
+    } else {
+        Ok((serde_json::Value::Null, None))
+    }
+}
+
 /// 解析调用载荷；空串视为 `{}`。
 fn parse_payload(payload_json: &str) -> Result<serde_json::Value, String> {
     if payload_json.trim().is_empty() {
@@ -963,10 +994,10 @@ impl BypassLogSnapshot {
             self.biz_error_code.as_deref(),
             is_success,
         );
-        let error_stage = if is_success {
-            String::new()
+        let error_stage: std::borrow::Cow<'static, str> = if is_success {
+            std::borrow::Cow::Borrowed("")
         } else {
-            "upstream".to_string()
+            std::borrow::Cow::Borrowed("upstream")
         };
         let outcome = classify_outcome(&error_code, &error_stage, status_code);
         let upstream_host = meta
@@ -990,13 +1021,13 @@ impl BypassLogSnapshot {
             .message(format!("request_completed mode={adapter}"))
             .trace_context(&self.trace_context)
             .route(AccessRouteFields {
-                tenant_id: non_empty(&self.tenant_id),
-                tenant_code: non_empty(&self.tenant_code),
-                product_id: non_empty(&self.product_id),
-                supplier_id: non_empty(&self.supplier_id),
-                supplier_code: non_empty(&self.supplier_code),
-                channel_id: non_empty(&self.channel_id),
-                channel_code: non_empty(&self.channel_code),
+                tenant_id: non_empty_arc(&self.tenant_id),
+                tenant_code: non_empty_arc(&self.tenant_code),
+                product_id: non_empty_arc(&self.product_id),
+                supplier_id: non_empty_arc(&self.supplier_id),
+                supplier_code: non_empty_arc(&self.supplier_code),
+                channel_id: non_empty_arc(&self.channel_id),
+                channel_code: non_empty_arc(&self.channel_code),
                 attempt_order: Some(self.attempt_order).filter(|n| *n > 0),
                 api_key_id: None,
             })
@@ -1004,7 +1035,8 @@ impl BypassLogSnapshot {
                 method: outbound(|m| m.method.as_str())
                     .or_else(|| self.spec_method_upper.clone())
                     .unwrap_or_default(),
-                protocol: outbound(|m| m.protocol.as_str()).unwrap_or_default(),
+                protocol: outbound(|m| m.protocol.as_str())
+                    .map_or(std::borrow::Cow::Borrowed(""), std::borrow::Cow::Owned),
                 host_header: None,
                 path: outbound(|m| m.path.as_str()).unwrap_or_else(|| self.route_template.clone()),
                 route_template: self.route_template.clone(),
@@ -1031,15 +1063,15 @@ impl BypassLogSnapshot {
                 upstream_request_id: outbound(|m| m.upstream_request_id.as_str()),
             })
             .upstream_meta(AccessUpstreamMetaFields {
-                upstream_mode: adapter.to_string(),
-                contract_id: "BYPASS-HTTP-PROXY".into(),
+                upstream_mode: std::borrow::Cow::Owned(adapter.to_string()),
+                contract_id: std::borrow::Cow::Borrowed("BYPASS-HTTP-PROXY"),
             })
             .outcome(AccessOutcomeFields {
                 error_code,
                 error_stage,
-                response_flags: outcome.response_flags.to_string(),
-                error_source: outcome.error_source.as_str().to_string(),
-                error_class,
+                response_flags: std::borrow::Cow::Borrowed(outcome.response_flags),
+                error_source: std::borrow::Cow::Borrowed(outcome.error_source.as_str()),
+                error_class: std::borrow::Cow::Owned(error_class),
             })
             .build();
         emit_access_log("mazbri-bypass.access", &event);
@@ -1048,6 +1080,10 @@ impl BypassLogSnapshot {
 
 fn non_empty(value: &str) -> Option<String> {
     Some(value.to_string()).filter(|s| !s.is_empty())
+}
+
+fn non_empty_arc(value: &str) -> Option<Arc<str>> {
+    (!value.is_empty()).then(|| Arc::from(value))
 }
 
 /// `CONFIG_CACHE_MISS` 只记内部事件（`SPAN_EVENT_TARGET`），不进访问日志。
@@ -1263,5 +1299,26 @@ mod retry_passthrough_tests {
 
         let err = super::invoke_error("boom".to_string());
         assert!(err.upstream_meta.is_none());
+    }
+
+    #[test]
+    fn prepare_invoke_payload_passthrough_avoids_dom_and_normalizes_empty() {
+        let (val_empty, raw_empty) =
+            super::prepare_invoke_payload("   \n ", true).expect("empty passthrough");
+        assert!(val_empty.is_null());
+        assert_eq!(raw_empty.as_deref(), Some("{}"));
+
+        let (val_obj, raw_obj) =
+            super::prepare_invoke_payload(r#"  {"b":1,"a":2}  "#, true).expect("object");
+        assert!(val_obj.is_null());
+        assert_eq!(raw_obj.as_deref(), Some(r#"{"b":1,"a":2}"#));
+
+        let (val_arr, raw_arr) =
+            super::prepare_invoke_payload("[1,2]", true).expect("valid array syntax");
+        assert!(val_arr.is_null());
+        assert!(raw_arr.is_none());
+
+        let err = super::prepare_invoke_payload("{broken", true).expect_err("invalid json");
+        assert!(err.starts_with("invalid payload_json:"));
     }
 }

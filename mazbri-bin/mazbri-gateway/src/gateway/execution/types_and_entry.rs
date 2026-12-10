@@ -83,19 +83,19 @@ pub(crate) struct ProxyExecutionOutcome {
 
 #[derive(Debug, Clone)]
 pub(crate) struct UpstreamRouteMetadata {
-    pub(crate) supplier_id: String,
-    pub(crate) supplier_code: String,
-    pub(crate) channel_id: String,
-    pub(crate) channel_code: String,
-    pub(crate) upstream_url: String,
-    pub(crate) route_template: String,
+    pub(crate) supplier_id: Arc<str>,
+    pub(crate) supplier_code: Arc<str>,
+    pub(crate) channel_id: Arc<str>,
+    pub(crate) channel_code: Arc<str>,
+    pub(crate) upstream_url: Arc<str>,
+    pub(crate) route_template: Arc<str>,
     pub(crate) attempt_order: u32,
     /// adapter name (transparent) | microservice
-    pub(crate) upstream_mode: String,
+    pub(crate) upstream_mode: Arc<str>,
     /// gRPC 契约 ID（见 `upstream_contract::known_contract_ids`）
-    pub(crate) contract_id: String,
+    pub(crate) contract_id: Arc<str>,
     /// Channel cost price per upstream call (decimal string).
-    pub(crate) cost_price: String,
+    pub(crate) cost_price: Arc<str>,
 }
 
 /// Build access-route metadata from a matched candidate channel (zero runtime JSON deserialization).
@@ -103,18 +103,18 @@ pub(crate) fn upstream_route_from_channel(
     channel: &GatewayCandidateChannel,
     attempt_order: u32,
 ) -> UpstreamRouteMetadata {
-    let (mode_hint, contract_hint) = channel.prepared.mode_and_contract_hint();
+    let (upstream_mode, contract_id) = channel.prepared.mode_and_contract_arc();
     UpstreamRouteMetadata {
-        supplier_id: channel.supplier_id.clone(),
-        supplier_code: channel.supplier_code.clone(),
-        channel_id: channel.channel_id.clone(),
-        channel_code: channel.channel_code.clone(),
-        upstream_url: channel.supplier_upstream_url.clone(),
-        route_template: channel.path_prefix.clone(),
+        supplier_id: Arc::clone(&channel.supplier_id),
+        supplier_code: Arc::clone(&channel.supplier_code),
+        channel_id: Arc::clone(&channel.channel_id),
+        channel_code: Arc::clone(&channel.channel_code),
+        upstream_url: Arc::clone(&channel.supplier_upstream_url),
+        route_template: Arc::clone(&channel.path_prefix),
         attempt_order,
-        upstream_mode: mode_hint.to_string(),
-        contract_id: contract_hint.to_string(),
-        cost_price: channel.cost_price.clone(),
+        upstream_mode,
+        contract_id,
+        cost_price: Arc::clone(&channel.cost_price),
     }
 }
 
@@ -126,8 +126,8 @@ fn build_route_match_ctx(claims: &MazbriClaims, req: &GatewayRequest) -> RouteMa
             .map(|(_, v)| v.clone())
     });
     RouteMatchContext {
-        tenant_id: claims.tenant_id.clone(),
-        product_id: req.product_id.clone(),
+        tenant_id: Arc::clone(&claims.tenant_id),
+        product_id: Arc::clone(&req.product_id),
         client_version,
         sticky_tenant: false,
     }
@@ -171,7 +171,7 @@ pub(crate) fn get_or_create_breaker(
     channel: &GatewayCandidateChannel,
     thresholds: ProductBreakerThresholds,
 ) -> Arc<CircuitBreaker> {
-    if let Some(breaker) = state.circuit_breakers.get(channel.channel_id.as_str()) {
+    if let Some(breaker) = state.circuit_breakers.get(channel.channel_id.as_ref()) {
         return breaker;
     }
     let cb_cfg = &state.circuit_breaker_config;
@@ -193,7 +193,7 @@ pub(crate) fn get_or_create_breaker(
         },
         half_open_max_calls: 2,
     };
-    let cache_key: Arc<str> = Arc::from(channel.channel_id.as_str());
+    let cache_key: Arc<str> = Arc::clone(&channel.channel_id);
     state.circuit_breakers.get_with(cache_key, || {
         let metric_name = format!("channel:{}", channel.channel_id);
         let breaker = Arc::new(CircuitBreaker::new(metric_name, cb_config.clone()));
@@ -213,7 +213,7 @@ pub(crate) fn get_or_create_breaker(
 /// 通道总 QPS 拒绝信息（用于最终 429 文案）。
 struct ChannelDenied {
     retry_after_ms: u64,
-    channel_code: String,
+    channel_code: Arc<str>,
     qps_limit: i32,
     reason: &'static str,
 }
@@ -302,8 +302,8 @@ async fn check_channel_rate_limit(
     let decision = state
         .channel_ratelimiter
         .check(ChannelRateLimitRequest {
-            channel_id: channel.channel_id.clone(),
-            channel_code: channel.channel_code.clone(),
+            channel_id: Arc::clone(&channel.channel_id),
+            channel_code: Arc::clone(&channel.channel_code),
             qps_limit: channel.qps_limit,
             overrides: channel.rate_limit,
         })
@@ -316,7 +316,6 @@ async fn check_channel_rate_limit(
             if queue_wait_ms > 0 {
                 let span = tracing::info_span!(
                     "check_channel_rate_limit",
-                    request_id = %request_id,
                     channel_id = %channel.channel_id,
                     channel_code = %channel.channel_code,
                     queue_wait_ms = i64::try_from(queue_wait_ms).unwrap_or(i64::MAX),
@@ -344,7 +343,6 @@ async fn check_channel_rate_limit(
         } => {
             let span = tracing::info_span!(
                 "check_channel_rate_limit",
-                request_id = %request_id,
                 channel_id = %channel_id,
                 channel_code = %channel_code,
                 denied = true,

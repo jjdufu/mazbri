@@ -4,10 +4,40 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod serde_arc_str {
+    use serde::de::{self, Visitor};
+    use serde::{Deserializer, Serializer};
+    use std::fmt;
+    use std::sync::Arc;
+
+    pub fn serialize<S: Serializer>(val: &Arc<str>, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(val)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<str>, D::Error> {
+        struct ArcStrVisitor;
+        impl Visitor<'_> for ArcStrVisitor {
+            type Value = Arc<str>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Arc::from(v))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Arc::from(v))
+            }
+        }
+        deserializer.deserialize_str(ArcStrVisitor)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouteMatchContext {
-    pub tenant_id: String,
-    pub product_id: String,
+    #[serde(with = "serde_arc_str")]
+    pub tenant_id: Arc<str>,
+    #[serde(with = "serde_arc_str")]
+    pub product_id: Arc<str>,
     pub client_version: Option<String>,
     /// Explicitly opt into deterministic per-tenant sticky channel selection (SHA-256).
     /// Defaults to `false` (per-request full-resolution `u64` weighted sampling).
@@ -97,14 +127,20 @@ impl ChannelRateLimitOverrides {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CandidateChannel<P = ()> {
-    pub channel_id: String,
-    pub channel_code: String,
+    #[serde(with = "serde_arc_str")]
+    pub channel_id: Arc<str>,
+    #[serde(with = "serde_arc_str")]
+    pub channel_code: Arc<str>,
     pub channel_name: String,
-    pub supplier_id: String,
-    pub supplier_code: String,
+    #[serde(with = "serde_arc_str")]
+    pub supplier_id: Arc<str>,
+    #[serde(with = "serde_arc_str")]
+    pub supplier_code: Arc<str>,
     pub supplier_name: String,
-    pub supplier_upstream_url: String,
-    pub path_prefix: String,
+    #[serde(with = "serde_arc_str")]
+    pub supplier_upstream_url: Arc<str>,
+    #[serde(with = "serde_arc_str")]
+    pub path_prefix: Arc<str>,
     pub switch_condition: SwitchCondition,
     pub order: u32,
     pub version_tag: Option<String>,
@@ -114,7 +150,8 @@ pub struct CandidateChannel<P = ()> {
     #[serde(default)]
     pub qps_limit: i32,
     /// Upstream cost price per call (`channels.cost_price`, decimal string).
-    pub cost_price: String,
+    #[serde(with = "serde_arc_str")]
+    pub cost_price: Arc<str>,
     /// Pre-parsed channel rate-limit overrides (`Copy`).
     #[serde(default)]
     pub rate_limit: ChannelRateLimitOverrides,
@@ -125,18 +162,21 @@ pub struct CandidateChannel<P = ()> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RouteKey {
-    tenant_id: Option<String>,
-    product_id: String,
+    tenant_id: Option<Arc<str>>,
+    product_id: Arc<str>,
 }
 
 impl RouteKey {
-    pub fn product_default(product_id: impl Into<String>) -> Self {
+    pub fn product_default(product_id: impl Into<Arc<str>>) -> Self {
         Self {
             tenant_id: None,
             product_id: product_id.into(),
         }
     }
-    pub fn tenant_product(tenant_id: impl Into<String>, product_id: impl Into<String>) -> Self {
+    pub fn tenant_product(
+        tenant_id: impl Into<Arc<str>>,
+        product_id: impl Into<Arc<str>>,
+    ) -> Self {
         Self {
             tenant_id: Some(tenant_id.into()),
             product_id: product_id.into(),
@@ -199,7 +239,7 @@ impl<P> RouteEngine<P> {
         let mut urls = HashSet::new();
         for channels in self.routes.values() {
             for channel in channels.iter().filter(|c| keep(c)) {
-                urls.insert(channel.supplier_upstream_url.clone());
+                urls.insert(channel.supplier_upstream_url.to_string());
             }
         }
         urls.into_iter().collect()
@@ -215,8 +255,9 @@ impl<P> RouteEngine<P> {
         &self,
         ctx: &RouteMatchContext,
     ) -> Option<Cow<'_, [Arc<CandidateChannel<P>>]>> {
-        let tenant_route = RouteKey::tenant_product(&ctx.tenant_id, &ctx.product_id);
-        let default_route = RouteKey::product_default(&ctx.product_id);
+        let tenant_route =
+            RouteKey::tenant_product(Arc::clone(&ctx.tenant_id), Arc::clone(&ctx.product_id));
+        let default_route = RouteKey::product_default(Arc::clone(&ctx.product_id));
         let base = self
             .routes
             .get(&tenant_route)
@@ -348,8 +389,8 @@ mod tests {
             })
             .expect("matched");
         assert!(matches!(matched, Cow::Borrowed(_)));
-        assert_eq!(matched[0].channel_id, "c1");
-        assert_eq!(matched[1].channel_id, "c2");
+        assert_eq!(matched[0].channel_id.as_ref(), "c1");
+        assert_eq!(matched[1].channel_id.as_ref(), "c2");
         assert_eq!(matched[0].prepared, 10);
     }
 
@@ -374,8 +415,8 @@ mod tests {
             })
             .expect("v2");
         assert_eq!(v2.len(), 2);
-        assert_eq!(v2[0].channel_id, "v2-a");
-        assert_eq!(v2[1].channel_id, "v2-b");
+        assert_eq!(v2[0].channel_id.as_ref(), "v2-a");
+        assert_eq!(v2[1].channel_id.as_ref(), "v2-b");
 
         let fallback = engine
             .match_route(&RouteMatchContext {
@@ -430,7 +471,7 @@ mod tests {
         let mut tail_hits = 0usize;
         for _ in 0..20_000 {
             let matched = engine.match_route(&ctx_tail).expect("matched");
-            if matched[0].channel_id == "tail" {
+            if matched[0].channel_id.as_ref() == "tail" {
                 tail_hits += 1;
             }
         }
@@ -449,9 +490,9 @@ mod tests {
         let mut seen_b = false;
         for _ in 0..200 {
             let matched = engine.match_route(&ctx_huge).expect("huge matched");
-            if matched[0].channel_id == "big_a" {
+            if matched[0].channel_id.as_ref() == "big_a" {
                 seen_a = true;
-            } else if matched[0].channel_id == "big_b" {
+            } else if matched[0].channel_id.as_ref() == "big_b" {
                 seen_b = true;
             }
         }

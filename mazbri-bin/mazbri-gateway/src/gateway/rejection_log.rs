@@ -6,6 +6,7 @@
 //! response the handler did not already log, carrying status, business error code and the
 //! request's trace context.
 
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -14,10 +15,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use mazbri_core::{
-    AccessHttpFields, AccessLogEvent, AccessNetworkFields, AccessOutcomeFields, AccessRouteFields,
-    AccessTimingFields, OutcomeClass, TraceContext, classify_outcome, emit_access_log,
+    AccessBillingFields, AccessTimingFields, OutcomeClass, TraceContext, classify_outcome,
 };
 
+use super::access_log::{GatewayAccessLogSnapshot, SnapshotStr};
 use super::metrics::classify_error_class;
 use super::response::{GatewayErrorCode, GatewayOutcome, status_error_code};
 use super::retry_ledger::scope_retry_ledger;
@@ -29,10 +30,10 @@ pub struct AccessLogged;
 /// What earlier layers learned about the caller, for the rejection log.
 #[derive(Debug, Clone, Default)]
 pub struct RejectionScope {
-    pub tenant_id: Option<String>,
-    pub tenant_code: Option<String>,
-    pub api_key_id: Option<String>,
-    pub product_id: Option<String>,
+    pub tenant_id: Option<Arc<str>>,
+    pub tenant_code: Option<Arc<str>>,
+    pub api_key_id: Option<Arc<str>>,
+    pub product_id: Option<Arc<str>>,
     pub method: Option<String>,
     pub path: Option<String>,
     pub request_bytes: Option<u64>,
@@ -54,7 +55,7 @@ impl RejectionSlot {
         *guard = scope;
     }
 
-    pub fn update_inner_request(&self, product_id: String, method: String, path: String) {
+    pub fn update_inner_request(&self, product_id: Arc<str>, method: String, path: String) {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         guard.product_id = Some(product_id);
         guard.method = Some(method);
@@ -157,9 +158,9 @@ pub async fn rejection_access_log_middleware(
     }
     let scope = slot.take();
     let error_code = rejection_error_code(&response);
-    let error_stage = rejection_stage(status).to_string();
+    let error_stage = rejection_stage(status);
     let outcome = response.extensions().get::<GatewayOutcome>().map_or_else(
-        || classify_outcome(&error_code, &error_stage, status.as_u16()),
+        || classify_outcome(&error_code, error_stage, status.as_u16()),
         |o| o.0,
     );
     let duration_us = mazbri_core::num::micros_u64(started_at.elapsed());
@@ -175,33 +176,36 @@ pub async fn rejection_access_log_middleware(
             i64::try_from(client_body_read_us).unwrap_or(i64::MAX),
         );
     }
-    emit_rejection_log(&RejectionLog {
-        trace_context: &trace_context,
-        headers: &headers,
-        client_ip,
-        http_path,
-        scope,
-        status: status.as_u16(),
-        error_code,
-        error_stage,
-        outcome,
-        retry_reasons: ledger.reasons(),
-        duration_us,
-        upstream_service_time_us,
-        internal_us,
-    });
+    emit_rejection_log(
+        &state.proxy_state,
+        RejectionLog {
+            trace_context,
+            headers: &headers,
+            client_ip,
+            http_path,
+            scope,
+            status: status.as_u16(),
+            error_code,
+            error_stage,
+            outcome,
+            retry_reasons: ledger.reasons(),
+            duration_us,
+            upstream_service_time_us,
+            internal_us,
+        },
+    );
     response
 }
 
 struct RejectionLog<'a> {
-    trace_context: &'a TraceContext,
+    trace_context: TraceContext,
     headers: &'a HeaderMap,
     client_ip: String,
     http_path: String,
     scope: RejectionScope,
     status: u16,
     error_code: String,
-    error_stage: String,
+    error_stage: &'static str,
     outcome: OutcomeClass,
     retry_reasons: Vec<String>,
     duration_us: u64,
@@ -209,70 +213,76 @@ struct RejectionLog<'a> {
     internal_us: u64,
 }
 
-fn emit_rejection_log(log: &RejectionLog<'_>) {
+fn emit_rejection_log(proxy_state: &super::ProxyState, log: RejectionLog<'_>) {
     let header_str = |name: &str| {
         log.headers
             .get(name)
             .and_then(|value| value.to_str().ok())
             .map(ToString::to_string)
     };
-    let path = log
-        .scope
-        .path
-        .clone()
-        .unwrap_or_else(|| log.http_path.clone());
-    let request_bytes = log.scope.request_bytes.unwrap_or_else(|| {
+    let RejectionScope {
+        tenant_id,
+        tenant_code,
+        api_key_id,
+        product_id,
+        method,
+        path: scope_path,
+        request_bytes: scope_request_bytes,
+        dependency_wait_us,
+        ..
+    } = log.scope;
+    let path = scope_path.unwrap_or(log.http_path);
+    let request_bytes = scope_request_bytes.unwrap_or_else(|| {
         header_str("content-length")
             .and_then(|v| v.parse().ok())
             .unwrap_or_default()
     });
-    let event = AccessLogEvent::builder("mazbri-gateway")
-        .message("gateway_rejected")
-        .trace_context(log.trace_context)
-        .route(AccessRouteFields {
-            tenant_id: log.scope.tenant_id.clone(),
-            tenant_code: log.scope.tenant_code.clone(),
-            product_id: log.scope.product_id.clone(),
-            api_key_id: log.scope.api_key_id.clone(),
-            ..AccessRouteFields::default()
-        })
-        .http(AccessHttpFields {
-            method: log
-                .scope
-                .method
-                .clone()
-                .unwrap_or_else(|| "POST".to_string()),
-            protocol: "HTTP/2".to_string(),
-            host_header: header_str("host"),
-            route_template: path.clone(),
-            path,
-            status_code: log.status,
-            request_bytes,
-            response_bytes: 0,
-            user_agent: header_str("user-agent"),
-        })
-        .timing(AccessTimingFields {
+    let error_class = classify_error_class(log.status, false, &log.error_code);
+    proxy_state.enqueue_access_log(GatewayAccessLogSnapshot {
+        message: "gateway_rejected",
+        service: Cow::Borrowed("mazbri-gateway"),
+        trace_context: log.trace_context,
+        tenant_id,
+        tenant_code,
+        product_id,
+        supplier_id: None,
+        supplier_code: None,
+        channel_id: None,
+        channel_code: None,
+        attempt_order: None,
+        api_key_id,
+        method: method.unwrap_or_else(|| "POST".to_string()),
+        host_header: header_str("host"),
+        route_template: None,
+        path,
+        status_code: log.status,
+        request_bytes,
+        response_bytes: 0,
+        user_agent: header_str("user-agent"),
+        timing: AccessTimingFields {
             duration_us: log.duration_us,
             upstream_service_time_us: Some(log.upstream_service_time_us),
-            dependency_wait_us: log.scope.dependency_wait_us,
+            dependency_wait_us,
             internal_us: log.internal_us,
             post_response_us: 0,
-        })
-        .network(AccessNetworkFields {
-            client_ip: Some(log.client_ip.clone()),
-            xff: header_str("x-forwarded-for"),
-            retry_reasons: log.retry_reasons.clone(),
-            ..AccessNetworkFields::default()
-        })
-        .outcome(AccessOutcomeFields {
-            response_flags: log.outcome.response_flags.to_string(),
-            error_source: log.outcome.error_source.as_str().to_string(),
-            error_class: classify_error_class(log.status, false, &log.error_code),
-            error_code: log.error_code.clone(),
-            error_stage: log.error_stage.clone(),
-        })
-        .build();
-    emit_access_log("gateway.access", &event);
+        },
+        billing: AccessBillingFields::default(),
+        upstream_url: None,
+        live_upstream: false,
+        upstream_status_code: None,
+        client_ip: log.client_ip,
+        xff: header_str("x-forwarded-for"),
+        cache_hit: false,
+        fallback_used: false,
+        retry_reasons: log.retry_reasons,
+        upstream_request_id: None,
+        upstream_mode: SnapshotStr::Static(""),
+        contract_id: SnapshotStr::Static(""),
+        error_code: log.error_code,
+        error_stage: Cow::Borrowed(log.error_stage),
+        outcome: log.outcome,
+        error_class,
+    });
 }
 
 #[cfg(test)]

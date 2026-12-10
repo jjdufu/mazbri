@@ -339,6 +339,9 @@ impl RedisClient {
     }
 
     fn should_retry_connection(error: &redis::RedisError) -> bool {
+        if error.is_timeout() {
+            return false;
+        }
         let message = error.to_string().to_lowercase();
         message.contains("broken pipe")
             || message.contains("connection reset")
@@ -363,8 +366,11 @@ impl RedisClient {
         permission_key(&self.key_prefix, tenant_id, product_id)
     }
 
-    /// 按签名时间戳 60s 分桶的原子防重放占坑（`HSETNX` + 首次 `EXPIRE ... NX`），
-    /// 绝不自动重试，避免超时重试导致假重放冲突。
+    /// 按签名时间戳 60s 分桶的原子防重放占坑（`HSETNX` + 首次 `EXPIRE ... NX`）。
+    ///
+    /// 仅对确定性连接断开错误（`broken pipe` / `connection reset` / `connection closed`）执行单次
+    /// `fresh_connection` 重连恢复；对 `RedisError::Timeout` 保持绝不重试（防止服务端已执行 `HSETNX`
+    /// 的超时请求重发后返回 `added == 0` 触发 `409` 假重放冲突及超时叠加）。
     ///
     /// # Errors
     ///
@@ -376,23 +382,51 @@ impl RedisClient {
         nonce: &str,
         ttl_seconds: i32,
     ) -> Result<bool> {
+        const OP: &str = "HSETNX NONCE";
         let bucket_id = envelope_timestamp.div_euclid(NONCE_BUCKET_SECS);
         let key = self.nonce_bucket_key(tenant_id, bucket_id);
         let field = sha256_hex(nonce);
         // 桶生命周期须覆盖最坏 ±clock_skew + 60s 桶宽，确保桶内任意时刻的合法请求不早过期。
         let bucket_ttl = usize::saturating_from(ttl_seconds.max(1))
             .saturating_add(usize::saturating_from(NONCE_BUCKET_SECS));
-        let added: i64 = self
-            .run_once("HSETNX NONCE", |mut conn| async move {
+        let started = Instant::now();
+        let conn = self.connection()?;
+        let first = Self::execute_timed(OP, self.command_timeout, {
+            let (key, field) = (&key, &field);
+            async move {
+                let mut conn = conn;
                 NONCE_BUCKET_SCRIPT
-                    .key(&key)
-                    .arg(&field)
+                    .key(key)
+                    .arg(field)
                     .arg(bucket_ttl)
-                    .invoke_async(&mut conn)
+                    .invoke_async::<i64>(&mut conn)
                     .await
-            })
-            .await?;
-        Ok(added == 1)
+            }
+        })
+        .await;
+        let result = match first {
+            Ok(added) => Ok(added),
+            Err(RedisError::Connection(err)) if Self::should_retry_connection(&err) => {
+                match self.fresh_connection().await {
+                    Ok(mut fresh) => {
+                        Self::execute_timed(
+                            OP,
+                            self.command_timeout,
+                            NONCE_BUCKET_SCRIPT
+                                .key(&key)
+                                .arg(&field)
+                                .arg(bucket_ttl)
+                                .invoke_async::<i64>(&mut fresh),
+                        )
+                        .await
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            Err(err) => Err(err),
+        };
+        Self::record_command_telemetry(OP, started, &result);
+        Ok(result? == 1)
     }
 
     #[must_use]
@@ -1125,5 +1159,146 @@ mod tests {
             .await
             .expect_err("must return Err");
         assert!(err_nx.to_string().contains("no active connections"));
+    }
+
+    async fn read_resp_command<R>(reader: &mut R) -> Option<Vec<String>>
+    where
+        R: tokio::io::AsyncBufRead + Unpin,
+    {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.ok()? == 0 {
+            return None;
+        }
+        let count: usize = line.trim_end().strip_prefix('*')?.parse().ok()?;
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            line.clear();
+            reader.read_line(&mut line).await.ok()?;
+            let len: usize = line.trim_end().strip_prefix('$')?.parse().ok()?;
+            let mut buf = vec![0u8; len + 2];
+            reader.read_exact(&mut buf).await.ok()?;
+            items.push(String::from_utf8_lossy(&buf[..len]).into_owned());
+        }
+        Some(items)
+    }
+
+    #[tokio::test]
+    async fn nonce_hsetnx_reconnects_once_on_broken_socket() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+        use uuid::Uuid;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let eval_attempts = Arc::new(AtomicUsize::new(0));
+        let eval_attempts_srv = Arc::clone(&eval_attempts);
+        tokio::spawn(async move {
+            for conn_idx in 0usize..4 {
+                let Ok((sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let attempts = Arc::clone(&eval_attempts_srv);
+                tokio::spawn(async move {
+                    let (rd, mut wr) = sock.into_split();
+                    let mut reader = tokio::io::BufReader::new(rd);
+                    while let Some(args) = read_resp_command(&mut reader).await {
+                        let cmd = args.first().map_or("", String::as_str);
+                        if cmd.eq_ignore_ascii_case("EVALSHA") || cmd.eq_ignore_ascii_case("EVAL") {
+                            attempts.fetch_add(1, Ordering::SeqCst);
+                            if conn_idx == 0 {
+                                return;
+                            }
+                            let _ = wr.write_all(b":1\r\n").await;
+                        } else if cmd.eq_ignore_ascii_case("HELLO") {
+                            let _ = wr
+                                .write_all(b"-NOPROTO unsupported protocol version\r\n")
+                                .await;
+                        } else if cmd.eq_ignore_ascii_case("PING") {
+                            let _ = wr.write_all(b"+PONG\r\n").await;
+                        } else {
+                            let _ = wr.write_all(b"+OK\r\n").await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let cfg = RedisConfig {
+            url: format!("redis://{addr}"),
+            pool_max_size: 1,
+            connect_timeout_ms: 500,
+            command_timeout_ms: 300,
+            ..RedisConfig::default()
+        };
+        let client = RedisClient::connect_with_config(&cfg)
+            .await
+            .expect("connect mock redis");
+        let inserted = client
+            .set_nonce_in_bucket_if_absent(Uuid::now_v7(), 1_767_225_600, "nonce-ok", 300)
+            .await
+            .expect("broken socket must recover via single fresh_connection");
+        assert!(inserted);
+        assert_eq!(eval_attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn nonce_hsetnx_never_retries_on_timeout() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+        use uuid::Uuid;
+
+        let stall_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stall_addr = stall_listener.local_addr().unwrap();
+        let stall_attempts = Arc::new(AtomicUsize::new(0));
+        let stall_attempts_srv = Arc::clone(&stall_attempts);
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = stall_listener.accept().await {
+                let attempts = Arc::clone(&stall_attempts_srv);
+                tokio::spawn(async move {
+                    let (rd, mut wr) = sock.into_split();
+                    let mut reader = tokio::io::BufReader::new(rd);
+                    while let Some(args) = read_resp_command(&mut reader).await {
+                        let cmd = args.first().map_or("", String::as_str);
+                        if cmd.eq_ignore_ascii_case("EVALSHA") || cmd.eq_ignore_ascii_case("EVAL") {
+                            attempts.fetch_add(1, Ordering::SeqCst);
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                            return;
+                        } else if cmd.eq_ignore_ascii_case("HELLO") {
+                            let _ = wr
+                                .write_all(b"-NOPROTO unsupported protocol version\r\n")
+                                .await;
+                        } else if cmd.eq_ignore_ascii_case("PING") {
+                            let _ = wr.write_all(b"+PONG\r\n").await;
+                        } else {
+                            let _ = wr.write_all(b"+OK\r\n").await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let stall_cfg = RedisConfig {
+            url: format!("redis://{stall_addr}"),
+            pool_max_size: 1,
+            connect_timeout_ms: 500,
+            command_timeout_ms: 80,
+            ..RedisConfig::default()
+        };
+        let stall_client = RedisClient::connect_with_config(&stall_cfg)
+            .await
+            .expect("connect stall redis");
+        let err = stall_client
+            .set_nonce_in_bucket_if_absent(Uuid::now_v7(), 1_767_225_600, "nonce-stall", 300)
+            .await
+            .expect_err("stalled command must fail closed on timeout");
+        assert_eq!(
+            stall_attempts.load(Ordering::SeqCst),
+            1,
+            "timeout must never retry nonce HSETNX, err={err}"
+        );
     }
 }

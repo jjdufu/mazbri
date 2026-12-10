@@ -36,7 +36,7 @@ where
     tracing_opentelemetry::layer()
         .with_tracked_inactivity(otel_debug_attrs)
         .with_threads(otel_debug_attrs)
-        .with_location(true)
+        .with_location(otel_debug_attrs)
         .with_tracer(tracer)
         .with_filter(filter_fn(|metadata| {
             if metadata.is_span() {
@@ -146,20 +146,73 @@ where
         .with_writer(writer)
         .with_ansi(false)
 }
+struct RawAccessJsonVisitor<'a, 'b> {
+    writer: &'a mut fmt::format::Writer<'b>,
+    meta: &'a tracing::Metadata<'a>,
+    wrote: bool,
+    err: Option<std::fmt::Error>,
+}
+
+impl tracing::field::Visit for RawAccessJsonVisitor<'_, '_> {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if !self.wrote && field.name() == crate::logging::access::RAW_ACCESS_JSON_FIELD {
+            self.wrote = true;
+            let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+            let level = self.meta.level().as_str();
+            let target = self.meta.target();
+            self.err = writeln!(
+                self.writer,
+                "{{\"timestamp\":\"{ts}\",\"level\":\"{level}\",\"target\":\"{target}\",\"fields\":{value}}}"
+            )
+            .err();
+        }
+    }
+
+    fn record_debug(&mut self, _field: &tracing::field::Field, _value: &dyn std::fmt::Debug) {}
+}
+
+struct TargetRouteJsonFormat(fmt::format::Format<fmt::format::Json>);
+
+impl<S, N> fmt::FormatEvent<S, N> for TargetRouteJsonFormat
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    N: for<'w> fmt::FormatFields<'w> + 'static,
+{
+    fn format_event(
+        &self,
+        ctx: &fmt::FmtContext<'_, S, N>,
+        mut writer: fmt::format::Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        let mut visitor = RawAccessJsonVisitor {
+            writer: &mut writer,
+            meta: event.metadata(),
+            wrote: false,
+            err: None,
+        };
+        event.record(&mut visitor);
+        if visitor.wrote {
+            return visitor.err.map_or(Ok(()), Err);
+        }
+        self.0.format_event(ctx, writer, event)
+    }
+}
+
 /// Lightweight JSON log layer for dedicated target routes (e.g. `*.access`):
-/// skips active span stack traversal and `OtelIdsJson` post-processing because
-/// structured access log events already carry explicit `trace_id`/`span_id` fields.
+/// skips active span stack traversal, `OtelIdsJson` post-processing, and `JsonFields`
+/// string double-escaping by splicing pre-serialized compact `AccessLogEvent` JSON
+/// directly under `"fields":{...}` (single-pass Vector VRL `parse_json!`).
 fn json_target_route_layer<S, W>(
     writer: W,
     with_location: bool,
-) -> fmt::Layer<S, fmt::format::JsonFields, fmt::format::Format<fmt::format::Json>, W>
+) -> fmt::Layer<S, fmt::format::JsonFields, TargetRouteJsonFormat, W>
 where
     S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
     W: for<'w> fmt::MakeWriter<'w> + 'static,
 {
     fmt::layer()
         .fmt_fields(fmt::format::JsonFields::new())
-        .event_format(
+        .event_format(TargetRouteJsonFormat(
             fmt::format()
                 .json()
                 .with_target(true)
@@ -167,7 +220,7 @@ where
                 .with_line_number(with_location)
                 .with_current_span(false)
                 .with_span_list(false),
-        )
+        ))
         .with_writer(writer)
         .with_ansi(false)
 }
@@ -1130,9 +1183,9 @@ mod rotation_tests {
             let _entered = span.enter();
 
             let mut event = crate::logging::AccessLogEvent::builder("mazbri-gateway").build();
-            event.request_id = "req-t4".to_string();
-            event.trace_id = "0123456789abcdef0123456789abcdef".to_string();
-            event.span_id = "0123456789abcdef".to_string();
+            event.request_id = std::sync::Arc::from("req-t4");
+            event.trace_id = std::sync::Arc::from("0123456789abcdef0123456789abcdef");
+            event.span_id = std::sync::Arc::from("0123456789abcdef");
             event.method = "POST".to_string();
             event.path = "/api/v1/gateway".to_string();
             event.status_code = 200;
@@ -1196,6 +1249,23 @@ mod rotation_tests {
             "dedicated target route layer must omit redundant span/spans stack"
         );
         let fields = access_json.get("fields").expect("fields");
+        assert!(
+            fields.is_object(),
+            "fields must be an unescaped JSON object without double-serialized message string"
+        );
+        assert_eq!(
+            fields.get("service").and_then(|v| v.as_str()),
+            Some("mazbri-gateway")
+        );
+        assert!(fields.get("host").and_then(|v| v.as_str()).is_some());
+        assert_eq!(
+            fields.get("message").and_then(|v| v.as_str()),
+            Some("request_completed")
+        );
+        assert_eq!(
+            fields.get("response_flags").and_then(|v| v.as_str()),
+            Some("-")
+        );
         assert_eq!(
             fields.get("trace_id").and_then(|v| v.as_str()),
             Some("0123456789abcdef0123456789abcdef")
@@ -1207,6 +1277,13 @@ mod rotation_tests {
         assert_eq!(
             fields.get("request_id").and_then(|v| v.as_str()),
             Some("req-t4")
+        );
+        assert!(
+            fields.get("client_request_id").is_none()
+                && fields.get("error_code").is_none()
+                && fields.get("cache_hit").is_none()
+                && fields.get("post_response_us").is_none(),
+            "empty, false, and zero fields must be omitted in compact JSON"
         );
         assert_eq!(
             fields

@@ -286,6 +286,7 @@ mod tests {
             channel_id: "c".into(),
             request_id: "rid".into(),
             payload,
+            raw_payload_json: None,
             spec: Arc::new(spec),
             spec_validated: false,
             config: None,

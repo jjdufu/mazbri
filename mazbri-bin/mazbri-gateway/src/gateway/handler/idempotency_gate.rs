@@ -1,6 +1,7 @@
 use super::post_commit::encrypt_stage;
 use super::{HandlerCtx, IdempotencyStage, build_response};
 use crate::crypto::TenantCryptoProfile;
+use crate::gateway::access_log::GatewayAccessLogSnapshot;
 use crate::gateway::idempotency::{IdempotencyCheckOutcome, ReplayedIdempotencyResponse};
 use crate::gateway::metrics::classify_error_class;
 use crate::gateway::rejection_log::AccessLogged;
@@ -12,11 +13,9 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use mazbri_core::{
-    AccessBillingFields, AccessHttpFields, AccessLogEvent, AccessNetworkFields,
-    AccessOutcomeFields, AccessRouteFields, AccessTimingFields, TraceContext, classify_outcome,
-    emit_access_log,
-};
+use mazbri_core::{AccessBillingFields, AccessTimingFields, TraceContext, classify_outcome};
+use std::borrow::Cow;
+use std::sync::Arc;
 use tracing::Instrument as _;
 use uuid::Uuid;
 
@@ -106,65 +105,72 @@ pub(super) fn emit_replay_access_log(ctx: &HandlerCtx<'_>, args: &ReplayResponse
             .map(ToString::to_string)
     };
     let outcome = classify_outcome("", "", serialized.status);
-    let event = AccessLogEvent::builder(ctx.state.proxy_state.service_name.as_ref().to_string())
-        .trace_context(args.trace_context)
-        .route(AccessRouteFields {
-            tenant_id: Some(ctx.claims.tenant_id.clone()),
-            tenant_code: Some(ctx.claims.tenant_code.clone()),
-            product_id: Some(ctx.req.product_id.clone()),
-            api_key_id: Some(ctx.claims.api_key_id.clone()).filter(|id| !id.is_empty()),
-            ..AccessRouteFields::default()
-        })
-        .http(AccessHttpFields {
+    let service = if ctx.state.proxy_state.service_name.as_ref() == "mazbri-gateway" {
+        Cow::Borrowed("mazbri-gateway")
+    } else {
+        Cow::Owned(ctx.state.proxy_state.service_name.as_ref().to_string())
+    };
+    ctx.state
+        .proxy_state
+        .enqueue_access_log(GatewayAccessLogSnapshot {
+            message: "request_completed",
+            service,
+            trace_context: args.trace_context.clone(),
+            tenant_id: Some(Arc::clone(&ctx.claims.tenant_id)),
+            tenant_code: Some(Arc::clone(&ctx.claims.tenant_code)),
+            product_id: Some(Arc::clone(&ctx.req.product_id)),
+            supplier_id: None,
+            supplier_code: None,
+            channel_id: None,
+            channel_code: None,
+            attempt_order: None,
+            api_key_id: (!ctx.claims.api_key_id.is_empty())
+                .then(|| Arc::clone(&ctx.claims.api_key_id)),
             method: ctx.req.method.clone(),
-            protocol: "HTTP/2".to_string(),
             host_header: header_str("host"),
             path: ctx.req.path.clone(),
-            route_template: ctx.req.path.clone(),
+            route_template: None,
             status_code: serialized.status,
             request_bytes: args.request_size,
             response_bytes: serialized.response_bytes,
-            user_agent: Some(args.user_agent.to_string()),
-        })
-        .timing(AccessTimingFields {
-            duration_us: elapsed_us,
-            upstream_service_time_us: Some(0),
-            dependency_wait_us,
-            internal_us,
-            post_response_us: 0,
-        })
-        .billing(AccessBillingFields {
-            event_id: args.replayed.epoch_id.to_string(),
-            billable: false,
-            price: String::new(),
-            billing_code: 0,
-            cost: "0".to_string(),
-        })
-        .network(AccessNetworkFields {
+            user_agent: (!args.user_agent.is_empty()).then(|| args.user_agent.to_string()),
+            timing: AccessTimingFields {
+                duration_us: elapsed_us,
+                upstream_service_time_us: Some(0),
+                dependency_wait_us,
+                internal_us,
+                post_response_us: 0,
+            },
+            billing: AccessBillingFields {
+                event_id: args.replayed.epoch_id.to_string(),
+                billable: false,
+                price: String::new(),
+                billing_code: 0,
+                cost: "0".to_string(),
+            },
+            upstream_url: None,
+            live_upstream: false,
             upstream_status_code: Some(0),
-            client_ip: Some(args.source_ip.to_string()),
+            client_ip: args.source_ip.to_string(),
             xff: header_str("x-forwarded-for"),
             cache_hit: true,
             fallback_used: false,
             retry_reasons: super::super::retry_ledger::current_retry_reasons(),
-            ..AccessNetworkFields::default()
-        })
-        .outcome(AccessOutcomeFields {
+            upstream_request_id: None,
+            upstream_mode: super::super::access_log::SnapshotStr::Static(""),
+            contract_id: super::super::access_log::SnapshotStr::Static(""),
             error_code: String::new(),
-            error_stage: String::new(),
-            response_flags: outcome.response_flags.to_string(),
-            error_source: outcome.error_source.as_str().to_string(),
+            error_stage: Cow::Borrowed(""),
+            outcome,
             error_class: classify_error_class(serialized.status, serialized.success, ""),
-        })
-        .build();
-    emit_access_log("gateway.access", &event);
+        });
 }
 
 pub(super) async fn idempotency_stage(
     ctx: &HandlerCtx<'_>,
     tenant_uuid: Uuid,
 ) -> Result<IdempotencyStage, ProxyError> {
-    let (request_id, claims, req) = (ctx.request_id, ctx.claims, ctx.req);
+    let (request_id, req) = (ctx.request_id, ctx.req);
     let Some(fingerprint) = req
         .fingerprint
         .as_deref()
@@ -172,12 +178,7 @@ pub(super) async fn idempotency_stage(
     else {
         return Ok(IdempotencyStage::Proceed(None));
     };
-    let idem_span = tracing::info_span!(
-        "idempotency",
-        request_id = %request_id,
-        product_id = %req.product_id,
-        tenant_code = %claims.tenant_code,
-    );
+    let idem_span = tracing::info_span!("idempotency", product_id = %req.product_id);
     let outcome = match ctx
         .state
         .proxy_state

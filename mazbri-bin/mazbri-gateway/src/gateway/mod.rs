@@ -1,3 +1,4 @@
+pub mod access_log;
 pub mod disconnect;
 pub mod execution;
 pub mod idempotency;

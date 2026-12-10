@@ -226,8 +226,6 @@ async fn lookup_product_detail(
     state: &AppState,
     tenant_id: Uuid,
     product_id: &str,
-    request_id: &str,
-    tenant_code: &str,
     timing: &mut GatewayRequestTiming,
 ) -> Result<TenantProductDetail, BalanceRejection> {
     let started_at = Instant::now();
@@ -247,8 +245,6 @@ async fn lookup_product_detail(
             if source == ProductLookupSource::ColdFetched {
                 super::stage_log::stage_span("product_detail_lookup", elapsed)
                     .product(product_id)
-                    .tenant(tenant_code)
-                    .request_id(request_id)
                     .record();
             }
             Ok(detail)
@@ -262,8 +258,6 @@ async fn lookup_product_detail(
             let err = ProxyError::Forbidden(PRODUCT_ACCESS_DENIED.to_string());
             super::stage_log::stage_span("product_detail_lookup", elapsed)
                 .product(product_id)
-                .tenant(tenant_code)
-                .request_id(request_id)
                 .error_code(err.error_code())
                 .failed()
                 .record();
@@ -279,8 +273,6 @@ async fn lookup_product_detail(
             let err = map_product_lookup_error(&error);
             super::stage_log::stage_span("product_detail_lookup", elapsed)
                 .product(product_id)
-                .tenant(tenant_code)
-                .request_id(request_id)
                 .error_code(err.error_code())
                 .failed()
                 .record();
@@ -371,31 +363,16 @@ pub(crate) async fn enforce_product_and_balance_gate(
     state: &AppState,
     tenant_id: Uuid,
     product_id: &str,
-    request_id: &str,
-    tenant_code: &str,
     timing: &mut GatewayRequestTiming,
 ) -> Result<(TenantProductDetail, BalanceReservationGuard), BalanceRejection> {
-    let product_detail = lookup_product_detail(
-        state,
-        tenant_id,
-        product_id,
-        request_id,
-        tenant_code,
-        timing,
-    )
-    .await?;
+    let product_detail = lookup_product_detail(state, tenant_id, product_id, timing).await?;
 
     let Some(billing_state) = state.billing_state.as_ref() else {
         timing.balance_check_us = 0;
         return Ok((product_detail, BalanceReservationGuard::none(tenant_id)));
     };
 
-    let bal_span = tracing::info_span!(
-        "balance_check",
-        request_id = %request_id,
-        product_id = %product_id,
-        tenant_code = %tenant_code,
-    );
+    let bal_span = tracing::info_span!("balance_check", product_id = %product_id);
     enforce_balance_gate_inner(
         &bal_span,
         state,
@@ -504,13 +481,6 @@ pub async fn balance_check_middleware(
         // Stage-2 post-decrypt gate in `unified_gateway_handler` will enforce product + balance check!
         return Ok(skip_check(next, request, timing, stage_start).await);
     };
-    let request_id =
-        mazbri_core::current_request_trace().map_or_default(|trace| trace.request_id.to_string());
-    let tenant_code = request
-        .extensions()
-        .get::<crate::auth::claims::MazbriClaims>()
-        .map_or("", |claims| claims.tenant_code.as_str())
-        .to_string();
     let rejection_slot = request
         .extensions()
         .get::<super::rejection_log::RejectionSlot>()
@@ -519,8 +489,6 @@ pub async fn balance_check_middleware(
         &state,
         tenant_context.tenant_id,
         &product_id,
-        &request_id,
-        &tenant_code,
         &mut timing,
     )
     .await

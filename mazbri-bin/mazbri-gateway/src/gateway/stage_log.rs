@@ -22,18 +22,6 @@ impl StageSpan {
         self
     }
 
-    pub fn tenant(mut self, tenant_code: &str) -> Self {
-        self.span = self.span.attr("tenant_code", tenant_code.to_string());
-        self
-    }
-
-    pub fn request_id(mut self, request_id: &str) -> Self {
-        if !request_id.is_empty() {
-            self.span = self.span.attr("request_id", request_id.to_string());
-        }
-        self
-    }
-
     pub fn error_code(mut self, code: &str) -> Self {
         if !code.is_empty() {
             self.span = self.span.attr("error_code", code.to_string());

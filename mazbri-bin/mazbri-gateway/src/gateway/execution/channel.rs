@@ -62,7 +62,7 @@ pub(super) async fn execute_channel_attempt(
 ) -> Result<UpstreamResponse, ProxyError> {
     let channel = attempt.channel;
     let (mode, _contract) = channel.prepared.mode_and_contract_hint();
-    let span = upstream_attempt_span(request_id, attempt.order, channel, mode);
+    let span = upstream_attempt_span(attempt.order, channel, mode);
     let result = run_channel_attempt(state, req, attempt, claims, request_id, trace_context, mode)
         .instrument(span.clone())
         .await;
@@ -72,7 +72,6 @@ pub(super) async fn execute_channel_attempt(
 
 /// 一次候选通道尝试的 `upstream.attempt` span（结果由 [`record_attempt_span`] 补写）。
 fn upstream_attempt_span(
-    request_id: &str,
     attempt_order: usize,
     channel: &GatewayCandidateChannel,
     mode: &str,
@@ -80,7 +79,6 @@ fn upstream_attempt_span(
     tracing::info_span!(
         "upstream.attempt",
         otel.kind = "client",
-        request_id = %request_id,
         attempt_order,
         supplier_code = %channel.supplier_code,
         channel_code = %channel.channel_code,
@@ -127,14 +125,14 @@ async fn run_channel_attempt(
     mode: &str,
 ) -> Result<UpstreamResponse, ProxyError> {
     let channel = attempt.channel;
-    let addr = channel.supplier_upstream_url.as_str();
+    let addr: &str = &channel.supplier_upstream_url;
     debug!(
         "[{}] Attempting channel {} at {} for tenant [{}] mode={}",
         request_id, channel.channel_id, addr, claims.tenant_code, mode
     );
     let breaker =
         get_or_create_breaker(state, &req.product_id, channel, attempt.breaker_thresholds);
-    let product_id = req.product_id.as_str();
+    let product_id: &str = &req.product_id;
     let method = req.method.as_str();
     let retry_safe = is_retry_safe_request(req);
     let timeout_duration = Duration::from_millis(channel.switch_condition.timeout_ms);
@@ -323,8 +321,8 @@ async fn store_fallback_snapshot(
         return;
     };
     let request = StoreRequest {
-        product_id: req.product_id.clone(),
-        tenant_id: claims.tenant_id.clone(),
+        product_id: req.product_id.to_string(),
+        tenant_id: claims.tenant_id.to_string(),
         cache_key: cache_key.clone(),
         data: stored_data,
         ttl_secs: CBPRO_FALLBACK_TTL_SECS,

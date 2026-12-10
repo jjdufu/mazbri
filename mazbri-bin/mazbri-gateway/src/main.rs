@@ -96,7 +96,7 @@ async fn main() -> Result<()> {
         &tls_config.cert_service_token,
     ));
     let (bg_shutdown_tx, bg_shutdown_rx) = tokio::sync::watch::channel(false);
-    let (app, callback_worker) = Box::pin(router::create_router(router::RouterInit {
+    let (app, runtime_handles) = Box::pin(router::create_router(router::RouterInit {
         service_name: service_name.clone(),
         config: config.clone(),
         db,
@@ -128,7 +128,8 @@ async fn main() -> Result<()> {
             registry,
             renewal_task,
             bg_shutdown_tx,
-            callback_worker,
+            callback_worker: runtime_handles.callback_worker,
+            balance_cache: runtime_handles.balance_cache,
         },
     )
     .await
@@ -139,6 +140,7 @@ struct ShutdownHandles {
     renewal_task: mazbri_tls::RenewalTaskHandle,
     bg_shutdown_tx: tokio::sync::watch::Sender<bool>,
     callback_worker: router::CallbackWorkerRuntimeHandle,
+    balance_cache: Option<balance_cache::SharedBalancePrecheckCache>,
 }
 
 async fn serve_with_graceful_drain(
@@ -153,6 +155,7 @@ async fn serve_with_graceful_drain(
         renewal_task,
         bg_shutdown_tx,
         callback_worker,
+        balance_cache,
     } = shutdown;
     let (addr, listener, mut configure) = bind_listener(server_config).await?;
     if let Some(ref state) = admin_state {
@@ -227,9 +230,33 @@ async fn serve_with_graceful_drain(
             "In-flight HTTP connection drain timed out; proceeding to billing flush"
         );
     }
-    // Server no longer accepts or serves requests: flush post-response billing events.
-    // Keep (graceful_shutdown_timeout + billing drain + callback join) below container 25s stop_grace_period.
+    // Server no longer accepts or serves requests: flush post-response billing events, L2 balance deltas, and queued access logs.
+    drain_gateway_runtime(
+        registry,
+        renewal_task,
+        callback_worker,
+        balance_cache,
+    )
+    .await;
+    Ok(())
+}
+
+async fn drain_gateway_runtime(
+    registry: Option<Arc<ConfigCenterRegistry>>,
+    renewal_task: mazbri_tls::RenewalTaskHandle,
+    callback_worker: router::CallbackWorkerRuntimeHandle,
+    balance_cache: Option<balance_cache::SharedBalancePrecheckCache>,
+) {
+    // Keep (graceful_shutdown_timeout + billing/L2/log drain + callback join) below container 25s stop_grace_period.
     gateway::post_response::drain_on_shutdown(USAGE_CHARGE_DRAIN_TIMEOUT).await;
+    tokio::join!(
+        async {
+            if let Some(ref cache) = balance_cache {
+                cache.flush_on_shutdown(BALANCE_CACHE_FLUSH_TIMEOUT).await;
+            }
+        },
+        gateway::access_log::drain_pending_logs(ACCESS_LOG_DRAIN_TIMEOUT),
+    );
     callback_worker
         .join_with_timeout(CALLBACK_WORKER_JOIN_TIMEOUT)
         .await;
@@ -240,11 +267,14 @@ async fn serve_with_graceful_drain(
     }
     renewal_task.shutdown().await;
     info!("Graceful shutdown complete");
-    Ok(())
 }
 
 /// Upper bound for flushing deferred usage charges at shutdown.
 const USAGE_CHARGE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// Upper bound for flushing pending L2 Redis balance deltas at shutdown.
+const BALANCE_CACHE_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Upper bound for draining pending asynchronous gateway access log snapshots at shutdown.
+const ACCESS_LOG_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Upper bound for joining the isolated callback worker runtime thread at shutdown.
 const CALLBACK_WORKER_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 

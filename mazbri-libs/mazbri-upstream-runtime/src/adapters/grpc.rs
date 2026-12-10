@@ -419,6 +419,7 @@ mod tests {
                 channel_id: "c".into(),
                 request_id: "r".into(),
                 payload: serde_json::json!({}),
+                raw_payload_json: None,
                 spec: Arc::new(spec),
                 spec_validated: true,
                 config: None,

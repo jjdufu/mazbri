@@ -251,7 +251,7 @@ pub(crate) fn build_usage_event(
         request_id: ctx.request_id.to_string(),
         tenant_id: ctx.tenant_id,
         account_id: None,
-        product_id: Some(ctx.req.product_id.clone()),
+        product_id: Some(ctx.req.product_id.to_string()),
         api_endpoint: ctx.req.path.clone(),
         http_method: ctx.req.method.clone(),
         response_status: ctx.status,
@@ -483,7 +483,7 @@ pub(crate) struct PostResponseTaskArgs {
     pub(crate) request_id: String,
     pub(crate) trace_context: TraceContext,
     pub(crate) tenant_id: Uuid,
-    pub(crate) product_code: String,
+    pub(crate) product_code: Arc<str>,
     pub(crate) body: ProxyBody,
     pub(crate) status: u16,
     pub(crate) error: Option<String>,
@@ -570,7 +570,7 @@ pub(crate) fn spawn_post_response_tasks(state: &AppState, mut args: PostResponse
             product_id = %args.product_code,
             request_id = %args.request_id,
             attempt_order = i64::from(route.map_or(0, |r| r.attempt_order)),
-            upstream_mode = %route.map_or("", |r| r.upstream_mode.as_str()),
+            upstream_mode = %route.map_or("", |r| r.upstream_mode.as_ref()),
         );
         if let Some(tp) = orig_traceparent.as_deref() {
             mazbri_core::trace_spans::add_links(&post_span, std::iter::once(tp));

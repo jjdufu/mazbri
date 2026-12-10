@@ -1237,6 +1237,7 @@ async fn prepare_run_input(
         channel_id: endpoint_key.clone().unwrap_or_else(|| row.id.to_string()),
         request_id: request_id.clone(),
         payload,
+        raw_payload_json: None,
         spec: Arc::new(spec),
         spec_validated: true,
         config: Some(Arc::new(cfg)),

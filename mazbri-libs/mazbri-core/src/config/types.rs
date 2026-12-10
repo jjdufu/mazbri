@@ -224,8 +224,9 @@ pub struct TracingConfig {
     /// Export interval in milliseconds. Default `1000`.
     #[serde(default = "default_otel_scheduled_delay_ms")]
     pub otel_scheduled_delay_ms: u64,
-    /// Export SDK poll-timing (`busy_ns` / `idle_ns`) and OS thread attributes on `OTel` spans.
-    /// Default `false`; source location (`code.file.path`) stays enabled regardless.
+    /// Export SDK poll-timing (`busy_ns` / `idle_ns`), OS thread, and source location
+    /// (`code.file.path` / `code.line.number` / `code.module.name`) attributes on `OTel` spans.
+    /// Default `false`.
     #[serde(default)]
     pub otel_debug_attrs: bool,
     #[serde(default = "default_log_dir")]

@@ -1326,6 +1326,7 @@ pub async fn transform_preview(
         channel_id: endpoint_key.unwrap_or_else(|| row.id.to_string()),
         request_id: Uuid::new_v4().to_string(),
         payload,
+        raw_payload_json: None,
         spec: Arc::new(spec),
         spec_validated: true,
         config: Some(Arc::new(cfg)),

@@ -53,5 +53,6 @@ pub use types::{
     AuthRejectTrigger, AuthRejection, BizError, BodyKind, DEFAULT_MAX_BODY_CAPTURE, ExecuteError,
     ExecuteMode, ExecuteOptions, InvokeInput, InvokeResult, OutboundResponse, RetryReason,
     RetrySkip, StageResult, StageSummary, StageTiming, UpstreamMeta, WireClock,
+    can_passthrough_request_json,
 };
 pub use ws_pool::{WsPool, WsPoolConfig};

@@ -106,8 +106,13 @@ pub struct ProxyState {
     pub services_config: crate::config::ServicesConfig,
     pub fallback_store_semaphore: Arc<tokio::sync::Semaphore>,
     pub cache_populate_semaphore: Arc<tokio::sync::Semaphore>,
+    pub access_log_tx: Option<tokio::sync::mpsc::Sender<super::access_log::GatewayAccessLogSnapshot>>,
 }
 impl ProxyState {
+    pub fn enqueue_access_log(&self, snapshot: super::access_log::GatewayAccessLogSnapshot) {
+        super::access_log::enqueue_gateway_log_snapshot(self.access_log_tx.as_ref(), snapshot);
+    }
+
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -160,6 +165,7 @@ impl ProxyState {
             services_config: init.services_config,
             fallback_store_semaphore: Arc::new(tokio::sync::Semaphore::new(64)),
             cache_populate_semaphore: Arc::new(tokio::sync::Semaphore::new(64)),
+            access_log_tx: super::access_log::spawn_gateway_log_worker(),
         };
         spawn_l1_invalidation_listener(&state);
         if let Err(error) = state.crypto_state.warm_start().await {

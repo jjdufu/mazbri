@@ -505,6 +505,7 @@ mod tests {
             channel_id: "c".into(),
             request_id: request_id.into(),
             payload: serde_json::json!({"k": "v"}),
+            raw_payload_json: None,
             spec: Arc::new(spec),
             spec_validated: false,
             config: None,

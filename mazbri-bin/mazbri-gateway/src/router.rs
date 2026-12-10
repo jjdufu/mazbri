@@ -128,12 +128,18 @@ impl CallbackWorkerRuntimeHandle {
     }
 }
 
+/// Runtime handles returned by [`create_router`] for coordinated graceful shutdown.
+pub struct GatewayRuntimeHandles {
+    pub callback_worker: CallbackWorkerRuntimeHandle,
+    pub balance_cache: Option<SharedBalancePrecheckCache>,
+}
+
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn create_router(
     init: RouterInit<'_>,
-) -> anyhow::Result<(Router, CallbackWorkerRuntimeHandle)> {
+) -> anyhow::Result<(Router, GatewayRuntimeHandles)> {
     let config = init.config.clone();
     let cors_layer = build_cors_layer(&config.cors);
     let max_connections = config.server.max_connections.max(1) as usize;
@@ -156,6 +162,7 @@ pub async fn create_router(
         .layer(cors_layer)
         .layer(compression_layer);
     let (app_state, callback_worker) = build_app_state(init).await?;
+    let balance_cache = app_state.balance_cache.clone();
     let public_routes = build_public_routes();
     let protected_routes = build_protected_routes(&app_state, &config);
     let router = Router::new()
@@ -164,7 +171,10 @@ pub async fn create_router(
         .layer(base_middleware);
     Ok((
         isolate_request_panics(router).with_state(app_state),
-        callback_worker,
+        GatewayRuntimeHandles {
+            callback_worker,
+            balance_cache,
+        },
     ))
 }
 

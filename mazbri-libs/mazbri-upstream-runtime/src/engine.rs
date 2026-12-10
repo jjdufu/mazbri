@@ -583,7 +583,6 @@ impl RuntimeEngine {
     fn preflight(&self, input: &InvokeInput, trace: &mut Trace) -> Result<String, StageFail> {
         let span = tracing::info_span!(
             "egress_build",
-            request_id = %input.request_id,
             channel_id = %input.channel_id,
             adapter = %input.spec.adapter,
         );
@@ -606,7 +605,14 @@ impl RuntimeEngine {
             mazbri_core::validate_egress_spec(&input.spec)
                 .map_err(|e| validate_fail(ExecuteError::SpecInvalid(e.to_string())))?;
         }
-        if !input.payload.is_object() {
+        let payload_is_object = if let Some(ref raw) = input.raw_payload_json {
+            let trimmed = raw.trim_ascii();
+            trimmed.starts_with('{')
+                && serde_json::from_str::<&serde_json::value::RawValue>(trimmed).is_ok()
+        } else {
+            input.payload.is_object()
+        };
+        if !payload_is_object {
             return Err(validate_fail(ExecuteError::SpecInvalid(
                 "payload_json 必须是 JSON 对象".into(),
             )));
@@ -622,11 +628,10 @@ impl RuntimeEngine {
                 method: Some(input.spec.request.method.clone()),
                 url: Some(base_url.clone()),
                 headers_masked: None,
-                body_preview: Some(redact_body_preview(
-                    &input.payload.to_string(),
-                    max_cap,
-                    mask,
-                )),
+                body_preview: Some(match input.raw_payload_json.as_deref() {
+                    Some(raw) => redact_body_preview(raw, max_cap, mask),
+                    None => redact_body_preview(&input.payload.to_string(), max_cap, mask),
+                }),
                 status: None,
                 extracted: None,
                 detail: Some(format!("adapter={}", input.spec.adapter)),
@@ -700,7 +705,6 @@ impl RuntimeEngine {
         let auth_span = if trace.retry_round {
             tracing::info_span!(
                 "upstream_auth#retry",
-                request_id = %input.request_id,
                 channel_id = %input.channel_id,
                 adapter = %input.spec.adapter,
                 retry = true,
@@ -708,7 +712,6 @@ impl RuntimeEngine {
         } else {
             tracing::info_span!(
                 "upstream_auth",
-                request_id = %input.request_id,
                 channel_id = %input.channel_id,
                 adapter = %input.spec.adapter,
             )
@@ -862,7 +865,6 @@ fn build_wire_span(input: &InvokeInput, retry_round: bool) -> tracing::Span {
         tracing::info_span!(
             "upstream_wire#retry",
             otel.kind = "client",
-            request_id = %input.request_id,
             channel_id = %input.channel_id,
             adapter = %input.spec.adapter,
             retry = true,
@@ -871,7 +873,6 @@ fn build_wire_span(input: &InvokeInput, retry_round: bool) -> tracing::Span {
         tracing::info_span!(
             "upstream_wire",
             otel.kind = "client",
-            request_id = %input.request_id,
             channel_id = %input.channel_id,
             adapter = %input.spec.adapter,
         )

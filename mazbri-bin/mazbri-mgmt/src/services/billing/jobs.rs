@@ -578,42 +578,69 @@ async fn amount_recon_details(
     day_end: chrono::DateTime<chrono::Utc>,
     scope: &ReconciliationScope,
 ) -> Result<serde_json::Value, BillingError> {
-    let (tenant_filter, product_filter) = match scope {
-        ReconciliationScope::Global => (None, None),
-        ReconciliationScope::Tenant { tenant_id, .. } => (Some(*tenant_id), None),
-        ReconciliationScope::Product { product_id } => (None, Some(product_id.as_str())),
+    let mut tx = billing_db.begin().await.map_err(|e| {
+        error!("Database error starting amount_recon snapshot tx: {}", e);
+        BillingError::Database
+    })?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            error!("Database error setting REPEATABLE READ on amount_recon tx: {}", e);
+            BillingError::Database
+        })?;
+    let out = match scope {
+        ReconciliationScope::Global | ReconciliationScope::Tenant { .. } => {
+            let tenant_filter = match scope {
+                ReconciliationScope::Tenant { tenant_id, .. } => Some(*tenant_id),
+                _ => None,
+            };
+            account_amount_recon_details(&mut tx, day_start, day_end, tenant_filter).await?
+        }
+        ReconciliationScope::Product { product_id } => {
+            product_amount_recon_details(&mut tx, day_start, day_end, product_id).await?
+        }
     };
-    let usage_amount = repo::sum_usage_billable_amount_scoped(
-        billing_db,
+    let _ = tx.commit().await;
+    Ok(out)
+}
+
+async fn account_amount_recon_details(
+    conn: &mut sqlx::PgConnection,
+    day_start: chrono::DateTime<chrono::Utc>,
+    day_end: chrono::DateTime<chrono::Utc>,
+    tenant_filter: Option<uuid::Uuid>,
+) -> Result<serde_json::Value, BillingError> {
+    let usage_amount =
+        repo::sum_usage_billable_amount_on_conn(conn, day_start, day_end, tenant_filter, None)
+            .await
+            .map_err(|e| {
+                error!("Database error summing usage billable_amount: {}", e);
+                BillingError::Database
+            })?;
+    let ledger_charge_amount =
+        repo::sum_ledger_charge_amount_on_conn(conn, day_start, day_end, tenant_filter)
+            .await
+            .map_err(|e| {
+                error!("Database error summing ledger CHARGE entries: {}", e);
+                BillingError::Database
+            })?;
+    let transactions_charge_amount =
+        repo::sum_transactions_charge_amount_on_conn(conn, day_start, day_end, tenant_filter)
+            .await
+            .map_err(|e| {
+                error!("Database error summing charge transactions: {}", e);
+                BillingError::Database
+            })?;
+    let amount_diff = (usage_amount - ledger_charge_amount)
+        .abs()
+        .max((ledger_charge_amount - transactions_charge_amount).abs());
+    let exact_period_bill_items = repo::sum_bill_items_total_for_exact_period_on_conn(
+        conn,
         day_start,
         day_end,
         tenant_filter,
-        product_filter,
-    )
-    .await
-    .map_err(|e| {
-        error!("Database error summing usage billable_amount: {}", e);
-        BillingError::Database
-    })?;
-    let ledger_charge_amount = repo::sum_ledger_charge_amount_scoped(
-        billing_db,
-        day_start,
-        day_end,
-        tenant_filter,
-        product_filter,
-    )
-    .await
-    .map_err(|e| {
-        error!("Database error summing ledger CHARGE entries: {}", e);
-        BillingError::Database
-    })?;
-    let amount_diff = (usage_amount - ledger_charge_amount).abs();
-    let exact_period_bill_items = repo::sum_bill_items_total_for_exact_period_scoped(
-        billing_db,
-        day_start,
-        day_end,
-        tenant_filter,
-        product_filter,
+        None,
     )
     .await
     .map_err(|e| {
@@ -623,6 +650,7 @@ async fn amount_recon_details(
     let mut obj = serde_json::json!({
         "usage_billable_amount": usage_amount.to_string(),
         "ledger_charge_amount": ledger_charge_amount.to_string(),
+        "transactions_charge_amount": transactions_charge_amount.to_string(),
         "amount_diff": amount_diff.to_string(),
         "bill_items_total": exact_period_bill_items.unwrap_or(ledger_charge_amount).to_string(),
     });
@@ -632,6 +660,62 @@ async fn amount_recon_details(
         map.insert(
             "bill_items_exact_period_diff".to_string(),
             serde_json::Value::String((usage_amount - bill_total).abs().to_string()),
+        );
+    }
+    Ok(obj)
+}
+
+async fn product_amount_recon_details(
+    conn: &mut sqlx::PgConnection,
+    day_start: chrono::DateTime<chrono::Utc>,
+    day_end: chrono::DateTime<chrono::Utc>,
+    pid: &str,
+) -> Result<serde_json::Value, BillingError> {
+    let rollup_amount =
+        repo::sum_usage_billable_amount_on_conn(conn, day_start, day_end, None, Some(pid))
+            .await
+            .map_err(|e| {
+                error!("Database error summing product rollup billable_amount: {}", e);
+                BillingError::Database
+            })?;
+    let raw_usage_amount =
+        repo::sum_raw_usage_billable_amount_by_product_on_conn(conn, day_start, day_end, pid)
+            .await
+            .map_err(|e| {
+                error!(
+                    "Database error summing product usage_records billable_amount: {}",
+                    e
+                );
+                BillingError::Database
+            })?;
+    let exact_period_bill_items = repo::sum_bill_items_total_for_exact_period_on_conn(
+        conn,
+        day_start,
+        day_end,
+        None,
+        Some(pid),
+    )
+    .await
+    .map_err(|e| {
+        error!("Database error summing exact-period product bill_items: {}", e);
+        BillingError::Database
+    })?;
+    let bill_diff = exact_period_bill_items.map_or(Decimal::ZERO, |bill_total| {
+        (raw_usage_amount - bill_total).abs()
+    });
+    let amount_diff = (raw_usage_amount - rollup_amount).abs().max(bill_diff);
+    let mut obj = serde_json::json!({
+        "usage_billable_amount": raw_usage_amount.to_string(),
+        "usage_rollup_amount": rollup_amount.to_string(),
+        "amount_diff": amount_diff.to_string(),
+        "bill_items_total": exact_period_bill_items.unwrap_or(rollup_amount).to_string(),
+    });
+    if let Some(bill_total) = exact_period_bill_items
+        && let Some(map) = obj.as_object_mut()
+    {
+        map.insert(
+            "bill_items_exact_period_diff".to_string(),
+            serde_json::Value::String((raw_usage_amount - bill_total).abs().to_string()),
         );
     }
     Ok(obj)

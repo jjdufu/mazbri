@@ -166,6 +166,7 @@ fn input(base: &str, adapter: &str, auth: AuthSpec) -> InvokeInput {
         channel_id: "c".into(),
         request_id: "1".into(),
         payload: serde_json::json!({"k": "v"}),
+        raw_payload_json: None,
         spec: Arc::new(ChannelEgressSpec {
             adapter: adapter.into(),
             base_url: base.into(),

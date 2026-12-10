@@ -75,7 +75,7 @@ fn build_router_applies_isolation_outside_base_middleware() {
         "CatchPanicLayer must only be applied by isolate_request_panics"
     );
     assert!(source.contains(
-        ".layer(base_middleware);\n    Ok((\n        isolate_request_panics(router).with_state(app_state),\n        callback_worker,\n    ))"
+        ".layer(base_middleware);\n    Ok((\n        isolate_request_panics(router).with_state(app_state),\n        GatewayRuntimeHandles {"
     ));
     let helper = source.find("fn isolate_request_panics").unwrap();
     let marker = helper

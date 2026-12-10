@@ -303,10 +303,10 @@ impl AuthService {
             iat: usize::saturating_from(now.timestamp()),
             iss: "mazbri.com".to_string(),
             jti: Uuid::new_v4().to_string(),
-            tenant_id: tenant_id.to_string(),
-            tenant_code: tenant_code.to_string(),
+            tenant_id: Arc::from(tenant_id),
+            tenant_code: Arc::from(tenant_code),
             tenant_name: tenant_name.to_string(),
-            api_key_id: api_key_id.to_string(),
+            api_key_id: Arc::from(api_key_id),
             account_type,
             scopes: normalize_scopes(scopes)?,
         };

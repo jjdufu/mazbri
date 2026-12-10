@@ -69,8 +69,8 @@ pub(super) async fn execute_http_upstream_request(
         } => {
             let headers = build_microservice_headers(req, trace_context, contract_id);
             let request = upstream_proto::HttpUpstreamRequest {
-                product_id: req.product_id.clone(),
-                tenant_id: claims.tenant_id.clone(),
+                product_id: req.product_id.to_string(),
+                tenant_id: claims.tenant_id.to_string(),
                 path: req.path.clone(),
                 method: req.method.clone(),
                 query: req.query.clone().unwrap_or_default(),
@@ -81,7 +81,7 @@ pub(super) async fn execute_http_upstream_request(
             execute_plain_request(
                 state,
                 contract_id,
-                channel.supplier_upstream_url.as_str(),
+                &channel.supplier_upstream_url,
                 request,
                 attempt,
             )
@@ -135,9 +135,9 @@ impl TransparentInvokeSpec<'_> {
     fn build_request_for_slot(&self, force_full: bool) -> upstream_proto::InvokeRequest {
         let _ = self.adapter;
         upstream_proto::InvokeRequest {
-            product_id: self.req.product_id.clone(),
-            tenant_id: self.claims.tenant_id.clone(),
-            channel_id: self.channel.channel_id.clone(),
+            product_id: self.req.product_id.to_string(),
+            tenant_id: self.claims.tenant_id.to_string(),
+            channel_id: self.channel.channel_id.to_string(),
             request_id: self.request_id.to_string(),
             trace: Some(upstream_proto::TraceContext {
                 request_id: self.trace_context.request_id.to_string(),
@@ -154,8 +154,8 @@ impl TransparentInvokeSpec<'_> {
             } else {
                 String::new()
             },
-            supplier_id: self.channel.supplier_id.clone(),
-            supplier_code: self.channel.supplier_code.clone(),
+            supplier_id: self.channel.supplier_id.to_string(),
+            supplier_code: self.channel.supplier_code.to_string(),
             supplier_config_hash: self.supplier_hash.to_string(),
             supplier_config_json: if force_full {
                 self.supplier_json.to_string()
@@ -163,8 +163,8 @@ impl TransparentInvokeSpec<'_> {
                 String::new()
             },
             attempt_order: self.attempt_order,
-            tenant_code: self.claims.tenant_code.clone(),
-            channel_code: self.channel.channel_code.clone(),
+            tenant_code: self.claims.tenant_code.to_string(),
+            channel_code: self.channel.channel_code.to_string(),
         }
     }
 }

@@ -2,7 +2,9 @@ use super::claims::MazbriClaims;
 use super::jwt_keys::SharedJwtKeyring;
 use super::tenant_security::{ActualRequestBytes, TenantAccessError};
 use crate::gateway::metrics::GATEWAY_JWT_KID_TOTAL;
-use crate::gateway::validation::{GatewayRequest, GatewayRequestPayload, MAX_BODY_SIZE};
+use crate::gateway::validation::{
+    GatewayRequest, GatewayRequestBody, GatewayRequestPayload, MAX_BODY_SIZE,
+};
 use crate::gateway::{GatewayHttpPath, GatewayRequestTiming};
 use crate::ratelimit::{BandwidthPrepaid, LocalRateLimitDecision, LocalRateLimitInput};
 use crate::router::AppState;
@@ -20,9 +22,10 @@ use mazbri_auth::{
 use mazbri_core::crypto::transport::TransportEnvelope;
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::rate_limited_log::RateLimitedLog;
-use mazbri_core::{parse_trace_context, validate_tenant_id};
+use mazbri_core::validate_tenant_id;
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tracing::{Instrument as _, error, warn};
 
@@ -243,7 +246,6 @@ fn prepare_gateway_invoke_request(
 
 struct AuthedRequest {
     started_at: Instant,
-    request_id: String,
     claims: MazbriClaims,
     tenant_context: TenantContext,
     req: Request,
@@ -258,7 +260,7 @@ pub async fn jwt_auth_middleware(
     next: Next,
 ) -> Result<Response, MiddlewareRejection> {
     let auth_span = tracing::info_span!("auth");
-    let authed = match jwt_auth_stage(&state, req, &auth_span)
+    let authed = match jwt_auth_stage(&state, req)
         .instrument(auth_span.clone())
         .await
     {
@@ -274,20 +276,18 @@ pub async fn jwt_auth_middleware(
     };
     let AuthedRequest {
         started_at,
-        request_id,
         claims,
         tenant_context,
         req,
     } = authed;
+    mazbri_core::trace_spans::set_span_attr(
+        &tracing::Span::current(),
+        "tenant_code",
+        claims.tenant_code.to_string(),
+    );
     let (mut parts, body) = req.into_parts();
-    let (body_bytes, client_body_read_us) = read_client_body_stage(
-        &parts.extensions,
-        &request_id,
-        &claims.tenant_code,
-        body,
-        MAX_BODY_SIZE,
-    )
-    .await?;
+    let (body_bytes, client_body_read_us) =
+        read_client_body_stage(&parts.extensions, body, MAX_BODY_SIZE).await?;
     let mut timing = GatewayRequestTiming::new(started_at);
     timing.client_body_read_us = client_body_read_us;
     parts.extensions.insert(claims.clone());
@@ -310,14 +310,8 @@ pub async fn jwt_auth_middleware(
         .await)
 }
 
-async fn jwt_auth_stage(
-    state: &AppState,
-    req: Request,
-    auth_span: &tracing::Span,
-) -> Result<AuthedRequest, MiddlewareRejection> {
+async fn jwt_auth_stage(state: &AppState, req: Request) -> Result<AuthedRequest, MiddlewareRejection> {
     let started_at = Instant::now();
-    let request_id = current_request_id(req.headers());
-    mazbri_core::trace_spans::set_span_attr(auth_span, "request_id", request_id.clone());
     let peer_addr = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -334,13 +328,11 @@ async fn jwt_auth_stage(
     })?;
     enforce_gateway_tenant_security(state, req.extensions(), &claims, tenant_uuid, client_ip)
         .await?;
-    mazbri_core::trace_spans::set_span_attr(auth_span, "tenant_code", claims.tenant_code.clone());
     record_caller_rejection_scope(req.extensions(), &claims);
 
     let tenant_context = TenantContext::new(tenant_uuid, CredentialType::Jwt);
     Ok(AuthedRequest {
         started_at,
-        request_id,
         claims,
         tenant_context,
         req,
@@ -349,16 +341,12 @@ async fn jwt_auth_stage(
 
 async fn read_client_body_stage(
     extensions: &axum::http::Extensions,
-    request_id: &str,
-    tenant_code: &str,
     body: Body,
     max_body_size: usize,
 ) -> Result<(axum::body::Bytes, u64), MiddlewareRejection> {
     let read_started = Instant::now();
     let read_span = tracing::info_span!(
         "client_body_read",
-        request_id = %request_id,
-        tenant_code = %tenant_code,
         body_bytes = tracing::field::Empty,
     );
     let read_result = body::to_bytes(body, max_body_size)
@@ -407,7 +395,7 @@ fn prepare_gateway_invoke_extensions(
             }
             parts
                 .extensions
-                .insert(ctx.with_product_id(gateway_req.product_id.clone()));
+                .insert(ctx.with_product_id(Arc::clone(&gateway_req.product_id)));
             parts.extensions.insert(ProxyExecutionContext {
                 api_endpoint: gateway_req.path.clone(),
             });
@@ -458,7 +446,6 @@ pub async fn ratelimit_middleware(
     let client_ip = state
         .ip_extractor
         .extract_or_unknown(req.headers(), Some(peer_addr));
-    let request_id = current_request_id(req.headers());
     let request_bytes = req
         .extensions()
         .get::<ActualRequestBytes>()
@@ -489,11 +476,7 @@ pub async fn ratelimit_middleware(
             quota,
         } => {
             if degraded {
-                let rl_span = tracing::info_span!(
-                    "ratelimit",
-                    request_id = %request_id,
-                    degraded = "true",
-                );
+                let rl_span = tracing::info_span!("ratelimit", degraded = "true");
                 if let Some(product_id) = tenant_context.product_id.as_deref() {
                     mazbri_core::trace_spans::set_span_attr(
                         &rl_span,
@@ -517,7 +500,7 @@ pub async fn ratelimit_middleware(
             quota,
             ..
         } => {
-            let rl_span = tracing::info_span!("ratelimit", request_id = %request_id);
+            let rl_span = tracing::info_span!("ratelimit");
             if let Some(product_id) = tenant_context.product_id.as_deref() {
                 mazbri_core::trace_spans::set_span_attr(
                     &rl_span,
@@ -609,9 +592,9 @@ fn record_caller_rejection_scope_with_bytes(
         return;
     };
     slot.set(crate::gateway::rejection_log::RejectionScope {
-        tenant_id: Some(claims.tenant_id.clone()),
-        tenant_code: Some(claims.tenant_code.clone()),
-        api_key_id: Some(claims.api_key_id.clone()).filter(|id| !id.is_empty()),
+        tenant_id: Some(Arc::clone(&claims.tenant_id)),
+        tenant_code: Some(Arc::clone(&claims.tenant_code)),
+        api_key_id: (!claims.api_key_id.is_empty()).then(|| Arc::clone(&claims.api_key_id)),
         product_id: None,
         method: None,
         path: None,
@@ -633,16 +616,16 @@ fn record_rejection_scope(
     };
     let (product_id, method, path) = match payload {
         GatewayRequestPayload::Plain(req) => (
-            Some(req.product_id.clone()),
+            Some(Arc::clone(&req.product_id)),
             Some(req.method.clone()),
             Some(req.path.clone()),
         ),
         GatewayRequestPayload::Encrypted(_) => (None, None, None),
     };
     slot.set(crate::gateway::rejection_log::RejectionScope {
-        tenant_id: Some(claims.tenant_id.clone()),
-        tenant_code: Some(claims.tenant_code.clone()),
-        api_key_id: Some(claims.api_key_id.clone()).filter(|id| !id.is_empty()),
+        tenant_id: Some(Arc::clone(&claims.tenant_id)),
+        tenant_code: Some(Arc::clone(&claims.tenant_code)),
+        api_key_id: (!claims.api_key_id.is_empty()).then(|| Arc::clone(&claims.api_key_id)),
         product_id,
         method,
         path,
@@ -706,36 +689,182 @@ pub(crate) fn rate_limit_error_response(
     with_ratelimit_headers(response, quota)
 }
 
-fn current_request_id(headers: &axum::http::HeaderMap) -> String {
-    parse_trace_context(headers).request_id.to_string()
+fn present_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+fn present_arc_str<'de, D>(deserializer: D) -> Result<Option<Arc<str>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    mazbri_core::serde_arc_str::deserialize(deserializer).map(Some)
+}
+
+#[derive(Default)]
+enum WireNullable<T> {
+    #[default]
+    Absent,
+    Present(Option<T>),
+}
+
+impl<T> WireNullable<T> {
+    const fn is_present(&self) -> bool {
+        matches!(self, Self::Present(_))
+    }
+
+    fn into_option(self) -> Option<T> {
+        match self {
+            Self::Absent => None,
+            Self::Present(inner) => inner,
+        }
+    }
+}
+
+fn present_nullable_field<'de, D, T>(deserializer: D) -> Result<WireNullable<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    <Option<T> as serde::Deserialize>::deserialize(deserializer).map(WireNullable::Present)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireGatewayPayload {
+    #[serde(default, deserialize_with = "present_field")]
+    encrypted: Option<bool>,
+    #[serde(default, rename = "dataAlg", deserialize_with = "present_field")]
+    data_alg: Option<String>,
+    #[serde(
+        default,
+        rename = "macAlg",
+        deserialize_with = "present_nullable_field"
+    )]
+    mac_alg: WireNullable<String>,
+    #[serde(default, deserialize_with = "present_field")]
+    timestamp: Option<i64>,
+    #[serde(default, deserialize_with = "present_field")]
+    nonce: Option<String>,
+    #[serde(default, deserialize_with = "present_field")]
+    iv: Option<String>,
+    #[serde(default, deserialize_with = "present_field")]
+    ciphertext: Option<String>,
+    #[serde(default, deserialize_with = "present_field")]
+    tag: Option<String>,
+    #[serde(default, deserialize_with = "present_field")]
+    signature: Option<String>,
+
+    #[serde(default, deserialize_with = "present_arc_str")]
+    product_id: Option<Arc<str>>,
+    #[serde(default, deserialize_with = "present_field")]
+    path: Option<String>,
+    #[serde(default, deserialize_with = "present_field")]
+    method: Option<String>,
+    #[serde(default, deserialize_with = "present_nullable_field")]
+    fingerprint: WireNullable<String>,
+    #[serde(default, deserialize_with = "present_nullable_field")]
+    query: WireNullable<HashMap<String, String>>,
+    #[serde(default, deserialize_with = "present_nullable_field")]
+    headers: WireNullable<HashMap<String, String>>,
+    #[serde(default, deserialize_with = "present_nullable_field")]
+    body: WireNullable<GatewayRequestBody>,
+}
+
+impl WireGatewayPayload {
+    const fn has_envelope_fields(&self) -> bool {
+        self.encrypted.is_some()
+            || self.data_alg.is_some()
+            || self.mac_alg.is_present()
+            || self.timestamp.is_some()
+            || self.nonce.is_some()
+            || self.iv.is_some()
+            || self.ciphertext.is_some()
+            || self.tag.is_some()
+            || self.signature.is_some()
+    }
+
+    const fn has_plain_fields(&self) -> bool {
+        self.product_id.is_some()
+            || self.path.is_some()
+            || self.method.is_some()
+            || self.fingerprint.is_present()
+            || self.query.is_present()
+            || self.headers.is_present()
+            || self.body.is_present()
+    }
+
+    fn into_payload(self) -> Result<GatewayRequestPayload, JwtAuthError> {
+        let has_env = self.has_envelope_fields();
+        let has_plain = self.has_plain_fields();
+        if has_env == has_plain {
+            return Err(JwtAuthError::InvalidRequestBody);
+        }
+        if has_env {
+            let (
+                Some(encrypted),
+                Some(data_alg),
+                Some(timestamp),
+                Some(nonce),
+                Some(iv),
+                Some(ciphertext),
+                Some(tag),
+                Some(signature),
+            ) = (
+                self.encrypted,
+                self.data_alg,
+                self.timestamp,
+                self.nonce,
+                self.iv,
+                self.ciphertext,
+                self.tag,
+                self.signature,
+            )
+            else {
+                return Err(JwtAuthError::InvalidRequestBody);
+            };
+            return Ok(GatewayRequestPayload::Encrypted(TransportEnvelope {
+                encrypted,
+                data_alg,
+                mac_alg: self.mac_alg.into_option(),
+                timestamp,
+                nonce,
+                iv,
+                ciphertext,
+                tag,
+                signature,
+            }));
+        }
+        let (Some(product_id), Some(path)) = (self.product_id, self.path) else {
+            return Err(JwtAuthError::InvalidRequestBody);
+        };
+        let mut req = GatewayRequest {
+            product_id,
+            path,
+            method: self.method.unwrap_or_else(|| "POST".to_string()),
+            fingerprint: self.fingerprint.into_option(),
+            query: self.query.into_option(),
+            headers: self.headers.into_option(),
+            body: self.body.into_option(),
+        };
+        req.normalize();
+        Ok(GatewayRequestPayload::Plain(req))
+    }
 }
 
 fn parse_gateway_request_payload(body_bytes: &[u8]) -> Result<GatewayRequestPayload, JwtAuthError> {
     let body_bytes = trim_leading_ascii_whitespace(body_bytes);
-    if body_bytes.starts_with(br#"{"encrypted":"#)
-        && let Ok(envelope) = serde_json::from_slice::<TransportEnvelope>(body_bytes)
-    {
-        return Ok(GatewayRequestPayload::Encrypted(envelope));
+    if body_bytes.starts_with(br#"{"encrypted":"#) {
+        return serde_json::from_slice::<TransportEnvelope>(body_bytes)
+            .map(GatewayRequestPayload::Encrypted)
+            .map_err(|_| JwtAuthError::InvalidRequestBody);
     }
-
-    if let Ok(mut proxy_req) = serde_json::from_slice::<GatewayRequest>(body_bytes) {
-        proxy_req.normalize();
-        return Ok(GatewayRequestPayload::Plain(proxy_req));
-    }
-
-    if contains_subslice(body_bytes, br#""encrypted""#)
-        && let Ok(envelope) = serde_json::from_slice::<TransportEnvelope>(body_bytes)
-    {
-        return Ok(GatewayRequestPayload::Encrypted(envelope));
-    }
-
-    Err(JwtAuthError::InvalidRequestBody)
-}
-
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack.len() >= needle.len()
-        && haystack.windows(needle.len()).any(|w| w == needle)
+    let wire = serde_json::from_slice::<WireGatewayPayload>(body_bytes)
+        .map_err(|_| JwtAuthError::InvalidRequestBody)?;
+    wire.into_payload()
 }
 
 fn trim_leading_ascii_whitespace(bytes: &[u8]) -> &[u8] {
@@ -783,7 +912,7 @@ mod tests {
             ),
         ]);
         let (bytes, client_body_read_us) =
-            read_client_body_stage(&extensions, "req-slow-ok", "T1", body, 1024)
+            read_client_body_stage(&extensions, body, 1024)
                 .await
                 .ok()
                 .expect("read ok");
@@ -823,7 +952,7 @@ mod tests {
                 )),
             ),
         ]);
-        let err = read_client_body_stage(&extensions, "req-slow-err", "T2", body, 1024)
+        let err = read_client_body_stage(&extensions, body, 1024)
             .await
             .expect_err("must fail");
         let resp = err.into_response();
@@ -836,7 +965,7 @@ mod tests {
             iat: 0,
             iss: "mazbri.com".into(),
             jti: "jti-1".into(),
-            tenant_id: uuid::Uuid::now_v7().to_string(),
+            tenant_id: uuid::Uuid::now_v7().to_string().into(),
             tenant_code: "T2".into(),
             tenant_name: "Tenant 2".into(),
             api_key_id: "k1".into(),
@@ -855,5 +984,55 @@ mod tests {
         assert_eq!(wire_us, 0);
         assert!(internal_us < 10_000, "got {internal_us}us");
         assert_eq!(read_us + wire_us + internal_us, duration_us);
+    }
+
+    #[test]
+    fn parse_gateway_request_payload_handles_fast_envelope_reordered_envelope_plain_and_rejects_mixed()
+     {
+        let fast_env = br#"{"encrypted":true,"dataAlg":"aes-256-gcm","timestamp":1767225600,"nonce":"n1","iv":"iv1","ciphertext":"ct1","tag":"t1","signature":""}"#;
+        match parse_gateway_request_payload(fast_env).expect("fast envelope") {
+            GatewayRequestPayload::Encrypted(env) => {
+                assert!(env.encrypted);
+                assert_eq!(env.data_alg, "aes-256-gcm");
+                assert_eq!(env.mac_alg, None);
+            }
+            GatewayRequestPayload::Plain(_) => panic!("expected Encrypted"),
+        }
+
+        let reordered_env = br#" { "dataAlg": "sm4-cbc-pkcs7", "macAlg": "hmac-sm3", "timestamp": 1767225600, "encrypted": true, "nonce": "n2", "iv": "iv2", "ciphertext": "ct2", "tag": "", "signature": "aabb" }"#;
+        match parse_gateway_request_payload(reordered_env).expect("reordered envelope") {
+            GatewayRequestPayload::Encrypted(env) => {
+                assert!(env.encrypted);
+                assert_eq!(env.data_alg, "sm4-cbc-pkcs7");
+                assert_eq!(env.mac_alg.as_deref(), Some("hmac-sm3"));
+                assert_eq!(env.signature, "aabb");
+            }
+            GatewayRequestPayload::Plain(_) => panic!("expected Encrypted"),
+        }
+
+        let plain = br#"{"product_id":"8000000001","path":"/v1/check","method":" get ","fingerprint":"  ","body":{"k":1}}"#;
+        match parse_gateway_request_payload(plain).expect("plain request") {
+            GatewayRequestPayload::Plain(req) => {
+                assert_eq!(req.product_id.as_ref(), "8000000001");
+                assert_eq!(req.method, "GET");
+                assert_eq!(req.fingerprint, None);
+                assert_eq!(req.body.expect("body").as_raw_json_str(), r#"{"k":1}"#);
+            }
+            GatewayRequestPayload::Encrypted(_) => panic!("expected Plain"),
+        }
+
+        for bad in [
+            &b"{}"[..],
+            br#"{"product_id":"p1","path":"/v1","encrypted":true}"#,
+            br#"{"product_id":"p1","path":"/v1","macAlg":null}"#,
+            br#"{"product_id":"p1","path":"/v1","unknown_key":1}"#,
+            br#"{"encrypted":true,"dataAlg":"aes-256-gcm"}"#,
+        ] {
+            assert!(
+                parse_gateway_request_payload(bad).is_err(),
+                "must reject malformed/mixed payload: {}",
+                String::from_utf8_lossy(bad)
+            );
+        }
     }
 }

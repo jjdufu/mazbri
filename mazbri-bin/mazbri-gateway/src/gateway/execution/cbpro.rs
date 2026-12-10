@@ -126,8 +126,8 @@ pub(super) async fn try_cbpro_fallback(
     let lookup_started_at = Instant::now();
     let fallback = cbpro_client
         .get_fallback(FallbackRequest {
-            product_id: req.product_id.clone(),
-            tenant_id: claims.tenant_id.clone(),
+            product_id: req.product_id.to_string(),
+            tenant_id: claims.tenant_id.to_string(),
             cache_key: cache_key.clone(),
             path: req.path.clone(),
             body: if is_encrypted_tenant {
@@ -225,8 +225,8 @@ pub(super) async fn resolve_runtime_decision(
     if let Some(client) = state.cbpro_ext_client.as_ref() {
         let response = client
             .get_runtime_decision(RuntimeDecisionRequest {
-                tenant_id: claims.tenant_id.clone(),
-                product_id: req.product_id.clone(),
+                tenant_id: claims.tenant_id.to_string(),
+                product_id: req.product_id.to_string(),
                 method: req.method.clone(),
                 path: req.path.clone(),
                 cache_key: cache_key.to_string(),
@@ -273,8 +273,8 @@ pub(super) fn default_runtime_decision(
     let now = chrono::Utc::now().timestamp_millis();
     RuntimeDecision {
         cache_key: cache_key.to_string(),
-        tenant_id: claims.tenant_id.clone(),
-        product_id: req.product_id.clone(),
+        tenant_id: claims.tenant_id.to_string(),
+        product_id: req.product_id.to_string(),
         method: req.method.clone(),
         path: req.path.clone(),
         mode: "fallback_only".to_string(),

@@ -429,10 +429,10 @@ mod tests {
             iat: 1_700_000_000,
             iss: "mazbri.com".to_string(),
             jti: Uuid::new_v4().to_string(),
-            tenant_id: tenant_id.to_string(),
-            tenant_code: "T-001".to_string(),
+            tenant_id: tenant_id.into(),
+            tenant_code: "T-001".into(),
             tenant_name: "Demo".to_string(),
-            api_key_id: Uuid::new_v4().to_string(),
+            api_key_id: Uuid::new_v4().to_string().into(),
             account_type: AccountType::Standard,
             scopes: vec!["api:read".to_string()],
         }
@@ -482,16 +482,16 @@ mod tests {
     #[test]
     fn post_commit_upstream_cost_zeroes_cache_and_fallback_hits() {
         let route = UpstreamRouteMetadata {
-            supplier_id: Uuid::new_v4().to_string(),
-            supplier_code: "SUP1".to_string(),
-            channel_id: Uuid::new_v4().to_string(),
-            channel_code: "CH1".to_string(),
-            upstream_url: "https://upstream.example.com".to_string(),
-            route_template: "/v1/op".to_string(),
+            supplier_id: Uuid::new_v4().to_string().into(),
+            supplier_code: "SUP1".into(),
+            channel_id: Uuid::new_v4().to_string().into(),
+            channel_code: "CH1".into(),
+            upstream_url: "https://upstream.example.com".into(),
+            route_template: "/v1/op".into(),
             attempt_order: 1,
-            upstream_mode: "http_json".to_string(),
-            contract_id: String::new(),
-            cost_price: "0.025000".to_string(),
+            upstream_mode: "http_json".into(),
+            contract_id: "".into(),
+            cost_price: "0.025000".into(),
         };
         let make_fetched = |from_cache: bool, from_cbpro_fallback: bool| FetchedResponse {
             response: UpstreamResponse {

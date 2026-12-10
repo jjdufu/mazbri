@@ -258,11 +258,11 @@ pub fn classify_proxy_result(status: u16, error_hint: Option<&str>) -> &'static 
 
 /// Map status/error to `error_class` for access logs (aligned with metrics result).
 #[must_use]
-pub fn classify_error_class(status: u16, is_success: bool, error_code: &str) -> String {
+pub fn classify_error_class(status: u16, is_success: bool, error_code: &str) -> &'static str {
     if is_success {
-        return "ok".to_string();
+        return "ok";
     }
-    classify_proxy_result(status, Some(error_code)).to_string()
+    classify_proxy_result(status, Some(error_code))
 }
 
 /// gateway→upstream (bypass) HTTP/2 pool: gRPC calls currently holding a stream.

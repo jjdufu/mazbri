@@ -88,7 +88,8 @@ impl GatewayRequestBody {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayRequest {
-    pub product_id: String,
+    #[serde(with = "mazbri_core::serde_arc_str")]
+    pub product_id: Arc<str>,
     pub path: String,
     #[serde(default = "default_method")]
     pub method: String,

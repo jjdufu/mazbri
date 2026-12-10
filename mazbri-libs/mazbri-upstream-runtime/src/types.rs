@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use thiserror::Error;
 
-use mazbri_core::{ChannelEgressSpec, SupplierConfig};
+use mazbri_core::{AdapterKind, BodyEncoding, ChannelEgressSpec, SupplierConfig};
 
 use crate::crypto_pipeline::PipelineKeys;
 
@@ -149,6 +149,8 @@ pub struct InvokeInput {
     pub channel_id: String,
     pub request_id: String,
     pub payload: serde_json::Value,
+    /// 生产直通模式下已校验顶层为对象的原始 JSON 文本（非 `None` 时跳过请求侧 `Value` DOM 序列化）。
+    pub raw_payload_json: Option<String>,
     pub spec: Arc<ChannelEgressSpec>,
     /// 为 true 时表示 `spec` 已通过 `parse_and_validate_egress` 校验（跳过每请求重复校验）。
     pub spec_validated: bool,
@@ -165,6 +167,27 @@ pub struct InvokeInput {
     /// 预编译的 gRPC `DescriptorPool`（避免每请求重复解码 protobuf 描述集）。
     pub descriptor_pool: Option<Arc<prost_reflect::DescriptorPool>>,
     pub cache_key: Option<String>,
+}
+
+/// 判断当前调用是否满足请求侧零 DOM JSON 直通条件。
+#[must_use]
+pub fn can_passthrough_request_json(
+    spec: &ChannelEgressSpec,
+    mode: ExecuteMode,
+    options: &ExecuteOptions,
+) -> bool {
+    let method = spec.request.method.trim();
+    matches!(mode, ExecuteMode::Production)
+        && !options.collect_trace
+        && spec.crypto.is_none()
+        && spec.request.body_encoding == BodyEncoding::Json
+        && !method.eq_ignore_ascii_case("GET")
+        && !method.eq_ignore_ascii_case("HEAD")
+        && match spec.adapter_kind() {
+            Ok(AdapterKind::HttpJson) => true,
+            Ok(AdapterKind::HttpEnvelope) => spec.wrap_name() == "none",
+            _ => false,
+        }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

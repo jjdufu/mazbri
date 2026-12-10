@@ -571,6 +571,7 @@ mod tests {
             channel_id: "c".into(),
             request_id: request_id.into(),
             payload: serde_json::json!({}),
+            raw_payload_json: None,
             spec: std::sync::Arc::new(ChannelEgressSpec {
                 adapter: ADAPTER_HTTP_JSON.into(),
                 base_url: "http://127.0.0.1".into(),

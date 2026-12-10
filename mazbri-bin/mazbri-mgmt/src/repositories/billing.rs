@@ -856,8 +856,24 @@ pub async fn sum_usage_billable_amount_scoped(
     tenant_id: Option<uuid::Uuid>,
     product_id: Option<&str>,
 ) -> Result<Decimal, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    sum_usage_billable_amount_on_conn(&mut conn, day_start, day_end, tenant_id, product_id).await
+}
+
+/// Snapshot-consistent variant of [`sum_usage_billable_amount_scoped`] bound to an active connection/transaction.
+///
+/// # Errors
+///
+/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+pub async fn sum_usage_billable_amount_on_conn(
+    conn: &mut sqlx::PgConnection,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    tenant_id: Option<uuid::Uuid>,
+    product_id: Option<&str>,
+) -> Result<Decimal, sqlx::Error> {
     let wm = mazbri_billing::rollup::load_rollup_watermark(
-        pool,
+        &mut *conn,
         mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
     )
     .await?;
@@ -876,7 +892,7 @@ pub async fn sum_usage_billable_amount_scoped(
                 )
                 .bind(rs)
                 .bind(re)
-                .fetch_one(pool)
+                .fetch_one(&mut *conn)
                 .await?
             }
             (Some(tid), None) => {
@@ -891,7 +907,7 @@ pub async fn sum_usage_billable_amount_scoped(
                 .bind(rs)
                 .bind(re)
                 .bind(tid)
-                .fetch_one(pool)
+                .fetch_one(&mut *conn)
                 .await?
             }
             (None, Some(pid)) => {
@@ -906,7 +922,7 @@ pub async fn sum_usage_billable_amount_scoped(
                 .bind(rs)
                 .bind(re)
                 .bind(pid)
-                .fetch_one(pool)
+                .fetch_one(&mut *conn)
                 .await?
             }
             (Some(tid), Some(pid)) => {
@@ -923,7 +939,7 @@ pub async fn sum_usage_billable_amount_scoped(
                 .bind(re)
                 .bind(tid)
                 .bind(pid)
-                .fetch_one(pool)
+                .fetch_one(&mut *conn)
                 .await?
             }
         };
@@ -945,7 +961,7 @@ pub async fn sum_usage_billable_amount_scoped(
         .bind(end)
         .bind(tenant_id)
         .bind(product_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
         total += raw_sum;
     }
@@ -953,22 +969,20 @@ pub async fn sum_usage_billable_amount_scoped(
     Ok(total)
 }
 
-/// Scoped sum of `ledger_entries.amount` (`entry_type = 'CHARGE'`) in `[day_start, day_end)`.
-/// Micro-batch rows carry `product_id` directly for Index-Only Scans; legacy rows with
-/// `product_id IS NULL` join `usage_records` with a 72h partition lookback window.
+/// Account-level sum of `ledger_entries.amount` (`entry_type = 'CHARGE'`) in `[day_start, day_end)`.
+/// Covered by `idx_ledger_entries_type_created` / `idx_ledger_entries_tenant_created` Index-Only Scans.
 ///
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn sum_ledger_charge_amount_scoped(
-    pool: &PgPool,
+pub async fn sum_ledger_charge_amount_on_conn(
+    conn: &mut sqlx::PgConnection,
     day_start: DateTime<Utc>,
     day_end: DateTime<Utc>,
     tenant_id: Option<uuid::Uuid>,
-    product_id: Option<&str>,
 ) -> Result<Decimal, sqlx::Error> {
-    match (tenant_id, product_id) {
-        (None, None) => {
+    match tenant_id {
+        None => {
             sqlx::query_scalar(
                 "SELECT COALESCE(SUM(amount), 0)::numeric
                  FROM ledger_entries
@@ -978,10 +992,10 @@ pub async fn sum_ledger_charge_amount_scoped(
             )
             .bind(day_start)
             .bind(day_end)
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await
         }
-        (Some(tid), None) => {
+        Some(tid) => {
             sqlx::query_scalar(
                 "SELECT COALESCE(SUM(amount), 0)::numeric
                  FROM ledger_entries
@@ -993,67 +1007,83 @@ pub async fn sum_ledger_charge_amount_scoped(
             .bind(day_start)
             .bind(day_end)
             .bind(tid)
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await
         }
-        (None, Some(pid)) => {
+    }
+}
+
+/// Account-level sum of completed `transactions.amount` (`transaction_type = 'charge'`) in `[day_start, day_end)`.
+///
+/// # Errors
+///
+/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+pub async fn sum_transactions_charge_amount_on_conn(
+    conn: &mut sqlx::PgConnection,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    tenant_id: Option<uuid::Uuid>,
+) -> Result<Decimal, sqlx::Error> {
+    match tenant_id {
+        None => {
             sqlx::query_scalar(
-                "SELECT COALESCE((
-                     SELECT SUM(le.amount)
-                     FROM ledger_entries le
-                     WHERE le.entry_type = 'CHARGE'
-                       AND le.created_at >= $1 AND le.created_at < $2
-                       AND le.product_id = $3
-                 ), 0)::numeric + COALESCE((
-                     SELECT SUM(le.amount)
-                     FROM ledger_entries le
-                     INNER JOIN usage_records ur
-                       ON ur.event_id = le.interaction_event_id
-                      AND ur.recorded_at >= $1 - INTERVAL '72 hours'
-                      AND ur.recorded_at < $2 + INTERVAL '1 hour'
-                     WHERE le.entry_type = 'CHARGE'
-                       AND le.created_at >= $1 AND le.created_at < $2
-                       AND le.product_id IS NULL
-                       AND ur.product_id = $3
-                 ), 0)::numeric",
+                "SELECT COALESCE(SUM(amount), 0)::numeric
+                 FROM transactions
+                 WHERE transaction_type = 'charge'
+                   AND status = 'completed'
+                   AND created_at >= $1
+                   AND created_at < $2",
             )
             .bind(day_start)
             .bind(day_end)
-            .bind(pid)
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await
         }
-        (Some(tid), Some(pid)) => {
+        Some(tid) => {
             sqlx::query_scalar(
-                "SELECT COALESCE((
-                     SELECT SUM(le.amount)
-                     FROM ledger_entries le
-                     WHERE le.tenant_id = $3
-                       AND le.entry_type = 'CHARGE'
-                       AND le.created_at >= $1 AND le.created_at < $2
-                       AND le.product_id = $4
-                 ), 0)::numeric + COALESCE((
-                     SELECT SUM(le.amount)
-                     FROM ledger_entries le
-                     INNER JOIN usage_records ur
-                       ON ur.event_id = le.interaction_event_id
-                      AND ur.recorded_at >= $1 - INTERVAL '72 hours'
-                      AND ur.recorded_at < $2 + INTERVAL '1 hour'
-                     WHERE le.tenant_id = $3
-                       AND le.entry_type = 'CHARGE'
-                       AND le.created_at >= $1 AND le.created_at < $2
-                       AND le.product_id IS NULL
-                       AND ur.product_id = $4
-                 ), 0)::numeric",
+                "SELECT COALESCE(SUM(amount), 0)::numeric
+                 FROM transactions
+                 WHERE tenant_id = $3
+                   AND transaction_type = 'charge'
+                   AND status = 'completed'
+                   AND created_at >= $1
+                   AND created_at < $2",
             )
             .bind(day_start)
             .bind(day_end)
             .bind(tid)
-            .bind(pid)
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await
         }
     }
+}
+
+/// Direct partition-pruned sum of `usage_records.billable_amount` (`charge_status = 'charged'`)
+/// for a single `product_id` in `[day_start, day_end)`.
+///
+/// # Errors
+///
+/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+pub async fn sum_raw_usage_billable_amount_by_product_on_conn(
+    conn: &mut sqlx::PgConnection,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    product_id: &str,
+) -> Result<Decimal, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(SUM(billable_amount), 0)::numeric
+         FROM usage_records
+         WHERE recorded_at >= $1
+           AND recorded_at < $2
+           AND charge_status = 'charged'
+           AND billable_amount > 0
+           AND product_id = $3",
+    )
+    .bind(day_start)
+    .bind(day_end)
+    .bind(product_id)
+    .fetch_one(&mut *conn)
+    .await
 }
 
 /// Scoped sum of `bill_items.total` for active customer bills matching the exact complete billing
@@ -1062,8 +1092,8 @@ pub async fn sum_ledger_charge_amount_scoped(
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn sum_bill_items_total_for_exact_period_scoped(
-    pool: &PgPool,
+pub async fn sum_bill_items_total_for_exact_period_on_conn(
+    conn: &mut sqlx::PgConnection,
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
     tenant_id: Option<uuid::Uuid>,
@@ -1082,7 +1112,7 @@ pub async fn sum_bill_items_total_for_exact_period_scoped(
     .bind(period_start)
     .bind(period_end)
     .bind(tenant_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     if !has_exact_bill {
         return Ok(None);
@@ -1102,7 +1132,7 @@ pub async fn sum_bill_items_total_for_exact_period_scoped(
     .bind(period_end)
     .bind(tenant_id)
     .bind(product_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     Ok(Some(total))
 }

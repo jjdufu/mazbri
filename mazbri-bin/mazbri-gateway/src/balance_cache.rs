@@ -1,5 +1,5 @@
 //! 余额预检缓存：L1 本 Pod 原子槽位（分级 TTL + 软刷新 + 跌破阈值重插降档）
-//! + L2 Redis（异步写回退避重试 + `25 ms` 微批 Pipeline `EVALSHA` 共享微元定点数）
+//! + L2 Redis（异步写回退避重试 + `25 ms` 低余额 / `250 ms` 充裕余额双队列微批 Pipeline `EVALSHA`）
 //! + L3 billing 权威读（epoch/inflight 围栏 + 启动批量预热 + `bal_inv` 抖动预填）。
 
 use dashmap::DashMap;
@@ -24,6 +24,7 @@ const L3_RECHECK_MIN_INTERVAL: Duration = Duration::from_secs(1);
 const L3_SINGLEFLIGHT_HARD_TIMEOUT: Duration = Duration::from_secs(5);
 const L2_SINGLEFLIGHT_HARD_TIMEOUT: Duration = Duration::from_secs(2);
 const L2_FLUSH_WINDOW: Duration = Duration::from_millis(25);
+const L2_HIGH_TIER_FLUSH_WINDOW: Duration = Duration::from_millis(250);
 const L2_FLUSH_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 const L2_FLUSH_BATCH_SIZE: usize = 64;
 const HIGH_TIER_SOFT_REFRESH_CAP: Duration = Duration::from_secs(25);
@@ -271,7 +272,8 @@ struct InflightL3Slot {
 #[derive(Debug, Default)]
 struct PendingTenantDelta {
     delta: AtomicI64,
-    queued: AtomicBool,
+    queued_low: AtomicBool,
+    queued_high: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -306,14 +308,19 @@ struct BalanceCacheInner {
     l3_inflight: DashMap<Uuid, InflightL3Slot>,
     next_l3_slot_id: AtomicU64,
     pending_l2_deltas: DashMap<Uuid, PendingTenantDelta>,
-    dirty_queue: Mutex<Vec<Uuid>>,
+    low_dirty_queue: Mutex<Vec<Uuid>>,
+    high_dirty_queue: Mutex<Vec<Uuid>>,
     tenant_epochs: DashMap<Uuid, u64>,
     next_epoch: AtomicU64,
     next_l3_gen: AtomicU64,
     global_min_epoch: AtomicU64,
     install_lock: Mutex<()>,
-    flush_wake_notify: Notify,
-    flush_urgent_notify: Notify,
+    low_wake_notify: Notify,
+    high_wake_notify: Notify,
+    low_urgent_notify: Notify,
+    high_urgent_notify: Notify,
+    demote_urgent_notify: Notify,
+    l2_sync_done_notify: Notify,
     redis: RedisClient,
     l2: Arc<dyn L2BalanceBackend>,
     l3_fetcher: RwLock<Option<L3BalanceFetcherFn>>,
@@ -510,67 +517,135 @@ impl BalanceCacheInner {
         if delta_micros == 0 {
             return;
         }
-        if let Some(slot) = self.l1.get(&tenant_id) {
-            slot.micros.fetch_add(delta_micros, Ordering::AcqRel);
-        }
-        self.record_l2_delta_only(tenant_id, delta_micros);
+        let is_high = if let Some(slot) = self.l1.get(&tenant_id) {
+            let prev = slot.micros.fetch_add(delta_micros, Ordering::AcqRel);
+            let after = prev.saturating_add(delta_micros);
+            slot.high_tier.load(Ordering::Acquire) && after >= self.high_balance_threshold_micros
+        } else {
+            false
+        };
+        self.record_l2_delta_with_tier(tenant_id, delta_micros, is_high);
     }
 
-    fn record_l2_delta_only(&self, tenant_id: Uuid, delta_micros: i64) {
+    fn is_tenant_high_tier(&self, tenant_id: Uuid) -> bool {
+        self.l1
+            .get(&tenant_id)
+            .is_some_and(|slot| slot.high_tier.load(Ordering::Acquire))
+    }
+
+    fn enqueue_dirty_tenant(&self, tenant_id: Uuid, high_tier: bool) {
+        if high_tier {
+            let queue_len = {
+                let mut q = self.high_dirty_queue.lock();
+                q.push(tenant_id);
+                q.len()
+            };
+            if queue_len >= L2_FLUSH_BATCH_SIZE {
+                self.high_urgent_notify.notify_one();
+            } else {
+                self.high_wake_notify.notify_one();
+            }
+        } else {
+            let queue_len = {
+                let mut q = self.low_dirty_queue.lock();
+                q.push(tenant_id);
+                q.len()
+            };
+            if queue_len >= L2_FLUSH_BATCH_SIZE {
+                self.low_urgent_notify.notify_one();
+            } else {
+                self.low_wake_notify.notify_one();
+            }
+        }
+    }
+
+    fn ensure_queued_low(&self, tenant_id: Uuid) {
+        let should_push = self.pending_l2_deltas.get(&tenant_id).is_some_and(|entry| {
+            entry.delta.load(Ordering::SeqCst) != 0
+                && !entry.queued_low.swap(true, Ordering::SeqCst)
+        });
+        if should_push {
+            self.low_dirty_queue.lock().push(tenant_id);
+        }
+    }
+
+    fn record_l2_delta_with_tier(&self, tenant_id: Uuid, delta_micros: i64, high_tier: bool) {
         if delta_micros == 0 {
             return;
         }
         let became_queued = if let Some(entry) = self.pending_l2_deltas.get(&tenant_id) {
             let prev = entry.delta.fetch_add(delta_micros, Ordering::SeqCst);
-            prev.saturating_add(delta_micros) != 0 && !entry.queued.swap(true, Ordering::SeqCst)
+            let queued = if high_tier {
+                &entry.queued_high
+            } else {
+                &entry.queued_low
+            };
+            prev.saturating_add(delta_micros) != 0 && !queued.swap(true, Ordering::SeqCst)
         } else {
             let entry = self.pending_l2_deltas.entry(tenant_id).or_default();
             let prev = entry.delta.fetch_add(delta_micros, Ordering::SeqCst);
-            prev.saturating_add(delta_micros) != 0 && !entry.queued.swap(true, Ordering::SeqCst)
+            let queued = if high_tier {
+                &entry.queued_high
+            } else {
+                &entry.queued_low
+            };
+            prev.saturating_add(delta_micros) != 0 && !queued.swap(true, Ordering::SeqCst)
         };
         if became_queued {
-            let queue_len = {
-                let mut q = self.dirty_queue.lock();
-                q.push(tenant_id);
-                q.len()
-            };
-            if queue_len >= L2_FLUSH_BATCH_SIZE {
-                self.flush_urgent_notify.notify_one();
-            } else {
-                self.flush_wake_notify.notify_one();
-            }
+            self.enqueue_dirty_tenant(tenant_id, high_tier);
         }
     }
 
     fn requeue_failed_batch(&self, batch: &[FlushedDeltaEntry]) {
-        let mut requeued = Vec::new();
+        let mut requeued_low = Vec::new();
+        let mut requeued_high = Vec::new();
         for item in batch {
             if item.delta == 0 || !self.is_epoch_current(item.tenant_id, item.epoch) {
                 continue;
             }
+            let high_tier = self.is_tenant_high_tier(item.tenant_id);
             let became_queued = {
                 let entry = self.pending_l2_deltas.entry(item.tenant_id).or_default();
                 let prev = entry.delta.fetch_add(item.delta, Ordering::SeqCst);
-                prev.saturating_add(item.delta) != 0 && !entry.queued.swap(true, Ordering::SeqCst)
+                let queued = if high_tier {
+                    &entry.queued_high
+                } else {
+                    &entry.queued_low
+                };
+                prev.saturating_add(item.delta) != 0 && !queued.swap(true, Ordering::SeqCst)
             };
             if became_queued {
-                requeued.push(item.tenant_id);
+                if high_tier {
+                    requeued_high.push(item.tenant_id);
+                } else {
+                    requeued_low.push(item.tenant_id);
+                }
             }
         }
-        if !requeued.is_empty() {
-            let mut q = self.dirty_queue.lock();
-            q.extend(requeued);
+        if !requeued_low.is_empty() {
+            self.low_dirty_queue.lock().extend(requeued_low);
+        }
+        if !requeued_high.is_empty() {
+            self.high_dirty_queue.lock().extend(requeued_high);
         }
     }
 
-    /// Drains ready dirty tenants into Redis pipeline batches.
+    /// Drains ready dirty tenants for one tier into Redis pipeline batches.
     ///
     /// Tenants whose active L1 slot still has `l2_synced == false` (async `SET_BALANCE_LUA`
-    /// in flight) keep their pending delta and `queued` flag untouched and are returned to
-    /// `dirty_queue` so `ADJUST_LUA` never races ahead of `SET_BALANCE_LUA`.
-    fn drain_dirty_batches(&self) -> (Vec<Vec<FlushedDeltaEntry>>, usize) {
+    /// in flight) keep their pending delta and `queued_*` flag untouched and are returned to
+    /// the tier's dirty queue so `ADJUST_LUA` never races ahead of `SET_BALANCE_LUA`.
+    fn drain_dirty_batches_for_tier(
+        &self,
+        high_tier: bool,
+    ) -> (Vec<Vec<FlushedDeltaEntry>>, usize) {
+        let queue_mutex = if high_tier {
+            &self.high_dirty_queue
+        } else {
+            &self.low_dirty_queue
+        };
         let dirty_ids = {
-            let mut q = self.dirty_queue.lock();
+            let mut q = queue_mutex.lock();
             if q.is_empty() {
                 return (Vec::new(), 0);
             }
@@ -588,7 +663,11 @@ impl BalanceCacheInner {
             let Some(entry) = self.pending_l2_deltas.get(&tenant_id) else {
                 continue;
             };
-            entry.queued.store(false, Ordering::SeqCst);
+            if high_tier {
+                entry.queued_high.store(false, Ordering::SeqCst);
+            } else {
+                entry.queued_low.store(false, Ordering::SeqCst);
+            }
             let delta = entry.delta.swap(0, Ordering::SeqCst);
             if delta == 0 {
                 continue;
@@ -604,14 +683,20 @@ impl BalanceCacheInner {
         }
         let deferred_count = deferred.len();
         if !deferred.is_empty() {
-            let mut q = self.dirty_queue.lock();
-            q.extend(deferred);
+            queue_mutex.lock().extend(deferred);
         }
         let batches = collected
             .chunks(L2_FLUSH_BATCH_SIZE)
             .map(<[FlushedDeltaEntry]>::to_vec)
             .collect();
         (batches, deferred_count)
+    }
+
+    fn drain_dirty_batches(&self) -> (Vec<Vec<FlushedDeltaEntry>>, usize) {
+        let (mut low_batches, low_def) = self.drain_dirty_batches_for_tier(false);
+        let (high_batches, high_def) = self.drain_dirty_batches_for_tier(true);
+        low_batches.extend(high_batches);
+        (low_batches, low_def + high_def)
     }
 
     fn apply_l2_batch_results(
@@ -649,11 +734,11 @@ impl BalanceCacheInner {
         }
     }
 
-    async fn flush_all_pending_to_redis(&self) -> FlushOutcome {
-        if !self.l2.is_connected() {
-            return FlushOutcome::Idle;
-        }
-        let (batches, deferred_count) = self.drain_dirty_batches();
+    async fn flush_batches_to_redis(
+        &self,
+        batches: Vec<Vec<FlushedDeltaEntry>>,
+        deferred_count: usize,
+    ) -> FlushOutcome {
         if batches.is_empty() {
             return if deferred_count > 0 {
                 FlushOutcome::DeferredOnly
@@ -685,6 +770,22 @@ impl BalanceCacheInner {
         } else {
             FlushOutcome::FlushedOk
         }
+    }
+
+    async fn flush_tier_pending_to_redis(&self, high_tier: bool) -> FlushOutcome {
+        if !self.l2.is_connected() {
+            return FlushOutcome::Idle;
+        }
+        let (batches, deferred_count) = self.drain_dirty_batches_for_tier(high_tier);
+        self.flush_batches_to_redis(batches, deferred_count).await
+    }
+
+    async fn flush_all_pending_to_redis(&self) -> FlushOutcome {
+        if !self.l2.is_connected() {
+            return FlushOutcome::Idle;
+        }
+        let (batches, deferred_count) = self.drain_dirty_batches();
+        self.flush_batches_to_redis(batches, deferred_count).await
     }
 
     fn install_l3_slot_inner(&self, tenant_id: Uuid, l3_micros: i64) -> Option<PendingL2Sync> {
@@ -747,7 +848,7 @@ impl BalanceCacheInner {
                             .fetch_max(redis_gen.max(sync.local_gen), Ordering::AcqRel);
                         slot.l2_synced.store(true, Ordering::Release);
                         if self.pending_delta(sync.tenant_id) != 0 {
-                            self.flush_wake_notify.notify_one();
+                            self.l2_sync_done_notify.notify_one();
                         }
                     }
                     return;
@@ -771,7 +872,7 @@ impl BalanceCacheInner {
                 error = ?last_error,
                 "balance precheck async Redis SET failed after retries; evicted L1 slot"
             );
-            self.flush_wake_notify.notify_one();
+            self.l2_sync_done_notify.notify_one();
         }
     }
 
@@ -830,14 +931,19 @@ impl BalancePrecheckCache {
             l3_inflight: DashMap::new(),
             next_l3_slot_id: AtomicU64::new(1),
             pending_l2_deltas: DashMap::new(),
-            dirty_queue: Mutex::new(Vec::new()),
+            low_dirty_queue: Mutex::new(Vec::new()),
+            high_dirty_queue: Mutex::new(Vec::new()),
             tenant_epochs: DashMap::new(),
             next_epoch: AtomicU64::new(1),
             next_l3_gen: AtomicU64::new(1),
             global_min_epoch: AtomicU64::new(0),
             install_lock: Mutex::new(()),
-            flush_wake_notify: Notify::new(),
-            flush_urgent_notify: Notify::new(),
+            low_wake_notify: Notify::new(),
+            high_wake_notify: Notify::new(),
+            low_urgent_notify: Notify::new(),
+            high_urgent_notify: Notify::new(),
+            demote_urgent_notify: Notify::new(),
+            l2_sync_done_notify: Notify::new(),
             redis,
             l2,
             l3_fetcher: RwLock::new(None),
@@ -889,41 +995,126 @@ impl BalancePrecheckCache {
         }
         let weak = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
+            let mut last_low_flush: Option<Instant> = None;
+            let mut last_high_flush: Option<Instant> = None;
+            let mut urgent_low = false;
+            let mut urgent_high = false;
             loop {
                 let Some(inner) = weak.upgrade() else {
                     break;
                 };
-                let has_pending = !inner.dirty_queue.lock().is_empty();
-                if !has_pending {
-                    let wake = inner.flush_wake_notify.notified();
-                    let urgent = inner.flush_urgent_notify.notified();
-                    tokio::select! {
-                        () = wake => {}
-                        () = urgent => {}
-                    }
-                    let urgent_wait = inner.flush_urgent_notify.notified();
-                    let need_window_wait = inner.dirty_queue.lock().len() < L2_FLUSH_BATCH_SIZE;
-                    if need_window_wait {
-                        tokio::select! {
-                            () = tokio::time::sleep(L2_FLUSH_WINDOW) => {}
-                            () = urgent_wait => {}
+                let low_len = inner.low_dirty_queue.lock().len();
+                let high_len = inner.high_dirty_queue.lock().len();
+                let low_ready = low_len > 0
+                    && (urgent_low
+                        || low_len >= L2_FLUSH_BATCH_SIZE
+                        || last_low_flush.is_none_or(|t| t.elapsed() >= L2_FLUSH_WINDOW));
+                let high_ready = high_len > 0
+                    && (urgent_high
+                        || high_len >= L2_FLUSH_BATCH_SIZE
+                        || last_high_flush
+                            .is_none_or(|t| t.elapsed() >= L2_HIGH_TIER_FLUSH_WINDOW));
+
+                if low_ready || high_ready {
+                    let mut had_error = false;
+                    let mut any_deferred = false;
+                    let mut any_flushed = false;
+                    if low_ready {
+                        urgent_low = false;
+                        match inner.flush_tier_pending_to_redis(false).await {
+                            FlushOutcome::FlushedOk => {
+                                last_low_flush = Some(Instant::now());
+                                any_flushed = true;
+                            }
+                            FlushOutcome::FlushedWithError => {
+                                last_low_flush = Some(Instant::now());
+                                had_error = true;
+                            }
+                            FlushOutcome::DeferredOnly => {
+                                any_deferred = true;
+                            }
+                            FlushOutcome::Idle => {}
                         }
                     }
+                    if high_ready {
+                        urgent_high = false;
+                        match inner.flush_tier_pending_to_redis(true).await {
+                            FlushOutcome::FlushedOk => {
+                                last_high_flush = Some(Instant::now());
+                                any_flushed = true;
+                            }
+                            FlushOutcome::FlushedWithError => {
+                                last_high_flush = Some(Instant::now());
+                                had_error = true;
+                            }
+                            FlushOutcome::DeferredOnly => {
+                                any_deferred = true;
+                            }
+                            FlushOutcome::Idle => {}
+                        }
+                    }
+                    if had_error {
+                        tokio::time::sleep(L2_FLUSH_ERROR_BACKOFF).await;
+                    } else if any_deferred && !any_flushed {
+                        tokio::select! {
+                            () = tokio::time::sleep(L2_FLUSH_WINDOW) => {}
+                            () = inner.l2_sync_done_notify.notified() => {}
+                            () = inner.demote_urgent_notify.notified() => { urgent_low = true; }
+                            () = inner.low_urgent_notify.notified() => { urgent_low = true; }
+                            () = inner.high_urgent_notify.notified() => { urgent_high = true; }
+                        }
+                    }
+                    continue;
                 }
+
+                let low_deadline = (low_len > 0)
+                    .then(|| last_low_flush.map(|t| t + L2_FLUSH_WINDOW))
+                    .flatten();
+                let high_deadline = (high_len > 0)
+                    .then(|| last_high_flush.map(|t| t + L2_HIGH_TIER_FLUSH_WINDOW))
+                    .flatten();
+                let next_deadline = match (low_deadline, high_deadline) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                let sleep_dur = next_deadline
+                    .map_or(Duration::ZERO, |dl| dl.saturating_duration_since(Instant::now()));
+                tokio::select! {
+                    () = tokio::time::sleep(sleep_dur), if next_deadline.is_some() => {}
+                    () = inner.low_wake_notify.notified(), if low_len == 0 => {}
+                    () = inner.high_wake_notify.notified(), if high_len == 0 => {}
+                    () = inner.l2_sync_done_notify.notified(), if low_len > 0 || high_len > 0 => {}
+                    () = inner.demote_urgent_notify.notified() => { urgent_low = true; }
+                    () = inner.low_urgent_notify.notified() => { urgent_low = true; }
+                    () = inner.high_urgent_notify.notified() => { urgent_high = true; }
+                }
+            }
+        });
+    }
+
+    /// Flushes all pending low- and high-tier L2 deltas during graceful shutdown within `timeout`.
+    pub async fn flush_on_shutdown(&self, timeout: Duration) {
+        if !self.inner.enabled || !self.inner.l2.is_connected() {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        let _ = tokio::time::timeout(timeout, async move {
+            loop {
                 match inner.flush_all_pending_to_redis().await {
-                    FlushOutcome::FlushedOk | FlushOutcome::Idle => {}
+                    FlushOutcome::FlushedOk | FlushOutcome::Idle => break,
                     FlushOutcome::FlushedWithError => {
                         tokio::time::sleep(L2_FLUSH_ERROR_BACKOFF).await;
                     }
                     FlushOutcome::DeferredOnly => {
                         tokio::select! {
                             () = tokio::time::sleep(L2_FLUSH_WINDOW) => {}
-                            () = inner.flush_wake_notify.notified() => {}
+                            () = inner.l2_sync_done_notify.notified() => {}
                         }
                     }
                 }
             }
-        });
+        })
+        .await;
     }
 
     /// Applies a `{prefix}:billing:bal_inv` Pub/Sub payload.
@@ -941,7 +1132,8 @@ impl BalancePrecheckCache {
                 .global_min_epoch
                 .store(barrier, Ordering::Release);
             self.inner.tenant_epochs.clear();
-            self.inner.dirty_queue.lock().clear();
+            self.inner.low_dirty_queue.lock().clear();
+            self.inner.high_dirty_queue.lock().clear();
             self.inner.pending_l2_deltas.clear();
             self.inner.l1.invalidate_all();
             self.inner.last_l3_fetch.invalidate_all();
@@ -1235,11 +1427,17 @@ impl BalancePrecheckCache {
             }) {
             Ok(prev_micros) => {
                 let new_micros = prev_micros.saturating_sub(debit_micros);
-                if debit_micros > 0 {
-                    self.inner.record_l2_delta_only(tenant_id, -debit_micros);
-                }
                 let was_high = slot.high_tier.load(Ordering::Acquire);
-                if was_high && new_micros < self.inner.high_balance_threshold_micros {
+                let demoting = was_high && new_micros < self.inner.high_balance_threshold_micros;
+                if debit_micros > 0 {
+                    self.inner.record_l2_delta_with_tier(
+                        tenant_id,
+                        -debit_micros,
+                        was_high && !demoting,
+                    );
+                }
+                if demoting {
+                    self.inner.ensure_queued_low(tenant_id);
                     if slot
                         .high_tier
                         .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
@@ -1265,9 +1463,10 @@ impl BalancePrecheckCache {
                                     Ordering::AcqRel,
                                 );
                                 demoted.l2_synced.store(true, Ordering::Release);
-                                self.inner.flush_wake_notify.notify_one();
+                                self.inner.l2_sync_done_notify.notify_one();
                             }
                         }
+                        self.inner.demote_urgent_notify.notify_one();
                     }
                     return L1ReserveOutcome::Allowed {
                         needs_soft_refresh: true,
@@ -1361,7 +1560,7 @@ impl BalancePrecheckCache {
                     effective_micros
                 };
                 if self.inner.pending_delta(tenant_id) != 0 {
-                    self.inner.flush_wake_notify.notify_one();
+                    self.inner.l2_sync_done_notify.notify_one();
                 }
                 let available = micros_to_decimal(effective_micros);
                 debug!(%tenant_id, %available, l3_gen, source = "l2", "balance precheck redis hit");
@@ -1586,7 +1785,7 @@ impl BalancePrecheckCache {
                             .fetch_max(redis_gen.max(sync.local_gen), Ordering::AcqRel);
                         slot.l2_synced.store(true, Ordering::Release);
                         if self.inner.pending_delta(sync.tenant_id) != 0 {
-                            self.inner.flush_wake_notify.notify_one();
+                            self.inner.l2_sync_done_notify.notify_one();
                         }
                     }
                     return;
@@ -1610,7 +1809,7 @@ impl BalancePrecheckCache {
                         {
                             self.inner.l1.invalidate(&sync.tenant_id);
                         }
-                        self.inner.flush_wake_notify.notify_one();
+                        self.inner.l2_sync_done_notify.notify_one();
                     }
                     return;
                 }
@@ -1636,7 +1835,7 @@ impl BalancePrecheckCache {
                 error = ?last_error,
                 "balance idle keepalive Redis SET NX failed after retries; evicted L1 slot"
             );
-            self.inner.flush_wake_notify.notify_one();
+            self.inner.l2_sync_done_notify.notify_one();
         }
     }
 
@@ -1825,6 +2024,8 @@ mod tests {
         entries: HashMap<String, (i64, u64, usize)>,
         set_calls: usize,
         set_nx_calls: usize,
+        adjust_batch_calls: usize,
+        adjust_item_calls: usize,
         get_gate_used: bool,
         fail_next_sets: usize,
         always_fail_set: bool,
@@ -1906,6 +2107,11 @@ mod tests {
 
         fn set_nx_calls(&self) -> usize {
             self.state.lock().set_nx_calls
+        }
+
+        fn adjust_counts(&self) -> (usize, usize) {
+            let st = self.state.lock();
+            (st.adjust_batch_calls, st.adjust_item_calls)
         }
 
         fn set_fail_next(&self, count: usize) {
@@ -2019,6 +2225,8 @@ mod tests {
             let state = Arc::clone(&self.state);
             Box::pin(async move {
                 let mut st = state.lock();
+                st.adjust_batch_calls += 1;
+                st.adjust_item_calls += keys_and_args.len();
                 let mut results = Vec::with_capacity(keys_and_args.len());
                 for (key, delta, slot_gen) in keys_and_args {
                     if let Some((cur_micros, cur_gen, ttl)) = st.entries.get(&key).copied() {
@@ -2785,5 +2993,97 @@ mod tests {
             .get_entry(&cache_b.inner.redis_key(tenant_b))
             .expect("l2 aligned");
         assert_eq!(l2_b_micros, decimal_to_micros(Decimal::from(750)));
+    }
+
+    #[tokio::test]
+    async fn dual_tier_queues_throttle_high_tier_isolate_low_tier_and_demote_or_shutdown_flushes() {
+        let l2 = ArcMockL2Backend::new();
+        let cache = mock_l2_cache(
+            Arc::clone(&l2),
+            &BalanceCacheConfig::default(),
+            [Duration::from_millis(5); 3],
+            (0, 0),
+        );
+        let high_still = Uuid::now_v7();
+        let high_demote = Uuid::now_v7();
+        let low_tenant = Uuid::now_v7();
+
+        cache.put_available(high_still, Decimal::from(1_000));
+        cache.put_available(high_demote, Decimal::from(515));
+        cache.put_available(low_tenant, Decimal::from(100));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let est_small = Decimal::from(1);
+        let req_small = required_available(est_small);
+
+        // First high-tier reserve executes initial flush and starts the 250ms high-tier window.
+        assert!(matches!(
+            cache.try_reserve_l1(high_still, req_small, est_small),
+            L1ReserveOutcome::Allowed { .. }
+        ));
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let (batches_after_first, _) = l2.adjust_counts();
+        assert_eq!(batches_after_first, 1);
+
+        // Continuous high-tier reserves stay buffered across 100ms (< 250ms), while low-tier flushes at 25ms
+        // WITHOUT prematurely flushing high-tier deltas.
+        for _ in 0..10 {
+            assert!(matches!(
+                cache.try_reserve_l1(high_still, req_small, est_small),
+                L1ReserveOutcome::Allowed { .. }
+            ));
+        }
+        assert!(matches!(
+            cache.try_reserve_l1(high_demote, Decimal::from(11), Decimal::from(10)),
+            L1ReserveOutcome::Allowed { .. }
+        ));
+        assert!(matches!(
+            cache.try_reserve_l1(low_tenant, req_small, est_small),
+            L1ReserveOutcome::Allowed { .. }
+        ));
+        tokio::time::sleep(Duration::from_millis(45)).await;
+        assert_eq!(
+            cache.inner.pending_delta(low_tenant),
+            0,
+            "low-tier delta must flush within 25ms window"
+        );
+        assert_eq!(
+            cache.inner.pending_delta(high_still),
+            -10_000_000,
+            "high-tier delta must remain throttled inside 250ms window despite low-tier wake"
+        );
+        assert_eq!(cache.inner.pending_delta(high_demote), -10_000_000);
+
+        // Crossing below 500 yuan demotes `high_demote` (505 -> 495) and triggers urgent flush immediately
+        // while `high_still` stays buffered in the high-tier queue.
+        assert_eq!(
+            cache.try_reserve_l1(high_demote, Decimal::from(11), Decimal::from(10)),
+            L1ReserveOutcome::Allowed {
+                needs_soft_refresh: true
+            }
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(
+            cache.inner.pending_delta(high_demote),
+            0,
+            "demotion below threshold must flush urgently without waiting 250ms"
+        );
+        let (demote_l2, _, _) = l2
+            .get_entry(&cache.inner.redis_key(high_demote))
+            .expect("demoted l2");
+        assert_eq!(micros_to_decimal(demote_l2), Decimal::from(495));
+        assert_eq!(
+            cache.inner.pending_delta(high_still),
+            -10_000_000,
+            "demotion flush of another tenant must not flush remaining high-tier queue"
+        );
+
+        // Graceful shutdown flush immediately writes remaining high-tier pending deltas.
+        cache.flush_on_shutdown(Duration::from_secs(1)).await;
+        assert_eq!(cache.inner.pending_delta(high_still), 0);
+        let (high_l2, _, _) = l2
+            .get_entry(&cache.inner.redis_key(high_still))
+            .expect("high_still l2");
+        assert_eq!(micros_to_decimal(high_l2), Decimal::from(989));
     }
 }

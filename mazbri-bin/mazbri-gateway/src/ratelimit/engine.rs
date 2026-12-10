@@ -92,7 +92,7 @@ struct BucketQuota {
 #[derive(Debug, Clone)]
 pub struct LocalRateLimitInput {
     pub tenant_id: Uuid,
-    pub product_id: Option<String>,
+    pub product_id: Option<Arc<str>>,
     pub api_endpoint: String,
     pub client_ip: String,
     /// Estimated request body bytes (e.g. Content-Length). `0` skips ingress bandwidth pre-debit.
@@ -328,7 +328,7 @@ impl LocalRateLimitEngine {
             gateway_id: self.gateway_id.to_string(),
             tenant_id: input.tenant_id.to_string(),
             policy_version: rec.policy_version,
-            product_id: input.product_id.clone().unwrap_or_default(),
+            product_id: input.product_id.as_deref().unwrap_or_default().to_string(),
             api_endpoint: input.api_endpoint.clone(),
             client_ip: Some(input.client_ip.clone()),
             window_start_unix: chrono::Utc::now().timestamp(),
@@ -741,7 +741,7 @@ impl LocalRateLimitEngine {
                     gateway_id: self.gateway_id.to_string(),
                     tenant_id: input.tenant_id.to_string(),
                     policy_version: snapshot.version,
-                    product_id: input.product_id.clone().unwrap_or_default(),
+                    product_id: input.product_id.as_deref().unwrap_or_default().to_string(),
                     api_endpoint: input.api_endpoint.clone(),
                     client_ip: Some(input.client_ip.clone()),
                     window_start_unix: chrono::Utc::now().timestamp(),
@@ -1275,7 +1275,7 @@ mod tests {
         }]);
         let inp = LocalRateLimitInput {
             tenant_id: tenant,
-            product_id: Some("p1".to_string()),
+            product_id: Some("p1".into()),
             api_endpoint: "/v1/pay".to_string(),
             client_ip: "198.51.100.1".to_string(),
             request_bytes: 0,
@@ -1329,7 +1329,7 @@ mod tests {
         }]);
         let inp2 = LocalRateLimitInput {
             tenant_id: tenant2,
-            product_id: Some("p1".to_string()),
+            product_id: Some("p1".into()),
             api_endpoint: "/v1/pay".to_string(),
             client_ip: "198.51.100.2".to_string(),
             request_bytes: 0,

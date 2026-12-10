@@ -1608,49 +1608,45 @@ pub(crate) async fn record_usage_and_charge(
     })
 }
 
-/// One micro-batch ledger entry grouped by `(batch transaction, product_id)` with closed balance chain.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PlannedLedgerGroup<'a> {
-    pub product_id: &'a str,
+/// Single per-batch ledger entry (1:1 with batch `transactions` row, `product_id = NULL`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlannedBatchLedgerRow {
     pub item_count: i32,
     pub amount: Decimal,
     pub balance_before: Decimal,
     pub balance_after: Decimal,
 }
 
-/// Group positive charges by ascending `product_id` and walk a contiguous balance cursor.
-pub(crate) fn plan_microbatch_ledger_rows<'a>(
+/// Aggregate all positive charges in a tenant micro-batch into one `CHARGE` ledger entry.
+pub(crate) fn plan_microbatch_ledger_rows(
     balance_before_batch: Decimal,
-    items: &[(&'a str, Decimal)],
-) -> (Vec<PlannedLedgerGroup<'a>>, Decimal) {
-    let mut by_product: BTreeMap<&'a str, (i32, Decimal)> = BTreeMap::new();
-    for &(product_id, amount) in items {
+    items: &[(&str, Decimal)],
+) -> (Option<PlannedBatchLedgerRow>, Decimal) {
+    let mut item_count = 0i32;
+    let mut total_amount = Decimal::ZERO;
+    for &(_product_id, amount) in items {
         if amount <= Decimal::ZERO {
             continue;
         }
-        let entry = by_product
-            .entry(product_id)
-            .or_insert((0i32, Decimal::ZERO));
-        entry.0 = entry.0.saturating_add(1);
-        entry.1 += amount;
+        item_count = item_count.saturating_add(1);
+        total_amount += amount;
     }
-    let mut cursor = balance_before_batch;
-    let mut out = Vec::with_capacity(by_product.len());
-    for (product_id, (item_count, amount)) in by_product {
-        let balance_before = cursor;
-        cursor -= amount;
-        out.push(PlannedLedgerGroup {
-            product_id,
+    if item_count == 0 {
+        return (None, balance_before_batch);
+    }
+    let balance_after = balance_before_batch - total_amount;
+    (
+        Some(PlannedBatchLedgerRow {
             item_count,
-            amount,
-            balance_before,
-            balance_after: cursor,
-        });
-    }
-    (out, cursor)
+            amount: total_amount,
+            balance_before: balance_before_batch,
+            balance_after,
+        }),
+        balance_after,
+    )
 }
 
-/// Set-based INSERT of 1 batch-level `transactions` row + per-product micro-batch `ledger_entries` rows.
+/// Inserts 1 batch-level `transactions` row + 1 matching `ledger_entries` `CHARGE` row (`product_id = NULL`).
 async fn insert_batch_charge_rows(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -1666,15 +1662,17 @@ async fn insert_batch_charge_rows(
         .iter()
         .map(|row| (row.product_id.as_deref().unwrap_or(""), row.billable_amount))
         .collect();
-    let (groups, cursor) = plan_microbatch_ledger_rows(balance_before_batch, &product_amounts);
+    let (maybe_row, cursor) = plan_microbatch_ledger_rows(balance_before_batch, &product_amounts);
     if cursor != balance_after_final {
         return Err(CoreError::Validation(format!(
             "batch balance cursor mismatch: cursor {cursor} != db {balance_after_final}"
         )));
     }
+    let Some(ledger_row) = maybe_row else {
+        return Ok(None);
+    };
 
     let batch_tx_id = Uuid::now_v7();
-    let total_amount: Decimal = positive_rows.iter().map(|r| r.billable_amount).sum();
     let batch_desc = format!("Batch charge ({} items)", positive_rows.len());
     let batch_ref_id = first.id.to_string();
 
@@ -1688,7 +1686,7 @@ async fn insert_batch_charge_rows(
     .bind(batch_tx_id)
     .bind(tenant_id)
     .bind(account_id)
-    .bind(total_amount)
+    .bind(ledger_row.amount)
     .bind(balance_before_batch)
     .bind(balance_after_final)
     .bind(&batch_ref_id)
@@ -1697,28 +1695,18 @@ async fn insert_batch_charge_rows(
     .await
     .map_err(PgBillingRepository::map_error)?;
 
-    let product_ids: Vec<&str> = groups.iter().map(|g| g.product_id).collect();
-    let item_counts: Vec<i32> = groups.iter().map(|g| g.item_count).collect();
-    let amounts: Vec<Decimal> = groups.iter().map(|g| g.amount).collect();
-    let befores: Vec<Decimal> = groups.iter().map(|g| g.balance_before).collect();
-    let afters: Vec<Decimal> = groups.iter().map(|g| g.balance_after).collect();
-
     sqlx::query(
         r"INSERT INTO mazbri_billing.ledger_entries
            (tenant_id, interaction_event_id, transaction_id, product_id, item_count,
             entry_type, amount, direction, balance_before, balance_after, description)
-           SELECT $1, NULL, $2, u.product_id, u.item_count,
-                  'CHARGE', u.amount, 'DEBIT', u.bb, u.ba, NULL
-           FROM UNNEST($3::varchar[], $4::int4[], $5::numeric[], $6::numeric[], $7::numeric[])
-                AS u(product_id, item_count, amount, bb, ba)",
+           VALUES ($1, NULL, $2, NULL, $3, 'CHARGE', $4, 'DEBIT', $5, $6, NULL)",
     )
     .bind(tenant_id)
     .bind(batch_tx_id)
-    .bind(&product_ids)
-    .bind(&item_counts)
-    .bind(&amounts)
-    .bind(&befores)
-    .bind(&afters)
+    .bind(ledger_row.item_count)
+    .bind(ledger_row.amount)
+    .bind(ledger_row.balance_before)
+    .bind(ledger_row.balance_after)
     .execute(&mut **tx)
     .await
     .map_err(PgBillingRepository::map_error)?;
@@ -1814,26 +1802,25 @@ mod batch_plan_tests {
     }
 
     #[test]
-    fn cursor_groups_by_product_and_skips_zero() {
+    fn cursor_aggregates_batch_into_single_row_and_skips_zero() {
         let items = [
             ("P-B", d("0.002")),
             ("P-A", d("0")),
             ("P-A", d("0.001")),
             ("P-B", d("0.003")),
         ];
-        let (groups, cursor) = plan_microbatch_ledger_rows(d("10"), &items);
+        let (maybe_row, cursor) = plan_microbatch_ledger_rows(d("10"), &items);
         assert_eq!(cursor, d("9.994"));
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].product_id, "P-A");
-        assert_eq!(groups[0].item_count, 1);
-        assert_eq!(groups[0].amount, d("0.001"));
-        assert_eq!(groups[0].balance_before, d("10"));
-        assert_eq!(groups[0].balance_after, d("9.999"));
-        assert_eq!(groups[1].product_id, "P-B");
-        assert_eq!(groups[1].item_count, 2);
-        assert_eq!(groups[1].amount, d("0.005"));
-        assert_eq!(groups[1].balance_before, d("9.999"));
-        assert_eq!(groups[1].balance_after, d("9.994"));
+        let row = maybe_row.expect("single aggregated batch ledger row");
+        assert_eq!(row.item_count, 3);
+        assert_eq!(row.amount, d("0.006"));
+        assert_eq!(row.balance_before, d("10"));
+        assert_eq!(row.balance_after, d("9.994"));
+
+        let (empty_row, unchanged_cursor) =
+            plan_microbatch_ledger_rows(d("10"), &[("P-A", d("0"))]);
+        assert!(empty_row.is_none());
+        assert_eq!(unchanged_cursor, d("10"));
     }
 
     #[test]
@@ -1842,11 +1829,12 @@ mod batch_plan_tests {
         let items: Vec<(&str, Decimal)> = (0..500)
             .map(|i| (products[i % products.len()].as_str(), d("0.000040")))
             .collect();
-        let (groups, cursor) = plan_microbatch_ledger_rows(d("100.000123"), &items);
-        assert_eq!(groups.len(), 50);
-        for w in groups.windows(2) {
-            assert_eq!(w[0].balance_after, w[1].balance_before);
-        }
+        let (maybe_row, cursor) = plan_microbatch_ledger_rows(d("100.000123"), &items);
+        let row = maybe_row.expect("single batch row across 50 products");
+        assert_eq!(row.item_count, 500);
+        assert_eq!(row.amount, d("0.020000"));
+        assert_eq!(row.balance_before, d("100.000123"));
+        assert_eq!(row.balance_after, d("99.980123"));
         assert_eq!(cursor, d("99.980123"));
     }
 

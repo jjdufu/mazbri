@@ -1,30 +1,123 @@
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
-use std::borrow::ToOwned;
+use std::borrow::{Cow, ToOwned};
 use std::collections::HashMap;
 use std::process;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tracing::info;
 use uuid::Uuid;
 
+pub mod serde_arc_str {
+    use serde::{Deserializer, Serializer};
+    use std::fmt;
+    use std::sync::{Arc, OnceLock};
+
+    static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
+
+    #[must_use]
+    pub fn empty() -> Arc<str> {
+        Arc::clone(EMPTY.get_or_init(|| Arc::from("")))
+    }
+
+    #[must_use]
+    pub fn is_empty(value: &Arc<str>) -> bool {
+        value.is_empty()
+    }
+
+    /// # Errors
+    ///
+    /// Returns serializer error on failure.
+    pub fn serialize<S: Serializer>(value: &Arc<str>, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value)
+    }
+
+    /// # Errors
+    ///
+    /// Returns deserializer error when the input is not a string.
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<str>, D::Error> {
+        struct ArcStrVisitor;
+        impl serde::de::Visitor<'_> for ArcStrVisitor {
+            type Value = Arc<str>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a UTF-8 string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                if v.is_empty() {
+                    Ok(empty())
+                } else {
+                    Ok(Arc::from(v))
+                }
+            }
+        }
+        deserializer.deserialize_str(ArcStrVisitor)
+    }
+
+    pub mod option {
+        use super::{Arc, Deserializer, Serializer};
+        use serde::Deserialize;
+
+        /// # Errors
+        ///
+        /// Returns serializer error on failure.
+        pub fn serialize<S: Serializer>(
+            value: &Option<Arc<str>>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            match value {
+                Some(v) => serializer.serialize_some(v.as_ref()),
+                None => serializer.serialize_none(),
+            }
+        }
+
+        /// # Errors
+        ///
+        /// Returns deserializer error when the input is neither null nor a string.
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<Arc<str>>, D::Error> {
+            #[derive(Deserialize)]
+            struct Wrap(#[serde(with = "crate::serde_arc_str")] Arc<str>);
+            Ok(Option::<Wrap>::deserialize(deserializer)?.map(|w| w.0))
+        }
+    }
+}
+
+fn is_empty_or_zero_cost(value: &str) -> bool {
+    value.is_empty() || value == "0"
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AccessRouteFields {
-    pub tenant_id: Option<String>,
-    pub tenant_code: Option<String>,
-    pub product_id: Option<String>,
-    pub supplier_id: Option<String>,
-    pub supplier_code: Option<String>,
-    pub channel_id: Option<String>,
-    pub channel_code: Option<String>,
+    #[serde(default, with = "serde_arc_str::option")]
+    pub tenant_id: Option<Arc<str>>,
+    #[serde(default, with = "serde_arc_str::option")]
+    pub tenant_code: Option<Arc<str>>,
+    #[serde(default, with = "serde_arc_str::option")]
+    pub product_id: Option<Arc<str>>,
+    #[serde(default, with = "serde_arc_str::option")]
+    pub supplier_id: Option<Arc<str>>,
+    #[serde(default, with = "serde_arc_str::option")]
+    pub supplier_code: Option<Arc<str>>,
+    #[serde(default, with = "serde_arc_str::option")]
+    pub channel_id: Option<Arc<str>>,
+    #[serde(default, with = "serde_arc_str::option")]
+    pub channel_code: Option<Arc<str>>,
     pub attempt_order: Option<u32>,
     /// 调用方 API Key ID（网关取自 JWT claim `api_key_id`）；无调用方上下文时为 `None`。
-    pub api_key_id: Option<String>,
+    #[serde(default, with = "serde_arc_str::option")]
+    pub api_key_id: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AccessHttpFields {
     pub method: String,
-    pub protocol: String,
+    pub protocol: Cow<'static, str>,
     pub host_header: Option<String>,
     pub path: String,
     pub route_template: String,
@@ -61,22 +154,22 @@ pub struct AccessNetworkFields {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AccessOutcomeFields {
     pub error_code: String,
-    pub error_stage: String,
-    pub response_flags: String,
+    pub error_stage: Cow<'static, str>,
+    pub response_flags: Cow<'static, str>,
     /// 错误来源：`client` | `gateway` | `upstream`；成功为空。见 [`classify_outcome`]。
-    pub error_source: String,
+    pub error_source: Cow<'static, str>,
     /// 与 metrics `result` 对齐：ok | timeout | `upstream_error` | ssrf | …
     #[serde(default)]
-    pub error_class: String,
+    pub error_class: Cow<'static, str>,
 }
 
 /// 上游模式与契约（G-06）：与业务 channel 分离。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AccessUpstreamMetaFields {
     /// transparent | microservice | unknown
-    pub upstream_mode: String,
+    pub upstream_mode: Cow<'static, str>,
     /// 契约 ID（见 gateway `upstream_contract::known_contract_ids`）
-    pub contract_id: String,
+    pub contract_id: Cow<'static, str>,
 }
 
 /// Billing correlation (L3 reconciliation): the usage event this request produced.
@@ -96,97 +189,193 @@ pub struct AccessBillingFields {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccessLogEvent {
-    pub message: String,
-    pub service: String,
-    pub host: String,
-    pub instance_id: String,
-    pub request_id: String,
+    pub message: Cow<'static, str>,
+    pub service: Cow<'static, str>,
+    pub host: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub instance_id: Cow<'static, str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub request_id: Arc<str>,
     /// 客户传入但不合规（非 `[A-Za-z0-9._-]{1,128}`）而被替换的原始 `X-Request-Id`（截断）；合规或未传时为空。
-    pub client_request_id: String,
-    pub trace_id: String,
-    pub span_id: String,
-    pub parent_span_id: String,
-    pub tenant_id: String,
-    pub tenant_code: String,
-    pub product_id: String,
-    pub supplier_id: String,
-    pub supplier_code: String,
-    pub channel_id: String,
-    pub channel_code: String,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub client_request_id: Arc<str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub trace_id: Arc<str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub span_id: Arc<str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub parent_span_id: Arc<str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub tenant_id: Arc<str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub tenant_code: Arc<str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub product_id: Arc<str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub supplier_id: Arc<str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub supplier_code: Arc<str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub channel_id: Arc<str>,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub channel_code: Arc<str>,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub attempt_order: u32,
-    pub api_key_id: String,
+    #[serde(
+        default = "serde_arc_str::empty",
+        with = "serde_arc_str",
+        skip_serializing_if = "serde_arc_str::is_empty"
+    )]
+    pub api_key_id: Arc<str>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub method: String,
-    pub protocol: String,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub protocol: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host_header: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub route_template: String,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub status_code: u16,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub duration_us: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub upstream_host: String,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub upstream_status_code: u16,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub upstream_service_time_us: u64,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub dependency_wait_us: u64,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub internal_us: u64,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub post_response_us: u64,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub request_bytes: u64,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub response_bytes: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client_ip: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub xff: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub user_agent: String,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub cache_hit: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub fallback_used: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub retry_count: u32,
     /// 逗号分隔，长度（项数）等于 `retry_count`。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub retry_reasons: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub upstream_request_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error_code: String,
-    pub error_stage: String,
-    pub response_flags: String,
-    pub error_source: String,
-    pub upstream_mode: String,
-    pub contract_id: String,
-    pub error_class: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub error_stage: Cow<'static, str>,
+    pub response_flags: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub error_source: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub upstream_mode: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub contract_id: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub error_class: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub event_id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub billable: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub price: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub billing_code: i16,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_empty_or_zero_cost")]
     pub cost: String,
 }
 
 impl AccessLogEvent {
     #[must_use]
-    pub fn builder(service: impl Into<String>) -> AccessLogEventBuilder {
+    pub fn builder(service: impl Into<Cow<'static, str>>) -> AccessLogEventBuilder {
         AccessLogEventBuilder::new(service)
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct AccessLogEventBuilder {
-    message: String,
-    service: String,
-    host: String,
-    instance_id: String,
-    request_id: String,
-    client_request_id: String,
-    trace_id: String,
-    span_id: String,
-    parent_span_id: String,
-    tenant_id: Option<String>,
-    tenant_code: Option<String>,
-    product_id: Option<String>,
-    supplier_id: Option<String>,
-    supplier_code: Option<String>,
-    channel_id: Option<String>,
-    channel_code: Option<String>,
+    message: Cow<'static, str>,
+    service: Cow<'static, str>,
+    host: Cow<'static, str>,
+    instance_id: Cow<'static, str>,
+    request_id: Arc<str>,
+    client_request_id: Arc<str>,
+    trace_id: Arc<str>,
+    span_id: Arc<str>,
+    parent_span_id: Arc<str>,
+    tenant_id: Option<Arc<str>>,
+    tenant_code: Option<Arc<str>>,
+    product_id: Option<Arc<str>>,
+    supplier_id: Option<Arc<str>>,
+    supplier_code: Option<Arc<str>>,
+    channel_id: Option<Arc<str>>,
+    channel_code: Option<Arc<str>>,
     attempt_order: Option<u32>,
-    api_key_id: Option<String>,
+    api_key_id: Option<Arc<str>>,
     method: String,
-    protocol: String,
+    protocol: Cow<'static, str>,
     host_header: Option<String>,
     path: String,
     route_template: String,
@@ -208,30 +397,30 @@ pub struct AccessLogEventBuilder {
     retry_reasons: Vec<String>,
     upstream_request_id: Option<String>,
     error_code: String,
-    error_stage: String,
-    response_flags: String,
-    error_source: String,
-    upstream_mode: String,
-    contract_id: String,
-    error_class: String,
+    error_stage: Cow<'static, str>,
+    response_flags: Cow<'static, str>,
+    error_source: Cow<'static, str>,
+    upstream_mode: Cow<'static, str>,
+    contract_id: Cow<'static, str>,
+    error_class: Cow<'static, str>,
     billing: AccessBillingFields,
 }
 
 impl AccessLogEventBuilder {
     #[must_use]
-    pub fn new(service: impl Into<String>) -> Self {
+    pub fn new(service: impl Into<Cow<'static, str>>) -> Self {
         let service = service.into();
-        let context = current_request_trace().unwrap_or_else(TraceContext::current);
+        let empty = serde_arc_str::empty();
         Self {
-            message: "request_completed".to_string(),
+            message: Cow::Borrowed("request_completed"),
             service,
-            host: resolve_host(),
-            instance_id: resolve_instance_id(),
-            request_id: context.request_id.to_string(),
-            client_request_id: context.client_request_id.to_string(),
-            trace_id: context.trace_id.to_string(),
-            span_id: context.span_id.to_string(),
-            parent_span_id: context.parent_span_id.to_string(),
+            host: Cow::Borrowed(cached_host()),
+            instance_id: Cow::Borrowed(cached_instance_id()),
+            request_id: Arc::clone(&empty),
+            client_request_id: Arc::clone(&empty),
+            trace_id: Arc::clone(&empty),
+            span_id: Arc::clone(&empty),
+            parent_span_id: empty,
             tenant_id: None,
             tenant_code: None,
             product_id: None,
@@ -242,7 +431,7 @@ impl AccessLogEventBuilder {
             attempt_order: None,
             api_key_id: None,
             method: String::new(),
-            protocol: String::new(),
+            protocol: Cow::Borrowed(""),
             host_header: None,
             path: String::new(),
             route_template: String::new(),
@@ -264,29 +453,29 @@ impl AccessLogEventBuilder {
             retry_reasons: Vec::new(),
             upstream_request_id: None,
             error_code: String::new(),
-            error_stage: String::new(),
-            response_flags: "-".to_string(),
-            error_source: String::new(),
-            upstream_mode: String::new(),
-            contract_id: String::new(),
-            error_class: String::new(),
+            error_stage: Cow::Borrowed(""),
+            response_flags: Cow::Borrowed("-"),
+            error_source: Cow::Borrowed(""),
+            upstream_mode: Cow::Borrowed(""),
+            contract_id: Cow::Borrowed(""),
+            error_class: Cow::Borrowed(""),
             billing: AccessBillingFields::default(),
         }
     }
 
     #[must_use]
-    pub fn message(mut self, message: impl Into<String>) -> Self {
+    pub fn message(mut self, message: impl Into<Cow<'static, str>>) -> Self {
         self.message = message.into();
         self
     }
 
     #[must_use]
     pub fn trace_context(mut self, context: &TraceContext) -> Self {
-        self.request_id = context.request_id.to_string();
-        self.client_request_id = context.client_request_id.to_string();
-        self.trace_id = context.trace_id.to_string();
-        self.span_id = context.span_id.to_string();
-        self.parent_span_id = context.parent_span_id.to_string();
+        self.request_id = Arc::clone(&context.request_id);
+        self.client_request_id = Arc::clone(&context.client_request_id);
+        self.trace_id = Arc::clone(&context.trace_id);
+        self.span_id = Arc::clone(&context.span_id);
+        self.parent_span_id = Arc::clone(&context.parent_span_id);
         self
     }
 
@@ -368,25 +557,39 @@ impl AccessLogEventBuilder {
 
     #[must_use]
     pub fn build(self) -> AccessLogEvent {
+        let mut request_id = self.request_id;
+        let mut client_request_id = self.client_request_id;
+        let mut trace_id = self.trace_id;
+        let mut span_id = self.span_id;
+        let mut parent_span_id = self.parent_span_id;
+        if request_id.is_empty() && trace_id.is_empty() && span_id.is_empty() {
+            let context = current_request_trace().unwrap_or_else(TraceContext::current);
+            request_id = context.request_id;
+            client_request_id = context.client_request_id;
+            trace_id = context.trace_id;
+            span_id = context.span_id;
+            parent_span_id = context.parent_span_id;
+        }
+        let empty = serde_arc_str::empty;
         AccessLogEvent {
             message: self.message,
             service: self.service,
             host: self.host,
             instance_id: self.instance_id,
-            request_id: self.request_id,
-            client_request_id: self.client_request_id,
-            trace_id: self.trace_id,
-            span_id: self.span_id,
-            parent_span_id: self.parent_span_id,
-            tenant_id: self.tenant_id.unwrap_or_default(),
-            tenant_code: self.tenant_code.unwrap_or_default(),
-            product_id: self.product_id.unwrap_or_default(),
-            supplier_id: self.supplier_id.unwrap_or_default(),
-            supplier_code: self.supplier_code.unwrap_or_default(),
-            channel_id: self.channel_id.unwrap_or_default(),
-            channel_code: self.channel_code.unwrap_or_default(),
+            request_id,
+            client_request_id,
+            trace_id,
+            span_id,
+            parent_span_id,
+            tenant_id: self.tenant_id.unwrap_or_else(empty),
+            tenant_code: self.tenant_code.unwrap_or_else(empty),
+            product_id: self.product_id.unwrap_or_else(empty),
+            supplier_id: self.supplier_id.unwrap_or_else(empty),
+            supplier_code: self.supplier_code.unwrap_or_else(empty),
+            channel_id: self.channel_id.unwrap_or_else(empty),
+            channel_code: self.channel_code.unwrap_or_else(empty),
             attempt_order: self.attempt_order.unwrap_or_default(),
-            api_key_id: self.api_key_id.unwrap_or_default(),
+            api_key_id: self.api_key_id.unwrap_or_else(empty),
             method: self.method,
             protocol: self.protocol,
             host_header: self.host_header.unwrap_or_default(),
@@ -408,7 +611,11 @@ impl AccessLogEventBuilder {
             cache_hit: self.cache_hit,
             fallback_used: self.fallback_used,
             retry_count: u32::try_from(self.retry_reasons.len()).unwrap_or(u32::MAX),
-            retry_reasons: self.retry_reasons.join(","),
+            retry_reasons: if self.retry_reasons.is_empty() {
+                String::new()
+            } else {
+                self.retry_reasons.join(",")
+            },
             upstream_request_id: self.upstream_request_id.unwrap_or_default(),
             error_code: self.error_code,
             error_stage: self.error_stage,
@@ -799,147 +1006,35 @@ pub fn classify_outcome(error_code: &str, stage: &str, status_code: u16) -> Outc
     }
 }
 
+pub const RAW_ACCESS_JSON_FIELD: &str = "__raw_access_json";
+
 pub fn emit_access_log(target: &str, event: &AccessLogEvent) {
+    let Ok(payload) = serde_json::to_string(event) else {
+        return;
+    };
     match target {
-        "gateway.access" => emit_access_log_gateway(event),
-        "billing.access" => emit_access_log_billing(event),
+        "gateway.access" => {
+            info!(target: "gateway.access", __raw_access_json = payload.as_str());
+        }
+        "billing.access" => {
+            info!(target: "billing.access", __raw_access_json = payload.as_str());
+        }
         // transparent / 免代码出站：与 bootstrap log_routes include_targets 对齐
-        "mazbri-bypass.access" | "bypass.access" => emit_access_log_bypass(event),
-        _ => emit_access_log_generic(target, event),
+        "mazbri-bypass.access" | "bypass.access" => {
+            info!(target: "mazbri-bypass.access", __raw_access_json = payload.as_str());
+        }
+        _ => info!(target: "access", log_target = %target, "{}", payload),
     }
 }
 
-macro_rules! emit_access_log_for_target {
-    ($target:literal, $event:ident) => {
-        info!(
-            target: $target,
-            message = %$event.message,
-            service = %$event.service,
-            host = %$event.host,
-            instance_id = %$event.instance_id,
-            request_id = %$event.request_id,
-            client_request_id = %$event.client_request_id,
-            trace_id = %$event.trace_id,
-            span_id = %$event.span_id,
-            parent_span_id = %$event.parent_span_id,
-            tenant_id = %$event.tenant_id,
-            tenant_code = %$event.tenant_code,
-            product_id = %$event.product_id,
-            supplier_id = %$event.supplier_id,
-            supplier_code = %$event.supplier_code,
-            channel_id = %$event.channel_id,
-            channel_code = %$event.channel_code,
-            attempt_order = $event.attempt_order,
-            api_key_id = %$event.api_key_id,
-            method = %$event.method,
-            protocol = %$event.protocol,
-            host_header = %$event.host_header,
-            path = %$event.path,
-            route_template = %$event.route_template,
-            status_code = $event.status_code,
-            duration_us = $event.duration_us,
-            upstream_host = %$event.upstream_host,
-            upstream_status_code = $event.upstream_status_code,
-            upstream_service_time_us = $event.upstream_service_time_us,
-            dependency_wait_us = $event.dependency_wait_us,
-            internal_us = $event.internal_us,
-            post_response_us = $event.post_response_us,
-            request_bytes = $event.request_bytes,
-            response_bytes = $event.response_bytes,
-            client_ip = %$event.client_ip,
-            xff = %$event.xff,
-            user_agent = %$event.user_agent,
-            cache_hit = $event.cache_hit,
-            fallback_used = $event.fallback_used,
-            retry_count = $event.retry_count,
-            retry_reasons = %$event.retry_reasons,
-            upstream_request_id = %$event.upstream_request_id,
-            error_code = %$event.error_code,
-            error_stage = %$event.error_stage,
-            response_flags = %$event.response_flags,
-            error_source = %$event.error_source,
-            upstream_mode = %$event.upstream_mode,
-            contract_id = %$event.contract_id,
-            error_class = %$event.error_class,
-            event_id = %$event.event_id,
-            billable = $event.billable,
-            price = %$event.price,
-            billing_code = $event.billing_code,
-            cost = %$event.cost,
-        );
-    };
+fn cached_host() -> &'static str {
+    static HOST: OnceLock<String> = OnceLock::new();
+    HOST.get_or_init(resolve_host).as_str()
 }
 
-fn emit_access_log_gateway(event: &AccessLogEvent) {
-    emit_access_log_for_target!("gateway.access", event);
-}
-
-fn emit_access_log_billing(event: &AccessLogEvent) {
-    emit_access_log_for_target!("billing.access", event);
-}
-
-fn emit_access_log_bypass(event: &AccessLogEvent) {
-    emit_access_log_for_target!("mazbri-bypass.access", event);
-}
-
-fn emit_access_log_generic(target: &str, event: &AccessLogEvent) {
-    info!(
-        target: "access",
-        log_target = %target,
-        message = %event.message,
-        service = %event.service,
-        host = %event.host,
-        instance_id = %event.instance_id,
-        request_id = %event.request_id,
-        client_request_id = %event.client_request_id,
-        trace_id = %event.trace_id,
-        span_id = %event.span_id,
-        parent_span_id = %event.parent_span_id,
-        tenant_id = %event.tenant_id,
-        tenant_code = %event.tenant_code,
-        product_id = %event.product_id,
-        supplier_id = %event.supplier_id,
-        supplier_code = %event.supplier_code,
-        channel_id = %event.channel_id,
-        channel_code = %event.channel_code,
-        attempt_order = event.attempt_order,
-        api_key_id = %event.api_key_id,
-        method = %event.method,
-        protocol = %event.protocol,
-        host_header = %event.host_header,
-        path = %event.path,
-        route_template = %event.route_template,
-        status_code = event.status_code,
-        duration_us = event.duration_us,
-        upstream_host = %event.upstream_host,
-        upstream_status_code = event.upstream_status_code,
-        upstream_service_time_us = event.upstream_service_time_us,
-        dependency_wait_us = event.dependency_wait_us,
-        internal_us = event.internal_us,
-        post_response_us = event.post_response_us,
-        request_bytes = event.request_bytes,
-        response_bytes = event.response_bytes,
-        client_ip = %event.client_ip,
-        xff = %event.xff,
-        user_agent = %event.user_agent,
-        cache_hit = event.cache_hit,
-        fallback_used = event.fallback_used,
-        retry_count = event.retry_count,
-        retry_reasons = %event.retry_reasons,
-        upstream_request_id = %event.upstream_request_id,
-        error_code = %event.error_code,
-        error_stage = %event.error_stage,
-        response_flags = %event.response_flags,
-        error_source = %event.error_source,
-        upstream_mode = %event.upstream_mode,
-        contract_id = %event.contract_id,
-        error_class = %event.error_class,
-        event_id = %event.event_id,
-        billable = event.billable,
-        price = %event.price,
-        billing_code = event.billing_code,
-        cost = %event.cost,
-    );
+fn cached_instance_id() -> &'static str {
+    static INSTANCE_ID: OnceLock<String> = OnceLock::new();
+    INSTANCE_ID.get_or_init(resolve_instance_id).as_str()
 }
 
 fn resolve_host() -> String {

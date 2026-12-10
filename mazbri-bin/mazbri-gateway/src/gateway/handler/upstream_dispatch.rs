@@ -125,9 +125,7 @@ async fn fetch_response(
         let cache_lookup_started = Instant::now();
         let cache_span = tracing::info_span!(
             "response_cache",
-            request_id = %request_id,
             product_id = %req.product_id,
-            tenant_code = %claims.tenant_code,
             hit = tracing::field::Empty,
         );
         let hit = super::super::response_cache::try_get_cached_response(
@@ -189,7 +187,7 @@ async fn fetch_response(
         }),
         Err(e) => {
             API_PROXY_DURATION_SECONDS
-                .with_label_values(&[&req.product_id, &req.method, "unknown"])
+                .with_label_values(&[req.product_id.as_ref(), req.method.as_str(), "unknown"])
                 .observe(start.elapsed().as_secs_f64());
             Err(e)
         }

@@ -1003,7 +1003,7 @@ impl TenantCryptoState {
     ) -> Result<(), ProxyError> {
         let started_at = Instant::now();
         let effective_ttl = effective_nonce_ttl_seconds(ttl_seconds, clock_skew_seconds);
-        // 绝不对非幂等的 nonce 占坑命令做客户端盲目重试：超时后重试会把首次已成功的写入误判为 409 重放。
+        // 仅允许确定性断连时做单次新连接恢复；超时绝不重试，防止服务端已落盘后被误判为 409 重放。
         let result = self
             .redis
             .set_nonce_in_bucket_if_absent(

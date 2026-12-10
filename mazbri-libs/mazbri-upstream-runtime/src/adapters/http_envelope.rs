@@ -16,43 +16,7 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
     let mut query = super::merge_request_query(ctx.auth, spec);
     let mut headers = super::merge_request_headers(ctx.auth, spec);
 
-    let body = if spec.request.body_encoding == BodyEncoding::None {
-        None
-    } else if let Some(profile) = spec.crypto.as_ref() {
-        let wrapped = wrap_by_name(spec, &ctx.input.payload)?;
-        let raw = if wrapped.is_null() {
-            b"{}".to_vec()
-        } else {
-            serde_json::to_vec(&wrapped)
-                .map_err(|e| ExecuteError::SpecInvalid(format!("wrap json: {e}")))?
-        };
-        let effective_profile = profile_with_slots(profile, false);
-        let sealed = seal_body(
-            &raw,
-            &effective_profile,
-            ctx.pipeline_keys,
-            ctx.registry,
-            &[],
-            skip_validate,
-        )?;
-        let wire = apply_parts(&mut headers, &mut query, &sealed)?;
-        if matches!(wire, Some(BodyKind::Form(_))) {
-            super::force_urlencoded_content_type(&mut headers);
-        } else {
-            super::apply_json_content_type_override(&mut headers, spec);
-        }
-        wire
-    } else {
-        let wrapped = wrap_by_name(spec, &ctx.input.payload)?;
-        let raw = if wrapped.is_null() {
-            "{}".to_string()
-        } else {
-            serde_json::to_string(&wrapped)
-                .map_err(|e| ExecuteError::SpecInvalid(format!("wrap json: {e}")))?
-        };
-        super::apply_json_content_type_override(&mut headers, spec);
-        Some(BodyKind::Json(raw))
-    };
+    let body = build_envelope_body(ctx, &mut headers, &mut query)?;
 
     let url = append_query(&join_url(ctx.base_url, path), &query);
     let mut response = super::dispatch_http(
@@ -108,4 +72,61 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
         raw_payload_json: None,
         biz_error,
     })
+}
+
+fn build_envelope_body(
+    ctx: &AdapterCtx<'_>,
+    headers: &mut std::collections::HashMap<String, String>,
+    query: &mut Vec<(String, String)>,
+) -> Result<Option<BodyKind>, ExecuteError> {
+    let spec = &*ctx.input.spec;
+    let skip_validate = ctx.input.spec_validated;
+    let method = spec.request.method.as_str();
+    if spec.request.body_encoding == BodyEncoding::None {
+        return Ok(None);
+    }
+    if let Some(profile) = spec.crypto.as_ref() {
+        let wrapped = wrap_by_name(spec, &ctx.input.payload)?;
+        let raw = if wrapped.is_null() {
+            b"{}".to_vec()
+        } else {
+            serde_json::to_vec(&wrapped)
+                .map_err(|e| ExecuteError::SpecInvalid(format!("wrap json: {e}")))?
+        };
+        let effective_profile = profile_with_slots(profile, false);
+        let sealed = seal_body(
+            &raw,
+            &effective_profile,
+            ctx.pipeline_keys,
+            ctx.registry,
+            &[],
+            skip_validate,
+        )?;
+        let wire = apply_parts(headers, query, &sealed)?;
+        if matches!(wire, Some(BodyKind::Form(_))) {
+            super::force_urlencoded_content_type(headers);
+        } else {
+            super::apply_json_content_type_override(headers, spec);
+        }
+        return Ok(wire);
+    }
+    if !ctx.trace_enabled()
+        && !method.eq_ignore_ascii_case("GET")
+        && !method.eq_ignore_ascii_case("HEAD")
+        && spec.request.body_encoding == BodyEncoding::Json
+        && spec.wrap_name() == "none"
+        && let Some(ref raw) = ctx.input.raw_payload_json
+    {
+        super::apply_json_content_type_override(headers, spec);
+        return Ok(Some(BodyKind::Json(raw.clone())));
+    }
+    let wrapped = wrap_by_name(spec, &ctx.input.payload)?;
+    let raw = if wrapped.is_null() {
+        "{}".to_string()
+    } else {
+        serde_json::to_string(&wrapped)
+            .map_err(|e| ExecuteError::SpecInvalid(format!("wrap json: {e}")))?
+    };
+    super::apply_json_content_type_override(headers, spec);
+    Ok(Some(BodyKind::Json(raw)))
 }
