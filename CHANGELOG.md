@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.18](https://github.com/jjdufu/mazbri/compare/v0.7.17...v0.7.18) (2026-12-10)
+
+
+### Bug Fixes
+
+* **core:** 实现 Standalone Redis 连接池超时自愈与 TCP 抗黑洞加固 ([16cac56](https://github.com/jjdufu/mazbri/commit/16cac56736323041459f0b2f9a1f42ef1334baa0))
+
 ## [0.7.17](https://github.com/jjdufu/mazbri/compare/v0.7.16...v0.7.17) (2026-12-10)
 
 
