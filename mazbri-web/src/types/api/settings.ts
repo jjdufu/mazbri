@@ -5,6 +5,8 @@ export interface SystemSettings {
   session_timeout?: number;
   enable_audit_log?: boolean;
   watermark_visible?: boolean;
+  token_rate_limit_qps?: number;
+  token_rate_limit_burst?: number;
 }
 export interface UpdateSystemSettingsRequest {
   site_name?: string;
@@ -13,6 +15,8 @@ export interface UpdateSystemSettingsRequest {
   session_timeout?: number;
   enable_audit_log?: boolean;
   watermark_visible?: boolean;
+  token_rate_limit_qps?: number;
+  token_rate_limit_burst?: number;
 }
 
 export interface UserSettings {

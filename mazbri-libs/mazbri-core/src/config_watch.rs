@@ -16,6 +16,9 @@ pub const AUTH_WHITELIST_VERSION_KEY: &str = "auth_whitelist_version";
 pub const AUTH_API_KEY_VERSION_KEY: &str = "auth_api_key_version";
 pub const CACHE_L1_VERSION_KEY: &str = "cache_l1_version";
 pub const CALLBACK_SUBSCRIPTION_VERSION_KEY: &str = "callback_subscription_version";
+pub const AUTH_TOKEN_RATE_LIMIT_VERSION_KEY: &str = "auth_token_rate_limit_version";
+pub const AUTH_TOKEN_RATE_LIMIT_QPS_KEY: &str = "auth_token_rate_limit_qps";
+pub const AUTH_TOKEN_RATE_LIMIT_BURST_KEY: &str = "auth_token_rate_limit_burst";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +100,72 @@ pub async fn fetch_config_version(pool: &PgPool, key: &str) -> Result<Option<i64
         .fetch_optional(pool)
         .await?;
     Ok(row.map(|row| row.get("version")))
+}
+
+/// 读取控制面下发的网关换票接口单 IP 限流配置（`qps`, `burst`）；未落库时返回 `None`。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回错误。
+pub async fn fetch_token_rate_limit(pool: &PgPool) -> Result<Option<(u64, u64)>, sqlx::Error> {
+    let rows = sqlx::query("SELECT key, version FROM route_sync_metadata WHERE key IN ($1, $2)")
+        .bind(AUTH_TOKEN_RATE_LIMIT_QPS_KEY)
+        .bind(AUTH_TOKEN_RATE_LIMIT_BURST_KEY)
+        .fetch_all(pool)
+        .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let mut qps: Option<u64> = None;
+    let mut burst: Option<u64> = None;
+    for row in rows {
+        let key: String = row.get("key");
+        let raw: i64 = row.get("version");
+        let val = u64::try_from(raw).unwrap_or(0);
+        if key == AUTH_TOKEN_RATE_LIMIT_QPS_KEY {
+            qps = Some(val);
+        } else if key == AUTH_TOKEN_RATE_LIMIT_BURST_KEY {
+            burst = Some(val);
+        }
+    }
+    Ok(Some((qps.unwrap_or(0), burst.unwrap_or(0))))
+}
+
+/// 原子写入网关换票接口单 IP 限流配置并广播唤醒全部网关副本热生效（`0` 表示完全关闭）。
+///
+/// # Errors
+///
+/// 数据库写入或通知失败时返回错误。
+pub async fn set_token_rate_limit_and_notify(
+    pool: &PgPool,
+    qps: u64,
+    burst: u64,
+) -> Result<i64, sqlx::Error> {
+    let qps_i64 = i64::try_from(qps).unwrap_or(i64::MAX);
+    let burst_i64 = i64::try_from(burst).unwrap_or(i64::MAX);
+    let mut tx = pool.begin().await?;
+    for (key, val) in [
+        (AUTH_TOKEN_RATE_LIMIT_QPS_KEY, qps_i64),
+        (AUTH_TOKEN_RATE_LIMIT_BURST_KEY, burst_i64),
+    ] {
+        sqlx::query(
+            r"
+            INSERT INTO route_sync_metadata (key, version, updated_at)
+            VALUES ($1, $2, CURRENT_TIMESTAMP)
+            ON CONFLICT (key) DO UPDATE
+            SET version = EXCLUDED.version,
+                updated_at = CURRENT_TIMESTAMP
+            ",
+        )
+        .bind(key)
+        .bind(val)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let version = bump_config_version(&mut *tx, AUTH_TOKEN_RATE_LIMIT_VERSION_KEY).await?;
+    tx.commit().await?;
+    notify_config_changed(pool, AUTH_TOKEN_RATE_LIMIT_VERSION_KEY).await?;
+    Ok(version)
 }
 
 /// 幂等写入或递增配置版本号（支持传入事务 `&mut *tx` 或连接池 `&PgPool` 原子提交）。

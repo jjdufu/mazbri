@@ -465,6 +465,7 @@ async fn init_auth(
         db: Arc::clone(db),
         tenant_security: tenant_security.clone(),
     });
+    service.sync_token_rate_limit_from_db().await;
     service.spawn_api_key_cache_watch(
         (**db).clone(),
         config.database.clone(),

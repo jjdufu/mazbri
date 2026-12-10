@@ -245,11 +245,19 @@ pub struct AuthService {
     auth_endpoint: ServiceEndpoint,
     db: Arc<PgPool>,
     tenant_security: TenantStatusAndWhitelistCache,
-    ip_rate_limiter: TokenIpRateLimiter,
+    ip_rate_limiter: Arc<arc_swap::ArcSwapOption<TokenIpRateLimiter>>,
     hmac_key: Arc<EphemeralHmacKey>,
     token_cache: moka::future::Cache<[u8; 32], CachedTokenResponse>,
     /// Per-API-key-digest singleflight gate to prevent Argon2 stampedes on concurrent cache misses.
     token_inflight: Arc<DashMap<[u8; 32], Arc<tokio::sync::Mutex<()>>>>,
+}
+
+fn build_optional_token_limiter(qps: u64, burst: u64) -> Option<Arc<TokenIpRateLimiter>> {
+    if qps == 0 || burst == 0 {
+        None
+    } else {
+        Some(Arc::new(TokenIpRateLimiter::new(qps, burst)))
+    }
 }
 
 impl AuthService {
@@ -266,19 +274,54 @@ impl AuthService {
             auth_endpoint: init.auth_endpoint,
             db: init.db,
             tenant_security: init.tenant_security,
-            ip_rate_limiter: TokenIpRateLimiter::new(
+            ip_rate_limiter: Arc::new(arc_swap::ArcSwapOption::new(build_optional_token_limiter(
                 init.token_rate_limit_qps,
                 init.token_rate_limit_burst,
-            ),
+            ))),
             hmac_key: Arc::new(EphemeralHmacKey::new_random()),
             token_cache,
             token_inflight: Arc::new(DashMap::new()),
         }
     }
 
-    #[must_use]
-    pub fn ip_rate_limiter(&self) -> &TokenIpRateLimiter {
-        &self.ip_rate_limiter
+    /// Checks per-IP token rate limit when enabled (`qps > 0 && burst > 0`); returns `Ok(())` immediately when disabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns suggested `Retry-After` seconds when the active per-IP bucket is exhausted.
+    pub fn check_token_ip_rate_limit(&self, client_ip: IpAddr) -> Result<(), u64> {
+        if let Some(limiter) = self.ip_rate_limiter.load().as_deref() {
+            limiter.check(client_ip)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Atomically updates or disables (`qps == 0 || burst == 0`) the `/auth/token` per-IP rate limiter.
+    pub fn set_token_ip_rate_limit(&self, qps: u64, burst: u64) {
+        self.ip_rate_limiter
+            .store(build_optional_token_limiter(qps, burst));
+    }
+
+    /// Loads control-plane persisted `/auth/token` rate-limit settings from `route_sync_metadata` if present.
+    pub async fn sync_token_rate_limit_from_db(&self) {
+        match mazbri_core::config_watch::fetch_token_rate_limit(&self.db).await {
+            Ok(Some((qps, burst))) => {
+                self.set_token_ip_rate_limit(qps, burst);
+                tracing::info!(
+                    token_rate_limit_qps = qps,
+                    token_rate_limit_burst = burst,
+                    "Loaded /auth/token IP rate-limit policy from platform database"
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                warn!(
+                    error = %error,
+                    "Failed to load /auth/token IP rate-limit policy from platform database; keeping startup config"
+                );
+            }
+        }
     }
 
     /// # Errors
@@ -482,13 +525,19 @@ impl AuthService {
             self.tenant_security.clone(),
         );
         spawn_tenant_security_config_watch(
-            db,
-            listen_database,
-            config_watch,
+            db.clone(),
+            listen_database.clone(),
+            config_watch.clone(),
             mazbri_core::config_watch::AUTH_WHITELIST_VERSION_KEY,
             "gateway-ip-whitelist",
             self.token_cache.clone(),
             self.tenant_security.clone(),
+        );
+        spawn_token_rate_limit_config_watch(
+            db,
+            listen_database,
+            config_watch,
+            Arc::clone(&self.ip_rate_limiter),
         );
     }
 
@@ -579,7 +628,7 @@ pub async fn token_handler(
     let rate_limit_ip = client_ip.unwrap_or_else(|| peer_addr.ip());
 
     let auth_service = &state.auth_service;
-    if let Err(retry_after_secs) = auth_service.ip_rate_limiter().check(rate_limit_ip) {
+    if let Err(retry_after_secs) = auth_service.check_token_ip_rate_limit(rate_limit_ip) {
         let resp = TokenResponse {
             success: false,
             access_token: None,
@@ -699,9 +748,55 @@ fn spawn_tenant_security_config_watch(
     );
 }
 
+fn spawn_token_rate_limit_config_watch(
+    db: PgPool,
+    listen_database: mazbri_core::DatabaseConfig,
+    config_watch: mazbri_core::config_watch::ConfigWatchConfig,
+    limiter_slot: Arc<arc_swap::ArcSwapOption<TokenIpRateLimiter>>,
+) {
+    let query_pool = db.clone();
+    mazbri_core::config_watch::spawn_config_watch_fallible(
+        db,
+        listen_database,
+        config_watch,
+        mazbri_core::config_watch::AUTH_TOKEN_RATE_LIMIT_VERSION_KEY,
+        "gateway-token-rate-limit",
+        move |version| {
+            let query_pool = query_pool.clone();
+            let limiter_slot = Arc::clone(&limiter_slot);
+            async move {
+                match mazbri_core::config_watch::fetch_token_rate_limit(&query_pool).await {
+                    Ok(Some((qps, burst))) => {
+                        limiter_slot.store(build_optional_token_limiter(qps, burst));
+                        tracing::info!(
+                            version,
+                            token_rate_limit_qps = qps,
+                            token_rate_limit_burst = burst,
+                            "Hot-reloaded /auth/token IP rate-limit policy"
+                        );
+                        true
+                    }
+                    Ok(None) => true,
+                    Err(error) => {
+                        warn!(
+                            version,
+                            error = %error,
+                            "Failed to reload /auth/token IP rate-limit policy; will retry"
+                        );
+                        false
+                    }
+                }
+            }
+        },
+    );
+}
+
 #[cfg(test)]
 mod scope_tests {
-    use super::{TokenError, TokenIpRateLimiter, clamp_token_expiration_secs, normalize_scopes};
+    use super::{
+        TokenError, TokenIpRateLimiter, build_optional_token_limiter, clamp_token_expiration_secs,
+        normalize_scopes,
+    };
     use std::net::IpAddr;
 
     #[test]
@@ -740,6 +835,11 @@ mod scope_tests {
         assert!(limiter.check(ip).is_ok());
         assert!(limiter.check(ip).is_ok());
         assert!(limiter.check(ip).is_err());
+
+        assert!(build_optional_token_limiter(0, 60).is_none());
+        assert!(build_optional_token_limiter(30, 0).is_none());
+        assert!(build_optional_token_limiter(0, 0).is_none());
+        assert!(build_optional_token_limiter(30, 60).is_some());
 
         let internal = TokenError::InternalError("SELECT * FROM tenants failed: boom".into());
         assert_eq!(internal.sanitized_client_message(), "Internal server error");

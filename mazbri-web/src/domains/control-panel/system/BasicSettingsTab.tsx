@@ -25,6 +25,8 @@ interface BasicSystemFormState {
   session_timeout_minutes: number;
   enable_audit_log: boolean;
   watermark_visible: boolean;
+  token_rate_limit_qps: number;
+  token_rate_limit_burst: number;
 }
 
 const DEFAULT_FORM: BasicSystemFormState = {
@@ -33,6 +35,8 @@ const DEFAULT_FORM: BasicSystemFormState = {
   session_timeout_minutes: 120,
   enable_audit_log: true,
   watermark_visible: false,
+  token_rate_limit_qps: 0,
+  token_rate_limit_burst: 0,
 };
 
 export interface BasicSettingsTabHandle {
@@ -69,6 +73,8 @@ export function BasicSettingsTab({
           : 120,
         enable_audit_log: res.enable_audit_log ?? true,
         watermark_visible: Boolean(res.watermark_visible),
+        token_rate_limit_qps: Math.max(0, Number(res.token_rate_limit_qps ?? 0)),
+        token_rate_limit_burst: Math.max(0, Number(res.token_rate_limit_burst ?? 0)),
       };
       setForm(next);
       setBaseline(next);
@@ -119,6 +125,11 @@ export function BasicSettingsTab({
         session_timeout: form.session_timeout_minutes * 60000,
         enable_audit_log: Boolean(form.enable_audit_log),
         watermark_visible: Boolean(form.watermark_visible),
+        token_rate_limit_qps: Math.max(0, Math.trunc(form.token_rate_limit_qps)),
+        token_rate_limit_burst:
+          form.token_rate_limit_qps > 0
+            ? Math.max(1, Math.trunc(form.token_rate_limit_burst || form.token_rate_limit_qps))
+            : 0,
       };
       await updateSystemSettings(payload);
       await useWatermarkStore.getState().loadFromServer(true);
@@ -215,6 +226,50 @@ export function BasicSettingsTab({
                 setForm((prev) => ({ ...prev, session_timeout_minutes: next }))
               }
               aria-label={t("systemSettings.form.sessionTimeout")}
+              className="w-36"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t("systemSettings.form.tokenRateLimitQps")}
+            hint={t("systemSettings.form.tokenRateLimitHint")}
+            layout="inline"
+          >
+            <NumberInput
+              value={form.token_rate_limit_qps}
+              min={0}
+              max={1000000}
+              onChange={(next) =>
+                setForm((prev) => ({
+                  ...prev,
+                  token_rate_limit_qps: next,
+                  token_rate_limit_burst:
+                    next === 0
+                      ? 0
+                      : prev.token_rate_limit_burst > 0
+                        ? prev.token_rate_limit_burst
+                        : Math.min(1000000, Math.max(next * 2, 1)),
+                }))
+              }
+              aria-label={t("systemSettings.form.tokenRateLimitQps")}
+              className="w-36"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t("systemSettings.form.tokenRateLimitBurst")}
+            dimmed={form.token_rate_limit_qps === 0}
+            layout="inline"
+          >
+            <NumberInput
+              value={form.token_rate_limit_burst}
+              min={0}
+              max={1000000}
+              disabled={form.token_rate_limit_qps === 0}
+              onChange={(next) =>
+                setForm((prev) => ({ ...prev, token_rate_limit_burst: next }))
+              }
+              aria-label={t("systemSettings.form.tokenRateLimitBurst")}
               className="w-36"
             />
           </SettingRow>

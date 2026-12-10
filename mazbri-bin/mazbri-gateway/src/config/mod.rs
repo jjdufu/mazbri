@@ -114,10 +114,10 @@ fn default_jwt_kid() -> String {
     "hs256-v1".to_string()
 }
 fn default_token_rate_limit_qps() -> u64 {
-    30
+    0
 }
 fn default_token_rate_limit_burst() -> u64 {
-    60
+    0
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -240,11 +240,6 @@ impl ValidateConfig for GatewayConfig {
         {
             anyhow::bail!(
                 "auth.token_expiration_secs must be between {MIN_TOKEN_EXPIRATION_SECS} and {MAX_TOKEN_EXPIRATION_SECS}"
-            );
-        }
-        if self.auth.token_rate_limit_qps == 0 || self.auth.token_rate_limit_burst == 0 {
-            anyhow::bail!(
-                "auth.token_rate_limit_qps and auth.token_rate_limit_burst must be at least 1"
             );
         }
         if self.auth.jwt_kid.trim().is_empty() {

@@ -189,6 +189,8 @@ pub struct SystemSettingsUpdate {
     pub enable_audit_log: Option<bool>,
     pub watermark_visible: Option<bool>,
     pub session_timeout: Option<i64>,
+    pub token_rate_limit_qps: Option<u64>,
+    pub token_rate_limit_burst: Option<u64>,
 }
 #[derive(Debug, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]

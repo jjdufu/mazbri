@@ -18,11 +18,19 @@ pub async fn get_system_settings(db: &PgPool) -> Result<serde_json::Value, ApiEr
         "enable_audit_log",
         "watermark_visible",
         "session_timeout",
+        "token_rate_limit_qps",
+        "token_rate_limit_burst",
     ];
     settings.retain(|key, _| allowed_keys.contains(&key.as_str()));
     settings
         .entry("watermark_visible".to_string())
         .or_insert(serde_json::Value::Bool(false));
+    settings
+        .entry("token_rate_limit_qps".to_string())
+        .or_insert_with(|| serde_json::json!(0));
+    settings
+        .entry("token_rate_limit_burst".to_string())
+        .or_insert_with(|| serde_json::json!(0));
 
     serde_json::to_value(settings)
         .map_err(|e| ApiError::internal(format!("Failed to serialize settings: {e}")))
@@ -86,6 +94,26 @@ fn collect_system_setting_entries(
         entries.push((
             "session_timeout",
             serde_json::json!(session_timeout),
+            "security",
+        ));
+    }
+    if let Some(qps) = req.token_rate_limit_qps {
+        if qps > 1_000_000 {
+            return Err(ApiError::validation(
+                "token_rate_limit_qps 不得超过 1000000".to_string(),
+            ));
+        }
+        entries.push(("token_rate_limit_qps", serde_json::json!(qps), "security"));
+    }
+    if let Some(burst) = req.token_rate_limit_burst {
+        if burst > 1_000_000 {
+            return Err(ApiError::validation(
+                "token_rate_limit_burst 不得超过 1000000".to_string(),
+            ));
+        }
+        entries.push((
+            "token_rate_limit_burst",
+            serde_json::json!(burst),
             "security",
         ));
     }

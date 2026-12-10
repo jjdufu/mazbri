@@ -57,9 +57,34 @@ pub async fn update_system_settings(
     }
     info!("Updating system settings (by {})", claims.sub);
     let data = admin::update_system_settings(state.admin_db.clone(), &req).await?;
+    if req.token_rate_limit_qps.is_some() || req.token_rate_limit_burst.is_some() {
+        let current = admin::get_system_settings(&state.admin_db).await?;
+        let qps = current
+            .get("token_rate_limit_qps")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let burst = current
+            .get("token_rate_limit_burst")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if let Err(error) =
+            mazbri_core::config_watch::set_token_rate_limit_and_notify(&state.db, qps, burst).await
+        {
+            tracing::warn!(
+                error = %error,
+                token_rate_limit_qps = qps,
+                token_rate_limit_burst = burst,
+                "Failed to sync /auth/token IP rate-limit policy to platform database"
+            );
+        }
+    }
     // 审计开关变更立即生效，且变更本身始终作为安全事件落库。
     state.audit.invalidate_settings().await;
-    if req.enable_audit_log.is_some() || req.watermark_visible.is_some() {
+    if req.enable_audit_log.is_some()
+        || req.watermark_visible.is_some()
+        || req.token_rate_limit_qps.is_some()
+        || req.token_rate_limit_burst.is_some()
+    {
         crate::audit::mark_security_event();
     }
     let client_ip = extract_client_ip(&headers, Some(addr));
@@ -77,6 +102,8 @@ pub async fn update_system_settings(
                 "enable_audit_log": req.enable_audit_log,
                 "watermark_visible": req.watermark_visible,
                 "session_timeout": req.session_timeout,
+                "token_rate_limit_qps": req.token_rate_limit_qps,
+                "token_rate_limit_burst": req.token_rate_limit_burst,
             }
         })),
         client_ip,
