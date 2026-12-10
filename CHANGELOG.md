@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.19](https://github.com/jjdufu/mazbri/compare/v0.7.18...v0.7.19) (2026-12-10)
+
+
+### Features
+
+* **gateway,mgmt,web:** 换票单IP限流默认置零关闭并支持控制面热配置 ([c62a1cc](https://github.com/jjdufu/mazbri/commit/c62a1ccad000a686689f22c5af9f99f084e382ca))
+
+
+### Bug Fixes
+
+* **billing:** 延迟并按 (bucket_1m, shard) 升序批量写分钟汇总以根治多租户扣费死锁 ([0f891ef](https://github.com/jjdufu/mazbri/commit/0f891ef6bfa886388fb0257aec4faf6830354f15))
+
 ## [0.7.18](https://github.com/jjdufu/mazbri/compare/v0.7.17...v0.7.18) (2026-12-10)
 
 
