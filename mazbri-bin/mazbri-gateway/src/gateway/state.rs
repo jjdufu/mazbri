@@ -106,7 +106,8 @@ pub struct ProxyState {
     pub services_config: crate::config::ServicesConfig,
     pub fallback_store_semaphore: Arc<tokio::sync::Semaphore>,
     pub cache_populate_semaphore: Arc<tokio::sync::Semaphore>,
-    pub access_log_tx: Option<tokio::sync::mpsc::Sender<super::access_log::GatewayAccessLogSnapshot>>,
+    pub access_log_tx:
+        Option<tokio::sync::mpsc::Sender<super::access_log::GatewayAccessLogSnapshot>>,
 }
 impl ProxyState {
     pub fn enqueue_access_log(&self, snapshot: super::access_log::GatewayAccessLogSnapshot) {

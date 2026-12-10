@@ -38,8 +38,7 @@ pub(super) fn serialize_stage(
     ) {
         Ok(s) => Ok(s),
         Err(err) => {
-            let ser_span =
-                tracing::info_span!("response_serialize", product_id = %req.product_id);
+            let ser_span = tracing::info_span!("response_serialize", product_id = %req.product_id);
             let _entered = ser_span.enter();
             super::super::stage_log::mark_stage_span_failed(&ser_span, "response_serialize");
             Err(err)
@@ -420,8 +419,7 @@ fn emit_gateway_access_log(
             channel_id: route.map(|r| Arc::clone(&r.channel_id)),
             channel_code: route.map(|r| Arc::clone(&r.channel_code)),
             attempt_order: route.map(|r| r.attempt_order),
-            api_key_id: (!claims.api_key_id.is_empty())
-                .then(|| Arc::clone(&claims.api_key_id)),
+            api_key_id: (!claims.api_key_id.is_empty()).then(|| Arc::clone(&claims.api_key_id)),
             method: req.method.clone(),
             host_header: header_str("host"),
             path: req.path.clone(),
@@ -440,8 +438,9 @@ fn emit_gateway_access_log(
             cache_hit: fetched.from_cache,
             fallback_used: fetched.from_cbpro_fallback,
             retry_reasons: super::super::retry_ledger::current_retry_reasons(),
-            upstream_request_id: (live_upstream && !fetched.response.upstream_request_id.is_empty())
-                .then(|| fetched.response.upstream_request_id.clone()),
+            upstream_request_id: (live_upstream
+                && !fetched.response.upstream_request_id.is_empty())
+            .then(|| fetched.response.upstream_request_id.clone()),
             upstream_mode: route.map_or(SnapshotStr::Static("unknown"), |r| {
                 SnapshotStr::Shared(Arc::clone(&r.upstream_mode))
             }),

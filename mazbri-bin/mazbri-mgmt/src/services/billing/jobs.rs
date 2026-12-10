@@ -586,7 +586,10 @@ async fn amount_recon_details(
         .execute(&mut *tx)
         .await
         .map_err(|e| {
-            error!("Database error setting REPEATABLE READ on amount_recon tx: {}", e);
+            error!(
+                "Database error setting REPEATABLE READ on amount_recon tx: {}",
+                e
+            );
             BillingError::Database
         })?;
     let out = match scope {
@@ -675,7 +678,10 @@ async fn product_amount_recon_details(
         repo::sum_usage_billable_amount_on_conn(conn, day_start, day_end, None, Some(pid))
             .await
             .map_err(|e| {
-                error!("Database error summing product rollup billable_amount: {}", e);
+                error!(
+                    "Database error summing product rollup billable_amount: {}",
+                    e
+                );
                 BillingError::Database
             })?;
     let raw_usage_amount =
@@ -697,7 +703,10 @@ async fn product_amount_recon_details(
     )
     .await
     .map_err(|e| {
-        error!("Database error summing exact-period product bill_items: {}", e);
+        error!(
+            "Database error summing exact-period product bill_items: {}",
+            e
+        );
         BillingError::Database
     })?;
     let bill_diff = exact_period_bill_items.map_or(Decimal::ZERO, |bill_total| {

@@ -3,6 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
 use std::time::{Duration, SystemTime};
 use tokio::spawn;
 use tokio::sync::oneshot;
@@ -228,8 +229,182 @@ static SERVICE_NAME: OnceLock<String> = OnceLock::new();
 const LOG_INSTANCE_ENV: &str = "MAZBRI_LOG_INSTANCE_ID";
 const POD_NAME_ENV: &str = "POD_NAME";
 const HOSTNAME_ENV: &str = "HOSTNAME";
+const DIRECT_ACCESS_CHANNEL_CAPACITY: usize = 256_000;
+const DIRECT_ACCESS_DRAIN_BATCH_LIMIT: usize = 512;
+
+static GATEWAY_ACCESS_SINK: OnceLock<DirectAccessSender> = OnceLock::new();
+static BYPASS_ACCESS_SINK: OnceLock<DirectAccessSender> = OnceLock::new();
+static BILLING_ACCESS_SINK: OnceLock<DirectAccessSender> = OnceLock::new();
+
+enum DirectAccessMsg {
+    Line(Vec<u8>),
+    Flush(SyncSender<()>),
+    Shutdown,
+}
+
+#[derive(Clone)]
+struct DirectAccessSender {
+    tx: SyncSender<DirectAccessMsg>,
+}
+
+impl DirectAccessSender {
+    fn try_emit(
+        &self,
+        canonical_target: &'static str,
+        event: &crate::logging::AccessLogEvent,
+    ) -> bool {
+        let Some(line) = format_direct_access_line(canonical_target, event) else {
+            return true;
+        };
+        match self.tx.try_send(DirectAccessMsg::Line(line)) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                crate::log_writer_metrics::inc_logs_dropped("access", "channel_full");
+                true
+            }
+            Err(TrySendError::Disconnected(_)) => false,
+        }
+    }
+
+    fn flush(&self, timeout: Duration) {
+        let (ack_tx, ack_rx) = sync_channel(1);
+        if self.tx.send(DirectAccessMsg::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(timeout);
+        }
+    }
+}
+
+struct DirectAccessGuard {
+    tx: SyncSender<DirectAccessMsg>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for DirectAccessGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.send(DirectAccessMsg::Shutdown);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn format_direct_access_line(
+    canonical_target: &'static str,
+    event: &crate::logging::AccessLogEvent,
+) -> Option<Vec<u8>> {
+    let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let mut buf = Vec::with_capacity(1024);
+    buf.extend_from_slice(b"{\"timestamp\":\"");
+    buf.extend_from_slice(ts.as_bytes());
+    buf.extend_from_slice(b"\",\"level\":\"INFO\",\"target\":\"");
+    buf.extend_from_slice(canonical_target.as_bytes());
+    buf.extend_from_slice(b"\",\"fields\":");
+    serde_json::to_writer(&mut buf, event).ok()?;
+    buf.extend_from_slice(b"}\n");
+    Some(buf)
+}
+
+fn direct_access_slot(target: &str) -> Option<&'static OnceLock<DirectAccessSender>> {
+    match target {
+        "gateway.access" => Some(&GATEWAY_ACCESS_SINK),
+        "mazbri-bypass.access" => Some(&BYPASS_ACCESS_SINK),
+        "billing.access" => Some(&BILLING_ACCESS_SINK),
+        _ => None,
+    }
+}
+
+pub(crate) fn try_emit_direct_access_log(
+    canonical_target: &'static str,
+    event: &crate::logging::AccessLogEvent,
+) -> bool {
+    direct_access_slot(canonical_target)
+        .and_then(OnceLock::get)
+        .is_some_and(|sender| sender.try_emit(canonical_target, event))
+}
+
+/// Flushes all active direct access-log writers (`gateway.access`,
+/// `mazbri-bypass.access`, `billing.access`).
+pub fn flush_access_logs() {
+    for slot in [
+        &GATEWAY_ACCESS_SINK,
+        &BYPASS_ACCESS_SINK,
+        &BILLING_ACCESS_SINK,
+    ] {
+        if let Some(sender) = slot.get() {
+            sender.flush(Duration::from_secs(2));
+        }
+    }
+}
+
+fn handle_direct_access_msg(msg: DirectAccessMsg, writer: &mut DailyRollingWriter) -> bool {
+    match msg {
+        DirectAccessMsg::Line(bytes) => {
+            let _ = writer.write_all(&bytes);
+            false
+        }
+        DirectAccessMsg::Flush(ack_tx) => {
+            let _ = writer.flush();
+            let _ = ack_tx.send(());
+            false
+        }
+        DirectAccessMsg::Shutdown => true,
+    }
+}
+
+fn run_direct_access_writer(rx: &Receiver<DirectAccessMsg>, mut writer: DailyRollingWriter) {
+    while let Ok(first) = rx.recv() {
+        let mut should_shutdown = handle_direct_access_msg(first, &mut writer);
+        if !should_shutdown {
+            for _ in 0..DIRECT_ACCESS_DRAIN_BATCH_LIMIT {
+                match rx.try_recv() {
+                    Ok(msg) => {
+                        if handle_direct_access_msg(msg, &mut writer) {
+                            should_shutdown = true;
+                            break;
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        should_shutdown = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = writer.flush();
+        if should_shutdown {
+            break;
+        }
+    }
+    let _ = writer.flush();
+}
+
+fn spawn_direct_access_writer(
+    log_dir: &Path,
+    route_file: &str,
+) -> io::Result<(DirectAccessSender, DirectAccessGuard)> {
+    let (tx, rx) = sync_channel(DIRECT_ACCESS_CHANNEL_CAPACITY);
+    let writer = DailyRollingWriter::new(log_dir.to_path_buf(), route_file.to_string());
+    let handle = std::thread::Builder::new()
+        .name("direct-access-log-writer".to_string())
+        .spawn(move || run_direct_access_writer(&rx, writer))?;
+    Ok((
+        DirectAccessSender { tx: tx.clone() },
+        DirectAccessGuard {
+            tx,
+            handle: Some(handle),
+        },
+    ))
+}
+
+#[derive(Default)]
+struct FileWriterGuards {
+    appender: Vec<WorkerGuard>,
+    direct_access: Vec<DirectAccessGuard>,
+}
+
 type FileLoggingHandles = (
-    Vec<WorkerGuard>,
+    FileWriterGuards,
     Option<tokio::task::JoinHandle<()>>,
     Option<oneshot::Sender<()>>,
 );
@@ -237,7 +412,7 @@ fn set_service_name(name: &str) {
     let _ = SERVICE_NAME.set(name.to_string());
 }
 pub struct LogGuard {
-    _guards: Vec<WorkerGuard>,
+    _guards: FileWriterGuards,
     _cleanup_task: Option<tokio::task::JoinHandle<()>>,
     _cleanup_shutdown: Option<oneshot::Sender<()>>,
     _otlp: Option<crate::otlp::OtlpGuard>,
@@ -246,7 +421,7 @@ impl LogGuard {
     #[must_use]
     pub fn none() -> Self {
         Self {
-            _guards: Vec::new(),
+            _guards: FileWriterGuards::default(),
             _cleanup_task: None,
             _cleanup_shutdown: None,
             _otlp: None,
@@ -457,14 +632,7 @@ fn setup_file_logging(
         rotate_old_log_if_needed(log_dir, basename)?;
     }
     let guards = if config.format == "json" {
-        setup_json_layers(
-            log_dir,
-            &base_name,
-            env_filter,
-            routes,
-            otlp_tracer,
-            config.otel_debug_attrs,
-        )?
+        setup_json_layers(log_dir, &base_name, env_filter, routes, otlp_tracer, config)?
     } else {
         setup_pretty_layers(
             log_dir,
@@ -570,28 +738,133 @@ fn non_blocking_file_writer(
         .finish(writer)
 }
 
+fn is_info_enabled_without_rust_log(level_cfg: &str) -> bool {
+    std::env::var_os("RUST_LOG").is_none()
+        && matches!(
+            level_cfg.trim().to_ascii_lowercase().as_str(),
+            "info" | "debug" | "trace"
+        )
+}
+
+fn route_matches_info_target(route: &LogRoute, target: &str) -> bool {
+    let target_ok =
+        route.include_targets.is_empty() || route.include_targets.iter().any(|item| item == target);
+    let level_ok = route.include_levels.is_empty() || route.include_levels.contains(&Level::INFO);
+    target_ok
+        && !route.exclude_targets.iter().any(|item| item == target)
+        && level_ok
+        && !route.exclude_levels.contains(&Level::INFO)
+}
+
+fn claim_direct_access_slots(
+    route: &LogRoute,
+    prior_routes: &[LogRoute],
+    claimed: &mut Vec<&'static str>,
+) -> Option<Vec<&'static OnceLock<DirectAccessSender>>> {
+    if route.include_targets.is_empty()
+        || !route.exclude_targets.is_empty()
+        || !route.include_levels.is_empty()
+        || !route.exclude_levels.is_empty()
+    {
+        return None;
+    }
+    let mut slots = Vec::with_capacity(route.include_targets.len());
+    let mut local_targets = Vec::with_capacity(route.include_targets.len());
+    for target in &route.include_targets {
+        let (canonical, slot) = match target.as_str() {
+            "gateway.access" => ("gateway.access", &GATEWAY_ACCESS_SINK),
+            "mazbri-bypass.access" => ("mazbri-bypass.access", &BYPASS_ACCESS_SINK),
+            "billing.access" => ("billing.access", &BILLING_ACCESS_SINK),
+            _ => return None,
+        };
+        if slot.get().is_some()
+            || claimed.contains(&canonical)
+            || local_targets.contains(&canonical)
+            || prior_routes
+                .iter()
+                .any(|prior| route_matches_info_target(prior, canonical))
+        {
+            return None;
+        }
+        local_targets.push(canonical);
+        slots.push(slot);
+    }
+    claimed.extend(local_targets);
+    Some(slots)
+}
+
+fn build_json_route_layer_pair(
+    writer: tracing_appender::non_blocking::NonBlocking,
+    env_filter: &EnvFilter,
+    route: &LogRoute,
+    prior_routes: &[LogRoute],
+) -> [Box<dyn Layer<Registry> + Send + Sync>; 2] {
+    let prior_routes_info = prior_routes.to_vec();
+    let prior_routes_debug = prior_routes.to_vec();
+    let route_filter_info = route.clone();
+    let route_filter_debug = route.clone();
+    let is_dedicated_target_route = !route.include_targets.is_empty();
+
+    let info_filter = filter_fn(move |metadata| {
+        *metadata.level() <= Level::INFO
+            && route_filter_info.matches(metadata)
+            && !prior_routes_info
+                .iter()
+                .any(|prior| prior.matches(metadata))
+    });
+    let debug_filter = filter_fn(move |metadata| {
+        *metadata.level() >= Level::DEBUG
+            && route_filter_debug.matches(metadata)
+            && !prior_routes_debug
+                .iter()
+                .any(|prior| prior.matches(metadata))
+    });
+
+    if is_dedicated_target_route {
+        [
+            json_target_route_layer(writer.clone(), false)
+                .with_filter(env_filter.clone())
+                .with_filter(info_filter)
+                .boxed(),
+            json_target_route_layer(writer, true)
+                .with_filter(env_filter.clone())
+                .with_filter(debug_filter)
+                .boxed(),
+        ]
+    } else {
+        [
+            json_layer(writer.clone(), false)
+                .with_filter(env_filter.clone())
+                .with_filter(info_filter)
+                .boxed(),
+            json_layer(writer, true)
+                .with_filter(env_filter.clone())
+                .with_filter(debug_filter)
+                .boxed(),
+        ]
+    }
+}
+
 fn setup_json_layers(
     log_dir: &Path,
     base_name: &str,
     env_filter: &EnvFilter,
     routes: &[LogRoute],
     otlp_tracer: Option<opentelemetry_sdk::trace::Tracer>,
-    otel_debug_attrs: bool,
-) -> Result<Vec<WorkerGuard>> {
+    config: &crate::config::TracingConfig,
+) -> Result<FileWriterGuards> {
     let (default_writer, default_guard) = non_blocking_file_writer(DailyRollingWriter::new(
         log_dir.to_path_buf(),
         base_name.to_string(),
     ));
     let default_filter_routes_info = routes.to_vec();
     let default_filter_routes_debug = routes.to_vec();
-
     let default_info_filter = env_filter.clone().and(filter_fn(move |metadata| {
         *metadata.level() <= Level::INFO
             && !default_filter_routes_info
                 .iter()
                 .any(|route| route.matches(metadata))
     }));
-
     let default_debug_filter = env_filter.clone().and(filter_fn(move |metadata| {
         *metadata.level() >= Level::DEBUG
             && !default_filter_routes_debug
@@ -599,74 +872,57 @@ fn setup_json_layers(
                 .any(|route| route.matches(metadata))
     }));
 
-    let default_layer_info =
-        json_layer(default_writer.clone(), false).with_filter(default_info_filter);
-
-    let default_layer_debug = json_layer(default_writer, true).with_filter(default_debug_filter);
-
-    let mut guards = vec![default_guard];
-    let mut file_layers: Vec<Box<dyn Layer<Registry> + Send + Sync>> =
-        vec![default_layer_info.boxed(), default_layer_debug.boxed()];
-    for (index, route) in routes.iter().cloned().enumerate() {
+    let mut guards = FileWriterGuards {
+        appender: vec![default_guard],
+        direct_access: Vec::new(),
+    };
+    let mut file_layers: Vec<Box<dyn Layer<Registry> + Send + Sync>> = vec![
+        json_layer(default_writer.clone(), false)
+            .with_filter(default_info_filter)
+            .boxed(),
+        json_layer(default_writer, true)
+            .with_filter(default_debug_filter)
+            .boxed(),
+    ];
+    let allow_direct = is_info_enabled_without_rust_log(&config.level);
+    let mut claimed_direct = Vec::new();
+    let mut pending_direct = Vec::new();
+    for (index, route) in routes.iter().enumerate() {
         let route_file = route.basename_for(base_name);
+        if allow_direct
+            && let Some(slots) =
+                claim_direct_access_slots(route, &routes[..index], &mut claimed_direct)
+        {
+            pending_direct.push((route_file, slots));
+            continue;
+        }
         let (writer, guard) =
             non_blocking_file_writer(DailyRollingWriter::new(log_dir.to_path_buf(), route_file));
-        guards.push(guard);
-        let prior_routes_info = routes[..index].to_vec();
-        let prior_routes_debug = routes[..index].to_vec();
-        let route_filter_info = route.clone();
-        let route_filter_debug = route.clone();
-
-        let is_dedicated_target_route = !route.include_targets.is_empty();
-        let info_filter = filter_fn(move |metadata| {
-            *metadata.level() <= Level::INFO
-                && route_filter_info.matches(metadata)
-                && !prior_routes_info
-                    .iter()
-                    .any(|prior| prior.matches(metadata))
-        });
-        let debug_filter = filter_fn(move |metadata| {
-            *metadata.level() >= Level::DEBUG
-                && route_filter_debug.matches(metadata)
-                && !prior_routes_debug
-                    .iter()
-                    .any(|prior| prior.matches(metadata))
-        });
-
-        let (layer_info, layer_debug): (
-            Box<dyn Layer<Registry> + Send + Sync>,
-            Box<dyn Layer<Registry> + Send + Sync>,
-        ) = if is_dedicated_target_route {
-            (
-                json_target_route_layer(writer.clone(), false)
-                    .with_filter(env_filter.clone())
-                    .with_filter(info_filter)
-                    .boxed(),
-                json_target_route_layer(writer, true)
-                    .with_filter(env_filter.clone())
-                    .with_filter(debug_filter)
-                    .boxed(),
-            )
-        } else {
-            (
-                json_layer(writer.clone(), false)
-                    .with_filter(env_filter.clone())
-                    .with_filter(info_filter)
-                    .boxed(),
-                json_layer(writer, true)
-                    .with_filter(env_filter.clone())
-                    .with_filter(debug_filter)
-                    .boxed(),
-            )
-        };
-
-        file_layers.push(layer_info);
-        file_layers.push(layer_debug);
+        guards.appender.push(guard);
+        file_layers.extend(build_json_route_layer_pair(
+            writer,
+            env_filter,
+            route,
+            &routes[..index],
+        ));
     }
-    file_layers.extend(json_console_layers(env_filter, routes, &mut guards));
-    let otel_layer = otlp_tracer.map(|t| build_filtered_otel_layer(t, otel_debug_attrs));
-    let subscriber = Registry::default().with(file_layers).with(otel_layer);
-    subscriber.try_init()?;
+    file_layers.extend(json_console_layers(
+        env_filter,
+        routes,
+        &mut guards.appender,
+    ));
+    let otel_layer = otlp_tracer.map(|t| build_filtered_otel_layer(t, config.otel_debug_attrs));
+    Registry::default()
+        .with(file_layers)
+        .with(otel_layer)
+        .try_init()?;
+    for (route_file, slots) in pending_direct {
+        let (sender, direct_guard) = spawn_direct_access_writer(log_dir, &route_file)?;
+        for slot in slots {
+            let _ = slot.set(sender.clone());
+        }
+        guards.direct_access.push(direct_guard);
+    }
     Ok(guards)
 }
 fn setup_pretty_layers(
@@ -676,7 +932,7 @@ fn setup_pretty_layers(
     routes: &[LogRoute],
     otlp_tracer: Option<opentelemetry_sdk::trace::Tracer>,
     otel_debug_attrs: bool,
-) -> Result<Vec<WorkerGuard>> {
+) -> Result<FileWriterGuards> {
     let console_layer = fmt::layer()
         .with_writer(io::stdout)
         .with_target(true)
@@ -722,7 +978,10 @@ fn setup_pretty_layers(
         .with(console_layer)
         .with(otel_layer);
     subscriber.try_init()?;
-    Ok(guards)
+    Ok(FileWriterGuards {
+        appender: guards,
+        direct_access: Vec::new(),
+    })
 }
 const LOG_BUF_WRITER_CAPACITY: usize = 64 * 1024;
 const MAX_LOG_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -897,7 +1156,7 @@ fn setup_console_only(
         service_name,
         format
     );
-    (Vec::new(), None, None)
+    (FileWriterGuards::default(), None, None)
 }
 fn check_and_rotate_logs(log_dir: &Path, basenames: &[String]) {
     for basename in basenames {
@@ -1291,5 +1550,39 @@ mod rotation_tests {
                 .and_then(serde_json::Value::as_u64),
             Some(420)
         );
+    }
+
+    #[test]
+    fn direct_access_writer_emits_vector_compatible_json_and_flushes_to_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "mazbri-direct-access-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        let (sender, guard) =
+            spawn_direct_access_writer(&dir, "mazbri-gateway-test.access").expect("spawn writer");
+        let mut event = crate::logging::AccessLogEvent::builder("mazbri-gateway").build();
+        event.request_id = std::sync::Arc::from("req-t4");
+        event.trace_id = std::sync::Arc::from("0123456789abcdef0123456789abcdef");
+        event.span_id = std::sync::Arc::from("0123456789abcdef");
+        event.method = "POST".to_string();
+        event.path = "/api/v1/gateway".to_string();
+        event.status_code = 200;
+        event.internal_us = 420;
+
+        assert!(sender.try_emit("gateway.access", &event));
+        sender.flush(Duration::from_secs(2));
+
+        let log_path = dir.join("mazbri-gateway-test.access.log");
+        let written = fs::read_to_string(&log_path).expect("read direct access log");
+        assert_access_route_json(&written);
+
+        drop(guard);
+        assert!(
+            !sender.try_emit("gateway.access", &event),
+            "disconnected direct writer must report false so caller can fall back cleanly"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

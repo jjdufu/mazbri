@@ -150,10 +150,7 @@ async fn decrypt_and_validate_payload(
 ) -> Result<(GatewayRequest, TenantCryptoProfile, bool), ProxyError> {
     let is_encrypted_payload = matches!(args.body_payload, GatewayRequestPayload::Encrypted(_));
     let (req, crypto_profile, request_was_encrypted, crypto_timing) = if is_encrypted_payload {
-        let transport_span = tracing::info_span!(
-            "transport",
-            product_id = tracing::field::Empty,
-        );
+        let transport_span = tracing::info_span!("transport", product_id = tracing::field::Empty,);
         let decrypted = args
             .state
             .proxy_state

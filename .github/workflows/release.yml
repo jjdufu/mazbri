@@ -300,10 +300,16 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-24.04
+            # 生产 Dell R740 (Skylake-SP/Cascade Lake-SP) 与 Debian 13 x86_64 节点最大安全指令集交集
+            rustflags: '-C target-cpu=x86-64-v3 -C target-feature=+aes,+pclmulqdq'
           - arch: arm64
             runner: ubuntu-24.04-arm
+            rustflags: ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    env:
+      CARGO_PROFILE_RELEASE_LTO: fat
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -339,7 +345,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: mazbri-bin
-          shared-key: release-${{ matrix.arch }}
+          shared-key: release-fat-${{ matrix.arch }}
           # called from release-please.yml on push to main: ref is refs/heads/main
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -348,13 +354,18 @@ jobs:
         env:
           PACKAGES: ${{ needs.plan.outputs.packages }}
           CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
+          ARCH_RUSTFLAGS: ${{ matrix.rustflags }}
           # 非 TTY 下也输出进度条（已完成/总数 + 正在编译的 crate）
           CARGO_TERM_PROGRESS_WHEN: always
           CARGO_TERM_PROGRESS_WIDTH: '120'
         run: |
           set -euo pipefail
+          if [ -n "$ARCH_RUSTFLAGS" ]; then
+            export RUSTFLAGS="$ARCH_RUSTFLAGS"
+          fi
           echo "cache-hit: ${CACHE_HIT:-false}"
           echo "packages: $PACKAGES"
+          echo "profile: lto=$CARGO_PROFILE_RELEASE_LTO codegen-units=$CARGO_PROFILE_RELEASE_CODEGEN_UNITS rustflags=${RUSTFLAGS:-<default>}"
           # 心跳：cargo 在 crate 内部 codegen / LTO / 链接期间不输出，
           # 每 60s 打一行负载、内存和正在运行的 rustc crate / 链接器，避免看起来像卡住
           (

@@ -1077,8 +1077,9 @@ impl BalancePrecheckCache {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 };
-                let sleep_dur = next_deadline
-                    .map_or(Duration::ZERO, |dl| dl.saturating_duration_since(Instant::now()));
+                let sleep_dur = next_deadline.map_or(Duration::ZERO, |dl| {
+                    dl.saturating_duration_since(Instant::now())
+                });
                 tokio::select! {
                     () = tokio::time::sleep(sleep_dur), if next_deadline.is_some() => {}
                     () = inner.low_wake_notify.notified(), if low_len == 0 => {}

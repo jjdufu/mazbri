@@ -94,7 +94,9 @@ pub use supplier_config::{
     merge_auth_credentials,
 };
 pub use tarpc_middleware::{TenantValidationError, validate_tenant_id};
-pub use telemetry::{LogGuard, LogRoute, init_tracing_with_routes, init_tracing_with_service};
+pub use telemetry::{
+    LogGuard, LogRoute, flush_access_logs, init_tracing_with_routes, init_tracing_with_service,
+};
 pub use tokio;
 pub use validation::limits;
 pub use validation::{BoundedVec, ValidationError, ValidationHelper, ValidationResult};

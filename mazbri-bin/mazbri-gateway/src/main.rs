@@ -231,13 +231,7 @@ async fn serve_with_graceful_drain(
         );
     }
     // Server no longer accepts or serves requests: flush post-response billing events, L2 balance deltas, and queued access logs.
-    drain_gateway_runtime(
-        registry,
-        renewal_task,
-        callback_worker,
-        balance_cache,
-    )
-    .await;
+    drain_gateway_runtime(registry, renewal_task, callback_worker, balance_cache).await;
     Ok(())
 }
 

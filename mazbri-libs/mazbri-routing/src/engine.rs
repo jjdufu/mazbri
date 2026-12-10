@@ -173,10 +173,7 @@ impl RouteKey {
             product_id: product_id.into(),
         }
     }
-    pub fn tenant_product(
-        tenant_id: impl Into<Arc<str>>,
-        product_id: impl Into<Arc<str>>,
-    ) -> Self {
+    pub fn tenant_product(tenant_id: impl Into<Arc<str>>, product_id: impl Into<Arc<str>>) -> Self {
         Self {
             tenant_id: Some(tenant_id.into()),
             product_id: product_id.into(),

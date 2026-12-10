@@ -1009,18 +1009,29 @@ pub fn classify_outcome(error_code: &str, stage: &str, status_code: u16) -> Outc
 pub const RAW_ACCESS_JSON_FIELD: &str = "__raw_access_json";
 
 pub fn emit_access_log(target: &str, event: &AccessLogEvent) {
+    let canonical = match target {
+        "gateway.access" => Some("gateway.access"),
+        "billing.access" => Some("billing.access"),
+        "mazbri-bypass.access" | "bypass.access" => Some("mazbri-bypass.access"),
+        _ => None,
+    };
+    if let Some(canonical_target) = canonical
+        && crate::telemetry::try_emit_direct_access_log(canonical_target, event)
+    {
+        return;
+    }
     let Ok(payload) = serde_json::to_string(event) else {
         return;
     };
-    match target {
-        "gateway.access" => {
+    match canonical {
+        Some("gateway.access") => {
             info!(target: "gateway.access", __raw_access_json = payload.as_str());
         }
-        "billing.access" => {
+        Some("billing.access") => {
             info!(target: "billing.access", __raw_access_json = payload.as_str());
         }
         // transparent / 免代码出站：与 bootstrap log_routes include_targets 对齐
-        "mazbri-bypass.access" | "bypass.access" => {
+        Some("mazbri-bypass.access") => {
             info!(target: "mazbri-bypass.access", __raw_access_json = payload.as_str());
         }
         _ => info!(target: "access", log_target = %target, "{}", payload),

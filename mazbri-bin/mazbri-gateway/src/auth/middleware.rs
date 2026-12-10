@@ -310,7 +310,10 @@ pub async fn jwt_auth_middleware(
         .await)
 }
 
-async fn jwt_auth_stage(state: &AppState, req: Request) -> Result<AuthedRequest, MiddlewareRejection> {
+async fn jwt_auth_stage(
+    state: &AppState,
+    req: Request,
+) -> Result<AuthedRequest, MiddlewareRejection> {
     let started_at = Instant::now();
     let peer_addr = req
         .extensions()
@@ -345,10 +348,7 @@ async fn read_client_body_stage(
     max_body_size: usize,
 ) -> Result<(axum::body::Bytes, u64), MiddlewareRejection> {
     let read_started = Instant::now();
-    let read_span = tracing::info_span!(
-        "client_body_read",
-        body_bytes = tracing::field::Empty,
-    );
+    let read_span = tracing::info_span!("client_body_read", body_bytes = tracing::field::Empty,);
     let read_result = body::to_bytes(body, max_body_size)
         .instrument(read_span.clone())
         .await;
@@ -911,11 +911,10 @@ mod tests {
                 Ok(Bytes::from_static(b"\"8000000001\"}")),
             ),
         ]);
-        let (bytes, client_body_read_us) =
-            read_client_body_stage(&extensions, body, 1024)
-                .await
-                .ok()
-                .expect("read ok");
+        let (bytes, client_body_read_us) = read_client_body_stage(&extensions, body, 1024)
+            .await
+            .ok()
+            .expect("read ok");
         assert_eq!(&bytes[..], br#"{"product_id":"8000000001"}"#);
         assert!(
             auth_elapsed_us < 10_000,

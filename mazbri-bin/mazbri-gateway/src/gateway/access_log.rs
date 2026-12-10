@@ -186,13 +186,21 @@ pub async fn drain_pending_logs(timeout: Duration) {
     loop {
         let notified = LOG_DRAIN_NOTIFY.notified();
         if PENDING_GATEWAY_LOGS.load(Ordering::Acquire) == 0 {
-            return;
+            break;
         }
         let now = Instant::now();
         if now >= deadline {
             return;
         }
         let _ = tokio::time::timeout(deadline.saturating_duration_since(now), notified).await;
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if !remaining.is_zero() {
+        let _ = tokio::time::timeout(
+            remaining,
+            tokio::task::spawn_blocking(mazbri_core::flush_access_logs),
+        )
+        .await;
     }
 }
 
