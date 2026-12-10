@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.17](https://github.com/jjdufu/mazbri/compare/v0.7.16...v0.7.17) (2026-12-10)
+
+
+### Performance Improvements
+
+* **core,gateway,bypass,ci:** 落地访问日志独立线程直写与 Release fat-LTO/x86-64-v3 编译优化 ([1ac4408](https://github.com/jjdufu/mazbri/commit/1ac440846abdf819f9ab77299461cf902a4cd608))
+* **gateway,bypass,billing,mgmt:** 落地 v0.7.16 高负载性能优化与单事务快照对账 ([a41890c](https://github.com/jjdufu/mazbri/commit/a41890c417b657022fe4d78a7ffa38ffd5f040d1))
+
 ## [0.7.16](https://github.com/jjdufu/mazbri/compare/v0.7.15...v0.7.16) (2026-12-09)
 
 
