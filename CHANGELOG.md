@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.20](https://github.com/jjdufu/mazbri/compare/v0.7.19...v0.7.20) (2026-12-11)
+
+
+### Features
+
+* **core,runtime,bypass,gateway,mgmt,web:** 支持免代码连接器 multipart/form-data 编排并统一工作台视觉交互 ([f1878c9](https://github.com/jjdufu/mazbri/commit/f1878c9881491ad194c69941f0125db88db8831f))
+
 ## [0.7.19](https://github.com/jjdufu/mazbri/compare/v0.7.18...v0.7.19) (2026-12-10)
 
 
