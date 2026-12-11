@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.21](https://github.com/jjdufu/mazbri/compare/v0.7.20...v0.7.21) (2026-12-11)
+
+
+### Performance Improvements
+
+* **billing,auth:** 重构计费对账两阶段流式比对并补充 API Key 验密单飞合并与背压保护 ([cf828f9](https://github.com/jjdufu/mazbri/commit/cf828f95be59fe11d69dd0c162d4b5bcfc96bd5c))
+
 ## [0.7.20](https://github.com/jjdufu/mazbri/compare/v0.7.19...v0.7.20) (2026-12-11)
 
 
