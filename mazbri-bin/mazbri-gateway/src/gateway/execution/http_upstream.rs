@@ -38,7 +38,10 @@ pub(super) async fn execute_http_upstream_request(
         } => {
             let span_id = current_attempt_span_id(trace_context);
             let request_id = client_or_trace_request_id(req, trace_context);
-            let payload_json = extract_transparent_payload_json(req.body.as_ref())?;
+            let payload_json = match extract_transparent_payload_json(req.body.as_ref()) {
+                Ok(raw) => raw,
+                Err(message) => return Ok(invalid_transparent_payload_response(message)),
+            };
             let bypass_endpoint = state.services_config.bypass.as_ref().ok_or_else(|| {
                 "Bypass service endpoint is not configured in ServicesConfig (transparent upstream requires bypass_url)"
                     .to_string()
@@ -188,6 +191,23 @@ fn client_or_trace_request_id(req: &GatewayRequest, trace_context: &TraceContext
         .unwrap_or_else(|| trace_context.request_id.to_string())
 }
 
+fn invalid_transparent_payload_response(message: String) -> UpstreamResponse {
+    let body = serde_json::json!({
+        "code": "INVALID_PAYLOAD_TYPE",
+        "message": message,
+    });
+    let bytes_len = serde_json::to_vec(&body).map_or(0, |b| b.len() as u64);
+    UpstreamResponse {
+        status: 400,
+        body: ProxyBody::JsonValue(body),
+        error: message,
+        content_type: Some("application/json".into()),
+        body_bytes_len: bytes_len,
+        upstream_wire_duration: Duration::ZERO,
+        upstream_request_id: String::new(),
+    }
+}
+
 fn extract_transparent_payload_json(body: Option<&GatewayRequestBody>) -> Result<&str, String> {
     match body {
         Some(b) if b.is_json_object() => Ok(b.as_raw_json_str()),
@@ -333,9 +353,14 @@ fn invoke_response_to_upstream(response: upstream_proto::InvokeResponse) -> Upst
         } else {
             serde_json::from_str(&biz.details_json).unwrap_or_else(|_| fallback())
         };
+        let status = if biz.code == "PAYLOAD_TOO_LARGE" {
+            413
+        } else {
+            400
+        };
         let bytes_len = serde_json::to_vec(&body).map_or(0, |b| b.len() as u64);
         return UpstreamResponse {
-            status: 400,
+            status,
             body: ProxyBody::JsonValue(body),
             error: biz.message,
             content_type: Some("application/json".into()),
@@ -671,5 +696,70 @@ mod internal_retries_tests {
                 "header must be stripped: {forbidden}"
             );
         }
+    }
+
+    #[test]
+    fn invoke_response_maps_payload_too_large_to_413_and_other_biz_to_400() {
+        let make_biz_resp = |code: &str, msg: &str| upstream_proto::InvokeResponse {
+            success: true,
+            error: String::new(),
+            biz_error: Some(upstream_proto::InvokeBizError {
+                code: code.into(),
+                message: msg.into(),
+                details_json: String::new(),
+            }),
+            payload_json: String::new(),
+            upstream_meta: Some(upstream_proto::InvokeUpstreamMeta {
+                status: 0,
+                ..Default::default()
+            }),
+            internal_retries: 0,
+            retry_reasons: Vec::new(),
+        };
+
+        let r413 = invoke_response_to_upstream(make_biz_resp("PAYLOAD_TOO_LARGE", "exceeds 1 MiB"));
+        assert_eq!(r413.status, 413);
+        match r413.body {
+            ProxyBody::JsonValue(v) => {
+                assert_eq!(v["code"], "PAYLOAD_TOO_LARGE");
+                assert_eq!(v["message"], "exceeds 1 MiB");
+            }
+            other => panic!("expected JsonValue, got {other:?}"),
+        }
+
+        let r_inv =
+            invoke_response_to_upstream(make_biz_resp("INVALID_MULTIPART_PAYLOAD", "bad base64"));
+        assert_eq!(r_inv.status, 400);
+
+        let r_biz = invoke_response_to_upstream(make_biz_resp("UPSTREAM_BIZ", "not matched"));
+        assert_eq!(r_biz.status, 400);
+    }
+
+    #[test]
+    fn transparent_non_object_payload_returns_400_without_breaker_error() {
+        let req_arr: super::GatewayRequest = serde_json::from_str(
+            r#"{"product_id":"p1","path":"/v1","method":"POST","body":[1,2,3]}"#,
+        )
+        .unwrap();
+        let err_msg = super::extract_transparent_payload_json(req_arr.body.as_ref())
+            .expect_err("array must be rejected for transparent channel");
+        let resp = super::invalid_transparent_payload_response(err_msg);
+        assert_eq!(resp.status, 400);
+        match resp.body {
+            ProxyBody::JsonValue(v) => {
+                assert_eq!(v["code"], "INVALID_PAYLOAD_TYPE");
+                assert!(v["message"].as_str().is_some_and(|s| !s.is_empty()));
+            }
+            other => panic!("expected JsonValue, got {other:?}"),
+        }
+
+        let req_obj: super::GatewayRequest = serde_json::from_str(
+            r#"{"product_id":"p1","path":"/v1","method":"POST","body":{"k":"v"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::extract_transparent_payload_json(req_obj.body.as_ref()).unwrap(),
+            r#"{"k":"v"}"#
+        );
     }
 }

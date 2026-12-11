@@ -107,7 +107,7 @@ function FieldRow({
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] items-center gap-2 border-b border-border-subtle px-3 py-2 last:border-b-0">
+    <div className="grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] items-center gap-2 px-1 py-1.5">
       <span className="text-xs font-medium text-muted-foreground">
         {label}
         {required && <span className="ml-0.5 text-danger-fg">*</span>}
@@ -271,7 +271,7 @@ function NumberTagInput({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-input bg-card px-2 py-1 min-h-8 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/25">
+      <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-control-border bg-control-bg px-2 py-1 min-h-8 hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25">
         {values.map((code) => (
           <Badge key={code} variant="xblue" className="font-mono-tech gap-1">
             <span>{code}</span>
@@ -736,7 +736,7 @@ export function WorkbenchAuthPane({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle/55 pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="text-xs font-semibold text-muted-foreground">
             {t("upstreamConnector.authType")}
@@ -1506,7 +1506,7 @@ export function WorkbenchAuthPane({
         </div>
       )}
 
-      <div className="rounded-lg border border-border bg-card overflow-hidden">
+      <div className="rounded-lg bg-muted/25 overflow-hidden">
         <button
           type="button"
           onClick={() => setRawOpen((v) => !v)}
@@ -1528,7 +1528,7 @@ export function WorkbenchAuthPane({
         </button>
 
         {rawOpen && (
-          <div className="border-t border-border-subtle p-3">
+          <div className="px-3 pb-3 pt-1">
             <WorkbenchKvRows
               rows={credRows}
               onChange={(rows) =>

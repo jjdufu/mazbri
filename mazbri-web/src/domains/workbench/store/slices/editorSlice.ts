@@ -6,6 +6,7 @@ import {
   ensureEndpointAdapterFields,
   fileToBase64,
   mapToKv,
+  normalizeMultipartPartList,
   normalizeWorkbenchEndpoint,
   setBodyEncoding,
 } from "../../engine/workbenchHelpers";
@@ -189,7 +190,21 @@ export function createEditorSlice(
         headers: src.headers || {},
         query: src.query || {},
         ...(src.body !== undefined ? { body: src.body } : {}),
+        ...(src.body_encoding ? { body_encoding: src.body_encoding } : {}),
+        ...(src.body_content_type
+          ? { body_content_type: src.body_content_type }
+          : {}),
+        ...(src.multipart_parts?.length
+          ? { multipart_parts: normalizeMultipartPartList(src.multipart_parts) }
+          : src.body_encoding && src.body_encoding !== "multipart"
+            ? { multipart_parts: undefined }
+            : {}),
       };
+      if (src.body_encoding === "multipart") {
+        nextEp.content_type = "";
+        nextEp.crypto = null;
+        if (nextEp.wrap && nextEp.wrap !== "none") nextEp.wrap = "none";
+      }
       const nextEndpoints = [...state.endpoints];
       nextEndpoints[idx] = nextEp;
       const headerRows = mapToKv(nextEp.headers);
@@ -259,7 +274,10 @@ export function createEditorSlice(
 
     onBodyEncodingChange(value) {
       const enc =
-        value === "form" || value === "none" || value === "json"
+        value === "form" ||
+        value === "multipart" ||
+        value === "none" ||
+        value === "json"
           ? value
           : "json";
       get().updateActiveEndpoint((ep) => {

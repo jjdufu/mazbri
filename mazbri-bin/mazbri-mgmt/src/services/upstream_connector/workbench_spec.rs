@@ -700,9 +700,43 @@ fn required_str<'a>(ep: &'a Value, key: &str) -> Result<&'a str, ApiError> {
         .ok_or_else(|| ApiError::validation(format!("CONFIG_INVALID: endpoint.{key} 必填")))
 }
 
+fn clean_multipart_parts(raw: Option<&Value>) -> Value {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Value::Array(Vec::new());
+    };
+    let cleaned: Vec<Value> = arr
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|m| {
+            let mut out = serde_json::Map::new();
+            for key in ["name", "source_field", "kind"] {
+                if let Some(v) = m.get(key) {
+                    out.insert(key.into(), v.clone());
+                }
+            }
+            for opt_key in ["filename_field", "default_filename", "content_type"] {
+                if let Some(s) = m
+                    .get(opt_key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    out.insert(opt_key.into(), Value::String(s.to_string()));
+                }
+            }
+            if let Some(req_b) = m.get("required").and_then(Value::as_bool) {
+                out.insert("required".into(), Value::Bool(req_b));
+            }
+            Value::Object(out)
+        })
+        .collect();
+    Value::Array(cleaned)
+}
+
 /// 出口规格的 `request` 段（`method`、`path`、`body_encoding` 必填；`headers`、`query` 等可选）。
 fn request_json_from_endpoint(ep: &Value) -> Result<serde_json::Map<String, Value>, ApiError> {
     let mut req = serde_json::Map::new();
+    let encoding = required_str(ep, "body_encoding")?;
     for key in ["method", "path", "body_encoding"] {
         req.insert(key.into(), Value::String(required_str(ep, key)?.into()));
     }
@@ -717,13 +751,20 @@ fn request_json_from_endpoint(ep: &Value) -> Result<serde_json::Map<String, Valu
     if let Some(wrap) = non_empty_str(ep, "wrap") {
         req.insert("wrap".into(), Value::String(wrap.into()));
     }
-    if let Some(ct) = ep
-        .get("content_type")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if encoding == "json"
+        && let Some(ct) = ep
+            .get("content_type")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         req.insert("content_type".into(), Value::String(ct.into()));
+    }
+    if encoding == "multipart" {
+        req.insert(
+            "multipart_parts".into(),
+            clean_multipart_parts(ep.get("multipart_parts")),
+        );
     }
     Ok(req)
 }
@@ -780,6 +821,7 @@ fn spec_json_from_endpoint(ep: &Value, upstream_url: &str) -> Result<Value, ApiE
     if !resp_map.is_empty() {
         obj.insert("response".into(), Value::Object(resp_map));
     }
+    let is_multipart = non_empty_str(ep, "body_encoding") == Some("multipart");
     for key in [
         "graphql",
         "job_poll",
@@ -790,6 +832,9 @@ fn spec_json_from_endpoint(ep: &Value, upstream_url: &str) -> Result<Value, ApiE
         "crypto",
         "tls",
     ] {
+        if key == "crypto" && is_multipart {
+            continue;
+        }
         if let Some(v) = ep.get(key) {
             if (key == "crypto" || key == "tls") && v.is_null() {
                 continue;
@@ -936,7 +981,15 @@ fn expand_endpoint(ep: &Value, env: &HashMap<String, String>) -> Result<Value, A
         }
     }
     if let Some(body) = obj.get("body").cloned() {
-        obj.insert("body".into(), expand_json_body(&body, env)?);
+        obj.insert("body".into(), expand_json_body(&body, env));
+    }
+    if let Some(Value::Array(parts)) = obj.get_mut("multipart_parts") {
+        for item in parts {
+            if let Some(p_obj) = item.as_object_mut() {
+                expand_string_field(p_obj, "default_filename", env);
+                expand_string_field(p_obj, "content_type", env);
+            }
+        }
     }
     if let Some(gql) = obj.get("graphql").cloned() {
         obj.insert("graphql".into(), expand_graphql(&gql, env));
@@ -1009,15 +1062,39 @@ fn expand_string_tree(v: &Value, env: &HashMap<String, String>) -> Value {
     }
 }
 
-fn expand_json_body(body: &Value, env: &HashMap<String, String>) -> Result<Value, ApiError> {
-    if body.is_null() {
-        return Ok(Value::Null);
+fn expand_json_value_leaves(value: &Value, env: &HashMap<String, String>) -> Value {
+    match value {
+        Value::String(s) => {
+            if s.contains("{{") {
+                Value::String(apply_env_str(s, env))
+            } else {
+                Value::String(s.clone())
+            }
+        }
+        Value::Array(arr) => {
+            Value::Array(arr.iter().map(|v| expand_json_value_leaves(v, env)).collect())
+        }
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                let next_k = if k.contains("{{") {
+                    apply_env_str(k, env)
+                } else {
+                    k.clone()
+                };
+                out.insert(next_k, expand_json_value_leaves(v, env));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
     }
-    let raw = serde_json::to_string(body)
-        .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?;
-    let expanded = apply_env_str(&raw, env);
-    serde_json::from_str(&expanded)
-        .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))
+}
+
+fn expand_json_body(body: &Value, env: &HashMap<String, String>) -> Value {
+    if body.is_null() {
+        return Value::Null;
+    }
+    expand_json_value_leaves(body, env)
 }
 
 fn expand_string_field(obj: &mut Map<String, Value>, key: &str, env: &HashMap<String, String>) {
@@ -1147,7 +1224,11 @@ fn walk_unresolved(
     seen: &mut std::collections::HashSet<String>,
 ) {
     match value {
-        Value::String(s) => collect_unresolved_from_str(s, names, seen),
+        Value::String(s) => {
+            if s.contains("{{") {
+                collect_unresolved_from_str(s, names, seen);
+            }
+        }
         Value::Array(arr) => {
             for v in arr {
                 walk_unresolved(v, names, seen);
@@ -1155,7 +1236,9 @@ fn walk_unresolved(
         }
         Value::Object(map) => {
             for (k, v) in map {
-                collect_unresolved_from_str(k, names, seen);
+                if k.contains("{{") {
+                    collect_unresolved_from_str(k, names, seen);
+                }
                 walk_unresolved(v, names, seen);
             }
         }
@@ -2015,5 +2098,84 @@ mod tests {
         let built = build_workbench_spec(&ep, &empty_env(), Some(&cfg), "https://up.example")
             .expect("credential keys inside request_body_tpl must not fail UNRESOLVED_VARS");
         assert_eq!(built.payload["ping"], 1);
+    }
+
+    #[test]
+    fn multipart_endpoint_strips_uid_content_type_and_crypto_and_expands_env() {
+        let ep = serde_json::json!({
+            "id": "ep-mp",
+            "method": "POST",
+            "path": "/imgdef/compare",
+            "body_encoding": "multipart",
+            "content_type": "application/json",
+            "crypto": { "version": 1, "mode": "cipher" },
+            "multipart_parts": [
+                {
+                    "uid": "row-1",
+                    "name": "filename",
+                    "source_field": "filename",
+                    "kind": "text",
+                    "default_filename": "   ",
+                    "required": true
+                },
+                {
+                    "uid": "row-2",
+                    "name": "image",
+                    "source_field": "image",
+                    "kind": "file_base64",
+                    "filename_field": "filename",
+                    "default_filename": "{{DEF_NAME}}",
+                    "content_type": "image/{{IMG_SUBTYPE}}",
+                    "required": true
+                }
+            ],
+            "body": {
+                "filename": "{{QUOTED_FILE}}",
+                "image": "A".repeat(1_100_000)
+            }
+        });
+        let env = HashMap::from([
+            ("DEF_NAME".into(), "portrait.jpg".into()),
+            ("IMG_SUBTYPE".into(), "jpeg".into()),
+            ("QUOTED_FILE".into(), "say \"hi\"\nline2.jpg".into()),
+        ]);
+        let built = build_workbench_spec(&ep, &env, None, "https://up.example")
+            .expect("multipart workbench spec must validate cleanly");
+        assert_eq!(
+            built.spec.request.body_encoding,
+            mazbri_core::BodyEncoding::Multipart
+        );
+        assert!(built.spec.request.content_type.is_none());
+        assert!(built.spec.crypto.is_none());
+        assert_eq!(built.spec.request.multipart_parts.len(), 2);
+        assert_eq!(
+            built.spec.request.multipart_parts[1].default_filename.as_deref(),
+            Some("portrait.jpg")
+        );
+        assert_eq!(
+            built.spec.request.multipart_parts[1].content_type.as_deref(),
+            Some("image/jpeg")
+        );
+        assert_eq!(built.payload["filename"], "say \"hi\"\nline2.jpg");
+        assert_eq!(built.payload["image"].as_str().unwrap().len(), 1_100_000);
+
+        // Unresolved env var inside multipart_parts triggers UNRESOLVED_VARS
+        let missing_env = HashMap::from([("QUOTED_FILE".into(), "a.jpg".into())]);
+        let err = build_workbench_spec(&ep, &missing_env, None, "https://up.example").unwrap_err();
+        assert!(err.to_string().contains("DEF_NAME"), "{err}");
+        assert!(err.to_string().contains("IMG_SUBTYPE"), "{err}");
+
+        // Switching back to json ignores leftover multipart_parts
+        let mut ep_json = ep;
+        ep_json["body_encoding"] = serde_json::json!("json");
+        ep_json["crypto"] = serde_json::Value::Null;
+        ep_json["body"] = serde_json::json!({ "ok": true });
+        let built_json = build_workbench_spec(&ep_json, &env, None, "https://up.example")
+            .expect("json encoding must ignore leftover multipart_parts");
+        assert_eq!(
+            built_json.spec.request.body_encoding,
+            mazbri_core::BodyEncoding::Json
+        );
+        assert_eq!(built_json.spec.request.multipart_parts.len(), 0);
     }
 }

@@ -966,12 +966,15 @@ fn ticket_token_url(input: &InvokeInput) -> Option<&str> {
 
 /// `TransformPreview`: render the adapter wrap, no network.
 fn transform_preview(input: &InvokeInput, base_url: String, mut trace: Trace) -> InvokeResult {
+    let max_cap = input.options.max_body_capture_bytes;
+    let mask = input.options.mask_secrets;
+    if input.spec.request.body_encoding == mazbri_core::BodyEncoding::Multipart {
+        return transform_preview_multipart(input, base_url, trace, max_cap, mask);
+    }
     let (preview, wrap_err) = match crate::adapters::wrap_by_name(&input.spec, &input.payload) {
         Ok(v) => (v, None),
         Err(e) => (input.payload.clone(), Some(e)),
     };
-    let max_cap = input.options.max_body_capture_bytes;
-    let mask = input.options.mask_secrets;
     trace.record(|| StageResult {
         name: "request_transform".into(),
         ok: wrap_err.is_none(),
@@ -995,6 +998,104 @@ fn transform_preview(input: &InvokeInput, base_url: String, mut trace: Trace) ->
         error_message: wrap_err.map(|e| e.to_string()),
         ..ResultParts::ok()
     })
+}
+
+fn transform_preview_multipart(
+    input: &InvokeInput,
+    base_url: String,
+    mut trace: Trace,
+    max_cap: usize,
+    mask: bool,
+) -> InvokeResult {
+    match crate::adapters::multipart::assemble_multipart(&input.spec, &input.payload) {
+        Ok(Ok(assembled)) => {
+            let preview_json = serde_json::json!({
+                "encoding": "multipart",
+                "total_wire_bytes": assembled.body.len(),
+                "parts": assembled.parts_preview,
+            });
+            let headers = HashMap::from([("Content-Type".into(), assembled.content_type)]);
+            trace.record(|| StageResult {
+                name: "request_transform".into(),
+                ok: true,
+                latency_ms: 0,
+                request_summary: Some(StageSummary {
+                    method: Some(input.spec.request.method.clone()),
+                    url: Some(base_url),
+                    headers_masked: Some(headers),
+                    body_preview: Some(redact_body_preview(
+                        &preview_json.to_string(),
+                        max_cap,
+                        mask,
+                    )),
+                    status: None,
+                    extracted: None,
+                    detail: Some("transform_preview (no network)".into()),
+                }),
+                response_summary: None,
+                error: None,
+            });
+            trace.result(ResultParts {
+                ok: true,
+                payload: Some(preview_json),
+                ..ResultParts::ok()
+            })
+        }
+        Ok(Err(client_err)) => {
+            let code = client_err.code.to_string();
+            let msg = client_err.message;
+            trace.record(|| StageResult {
+                name: "request_transform".into(),
+                ok: false,
+                latency_ms: 0,
+                request_summary: Some(StageSummary {
+                    method: Some(input.spec.request.method.clone()),
+                    url: Some(base_url),
+                    headers_masked: None,
+                    body_preview: None,
+                    status: None,
+                    extracted: None,
+                    detail: Some("transform_preview (no network)".into()),
+                }),
+                response_summary: None,
+                error: Some(msg.clone()),
+            });
+            trace.result(ResultParts {
+                ok: false,
+                payload: None,
+                error_code: Some(code),
+                error_message: Some(msg),
+                ..ResultParts::ok()
+            })
+        }
+        Err(exec_err) => {
+            let code = exec_err.code().to_string();
+            let msg = exec_err.to_string();
+            trace.record(|| StageResult {
+                name: "request_transform".into(),
+                ok: false,
+                latency_ms: 0,
+                request_summary: Some(StageSummary {
+                    method: Some(input.spec.request.method.clone()),
+                    url: Some(base_url),
+                    headers_masked: None,
+                    body_preview: None,
+                    status: None,
+                    extracted: None,
+                    detail: Some("transform_preview (no network)".into()),
+                }),
+                response_summary: None,
+                error: Some(msg.clone()),
+            });
+            trace.result(ResultParts {
+                ok: false,
+                payload: None,
+                error_code: Some(code),
+                error_message: Some(msg),
+                ..ResultParts::ok()
+            })
+        }
+    }
 }
 
 fn auth_stage(input: &InvokeInput, applied: &AppliedAuth, started: Instant) -> StageResult {

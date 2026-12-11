@@ -126,7 +126,7 @@ export function WorkbenchAssertEditor({
       </div>
 
       {assertions.length > 0 && (
-        <div className="w-full overflow-hidden">
+        <div className="w-full space-y-2">
           {assertions.map((a, idx) => {
             const tail = isTail(idx);
             const rowKey = a.uid || `assert-${idx}`;
@@ -141,8 +141,8 @@ export function WorkbenchAssertEditor({
                 onDrop={() => handleDrop(idx)}
                 onDragEnd={() => setDragIdx(null)}
                 className={cn(
-                  "group grid grid-cols-[24px_minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-1.5 border-b border-border-subtle/55 px-1 py-1.5 last:border-b-0",
-                  dragIdx === idx && "bg-hover-bg opacity-70",
+                  "group grid grid-cols-[20px_minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 rounded-md transition-colors",
+                  dragIdx === idx && "opacity-60",
                 )}
               >
                 <div className="flex items-center justify-center">

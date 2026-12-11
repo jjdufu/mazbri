@@ -81,6 +81,7 @@ export interface CustomSelectProps
   > {
   options?: readonly SelectOptionItem[];
   searchable?: boolean;
+  matchTriggerWidth?: boolean;
   placeholder?: string;
   "data-testid"?: string;
 }
@@ -94,6 +95,7 @@ export function Select({
   onChange,
   disabled,
   searchable,
+  matchTriggerWidth = false,
   placeholder,
   id,
   name,
@@ -177,8 +179,11 @@ export function Select({
     const cappedTotal = Math.max(108, Math.min(maxTotalCap, availableH));
     const listMaxHeight = Math.max(70, cappedTotal - searchBarH);
 
-    const minWidth = Math.max(120, Math.round(rect.width));
-    const maxWidth = Math.max(minWidth, Math.min(288, viewportW - margin * 2));
+    const triggerW = Math.round(rect.width);
+    const minWidth = matchTriggerWidth ? triggerW : Math.max(120, triggerW);
+    const maxWidth = matchTriggerWidth
+      ? triggerW
+      : Math.max(minWidth, Math.min(288, viewportW - margin * 2));
     const left = Math.max(
       margin,
       Math.min(Math.round(rect.left), viewportW - minWidth - margin),
@@ -202,7 +207,7 @@ export function Select({
         listMaxHeight,
       });
     }
-  }, [filteredOptions.length, enableSearch]);
+  }, [filteredOptions.length, enableSearch, matchTriggerWidth]);
 
   const commitValue = useCallback(
     (nextValue: string) => {

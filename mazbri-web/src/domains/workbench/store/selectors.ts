@@ -23,8 +23,10 @@ import {
   mergeEnvWithCaptures,
   recordFromUnknown,
   resolveActiveEnvMap,
+  resolvedBodyEncoding,
   sanitizeAuthSpec,
   serializeCaptureList,
+  serializeMultipartParts,
   serializeWorkbenchEnvDoc,
   tlsFormToSpec,
   workbenchEnvSurfaceParts,
@@ -150,6 +152,10 @@ export function projectEndpointsFromState(
       tls: tlsVal,
       captures: serializeCaptureList(ep.captures),
       assertions: (ep.assertions || []).map(({ uid: _uid, ...rest }) => rest),
+      multipart_parts:
+        resolvedBodyEncoding(ep) === "multipart"
+          ? serializeMultipartParts(ep.multipart_parts)
+          : undefined,
     };
     if (nextEp.adapter === "graphql") {
       const vRows = isActive

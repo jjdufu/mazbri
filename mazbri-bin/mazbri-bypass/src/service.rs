@@ -787,6 +787,34 @@ fn invoke_failure(
     invoke_error(error)
 }
 
+const fn is_payload_too_large_code(code: &str) -> bool {
+    code.len() == "PAYLOAD_TOO_LARGE".len()
+        && code.eq_ignore_ascii_case("PAYLOAD_TOO_LARGE")
+}
+
+fn effective_bypass_http_status(
+    upstream_status: u16,
+    response_success: bool,
+    biz_error_code: Option<&str>,
+) -> u16 {
+    match upstream_status {
+        0 => {
+            if let Some(code) = biz_error_code {
+                if is_payload_too_large_code(code) {
+                    413
+                } else {
+                    400
+                }
+            } else if response_success {
+                200
+            } else {
+                502
+            }
+        }
+        s => s,
+    }
+}
+
 fn invoke_success(
     result: mazbri_upstream_runtime::InvokeResult,
     spec_adapter: &str,
@@ -794,8 +822,12 @@ fn invoke_success(
 ) -> upstream_proto::InvokeResponse {
     let adapter = spec_adapter;
     let metric_result = if result.ok { "ok" } else { "biz" };
-    let http_status = result.upstream_meta.as_ref().map_or(200, |m| m.status);
-    let status_code = reqwest::StatusCode::from_u16(http_status).unwrap_or(reqwest::StatusCode::OK);
+    let raw_status = result.upstream_meta.as_ref().map_or(0, |m| m.status);
+    let biz_code = result.biz_error.as_ref().map(|b| b.code.as_str());
+    let effective_status =
+        effective_bypass_http_status(raw_status, result.error_code.is_none(), biz_code);
+    let status_code =
+        reqwest::StatusCode::from_u16(effective_status).unwrap_or(reqwest::StatusCode::OK);
     UpstreamMetricsRecorder::record_response(adapter, status_code, metric_result);
     UpstreamMetricsRecorder::observe_duration(adapter, metric_result, duration);
     if result.token.is_some() {
@@ -991,11 +1023,11 @@ impl BypassLogSnapshot {
             .filter(|s| !s.is_empty())
             .unwrap_or("http_json");
         let upstream_status = meta.map_or(0, |m| u16::saturating_from(m.status));
-        let status_code = match upstream_status {
-            0 if self.response_success => 200,
-            0 => 502,
-            s => s,
-        };
+        let status_code = effective_bypass_http_status(
+            upstream_status,
+            self.response_success,
+            self.biz_error_code.as_deref(),
+        );
         let is_success = self.response_success && self.biz_error_code.is_none();
         let (error_code, error_class) = classify_bypass_outcome(
             &self.response_error,
@@ -1328,5 +1360,36 @@ mod retry_passthrough_tests {
 
         let err = super::prepare_invoke_payload("{broken", true).expect_err("invalid json");
         assert!(err.starts_with("invalid payload_json:"));
+    }
+
+    #[test]
+    fn local_biz_error_preserves_zero_upstream_status_and_maps_413_400() {
+        let mut too_large = result(false);
+        too_large.error_code = None;
+        too_large.error_message = None;
+        too_large.biz_error = Some(mazbri_upstream_runtime::BizError {
+            code: "PAYLOAD_TOO_LARGE".into(),
+            message: "exceeds 1 MiB".into(),
+            details: None,
+        });
+        too_large.upstream_meta = Some(mazbri_upstream_runtime::UpstreamMeta {
+            status: 0,
+            adapter: "http_json".into(),
+            ..Default::default()
+        });
+        let resp = super::invoke_success(too_large, "http_json", 0.001);
+        assert!(resp.success);
+        assert_eq!(resp.upstream_meta.expect("meta").status, 0);
+        assert_eq!(
+            super::effective_bypass_http_status(0, true, Some("PAYLOAD_TOO_LARGE")),
+            413
+        );
+        assert_eq!(
+            super::effective_bypass_http_status(0, true, Some("INVALID_MULTIPART_PAYLOAD")),
+            400
+        );
+        assert_eq!(super::effective_bypass_http_status(0, false, None), 502);
+        assert_eq!(super::effective_bypass_http_status(0, true, None), 200);
+        assert_eq!(super::effective_bypass_http_status(503, false, None), 503);
     }
 }

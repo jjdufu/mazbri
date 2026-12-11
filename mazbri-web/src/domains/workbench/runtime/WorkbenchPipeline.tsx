@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import type { ConnectorRun, StageResult } from "@/api/upstream-connectors";
 import { useT } from "@/locales";
-import { Badge, cn } from "@/components/ui";
+import { Badge, CopyIconButton, cn } from "@/components/ui";
 import {
   extractPipeline,
   prettyJson,
@@ -137,9 +137,12 @@ export function WorkbenchPipeline({
     <div className={cn("space-y-4", className)}>
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-2">
         <section className="min-w-0 rounded-lg border border-border bg-card overflow-hidden">
-          <header className="flex items-center gap-1.5 border-b border-border bg-muted/45 px-2.5 py-1.5 text-xs font-semibold text-foreground">
-            <Send className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            <span className="truncate">{t("upstreamConnector.pipeTenantReq")}</span>
+          <header className="flex items-center justify-between gap-1.5 border-b border-border bg-muted/45 px-2.5 py-1.5 text-xs font-semibold text-foreground">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Send className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <span className="truncate">{t("upstreamConnector.pipeTenantReq")}</span>
+            </span>
+            <CopyIconButton value={inboundText} />
           </header>
           <pre className="m-0 max-h-60 overflow-auto p-2.5 font-mono-tech text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-all">
             {inboundText || "—"}
@@ -147,9 +150,12 @@ export function WorkbenchPipeline({
         </section>
 
         <section className="min-w-0 rounded-lg border border-border bg-card overflow-hidden">
-          <header className="flex items-center gap-1.5 border-b border-border bg-muted/45 px-2.5 py-1.5 text-xs font-semibold text-foreground">
-            <Zap className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            <span className="truncate">{t("upstreamConnector.pipeUpstreamReq")}</span>
+          <header className="flex items-center justify-between gap-1.5 border-b border-border bg-muted/45 px-2.5 py-1.5 text-xs font-semibold text-foreground">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Zap className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <span className="truncate">{t("upstreamConnector.pipeUpstreamReq")}</span>
+            </span>
+            <CopyIconButton value={transformedText} />
           </header>
           <pre className="m-0 max-h-60 overflow-auto p-2.5 font-mono-tech text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-all">
             {transformedText || "—"}
@@ -157,9 +163,12 @@ export function WorkbenchPipeline({
         </section>
 
         <section className="min-w-0 rounded-lg border border-border bg-card overflow-hidden">
-          <header className="flex items-center gap-1.5 border-b border-border bg-muted/45 px-2.5 py-1.5 text-xs font-semibold text-foreground">
-            <ArrowLeftRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            <span className="truncate">{t("upstreamConnector.pipeUpstreamRes")}</span>
+          <header className="flex items-center justify-between gap-1.5 border-b border-border bg-muted/45 px-2.5 py-1.5 text-xs font-semibold text-foreground">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <ArrowLeftRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <span className="truncate">{t("upstreamConnector.pipeUpstreamRes")}</span>
+            </span>
+            <CopyIconButton value={upstreamText} />
           </header>
           <pre className="m-0 max-h-60 overflow-auto p-2.5 font-mono-tech text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-all">
             {upstreamText || "—"}
@@ -228,9 +237,14 @@ export function WorkbenchPipeline({
                   </button>
 
                   {isOpen && activeStageDetail && (
-                    <pre className="m-0 border-t border-border-subtle bg-muted/35 px-3 py-2.5 max-h-64 overflow-auto font-mono-tech text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-all">
-                      {activeStageDetail}
-                    </pre>
+                    <div className="relative border-t border-border-subtle bg-muted/35">
+                      <div className="absolute right-2 top-1.5 z-10">
+                        <CopyIconButton value={activeStageDetail} />
+                      </div>
+                      <pre className="m-0 max-h-64 overflow-auto px-3 py-2.5 pr-9 font-mono-tech text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-all">
+                        {activeStageDetail}
+                      </pre>
+                    </div>
                   )}
                 </div>
               );

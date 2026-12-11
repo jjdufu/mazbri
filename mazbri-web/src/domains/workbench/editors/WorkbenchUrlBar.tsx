@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, Send, X } from "lucide-react";
-import { Button, Popover, Tooltip, cn } from "@/components/ui";
+import { Button, CopyIconButton, Popover, Tooltip, cn } from "@/components/ui";
 import { useT } from "@/locales";
 import {
   HTTP_METHODS,
@@ -22,7 +22,6 @@ export interface WorkbenchUrlBarProps {
   urlMissing: boolean;
   running: boolean;
   canWrite: boolean;
-  hasLinkedSupplier: boolean;
   env: Record<string, string>;
   unresolved: string[];
   staticCaptureWarnings: string[];
@@ -34,10 +33,7 @@ export interface WorkbenchUrlBarProps {
   onCurlPaste: (parsed: ParsedImport) => void;
   onSend: () => void;
   onCancel: () => void;
-  onLiveRun: () => void;
-  onRunAuth: () => void;
-  onTransformPreview: () => void;
-  onCopyCurl: () => void;
+  onCopyCurl: () => void | Promise<void>;
 }
 
 export function WorkbenchUrlBar({
@@ -46,7 +42,6 @@ export function WorkbenchUrlBar({
   urlMissing,
   running,
   canWrite,
-  hasLinkedSupplier,
   env,
   unresolved,
   staticCaptureWarnings,
@@ -58,14 +53,10 @@ export function WorkbenchUrlBar({
   onCurlPaste,
   onSend,
   onCancel,
-  onLiveRun,
-  onRunAuth,
-  onTransformPreview,
   onCopyCurl,
 }: WorkbenchUrlBarProps) {
   const { t } = useT();
   const [methodOpen, setMethodOpen] = useState(false);
-  const [sendMenuOpen, setSendMenuOpen] = useState(false);
   const customInputRef = useRef<HTMLInputElement | null>(null);
 
   const upperMethod = (method || "GET").toUpperCase();
@@ -117,10 +108,10 @@ export function WorkbenchUrlBar({
       <div className="flex items-center gap-2">
         <div
           className={cn(
-            "flex h-8 min-w-0 flex-1 items-center rounded-md border bg-muted/55 transition-colors focus-within:bg-card focus-within:border-xblue/60 focus-within:ring-2 focus-within:ring-xblue/20",
+            "flex h-8 min-w-0 flex-1 items-center rounded-md border bg-control-bg transition-colors focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
             urlMissing
               ? "border-danger-fg ring-2 ring-danger-fg/20"
-              : "border-transparent hover:bg-muted/80",
+              : "border-control-border hover:border-border-hover",
             !canWrite && "opacity-75",
           )}
         >
@@ -218,105 +209,44 @@ export function WorkbenchUrlBar({
               }}
             />
           </div>
+
+          <CopyIconButton
+            onCopy={onCopyCurl}
+            tooltip={t("upstreamConnector.copyCurl")}
+            side="bottom"
+            className="mr-1"
+          />
         </div>
 
         {canWrite && (
-          <div className="inline-flex shrink-0 items-center">
-            <Tooltip
-              content={t("upstreamConnector.sendProbeTooltip")}
-              side="bottom"
-            >
-              <Button
-                type="button"
-                variant="primary"
-                size="md"
-                aria-label={
-                  running
-                    ? t("upstreamConnector.sendCancel")
-                    : t("upstreamConnector.runBusiness")
-                }
-                onClick={running ? onCancel : onSend}
-                className="h-8 rounded-r-none border-r border-primary-foreground/20 px-3"
-              >
-                {running ? (
-                  <X className="h-3.5 w-3.5 shrink-0" />
-                ) : (
-                  <Send className="h-3.5 w-3.5 shrink-0" />
-                )}
-                <span>
-                  {running
-                    ? t("upstreamConnector.sendCancel")
-                    : t("upstreamConnector.send")}
-                </span>
-              </Button>
-            </Tooltip>
-
-            <Popover
-              open={sendMenuOpen}
-              onOpenChange={setSendMenuOpen}
-              align="right"
-              contentClassName="min-w-[180px] p-1"
-              trigger={
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="md"
-                  aria-label={t("upstreamConnector.sessionActions")}
-                  aria-expanded={sendMenuOpen}
-                  onClick={() => setSendMenuOpen((v) => !v)}
-                  className="h-8 rounded-l-none px-2"
-                >
-                  <ChevronDown className="h-3.5 w-3.5" />
-                </Button>
+          <Tooltip
+            content={t("upstreamConnector.sendProbeTooltip")}
+            side="bottom"
+          >
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              aria-label={
+                running
+                  ? t("upstreamConnector.sendCancel")
+                  : t("upstreamConnector.runBusiness")
               }
+              onClick={running ? onCancel : onSend}
+              className="h-8 px-3.5"
             >
-              <div className="flex flex-col gap-0.5">
-                {hasLinkedSupplier && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSendMenuOpen(false);
-                      onLiveRun();
-                    }}
-                    className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-hover-bg cursor-pointer"
-                  >
-                    {t("upstreamConnector.liveRun")}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSendMenuOpen(false);
-                    onRunAuth();
-                  }}
-                  className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-hover-bg cursor-pointer"
-                >
-                  {t("upstreamConnector.runAuth")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSendMenuOpen(false);
-                    onTransformPreview();
-                  }}
-                  className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-hover-bg cursor-pointer"
-                >
-                  {t("upstreamConnector.transformPreview")}
-                </button>
-                <div className="my-1 h-px bg-border-subtle" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSendMenuOpen(false);
-                    onCopyCurl();
-                  }}
-                  className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-hover-bg cursor-pointer"
-                >
-                  {t("upstreamConnector.copyCurl")}
-                </button>
-              </div>
-            </Popover>
-          </div>
+              {running ? (
+                <X className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Send className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>
+                {running
+                  ? t("upstreamConnector.sendCancel")
+                  : t("upstreamConnector.send")}
+              </span>
+            </Button>
+          </Tooltip>
         )}
       </div>
 

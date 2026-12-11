@@ -31,6 +31,8 @@ export interface CodeEditorProps {
   onChange?: (next: string) => void;
   language?: CodeLanguage;
   readOnly?: boolean;
+  variant?: "boxed" | "flush";
+  lineWrap?: boolean;
   placeholder?: string;
   minHeight?: string | number;
   maxHeight?: string | number;
@@ -86,42 +88,59 @@ function toCssDimension(v?: string | number): string | undefined {
 function createEditorTheme(
   minHeight?: string | number,
   maxHeight?: string | number,
+  variant: "boxed" | "flush" = "boxed",
 ): Extension {
-  const minH = toCssDimension(minHeight) ?? "180px";
+  const minH = variant === "flush" ? "100%" : (toCssDimension(minHeight) ?? "180px");
   const maxH = toCssDimension(maxHeight);
 
   return EditorView.theme({
     "&": {
-      backgroundColor: "var(--card)",
+      backgroundColor: "transparent",
       color: "var(--foreground)",
-      fontSize: "12px",
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+      fontSize: "12.5px",
+      height: variant === "flush" ? "100%" : "auto",
+      fontFamily:
+        "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
     },
     ".cm-scroller": {
       minHeight: minH,
+      ...(variant === "flush" ? { height: "100%" } : {}),
       ...(maxH ? { maxHeight: maxH } : {}),
       overflow: "auto",
-      lineHeight: "1.55",
+      lineHeight: "1.65",
     },
     ".cm-content": {
-      padding: "8px 0",
+      padding: "10px 0",
       caretColor: "var(--primary)",
     },
     ".cm-line": {
-      padding: "0 10px",
+      padding: "0 14px",
     },
     ".cm-gutters": {
-      backgroundColor: "var(--muted)",
+      backgroundColor: "transparent",
       color: "var(--muted-foreground)",
-      borderRight: "1px solid var(--border)",
+      borderRight: "1px solid var(--border-subtle)",
       minHeight: minH,
+      userSelect: "none",
+    },
+    ".cm-lineNumbers .cm-gutterElement": {
+      padding: "0 10px 0 12px",
+      minWidth: "36px",
+      fontSize: "11px",
+      opacity: "0.62",
+      fontVariantNumeric: "tabular-nums",
+    },
+    ".cm-foldGutter .cm-gutterElement": {
+      padding: "0 4px 0 0",
+      opacity: "0.55",
     },
     ".cm-activeLineGutter": {
-      backgroundColor: "var(--hover-bg)",
+      backgroundColor: "transparent",
       color: "var(--foreground)",
+      opacity: "1",
     },
     ".cm-activeLine": {
-      backgroundColor: "color-mix(in srgb, var(--primary) 7%, transparent)",
+      backgroundColor: "color-mix(in srgb, var(--primary) 5%, transparent)",
     },
     ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection":
       {
@@ -132,6 +151,7 @@ function createEditorTheme(
     },
     ".cm-placeholder": {
       color: "var(--muted-foreground)",
+      opacity: "0.75",
     },
     "&.cm-focused": {
       outline: "none",
@@ -139,11 +159,24 @@ function createEditorTheme(
   });
 }
 
+function buildReadOnlyExtensions(readOnly: boolean): Extension {
+  return readOnly
+    ? [EditorState.readOnly.of(true), EditorView.editable.of(false)]
+    : [
+        EditorState.readOnly.of(false),
+        EditorView.editable.of(true),
+        highlightActiveLine(),
+        highlightActiveLineGutter(),
+      ];
+}
+
 export function CodeEditor({
   value,
   onChange,
   language = "text",
   readOnly = false,
+  variant = "boxed",
+  lineWrap,
   placeholder,
   minHeight = 180,
   maxHeight,
@@ -155,8 +188,11 @@ export function CodeEditor({
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
+  const effectiveWrap = lineWrap ?? readOnly;
+
   const langCompartmentRef = useRef(new Compartment());
   const readOnlyCompartmentRef = useRef(new Compartment());
+  const wrapCompartmentRef = useRef(new Compartment());
   const themeCompartmentRef = useRef(new Compartment());
   const highlightCompartmentRef = useRef(new Compartment());
   const placeholderCompartmentRef = useRef(new Compartment());
@@ -165,6 +201,8 @@ export function CodeEditor({
     value,
     language,
     readOnly,
+    variant,
+    effectiveWrap,
     minHeight,
     maxHeight,
     placeholder,
@@ -180,18 +218,18 @@ export function CodeEditor({
       extensions: [
         lineNumbers(),
         foldGutter(),
-        highlightActiveLine(),
-        highlightActiveLineGutter(),
         bracketMatching(),
         history(),
         keymap.of([...defaultKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
         langCompartmentRef.current.of(getLanguageExtension(init.language)),
-        readOnlyCompartmentRef.current.of([
-          EditorState.readOnly.of(init.readOnly),
-          EditorView.editable.of(!init.readOnly),
-        ]),
+        readOnlyCompartmentRef.current.of(
+          buildReadOnlyExtensions(init.readOnly),
+        ),
+        wrapCompartmentRef.current.of(
+          init.effectiveWrap ? EditorView.lineWrapping : [],
+        ),
         themeCompartmentRef.current.of(
-          createEditorTheme(init.minHeight, init.maxHeight),
+          createEditorTheme(init.minHeight, init.maxHeight, init.variant),
         ),
         highlightCompartmentRef.current.of(
           syntaxHighlighting(isDarkDocument() ? darkHighlight : lightHighlight),
@@ -254,10 +292,9 @@ export function CodeEditor({
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
-      effects: readOnlyCompartmentRef.current.reconfigure([
-        EditorState.readOnly.of(readOnly),
-        EditorView.editable.of(!readOnly),
-      ]),
+      effects: readOnlyCompartmentRef.current.reconfigure(
+        buildReadOnlyExtensions(readOnly),
+      ),
     });
   }, [readOnly]);
 
@@ -265,11 +302,21 @@ export function CodeEditor({
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
-      effects: themeCompartmentRef.current.reconfigure(
-        createEditorTheme(minHeight, maxHeight),
+      effects: wrapCompartmentRef.current.reconfigure(
+        effectiveWrap ? EditorView.lineWrapping : [],
       ),
     });
-  }, [minHeight, maxHeight]);
+  }, [effectiveWrap]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: themeCompartmentRef.current.reconfigure(
+        createEditorTheme(minHeight, maxHeight, variant),
+      ),
+    });
+  }, [minHeight, maxHeight, variant]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -286,8 +333,10 @@ export function CodeEditor({
       ref={hostRef}
       data-testid={testId}
       className={cn(
-        "w-full overflow-hidden rounded-md border border-input bg-card transition-colors hover:border-border-hover focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/30",
-        readOnly && "opacity-90",
+        "w-full overflow-hidden transition-colors",
+        variant === "flush"
+          ? "h-full bg-card"
+          : "rounded-md border border-control-border bg-control-bg hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
         className,
       )}
     />

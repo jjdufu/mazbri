@@ -82,6 +82,15 @@ fn build_envelope_body(
     let spec = &*ctx.input.spec;
     let skip_validate = ctx.input.spec_validated;
     let method = spec.request.method.as_str();
+    if matches!(
+        spec.request.body_encoding,
+        BodyEncoding::Form | BodyEncoding::Multipart
+    ) {
+        return Err(ExecuteError::SpecInvalid(format!(
+            "adapter http_envelope does not support body_encoding={}",
+            spec.request.body_encoding.as_str()
+        )));
+    }
     if spec.request.body_encoding == BodyEncoding::None {
         return Ok(None);
     }

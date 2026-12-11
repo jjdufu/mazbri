@@ -13,7 +13,7 @@ use mazbri_crypto::profile::UpstreamCryptoProfile;
 use mazbri_crypto::registry::AlgorithmRegistry;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 /// Closed adapter enum (wire names are `snake_case`).
@@ -605,6 +605,7 @@ pub enum BodyEncoding {
     #[default]
     Json,
     Form,
+    Multipart,
     None,
 }
 
@@ -614,9 +615,42 @@ impl BodyEncoding {
         match self {
             Self::Json => "json",
             Self::Form => "form",
+            Self::Multipart => "multipart",
             Self::None => "none",
         }
     }
+}
+
+/// 单个 `multipart/form-data` 请求允许配置的最大分片数。
+pub const MAX_MULTIPART_PARTS: usize = 32;
+
+const fn default_true() -> bool {
+    true
+}
+
+/// `multipart/form-data` 分片取值语义。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MultipartPartKind {
+    Text,
+    FileBase64,
+}
+
+/// `multipart/form-data` 单分片声明契约。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MultipartPartSpec {
+    pub name: String,
+    pub source_field: String,
+    pub kind: MultipartPartKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(default = "default_true")]
+    pub required: bool,
 }
 
 /// L2 outbound request. Tenant L1 is always JSON (or none).
@@ -633,9 +667,11 @@ pub struct EgressRequestSpec {
     pub headers: Option<HashMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<HashMap<String, String>>,
-    /// JSON MIME override (`application/vnd.api+json`, …). Ignored for form/none.
+    /// JSON MIME override (`application/vnd.api+json`, …). Ignored for form/multipart/none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multipart_parts: Vec<MultipartPartSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1233,6 +1269,9 @@ fn validate_egress_request(
                 "egress.request.body_encoding=form 仅支持 adapter=http_json",
             ));
         }
+        BodyEncoding::Multipart => {
+            validate_multipart_request(req, adapter)?;
+        }
         BodyEncoding::None
             if !matches!(adapter, AdapterKind::HttpJson | AdapterKind::HttpEnvelope) =>
         {
@@ -1243,12 +1282,165 @@ fn validate_egress_request(
         }
         BodyEncoding::Json | BodyEncoding::Form | BodyEncoding::None => {}
     }
+    if req.body_encoding != BodyEncoding::Multipart && !req.multipart_parts.is_empty() {
+        return Err(ChannelEgressError::new(
+            "egress.request.multipart_parts 仅在 body_encoding=multipart 时可用",
+        ));
+    }
     if let Some(ref ct) = req.content_type
         && ct.chars().any(char::is_control)
     {
         return Err(ChannelEgressError::new(
             "egress.request.content_type 含非法控制字符",
         ));
+    }
+    Ok(())
+}
+
+fn validate_multipart_request(
+    req: &EgressRequestSpec,
+    adapter: AdapterKind,
+) -> Result<(), ChannelEgressError> {
+    if adapter != AdapterKind::HttpJson {
+        return Err(ChannelEgressError::new(
+            "egress.request.body_encoding=multipart 仅支持 adapter=http_json",
+        ));
+    }
+    let method = req.method.trim().to_ascii_uppercase();
+    if !matches!(method.as_str(), "POST" | "PUT" | "PATCH") {
+        return Err(ChannelEgressError::new(format!(
+            "egress.request.body_encoding=multipart 仅支持 POST/PUT/PATCH，当前为 '{}'",
+            req.method
+        )));
+    }
+    if let Some(ref wrap) = req.wrap {
+        let w = wrap.trim();
+        if !w.is_empty() && w != WRAP_NONE {
+            return Err(ChannelEgressError::new(format!(
+                "egress.request.body_encoding=multipart 不支持 egress.request.wrap='{w}'"
+            )));
+        }
+    }
+    if req
+        .content_type
+        .as_deref()
+        .is_some_and(|ct| !ct.trim().is_empty())
+    {
+        return Err(ChannelEgressError::new(
+            "egress.request.body_encoding=multipart 不允许手动指定 egress.request.content_type",
+        ));
+    }
+    if let Some(ref headers) = req.headers
+        && headers
+            .keys()
+            .any(|k| k.trim().eq_ignore_ascii_case("content-type"))
+    {
+        return Err(ChannelEgressError::new(
+            "egress.request.body_encoding=multipart 不允许在 egress.request.headers 中设置 Content-Type",
+        ));
+    }
+    if req.multipart_parts.is_empty() || req.multipart_parts.len() > MAX_MULTIPART_PARTS {
+        return Err(ChannelEgressError::new(format!(
+            "egress.request.multipart_parts 长度必须在 1..={MAX_MULTIPART_PARTS} 之间"
+        )));
+    }
+
+    let mut seen_names = HashSet::with_capacity(req.multipart_parts.len());
+    for (idx, part) in req.multipart_parts.iter().enumerate() {
+        validate_multipart_part(idx, part, &mut seen_names)?;
+    }
+    Ok(())
+}
+
+fn validate_multipart_part<'a>(
+    idx: usize,
+    part: &'a MultipartPartSpec,
+    seen_names: &mut HashSet<&'a str>,
+) -> Result<(), ChannelEgressError> {
+    if part.name.is_empty()
+        || part.name.trim().is_empty()
+        || part
+            .name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '\\' | '\r' | '\n'))
+    {
+        return Err(ChannelEgressError::new(format!(
+            "egress.request.multipart_parts[{idx}].name 非法"
+        )));
+    }
+    if !seen_names.insert(part.name.as_str()) {
+        return Err(ChannelEgressError::new(format!(
+            "egress.request.multipart_parts 存在重名分片 '{}'",
+            part.name
+        )));
+    }
+    crate::json_path::validate_object_field_path(&part.source_field).map_err(|e| {
+        ChannelEgressError::new(format!(
+            "egress.request.multipart_parts[{idx}].source_field 非法: {e}"
+        ))
+    })?;
+    match part.kind {
+        MultipartPartKind::Text => {
+            if part.filename_field.is_some()
+                || part.default_filename.is_some()
+                || part.content_type.is_some()
+            {
+                return Err(ChannelEgressError::new(format!(
+                    "egress.request.multipart_parts[{idx}] 类型为 text，不允许设置 filename_field / default_filename / content_type"
+                )));
+            }
+        }
+        MultipartPartKind::FileBase64 => {
+            validate_multipart_file_part(idx, part)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_multipart_file_part(
+    idx: usize,
+    part: &MultipartPartSpec,
+) -> Result<(), ChannelEgressError> {
+    if let Some(ref f) = part.filename_field {
+        if f.trim().is_empty() {
+            return Err(ChannelEgressError::new(format!(
+                "egress.request.multipart_parts[{idx}].filename_field 不能为空"
+            )));
+        }
+        crate::json_path::validate_object_field_path(f).map_err(|e| {
+            ChannelEgressError::new(format!(
+                "egress.request.multipart_parts[{idx}].filename_field 非法: {e}"
+            ))
+        })?;
+    }
+    if let Some(ref df) = part.default_filename {
+        let trimmed = df.trim();
+        if trimmed.is_empty()
+            || trimmed == "."
+            || trimmed == ".."
+            || df
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\' | '"' | '\r' | '\n'))
+        {
+            return Err(ChannelEgressError::new(format!(
+                "egress.request.multipart_parts[{idx}].default_filename 非法"
+            )));
+        }
+    }
+    if let Some(ref ct) = part.content_type {
+        let trimmed = ct.trim();
+        if trimmed.is_empty()
+            || !trimmed.contains('/')
+            || trimmed.starts_with('/')
+            || trimmed.ends_with('/')
+            || ct.chars().any(|c| {
+                c.is_control() || c.is_whitespace() || matches!(c, '"' | ';' | '\r' | '\n')
+            })
+        {
+            return Err(ChannelEgressError::new(format!(
+                "egress.request.multipart_parts[{idx}].content_type 非法"
+            )));
+        }
     }
     Ok(())
 }
@@ -1477,6 +1669,38 @@ pub fn validate_egress_spec(spec: &ChannelEgressSpec) -> Result<(), ChannelEgres
     validate_egress_request(&spec.request, adapter)?;
     if let Some(ref auth) = spec.auth {
         validate_egress_auth(auth, adapter)?;
+    }
+
+    if spec.request.body_encoding == BodyEncoding::Multipart {
+        if spec.crypto.is_some() {
+            return Err(ChannelEgressError::new(
+                "egress.request.body_encoding=multipart 不支持与 egress.crypto 同时开启",
+            ));
+        }
+        if let Some(ref auth) = spec.auth {
+            let profile = auth.profile_kind()?;
+            if matches!(profile, AuthProfile::GrpcMetadata | AuthProfile::SignForm) {
+                return Err(ChannelEgressError::new(format!(
+                    "egress.request.body_encoding=multipart 不支持 auth.profile={}",
+                    profile.as_str()
+                )));
+            }
+            if let Some(ref inject) = auth.inject {
+                let to = inject.to.trim();
+                if !matches!(to, "" | "header" | "query") {
+                    return Err(ChannelEgressError::new(format!(
+                        "egress.request.body_encoding=multipart 不支持 auth.inject.to='{to}'"
+                    )));
+                }
+                if matches!(to, "" | "header")
+                    && inject.key.trim().eq_ignore_ascii_case("content-type")
+                {
+                    return Err(ChannelEgressError::new(
+                        "egress.request.body_encoding=multipart 不允许 auth.inject 覆盖 Content-Type",
+                    ));
+                }
+            }
+        }
     }
 
     if adapter.requires_operation() {
@@ -2331,5 +2555,177 @@ mod tests {
             decrypted.tls.unwrap().client_key.as_deref(),
             Some("-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----")
         );
+    }
+
+    fn sample_multipart_egress() -> serde_json::Value {
+        serde_json::json!({
+            "adapter": "http_json",
+            "base_url": "https://up.example",
+            "auth": {
+                "profile": "api_key",
+                "inject": { "to": "header", "key": "X-API-Key" }
+            },
+            "request": {
+                "method": "POST",
+                "path": "/imgdef/compare",
+                "body_encoding": "multipart",
+                "wrap": "none",
+                "multipart_parts": [
+                    { "name": "filename", "source_field": "filename", "kind": "text", "required": true },
+                    { "name": "threshold", "source_field": "threshold", "kind": "text", "required": true },
+                    {
+                        "name": "image",
+                        "source_field": "image",
+                        "kind": "file_base64",
+                        "filename_field": "filename",
+                        "default_filename": "portrait.jpg",
+                        "content_type": "image/jpeg",
+                        "required": true
+                    }
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn non_multipart_roundtrip_omits_multipart_parts_field() {
+        let legacy = serde_json::json!({
+            "adapter": "http_json",
+            "base_url": "https://up.example",
+            "request": {
+                "method": "POST",
+                "path": "/v1/echo",
+                "body_encoding": "json"
+            }
+        });
+        let spec = parse_and_validate_egress(&legacy).unwrap();
+        let serialized = serde_json::to_value(&spec).unwrap();
+        assert!(serialized["request"].get("multipart_parts").is_none());
+    }
+
+    #[test]
+    fn multipart_valid_egress_passes() {
+        let v = sample_multipart_egress();
+        let spec = parse_and_validate_egress(&v).unwrap();
+        assert_eq!(spec.request.body_encoding, BodyEncoding::Multipart);
+        assert_eq!(spec.request.body_encoding.as_str(), "multipart");
+        assert_eq!(spec.request.multipart_parts.len(), 3);
+    }
+
+    #[test]
+    fn multipart_rejects_invalid_combinations() {
+        // Non-multipart with multipart_parts
+        let mut v = serde_json::json!({
+            "adapter": "http_json",
+            "base_url": "https://up.example",
+            "request": {
+                "method": "POST",
+                "path": "/x",
+                "body_encoding": "json",
+                "multipart_parts": [{ "name": "a", "source_field": "a", "kind": "text" }]
+            }
+        });
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // Non-http_json adapter
+        v = sample_multipart_egress();
+        v["adapter"] = serde_json::json!("http_envelope");
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // GET / DELETE method
+        for bad_method in ["GET", "DELETE"] {
+            v = sample_multipart_egress();
+            v["request"]["method"] = serde_json::json!(bad_method);
+            assert!(parse_and_validate_egress(&v).is_err(), "{bad_method}");
+        }
+
+        // wrap = method_biz_content
+        v = sample_multipart_egress();
+        v["request"]["wrap"] = serde_json::json!("method_biz_content");
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // empty multipart_parts
+        v = sample_multipart_egress();
+        v["request"]["multipart_parts"] = serde_json::json!([]);
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // > 32 multipart_parts
+        v = sample_multipart_egress();
+        let too_many: Vec<_> = (0..=MAX_MULTIPART_PARTS)
+            .map(|i| serde_json::json!({ "name": format!("f{i}"), "source_field": format!("f{i}"), "kind": "text" }))
+            .collect();
+        v["request"]["multipart_parts"] = serde_json::Value::Array(too_many);
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // duplicate part.name
+        v = sample_multipart_egress();
+        v["request"]["multipart_parts"][1]["name"] = serde_json::json!("filename");
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // part.name with quote or newline
+        for bad_name in ["a\"b", "a\nb", "a\\b", ""] {
+            v = sample_multipart_egress();
+            v["request"]["multipart_parts"][0]["name"] = serde_json::json!(bad_name);
+            assert!(parse_and_validate_egress(&v).is_err(), "{bad_name:?}");
+        }
+
+        // text part with default_filename or content_type
+        v = sample_multipart_egress();
+        v["request"]["multipart_parts"][0]["default_filename"] = serde_json::json!("a.txt");
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        v = sample_multipart_egress();
+        v["request"]["multipart_parts"][0]["content_type"] = serde_json::json!("text/plain");
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // default_filename = ".."
+        v = sample_multipart_egress();
+        v["request"]["multipart_parts"][2]["default_filename"] = serde_json::json!("..");
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // request.content_type non-empty
+        v = sample_multipart_egress();
+        v["request"]["content_type"] = serde_json::json!("multipart/form-data");
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // static request.headers Content-Type
+        v = sample_multipart_egress();
+        v["request"]["headers"] = serde_json::json!({ "Content-Type": "multipart/form-data" });
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // spec.crypto non-empty
+        v = sample_multipart_egress();
+        v["crypto"] = serde_json::json!({
+            "version": 1,
+            "mode": "cipher",
+            "crypt": "aes-256-gcm",
+            "encodings": { "payload": "base64", "signature": "base64", "iv": "base64" },
+            "iv": "random",
+            "scope": "whole_body"
+        });
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // auth profile SignForm / GrpcMetadata
+        for bad_profile in [AUTH_SIGN_FORM, AUTH_GRPC_METADATA] {
+            v = sample_multipart_egress();
+            v["auth"] = serde_json::json!({ "profile": bad_profile });
+            assert!(parse_and_validate_egress(&v).is_err(), "{bad_profile}");
+        }
+
+        // auth.inject.to = first_frame
+        v = sample_multipart_egress();
+        v["auth"] = serde_json::json!({
+            "profile": "api_key",
+            "inject": { "to": "first_frame", "key": "token" }
+        });
+        assert!(parse_and_validate_egress(&v).is_err());
+
+        // auth.inject.key = Content-Type
+        v = sample_multipart_egress();
+        v["auth"] = serde_json::json!({
+            "profile": "api_key",
+            "inject": { "to": "header", "key": "Content-Type" }
+        });
+        assert!(parse_and_validate_egress(&v).is_err());
     }
 }

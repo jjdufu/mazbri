@@ -120,9 +120,11 @@ export {
 } from "./DateRangePicker";
 
 export {
+  CopyIconButton,
   CopyableText,
   FloatingCopyOverlay,
   TableCellAutoCopy,
+  type CopyIconButtonProps,
   type CopyableTextProps,
   type FloatingCopyOverlayProps,
   type TableCellAutoCopyProps,

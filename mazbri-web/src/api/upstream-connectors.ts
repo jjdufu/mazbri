@@ -17,6 +17,20 @@ export interface UpstreamTlsSpec {
   client_key?: string | null;
 }
 
+export type MultipartPartKind = "text" | "file_base64";
+
+export interface MultipartPartSpec {
+  name: string;
+  source_field: string;
+  kind: MultipartPartKind;
+  filename_field?: string;
+  default_filename?: string;
+  content_type?: string;
+  required?: boolean;
+  /** Client row key for stable input focus; stripped before API submission. */
+  uid?: string;
+}
+
 export interface ConnectorEndpoint {
   id?: string;
   name?: string;
@@ -39,8 +53,9 @@ export interface ConnectorEndpoint {
   body?: unknown;
   /** L1: none | json. Never a MIME. */
   body_content_type?: string;
-  /** L2: json | form | none. */
+  /** L2: json | form | multipart | none. */
   body_encoding?: string;
+  multipart_parts?: MultipartPartSpec[];
   /** L2 JSON MIME override. */
   content_type?: string;
   channel_code?: string;

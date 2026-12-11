@@ -1,7 +1,6 @@
 import React, { useMemo, useRef, useState } from "react";
 import {
   Check,
-  Copy,
   Download,
   KeyRound,
   Plus,
@@ -9,10 +8,10 @@ import {
   Upload,
 } from "lucide-react";
 import { useT } from "@/locales";
-import { copyWithFeedback } from "@/utils/ui/copy-feedback";
 import {
   Badge,
   Button,
+  CopyableText,
   cn,
   Drawer,
   IconButton,
@@ -521,18 +520,16 @@ function WorkbenchEnvDrawerBody() {
                   key={k}
                   className="grid grid-cols-[minmax(140px,0.8fr)_minmax(0,1.4fr)_auto] items-center gap-2 px-3 py-1.5 text-xs font-mono-tech"
                 >
-                  <button
-                    type="button"
-                    onClick={() => void copyWithFeedback(`{{captures.${k}}}`)}
-                    title={t("common.actions.copy")}
-                    className="inline-flex items-center gap-1 text-left text-success-fg hover:underline cursor-pointer truncate"
-                  >
-                    <span className="truncate">{`{{captures.${k}}}`}</span>
-                    <Copy className="h-3 w-3 shrink-0" />
-                  </button>
-                  <span className="truncate text-foreground" title={v}>
-                    {v}
-                  </span>
+                  <CopyableText
+                    value={`{{captures.${k}}}`}
+                    truncate
+                    className="text-xs text-success-fg"
+                  />
+                  <CopyableText
+                    value={v}
+                    truncate
+                    className="text-xs text-foreground"
+                  />
                   {canWrite && (
                     <IconButton
                       size="sm"

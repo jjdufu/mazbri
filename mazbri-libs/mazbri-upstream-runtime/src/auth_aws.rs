@@ -36,7 +36,7 @@ pub fn sign_aws_sigv4(
     let payload = call
         .body
         .as_ref()
-        .map_or(b"".as_slice(), |b| b.as_str().as_bytes());
+        .map_or(b"".as_slice(), crate::types::BodyKind::as_bytes);
     let payload_hash = hex::encode(Sha256::digest(payload));
 
     call.headers.insert("Host".into(), host.clone());

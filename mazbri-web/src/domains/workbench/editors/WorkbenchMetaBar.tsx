@@ -56,7 +56,9 @@ export function WorkbenchMetaBar({
   const displayName =
     adapterCode === "http_json" && encoding === "form"
       ? t("upstreamConnector.adapterEncodingForm")
-      : adapterLabel(adapterCode);
+      : adapterCode === "http_json" && encoding === "multipart"
+        ? t("upstreamConnector.adapterEncodingMultipart")
+        : adapterLabel(adapterCode);
 
   const gateOn = endpoint.gate !== false;
 
@@ -83,7 +85,7 @@ export function WorkbenchMetaBar({
             const val = e.target.value;
             onUpdateEndpoint((ep) => ({ ...ep, tag: val }));
           }}
-          className="h-6 min-w-[56px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-xs text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none hover:bg-muted/65 focus:border-xblue/50 focus:bg-muted/40"
+          className="h-7 min-w-[56px] flex-1 rounded-md border border-control-border bg-control-bg px-2 text-xs text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none transition-colors hover:border-border-hover focus:border-xblue focus:bg-card focus:ring-2 focus:ring-xblue/20"
         />
         <datalist id="wb-ep-tag-datalist">
           {existingTags.map((tag) => (
@@ -107,7 +109,7 @@ export function WorkbenchMetaBar({
             const val = e.target.value;
             onUpdateEndpoint((ep) => ({ ...ep, name: val }));
           }}
-          className="h-6 min-w-[60px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-xs text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none hover:bg-muted/65 focus:border-xblue/50 focus:bg-muted/40"
+          className="h-7 min-w-[60px] flex-1 rounded-md border border-control-border bg-control-bg px-2 text-xs text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none transition-colors hover:border-border-hover focus:border-xblue focus:bg-card focus:ring-2 focus:ring-xblue/20"
         />
       </label>
 
@@ -126,7 +128,7 @@ export function WorkbenchMetaBar({
             const val = e.target.value;
             onUpdateEndpoint((ep) => ({ ...ep, channel_code: val }));
           }}
-          className="h-6 min-w-[60px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 font-mono-tech text-[11.5px] text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none hover:bg-muted/65 focus:border-xblue/50 focus:bg-muted/40"
+          className="h-7 min-w-[60px] flex-1 rounded-md border border-control-border bg-control-bg px-2 font-mono-tech text-[11.5px] text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none transition-colors hover:border-border-hover focus:border-xblue focus:bg-card focus:ring-2 focus:ring-xblue/20"
         />
       </label>
 
@@ -147,7 +149,7 @@ export function WorkbenchMetaBar({
             const val = e.target.value;
             onUpdateEndpoint((ep) => ({ ...ep, path_prefix: val }));
           }}
-          className="h-6 min-w-[60px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 font-mono-tech text-[11.5px] text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none hover:bg-muted/65 focus:border-xblue/50 focus:bg-muted/40"
+          className="h-7 min-w-[60px] flex-1 rounded-md border border-control-border bg-control-bg px-2 font-mono-tech text-[11.5px] text-foreground placeholder:text-muted-foreground/65 focus:placeholder:text-transparent outline-none transition-colors hover:border-border-hover focus:border-xblue focus:bg-card focus:ring-2 focus:ring-xblue/20"
         />
       </label>
 

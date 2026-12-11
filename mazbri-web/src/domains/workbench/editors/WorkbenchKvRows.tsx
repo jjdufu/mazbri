@@ -130,7 +130,7 @@ function HeaderKeyAutoComplete({
             setOpen(false);
           }
         }}
-        className="h-8 w-full min-w-0 bg-transparent px-2.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none disabled:cursor-not-allowed disabled:opacity-50"
+        className="h-8 w-full min-w-0 rounded-md border border-control-border bg-control-bg px-2.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none transition-colors hover:border-border-hover focus:bg-card focus:border-xblue focus:ring-2 focus:ring-xblue/20 disabled:cursor-not-allowed disabled:opacity-50"
       />
       {open &&
         !disabled &&
@@ -428,7 +428,26 @@ export function WorkbenchKvRows({
           className="font-mono-tech text-xs leading-relaxed"
         />
       ) : !folded && tableVisible ? (
-        <div className="w-full overflow-hidden">
+        <div className="w-full space-y-2">
+          <div
+            className={cn(
+              "grid items-center gap-2 text-[11px] font-medium text-muted-foreground/85",
+              isKeys
+                ? "grid-cols-[18px_minmax(0,1fr)_28px_28px]"
+                : "grid-cols-[18px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_28px_28px]",
+            )}
+          >
+            <span />
+            <span className="truncate px-0.5">{keyPh}</span>
+            {!isKeys && (
+              <>
+                <span className="truncate px-0.5">{valuePh}</span>
+                <span className="truncate px-0.5">{descPh}</span>
+              </>
+            )}
+            <span />
+            <span />
+          </div>
           {rows.map((row, idx) => {
             const isTail = idx === rows.length - 1;
             const isOff = row.enabled === false;
@@ -444,12 +463,12 @@ export function WorkbenchKvRows({
                 onDrop={() => handleDrop(idx)}
                 onDragEnd={() => setDragIdx(null)}
                 className={cn(
-                  "group grid items-stretch border-b border-border-subtle/55 last:border-b-0 rounded-md hover:bg-hover-bg/45 transition-colors",
+                  "group grid items-center gap-2 rounded-md transition-colors",
                   isKeys
-                    ? "grid-cols-[24px_minmax(0,1fr)_30px_30px] gap-1"
-                    : "grid-cols-[24px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_30px_30px] gap-1",
-                  isInvalid && "bg-danger-fg/6 border-b-danger-fg/40",
-                  dragIdx === idx && "bg-hover-bg opacity-70",
+                    ? "grid-cols-[18px_minmax(0,1fr)_28px_28px]"
+                    : "grid-cols-[18px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_28px_28px]",
+                  isInvalid && "bg-danger-fg/6",
+                  dragIdx === idx && "opacity-60",
                 )}
               >
                 <div className="flex items-center justify-center">
@@ -487,7 +506,7 @@ export function WorkbenchKvRows({
                       spellCheck={false}
                       autoComplete="off"
                       onChange={(e) => patchRow(idx, { key: e.target.value })}
-                      className="h-8 w-full min-w-0 bg-transparent px-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                      className="h-8 w-full min-w-0 rounded-md border border-control-border bg-control-bg px-2.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none transition-colors hover:border-border-hover focus:bg-card focus:border-xblue focus:ring-2 focus:ring-xblue/20 disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   )}
                 </div>
@@ -509,6 +528,7 @@ export function WorkbenchKvRows({
                         disabled={disabled}
                         secret={secretValues}
                         maskPreview={maskPreview}
+                        className="h-8 rounded-md border border-control-border bg-control-bg transition-colors hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/20"
                       />
                     </div>
                     <div
@@ -528,7 +548,7 @@ export function WorkbenchKvRows({
                         onChange={(e) =>
                           patchRow(idx, { desc: e.target.value })
                         }
-                        className="h-8 w-full min-w-0 bg-transparent px-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                        className="h-8 w-full min-w-0 rounded-md border border-control-border bg-control-bg px-2.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none transition-colors hover:border-border-hover focus:bg-card focus:border-xblue focus:ring-2 focus:ring-xblue/20 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                     </div>
                   </>

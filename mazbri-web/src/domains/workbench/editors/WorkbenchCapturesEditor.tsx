@@ -1,9 +1,8 @@
 import { useMemo } from "react";
-import { Copy, Plus, Trash2, X } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
 import type { CaptureSpec } from "@/api/upstream-connectors";
-import { Badge, Button, IconButton } from "@/components/ui";
+import { Badge, Button, CopyableText, IconButton, Input } from "@/components/ui";
 import { useT } from "@/locales";
-import { copyWithFeedback } from "@/utils/ui/copy-feedback";
 import { normalizeCaptureRow } from "../engine/workbenchHelpers";
 
 export interface WorkbenchCapturesEditorProps {
@@ -55,12 +54,6 @@ export function WorkbenchCapturesEditor({
     onChange([]);
   };
 
-  const copyPlaceholder = (name: string) => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    void copyWithFeedback(`{{captures.${trimmed}}}`);
-  };
-
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1.5">
@@ -91,48 +84,51 @@ export function WorkbenchCapturesEditor({
         </div>
 
         {captures.length > 0 && (
-          <div className="w-full overflow-hidden">
+          <div className="w-full space-y-2">
+            <div className="grid grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)_minmax(140px,0.9fr)_32px] items-center gap-2 text-[11px] font-medium text-muted-foreground/85">
+              <span className="px-0.5">{t("upstreamConnector.fields.envName")}</span>
+              <span className="px-0.5">JSONPath</span>
+              <span className="px-0.5">{t("upstreamConnector.capturesTab")}</span>
+              <span />
+            </div>
             {captures.map((row, idx) => {
               const trimmedName = row.name.trim();
               return (
                 <div
                   key={row.uid || idx}
-                  className="grid grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)_minmax(140px,0.9fr)_32px] items-stretch gap-1 border-b border-border-subtle/55 last:border-b-0"
+                  className="grid grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)_minmax(140px,0.9fr)_32px] items-center gap-2"
                 >
-                  <input
-                    type="text"
+                  <Input
                     value={row.name}
                     disabled={disabled}
                     placeholder={t("upstreamConnector.captureNamePh")}
                     aria-label={t("upstreamConnector.fields.envName")}
                     spellCheck={false}
                     onChange={(e) => patchRow(idx, { name: e.target.value })}
-                    className="h-8 min-w-0 bg-transparent px-2 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none disabled:opacity-50"
+                    className="h-8 font-mono-tech text-xs"
                   />
-                  <input
-                    type="text"
+                  <Input
                     value={row.path}
                     disabled={disabled}
                     placeholder={t("upstreamConnector.capturePathPh")}
                     aria-label="JSONPath"
                     spellCheck={false}
                     onChange={(e) => patchRow(idx, { path: e.target.value })}
-                    className="h-8 min-w-0 bg-transparent px-2 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none disabled:opacity-50"
+                    className="h-8 font-mono-tech text-xs"
                   />
-                  <button
-                    type="button"
-                    disabled={!trimmedName}
-                    title={t("common.actions.copy")}
-                    onClick={() => copyPlaceholder(row.name)}
-                    className="inline-flex h-8 min-w-0 items-center justify-between gap-1.5 rounded-md bg-muted/40 px-2.5 text-left text-muted-foreground transition-colors hover:bg-hover-bg hover:text-foreground disabled:pointer-events-none disabled:opacity-45 cursor-pointer"
-                  >
-                    <code className="truncate font-mono-tech text-[11px]">
-                      {trimmedName
-                        ? `{{captures.${trimmedName}}}`
-                        : "{{captures.*}}"}
-                    </code>
-                    <Copy className="h-3 w-3 shrink-0 opacity-70" />
-                  </button>
+                  <div className="flex h-8 min-w-0 items-center px-1 text-[11.5px] text-muted-foreground">
+                    {trimmedName ? (
+                      <CopyableText
+                        value={`{{captures.${trimmedName}}}`}
+                        truncate
+                        className="w-full text-[11.5px] text-muted-foreground"
+                      />
+                    ) : (
+                      <span className="font-mono-tech opacity-50">
+                        {"{{captures.*}}"}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center justify-center">
                     <button
                       type="button"
@@ -178,25 +174,21 @@ export function WorkbenchCapturesEditor({
             {t("upstreamConnector.capturedEmpty")}
           </div>
         ) : (
-          <div className="w-full overflow-hidden">
+          <div className="w-full space-y-1.5">
             {capturedEntries.map(([k, v]) => (
               <div
                 key={k}
-                className="grid grid-cols-[minmax(160px,0.9fr)_minmax(0,1.5fr)_32px] items-stretch gap-1 border-b border-border-subtle/55 last:border-b-0"
+                className="grid grid-cols-[minmax(160px,0.9fr)_minmax(0,1.5fr)_32px] items-center gap-2"
               >
-                <button
-                  type="button"
-                  title={t("common.actions.copy")}
-                  onClick={() => copyPlaceholder(k)}
-                  className="inline-flex h-8 min-w-0 items-center justify-between gap-1.5 rounded-md bg-muted/40 px-2.5 text-left text-success-fg transition-colors hover:bg-hover-bg cursor-pointer"
-                >
-                  <code className="truncate font-mono-tech text-[11.5px]">
-                    {`{{captures.${k}}}`}
-                  </code>
-                  <Copy className="h-3 w-3 shrink-0 opacity-75" />
-                </button>
-                <div className="flex h-8 min-w-0 items-center px-2.5 font-mono-tech text-xs text-foreground">
-                  <span className="truncate">{v}</span>
+                <div className="flex h-8 min-w-0 items-center px-1">
+                  <CopyableText
+                    value={`{{captures.${k}}}`}
+                    truncate
+                    className="w-full text-[11.5px] text-success-fg"
+                  />
+                </div>
+                <div className="flex h-8 min-w-0 items-center px-1 text-xs text-foreground">
+                  <CopyableText value={v} truncate className="w-full text-xs" />
                 </div>
                 <div className="flex items-center justify-center">
                   {!disabled && (

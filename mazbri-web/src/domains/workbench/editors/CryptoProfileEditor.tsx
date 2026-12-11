@@ -310,7 +310,7 @@ export function CryptoProfileEditor({
       </SettingRow>
 
       {enabled && local && (
-        <div className="space-y-3 rounded-lg border border-border bg-card p-3">
+        <div className="space-y-3 rounded-lg bg-muted/25 p-3">
           <div className="space-y-1.5">
             <div className="text-xs font-semibold text-foreground">
               {t("upstreamConnector.cryptoImportTemplate")}
@@ -681,11 +681,11 @@ export function CryptoProfileEditor({
             />
           </div>
 
-          <div className="rounded-lg border border-border-subtle overflow-hidden">
+          <div className="rounded-lg bg-muted/30 overflow-hidden">
             <button
               type="button"
               onClick={() => setResponseOpen((v) => !v)}
-              className="flex w-full items-center gap-1.5 bg-muted/35 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-hover-bg cursor-pointer"
+              className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-hover-bg cursor-pointer"
             >
               {responseOpen ? (
                 <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
@@ -695,7 +695,7 @@ export function CryptoProfileEditor({
               <span>{t("upstreamConnector.cryptoResponseCrypt")}</span>
             </button>
             {responseOpen && (
-              <div className="space-y-2.5 border-t border-border-subtle p-3">
+              <div className="space-y-2.5 px-3 pb-3 pt-1">
                 <div className="space-y-1">
                   <label className="block text-xs font-semibold text-foreground">
                     {t("upstreamConnector.cryptoCryptAlg")}

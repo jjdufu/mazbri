@@ -78,10 +78,19 @@ fn payload_hash(call: &HttpCall<'_>) -> String {
         return String::new();
     };
     let ct = body.content_type();
-    let content_type = ct.split(';').next().unwrap_or(ct).trim();
-    let normalized = format!("hawk.1.payload\n{content_type}\n{}\n", body.as_str());
-    let digest = Sha256::digest(normalized.as_bytes());
-    STANDARD.encode(digest)
+    let raw_mime = ct.split(';').next().unwrap_or(ct).trim();
+    let mime_cow = if matches!(body, crate::types::BodyKind::Multipart { .. }) {
+        std::borrow::Cow::Owned(raw_mime.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(raw_mime)
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(b"hawk.1.payload\n");
+    hasher.update(mime_cow.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(body.as_bytes());
+    hasher.update(b"\n");
+    STANDARD.encode(hasher.finalize())
 }
 
 fn hmac_b64(key: &[u8], data: &[u8]) -> Result<String, ExecuteError> {

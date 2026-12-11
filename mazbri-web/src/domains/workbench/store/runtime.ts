@@ -30,6 +30,7 @@ import {
 import {
   CODE_FREE_UPSTREAM_TYPE,
   applyEnv,
+  applyEnvValue,
   asCodeFreeDraft,
   blankWorkbenchEndpoint,
   composeRequestUrl,
@@ -48,6 +49,8 @@ import {
   normalizeWorkbenchEndpoint,
   normalizeWorkbenchEnvDoc,
   recordFromUnknown,
+  resolvedBodyEncoding,
+  serializeMultipartParts,
   tlsFormToSpec,
   tlsSpecToForm,
   trySplitRequestUrl,
@@ -964,13 +967,30 @@ export function createWorkbenchInternals(set: WorkbenchSet, get: WorkbenchGet) {
     } else if (typeof body === "string") {
       body = applyEnv(body, env);
     } else if (body != null) {
-      try {
-        body = JSON.parse(applyEnv(JSON.stringify(body), env));
-      } catch {
-        // Keep raw object if interpolation yields invalid JSON
-      }
+      body = applyEnvValue(body, env);
     }
-    return { method: ep.method || "GET", path, headers, query, body };
+    const bodyEncoding = resolvedBodyEncoding(ep);
+    const multipartParts =
+      bodyEncoding === "multipart"
+        ? serializeMultipartParts(ep.multipart_parts).map((p) => ({
+            ...p,
+            ...(p.default_filename
+              ? { default_filename: applyEnv(p.default_filename, env) }
+              : {}),
+            ...(p.content_type
+              ? { content_type: applyEnv(p.content_type, env) }
+              : {}),
+          }))
+        : undefined;
+    return {
+      method: ep.method || "GET",
+      path,
+      headers,
+      query,
+      body,
+      bodyEncoding,
+      multipartParts,
+    };
   }
 
   return {

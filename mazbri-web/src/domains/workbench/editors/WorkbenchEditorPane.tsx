@@ -21,6 +21,7 @@ import {
   adapterBodyFilled,
   kvEnabledCount,
   lastAuthJson,
+  resolvedBodyEncoding,
   serializeCaptureList,
 } from "../engine/workbenchHelpers";
 import { WorkbenchAssertEditor } from "./WorkbenchAssertEditor";
@@ -52,7 +53,6 @@ export function WorkbenchEditorPane({
   const internalUrlRef = useRef<WorkbenchEnvTextHandle | null>(null);
   const urlRef = externalUrlRef ?? internalUrlRef;
 
-  const draft = useWorkbenchStore((s) => s.draft);
   const endpoints = useWorkbenchStore((s) => s.endpoints);
   const headerRows = useWorkbenchStore((s) => s.headerRows);
   const queryRows = useWorkbenchStore((s) => s.queryRows);
@@ -104,7 +104,6 @@ export function WorkbenchEditorPane({
   const clearCapturedVars = useWorkbenchStore((s) => s.clearCapturedVars);
   const removeCapturedVar = useWorkbenchStore((s) => s.removeCapturedVar);
   const doRun = useWorkbenchStore((s) => s.doRun);
-  const doLiveRun = useWorkbenchStore((s) => s.doLiveRun);
   const doTransformPreview = useWorkbenchStore((s) => s.doTransformPreview);
   const abortActiveRun = useWorkbenchStore((s) => s.abortActiveRun);
   const copyCurl = useWorkbenchStore((s) => s.copyCurl);
@@ -144,6 +143,8 @@ export function WorkbenchEditorPane({
   const transformFilled = useMemo(() => {
     if (!activeEp) return false;
     if ((activeEp.adapter || "http_json") !== "http_json") return true;
+    if (resolvedBodyEncoding(activeEp) !== "json") return true;
+    if ((activeEp.content_type || "").trim()) return true;
     if ((activeEp.operation || "").trim()) return true;
     if ((activeEp.unwrap || "").trim()) return true;
     const wrap = (activeEp.wrap || "").trim();
@@ -275,7 +276,6 @@ export function WorkbenchEditorPane({
         urlMissing={urlMissing}
         running={activeRuntime.running}
         canWrite={canWrite}
-        hasLinkedSupplier={Boolean(draft?.linked_supplier_id)}
         env={runtimeEnvMap}
         unresolved={unresolved}
         staticCaptureWarnings={staticCaptureWarnings}
@@ -291,18 +291,7 @@ export function WorkbenchEditorPane({
           void doRun("business", focusUrlField);
         }}
         onCancel={abortActiveRun}
-        onLiveRun={() => {
-          void doLiveRun();
-        }}
-        onRunAuth={() => {
-          void doRun("auth_only", focusUrlField);
-        }}
-        onTransformPreview={() => {
-          void doTransformPreview();
-        }}
-        onCopyCurl={() => {
-          void copyCurl();
-        }}
+        onCopyCurl={() => copyCurl()}
       />
 
       <div
@@ -426,10 +415,14 @@ export function WorkbenchEditorPane({
             isSuperAdmin={isSuperAdmin}
             credentialKeys={sessionCredentialKeys}
             maskPreview={!canWrite}
+            running={activeRuntime.running}
             onUpdateEndpoint={updateActiveEndpoint}
             onBodyEncodingChange={onBodyEncodingChange}
             onCryptoProfileChange={onCryptoProfileChange}
             onChangeGqlEnumRows={setGqlEnumRows}
+            onTransformPreview={() => {
+              void doTransformPreview();
+            }}
           />
         )}
 

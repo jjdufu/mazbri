@@ -38,7 +38,7 @@ function SheetRow({
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] items-center gap-2 border-b border-border-subtle px-3 py-2 last:border-b-0">
+    <div className="grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] items-center gap-2 px-1 py-1.5">
       <span className="text-xs font-medium text-muted-foreground">{label}</span>
       <div className="min-w-0">{children}</div>
     </div>

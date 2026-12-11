@@ -1,7 +1,9 @@
 use crate::http_call::{HttpCall, append_query, join_url};
-use crate::types::{BodyKind, ExecuteError};
+use crate::types::{BodyKind, ExecuteError, OutboundResponse};
 use mazbri_core::BodyEncoding;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::time::Duration;
 
 use super::crypto_wire::{apply_parts, open_response_body_strict, profile_with_slots, seal_body};
 use super::{
@@ -17,12 +19,26 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
     let mut query = super::merge_request_query(ctx.auth, spec);
     let mut headers = super::merge_request_headers(ctx.auth, spec);
 
-    // GET/HEAD 无 body：把 JSON 对象标量字段摊进 query（通用，便于 posts/search 等）。
-    if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
-        append_payload_to_query(&mut query, &ctx.input.payload)?;
-    }
-
-    let body = build_request_body(ctx, &mut headers, &mut query)?;
+    let body = if spec.request.body_encoding == BodyEncoding::Multipart {
+        match super::multipart::assemble_multipart(spec, &ctx.input.payload)? {
+            Ok(assembled) => {
+                super::strip_content_type(&mut headers);
+                Some(BodyKind::Multipart {
+                    body: assembled.body,
+                    content_type: assembled.content_type,
+                })
+            }
+            Err(client_err) => {
+                return Ok(multipart_client_error_outcome(method, path, client_err));
+            }
+        }
+    } else {
+        // GET/HEAD 无 body：把 JSON 对象标量字段摊进 query（通用，便于 posts/search 等）。
+        if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+            append_payload_to_query(&mut query, &ctx.input.payload)?;
+        }
+        build_request_body(ctx, &mut headers, &mut query)?
+    };
 
     let url = append_query(&join_url(ctx.base_url, path), &query);
     let mut response = super::dispatch_http(
@@ -86,6 +102,29 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
         raw_payload_json: None,
         biz_error,
     })
+}
+
+fn multipart_client_error_outcome(
+    method: &str,
+    path: &str,
+    client_err: super::multipart::MultipartClientError,
+) -> AdapterOutcome {
+    AdapterOutcome {
+        auth_rejection: None,
+        response: OutboundResponse {
+            status: 0,
+            headers: HashMap::new(),
+            body: Vec::new(),
+            final_url: String::new(),
+            method: method.to_string(),
+            path: path.to_string(),
+            protocol: String::new(),
+            wire_duration: Duration::ZERO,
+        },
+        payload: Value::Null,
+        raw_payload_json: None,
+        biz_error: Some(client_err.into_biz_error()),
+    }
 }
 
 fn build_request_body(
@@ -165,6 +204,11 @@ pub(crate) fn outbound_body(
     match encoding {
         BodyEncoding::None => return Ok(None),
         BodyEncoding::Form => return Ok(Some(BodyKind::Form(encode_form_object(payload)?))),
+        BodyEncoding::Multipart => {
+            return Err(ExecuteError::SpecInvalid(
+                "multipart must be assembled via multipart builder".into(),
+            ));
+        }
         BodyEncoding::Json => {}
     }
     let raw = if payload.is_null() {

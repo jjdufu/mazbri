@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
+import { Eye } from "lucide-react";
 import type { ConnectorEndpoint } from "@/api/upstream-connectors";
-import { Input, Select, type SelectOptionItem } from "@/components/ui";
+import { Button, Input, Select, type SelectOptionItem } from "@/components/ui";
 import { useT } from "@/locales";
 import {
   EGRESS_ADAPTERS,
@@ -19,12 +20,14 @@ export interface WorkbenchTransformPaneProps {
   isSuperAdmin?: boolean;
   credentialKeys?: string[];
   maskPreview?: boolean;
+  running?: boolean;
   onUpdateEndpoint: (
     updater: (ep: ConnectorEndpoint) => ConnectorEndpoint,
   ) => void;
   onBodyEncodingChange: (encoding: string) => void;
   onCryptoProfileChange: (value: Record<string, unknown> | null) => void;
   onChangeGqlEnumRows: (rows: KvRow[]) => void;
+  onTransformPreview?: () => void;
 }
 
 function SheetRow({
@@ -38,7 +41,7 @@ function SheetRow({
 }) {
   return (
     <div
-      className={`grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] gap-2 border-b border-border-subtle px-3 py-2.5 last:border-b-0 ${
+      className={`grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] gap-2 px-1 py-1.5 ${
         alignTop ? "items-start" : "items-center"
       }`}
     >
@@ -62,10 +65,12 @@ export function WorkbenchTransformPane({
   isSuperAdmin = false,
   credentialKeys = [],
   maskPreview = false,
+  running = false,
   onUpdateEndpoint,
   onBodyEncodingChange,
   onCryptoProfileChange,
   onChangeGqlEnumRows,
+  onTransformPreview,
 }: WorkbenchTransformPaneProps) {
   const { t } = useT();
   const adapter = endpoint.adapter || "http_json";
@@ -105,6 +110,11 @@ export function WorkbenchTransformPane({
         text: t("upstreamConnector.egressEncodingForm"),
       },
       {
+        value: "multipart",
+        label: t("upstreamConnector.egressEncodingMultipart"),
+        text: t("upstreamConnector.egressEncodingMultipart"),
+      },
+      {
         value: "none",
         label: t("upstreamConnector.egressEncodingNone"),
         text: t("upstreamConnector.egressEncodingNone"),
@@ -113,8 +123,30 @@ export function WorkbenchTransformPane({
     [t],
   );
 
+  const isMultipart =
+    adapter === "http_json" && resolvedBodyEncoding(endpoint) === "multipart";
+
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2.5">
+      {onTransformPreview && (
+        <div className="flex items-center justify-between gap-2 px-1">
+          <span className="text-xs font-medium text-muted-foreground">
+            {t("upstreamConnector.transformTab")}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            loading={running}
+            disabled={disabled || running}
+            onClick={onTransformPreview}
+          >
+            {!running && <Eye className="h-3.5 w-3.5" />}
+            {t("upstreamConnector.transformPreview")}
+          </Button>
+        </div>
+      )}
+
       <div className="overflow-hidden">
         <SheetRow label={t("upstreamConnector.adapter")}>
           <Select
@@ -183,9 +215,13 @@ export function WorkbenchTransformPane({
         {(adapter === "http_json" || adapter === "http_envelope") && (
           <SheetRow label={t("upstreamConnector.egressContentType")}>
             <Input
-              value={endpoint.content_type || ""}
-              disabled={disabled}
-              placeholder="application/json"
+              value={isMultipart ? "" : endpoint.content_type || ""}
+              disabled={disabled || isMultipart}
+              placeholder={
+                isMultipart
+                  ? "multipart/form-data; boundary=…"
+                  : "application/json"
+              }
               aria-label={t("upstreamConnector.egressContentType")}
               className="font-mono-tech"
               onChange={(e) => {
@@ -211,9 +247,9 @@ export function WorkbenchTransformPane({
 
         <SheetRow label={t("upstreamConnector.cryptoSection")} alignTop>
           <CryptoProfileEditor
-            value={endpoint.crypto}
+            value={isMultipart ? null : endpoint.crypto}
             onChange={onCryptoProfileChange}
-            disabled={disabled}
+            disabled={disabled || isMultipart}
             canToggleInsecure={isSuperAdmin}
             credentialKeys={credentialKeys}
           />

@@ -1,8 +1,14 @@
+import { useMemo } from "react";
 import type React from "react";
 import { FolderTree, History, ShieldCheck } from "lucide-react";
 import { ResizableWorkspace, cn } from "@/components/ui";
 import { useT } from "@/locales";
 import {
+  extractRunResponse,
+  prettyJson,
+} from "../engine/workbenchHelpers";
+import {
+  selectActiveRuntime,
   selectGateView,
   useWorkbenchStore,
   type SidebarPanelId,
@@ -34,7 +40,7 @@ export function WorkbenchShell({
   const activeSidebarPanel = useWorkbenchStore((s) => s.activeSidebarPanel);
   const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
   const responseCollapsed = useWorkbenchStore((s) => s.responseCollapsed);
-  const responseSplitDir = useWorkbenchStore((s) => s.responseSplitDir);
+  const activeRuntime = useWorkbenchStore(selectActiveRuntime);
   const endpointsCount = useWorkbenchStore((s) => s.endpoints.length);
   const runsCount = useWorkbenchStore((s) => s.runs.length);
   const gate = useWorkbenchStore(selectGateView);
@@ -74,10 +80,6 @@ export function WorkbenchShell({
   ];
 
   const handleRailClick = (id: Exclude<SidebarPanelId, "env">) => {
-    if (!sidebarCollapsed && effectivePanel === id) {
-      setSidebarCollapsed(true);
-      return;
-    }
     setSidebarPanel(id);
     if (sidebarCollapsed) setSidebarCollapsed(false);
   };
@@ -91,41 +93,56 @@ export function WorkbenchShell({
       <EndpointTreePanel />
     );
 
-  // Legacy semantics: "horizontal" = top/bottom stacked (ResizableWorkspace vertical),
-  // "vertical" = side-by-side (ResizableWorkspace horizontal).
-  const innerDirection =
-    responseSplitDir === "vertical" ? "horizontal" : "vertical";
+  const hasRunOutput = Boolean(activeRuntime.lastRun || activeRuntime.running);
+  const showResponse = !responseCollapsed && hasRunOutput;
+  const showCollapsedStatusBar = responseCollapsed && hasRunOutput;
+
+  const adaptiveResponsePct = useMemo(() => {
+    const run = activeRuntime.lastRun;
+    if (!run) return 24;
+    if (
+      activeRuntime.resTab === "pipeline" ||
+      activeRuntime.resTab === "assertions"
+    ) {
+      return 42;
+    }
+    const view = extractRunResponse(run);
+    const body = (view.body || "").trim();
+    const formatted = body ? prettyJson(body) : "";
+    const lines = formatted ? formatted.split("\n").length : 3;
+    const estPct = Math.round(14 + lines * 2.4);
+    return Math.min(45, Math.max(22, estPct));
+  }, [activeRuntime.lastRun, activeRuntime.resTab]);
 
   const mainWorkspace = (
     <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden md:py-1.5 md:pr-1.5">
       <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden mazbri-canvas-surface mazbri-inset-sheet md:rounded-xl">
         <WorkbenchTabStrip />
         <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
-          {responseCollapsed ? (
+          {!showResponse ? (
             <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden">
-              {editorPane}
+              <div className="min-h-0 flex-1 overflow-hidden">{editorPane}</div>
+              {showCollapsedStatusBar && <WorkbenchStatusBar />}
             </div>
           ) : (
             <ResizableWorkspace
-              key={`workbench-inner-${responseSplitDir}`}
-              storageKey={`workbench-inner-${responseSplitDir}`}
-              direction={innerDirection}
+              key={`workbench-inner-v3-${activeRuntime.lastRun?.id ?? "loading"}`}
+              storageKey="workbench-inner-v3"
+              direction="vertical"
               panes={[
                 {
                   id: "request",
-                  defaultSize: 55,
-                  minSize: 22,
+                  defaultSize: 100 - adaptiveResponsePct,
+                  minSize: 30,
                   className: "bg-card",
                   children: editorPane,
                 },
                 {
                   id: "response",
-                  defaultSize: 45,
+                  defaultSize: adaptiveResponsePct,
                   minSize: 18,
-                  className:
-                    innerDirection === "vertical"
-                      ? "bg-card border-t border-border-subtle/60"
-                      : "bg-card border-l border-border-subtle/60",
+                  minPx: 140,
+                  className: "bg-card border-t border-border-subtle/60",
                   children: responsePane,
                 },
               ]}
@@ -133,6 +150,46 @@ export function WorkbenchShell({
           )}
         </div>
       </div>
+    </div>
+  );
+
+  const sidebarBody = (
+    <div className="flex h-full w-full min-h-0 min-w-0 flex-col bg-sidebar-bg">
+      <nav
+        aria-label={t("upstreamConnector.workbenchTitle")}
+        className="grid shrink-0 grid-cols-3 gap-0.5 px-2 pt-1.5 pb-1"
+      >
+        {railItems.map((item) => {
+          const active = effectivePanel === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              title={item.label}
+              aria-label={item.label}
+              aria-pressed={active}
+              data-testid={`wb-rail-${item.id}`}
+              onClick={() => handleRailClick(item.id)}
+              className={cn(
+                "inline-flex h-7 min-w-0 items-center justify-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors cursor-pointer",
+                active
+                  ? "bg-white/95 text-xblue font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.06)] dark:bg-white/[0.08] dark:shadow-none"
+                  : "text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-fg",
+              )}
+            >
+              <span className="shrink-0 [&>svg]:h-3.5 [&>svg]:w-3.5">
+                {item.icon}
+              </span>
+              {item.badge && (
+                <span className="truncate font-mono-tech text-[10px] tabular-nums leading-none">
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+      <div className="min-h-0 flex-1 overflow-hidden">{sidebarContent}</div>
     </div>
   );
 
@@ -144,51 +201,6 @@ export function WorkbenchShell({
       <WorkbenchTopBar onBack={onBack} onOpenEnvDrawer={onOpenEnvDrawer} />
 
       <main className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
-        {/* Left icon rail (Endpoints / Gate / History; Env lives exclusively in TopBar per A-12) */}
-        <nav
-          aria-label={t("upstreamConnector.workbenchTitle")}
-          className="flex w-11 shrink-0 flex-col items-center gap-1 bg-sidebar-bg py-2"
-        >
-          {railItems.map((item) => {
-            const active = !sidebarCollapsed && effectivePanel === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                title={item.label}
-                aria-label={item.label}
-                aria-pressed={active}
-                data-testid={`wb-rail-${item.id}`}
-                onClick={() => handleRailClick(item.id)}
-                className={cn(
-                  "relative inline-flex h-9 w-9 flex-col items-center justify-center gap-0.5 rounded-md transition-colors cursor-pointer",
-                  active
-                    ? "bg-sidebar-active text-sidebar-active-fg shadow-[0_1px_2px_rgba(15,23,42,0.06)] dark:shadow-none"
-                    : "text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-fg",
-                )}
-              >
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-y-1.5 -left-1 w-0.5 rounded-full bg-primary"
-                  />
-                )}
-                {item.icon}
-                {item.badge && (
-                  <span
-                    className={cn(
-                      "font-mono-tech text-[9px] font-semibold leading-none tabular-nums",
-                      active ? "text-sidebar-active-fg" : "text-sidebar-muted",
-                    )}
-                  >
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
         <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
           {sidebarCollapsed ? (
             <div className="flex h-full w-full min-h-0 min-w-0 md:pl-1.5">
@@ -196,23 +208,23 @@ export function WorkbenchShell({
             </div>
           ) : (
             <ResizableWorkspace
-              storageKey="workbench-outer"
+              storageKey="workbench-outer-v2"
               direction="horizontal"
               panes={[
                 {
                   id: "sidebar",
-                  defaultSize: 22,
-                  defaultPx: 260,
-                  minSize: 14,
-                  minPx: 200,
-                  maxSize: 42,
+                  defaultSize: 15,
+                  defaultPx: 204,
+                  minSize: 12,
+                  minPx: 172,
+                  maxSize: 30,
                   className: "bg-sidebar-bg",
-                  children: sidebarContent,
+                  children: sidebarBody,
                 },
                 {
                   id: "main",
-                  defaultSize: 78,
-                  minSize: 45,
+                  defaultSize: 85,
+                  minSize: 55,
                   children: mainWorkspace,
                 },
               ]}
@@ -220,8 +232,6 @@ export function WorkbenchShell({
           )}
         </div>
       </main>
-
-      <WorkbenchStatusBar />
     </div>
   );
 }

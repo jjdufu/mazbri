@@ -25,17 +25,35 @@ pub async fn import_curl(
         .draft_code
         .unwrap_or_else(|| format!("curl-{}", &Uuid::new_v4().to_string()[..8]));
     let name = req.name.unwrap_or_else(|| "Imported from cURL".into());
-    let endpoint = serde_json::json!([{
-        "id": "imported",
-        "name": format!("{} {}", parsed.method, parsed.path),
-        "method": parsed.method,
-        "path": parsed.path,
-        "headers": parsed.headers,
-        "body": parsed.body,
-        "query": parsed.query,
-        "assertions": [{"type":"status_range","min":200,"max":399}],
-        "gate": true
-    }]);
+    let mut ep_obj = serde_json::Map::new();
+    ep_obj.insert("id".into(), serde_json::json!("imported"));
+    ep_obj.insert(
+        "name".into(),
+        serde_json::json!(format!("{} {}", parsed.method, parsed.path)),
+    );
+    ep_obj.insert("method".into(), serde_json::json!(parsed.method));
+    ep_obj.insert("path".into(), serde_json::json!(parsed.path));
+    ep_obj.insert("headers".into(), serde_json::json!(parsed.headers));
+    ep_obj.insert("body".into(), serde_json::json!(parsed.body));
+    ep_obj.insert("query".into(), serde_json::json!(parsed.query));
+    if let Some(enc) = parsed.body_encoding {
+        ep_obj.insert("body_encoding".into(), serde_json::Value::String(enc));
+    }
+    if let Some(ct) = parsed.body_content_type {
+        ep_obj.insert("body_content_type".into(), serde_json::Value::String(ct));
+    }
+    if !parsed.multipart_parts.is_empty() {
+        ep_obj.insert(
+            "multipart_parts".into(),
+            serde_json::Value::Array(parsed.multipart_parts),
+        );
+    }
+    ep_obj.insert(
+        "assertions".into(),
+        serde_json::json!([{"type":"status_range","min":200,"max":399}]),
+    );
+    ep_obj.insert("gate".into(), serde_json::json!(true));
+    let endpoint = serde_json::Value::Array(vec![serde_json::Value::Object(ep_obj)]);
     create_draft(
         pool,
         CreateDraftRequest {
@@ -63,6 +81,131 @@ pub(super) struct ParsedCurl {
     headers: HashMap<String, String>,
     query: HashMap<String, String>,
     body: Option<serde_json::Value>,
+    body_encoding: Option<String>,
+    body_content_type: Option<String>,
+    multipart_parts: Vec<serde_json::Value>,
+}
+
+fn sanitized_field_key(raw_name: &str) -> String {
+    let trimmed = raw_name.trim();
+    if mazbri_core::validate_object_field_path(trimmed).is_ok() {
+        return trimmed.to_string();
+    }
+    let cleaned: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "field".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn extract_basename(path: &str) -> Option<String> {
+    let cleaned = path.trim().trim_matches('"').trim_matches('\'');
+    let base = cleaned.rsplit(['/', '\\']).next().map(str::trim)?;
+    if base.is_empty() || base == "." || base == ".." {
+        None
+    } else {
+        Some(base.to_string())
+    }
+}
+
+fn parse_curl_form_spec(
+    spec: &str,
+    force_string: bool,
+    parts: &mut Vec<serde_json::Value>,
+    body_map: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    let Some((raw_name, rhs)) = spec.split_once('=') else {
+        return;
+    };
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let source_field = sanitized_field_key(name);
+    if !force_string && (rhs.starts_with('@') || rhs.starts_with('<')) {
+        let mut segments = rhs[1..].split(';');
+        let file_token = segments.next().unwrap_or("");
+        let mut default_filename = extract_basename(file_token);
+        let mut content_type: Option<String> = None;
+        for opt in segments {
+            if let Some((k, v)) = opt.split_once('=') {
+                let k = k.trim();
+                let v = v.trim().trim_matches('"').trim_matches('\'');
+                if k.eq_ignore_ascii_case("type") && !v.is_empty() {
+                    content_type = Some(v.to_string());
+                } else if k.eq_ignore_ascii_case("filename") && !v.is_empty() {
+                    default_filename = extract_basename(v);
+                }
+            }
+        }
+        let mut part_obj = serde_json::Map::new();
+        part_obj.insert("name".into(), serde_json::Value::String(name.to_string()));
+        part_obj.insert(
+            "source_field".into(),
+            serde_json::Value::String(source_field.clone()),
+        );
+        part_obj.insert("kind".into(), serde_json::Value::String("file_base64".into()));
+        if let Some(df) = default_filename {
+            part_obj.insert("default_filename".into(), serde_json::Value::String(df));
+        }
+        if let Some(ct) = content_type {
+            part_obj.insert("content_type".into(), serde_json::Value::String(ct));
+        }
+        part_obj.insert("required".into(), serde_json::Value::Bool(true));
+        parts.push(serde_json::Value::Object(part_obj));
+        body_map
+            .entry(source_field)
+            .or_insert_with(|| serde_json::Value::String(String::new()));
+    } else {
+        let val = if force_string {
+            rhs
+        } else {
+            rhs.split_once(";type=").map_or(rhs, |(v, _)| v)
+        };
+        parts.push(serde_json::json!({
+            "name": name,
+            "source_field": source_field,
+            "kind": "text",
+            "required": true,
+        }));
+        body_map.insert(source_field, serde_json::Value::String(val.to_string()));
+    }
+}
+
+fn parse_curl_url_parts(
+    url: &str,
+) -> Result<(String, String, HashMap<String, String>), ApiError> {
+    if url.is_empty() {
+        return Err(ApiError::validation("无法从 cURL 解析 URL"));
+    }
+    let parsed =
+        url::Url::parse(url).map_err(|e| ApiError::validation(format!("URL 无效: {e}")))?;
+    let base_url = format!(
+        "{}://{}{}",
+        parsed.scheme(),
+        parsed.host_str().unwrap_or(""),
+        parsed.port().map_or_default(|p| format!(":{p}"))
+    );
+    let path = if parsed.path().is_empty() {
+        "/".into()
+    } else {
+        parsed.path().to_string()
+    };
+    let mut query = HashMap::new();
+    for (k, v) in parsed.query_pairs() {
+        query.insert(k.to_string(), v.to_string());
+    }
+    Ok((base_url, path, query))
 }
 
 pub(super) fn parse_curl(curl: &str) -> Result<ParsedCurl, ApiError> {
@@ -70,6 +213,8 @@ pub(super) fn parse_curl(curl: &str) -> Result<ParsedCurl, ApiError> {
     let mut url = String::new();
     let mut headers = HashMap::new();
     let mut body: Option<String> = None;
+    let mut multipart_parts: Vec<serde_json::Value> = Vec::new();
+    let mut multipart_body = serde_json::Map::new();
 
     let tokens = shell_split(curl);
     let mut i = 0;
@@ -95,6 +240,36 @@ pub(super) fn parse_curl(curl: &str) -> Result<ParsedCurl, ApiError> {
             i += 2;
             continue;
         }
+        if (t == "-F" || t == "--form" || t == "--form-string")
+            && let Some(spec) = tokens.get(i + 1)
+        {
+            parse_curl_form_spec(
+                spec,
+                t == "--form-string",
+                &mut multipart_parts,
+                &mut multipart_body,
+            );
+            if method == "GET" {
+                method = "POST".into();
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(compact_spec) = t.strip_prefix("-F")
+            && !compact_spec.is_empty()
+        {
+            parse_curl_form_spec(
+                compact_spec,
+                false,
+                &mut multipart_parts,
+                &mut multipart_body,
+            );
+            if method == "GET" {
+                method = "POST".into();
+            }
+            i += 1;
+            continue;
+        }
         if (t == "-d" || t == "--data" || t == "--data-raw" || t == "--data-binary")
             && let Some(d) = tokens.get(i + 1)
         {
@@ -111,30 +286,9 @@ pub(super) fn parse_curl(curl: &str) -> Result<ParsedCurl, ApiError> {
         i += 1;
     }
 
-    if url.is_empty() {
-        return Err(ApiError::validation("无法从 cURL 解析 URL"));
-    }
-
-    let parsed =
-        url::Url::parse(&url).map_err(|e| ApiError::validation(format!("URL 无效: {e}")))?;
-    let base_url = format!(
-        "{}://{}{}",
-        parsed.scheme(),
-        parsed.host_str().unwrap_or(""),
-        parsed.port().map_or_default(|p| format!(":{p}"))
-    );
-    let path = if parsed.path().is_empty() {
-        "/".into()
-    } else {
-        parsed.path().to_string()
-    };
-    let mut query = HashMap::new();
-    for (k, v) in parsed.query_pairs() {
-        query.insert(k.to_string(), v.to_string());
-    }
-    let body_json = body.map(|b| {
-        serde_json::from_str::<serde_json::Value>(&b).unwrap_or(serde_json::Value::String(b))
-    });
+    let (base_url, path, query) = parse_curl_url_parts(&url)?;
+    let (body_json, body_encoding, body_content_type) =
+        finalize_curl_body(body, &mut headers, &multipart_parts, multipart_body);
 
     Ok(ParsedCurl {
         method,
@@ -143,7 +297,35 @@ pub(super) fn parse_curl(curl: &str) -> Result<ParsedCurl, ApiError> {
         headers,
         query,
         body: body_json,
+        body_encoding,
+        body_content_type,
+        multipart_parts,
     })
+}
+
+fn finalize_curl_body(
+    body: Option<String>,
+    headers: &mut HashMap<String, String>,
+    multipart_parts: &[serde_json::Value],
+    multipart_body: serde_json::Map<String, serde_json::Value>,
+) -> (Option<serde_json::Value>, Option<String>, Option<String>) {
+    if multipart_parts.is_empty() {
+        (
+            body.map(|b| {
+                serde_json::from_str::<serde_json::Value>(&b)
+                    .unwrap_or(serde_json::Value::String(b))
+            }),
+            None,
+            None,
+        )
+    } else {
+        headers.retain(|k, _| !k.eq_ignore_ascii_case("content-type"));
+        (
+            Some(serde_json::Value::Object(multipart_body)),
+            Some("multipart".into()),
+            Some("json".into()),
+        )
+    }
 }
 
 pub(super) fn shell_split(s: &str) -> Vec<String> {
@@ -275,26 +457,155 @@ pub(super) fn collect_postman_items(
                 }
             }
         }
-        let body = req
-            .get("body")
+        let mut ep_obj = serde_json::Map::new();
+        ep_obj.insert("id".into(), serde_json::json!(format!("ep-{}", out.len() + 1)));
+        ep_obj.insert("name".into(), serde_json::Value::String(name));
+        ep_obj.insert("method".into(), serde_json::Value::String(method));
+        ep_obj.insert("path".into(), serde_json::Value::String(path));
+        ep_obj.insert("query".into(), serde_json::Value::Object(query));
+        apply_postman_request_body(&mut ep_obj, &mut headers, req.get("body"));
+        ep_obj.insert("headers".into(), serde_json::Value::Object(headers));
+        ep_obj.insert(
+            "assertions".into(),
+            serde_json::json!([{"type":"status_range","min":200,"max":399}]),
+        );
+        ep_obj.insert("gate".into(), serde_json::json!(true));
+        out.push(serde_json::Value::Object(ep_obj));
+    }
+}
+
+fn apply_postman_request_body(
+    ep_obj: &mut serde_json::Map<String, serde_json::Value>,
+    headers: &mut serde_json::Map<String, serde_json::Value>,
+    body_obj: Option<&serde_json::Value>,
+) {
+    let body_mode = body_obj
+        .and_then(|b| b.get("mode"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if body_mode == "formdata" {
+        headers.retain(|k, _| !k.eq_ignore_ascii_case("content-type"));
+        let (parts, form_body) = parse_postman_formdata(body_obj);
+        ep_obj.insert("body_encoding".into(), serde_json::json!("multipart"));
+        ep_obj.insert("body_content_type".into(), serde_json::json!("json"));
+        ep_obj.insert("multipart_parts".into(), serde_json::Value::Array(parts));
+        ep_obj.insert("body".into(), serde_json::Value::Object(form_body));
+    } else if body_mode == "urlencoded" {
+        let mut form_body = serde_json::Map::new();
+        if let Some(arr) = body_obj
+            .and_then(|b| b.get("urlencoded"))
+            .and_then(serde_json::Value::as_array)
+        {
+            for entry in arr {
+                if entry
+                    .get("disabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                if let Some(k) = entry.get("key").and_then(serde_json::Value::as_str)
+                    && !k.is_empty()
+                {
+                    let v = entry
+                        .get("value")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    form_body.insert(k.to_string(), serde_json::Value::String(v.to_string()));
+                }
+            }
+        }
+        ep_obj.insert("body_encoding".into(), serde_json::json!("form"));
+        ep_obj.insert("body_content_type".into(), serde_json::json!("json"));
+        ep_obj.insert("body".into(), serde_json::Value::Object(form_body));
+    } else {
+        let body = body_obj
             .and_then(|b| b.get("raw"))
             .and_then(|v| v.as_str())
             .map(|s| {
                 serde_json::from_str::<serde_json::Value>(s)
                     .unwrap_or(serde_json::Value::String(s.to_string()))
             });
-        out.push(serde_json::json!({
-            "id": format!("ep-{}", out.len() + 1),
-            "name": name,
-            "method": method,
-            "path": path,
-            "query": query,
-            "headers": headers,
-            "body": body,
-            "assertions": [{"type":"status_range","min":200,"max":399}],
-            "gate": true
-        }));
+        ep_obj.insert("body".into(), body.unwrap_or(serde_json::Value::Null));
     }
+}
+
+fn parse_postman_formdata(
+    body_obj: Option<&serde_json::Value>,
+) -> (
+    Vec<serde_json::Value>,
+    serde_json::Map<String, serde_json::Value>,
+) {
+    let mut parts = Vec::new();
+    let mut body_map = serde_json::Map::new();
+    let Some(arr) = body_obj
+        .and_then(|b| b.get("formdata"))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return (parts, body_map);
+    };
+    for entry in arr {
+        if entry
+            .get("disabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(name) = entry
+            .get("key")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let source_field = sanitized_field_key(name);
+        let entry_type = entry
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("text");
+        if entry_type == "file" {
+            let mut part_obj = serde_json::Map::new();
+            part_obj.insert("name".into(), serde_json::Value::String(name.to_string()));
+            part_obj.insert(
+                "source_field".into(),
+                serde_json::Value::String(source_field.clone()),
+            );
+            part_obj.insert("kind".into(), serde_json::json!("file_base64"));
+            if let Some(src) = entry.get("src").and_then(serde_json::Value::as_str)
+                && let Some(base) = extract_basename(src)
+            {
+                part_obj.insert("default_filename".into(), serde_json::Value::String(base));
+            }
+            if let Some(ct) = entry
+                .get("contentType")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                part_obj.insert("content_type".into(), serde_json::Value::String(ct.into()));
+            }
+            part_obj.insert("required".into(), serde_json::Value::Bool(true));
+            parts.push(serde_json::Value::Object(part_obj));
+            body_map
+                .entry(source_field)
+                .or_insert_with(|| serde_json::Value::String(String::new()));
+        } else {
+            let val = entry
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            parts.push(serde_json::json!({
+                "name": name,
+                "source_field": source_field,
+                "kind": "text",
+                "required": true,
+            }));
+            body_map.insert(source_field, serde_json::Value::String(val.to_string()));
+        }
+    }
+    (parts, body_map)
 }
 
 pub(super) fn parse_postman_url(
@@ -642,6 +953,11 @@ fn apply_egress_spec_to_endpoint(
     {
         obj.insert("content_type".into(), serde_json::Value::String(ct.clone()));
     }
+    if !spec.request.multipart_parts.is_empty()
+        && let Ok(parts_val) = serde_json::to_value(&spec.request.multipart_parts)
+    {
+        obj.insert("multipart_parts".into(), parts_val);
+    }
     let (header_entries, headers_map) = sorted_kv_entries_and_map(spec.request.headers.as_ref());
     if !header_entries.is_empty() {
         obj.insert(
@@ -858,6 +1174,7 @@ async fn build_supplier_endpoints_value(
         &mut endpoints,
         latest_ver.as_ref().map(|v| &v.endpoints_snapshot),
     );
+    backfill_multipart_default_bodies(&mut endpoints);
     if endpoints.is_empty() {
         if let Some(snap_arr) = latest_ver
             .as_ref()
@@ -880,6 +1197,58 @@ async fn build_supplier_endpoints_value(
         }
     }
     Ok(serde_json::Value::Array(endpoints))
+}
+
+fn backfill_multipart_default_bodies(endpoints: &mut [serde_json::Value]) {
+    for ep in endpoints {
+        let Some(ep_obj) = ep.as_object_mut() else {
+            continue;
+        };
+        if ep_obj
+            .get("body_encoding")
+            .and_then(serde_json::Value::as_str)
+            != Some("multipart")
+        {
+            continue;
+        }
+        if ep_obj.get("body") != Some(&serde_json::json!({})) {
+            continue;
+        }
+        let Some(parts) = ep_obj
+            .get("multipart_parts")
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        let mut fields: Vec<(String, serde_json::Value)> = Vec::new();
+        for part in parts {
+            if let Some(src) = part
+                .get("source_field")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                fields.push((src.to_string(), serde_json::Value::String(String::new())));
+            }
+            if let Some(fn_field) = part
+                .get("filename_field")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                fields.push((
+                    fn_field.to_string(),
+                    serde_json::Value::String(String::new()),
+                ));
+            }
+        }
+        if !fields.is_empty() {
+            let skel = mazbri_core::build_object_skeleton(
+                fields.iter().map(|(k, v)| (k.as_str(), v.clone())),
+            );
+            ep_obj.insert("body".into(), skel);
+        }
+    }
 }
 
 /// 只读反开供应商视图：若已有活跃草稿则返回该草稿，否则在内存构造脱敏只读快照（零落库写入，供观察者 `R_VIEWER` 使用）。
@@ -1119,6 +1488,72 @@ fn kv_items_to_postman(items: Vec<(String, String, Option<String>)>) -> Vec<serd
         .collect()
 }
 
+fn build_postman_formdata(ep: &serde_json::Value) -> serde_json::Value {
+    let mut form_items = Vec::new();
+    let body_val = ep.get("body").unwrap_or(&serde_json::Value::Null);
+    if let Some(parts) = ep
+        .get("multipart_parts")
+        .and_then(serde_json::Value::as_array)
+    {
+        for part in parts {
+            let Some(name) = part
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let kind = part
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("text");
+            if kind == "file_base64" {
+                let dyn_name = part
+                    .get("filename_field")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|f| mazbri_core::normalize_object_field_path(f).ok())
+                    .and_then(|p| mazbri_core::json_path::extract_by_path(body_val, &p))
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .filter(|s| !s.trim().is_empty());
+                let src = dyn_name
+                    .or_else(|| {
+                        part.get("default_filename")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| "file.bin".into());
+                form_items.push(serde_json::json!({
+                    "key": name,
+                    "src": src,
+                    "type": "file"
+                }));
+            } else {
+                let extracted = part
+                    .get("source_field")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|f| mazbri_core::normalize_object_field_path(f).ok())
+                    .and_then(|p| mazbri_core::json_path::extract_by_path(body_val, &p));
+                let value_str = match extracted {
+                    Some(serde_json::Value::String(s)) => s,
+                    Some(serde_json::Value::Number(n)) => n.to_string(),
+                    Some(serde_json::Value::Bool(b)) => b.to_string(),
+                    _ => String::new(),
+                };
+                form_items.push(serde_json::json!({
+                    "key": name,
+                    "value": value_str,
+                    "type": "text"
+                }));
+            }
+        }
+    }
+    serde_json::json!({
+        "mode": "formdata",
+        "formdata": form_items
+    })
+}
+
 fn build_postman_body(method: &str, ep: &serde_json::Value) -> Option<serde_json::Value> {
     let encoding = ep
         .get("body_encoding")
@@ -1127,6 +1562,9 @@ fn build_postman_body(method: &str, ep: &serde_json::Value) -> Option<serde_json
         .unwrap_or("json");
     if encoding == "none" || matches!(method, "GET" | "HEAD") {
         return None;
+    }
+    if encoding == "multipart" {
+        return Some(build_postman_formdata(ep));
     }
     if encoding == "form" {
         let mut form_items = Vec::new();
@@ -1490,5 +1928,123 @@ mod tests {
         assert_eq!(item["request"]["header"].as_array().unwrap().len(), 1);
         assert_eq!(item["request"]["header"][0]["key"], "X-App");
         assert_eq!(item["request"]["body"]["mode"], "raw");
+    }
+
+    #[test]
+    fn parse_curl_supports_multipart_form_flags_and_strips_content_type() {
+        let cmd = "curl -X POST 'https://api.example.com/imgdef/compare' \
+            -H 'Content-Type: multipart/form-data' \
+            -H 'X-API-Key: k' \
+            -F 'filename=a.png' \
+            --form-string 'tag=@literal' \
+            -F 'image=@/tmp/a.png;type=image/png'";
+        let parsed = parse_curl(cmd).expect("parse curl multipart");
+        assert_eq!(parsed.method, "POST");
+        assert_eq!(parsed.path, "/imgdef/compare");
+        assert_eq!(parsed.body_encoding.as_deref(), Some("multipart"));
+        assert_eq!(parsed.body_content_type.as_deref(), Some("json"));
+        assert!(!parsed.headers.contains_key("Content-Type"));
+        assert_eq!(parsed.headers.get("X-API-Key").map(String::as_str), Some("k"));
+        assert_eq!(parsed.multipart_parts.len(), 3);
+        assert_eq!(parsed.multipart_parts[0]["kind"], "text");
+        assert_eq!(parsed.multipart_parts[1]["kind"], "text");
+        assert_eq!(parsed.multipart_parts[2]["kind"], "file_base64");
+        assert_eq!(parsed.multipart_parts[2]["default_filename"], "a.png");
+        assert_eq!(parsed.multipart_parts[2]["content_type"], "image/png");
+        let body = parsed.body.expect("body");
+        assert_eq!(body["filename"], "a.png");
+        assert_eq!(body["tag"], "@literal");
+        assert_eq!(body["image"], "");
+    }
+
+    #[test]
+    fn postman_formdata_import_and_export_roundtrip() {
+        let items = vec![serde_json::json!({
+            "name": "图像比对",
+            "request": {
+                "method": "POST",
+                "url": "https://api.example.com/imgdef/compare",
+                "header": [
+                    { "key": "Content-Type", "value": "multipart/form-data" },
+                    { "key": "X-API-Key", "value": "secret" }
+                ],
+                "body": {
+                    "mode": "formdata",
+                    "formdata": [
+                        { "key": "filename", "value": "sample.jpg", "type": "text" },
+                        { "key": "image", "src": "/path/to/portrait.jpg", "type": "file" }
+                    ]
+                }
+            }
+        })];
+        let mut out = Vec::new();
+        let mut base = String::new();
+        collect_postman_items(&serde_json::Value::Array(items), &mut out, &mut base, 0);
+        assert_eq!(out.len(), 1);
+        let ep = &out[0];
+        assert_eq!(ep["body_encoding"], "multipart");
+        assert_eq!(ep["body_content_type"], "json");
+        assert!(ep["headers"].get("Content-Type").is_none());
+        assert_eq!(ep["multipart_parts"].as_array().unwrap().len(), 2);
+        assert_eq!(ep["body"]["filename"], "sample.jpg");
+
+        let exported = export_postman_item("https://api.example.com", ep);
+        assert_eq!(exported["request"]["body"]["mode"], "formdata");
+        let fd = exported["request"]["body"]["formdata"].as_array().unwrap();
+        assert_eq!(fd.len(), 2);
+        assert_eq!(fd[0]["key"], "filename");
+        assert_eq!(fd[0]["value"], "sample.jpg");
+        assert_eq!(fd[1]["key"], "image");
+        assert_eq!(fd[1]["src"], "portrait.jpg");
+        assert_eq!(fd[1]["type"], "file");
+    }
+
+    #[test]
+    fn reverse_opened_multipart_preserves_snapshot_or_builds_skeleton() {
+        let row = LiveChannelRow {
+            channel_code: "XT-IMAGE-COMPARE".into(),
+            name: "星图图像相似度比对".into(),
+            path_prefix: "/v1/xt/image/compare".into(),
+            cost_price: Decimal::from_str("0.09").unwrap(),
+            qps_limit: 100,
+            config: serde_json::json!({
+                "egress": {
+                    "adapter": "http_json",
+                    "base_url": "http://192.168.50.254:16002",
+                    "request": {
+                        "method": "POST",
+                        "path": "/imgdef/compare",
+                        "body_encoding": "multipart",
+                        "multipart_parts": [
+                            { "name": "filename", "source_field": "filename", "kind": "text", "required": true },
+                            { "name": "image", "source_field": "files[0].b64", "kind": "file_base64", "filename_field": "filename", "required": true }
+                        ]
+                    }
+                }
+            }),
+        };
+
+        // Case 1: no snapshot -> backfill skeleton
+        let mut no_snap = vec![channel_row_to_workbench_endpoint(&row)];
+        overlay_snapshot_metadata(&mut no_snap, None);
+        backfill_multipart_default_bodies(&mut no_snap);
+        assert_eq!(no_snap[0]["body_encoding"], "multipart");
+        assert_eq!(
+            no_snap[0]["body"],
+            serde_json::json!({ "filename": "", "files": [{ "b64": "" }] })
+        );
+
+        // Case 2: with snapshot -> preserve snapshot body
+        let mut with_snap = vec![channel_row_to_workbench_endpoint(&row)];
+        let snap = serde_json::json!([{
+            "channel_code": "XT-IMAGE-COMPARE",
+            "body": { "filename": "saved.jpg", "files": [{ "b64": "AAAA" }] }
+        }]);
+        overlay_snapshot_metadata(&mut with_snap, Some(&snap));
+        backfill_multipart_default_bodies(&mut with_snap);
+        assert_eq!(
+            with_snap[0]["body"],
+            serde_json::json!({ "filename": "saved.jpg", "files": [{ "b64": "AAAA" }] })
+        );
     }
 }

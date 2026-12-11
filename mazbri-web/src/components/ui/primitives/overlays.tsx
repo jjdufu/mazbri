@@ -1,5 +1,5 @@
 import type React from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Info, X } from "lucide-react";
 import { cn } from "../cn";
@@ -395,7 +395,6 @@ export function Tooltip({
 
   useEffect(() => {
     if (!visible) return;
-    updateCoords();
     window.addEventListener("scroll", updateCoords, true);
     window.addEventListener("resize", updateCoords);
     return () => {
@@ -404,37 +403,34 @@ export function Tooltip({
     };
   }, [visible, updateCoords]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible || (effectiveSide !== "top" && effectiveSide !== "bottom")) {
       return;
     }
-    const raf = requestAnimationFrame(() => {
-      const tip = tooltipRef.current;
-      const anchor = anchorRef.current;
-      if (!tip || !anchor || typeof window === "undefined") return;
-      const tipRect = tip.getBoundingClientRect();
-      const pad = 12;
-      const overlayBox = anchor.closest<HTMLElement>(
-        "[data-slot=\"drawer\"] > div, [data-slot=\"modal\"] > div",
-      );
-      const overlayRect = overlayBox?.getBoundingClientRect();
-      const minLeft = overlayRect
-        ? Math.max(pad, overlayRect.left + pad)
-        : pad;
-      const maxRight = overlayRect
-        ? Math.min(window.innerWidth - pad, overlayRect.right - pad)
-        : window.innerWidth - pad;
-      let nextLeft = coords.left;
-      if (tipRect.left < minLeft) {
-        nextLeft += minLeft - tipRect.left;
-      } else if (tipRect.right > maxRight) {
-        nextLeft -= tipRect.right - maxRight;
-      }
-      if (Math.abs(nextLeft - coords.left) >= 1) {
-        setCoords((prev) => ({ ...prev, left: Math.round(nextLeft) }));
-      }
-    });
-    return () => cancelAnimationFrame(raf);
+    const tip = tooltipRef.current;
+    const anchor = anchorRef.current;
+    if (!tip || !anchor || typeof window === "undefined") return;
+    const tipRect = tip.getBoundingClientRect();
+    const pad = 12;
+    const overlayBox = anchor.closest<HTMLElement>(
+      "[data-slot=\"drawer\"] > div, [data-slot=\"modal\"] > div",
+    );
+    const overlayRect = overlayBox?.getBoundingClientRect();
+    const minLeft = overlayRect
+      ? Math.max(pad, overlayRect.left + pad)
+      : pad;
+    const maxRight = overlayRect
+      ? Math.min(window.innerWidth - pad, overlayRect.right - pad)
+      : window.innerWidth - pad;
+    let nextLeft = coords.left;
+    if (tipRect.left < minLeft) {
+      nextLeft += minLeft - tipRect.left;
+    } else if (tipRect.right > maxRight) {
+      nextLeft -= tipRect.right - maxRight;
+    }
+    if (Math.abs(nextLeft - coords.left) >= 1) {
+      setCoords((prev) => ({ ...prev, left: Math.round(nextLeft) }));
+    }
   }, [visible, effectiveSide, coords.left, content]);
 
   useEffect(() => {
@@ -521,7 +517,7 @@ export function Tooltip({
               transform: transformStyle,
               zIndex: 90,
             }}
-            className="pointer-events-none max-w-xs whitespace-pre-line rounded-md border mazbri-glass-popover px-2.5 py-1.5 text-xs text-foreground"
+            className="pointer-events-none w-max max-w-xs whitespace-pre-line rounded-md border mazbri-glass-popover px-2.5 py-1.5 text-xs text-foreground"
           >
             {content}
           </div>,

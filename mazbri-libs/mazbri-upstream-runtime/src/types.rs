@@ -80,49 +80,74 @@ impl Default for ExecuteOptions {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub enum BodyKind {
     Json(String),
     Form(String),
     Xml(String),
-    Raw { body: String, content_type: String },
+    Raw {
+        body: String,
+        content_type: String,
+    },
+    Multipart {
+        body: Arc<[u8]>,
+        content_type: String,
+    },
 }
 
 impl BodyKind {
     #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
-            BodyKind::Json(s) | BodyKind::Form(s) | BodyKind::Xml(s) => s,
-            BodyKind::Raw { body, .. } => body,
+            Self::Json(s) | Self::Form(s) | Self::Xml(s) => s,
+            Self::Raw { body, .. } => body,
+            Self::Multipart { body, .. } => {
+                std::str::from_utf8(body).unwrap_or("[binary multipart body]")
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Json(s) | Self::Form(s) | Self::Xml(s) => s.as_bytes(),
+            Self::Raw { body, .. } => body.as_bytes(),
+            Self::Multipart { body, .. } => body.as_ref(),
         }
     }
 
     #[must_use]
     pub fn into_string(self) -> String {
         match self {
-            BodyKind::Json(s) | BodyKind::Form(s) | BodyKind::Xml(s) => s,
-            BodyKind::Raw { body, .. } => body,
+            Self::Json(s) | Self::Form(s) | Self::Xml(s) => s,
+            Self::Raw { body, .. } => body,
+            Self::Multipart { body, .. } => String::from_utf8(body.as_ref().to_vec())
+                .unwrap_or_else(|_| format!("[binary multipart body: {} bytes]", body.len())),
         }
     }
 
     #[must_use]
     pub fn is_json(&self) -> bool {
-        matches!(self, BodyKind::Json(_))
+        matches!(self, Self::Json(_))
     }
 
     #[must_use]
     pub fn content_type(&self) -> &str {
         match self {
-            BodyKind::Json(_) => "application/json",
-            BodyKind::Form(_) => "application/x-www-form-urlencoded",
-            BodyKind::Xml(_) => "text/xml; charset=utf-8",
-            BodyKind::Raw { content_type, .. } => content_type,
+            Self::Json(_) => "application/json",
+            Self::Form(_) => "application/x-www-form-urlencoded",
+            Self::Xml(_) => "text/xml; charset=utf-8",
+            Self::Raw { content_type, .. } | Self::Multipart { content_type, .. } => content_type,
         }
     }
 
     #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
-        self.into_string().into_bytes()
+        match self {
+            Self::Json(s) | Self::Form(s) | Self::Xml(s) => s.into_bytes(),
+            Self::Raw { body, .. } => body.into_bytes(),
+            Self::Multipart { body, .. } => body.as_ref().to_vec(),
+        }
     }
 }
 

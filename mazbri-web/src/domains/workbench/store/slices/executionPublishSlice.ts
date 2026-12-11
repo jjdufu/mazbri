@@ -356,6 +356,8 @@ export function createExecutionPublishSlice(
         headers: req.headers,
         query: req.query,
         body: req.body,
+        bodyEncoding: req.bodyEncoding,
+        multipartParts: req.multipartParts,
       });
       await copyWithFeedback(text);
     },

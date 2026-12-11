@@ -237,7 +237,7 @@ function WorkbenchCommandPaletteBody() {
       size="sm"
     >
       <div className="space-y-2.5" onKeyDown={handleKeyDown}>
-        <div className="flex h-8 items-center gap-2 rounded-md border border-input bg-card px-2.5 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/30">
+        <div className="flex h-8 items-center gap-2 rounded-md border border-control-border bg-control-bg px-2.5 hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25">
           <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
           <input
             ref={inputRef}

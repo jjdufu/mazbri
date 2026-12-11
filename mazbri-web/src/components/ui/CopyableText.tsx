@@ -83,6 +83,86 @@ export function FloatingCopyOverlay({
   );
 }
 
+export interface CopyIconButtonProps {
+  readonly value?: string;
+  readonly onCopy?: () => void | boolean | Promise<void | boolean>;
+  readonly disabled?: boolean;
+  readonly tooltip?: string;
+  readonly copiedTooltip?: string;
+  readonly side?: "top" | "bottom" | "left" | "right";
+  readonly className?: string;
+}
+
+export function CopyIconButton({
+  value,
+  onCopy,
+  disabled = false,
+  tooltip,
+  copiedTooltip,
+  side = "top",
+  className,
+}: CopyIconButtonProps) {
+  const { tx } = useUiTx();
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const isDisabled = disabled || (!onCopy && !(value ?? "").trim());
+
+  const handleClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (isDisabled) return;
+    let ok = true;
+    if (onCopy) {
+      const res = await onCopy();
+      if (res === false) ok = false;
+    } else if (value) {
+      ok = await copyWithFeedback(value);
+    }
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 1500);
+  };
+
+  const label = copied
+    ? (copiedTooltip ?? tx("已复制", "Copied"))
+    : (tooltip ?? tx("复制", "Copy"));
+
+  return (
+    <Tooltip content={label} side={side}>
+      <button
+        type="button"
+        disabled={isDisabled}
+        aria-label={label}
+        onClick={(e) => void handleClick(e)}
+        className={cn(
+          "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-hover-bg hover:text-foreground disabled:pointer-events-none disabled:opacity-40 cursor-pointer",
+          className,
+        )}
+      >
+        {copied ? (
+          <Check className="h-3.5 w-3.5 text-success-fg animate-mazbri-icon-pop" />
+        ) : (
+          <Copy className="h-3.5 w-3.5" />
+        )}
+      </button>
+    </Tooltip>
+  );
+}
+
 export interface CopyableTextProps {
   value: string;
   displayText?: React.ReactNode;

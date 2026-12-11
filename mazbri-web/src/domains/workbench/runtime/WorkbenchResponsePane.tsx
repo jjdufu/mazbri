@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
 import {
   Check,
+  ChevronDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Code2,
-  Copy,
   Download,
   Keyboard,
   Loader2,
@@ -12,24 +14,20 @@ import {
 } from "lucide-react";
 import type { StageResult } from "@/api/upstream-connectors";
 import { useT } from "@/locales";
-import { copyWithFeedback } from "@/utils/ui/copy-feedback";
 import {
   Badge,
   Button,
+  CopyIconButton,
+  CopyableText,
   cn,
   EmptyState,
   IconButton,
   Tooltip,
 } from "@/components/ui";
 import { CodeEditor, type CodeLanguage } from "@/components/ui/CodeEditor";
-import { extractRetryInfo } from "@/utils/authInvalidation";
-import { statusGroupClass, statusPhrase } from "../engine/hopp/statusPhrases";
 import {
-  BYPASS_MGMT_PROBE_PATH,
-  byteSizeOf,
   detectResponseBodyKind,
   extractRunResponse,
-  formatBytes,
   jsonTreeFits,
   prettyJson,
   tryParseJsonValue,
@@ -42,22 +40,10 @@ import {
 } from "../store";
 import { WorkbenchJsonTree } from "./WorkbenchJsonTree";
 import { WorkbenchPipeline } from "./WorkbenchPipeline";
+import { WorkbenchRunStatusSummary } from "../layout/WorkbenchStatusBar";
 
 export interface WorkbenchResponsePaneProps {
   className?: string;
-}
-
-function statusBadgeVariant(
-  status: number | null | undefined,
-  isEngineErr: boolean,
-): "neutral" | "xblue" | "success" | "warning" | "danger" {
-  if (isEngineErr) return "danger";
-  const grp = statusGroupClass(status);
-  if (grp === "is-2xx") return "success";
-  if (grp === "is-3xx") return "warning";
-  if (grp === "is-4xx" || grp === "is-5xx") return "danger";
-  if (grp === "is-1xx") return "xblue";
-  return "neutral";
 }
 
 function formatDiffVal(v: unknown): string {
@@ -80,12 +66,18 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
   const setResTab = state.setResTab;
   const setShowShortcuts = state.setShowShortcuts;
   const abortActiveRun = state.abortActiveRun;
+  const toggleResponseCollapsed = state.toggleResponseCollapsed;
 
   const run = runtime.lastRun;
   const loading = runtime.running;
   const activeTab = runtime.resTab;
 
   const [headerQuery, setHeaderQuery] = useState("");
+  const [jsonFilter, setJsonFilter] = useState("");
+  const [jsonExpandSignal, setJsonExpandSignal] = useState({
+    version: 0,
+    open: true,
+  });
 
   const view = useMemo(() => extractRunResponse(run), [run]);
   const stages = useMemo<StageResult[]>(
@@ -104,7 +96,6 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
     () => Object.entries(run?.response_preview?.captured || {}),
     [run],
   );
-  const retryInfo = useMemo(() => extractRetryInfo(stages), [stages]);
 
   const requestId = run?.response_preview?.request_id?.trim() || "";
   const upstreamRequestId =
@@ -163,16 +154,12 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
 
   const editorLang: CodeLanguage =
     bodyKind === "xml" ? "xml" : bodyKind === "json" ? "json" : "text";
-  const rawLangLabel =
-    bodyKind === "xml" ? "XML" : bodyKind === "json" ? "JSON" : "TEXT";
   const downloadName =
     bodyKind === "xml"
       ? "response.xml"
       : bodyKind === "json"
         ? "response.json"
         : "response.txt";
-
-  const bodyBytes = useMemo(() => byteSizeOf(rawBody), [rawBody]);
 
   const headerEntries = useMemo(
     () => Object.entries(view.headers || {}),
@@ -186,33 +173,9 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
     );
   }, [headerEntries, headerQuery]);
 
-  const isEngineErr = Boolean(
-    run?.error_code &&
-      run.error_code !== "ASSERTION_FAILED" &&
-      view.status == null,
-  );
-
-  const statusText = useMemo(() => {
-    if (view.status == null) return "—";
-    const phrase = statusPhrase(view.status);
-    return phrase ? `${view.status} ${phrase}` : String(view.status);
-  }, [view.status]);
-
-  const timeLabel =
-    run?.probe_path === BYPASS_MGMT_PROBE_PATH
-      ? t("upstreamConnector.response.upstreamTime")
-      : t("upstreamConnector.response.time");
-
-  const modeBadgeText = useMemo(() => {
-    const mode = run?.mode || "";
-    if (!mode) return "";
-    if (mode === "live" && run?.probe_path === BYPASS_MGMT_PROBE_PATH) {
-      return t("upstreamConnector.modeBadge.business");
-    }
-    const key = `upstreamConnector.modeBadge.${mode}`;
-    const translated = t(key);
-    return translated === key ? mode : translated;
-  }, [run?.mode, run?.probe_path, t]);
+  const showJsonTree =
+    activeTab === "json" && bodyKind === "json" && parsedJson.ok && !jsonTooLarge;
+  const showHeaderSearch = activeTab === "headers" && headerEntries.length > 0;
 
   const subTabs = useMemo(() => {
     const assertTotal = asserts.length + runCapturedEntries.length;
@@ -331,209 +294,258 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
         </div>
       ) : (
         <>
-          <div className="shrink-0 border-b border-border-subtle/60">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-xs">
-              <div className="inline-flex items-center gap-1.5">
-                <span className="text-muted-foreground">
-                  {t("upstreamConnector.response.status")}:
-                </span>
-                <Badge variant={statusBadgeVariant(view.status, isEngineErr)}>
-                  <span className="font-mono-tech tabular-nums">{statusText}</span>
-                </Badge>
-                {run.error_code && (
-                  <Badge variant="danger" className="font-mono-tech">
-                    {run.error_code}
-                  </Badge>
-                )}
-              </div>
-
-              <div className="inline-flex items-center gap-1">
-                <span className="text-muted-foreground">{timeLabel}:</span>
-                <span className="font-mono-tech font-semibold tabular-nums text-foreground">
-                  {run.latency_ms == null ? "—" : `${run.latency_ms} ms`}
-                </span>
-              </div>
-
-              <div className="inline-flex items-center gap-1">
-                <span className="text-muted-foreground">
-                  {t("upstreamConnector.response.size")}:
-                </span>
-                <span className="font-mono-tech font-semibold tabular-nums text-foreground">
-                  {formatBytes(bodyBytes)}
-                </span>
-              </div>
-
-              {retryInfo && (
-                <Tooltip
-                  content={`${t("upstreamConnector.probeRetryReasons")}: ${retryInfo.reasons.join(", ")}`}
-                  side="bottom"
-                >
-                  <Badge variant="warning" className="font-mono-tech tabular-nums">
-                    {t("upstreamConnector.probeInternalRetries")}: {retryInfo.count}
-                  </Badge>
-                </Tooltip>
-              )}
-
-              <div className="ml-auto inline-flex items-center gap-1.5">
-                {modeBadgeText && <Badge variant="outline">{modeBadgeText}</Badge>}
-                <Tooltip content={t("common.actions.copy")} side="bottom">
-                  <IconButton
-                    size="sm"
-                    disabled={!displayBody}
-                    aria-label={t("common.actions.copy")}
-                    onClick={() => void copyWithFeedback(displayBody)}
+          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border-subtle/60 bg-card px-2">
+            <div
+              role="tablist"
+              className="flex min-w-0 items-stretch gap-0.5 overflow-x-auto"
+            >
+              {subTabs.map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setResTab(tab.id)}
+                    className={cn(
+                      "relative inline-flex h-9 shrink-0 items-center gap-1.5 px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer",
+                      active
+                        ? "text-primary font-semibold"
+                        : "text-muted-foreground hover:text-foreground hover:bg-hover-bg/60",
+                    )}
                   >
-                    <Copy className="h-3.5 w-3.5" />
-                  </IconButton>
-                </Tooltip>
-                <Tooltip content={t("upstreamConnector.downloadBody")} side="bottom">
-                  <IconButton
-                    size="sm"
-                    disabled={!displayBody}
-                    aria-label={t("upstreamConnector.downloadBody")}
-                    onClick={handleDownload}
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                  </IconButton>
-                </Tooltip>
-              </div>
+                    <span>{tab.label}</span>
+                    {tab.badge && (
+                      <span
+                        className={cn(
+                          "rounded-full border px-1.5 py-0 text-[10px] font-mono-tech tabular-nums leading-4",
+                          tab.tone === "success" &&
+                            "border-success-fg/30 bg-success-fg/10 text-success-fg",
+                          tab.tone === "danger" &&
+                            "border-danger-fg/30 bg-danger-fg/10 text-danger-fg",
+                          tab.tone === "neutral" &&
+                            "border-border bg-card text-muted-foreground",
+                        )}
+                      >
+                        {tab.badge}
+                      </span>
+                    )}
+                    {active && (
+                      <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-primary" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
-            {hasTraceBar && (
-              <div className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle px-3 py-1.5 bg-muted/25">
-                {requestId && (
-                  <button
-                    type="button"
-                    onClick={() => void copyWithFeedback(requestId)}
-                    title={t("common.actions.copy")}
-                    className="inline-flex h-6 items-center gap-1.5 rounded-md border border-border bg-card px-2 text-[11px] text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer transition-colors"
+            <div className="flex min-w-0 items-center gap-2 shrink-0">
+              <WorkbenchRunStatusSummary className="hidden md:inline-flex" />
+
+              {showJsonTree && (
+                <div className="flex items-center gap-1">
+                  <div className="flex h-6 w-40 lg:w-48 items-center gap-1 rounded-md border border-control-border bg-control-bg px-2 focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25">
+                    <Search className="h-3 w-3 shrink-0 text-muted-foreground" />
+                    <input
+                      type="search"
+                      value={jsonFilter}
+                      onChange={(e) => setJsonFilter(e.target.value)}
+                      placeholder={t("upstreamConnector.jsonFilterPlaceholder")}
+                      aria-label={t("upstreamConnector.jsonFilterPlaceholder")}
+                      spellCheck={false}
+                      className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none"
+                    />
+                    {jsonFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setJsonFilter("")}
+                        aria-label={t("upstreamConnector.clearKv")}
+                        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                  <IconButton
+                    size="sm"
+                    title={t("upstreamConnector.expandResponse")}
+                    aria-label={t("upstreamConnector.expandResponse")}
+                    onClick={() =>
+                      setJsonExpandSignal((prev) => ({
+                        version: prev.version + 1,
+                        open: true,
+                      }))
+                    }
+                    className="h-6 w-6"
                   >
-                    <span>{t("upstreamConnector.traceRequestId")}</span>
-                    <code className="max-w-[180px] truncate font-mono-tech text-foreground">
-                      {requestId}
-                    </code>
-                    <Copy className="h-3 w-3 shrink-0" />
-                  </button>
-                )}
-                {upstreamRequestId && (
-                  <button
-                    type="button"
-                    onClick={() => void copyWithFeedback(upstreamRequestId)}
-                    title={t("common.actions.copy")}
-                    className="inline-flex h-6 items-center gap-1.5 rounded-md border border-border bg-card px-2 text-[11px] text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer transition-colors"
+                    <ChevronsUpDown className="h-3.5 w-3.5" />
+                  </IconButton>
+                  <IconButton
+                    size="sm"
+                    title={t("upstreamConnector.collapseResponse")}
+                    aria-label={t("upstreamConnector.collapseResponse")}
+                    onClick={() =>
+                      setJsonExpandSignal((prev) => ({
+                        version: prev.version + 1,
+                        open: false,
+                      }))
+                    }
+                    className="h-6 w-6"
                   >
-                    <span>{t("upstreamConnector.traceUpstreamId")}</span>
-                    <code className="max-w-[180px] truncate font-mono-tech text-foreground">
-                      {upstreamRequestId}
-                    </code>
-                    <Copy className="h-3 w-3 shrink-0" />
-                  </button>
-                )}
-                {traceId && (
-                  <button
-                    type="button"
-                    onClick={() => void copyWithFeedback(traceId)}
-                    title={t("common.actions.copy")}
-                    className="inline-flex h-6 items-center gap-1.5 rounded-md border border-border bg-card px-2 text-[11px] text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer transition-colors"
-                  >
-                    <span>{t("upstreamConnector.traceIdLabel")}</span>
-                    <code className="max-w-[180px] truncate font-mono-tech text-foreground">
-                      {traceId}
-                    </code>
-                    <Copy className="h-3 w-3 shrink-0" />
-                  </button>
-                )}
-              </div>
-            )}
+                    <ChevronsDownUp className="h-3.5 w-3.5" />
+                  </IconButton>
+                </div>
+              )}
+
+              {showHeaderSearch && (
+                <div className="flex h-6 w-40 lg:w-48 items-center gap-1 rounded-md border border-control-border bg-control-bg px-2 focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25">
+                  <Search className="h-3 w-3 shrink-0 text-muted-foreground" />
+                  <input
+                    type="search"
+                    value={headerQuery}
+                    onChange={(e) => setHeaderQuery(e.target.value)}
+                    placeholder={t("common.fields.search")}
+                    aria-label={t("common.fields.search")}
+                    className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none"
+                  />
+                  {headerQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setHeaderQuery("")}
+                      aria-label={t("upstreamConnector.clearKv")}
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <CopyIconButton
+                value={displayBody}
+                tooltip={t("common.actions.copy")}
+                side="bottom"
+              />
+              <Tooltip content={t("upstreamConnector.downloadBody")} side="bottom">
+                <IconButton
+                  size="sm"
+                  disabled={!displayBody}
+                  aria-label={t("upstreamConnector.downloadBody")}
+                  onClick={handleDownload}
+                  className="h-6 w-6"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </IconButton>
+              </Tooltip>
+              <Tooltip
+                content={t("upstreamConnector.collapseResponse")}
+                side="bottom"
+              >
+                <IconButton
+                  size="sm"
+                  aria-label={t("upstreamConnector.collapseResponse")}
+                  data-testid="wb-status-toggle-response"
+                  onClick={toggleResponseCollapsed}
+                  className="h-6 w-6"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </IconButton>
+              </Tooltip>
+            </div>
           </div>
 
-          <div
-            role="tablist"
-            className="flex shrink-0 items-stretch gap-1 border-b border-border bg-muted/35 px-2 overflow-x-auto"
-          >
-            {subTabs.map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setResTab(tab.id)}
-                  className={cn(
-                    "relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-t-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
-                    active
-                      ? "text-primary font-semibold"
-                      : "text-muted-foreground hover:text-foreground hover:bg-hover-bg/60",
-                  )}
-                >
-                  <span>{tab.label}</span>
-                  {tab.badge && (
-                    <span
-                      className={cn(
-                        "rounded-full border px-1.5 py-0 text-[10px] font-mono-tech tabular-nums leading-4",
-                        tab.tone === "success" &&
-                          "border-success-fg/30 bg-success-fg/10 text-success-fg",
-                        tab.tone === "danger" &&
-                          "border-danger-fg/30 bg-danger-fg/10 text-danger-fg",
-                        tab.tone === "neutral" &&
-                          "border-border bg-card text-muted-foreground",
-                      )}
-                    >
-                      {tab.badge}
-                    </span>
-                  )}
-                  {active && (
-                    <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-primary" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          {hasTraceBar && (
+            <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border-subtle/60 bg-muted/20 px-3 py-1 text-[11px]">
+              {requestId && (
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <span className="shrink-0 text-muted-foreground">
+                    {t("upstreamConnector.traceRequestId")}
+                  </span>
+                  <CopyableText
+                    value={requestId}
+                    truncate
+                    maxWidthClass="max-w-[190px]"
+                    className="text-[11px] text-foreground"
+                  />
+                </span>
+              )}
+              {upstreamRequestId && (
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <span className="shrink-0 text-muted-foreground">
+                    {t("upstreamConnector.traceUpstreamId")}
+                  </span>
+                  <CopyableText
+                    value={upstreamRequestId}
+                    truncate
+                    maxWidthClass="max-w-[190px]"
+                    className="text-[11px] text-foreground"
+                  />
+                </span>
+              )}
+              {traceId && (
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <span className="shrink-0 text-muted-foreground">
+                    {t("upstreamConnector.traceIdLabel")}
+                  </span>
+                  <CopyableText
+                    value={traceId}
+                    truncate
+                    maxWidthClass="max-w-[190px]"
+                    className="text-[11px] text-foreground"
+                  />
+                </span>
+              )}
+            </div>
+          )}
 
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {activeTab === "json" && (
-              <div className="flex-1 min-h-0 flex flex-col gap-2 p-2.5 overflow-hidden">
+              <div className="flex-1 min-h-0 flex flex-col gap-1.5 overflow-hidden">
                 {runCapturedEntries.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-success-fg/25 bg-success-fg/8 px-2.5 py-1.5 shrink-0">
-                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-success-fg">
+                  <div className="mx-2.5 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-success-fg/8 px-2.5 py-1.5 text-[11px] shrink-0">
+                    <span className="inline-flex items-center gap-1 font-medium text-success-fg">
                       <Sparkles className="h-3 w-3" />
                       {t("upstreamConnector.capturesTab")}
                     </span>
                     {runCapturedEntries.map(([k, v]) => (
-                      <button
+                      <span
                         key={k}
-                        type="button"
-                        onClick={() => void copyWithFeedback(`{{captures.${k}}}`)}
-                        title={t("common.actions.copy")}
-                        className="inline-flex h-6 items-center gap-1 rounded-md border border-success-fg/25 bg-card px-2 font-mono-tech text-[11px] text-foreground hover:bg-hover-bg cursor-pointer"
+                        className="inline-flex min-w-0 items-center gap-1 font-mono-tech"
                       >
-                        <span className="text-success-fg">{`{{captures.${k}}}`}</span>
+                        <CopyableText
+                          value={`{{captures.${k}}}`}
+                          className="text-[11px] text-success-fg"
+                        />
                         <span className="text-muted-foreground">=</span>
-                        <span className="max-w-[160px] truncate">{v}</span>
-                      </button>
+                        <span className="max-w-[160px] truncate text-foreground">
+                          {v}
+                        </span>
+                      </span>
                     ))}
                   </div>
                 )}
 
                 {jsonTooLarge && (
-                  <p className="text-[11px] text-muted-foreground shrink-0">
+                  <p className="px-3 pt-2 text-[11px] text-muted-foreground shrink-0">
                     {t("upstreamConnector.jsonTooLarge")}
                   </p>
                 )}
 
-                {bodyKind === "json" && parsedJson.ok && !jsonTooLarge ? (
+                {showJsonTree ? (
                   <WorkbenchJsonTree
                     value={parsedJson.value}
+                    filterText={jsonFilter}
+                    expandSignal={jsonExpandSignal}
+                    hideToolbar
                     className="flex-1 min-h-0"
                   />
                 ) : (
-                  <div className="flex-1 min-h-0 overflow-auto">
+                  <div className="flex-1 min-h-0 overflow-hidden">
                     <CodeEditor
                       value={displayBody}
                       readOnly
+                      variant="flush"
                       language={editorLang}
-                      minHeight={200}
                     />
                   </div>
                 )}
@@ -541,81 +553,34 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
             )}
 
             {activeTab === "raw" && (
-              <div className="flex-1 min-h-0 flex flex-col gap-2 p-2.5 overflow-hidden">
-                <div className="flex items-center justify-between shrink-0">
-                  <Badge variant="outline" className="font-mono-tech">
-                    {rawLangLabel}
-                  </Badge>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={!displayBody}
-                    onClick={() => void copyWithFeedback(displayBody)}
-                  >
-                    <Copy className="h-3 w-3" />
-                    {t("common.actions.copy")}
-                  </Button>
-                </div>
-                <div className="flex-1 min-h-0 overflow-auto">
-                  <CodeEditor
-                    value={displayBody}
-                    readOnly
-                    language={editorLang}
-                    minHeight={220}
-                  />
-                </div>
+              <div className="flex-1 min-h-0 overflow-hidden">
+                <CodeEditor
+                  value={displayBody}
+                  readOnly
+                  variant="flush"
+                  language={editorLang}
+                />
               </div>
             )}
 
             {activeTab === "headers" && (
-              <div className="flex-1 min-h-0 flex flex-col p-2.5 gap-2 overflow-hidden">
-                {headerEntries.length > 0 && (
-                  <div className="flex items-center gap-1.5 h-7 rounded-md border border-input bg-card px-2 shrink-0">
-                    <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                    <input
-                      type="search"
-                      value={headerQuery}
-                      onChange={(e) => setHeaderQuery(e.target.value)}
-                      placeholder={t("common.fields.search")}
-                      aria-label={t("common.fields.search")}
-                      className="flex-1 min-w-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
-                    />
-                    {headerQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setHeaderQuery("")}
-                        aria-label={t("upstreamConnector.clearKv")}
-                        className="inline-flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
-                )}
-
+              <div className="flex-1 min-h-0 flex flex-col p-2.5 overflow-hidden">
                 <div className="flex-1 min-h-0 overflow-auto">
                   {filteredHeaderEntries.length === 0 ? (
                     <EmptyState title={t("common.feedback.noData")} />
                   ) : (
-                    <div className="rounded-lg border border-border overflow-hidden divide-y divide-border-subtle">
+                    <div className="divide-y divide-border-subtle/60">
                       {filteredHeaderEntries.map(([k, v]) => (
                         <div
                           key={k}
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => void copyWithFeedback(v)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              void copyWithFeedback(v);
-                            }
-                          }}
-                          className="group grid grid-cols-[minmax(140px,0.7fr)_minmax(0,1.5fr)_auto] items-start gap-2 px-3 py-1.5 text-xs font-mono-tech hover:bg-hover-bg cursor-pointer transition-colors"
+                          className="grid grid-cols-[minmax(140px,0.7fr)_minmax(0,1.5fr)] items-center gap-3 px-2 py-1.5 text-xs font-mono-tech hover:bg-hover-bg/50 transition-colors"
                         >
                           <span className="text-muted-foreground break-all">{k}</span>
-                          <span className="text-foreground break-all">{v}</span>
-                          <Copy className="h-3.5 w-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 mt-0.5 shrink-0" />
+                          <CopyableText
+                            value={v}
+                            truncate
+                            className="w-full text-xs text-foreground"
+                          />
                         </div>
                       ))}
                     </div>
@@ -706,28 +671,22 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
                       {t("upstreamConnector.capturedEmpty")}
                     </p>
                   ) : (
-                    <div className="rounded-lg border border-border overflow-hidden divide-y divide-border-subtle">
+                    <div className="divide-y divide-border-subtle/60">
                       {runCapturedEntries.map(([k, v]) => (
                         <div
                           key={k}
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            void copyWithFeedback(`{{captures.${k}}}`)
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              void copyWithFeedback(`{{captures.${k}}}`);
-                            }
-                          }}
-                          className="group grid grid-cols-[minmax(140px,0.7fr)_minmax(0,1.5fr)_auto] items-start gap-2 px-3 py-1.5 text-xs font-mono-tech hover:bg-hover-bg cursor-pointer transition-colors"
+                          className="grid grid-cols-[minmax(140px,0.7fr)_minmax(0,1.5fr)] items-center gap-3 px-2 py-1.5 text-xs font-mono-tech hover:bg-hover-bg/50 transition-colors"
                         >
-                          <span className="text-success-fg break-all">
-                            {`{{captures.${k}}}`}
-                          </span>
-                          <span className="text-foreground break-all">{v}</span>
-                          <Copy className="h-3.5 w-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 mt-0.5 shrink-0" />
+                          <CopyableText
+                            value={`{{captures.${k}}}`}
+                            truncate
+                            className="w-full text-xs text-success-fg"
+                          />
+                          <CopyableText
+                            value={v}
+                            truncate
+                            className="w-full text-xs text-foreground"
+                          />
                         </div>
                       ))}
                     </div>

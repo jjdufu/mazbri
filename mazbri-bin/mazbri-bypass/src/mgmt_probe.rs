@@ -7,7 +7,7 @@
 
 use crate::config::MgmtProbeConfig;
 use crate::service::MazbriBypassServiceImpl;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
@@ -88,6 +88,9 @@ async fn invoke_handler<E: ProbeExecutor>(
     (StatusCode::OK, Json(response)).into_response()
 }
 
+/// 单次管理探针请求体上限（容纳 <=2 MiB `payload_json` + `egress_spec_json` + `supplier_config_json`）。
+const MAX_MGMT_PROBE_BODY_BYTES: usize = 4 * 1024 * 1024;
+
 /// 探针路由（token 鉴权 + 单一 invoke 路径 + 请求级 panic 隔离）。
 fn router<E: ProbeExecutor>(token: &str, executor: E) -> Router {
     let state = ProbeState {
@@ -95,7 +98,10 @@ fn router<E: ProbeExecutor>(token: &str, executor: E) -> Router {
         token: Arc::from(token),
     };
     let base = Router::new()
-        .route(MGMT_PROBE_INVOKE_PATH, post(invoke_handler::<E>))
+        .route(
+            MGMT_PROBE_INVOKE_PATH,
+            post(invoke_handler::<E>).layer(DefaultBodyLimit::max(MAX_MGMT_PROBE_BODY_BYTES)),
+        )
         .with_state(state);
     mazbri_service::apply_http_resilience_layers(base)
 }
@@ -299,5 +305,22 @@ mod tests {
         let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["request_id"], "probe-panic-req-1");
+    }
+
+    #[tokio::test]
+    async fn handler_accepts_2_5_mib_payload_and_rejects_over_4_mib() {
+        let mut req_ok = probe_request();
+        req_ok.payload_json = format!(r#"{{"blob":"{}"}}"#, "A".repeat(2_600_000));
+        let body_ok = serde_json::to_string(&req_ok).unwrap();
+        assert!(body_ok.len() > 2 * 1024 * 1024 && body_ok.len() < MAX_MGMT_PROBE_BODY_BYTES);
+        let (status_ok, _) = call(Some(&format!("Bearer {TEST_TOKEN}")), body_ok).await;
+        assert_eq!(status_ok, StatusCode::OK);
+
+        let mut req_too_big = probe_request();
+        req_too_big.payload_json = format!(r#"{{"blob":"{}"}}"#, "A".repeat(4_300_000));
+        let body_too_big = serde_json::to_string(&req_too_big).unwrap();
+        assert!(body_too_big.len() > MAX_MGMT_PROBE_BODY_BYTES);
+        let (status_big, _) = call(Some(&format!("Bearer {TEST_TOKEN}")), body_too_big).await;
+        assert_eq!(status_big, StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

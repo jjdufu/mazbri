@@ -1,17 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Upload, Wand2 } from "lucide-react";
+import { Plus, Upload, Wand2 } from "lucide-react";
 import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 import {
   Button,
   InfoHint,
   Input,
   Select,
+  cn,
   type SelectOptionItem,
 } from "@/components/ui";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { useT } from "@/locales";
 import {
   WRAP_OPTIONS,
+  MAX_MULTIPART_PARTS,
   adapterBodyKind,
   bodyAsFormRows,
   bodyToEditorText,
@@ -22,6 +24,7 @@ import {
   kvToMap,
   listMissingAdapterFields,
   mapToKv,
+  normalizeMultipartPartRow,
   prettyJson,
   resolvedBodyEncoding,
   setTenantBodyKind,
@@ -30,6 +33,7 @@ import {
   type KvRow,
 } from "../engine/workbenchHelpers";
 import { WorkbenchKvRows } from "./WorkbenchKvRows";
+import { WorkbenchMultipartPane } from "./WorkbenchMultipartPane";
 
 export interface WorkbenchBodyPaneProps {
   endpoint: ConnectorEndpoint;
@@ -53,7 +57,7 @@ function FieldRow({
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] items-center gap-2 border-b border-border-subtle px-3 py-2 last:border-b-0">
+    <div className="grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] items-center gap-2 px-3 py-1.5">
       <span className="text-xs font-medium text-muted-foreground">{label}</span>
       <div className="min-w-0">{children}</div>
     </div>
@@ -134,8 +138,11 @@ export function WorkbenchBodyPane({
   const [jsonCoerceFailed, setJsonCoerceFailed] = useState(false);
 
   const contentType = defaultBodyContentType(endpoint);
-  const isFormEncoding =
-    contentType === "json" && resolvedBodyEncoding(endpoint) === "form";
+  const encoding = resolvedBodyEncoding(endpoint);
+  const isFormEncoding = contentType === "json" && encoding === "form";
+  const isMultipartEncoding =
+    contentType === "json" && encoding === "multipart";
+  const [multipartView, setMultipartView] = useState<"parts" | "json">("parts");
   const adapterKind = adapterBodyKind(endpoint.adapter);
   const missingFields = useMemo(
     () => listMissingAdapterFields(endpoint),
@@ -148,8 +155,11 @@ export function WorkbenchBodyPane({
     endpoint.body.trim().startsWith("<");
 
   const editorText = useMemo(
-    () => bodyToEditorText(endpoint.body, isSoapXmlBody ? "xml" : "json"),
-    [endpoint.body, isSoapXmlBody],
+    () =>
+      isMultipartEncoding
+        ? ""
+        : bodyToEditorText(endpoint.body, isSoapXmlBody ? "xml" : "json"),
+    [endpoint.body, isMultipartEncoding, isSoapXmlBody],
   );
 
   const [formRows, setFormRows] = useState<KvRow[]>(() =>
@@ -322,11 +332,32 @@ export function WorkbenchBodyPane({
       ? String(wsAuthInList[0] || "")
       : "";
 
+  const handleAddMultipartPart = () => {
+    const curCount = Array.isArray(endpoint.multipart_parts)
+      ? endpoint.multipart_parts.length
+      : 0;
+    if (disabled || curCount >= MAX_MULTIPART_PARTS) return;
+    onUpdateEndpoint((ep) => {
+      const list = Array.isArray(ep.multipart_parts)
+        ? [...ep.multipart_parts]
+        : [];
+      list.push(
+        normalizeMultipartPartRow({
+          name: "",
+          source_field: "",
+          kind: "text",
+          required: true,
+        }),
+      );
+      return { ...ep, multipart_parts: list };
+    });
+  };
+
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2">
+    <div className="flex h-full min-h-0 flex-col gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-muted-foreground">
+          <span className="text-xs font-medium text-muted-foreground">
             {t("upstreamConnector.bodyContentType")}
           </span>
           <Select
@@ -335,21 +366,70 @@ export function WorkbenchBodyPane({
             disabled={disabled}
             aria-label={t("upstreamConnector.bodyContentType")}
             onChange={(e) => handleContentTypeChange(e.target.value)}
-            className="w-40"
+            className="w-36"
           />
         </div>
 
-        {contentType === "json" && !isFormEncoding && !isSoapXmlBody && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={disabled || !editorText.trim()}
-            onClick={handleFormatJson}
-          >
-            <Wand2 className="h-3.5 w-3.5" />
-            {t("supplier.jsonTemplate.formatJson")}
-          </Button>
+        {isMultipartEncoding ? (
+          <div className="flex items-center gap-2">
+            <div className="inline-flex items-center rounded-md border border-control-border bg-muted/45 p-0.5">
+              <button
+                type="button"
+                onClick={() => setMultipartView("parts")}
+                className={cn(
+                  "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                  multipartView === "parts"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t("upstreamConnector.multipartViewTable")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMultipartView("json")}
+                className={cn(
+                  "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                  multipartView === "json"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t("upstreamConnector.multipartViewJson")}
+              </button>
+            </div>
+            {multipartView === "parts" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={
+                  disabled ||
+                  (Array.isArray(endpoint.multipart_parts) &&
+                    endpoint.multipart_parts.length >= MAX_MULTIPART_PARTS)
+                }
+                onClick={handleAddMultipartPart}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("upstreamConnector.multipartAddPart")}
+              </Button>
+            )}
+          </div>
+        ) : (
+          contentType === "json" &&
+          !isFormEncoding &&
+          !isSoapXmlBody && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={disabled || !editorText.trim()}
+              onClick={handleFormatJson}
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+              {t("supplier.jsonTemplate.formatJson")}
+            </Button>
+          )
         )}
       </div>
 
@@ -375,6 +455,13 @@ export function WorkbenchBodyPane({
               env={env}
               disabled={disabled}
               maskPreview={maskPreview}
+            />
+          ) : isMultipartEncoding ? (
+            <WorkbenchMultipartPane
+              endpoint={endpoint}
+              viewMode={multipartView}
+              disabled={disabled}
+              onUpdateEndpoint={onUpdateEndpoint}
             />
           ) : (
             <CodeEditor
@@ -425,7 +512,7 @@ export function WorkbenchBodyPane({
               minHeight={160}
               placeholder="query { }"
             />
-            <div className="rounded-lg border border-border-subtle">
+            <div>
               <FieldRow label={t("upstreamConnector.graphqlOperationName")}>
                 <Input
                   value={gqlOperation}
@@ -599,8 +686,8 @@ export function WorkbenchBodyPane({
       )}
 
       {adapterKind === "jsonrpc" && (
-        <div className="rounded-lg border border-border bg-card overflow-hidden">
-          <div className="flex items-center gap-1.5 border-b border-border-subtle bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground">
+        <div className="overflow-hidden rounded-lg bg-muted/20 pb-1.5">
+          <div className="flex items-center gap-1.5 bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
             <span>{t("upstreamConnector.adapterParamsSection")}</span>
             <InfoHint content={t("upstreamConnector.jsonrpcIdHint")} />
           </div>
@@ -655,7 +742,7 @@ export function WorkbenchBodyPane({
               }}
             />
           </FieldRow>
-          <div className="border-b border-border-subtle p-3">
+          <div className="px-3 py-2">
             <WorkbenchKvRows
               rows={soapFieldMapRows}
               onChange={handleSoapFieldMapChange}

@@ -355,8 +355,12 @@ fn invoke_assert_response(
             wire_duration: Duration::ZERO,
         });
         r.body = serde_json::to_vec(p).unwrap_or_default();
-        if result.biz_error.is_some() {
-            r.status = 400;
+        if let Some(ref biz) = result.biz_error {
+            r.status = if biz.code == "PAYLOAD_TOO_LARGE" {
+                413
+            } else {
+                400
+            };
         }
         return Some(r);
     }
@@ -895,18 +899,36 @@ async fn persist_bypass_run(p: PersistBypassRun<'_>) -> Result<RunDto, ApiError>
     ))
 }
 
+pub(super) fn is_probe_payload_too_large(outcome: &ProbeOutcome) -> bool {
+    outcome
+        .error_code
+        .as_deref()
+        .is_some_and(|c| c.eq_ignore_ascii_case("PAYLOAD_TOO_LARGE"))
+        || outcome
+            .biz_error
+            .as_ref()
+            .and_then(|v| v.get("code"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|c| c.eq_ignore_ascii_case("PAYLOAD_TOO_LARGE"))
+}
+
 fn bypass_response_preview(
     outcome: &ProbeOutcome,
     request_id: &str,
     captured: &BTreeMap<String, String>,
 ) -> Option<serde_json::Value> {
     let masked_headers = mask_headers(&outcome.headers, true);
+    let local_err_status = if is_probe_payload_too_large(outcome) {
+        413
+    } else {
+        400
+    };
     outcome
         .payload
         .as_ref()
         .map(|p| {
             serde_json::json!({
-                "status": outcome.status.unwrap_or(if outcome.ok { 200 } else { 400 }),
+                "status": outcome.status.unwrap_or(if outcome.ok { 200 } else { local_err_status }),
                 "headers": masked_headers,
                 "body_preview": p.to_string().chars().take(4096).collect::<String>(),
                 "url": outcome.url.clone().unwrap_or_default(),
@@ -920,8 +942,11 @@ fn bypass_response_preview(
             })
         })
         .or_else(|| {
+            let status = outcome
+                .status
+                .or_else(|| (!outcome.ok).then_some(local_err_status));
             Some(serde_json::json!({
-                "status": outcome.status,
+                "status": status,
                 "headers": masked_headers,
                 "url": outcome.url,
                 "adapter": outcome.adapter,

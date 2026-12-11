@@ -7,6 +7,7 @@ mod http_envelope;
 mod http_json;
 mod job_poll;
 mod jsonrpc;
+pub(crate) mod multipart;
 mod sign_form;
 mod soap_xml;
 mod ws_unary;
@@ -131,6 +132,9 @@ pub(crate) fn detect_auth_rejection(
         })
     };
     let status = outcome.response.status;
+    if status == 0 {
+        return None;
+    }
     if rules.http_status.contains(&status) {
         return hit(AuthRejectTrigger::HttpStatus(status));
     }
@@ -181,7 +185,7 @@ pub(crate) fn merge_request_headers(
     headers
 }
 
-fn strip_content_type(headers: &mut HashMap<String, String>) {
+pub(crate) fn strip_content_type(headers: &mut HashMap<String, String>) {
     headers.retain(|k, _| !k.eq_ignore_ascii_case("content-type"));
 }
 

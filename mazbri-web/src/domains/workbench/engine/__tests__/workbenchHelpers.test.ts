@@ -12,23 +12,32 @@ import {
 import { isAuthSignFormProfile } from "../cryptoProfileHelpers";
 import {
   MASKED_SECRET_VALUE,
+  applyEnvValue,
   autoChannelsFromEndpoints,
+  buildCurl,
   detectResponseBodyKind,
   ensureEndpointAdapterFields,
   exportWorkbenchEnvJson,
   findStaticCapturePlaceholders,
+  getByObjectFieldPath,
   groupEndpointsByTag,
   importWorkbenchEnvJson,
   isPersistedDraftId,
   listMissingAdapterFields,
   mergeEnvWithCaptures,
   normalizeWorkbenchEnvDoc,
+  parseCurl,
+  parseObjectFieldPath,
+  parsePostmanCollection,
   resolveActiveEnvMap,
   serializeCaptureList,
+  serializeMultipartParts,
   serializeWorkbenchEnvDoc,
+  setByObjectFieldPath,
   tlsFormToSpec,
   tlsSpecToForm,
   validateTlsFormClient,
+  workbenchEnvSurfaceParts,
 } from "../workbenchHelpers";
 import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 
@@ -376,4 +385,150 @@ test("multi-env normalization, captures, TLS PEM validation and tag grouping", (
   assert.equal(groups.length, 1);
   assert.equal(groups[0]?.tag, "orders");
   assert.equal(groups[0]?.items.length, 2);
+});
+
+test("multipart object field path parsing, immutable read/write, import/export, gating and env surface", () => {
+  for (const bad of ["", "$", "$.", "$.a..b", "$.[0]", "a[0][1]", "items[257]", "a\nb"]) {
+    assert.equal(parseObjectFieldPath(bad), null, `must reject ${JSON.stringify(bad)}`);
+  }
+
+  const orig = { filename: "old.jpg", customBody: { tag: "v1" } };
+  const updated1 = setByObjectFieldPath(orig, "customBody.photo", "BASE64_A");
+  const updated2 = setByObjectFieldPath(updated1, "$.files[0].b64", "BASE64_B");
+  assert.equal(getByObjectFieldPath(orig, "customBody.photo"), undefined);
+  assert.equal(getByObjectFieldPath(updated2, "customBody.photo"), "BASE64_A");
+  assert.equal(getByObjectFieldPath(updated2, "$.files[0].b64"), "BASE64_B");
+  assert.deepEqual(updated2, {
+    filename: "old.jpg",
+    customBody: { tag: "v1", photo: "BASE64_A" },
+    files: [{ b64: "BASE64_B" }],
+  });
+
+  // cURL -F / --form-string parsing & Content-Type stripping
+  const curlParsed = parseCurl(
+    `curl -X POST 'https://api.example.com/imgdef/compare' -H 'Content-Type: multipart/form-data' -H 'X-API-Key: k' -F 'filename=a.png' --form-string 'tag=@literal' -F 'image=@/tmp/a.png;type=image/png'`,
+  );
+  const curlEp = curlParsed.endpoints[0]!;
+  assert.equal(curlEp.body_encoding, "multipart");
+  assert.equal(curlEp.body_content_type, "json");
+  assert.equal(curlEp.headers?.["Content-Type"], undefined);
+  assert.equal(curlEp.headers?.["X-API-Key"], "k");
+  assert.equal(curlEp.multipart_parts?.length, 3);
+  assert.equal(curlEp.multipart_parts?.[2]?.kind, "file_base64");
+  assert.equal(curlEp.multipart_parts?.[2]?.default_filename, "a.png");
+  assert.equal(curlEp.multipart_parts?.[2]?.content_type, "image/png");
+
+  // Postman formdata import
+  const pmParsed = parsePostmanCollection({
+    info: { name: "Multipart Demo" },
+    item: [
+      {
+        name: "Compare",
+        request: {
+          method: "POST",
+          url: "https://api.example.com/imgdef/compare",
+          header: [{ key: "Content-Type", value: "multipart/form-data" }],
+          body: {
+            mode: "formdata",
+            formdata: [
+              { key: "filename", value: "face.jpg", type: "text" },
+              { key: "image", src: "/local/face.jpg", type: "file" },
+            ],
+          },
+        },
+      },
+    ],
+  });
+  assert.equal(pmParsed.endpoints[0]?.body_encoding, "multipart");
+  assert.equal(pmParsed.endpoints[0]?.headers?.["Content-Type"], undefined);
+  assert.equal(pmParsed.endpoints[0]?.multipart_parts?.length, 2);
+
+  // buildCurl compact -F without leaking 1 MiB base64
+  const hugeB64 = "A".repeat(1_400_000);
+  const curlOut = buildCurl({
+    baseUrl: "https://api.example.com",
+    method: "POST",
+    path: "/imgdef/compare",
+    headers: { "Content-Type": "multipart/form-data", "X-API-Key": "k" },
+    body: { filename: "face.jpg", tag: "@raw", image: hugeB64 },
+    bodyEncoding: "multipart",
+    multipartParts: [
+      { name: "filename", source_field: "filename", kind: "text", required: true },
+      { name: "tag", source_field: "tag", kind: "text", required: true },
+      {
+        name: "image",
+        source_field: "image",
+        kind: "file_base64",
+        filename_field: "filename",
+        content_type: "image/jpeg",
+        required: true,
+      },
+    ],
+  });
+  assert.ok(!curlOut.includes("Content-Type"));
+  assert.ok(!curlOut.includes("AAAAAAAA"));
+  assert.ok(curlOut.includes("-F 'filename=face.jpg'"));
+  assert.ok(curlOut.includes("--form-string 'tag=@raw'"));
+  assert.ok(curlOut.includes("-F 'image=@face.jpg;type=image/jpeg'"));
+
+  // listMissingAdapterFields gating
+  const badGetMp: ConnectorEndpoint = {
+    adapter: "http_json",
+    method: "GET",
+    body_encoding: "multipart",
+    multipart_parts: [],
+  };
+  const missingPaths = listMissingAdapterFields(badGetMp).map((m) => m.path);
+  assert.deepEqual(missingPaths, ["request.method", "request.multipart_parts"]);
+
+  // serializeMultipartParts strips uid
+  const stripped = serializeMultipartParts([
+    {
+      uid: "u-1",
+      name: "image",
+      source_field: "image",
+      kind: "file_base64",
+      default_filename: " a.jpg ",
+      content_type: "",
+      required: true,
+    },
+  ]);
+  assert.equal("uid" in stripped[0]!, false);
+  assert.equal(stripped[0]?.default_filename, "a.jpg");
+  assert.equal("content_type" in stripped[0]!, false);
+
+  // Env surface + static capture detection + large base64 preservation
+  const mpEp: ConnectorEndpoint = {
+    adapter: "http_json",
+    method: "POST",
+    path: "/imgdef/compare",
+    body_encoding: "multipart",
+    multipart_parts: [
+      {
+        name: "image",
+        source_field: "image",
+        kind: "file_base64",
+        default_filename: "{{captures.fname}}.jpg",
+        content_type: "{{IMG_MIME}}",
+        required: true,
+      },
+    ],
+    body: {
+      filename: "{{FNAME}}",
+      image: hugeB64,
+    },
+  };
+  const surface = workbenchEnvSurfaceParts({ endpoint: mpEp });
+  assert.ok(surface.includes("{{captures.fname}}.jpg"));
+  assert.ok(surface.includes("{{IMG_MIME}}"));
+  assert.ok(surface.includes("{{FNAME}}"));
+  assert.ok(!surface.includes(hugeB64));
+  assert.deepEqual(findStaticCapturePlaceholders({ endpoint: mpEp }), ["captures.fname"]);
+
+  const applied = applyEnvValue(mpEp.body, { FNAME: "real.jpg" }) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(applied.filename, "real.jpg");
+  assert.equal(applied.image, hugeB64);
 });

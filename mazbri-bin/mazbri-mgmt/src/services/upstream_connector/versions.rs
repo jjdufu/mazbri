@@ -349,13 +349,19 @@ pub async fn live_run(pool: &PgPool, params: LiveRunParams<'_>) -> Result<RunDto
         ..Default::default()
     });
 
+    let local_err_status = if super::run::is_probe_payload_too_large(&outcome) {
+        413
+    } else {
+        400
+    };
     let response_preview = outcome.payload.as_ref().map(|p| {
         serde_json::json!({
-            "status": outcome.status.unwrap_or(if outcome.ok { 200 } else { 400 }),
+            "status": outcome.status.unwrap_or(if outcome.ok { 200 } else { local_err_status }),
             "headers": mask_headers(&outcome.headers, true),
             "body_preview": p.to_string().chars().take(4096).collect::<String>(),
             "url": outcome.url.clone().unwrap_or_default(),
             "adapter": outcome.adapter,
+            "biz_error": outcome.biz_error,
             "request_id": prepared.request_id,
             "upstream_request_id": outcome.upstream_request_id,
             "trace_id": outcome.trace_id,

@@ -5,18 +5,17 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  Copy,
   X,
 } from "lucide-react";
 import { fetchProductList } from "@/api/product";
 import type { Product } from "@/types/api/product";
 import { useT } from "@/locales";
 import { fetchAllPages } from "@/utils/paginationFetch";
-import { copyWithFeedback } from "@/utils/ui/copy-feedback";
 import { showErrorToast } from "@/utils/ui/message-guard";
 import {
   Badge,
   Button,
+  CopyIconButton,
   Drawer,
   FormDrawer,
   FormField,
@@ -263,15 +262,7 @@ function WorkbenchPublishDrawerBody() {
                 <span className="text-xs font-semibold text-foreground">
                   {t("upstreamConnector.sampleCurl")}
                 </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void copyWithFeedback(result.sample_curl || "")}
-                >
-                  <Copy className="h-3 w-3" />
-                  {t("common.actions.copy")}
-                </Button>
+                <CopyIconButton value={result.sample_curl || ""} />
               </div>
               <pre className="m-0 rounded-lg border border-border bg-muted/45 p-3 font-mono-tech text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-all">
                 {result.sample_curl}

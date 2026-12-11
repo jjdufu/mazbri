@@ -7,6 +7,8 @@ import type {
   ConnectorEndpoint,
   ConnectorRun,
   DraftGateItem,
+  MultipartPartKind,
+  MultipartPartSpec,
   StageResult,
   UpstreamTlsSpec,
   WorkbenchEnvEntry,
@@ -26,7 +28,7 @@ export type KvRow = {
   uid?: string;
 };
 
-function newKvUid(): string {
+export function newKvUid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
@@ -518,7 +520,221 @@ export function displayMethodBadge(raw?: string): string {
 /** L1 tenant body: none = no business body; json = tenant JSON. Never a MIME. */
 export type BodyContentType = "none" | "json";
 
-export type BodyEncoding = "json" | "form" | "none";
+export type BodyEncoding = "json" | "form" | "multipart" | "none";
+
+export const MAX_MULTIPART_FILE_BYTES = 1024 * 1024;
+export const MAX_MULTIPART_PARTS = 32;
+export const MAX_OBJECT_FIELD_INDEX = 256;
+
+export type FieldPathSegment =
+  | { kind: "key"; key: string }
+  | { kind: "index"; index: number };
+
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+/**
+ * Isomorphic with `mazbri_core::json_path::parse_object_field_path`.
+ */
+export function parseObjectFieldPath(raw: string): FieldPathSegment[] | null {
+  const trimmed = (raw || "").trim();
+  if (!trimmed || trimmed === "$" || trimmed === "$.") return null;
+  if (CONTROL_CHAR_RE.test(trimmed)) return null;
+
+  let rest: string;
+  if (trimmed.startsWith("$.")) {
+    rest = trimmed.slice(2);
+  } else if (trimmed.startsWith("[") || trimmed.startsWith("$")) {
+    return null;
+  } else {
+    rest = trimmed;
+  }
+
+  if (
+    !rest ||
+    rest.startsWith(".") ||
+    rest.endsWith(".") ||
+    rest.includes("..")
+  ) {
+    return null;
+  }
+
+  const parts = rest.split(".");
+  const segments: FieldPathSegment[] = [];
+  for (let segIdx = 0; segIdx < parts.length; segIdx += 1) {
+    const part = parts[segIdx] || "";
+    if (!part) return null;
+    const bracketIdx = part.indexOf("[");
+    if (bracketIdx >= 0) {
+      const name = part.slice(0, bracketIdx);
+      const tail = part.slice(bracketIdx + 1);
+      if (segIdx === 0 && !name) return null;
+      if (name.includes("]")) return null;
+      if (!tail.endsWith("]")) return null;
+      const idxStr = tail.slice(0, -1);
+      if (!/^\d+$/.test(idxStr)) return null;
+      const idx = Number(idxStr);
+      if (!Number.isSafeInteger(idx) || idx > MAX_OBJECT_FIELD_INDEX) {
+        return null;
+      }
+      if (name) segments.push({ kind: "key", key: name });
+      segments.push({ kind: "index", index: idx });
+    } else {
+      if (part.includes("]")) return null;
+      segments.push({ kind: "key", key: part });
+    }
+  }
+  return segments.length > 0 ? segments : null;
+}
+
+export function validateObjectFieldPath(raw: string): boolean {
+  return parseObjectFieldPath(raw) !== null;
+}
+
+export function getByObjectFieldPath(root: unknown, rawPath: string): unknown {
+  const segments = parseObjectFieldPath(rawPath);
+  if (!segments) return undefined;
+  let current: unknown = root;
+  for (const seg of segments) {
+    if (current == null) return undefined;
+    if (seg.kind === "key") {
+      if (typeof current !== "object" || Array.isArray(current)) {
+        return undefined;
+      }
+      current = (current as Record<string, unknown>)[seg.key];
+    } else {
+      if (!Array.isArray(current)) return undefined;
+      current = current[seg.index];
+    }
+  }
+  return current;
+}
+
+function writePathImmutable(
+  current: unknown,
+  segments: FieldPathSegment[],
+  offset: number,
+  nextValue: unknown,
+): unknown {
+  if (offset >= segments.length) {
+    return nextValue === undefined ? "" : nextValue;
+  }
+  const seg = segments[offset]!;
+  if (seg.kind === "key") {
+    const baseObj =
+      current && typeof current === "object" && !Array.isArray(current)
+        ? { ...(current as Record<string, unknown>) }
+        : {};
+    baseObj[seg.key] = writePathImmutable(
+      baseObj[seg.key],
+      segments,
+      offset + 1,
+      nextValue,
+    );
+    return baseObj;
+  }
+  const baseArr = Array.isArray(current) ? [...current] : [];
+  while (baseArr.length <= seg.index) {
+    baseArr.push(null);
+  }
+  baseArr[seg.index] = writePathImmutable(
+    baseArr[seg.index],
+    segments,
+    offset + 1,
+    nextValue,
+  );
+  return baseArr;
+}
+
+export function setByObjectFieldPath(
+  root: unknown,
+  rawPath: string,
+  nextValue: unknown,
+): Record<string, unknown> {
+  const baseObj =
+    root && typeof root === "object" && !Array.isArray(root)
+      ? { ...(root as Record<string, unknown>) }
+      : {};
+  const segments = parseObjectFieldPath(rawPath);
+  if (!segments) return baseObj;
+  return writePathImmutable(baseObj, segments, 0, nextValue) as Record<
+    string,
+    unknown
+  >;
+}
+
+export function normalizeMultipartPartRow(
+  row?: Partial<MultipartPartSpec> | null,
+): MultipartPartSpec {
+  const kind: MultipartPartKind =
+    row?.kind === "file_base64" ? "file_base64" : "text";
+  const base: MultipartPartSpec = {
+    name: String(row?.name ?? ""),
+    source_field: String(row?.source_field ?? ""),
+    kind,
+    required: row?.required !== false,
+    uid: row?.uid || newKvUid(),
+  };
+  if (kind === "file_base64") {
+    if (typeof row?.filename_field === "string" && row.filename_field) {
+      base.filename_field = row.filename_field;
+    }
+    if (typeof row?.default_filename === "string" && row.default_filename) {
+      base.default_filename = row.default_filename;
+    }
+    if (typeof row?.content_type === "string" && row.content_type) {
+      base.content_type = row.content_type;
+    }
+  }
+  return base;
+}
+
+export function normalizeMultipartPartList(
+  rows?: MultipartPartSpec[] | null,
+): MultipartPartSpec[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.map(normalizeMultipartPartRow);
+}
+
+export function serializeMultipartParts(
+  rows?: MultipartPartSpec[] | null,
+): MultipartPartSpec[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((row) => {
+    const kind: MultipartPartKind =
+      row?.kind === "file_base64" ? "file_base64" : "text";
+    const out: MultipartPartSpec = {
+      name: String(row?.name ?? ""),
+      source_field: String(row?.source_field ?? ""),
+      kind,
+      required: row?.required !== false,
+    };
+    if (kind === "file_base64") {
+      const fnField = String(row?.filename_field ?? "").trim();
+      const defName = String(row?.default_filename ?? "").trim();
+      const ct = String(row?.content_type ?? "").trim();
+      if (fnField) out.filename_field = fnField;
+      if (defName) out.default_filename = defName;
+      if (ct) out.content_type = ct;
+    }
+    return out;
+  });
+}
+
+export function estimateBase64DecodedBytes(raw: string): number {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return 0;
+  let b64 = trimmed;
+  if (/^data:/i.test(b64)) {
+    const comma = b64.indexOf(",");
+    if (comma >= 0) b64 = b64.slice(comma + 1);
+  }
+  const clean = b64.replace(/\s+/g, "");
+  if (!clean) return 0;
+  let pad = 0;
+  if (clean.endsWith("==")) pad = 2;
+  else if (clean.endsWith("=")) pad = 1;
+  return Math.floor(((clean.length - pad) * 3) / 4);
+}
 
 export type EnvTextSegment =
   | { kind: "text"; text: string }
@@ -654,9 +870,48 @@ export function sameStringMap(
 }
 
 export function applyEnv(input: string, env: Record<string, string>): string {
+  if (!input || !input.includes("{{")) return input;
   return input.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, name: string) =>
     Object.prototype.hasOwnProperty.call(env, name) ? env[name] : `{{${name}}}`,
   );
+}
+
+export function applyEnvValue(
+  value: unknown,
+  env: Record<string, string>,
+): unknown {
+  if (typeof value === "string") {
+    return value.includes("{{") ? applyEnv(value, env) : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => applyEnvValue(item, env));
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const nextKey = k.includes("{{") ? applyEnv(k, env) : k;
+      out[nextKey] = applyEnvValue(v, env);
+    }
+    return out;
+  }
+  return value;
+}
+
+function collectTemplateStrings(value: unknown, parts: string[]): void {
+  if (typeof value === "string") {
+    if (value.includes("{{")) parts.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectTemplateStrings(item, parts);
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k.includes("{{")) parts.push(k);
+      collectTemplateStrings(v, parts);
+    }
+  }
 }
 
 const EXECUTE_PLACEHOLDER_PREFIXES = ["request.", "response.", "credential."];
@@ -714,8 +969,13 @@ export function workbenchEnvSurfaceParts(args: {
     }
     pushKvParts(parts, ep.header_entries || ep.headers);
     pushKvParts(parts, ep.query_entries || ep.query);
-    if (typeof ep.body === "string") parts.push(ep.body);
-    else if (ep.body != null) parts.push(JSON.stringify(ep.body));
+    if (ep.body != null) collectTemplateStrings(ep.body, parts);
+    if (Array.isArray(ep.multipart_parts)) {
+      for (const mp of ep.multipart_parts) {
+        if (mp?.default_filename) parts.push(mp.default_filename);
+        if (mp?.content_type) parts.push(mp.content_type);
+      }
+    }
     const gql = ep.graphql || {};
     if (typeof gql.document === "string") parts.push(gql.document);
     if (typeof gql.operation_name === "string") parts.push(gql.operation_name);
@@ -765,7 +1025,7 @@ export function findUnresolvedVars(
 ): string[] {
   const found = new Set<string>();
   for (const part of parts) {
-    if (!part) continue;
+    if (!part || !part.includes("{{")) continue;
     const re = /\{\{\s*([\w.-]+)\s*\}\}/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(part))) {
@@ -941,7 +1201,7 @@ export function defaultBodyContentType(ep: {
   if (stored === "json") return "json";
   const enc = (ep.body_encoding || "").trim().toLowerCase();
   if (enc === "none") return "none";
-  if (enc === "form" || enc === "json") return "json";
+  if (enc === "form" || enc === "json" || enc === "multipart") return "json";
   const method = (ep.method || "GET").toUpperCase();
   if (method === "GET" || method === "HEAD") return "none";
   return "json";
@@ -953,7 +1213,14 @@ export function resolvedBodyEncoding(ep: {
   method?: string;
 }): BodyEncoding {
   const enc = (ep.body_encoding || "").trim().toLowerCase();
-  if (enc === "form" || enc === "none" || enc === "json") return enc;
+  if (
+    enc === "form" ||
+    enc === "multipart" ||
+    enc === "none" ||
+    enc === "json"
+  ) {
+    return enc;
+  }
   return defaultBodyContentType(ep) === "none" ? "none" : "json";
 }
 
@@ -979,6 +1246,28 @@ export function setBodyEncoding(ep: ConnectorEndpoint, enc: BodyEncoding) {
     setTenantBodyKind(ep, "none");
     return;
   }
+  if (enc === "multipart") {
+    ep.content_type = "";
+    ep.crypto = null;
+    if (ep.wrap && ep.wrap !== "none") {
+      ep.wrap = "none";
+    }
+    ep.body_content_type = "json";
+    if (!ep.body || typeof ep.body !== "object" || Array.isArray(ep.body)) {
+      ep.body = {};
+    }
+    if (!Array.isArray(ep.multipart_parts) || ep.multipart_parts.length === 0) {
+      ep.multipart_parts = [
+        normalizeMultipartPartRow({
+          name: "",
+          source_field: "",
+          kind: "text",
+          required: true,
+        }),
+      ];
+    }
+    return;
+  }
   if (defaultBodyContentType(ep) === "none" || ep.body == null) {
     ep.body_content_type = "json";
     if (ep.body == null) ep.body = {};
@@ -1002,6 +1291,13 @@ export function coerceEndpointJsonBody(ep: ConnectorEndpoint): boolean {
 
 export function adapterBodyFilled(ep: ConnectorEndpoint): boolean {
   if (defaultBodyContentType(ep) === "none") return false;
+  if (
+    resolvedBodyEncoding(ep) === "multipart" &&
+    Array.isArray(ep.multipart_parts) &&
+    ep.multipart_parts.length > 0
+  ) {
+    return true;
+  }
   if (adapterBodyKind(ep.adapter) === "graphql") {
     if (String(ep.graphql?.document ?? "").trim().length > 0) return true;
   }
@@ -1106,6 +1402,9 @@ export type ParsedImportEndpoint = {
   headers?: Record<string, string>;
   query?: Record<string, string>;
   body?: unknown;
+  body_encoding?: BodyEncoding;
+  body_content_type?: BodyContentType;
+  multipart_parts?: MultipartPartSpec[];
   assertions: AssertionSpec[];
   gate: boolean;
   tag?: string;
@@ -1154,12 +1453,94 @@ export function shellSplit(s: string): string[] {
   return out;
 }
 
+function sanitizeImportFieldKey(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (validateObjectFieldPath(trimmed)) return trimmed;
+  const cleaned = trimmed.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return cleaned || "field";
+}
+
+function extractFilenameBasename(rawPath: string): string | undefined {
+  const unquoted = rawPath.trim().replace(/^["']|["']$/g, "");
+  const parts = unquoted.split(/[\\/]/);
+  const base = (parts[parts.length - 1] || "").trim();
+  if (!base || base === "." || base === "..") return undefined;
+  return base;
+}
+
+function stripContentTypeHeader(headers: Record<string, string>): void {
+  for (const k of Object.keys(headers)) {
+    if (k.trim().toLowerCase() === "content-type") {
+      delete headers[k];
+    }
+  }
+}
+
+function parseCurlFormItem(
+  spec: string,
+  forceString: boolean,
+  parts: MultipartPartSpec[],
+  bodyMap: Record<string, unknown>,
+): void {
+  const eqIdx = spec.indexOf("=");
+  if (eqIdx <= 0) return;
+  const name = spec.slice(0, eqIdx).trim();
+  const rhs = spec.slice(eqIdx + 1);
+  if (!name) return;
+  const sourceField = sanitizeImportFieldKey(name);
+
+  if (!forceString && (rhs.startsWith("@") || rhs.startsWith("<"))) {
+    const segs = rhs.slice(1).split(";");
+    let defaultFilename = extractFilenameBasename(segs[0] || "");
+    let contentType: string | undefined;
+    for (let j = 1; j < segs.length; j += 1) {
+      const opt = segs[j] || "";
+      const oi = opt.indexOf("=");
+      if (oi <= 0) continue;
+      const ok = opt.slice(0, oi).trim().toLowerCase();
+      const ov = opt.slice(oi + 1).trim().replace(/^["']|["']$/g, "");
+      if (ok === "type" && ov) contentType = ov;
+      else if (ok === "filename" && ov) {
+        defaultFilename = extractFilenameBasename(ov);
+      }
+    }
+    parts.push(
+      normalizeMultipartPartRow({
+        name,
+        source_field: sourceField,
+        kind: "file_base64",
+        default_filename: defaultFilename,
+        content_type: contentType,
+        required: true,
+      }),
+    );
+    if (!(sourceField in bodyMap)) bodyMap[sourceField] = "";
+  } else {
+    const val = forceString
+      ? rhs
+      : rhs.includes(";type=")
+        ? rhs.slice(0, rhs.indexOf(";type="))
+        : rhs;
+    parts.push(
+      normalizeMultipartPartRow({
+        name,
+        source_field: sourceField,
+        kind: "text",
+        required: true,
+      }),
+    );
+    bodyMap[sourceField] = val;
+  }
+}
+
 export function parseCurl(curl: string): ParsedImport {
   const tokens = shellSplit(curl.trim());
   let method = "GET";
   let url = "";
   const headers: Record<string, string> = {};
   let bodyRaw: string | undefined;
+  const multipartParts: MultipartPartSpec[] = [];
+  const multipartBody: Record<string, unknown> = {};
 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
@@ -1174,6 +1555,23 @@ export function parseCurl(curl: string): ParsedImport {
       const idx = h.indexOf(":");
       if (idx > 0) headers[h.slice(0, idx).trim()] = h.slice(idx + 1).trim();
       i += 1;
+      continue;
+    }
+    if (t === "-F" || t === "--form" || t === "--form-string") {
+      const spec = tokens[i + 1] || "";
+      parseCurlFormItem(
+        spec,
+        t === "--form-string",
+        multipartParts,
+        multipartBody,
+      );
+      if (method === "GET") method = "POST";
+      i += 1;
+      continue;
+    }
+    if (t.startsWith("-F") && t.length > 2) {
+      parseCurlFormItem(t.slice(2), false, multipartParts, multipartBody);
+      if (method === "GET") method = "POST";
       continue;
     }
     if (t === "-d" || t === "--data" || t === "--data-raw" || t === "--data-binary") {
@@ -1204,6 +1602,30 @@ export function parseCurl(curl: string): ParsedImport {
   parsed.searchParams.forEach((v, k) => {
     query[k] = v;
   });
+
+  if (multipartParts.length > 0) {
+    stripContentTypeHeader(headers);
+    return {
+      upstream_url,
+      endpoints: [
+        {
+          id: "imported",
+          name: `${method} ${path}`,
+          method,
+          path,
+          headers,
+          query,
+          body: multipartBody,
+          body_encoding: "multipart",
+          body_content_type: "json",
+          multipart_parts: multipartParts,
+          assertions: defaultAssertions(),
+          gate: true,
+        },
+      ],
+    };
+  }
+
   const body = bodyRaw != null ? tryParseJson(bodyRaw) : undefined;
   return {
     upstream_url,
@@ -1316,8 +1738,80 @@ export function parsePostmanCollection(collection: unknown): ParsedImport {
         }
       }
       let body: unknown;
-      const bodyObj = request.body as { raw?: string } | undefined;
-      if (bodyObj?.raw) body = tryParseJson(bodyObj.raw);
+      let body_encoding: BodyEncoding | undefined;
+      let body_content_type: BodyContentType | undefined;
+      let multipart_parts: MultipartPartSpec[] | undefined;
+      const bodyObj = request.body as
+        | {
+            mode?: string;
+            raw?: string;
+            formdata?: Array<{
+              key?: string;
+              value?: string;
+              src?: string;
+              type?: string;
+              contentType?: string;
+              disabled?: boolean;
+            }>;
+            urlencoded?: Array<{
+              key?: string;
+              value?: string;
+              disabled?: boolean;
+            }>;
+          }
+        | undefined;
+      if (bodyObj?.mode === "formdata") {
+        stripContentTypeHeader(headers);
+        const parts: MultipartPartSpec[] = [];
+        const formBody: Record<string, unknown> = {};
+        for (const entry of bodyObj.formdata || []) {
+          if (!entry || entry.disabled) continue;
+          const name = (entry.key || "").trim();
+          if (!name) continue;
+          const sourceField = sanitizeImportFieldKey(name);
+          if (entry.type === "file") {
+            parts.push(
+              normalizeMultipartPartRow({
+                name,
+                source_field: sourceField,
+                kind: "file_base64",
+                default_filename:
+                  typeof entry.src === "string"
+                    ? extractFilenameBasename(entry.src)
+                    : undefined,
+                content_type: entry.contentType?.trim() || undefined,
+                required: true,
+              }),
+            );
+            if (!(sourceField in formBody)) formBody[sourceField] = "";
+          } else {
+            parts.push(
+              normalizeMultipartPartRow({
+                name,
+                source_field: sourceField,
+                kind: "text",
+                required: true,
+              }),
+            );
+            formBody[sourceField] = entry.value ?? "";
+          }
+        }
+        body_encoding = "multipart";
+        body_content_type = "json";
+        multipart_parts = parts;
+        body = formBody;
+      } else if (bodyObj?.mode === "urlencoded") {
+        const formBody: Record<string, string> = {};
+        for (const entry of bodyObj.urlencoded || []) {
+          if (!entry || entry.disabled || !entry.key) continue;
+          formBody[entry.key] = entry.value ?? "";
+        }
+        body_encoding = "form";
+        body_content_type = "json";
+        body = formBody;
+      } else if (bodyObj?.raw) {
+        body = tryParseJson(bodyObj.raw);
+      }
       endpoints.push({
         id: `ep-${endpoints.length + 1}`,
         name: epName,
@@ -1326,6 +1820,9 @@ export function parsePostmanCollection(collection: unknown): ParsedImport {
         headers,
         query: parsed.query,
         body,
+        ...(body_encoding ? { body_encoding } : {}),
+        ...(body_content_type ? { body_content_type } : {}),
+        ...(multipart_parts ? { multipart_parts } : {}),
         assertions: defaultAssertions(),
         gate: true,
       });
@@ -1442,6 +1939,56 @@ export function listMissingAdapterFields(
   }
 
   switch (adapter) {
+    case "http_json": {
+      if (resolvedBodyEncoding(ep) === "multipart") {
+        const method = (ep.method || "GET").trim().toUpperCase();
+        if (!["POST", "PUT", "PATCH"].includes(method)) {
+          missing.push({
+            path: "request.method",
+            labelKey: "upstreamConnector.multipartMethodUnsupported",
+          });
+        }
+        const parts = Array.isArray(ep.multipart_parts)
+          ? ep.multipart_parts
+          : [];
+        const seen = new Set<string>();
+        let partsInvalid =
+          parts.length === 0 || parts.length > MAX_MULTIPART_PARTS;
+        for (const part of parts) {
+          const name = part?.name ?? "";
+          if (
+            !name ||
+            !name.trim() ||
+            CONTROL_CHAR_RE.test(name) ||
+            /["\\\r\n]/.test(name) ||
+            seen.has(name)
+          ) {
+            partsInvalid = true;
+            break;
+          }
+          seen.add(name);
+          if (!validateObjectFieldPath(part?.source_field || "")) {
+            partsInvalid = true;
+            break;
+          }
+          if (
+            part?.kind === "file_base64" &&
+            part.filename_field?.trim() &&
+            !validateObjectFieldPath(part.filename_field)
+          ) {
+            partsInvalid = true;
+            break;
+          }
+        }
+        if (partsInvalid) {
+          missing.push({
+            path: "request.multipart_parts",
+            labelKey: "upstreamConnector.multipartPartsInvalid",
+          });
+        }
+      }
+      break;
+    }
     case "http_envelope": {
       if (!(ep.wrap || "").trim()) {
         missing.push({ path: "request.wrap", labelKey: "upstreamConnector.wrap" });
@@ -1606,7 +2153,7 @@ export function findStaticCapturePlaceholders(args: {
   const found = new Set<string>();
   const re = /\{\{\s*(captures\.[\w.-]+)\s*\}\}/g;
   for (const part of parts) {
-    if (!part) continue;
+    if (!part || !part.includes("{{")) continue;
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(part))) {
@@ -1744,12 +2291,16 @@ export function normalizeWorkbenchEndpoint(
   ep: ConnectorEndpoint,
   index: number,
 ): ConnectorEndpoint {
+  const encoding = resolvedBodyEncoding(ep);
   return ensureEndpointAdapterFields({
     ...ep,
     id: ep.id || `ep-${index + 1}`,
     method: ep.method || "GET",
     path: typeof ep.path === "string" ? ep.path : "/",
-    body_encoding: resolvedBodyEncoding(ep),
+    body_encoding: encoding,
+    ...(encoding === "multipart" || Array.isArray(ep.multipart_parts)
+      ? { multipart_parts: normalizeMultipartPartList(ep.multipart_parts) }
+      : {}),
     name: typeof ep.name === "string" ? ep.name : "",
     headers: ep.headers || {},
     query: ep.query || {},
@@ -1807,6 +2358,13 @@ export function toConnectorEndpoint(
     headers: parsed.headers || {},
     query: parsed.query || {},
     body: parsed.body,
+    ...(parsed.body_encoding ? { body_encoding: parsed.body_encoding } : {}),
+    ...(parsed.body_content_type
+      ? { body_content_type: parsed.body_content_type }
+      : {}),
+    ...(parsed.multipart_parts?.length
+      ? { multipart_parts: normalizeMultipartPartList(parsed.multipart_parts) }
+      : {}),
     assertions: parsed.assertions?.length ? parsed.assertions : defaultAssertions(),
     gate: parsed.gate !== false,
     tag: parsed.tag,
@@ -2016,6 +2574,10 @@ export function leftoverTokenHeaderNames(args: {
   return [...found];
 }
 
+function escapeSingleQuotes(raw: string): string {
+  return raw.replace(/'/g, `'\\''`);
+}
+
 export function buildCurl(opts: {
   baseUrl: string;
   method: string;
@@ -2023,6 +2585,8 @@ export function buildCurl(opts: {
   headers?: Record<string, string>;
   query?: Record<string, string>;
   body?: unknown;
+  bodyEncoding?: BodyEncoding;
+  multipartParts?: MultipartPartSpec[];
 }): string {
   const u = new URL(
     (opts.path || "/").startsWith("http")
@@ -2030,13 +2594,54 @@ export function buildCurl(opts: {
       : `${(opts.baseUrl || "http://localhost").replace(/\/$/, "")}${opts.path || "/"}`,
   );
   Object.entries(opts.query || {}).forEach(([k, v]) => u.searchParams.set(k, v));
+  const isMultipart =
+    opts.bodyEncoding === "multipart" &&
+    Array.isArray(opts.multipartParts) &&
+    opts.multipartParts.length > 0;
   const parts = [`curl -sS -X ${opts.method || "GET"} '${u.toString()}'`];
   Object.entries(opts.headers || {}).forEach(([k, v]) => {
-    parts.push(`  -H '${k}: ${v}'`);
+    if (isMultipart && k.trim().toLowerCase() === "content-type") return;
+    parts.push(`  -H '${escapeSingleQuotes(k)}: ${escapeSingleQuotes(v)}'`);
   });
+  if (isMultipart && opts.multipartParts) {
+    for (const part of opts.multipartParts) {
+      if (!part?.name) continue;
+      if (part.kind === "file_base64") {
+        const dyn = part.filename_field
+          ? getByObjectFieldPath(opts.body, part.filename_field)
+          : undefined;
+        const filename =
+          (typeof dyn === "string" && dyn.trim()) ||
+          part.default_filename?.trim() ||
+          "file.bin";
+        const typeSuffix = part.content_type?.trim()
+          ? `;type=${part.content_type.trim()}`
+          : "";
+        parts.push(
+          `  -F '${escapeSingleQuotes(`${part.name}=@${filename}${typeSuffix}`)}'`,
+        );
+      } else {
+        const val = getByObjectFieldPath(opts.body, part.source_field);
+        const textVal =
+          val == null
+            ? ""
+            : typeof val === "string"
+              ? val
+              : String(val);
+        const flag =
+          textVal.startsWith("@") || textVal.startsWith("<")
+            ? "--form-string"
+            : "-F";
+        parts.push(
+          `  ${flag} '${escapeSingleQuotes(`${part.name}=${textVal}`)}'`,
+        );
+      }
+    }
+    return parts.join(" \\\n");
+  }
   if (opts.body != null && opts.body !== "") {
     const raw = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
-    parts.push(`  -d '${raw.replace(/'/g, `'\\''`)}'`);
+    parts.push(`  -d '${escapeSingleQuotes(raw)}'`);
   }
   return parts.join(" \\\n");
 }

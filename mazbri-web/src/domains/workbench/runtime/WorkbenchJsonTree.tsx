@@ -15,6 +15,9 @@ import { cn, Tooltip } from "@/components/ui";
 export interface WorkbenchJsonTreeProps {
   value: unknown;
   className?: string;
+  filterText?: string;
+  expandSignal?: { version: number; open: boolean };
+  hideToolbar?: boolean;
 }
 
 type ChildEntry = {
@@ -257,13 +260,23 @@ const JsonNode: React.FC<JsonNodeProps> = ({
   );
 };
 
-export function WorkbenchJsonTree({ value, className }: WorkbenchJsonTreeProps) {
+export function WorkbenchJsonTree({
+  value,
+  className,
+  filterText: controlledFilter,
+  expandSignal: controlledExpandSignal,
+  hideToolbar = false,
+}: WorkbenchJsonTreeProps) {
   const { t } = useT();
-  const [filterText, setFilterText] = useState("");
-  const [expandSignal, setExpandSignal] = useState<ExpandSignal>({
-    version: 0,
-    open: true,
-  });
+  const [internalFilter, setInternalFilter] = useState("");
+  const [internalExpandSignal, setInternalExpandSignal] =
+    useState<ExpandSignal>({
+      version: 0,
+      open: true,
+    });
+
+  const filterText = controlledFilter ?? internalFilter;
+  const expandSignal = controlledExpandSignal ?? internalExpandSignal;
 
   const rootVisible = useMemo(() => {
     const q = filterText.trim();
@@ -272,59 +285,66 @@ export function WorkbenchJsonTree({ value, className }: WorkbenchJsonTreeProps) 
   }, [filterText, value]);
 
   const toggleAll = (open: boolean) => {
-    setExpandSignal((prev) => ({ version: prev.version + 1, open }));
+    setInternalExpandSignal((prev) => ({ version: prev.version + 1, open }));
   };
 
   return (
     <div
       className={cn(
-        "flex flex-col h-full min-h-0 rounded-lg border border-border bg-card overflow-hidden",
+        "flex flex-col h-full min-h-0 overflow-hidden",
         className,
       )}
     >
-      <div className="flex items-center gap-1.5 border-b border-border bg-muted/40 px-2.5 py-1.5 shrink-0">
-        <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-        <input
-          type="search"
-          value={filterText}
-          onChange={(e) => setFilterText(e.target.value)}
-          placeholder={t("upstreamConnector.jsonFilterPlaceholder")}
-          aria-label={t("upstreamConnector.jsonFilterPlaceholder")}
-          spellCheck={false}
-          className="flex-1 min-w-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
-        />
-        {filterText && (
+      {!hideToolbar && (
+        <div className="flex items-center gap-1.5 rounded-md border border-control-border bg-control-bg px-2.5 py-1 shrink-0 focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25">
+          <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          <input
+            type="search"
+            value={filterText}
+            onChange={(e) => setInternalFilter(e.target.value)}
+            placeholder={t("upstreamConnector.jsonFilterPlaceholder")}
+            aria-label={t("upstreamConnector.jsonFilterPlaceholder")}
+            spellCheck={false}
+            className="flex-1 min-w-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+          />
+          {filterText && (
+            <button
+              type="button"
+              onClick={() => setInternalFilter("")}
+              aria-label={t("upstreamConnector.clearKv")}
+              className="inline-flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+          <div className="h-3.5 w-px bg-border mx-0.5 shrink-0" />
           <button
             type="button"
-            onClick={() => setFilterText("")}
-            aria-label={t("upstreamConnector.clearKv")}
-            className="inline-flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
+            onClick={() => toggleAll(true)}
+            title={t("upstreamConnector.expandResponse")}
+            aria-label={t("upstreamConnector.expandResponse")}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer shrink-0"
           >
-            <X className="h-3 w-3" />
+            <ChevronsUpDown className="h-3.5 w-3.5" />
           </button>
-        )}
-        <div className="h-3.5 w-px bg-border mx-0.5 shrink-0" />
-        <button
-          type="button"
-          onClick={() => toggleAll(true)}
-          title={t("upstreamConnector.expandResponse")}
-          aria-label={t("upstreamConnector.expandResponse")}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer shrink-0"
-        >
-          <ChevronsUpDown className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => toggleAll(false)}
-          title={t("upstreamConnector.collapseResponse")}
-          aria-label={t("upstreamConnector.collapseResponse")}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer shrink-0"
-        >
-          <ChevronsDownUp className="h-3.5 w-3.5" />
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => toggleAll(false)}
+            title={t("upstreamConnector.collapseResponse")}
+            aria-label={t("upstreamConnector.collapseResponse")}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer shrink-0"
+          >
+            <ChevronsDownUp className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
-      <div className="flex-1 min-h-0 overflow-auto p-3">
+      <div
+        className={cn(
+          "flex-1 min-h-0 overflow-auto",
+          hideToolbar ? "px-3 py-2" : "p-3",
+        )}
+      >
         {filterText.trim() && !rootVisible ? (
           <div className="py-6 text-center text-xs text-muted-foreground">
             {t("upstreamConnector.jsonFilterEmpty")}

@@ -2,8 +2,12 @@ use super::super::state::AppState;
 use super::super::upstream_connector_handlers;
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     routing::{get, post},
 };
+
+/// 工作台多端点草稿快照、试跑与导入请求体上限（8 MiB，位于全局 10 MiB `RequestBodyLimitLayer` 之内）。
+const MAX_WORKBENCH_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -72,4 +76,5 @@ pub fn routes() -> Router<AppState> {
             "/upstream-connectors/artifacts",
             post(upstream_connector_handlers::create_artifact),
         )
+        .layer(DefaultBodyLimit::max(MAX_WORKBENCH_BODY_BYTES))
 }
