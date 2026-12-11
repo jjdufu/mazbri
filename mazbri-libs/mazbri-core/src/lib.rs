@@ -47,10 +47,6 @@ pub use channel_egress::{
     sanitize_auth_spec, sanitize_egress_auth, upsert_egress_in_channel_config,
     validate_channel_config_if_egress, validate_egress_spec, validate_invalidation_rules,
 };
-pub use json_path::{
-    PathSegment, build_object_skeleton, normalize_object_field_path, parse_object_field_path,
-    validate_object_field_path,
-};
 pub use circuit_breaker::{
     CIRCUIT_BREAKER_FAILURES, CIRCUIT_BREAKER_STATE, CIRCUIT_BREAKER_SUCCESS_RATE, CircuitBreaker,
     CircuitBreakerConfig, CircuitBreakerEvent, CircuitResult, CircuitState,
@@ -69,6 +65,10 @@ pub use crypto::supplier_secrets::{
 };
 pub use db::{connect_listener, create_lazy_pool, create_pool};
 pub use error::{CoreError, ErrorResponse, Result, error_codes};
+pub use json_path::{
+    PathSegment, build_object_skeleton, normalize_object_field_path, parse_object_field_path,
+    validate_object_field_path,
+};
 pub use log_writer_metrics::{LOGS_DROPPED_TOTAL, inc_logs_dropped, register_log_writer_metrics};
 pub use logging::{
     AccessBillingFields, AccessHttpFields, AccessLogEvent, AccessLogEventBuilder,

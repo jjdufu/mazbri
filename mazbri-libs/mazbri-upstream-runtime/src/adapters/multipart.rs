@@ -345,9 +345,9 @@ fn parse_data_uri<'a>(
         && candidate.contains('/')
         && !candidate.starts_with('/')
         && !candidate.ends_with('/')
-        && !candidate.chars().any(|c| {
-            c.is_control() || c.is_whitespace() || matches!(c, '"' | ';' | '\r' | '\n')
-        }))
+        && !candidate
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | ';' | '\r' | '\n')))
     .then_some(candidate);
     Ok((valid_mime, b64_body))
 }
@@ -451,11 +451,7 @@ fn resolve_filename(part: &MultipartPartSpec, payload: &Value) -> Result<String,
     Ok("file.bin".to_string())
 }
 
-fn resolve_mime(
-    part: &MultipartPartSpec,
-    data_uri_mime: Option<&str>,
-    decoded: &[u8],
-) -> String {
+fn resolve_mime(part: &MultipartPartSpec, data_uri_mime: Option<&str>, decoded: &[u8]) -> String {
     if let Some(ct) = part
         .content_type
         .as_deref()
@@ -556,9 +552,7 @@ mod tests {
     use super::*;
     use crate::engine::RuntimeEngine;
     use crate::ssrf::SsrfChecker;
-    use crate::types::{
-        ExecuteMode, ExecuteOptions, InvokeInput, can_passthrough_request_json,
-    };
+    use crate::types::{ExecuteMode, ExecuteOptions, InvokeInput, can_passthrough_request_json};
     use mazbri_core::{
         ADAPTER_HTTP_JSON, AUTH_AWS_SIGV4, AUTH_DIGEST, AUTH_GETTOKEN, AUTH_HAWK, AuthAwsSpec,
         AuthDigestSpec, AuthHawkSpec, AuthInjectSpec, AuthInvalidationSpec, AuthSpec, BodyEncoding,
@@ -677,7 +671,10 @@ mod tests {
             assert!(n > 0, "unexpected EOF while reading HTTP body");
             raw.extend_from_slice(&chunk[..n]);
         }
-        (header_str, raw[body_start..body_start + content_len].to_vec())
+        (
+            header_str,
+            raw[body_start..body_start + content_len].to_vec(),
+        )
     }
 
     fn find_header_ci(headers: &str, name: &str) -> Option<String> {
@@ -719,9 +716,30 @@ mod tests {
             "http://127.0.0.1",
             vec![
                 text_part("threshold", "threshold", true),
-                file_part("img_uri", "uri_file", Some("evil_name"), Some("fallback.png"), None, true),
-                file_part("img_dotdot", "jpg_file", Some("dotdot_name"), Some("def.jpg"), None, true),
-                file_part("img_slash", "bin_file", Some("slash_name"), None, None, true),
+                file_part(
+                    "img_uri",
+                    "uri_file",
+                    Some("evil_name"),
+                    Some("fallback.png"),
+                    None,
+                    true,
+                ),
+                file_part(
+                    "img_dotdot",
+                    "jpg_file",
+                    Some("dotdot_name"),
+                    Some("def.jpg"),
+                    None,
+                    true,
+                ),
+                file_part(
+                    "img_slash",
+                    "bin_file",
+                    Some("slash_name"),
+                    None,
+                    None,
+                    true,
+                ),
             ],
         );
         let payload = serde_json::json!({
@@ -898,7 +916,10 @@ mod tests {
             ))
             .await;
         assert!(!res.ok);
-        assert_eq!(res.biz_error.expect("biz").code, ERR_INVALID_MULTIPART_PAYLOAD);
+        assert_eq!(
+            res.biz_error.expect("biz").code,
+            ERR_INVALID_MULTIPART_PAYLOAD
+        );
         assert_eq!(res.internal_retries, 0);
         assert_eq!(token_hits.load(Ordering::SeqCst), 1);
     }
@@ -918,7 +939,11 @@ mod tests {
             let (mut s2, _) = listener.accept().await.unwrap();
             let (h2, b2) = read_full_http_request(&mut s2).await;
             let ct2 = find_header_ci(&h2, "content-type").unwrap_or_default();
-            assert!(find_header_ci(&h2, "authorization").unwrap_or_default().starts_with("Digest "));
+            assert!(
+                find_header_ci(&h2, "authorization")
+                    .unwrap_or_default()
+                    .starts_with("Digest ")
+            );
             let body = r#"{"ok":true}"#;
             let resp2 = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

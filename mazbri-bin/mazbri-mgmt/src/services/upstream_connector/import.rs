@@ -154,7 +154,10 @@ fn parse_curl_form_spec(
             "source_field".into(),
             serde_json::Value::String(source_field.clone()),
         );
-        part_obj.insert("kind".into(), serde_json::Value::String("file_base64".into()));
+        part_obj.insert(
+            "kind".into(),
+            serde_json::Value::String("file_base64".into()),
+        );
         if let Some(df) = default_filename {
             part_obj.insert("default_filename".into(), serde_json::Value::String(df));
         }
@@ -182,9 +185,7 @@ fn parse_curl_form_spec(
     }
 }
 
-fn parse_curl_url_parts(
-    url: &str,
-) -> Result<(String, String, HashMap<String, String>), ApiError> {
+fn parse_curl_url_parts(url: &str) -> Result<(String, String, HashMap<String, String>), ApiError> {
     if url.is_empty() {
         return Err(ApiError::validation("无法从 cURL 解析 URL"));
     }
@@ -458,7 +459,10 @@ pub(super) fn collect_postman_items(
             }
         }
         let mut ep_obj = serde_json::Map::new();
-        ep_obj.insert("id".into(), serde_json::json!(format!("ep-{}", out.len() + 1)));
+        ep_obj.insert(
+            "id".into(),
+            serde_json::json!(format!("ep-{}", out.len() + 1)),
+        );
         ep_obj.insert("name".into(), serde_json::Value::String(name));
         ep_obj.insert("method".into(), serde_json::Value::String(method));
         ep_obj.insert("path".into(), serde_json::Value::String(path));
@@ -1944,7 +1948,10 @@ mod tests {
         assert_eq!(parsed.body_encoding.as_deref(), Some("multipart"));
         assert_eq!(parsed.body_content_type.as_deref(), Some("json"));
         assert!(!parsed.headers.contains_key("Content-Type"));
-        assert_eq!(parsed.headers.get("X-API-Key").map(String::as_str), Some("k"));
+        assert_eq!(
+            parsed.headers.get("X-API-Key").map(String::as_str),
+            Some("k")
+        );
         assert_eq!(parsed.multipart_parts.len(), 3);
         assert_eq!(parsed.multipart_parts[0]["kind"], "text");
         assert_eq!(parsed.multipart_parts[1]["kind"], "text");

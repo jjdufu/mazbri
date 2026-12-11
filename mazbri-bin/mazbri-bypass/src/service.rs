@@ -788,8 +788,7 @@ fn invoke_failure(
 }
 
 const fn is_payload_too_large_code(code: &str) -> bool {
-    code.len() == "PAYLOAD_TOO_LARGE".len()
-        && code.eq_ignore_ascii_case("PAYLOAD_TOO_LARGE")
+    code.len() == "PAYLOAD_TOO_LARGE".len() && code.eq_ignore_ascii_case("PAYLOAD_TOO_LARGE")
 }
 
 fn effective_bypass_http_status(

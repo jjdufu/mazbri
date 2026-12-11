@@ -571,11 +571,13 @@ mod connector_probe_runtime_tests {
 
     #[test]
     fn connector_probe_default_body_limit_is_2_mib_and_toml_parses() {
-        assert_eq!(ConnectorProbeConfig::default().max_body_bytes, 2 * 1024 * 1024);
-        let parsed: ConnectorProbeConfig = toml::from_str(
-            "max_body_bytes = 2097152\n[runtime]\nws_handshake_timeout_secs = 10\n",
-        )
-        .expect("connector_probe toml");
+        assert_eq!(
+            ConnectorProbeConfig::default().max_body_bytes,
+            2 * 1024 * 1024
+        );
+        let parsed: ConnectorProbeConfig =
+            toml::from_str("max_body_bytes = 2097152\n[runtime]\nws_handshake_timeout_secs = 10\n")
+                .expect("connector_probe toml");
         assert_eq!(parsed.max_body_bytes, 2_097_152);
         assert_eq!(parsed.runtime.ws_handshake_timeout_secs, 10);
     }

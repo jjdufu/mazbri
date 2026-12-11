@@ -1071,9 +1071,11 @@ fn expand_json_value_leaves(value: &Value, env: &HashMap<String, String>) -> Val
                 Value::String(s.clone())
             }
         }
-        Value::Array(arr) => {
-            Value::Array(arr.iter().map(|v| expand_json_value_leaves(v, env)).collect())
-        }
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|v| expand_json_value_leaves(v, env))
+                .collect(),
+        ),
         Value::Object(map) => {
             let mut out = Map::with_capacity(map.len());
             for (k, v) in map {
@@ -2149,11 +2151,15 @@ mod tests {
         assert!(built.spec.crypto.is_none());
         assert_eq!(built.spec.request.multipart_parts.len(), 2);
         assert_eq!(
-            built.spec.request.multipart_parts[1].default_filename.as_deref(),
+            built.spec.request.multipart_parts[1]
+                .default_filename
+                .as_deref(),
             Some("portrait.jpg")
         );
         assert_eq!(
-            built.spec.request.multipart_parts[1].content_type.as_deref(),
+            built.spec.request.multipart_parts[1]
+                .content_type
+                .as_deref(),
             Some("image/jpeg")
         );
         assert_eq!(built.payload["filename"], "say \"hi\"\nline2.jpg");
