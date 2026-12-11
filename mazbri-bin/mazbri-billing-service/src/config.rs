@@ -48,8 +48,7 @@ impl ValidateConfig for BillingServiceConfig {
     fn validate(&self) -> Result<()> {
         self.worker.validate()?;
         self.cleanup.validate()?;
-        mazbri_billing::validate_clickhouse_table_ident(&self.reconcile.clickhouse_table)
-            .map_err(|e| anyhow::anyhow!(e))?;
+        self.reconcile.validate().map_err(|e| anyhow::anyhow!(e))?;
         Ok(())
     }
 }
