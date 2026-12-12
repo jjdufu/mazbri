@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T21:41:22Z",
-  "updated_at": "2026-12-12T14:48:04Z",
+  "updated_at": "2026-12-12T15:12:30Z",
   "files": {
     ".agents/skills/mz-rt-pr/SKILL.md": {
       "role": "index",
@@ -77,9 +77,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "44cb768a9f4dda1ea659f1f86cc8690ee1eb0625d40d8171b68b14228649d10b",
-      "size": 536633,
-      "normalized_sha256": "44cb768a9f4dda1ea659f1f86cc8690ee1eb0625d40d8171b68b14228649d10b"
+      "sha256": "9f4c701902390568d5633d48eba403c98ac3118a73748c250f3b101892878306",
+      "size": 536813,
+      "normalized_sha256": "9f4c701902390568d5633d48eba403c98ac3118a73748c250f3b101892878306"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -6246,9 +6246,9 @@
     },
     "mazbri-web/src/domains/upstream-supply/components/JsonPathHelper.tsx": {
       "role": "index",
-      "sha256": "f9ecd6ef4eef54a79ec6cab1baae3421ade35038ad5624d4dc0059000e09597d",
-      "size": 7643,
-      "normalized_sha256": "f9ecd6ef4eef54a79ec6cab1baae3421ade35038ad5624d4dc0059000e09597d"
+      "sha256": "0df077ca710d72978bbf776d197e6a720f6b043f5f14d2abeb95bbe284db5f20",
+      "size": 8015,
+      "normalized_sha256": "0df077ca710d72978bbf776d197e6a720f6b043f5f14d2abeb95bbe284db5f20"
     },
     "mazbri-web/src/domains/upstream-supply/components/JsonTemplateEditor.tsx": {
       "role": "index",
@@ -6342,9 +6342,9 @@
     },
     "mazbri-web/src/domains/workbench/editors/WorkbenchAuthPane.tsx": {
       "role": "index",
-      "sha256": "73939d861866dadb3b784c5e501cc5df3a787efa98dcbea2cc7726343736e91f",
-      "size": 56069,
-      "normalized_sha256": "73939d861866dadb3b784c5e501cc5df3a787efa98dcbea2cc7726343736e91f"
+      "sha256": "217c63aa1defcf6ba1f44bb3bea6a25c58533ec755b8b66b85baf4be845061af",
+      "size": 57495,
+      "normalized_sha256": "217c63aa1defcf6ba1f44bb3bea6a25c58533ec755b8b66b85baf4be845061af"
     },
     "mazbri-web/src/domains/workbench/editors/WorkbenchBodyPane.tsx": {
       "role": "index",
@@ -6660,9 +6660,9 @@
     },
     "mazbri-web/src/domains/workbench/tree/EndpointTreePanel.tsx": {
       "role": "index",
-      "sha256": "303bf97f522f5a1b6f93c8c7d24a897dec02f2c69f57cd80c678f078108f13dc",
-      "size": 23090,
-      "normalized_sha256": "303bf97f522f5a1b6f93c8c7d24a897dec02f2c69f57cd80c678f078108f13dc"
+      "sha256": "2afa4258ebe8b7236d037451fc69fb84fa76e06b5ef249cf9c04228864c71304",
+      "size": 28245,
+      "normalized_sha256": "2afa4258ebe8b7236d037451fc69fb84fa76e06b5ef249cf9c04228864c71304"
     },
     "mazbri-web/src/domains/workbench/tree/index.ts": {
       "role": "index",
