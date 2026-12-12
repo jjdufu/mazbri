@@ -6,6 +6,7 @@ import { showErrorToast, showWarningToast } from "@/utils/ui/message-guard";
 
 export interface JsonPathHelperProps {
   plain?: boolean;
+  embedded?: boolean;
   disabled?: boolean;
   seedJson?: string;
   onSelect: (path: string) => void;
@@ -116,6 +117,7 @@ function TreeNodeRow({
 
 export function JsonPathHelper({
   plain = false,
+  embedded = false,
   disabled = false,
   seedJson = "",
   onSelect,
@@ -178,12 +180,14 @@ export function JsonPathHelper({
           disabled={disabled}
           onClick={() => handleOpenChange(!open)}
           className={
-            plain
-              ? "inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:text-primary-hover disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
-              : "inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-primary-soft px-2 py-0.5 text-xs font-medium text-primary hover:bg-primary-soft-hover disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
+            embedded
+              ? "inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11px] font-medium text-primary hover:bg-primary-soft/75 hover:text-primary-hover disabled:opacity-45 disabled:pointer-events-none cursor-pointer transition-colors"
+              : plain
+                ? "inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:text-primary-hover disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
+                : "inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-primary-soft px-2 py-0.5 text-xs font-medium text-primary hover:bg-primary-soft-hover disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
           }
         >
-          <Compass className="h-3.5 w-3.5" />
+          <Compass className={embedded ? "h-3 w-3 shrink-0" : "h-3.5 w-3.5 shrink-0"} />
           <span>{t("supplier.jsonPath.trigger")}</span>
         </button>
       }

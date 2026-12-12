@@ -1,4 +1,4 @@
-import { useMemo, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   Check,
   ChevronDown,
@@ -67,10 +67,45 @@ export function EndpointTreePanel() {
     {},
   );
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [moveSubmenuOpen, setMoveSubmenuOpen] = useState(false);
+  const moveCloseTimerRef = useRef<number | null>(null);
   const [editing, setEditing] = useState<Editing>(null);
   const [dropTag, setDropTag] = useState<string | null>(null);
   // Empty groups only live in the UI until a session is moved in (groups are derived from endpoint tags).
   const [pendingGroups, setPendingGroups] = useState<string[]>([]);
+
+  const clearMoveCloseTimer = () => {
+    if (moveCloseTimerRef.current !== null) {
+      window.clearTimeout(moveCloseTimerRef.current);
+      moveCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearMoveCloseTimer(), []);
+
+  const closeMenu = () => {
+    clearMoveCloseTimer();
+    setMoveSubmenuOpen(false);
+    setOpenMenuId(null);
+  };
+
+  const openMoveSubmenu = () => {
+    clearMoveCloseTimer();
+    setMoveSubmenuOpen(true);
+  };
+
+  const closeMoveSubmenuNow = () => {
+    clearMoveCloseTimer();
+    setMoveSubmenuOpen(false);
+  };
+
+  const scheduleCloseMoveSubmenu = () => {
+    clearMoveCloseTimer();
+    moveCloseTimerRef.current = window.setTimeout(() => {
+      setMoveSubmenuOpen(false);
+      moveCloseTimerRef.current = null;
+    }, 120);
+  };
 
   const usedTags = useMemo(() => {
     const s = new Set<string>();
@@ -363,9 +398,13 @@ export function EndpointTreePanel() {
                             <div className="shrink-0">
                               <Popover
                                 open={menuOpen}
-                                onOpenChange={(next) =>
-                                  setOpenMenuId(next ? epKey : null)
-                                }
+                                onOpenChange={(next) => {
+                                  if (!next) closeMenu();
+                                  else {
+                                    closeMoveSubmenuNow();
+                                    setOpenMenuId(epKey);
+                                  }
+                                }}
                                 align="right"
                                 trigger={
                                   <button
@@ -375,7 +414,11 @@ export function EndpointTreePanel() {
                                     )}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setOpenMenuId(menuOpen ? null : epKey);
+                                      if (menuOpen) closeMenu();
+                                      else {
+                                        closeMoveSubmenuNow();
+                                        setOpenMenuId(epKey);
+                                      }
                                     }}
                                     className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-active-bg hover:text-foreground cursor-pointer"
                                   >
@@ -386,9 +429,10 @@ export function EndpointTreePanel() {
                               >
                                 <button
                                   type="button"
+                                  onMouseEnter={closeMoveSubmenuNow}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setOpenMenuId(null);
+                                    closeMenu();
                                     setEditing({ kind: "session", index });
                                   }}
                                   className={MENU_ITEM}
@@ -398,9 +442,10 @@ export function EndpointTreePanel() {
                                 </button>
                                 <button
                                   type="button"
+                                  onMouseEnter={closeMoveSubmenuNow}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setOpenMenuId(null);
+                                    closeMenu();
                                     duplicateEndpoint(index);
                                   }}
                                   className={MENU_ITEM}
@@ -410,9 +455,10 @@ export function EndpointTreePanel() {
                                 </button>
                                 <button
                                   type="button"
+                                  onMouseEnter={closeMoveSubmenuNow}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setOpenMenuId(null);
+                                    closeMenu();
                                     toggleEndpointGate(index);
                                   }}
                                   className={MENU_ITEM}
@@ -421,51 +467,112 @@ export function EndpointTreePanel() {
                                   <span>{t("upstreamConnector.gateShort")}</span>
                                 </button>
 
-                                <div className="my-1 h-px bg-border" />
-                                <div className="flex items-center gap-2 px-2 pt-0.5 pb-1 text-[11px] text-muted-foreground">
-                                  <FolderInput className="h-3.5 w-3.5" />
-                                  <span>{t("upstreamConnector.moveTo")}</span>
-                                </div>
-                                {allTags.map((tag) => (
+                                <div
+                                  className="relative"
+                                  onMouseEnter={openMoveSubmenu}
+                                  onMouseLeave={scheduleCloseMoveSubmenu}
+                                >
                                   <button
-                                    key={tag || "__default__"}
                                     type="button"
+                                    aria-haspopup="menu"
+                                    aria-expanded={moveSubmenuOpen}
+                                    data-testid="wb-session-move-trigger"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setOpenMenuId(null);
-                                      if (tag !== currentTag) moveToGroup(index, tag);
+                                      clearMoveCloseTimer();
+                                      setMoveSubmenuOpen((v) => !v);
                                     }}
-                                    className={cn(MENU_ITEM, "pl-7")}
-                                  >
-                                    <span className="min-w-0 flex-1 truncate">
-                                      {groupLabel(tag)}
-                                    </span>
-                                    {tag === currentTag && (
-                                      <Check className="h-3.5 w-3.5 text-primary" />
+                                    onKeyDown={(e) => {
+                                      if (e.key === "ArrowRight") {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        openMoveSubmenu();
+                                      } else if (e.key === "ArrowLeft") {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        closeMoveSubmenuNow();
+                                      }
+                                    }}
+                                    className={cn(
+                                      MENU_ITEM,
+                                      "justify-between",
+                                      moveSubmenuOpen && "bg-hover-bg",
                                     )}
+                                  >
+                                    <span className="inline-flex items-center gap-2">
+                                      <FolderInput className="h-3.5 w-3.5 text-muted-foreground" />
+                                      <span>{t("upstreamConnector.moveTo")}</span>
+                                    </span>
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                   </button>
-                                ))}
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setOpenMenuId(null);
-                                    setEditing({ kind: "newGroup", moveIndex: index });
-                                  }}
-                                  className={cn(MENU_ITEM, "pl-7 text-muted-foreground")}
-                                >
-                                  <FolderPlus className="h-3.5 w-3.5" />
-                                  <span>{t("upstreamConnector.newGroup")}</span>
-                                </button>
+
+                                  {moveSubmenuOpen && (
+                                    <div
+                                      role="menu"
+                                      data-testid="wb-session-move-submenu"
+                                      onMouseEnter={openMoveSubmenu}
+                                      onMouseLeave={scheduleCloseMoveSubmenu}
+                                      className="absolute left-full -top-1 z-[70] pl-2.5"
+                                    >
+                                      <div className="min-w-[148px] max-w-[220px] max-h-60 overflow-y-auto rounded-lg border mazbri-glass-popover p-1 space-y-0.5 text-card-foreground">
+                                        {allTags.map((tag) => (
+                                          <button
+                                            key={tag || "__default__"}
+                                            type="button"
+                                            role="menuitem"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              closeMenu();
+                                              if (tag !== currentTag) {
+                                                moveToGroup(index, tag);
+                                              }
+                                            }}
+                                            className={MENU_ITEM}
+                                          >
+                                            <span className="min-w-0 flex-1 truncate text-left">
+                                              {groupLabel(tag)}
+                                            </span>
+                                            {tag === currentTag && (
+                                              <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
+                                            )}
+                                          </button>
+                                        ))}
+                                        <div className="my-1 h-px bg-border" />
+                                        <button
+                                          type="button"
+                                          role="menuitem"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            closeMenu();
+                                            setEditing({
+                                              kind: "newGroup",
+                                              moveIndex: index,
+                                            });
+                                          }}
+                                          className={cn(
+                                            MENU_ITEM,
+                                            "text-muted-foreground",
+                                          )}
+                                        >
+                                          <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+                                          <span>
+                                            {t("upstreamConnector.newGroup")}
+                                          </span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
 
                                 {endpoints.length > 1 && (
                                   <>
                                     <div className="my-1 h-px bg-border" />
                                     <button
                                       type="button"
+                                      onMouseEnter={closeMoveSubmenuNow}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        setOpenMenuId(null);
+                                        closeMenu();
                                         deleteEndpoint(index);
                                       }}
                                       className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-danger-fg whitespace-nowrap hover:bg-danger-fg/10 cursor-pointer"

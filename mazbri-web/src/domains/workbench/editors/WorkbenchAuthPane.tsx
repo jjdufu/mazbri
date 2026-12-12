@@ -1083,15 +1083,22 @@ export function WorkbenchAuthPane({
               )}
 
               <WorkbenchFieldRow label={t("supplier.config.tokenJsonpath")}>
-                <div className="flex items-center gap-2">
-                  <Input
+                <div
+                  className={cn(
+                    "flex h-8 w-full min-w-0 items-center rounded-md border border-control-border bg-control-bg transition-[background-color,border-color,box-shadow,color] duration-150 hover:bg-control-hover hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
+                    disabled && "opacity-50",
+                  )}
+                >
+                  <input
+                    type="text"
                     value={flow.token_jsonpath}
                     disabled={disabled}
                     placeholder={
                       picker === "gettoken" ? "$.token" : "$.access_token"
                     }
                     aria-label={t("supplier.config.tokenJsonpath")}
-                    className="font-mono-tech"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 bg-transparent px-2.5 py-1 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground outline-none"
                     onChange={(e) => {
                       const val = e.target.value;
                       onUpdateFlow((prev) => ({
@@ -1100,28 +1107,37 @@ export function WorkbenchAuthPane({
                       }));
                     }}
                   />
-                  <JsonPathHelper
-                    plain
-                    disabled={disabled}
-                    seedJson={seedJson}
-                    onSelect={(path) =>
-                      onUpdateFlow((prev) => ({
-                        ...prev,
-                        token_jsonpath: path,
-                      }))
-                    }
-                  />
+                  <div className="flex shrink-0 items-center pr-1">
+                    <JsonPathHelper
+                      embedded
+                      disabled={disabled}
+                      seedJson={seedJson}
+                      onSelect={(path) =>
+                        onUpdateFlow((prev) => ({
+                          ...prev,
+                          token_jsonpath: path,
+                        }))
+                      }
+                    />
+                  </div>
                 </div>
               </WorkbenchFieldRow>
 
               <WorkbenchFieldRow label={t("supplier.config.expiryJsonpath")}>
-                <div className="flex items-center gap-2">
-                  <Input
+                <div
+                  className={cn(
+                    "flex h-8 w-full min-w-0 items-center rounded-md border border-control-border bg-control-bg transition-[background-color,border-color,box-shadow,color] duration-150 hover:bg-control-hover hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
+                    disabled && "opacity-50",
+                  )}
+                >
+                  <input
+                    type="text"
                     value={flow.expiry_jsonpath}
                     disabled={disabled}
                     placeholder="$.expires_in"
                     aria-label={t("supplier.config.expiryJsonpath")}
-                    className="font-mono-tech"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 bg-transparent px-2.5 py-1 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground outline-none"
                     onChange={(e) => {
                       const val = e.target.value;
                       onUpdateFlow((prev) => ({
@@ -1130,17 +1146,19 @@ export function WorkbenchAuthPane({
                       }));
                     }}
                   />
-                  <JsonPathHelper
-                    plain
-                    disabled={disabled}
-                    seedJson={seedJson}
-                    onSelect={(path) =>
-                      onUpdateFlow((prev) => ({
-                        ...prev,
-                        expiry_jsonpath: path,
-                      }))
-                    }
-                  />
+                  <div className="flex shrink-0 items-center pr-1">
+                    <JsonPathHelper
+                      embedded
+                      disabled={disabled}
+                      seedJson={seedJson}
+                      onSelect={(path) =>
+                        onUpdateFlow((prev) => ({
+                          ...prev,
+                          expiry_jsonpath: path,
+                        }))
+                      }
+                    />
+                  </div>
                 </div>
               </WorkbenchFieldRow>
 
