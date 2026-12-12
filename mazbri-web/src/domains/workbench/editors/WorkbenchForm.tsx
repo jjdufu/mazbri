@@ -95,17 +95,17 @@ export function WorkbenchFieldSection({
             type="button"
             onClick={toggle}
             aria-expanded={isOpen}
-            className="group -ml-[var(--wb-gutter)] inline-flex min-w-0 items-center gap-2 text-left text-xs font-semibold text-foreground cursor-pointer"
+            className="group inline-flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold text-foreground cursor-pointer"
           >
-            <span className="inline-flex h-4 w-[18px] shrink-0 items-center justify-center text-muted-foreground transition-colors group-hover:text-foreground">
+            <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+              {title}
+            </span>
+            <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-muted-foreground transition-colors group-hover:text-foreground">
               {isOpen ? (
                 <ChevronDown className="h-3.5 w-3.5" />
               ) : (
                 <ChevronRight className="h-3.5 w-3.5" />
               )}
-            </span>
-            <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-              {title}
             </span>
           </button>
         ) : (

@@ -141,20 +141,18 @@ export function WorkbenchAssertEditor({
                 onDrop={() => handleDrop(idx)}
                 onDragEnd={() => setDragIdx(null)}
                 className={cn(
-                  "group -ml-[var(--wb-gutter)] grid grid-cols-[18px_minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 rounded-md transition-colors",
+                  "group relative grid grid-cols-[minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 rounded-md transition-colors",
                   dragIdx === idx && "opacity-60",
                 )}
               >
-                <div className="flex items-center justify-center">
-                  {!tail && !disabled && (
-                    <span
-                      title={t("upstreamConnector.kvDrag")}
-                      className="inline-flex h-6 w-[18px] items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing"
-                    >
-                      <GripVertical className="h-3.5 w-3.5" />
-                    </span>
-                  )}
-                </div>
+                {!tail && !disabled && (
+                  <span
+                    title={t("upstreamConnector.kvDrag")}
+                    className="absolute -left-3 top-1/2 -translate-y-1/2 inline-flex h-6 w-3 items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing"
+                  >
+                    <GripVertical className="h-3 w-3" />
+                  </span>
+                )}
 
                 <Select
                   value={a.type || ""}

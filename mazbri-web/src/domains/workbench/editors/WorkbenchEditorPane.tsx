@@ -365,8 +365,7 @@ export function WorkbenchEditorPane({
         })}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto py-[var(--wb-pane-pad)] pr-[var(--wb-pane-pad)] pl-[calc(var(--wb-pane-pad)+var(--wb-gutter))]">
-        <div className="max-w-[var(--wb-form-max)]">
+      <div className="min-h-0 flex-1 overflow-y-auto p-[var(--wb-pane-pad)]">
         {reqTab === "params" && (
           <WorkbenchKvRows
             rows={queryRows}
@@ -501,7 +500,6 @@ export function WorkbenchEditorPane({
             onChangeEndpointTls={setEndpointTlsForm}
           />
         )}
-        </div>
       </div>
     </div>
   );
