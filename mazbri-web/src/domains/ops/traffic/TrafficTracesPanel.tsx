@@ -99,6 +99,8 @@ export function TrafficTracesPanel({
   const lastCatalogKeyRef = useRef("");
   const lastSilentTickRef = useRef(silentTick);
   const filterDropdownOpenRef = useRef(false);
+  const loadingRef = useRef(false);
+  loadingRef.current = loading;
 
   const clampedRange = useMemo(() => {
     const start = Math.max(timeRange.start, timeRange.end - MAX_SEARCH_SECONDS);
@@ -261,7 +263,7 @@ export function TrafficTracesPanel({
           }
         }
       } finally {
-        if (!silent && seq === seqRef.current) setLoading(false);
+        if (seq === seqRef.current) setLoading(false);
       }
     },
     [clampedRange.start, clampedRange.end, setSearchParams, t],
@@ -297,7 +299,7 @@ export function TrafficTracesPanel({
   useEffect(() => {
     if (silentTick === lastSilentTickRef.current) return;
     lastSilentTickRef.current = silentTick;
-    if (page > 1 || filterDropdownOpenRef.current) return;
+    if (loadingRef.current || page > 1 || filterDropdownOpenRef.current) return;
     const fresh = resolveRange(timeRange);
     const freshClamped = {
       start: Math.max(fresh.start, fresh.end - MAX_SEARCH_SECONDS),

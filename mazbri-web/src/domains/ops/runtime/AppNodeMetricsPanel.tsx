@@ -77,6 +77,8 @@ export function AppNodeMetricsPanel({
   const srvSeqRef = useRef(0);
   const lastHardKeyRef = useRef("");
   const lastSilentTickRef = useRef(silentTick);
+  const busyRef = useRef(false);
+  busyRef.current = redLoading || secondaryLoading;
   const [liveWindow, setLiveWindow] = useState(() => ({
     start: timeRange.start,
     end: timeRange.end,
@@ -119,6 +121,7 @@ export function AppNodeMetricsPanel({
       silentTick !== lastSilentTickRef.current;
     lastHardKeyRef.current = hardKey;
     lastSilentTickRef.current = silentTick;
+    if (isSilent && busyRef.current) return;
 
     const mine = ++srvSeqRef.current;
     const ctrl = new AbortController();
@@ -247,7 +250,7 @@ export function AppNodeMetricsPanel({
           ),
         );
       } finally {
-        if (!isSilent && mine === srvSeqRef.current && !ctrl.signal.aborted) {
+        if (mine === srvSeqRef.current && !ctrl.signal.aborted) {
           setRedLoading(false);
           setSecondaryLoading(false);
         }

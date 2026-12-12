@@ -93,6 +93,9 @@ export function BillingPipelinePanel({
   const seqRef = useRef(0);
   const lastHardKeyRef = useRef("");
   const lastSilentTickRef = useRef(silentTick);
+  const busyRef = useRef(false);
+  busyRef.current =
+    chartsLoading || funnelLoading || failuresLoading || deadLoading;
   const failurePageRef = useRef(failurePage);
   const deadPageRef = useRef(deadPage);
   const failurePageSizeRef = useRef(failurePageSize);
@@ -125,6 +128,7 @@ export function BillingPipelinePanel({
       silentTick !== lastSilentTickRef.current;
     lastHardKeyRef.current = hardKey;
     lastSilentTickRef.current = silentTick;
+    if (isSilent && busyRef.current) return;
 
     const mine = ++seqRef.current;
     const ctrl = new AbortController();
@@ -174,7 +178,7 @@ export function BillingPipelinePanel({
       })
       .catch(notifyLoadFailedOnce)
       .finally(() => {
-        if (!isSilent && mine === seqRef.current) setChartsLoading(false);
+        if (mine === seqRef.current) setChartsLoading(false);
       });
 
     fetchBillingFunnel(opsRange, ctrl.signal)
@@ -184,7 +188,7 @@ export function BillingPipelinePanel({
       })
       .catch(notifyLoadFailedOnce)
       .finally(() => {
-        if (!isSilent && mine === seqRef.current) setFunnelLoading(false);
+        if (mine === seqRef.current) setFunnelLoading(false);
       });
 
     const shouldRefreshFailures = !isSilent || failurePageRef.current === 1;
@@ -216,7 +220,7 @@ export function BillingPipelinePanel({
         })
         .catch(notifyLoadFailedOnce)
         .finally(() => {
-          if (!isSilent && mine === seqRef.current) {
+          if (mine === seqRef.current) {
             setFailuresLoading(false);
             setDeadLoading(false);
           }

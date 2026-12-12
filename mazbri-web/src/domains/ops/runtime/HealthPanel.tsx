@@ -169,6 +169,8 @@ export function HealthPanel({
   );
 
   const lastSilentTickRef = React.useRef(silentTick);
+  const loadingRef = React.useRef(false);
+  loadingRef.current = loading;
 
   const load = useCallback(
     async (silent = false) => {
@@ -185,7 +187,7 @@ export function HealthPanel({
           );
         }
       } finally {
-        if (!silent) setLoading(false);
+        setLoading(false);
       }
     },
     [t],
@@ -198,6 +200,7 @@ export function HealthPanel({
   useEffect(() => {
     if (silentTick === lastSilentTickRef.current) return;
     lastSilentTickRef.current = silentTick;
+    if (loadingRef.current) return;
     void load(true);
   }, [silentTick, load]);
 

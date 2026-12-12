@@ -165,7 +165,7 @@ export function AlertEventsPanel() {
         if (isRequestCancelled(error)) return;
         // http layer handles errors
       } finally {
-        if (!silent && isCurrent()) setLoading(false);
+        if (isCurrent()) setLoading(false);
       }
     },
     [
@@ -188,6 +188,7 @@ export function AlertEventsPanel() {
   useSilentPoll({
     interval: autoRefresh,
     paused:
+      loading ||
       page > 1 ||
       Boolean(selected) ||
       Boolean(silenceTarget) ||

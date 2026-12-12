@@ -65,6 +65,8 @@ export function InfraMetricsPanel({
   const seqRef = useRef(0);
   const lastHardKeyRef = useRef("");
   const lastSilentTickRef = useRef(silentTick);
+  const busyRef = useRef(false);
+  busyRef.current = loadingMetrics.size > 0;
   const [liveWindow, setLiveWindow] = useState(() => ({
     start: timeRange.start,
     end: timeRange.end,
@@ -83,6 +85,7 @@ export function InfraMetricsPanel({
       silentTick !== lastSilentTickRef.current;
     lastHardKeyRef.current = hardKey;
     lastSilentTickRef.current = silentTick;
+    if (isSilent && busyRef.current) return;
 
     const mine = ++seqRef.current;
     const ctrl = new AbortController();
@@ -108,6 +111,7 @@ export function InfraMetricsPanel({
           return next;
         });
         setLiveWindow({ start: fresh.start, end: fresh.end });
+        setLoadingMetrics((prev) => (prev.size ? new Set() : prev));
         return;
       }
       setSeriesMap({ ...accumulated });

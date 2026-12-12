@@ -302,6 +302,10 @@ export function CallMonitorPanel({
   const autoOpenedSeedRef = useRef(false);
   const filterDropdownOpenRef = useRef(false);
   const lastSilentTickRef = useRef(silentTick);
+  const loadingRef = useRef(false);
+  const histogramLoadingRef = useRef(false);
+  loadingRef.current = loading;
+  histogramLoadingRef.current = histogramLoading;
   const logReq = useAbortableRequest();
   const histReq = useAbortableRequest();
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
@@ -442,7 +446,7 @@ export function CallMonitorPanel({
           showErrorToast($t("ops.calls.histogram.loadFailed"));
         })
         .finally(() => {
-          if (!silent && histHandle.isCurrent()) setHistogramLoading(false);
+          if (histHandle.isCurrent()) setHistogramLoading(false);
         });
 
       const logsPromise = fetchLogs(
@@ -505,7 +509,7 @@ export function CallMonitorPanel({
           showErrorToast($t("common.table.fetchFailed"));
         })
         .finally(() => {
-          if (!silent && logHandle.isCurrent()) setLoading(false);
+          if (logHandle.isCurrent()) setLoading(false);
         });
 
       await Promise.all([histPromise, logsPromise]);
@@ -528,6 +532,8 @@ export function CallMonitorPanel({
     if (silentTick === lastSilentTickRef.current) return;
     lastSilentTickRef.current = silentTick;
     if (
+      loadingRef.current ||
+      histogramLoadingRef.current ||
       page > 1 ||
       expandedKeys.size > 0 ||
       currentDetail !== null ||

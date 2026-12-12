@@ -222,6 +222,8 @@ export function OverviewPage() {
   const abortRef = useRef<AbortController | null>(null);
   const staticLoadedRef = useRef(false);
   const lastSilentTickRef = useRef(silentTick);
+  const loadingRef = useRef(false);
+  loadingRef.current = loading;
   const drillRole = useMemo(
     () => ({ isAdmin, isBiz, isViewer }),
     [isAdmin, isBiz, isViewer],
@@ -293,7 +295,7 @@ export function OverviewPage() {
           error instanceof Error ? error.message : t("ops.overview.loadFailed"),
         );
       } finally {
-        if (!silent && mine === seqRef.current && !ctrl.signal.aborted) {
+        if (mine === seqRef.current && !ctrl.signal.aborted) {
           setLoading(false);
         }
       }
@@ -309,6 +311,7 @@ export function OverviewPage() {
   useEffect(() => {
     if (silentTick === lastSilentTickRef.current) return;
     lastSilentTickRef.current = silentTick;
+    if (loadingRef.current) return;
     void reload(false, true);
   }, [silentTick, reload]);
 
