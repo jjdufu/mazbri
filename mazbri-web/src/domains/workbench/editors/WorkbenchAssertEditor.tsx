@@ -97,7 +97,7 @@ export function WorkbenchAssertEditor({
 
   return (
     <div className="flex flex-col min-h-0">
-      <div className="flex items-center justify-between gap-2 min-h-8 px-1 pb-1.5 shrink-0">
+      <div className="flex items-center justify-between gap-2 min-h-8 pb-1.5 shrink-0">
         <span className="text-xs font-medium text-muted-foreground">
           {t("upstreamConnector.assertTab")}
         </span>
@@ -141,7 +141,7 @@ export function WorkbenchAssertEditor({
                 onDrop={() => handleDrop(idx)}
                 onDragEnd={() => setDragIdx(null)}
                 className={cn(
-                  "group grid grid-cols-[20px_minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 rounded-md transition-colors",
+                  "group -ml-[var(--wb-gutter)] grid grid-cols-[18px_minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 rounded-md transition-colors",
                   dragIdx === idx && "opacity-60",
                 )}
               >
@@ -149,7 +149,7 @@ export function WorkbenchAssertEditor({
                   {!tail && !disabled && (
                     <span
                       title={t("upstreamConnector.kvDrag")}
-                      className="inline-flex h-6 w-6 items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing"
+                      className="inline-flex h-6 w-[18px] items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing"
                     >
                       <GripVertical className="h-3.5 w-3.5" />
                     </span>

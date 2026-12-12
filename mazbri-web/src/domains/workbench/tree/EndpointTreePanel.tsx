@@ -6,17 +6,15 @@ import {
   Copy,
   FolderInput,
   FolderPlus,
+  FolderTree,
   Layers,
-  MoreHorizontal,
   MoreVertical,
   Pencil,
-  Plus,
-  Search,
   ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
-import { Input, Popover, cn } from "@/components/ui";
+import { Popover, cn } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import { canWriteUpstreamConnector } from "@/utils/ops/roles";
@@ -31,7 +29,11 @@ import {
   selectGateView,
   useWorkbenchStore,
 } from "../store";
-import { methodTextClasses } from "../layout/methodStyles";
+import {
+  WorkbenchPanelHeader,
+  WorkbenchPanelSearch,
+  methodTextClasses,
+} from "../layout";
 import { InlineRenameInput } from "../layout/InlineRenameInput";
 
 const DRAG_MIME = "application/x-mazbri-endpoint-index";
@@ -52,7 +54,6 @@ export function EndpointTreePanel() {
   const endpoints = useWorkbenchStore((s) => s.endpoints);
   const activeIndex = useWorkbenchStore(selectActiveEpIdx);
   const gate = useWorkbenchStore(selectGateView);
-  const addEndpoint = useWorkbenchStore((s) => s.addEndpoint);
   const updateEndpointAt = useWorkbenchStore((s) => s.updateEndpointAt);
   const switchEndpointByIndex = useWorkbenchStore(
     (s) => s.switchEndpointByIndex,
@@ -115,15 +116,6 @@ export function EndpointTreePanel() {
     setPendingGroups((prev) => prev.map((tag) => (tag === from ? to : tag)));
   };
 
-  const deleteGroup = (tag: string) => {
-    endpoints.forEach((ep, i) => {
-      if ((ep.tag || "").trim() === tag) {
-        updateEndpointAt(i, (cur) => ({ ...cur, tag: "" }));
-      }
-    });
-    setPendingGroups((prev) => prev.filter((g) => g !== tag));
-  };
-
   const createGroup = (name: string, moveIndex: number | null) => {
     if (!name) return;
     if (moveIndex !== null) moveToGroup(moveIndex, name);
@@ -165,29 +157,17 @@ export function EndpointTreePanel() {
 
   return (
     <div className="flex h-full w-full flex-col min-h-0 min-w-0 bg-transparent text-foreground">
-      <div className="flex shrink-0 items-center gap-1 px-2 py-1.5">
-        <div className="relative flex min-w-0 flex-1 items-center">
-          <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t("upstreamConnector.searchEndpoints")}
-            aria-label={t("upstreamConnector.searchEndpoints")}
-            className="h-7 pl-7 pr-6 text-xs"
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch("")}
-              aria-label={t("upstreamConnector.clearKv")}
-              className="absolute right-1 inline-flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-      </div>
+      <WorkbenchPanelHeader
+        icon={<FolderTree className="h-3.5 w-3.5" />}
+        title={t("upstreamConnector.sidebarEndpoints")}
+        count={endpoints.length}
+      />
+
+      <WorkbenchPanelSearch
+        value={search}
+        onChange={setSearch}
+        placeholder={t("upstreamConnector.searchEndpoints")}
+      />
 
       <div className="flex-1 min-h-0 overflow-y-auto px-1.5 pb-2">
         {groups.length === 0 ? (
@@ -198,8 +178,6 @@ export function EndpointTreePanel() {
           groups.map((group, groupIdx) => {
             const folderKey = group.tag || "__default__";
             const open = isFolderOpen(group.tag);
-            const groupMenuId = `group:${folderKey}`;
-            const groupMenuOpen = openMenuId === groupMenuId;
             const isDropTarget = dropTag === group.tag;
             const renamingGroup =
               editing?.kind === "group" && editing.tag === group.tag;
@@ -248,70 +226,22 @@ export function EndpointTreePanel() {
                   )}
                   {canWrite && !renamingGroup && (
                     <>
-                      <Popover
-                        open={groupMenuOpen}
-                        onOpenChange={(next) =>
-                          setOpenMenuId(next ? groupMenuId : null)
-                        }
-                        align="right"
-                        trigger={
-                          <button
-                            type="button"
-                            aria-label={t("upstreamConnector.sessionActions")}
-                            onClick={() =>
-                              setOpenMenuId(groupMenuOpen ? null : groupMenuId)
-                            }
-                            className={cn(
-                              "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-sidebar-muted hover:bg-sidebar-hover hover:text-foreground cursor-pointer transition-opacity",
-                              groupMenuOpen
-                                ? "opacity-100"
-                                : "opacity-0 group-hover/folder:opacity-100 focus-visible:opacity-100",
-                            )}
-                          >
-                            <MoreHorizontal className="h-3 w-3" />
-                          </button>
-                        }
-                        contentClassName="w-max min-w-[120px] max-w-[220px] p-1 space-y-0.5"
-                      >
+                      {group.items.length === 0 && group.tag && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setOpenMenuId(null);
-                            addEndpoint(group.tag);
-                          }}
-                          className={MENU_ITEM}
+                          onClick={() =>
+                            setPendingGroups((prev) =>
+                              prev.filter((g) => g !== group.tag),
+                            )
+                          }
+                          title={t("common.actions.delete")}
+                          aria-label={t("common.actions.delete")}
+                          data-testid="wb-tree-remove-empty-group"
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-sidebar-muted hover:bg-sidebar-hover hover:text-danger-fg cursor-pointer"
                         >
-                          <Plus className="h-3.5 w-3.5 text-muted-foreground" />
-                          <span>{t("upstreamConnector.newEndpoint")}</span>
+                          <X className="h-3 w-3" />
                         </button>
-                        {group.tag && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                setEditing({ kind: "group", tag: group.tag });
-                              }}
-                              className={MENU_ITEM}
-                            >
-                              <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
-                              <span>{t("upstreamConnector.rename")}</span>
-                            </button>
-                            <div className="my-1 h-px bg-border" />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                deleteGroup(group.tag);
-                              }}
-                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-danger-fg whitespace-nowrap hover:bg-danger-fg/10 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              <span>{t("upstreamConnector.deleteGroup")}</span>
-                            </button>
-                          </>
-                        )}
-                      </Popover>
+                      )}
                       {groupIdx === 0 && (
                         <button
                           type="button"
@@ -369,33 +299,31 @@ export function EndpointTreePanel() {
                           }}
                           data-testid={`wb-ep-item-${index}`}
                           className={cn(
-                            "group relative flex items-center gap-1.5 rounded-md pl-2 pr-1.5 py-1.5 text-xs transition-colors cursor-pointer select-none",
+                            "group relative flex h-8 items-center gap-1.5 rounded-md pl-2 pr-1 text-xs transition-colors cursor-pointer select-none",
                             isActive
-                              ? "bg-sidebar-active text-xblue font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.05)] dark:shadow-none before:absolute before:left-0.5 before:top-1.5 before:bottom-1.5 before:w-[2.5px] before:rounded-full before:bg-primary"
+                              ? "bg-sidebar-active text-xblue font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.05)] dark:shadow-none before:absolute before:left-0.5 before:top-2 before:bottom-2 before:w-[2.5px] before:rounded-full before:bg-primary"
                               : "text-sidebar-fg hover:bg-sidebar-hover",
                           )}
                         >
-                          <div className="flex w-8 shrink-0 flex-col items-start gap-0.5">
-                            <span
-                              className={cn(
-                                "font-mono-tech text-[10px] font-bold leading-none uppercase",
-                                methodTextClasses(ep.method),
-                              )}
-                            >
-                              {displayMethodBadge(ep.method)}
-                            </span>
-                            <span
-                              title={
-                                ep.gate === false
-                                  ? t("upstreamConnector.gateOffHint")
-                                  : t("upstreamConnector.gateOnHint")
-                              }
-                              className={cn(
-                                "h-1.5 w-1.5 rounded-full",
-                                gateDotClass(ep),
-                              )}
-                            />
-                          </div>
+                          <span
+                            title={
+                              ep.gate === false
+                                ? t("upstreamConnector.gateOffHint")
+                                : t("upstreamConnector.gateOnHint")
+                            }
+                            className={cn(
+                              "h-1.5 w-1.5 shrink-0 rounded-full",
+                              gateDotClass(ep),
+                            )}
+                          />
+                          <span
+                            className={cn(
+                              "w-9 shrink-0 font-mono-tech text-[10px] font-bold leading-none uppercase",
+                              methodTextClasses(ep.method),
+                            )}
+                          >
+                            {displayMethodBadge(ep.method)}
+                          </span>
 
                           <div className="min-w-0 flex-1">
                             {renaming ? (
@@ -429,20 +357,10 @@ export function EndpointTreePanel() {
                                 {ep.name || ep.path || `endpoint-${index + 1}`}
                               </div>
                             )}
-                            <div className="truncate font-mono-tech text-[10.5px] text-muted-foreground leading-tight mt-0.5">
-                              {ep.path || "/"}
-                            </div>
                           </div>
 
                           {canWrite && !renaming && (
-                            <div
-                              className={cn(
-                                "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",
-                                menuOpen
-                                  ? "opacity-100"
-                                  : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto",
-                              )}
-                            >
+                            <div className="shrink-0">
                               <Popover
                                 open={menuOpen}
                                 onOpenChange={(next) =>
@@ -459,7 +377,7 @@ export function EndpointTreePanel() {
                                       e.stopPropagation();
                                       setOpenMenuId(menuOpen ? null : epKey);
                                     }}
-                                    className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-sidebar-bg/90 text-muted-foreground hover:bg-active-bg hover:text-foreground cursor-pointer"
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-active-bg hover:text-foreground cursor-pointer"
                                   >
                                     <MoreVertical className="h-3.5 w-3.5" />
                                   </button>

@@ -395,18 +395,26 @@ export function WorkbenchKvRows({
           if (foldable) setUserFolded(!folded);
         }}
         className={cn(
-          "flex items-center justify-between gap-2 min-h-8 px-1 pb-1.5 shrink-0",
+          "flex items-center justify-between gap-2 min-h-8 pb-1.5 shrink-0",
           foldable && "cursor-pointer select-none",
           folded && "pb-0",
         )}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
-          {foldable &&
-            (folded ? (
-              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            ))}
+        <div
+          className={cn(
+            "flex items-center min-w-0",
+            foldable ? "-ml-[var(--wb-gutter)] gap-2" : "gap-1.5",
+          )}
+        >
+          {foldable && (
+            <span className="inline-flex h-4 w-[18px] shrink-0 items-center justify-center text-muted-foreground">
+              {folded ? (
+                <ChevronRight className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </span>
+          )}
           <span className="text-xs font-medium text-muted-foreground truncate">
             {title}
           </span>
@@ -472,18 +480,18 @@ export function WorkbenchKvRows({
         <div className="w-full space-y-2">
           <div
             className={cn(
-              "grid items-center gap-2 text-[11px] font-medium text-muted-foreground/85",
+              "-ml-[var(--wb-gutter)] grid items-center gap-2 text-[11px] font-medium text-muted-foreground/85",
               isKeys
                 ? "grid-cols-[18px_minmax(0,1fr)_28px_28px]"
                 : "grid-cols-[18px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_28px_28px]",
             )}
           >
             <span />
-            <span className="truncate px-0.5">{keyPh}</span>
+            <span className="truncate">{keyPh}</span>
             {!isKeys && (
               <>
-                <span className="truncate px-0.5">{valuePh}</span>
-                <span className="truncate px-0.5">{descPh}</span>
+                <span className="truncate">{valuePh}</span>
+                <span className="truncate">{descPh}</span>
               </>
             )}
             <span />
@@ -504,7 +512,7 @@ export function WorkbenchKvRows({
                 onDrop={() => handleDrop(idx)}
                 onDragEnd={() => setDragIdx(null)}
                 className={cn(
-                  "group grid items-center gap-2 rounded-md transition-colors",
+                  "group -ml-[var(--wb-gutter)] grid items-center gap-2 rounded-md transition-colors",
                   isKeys
                     ? "grid-cols-[18px_minmax(0,1fr)_28px_28px]"
                     : "grid-cols-[18px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_28px_28px]",
@@ -516,7 +524,7 @@ export function WorkbenchKvRows({
                   {!isTail && !disabled && (
                     <span
                       title={t("upstreamConnector.kvDrag")}
-                      className="inline-flex h-6 w-6 items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing"
+                      className="inline-flex h-6 w-[18px] items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing"
                     >
                       <GripVertical className="h-3.5 w-3.5" />
                     </span>
@@ -638,7 +646,7 @@ export function WorkbenchKvRows({
       ) : null}
 
       {!folded && dupKeys.length > 0 && (
-        <p className="mt-1.5 px-1 text-xs text-warning-fg">
+        <p className="mt-1.5 text-xs text-warning-fg">
           {t("upstreamConnector.kvDupWarn", { keys: dupKeys.join(", ") })}
         </p>
       )}

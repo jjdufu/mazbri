@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { Eye } from "lucide-react";
 import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 import { Button, Input, Select, type SelectOptionItem } from "@/components/ui";
@@ -10,6 +10,11 @@ import {
   type KvRow,
 } from "../engine/workbenchHelpers";
 import { CryptoProfileEditor } from "./CryptoProfileEditor";
+import {
+  WorkbenchFieldFull,
+  WorkbenchFieldRow,
+  WorkbenchFieldSection,
+} from "./WorkbenchForm";
 import { WorkbenchKvRows } from "./WorkbenchKvRows";
 
 export interface WorkbenchTransformPaneProps {
@@ -28,33 +33,6 @@ export interface WorkbenchTransformPaneProps {
   onCryptoProfileChange: (value: Record<string, unknown> | null) => void;
   onChangeGqlEnumRows: (rows: KvRow[]) => void;
   onTransformPreview?: () => void;
-}
-
-function SheetRow({
-  label,
-  alignTop = false,
-  children,
-}: {
-  label: string;
-  alignTop?: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <div
-      className={`grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] gap-2 px-1 py-1.5 ${
-        alignTop ? "items-start" : "items-center"
-      }`}
-    >
-      <span
-        className={`text-xs font-medium text-muted-foreground ${
-          alignTop ? "pt-1" : ""
-        }`}
-      >
-        {label}
-      </span>
-      <div className="min-w-0">{children}</div>
-    </div>
-  );
 }
 
 export function WorkbenchTransformPane({
@@ -128,27 +106,25 @@ export function WorkbenchTransformPane({
 
   return (
     <div className="flex flex-col gap-2.5">
-      {onTransformPreview && (
-        <div className="flex items-center justify-between gap-2 px-1">
-          <span className="text-xs font-medium text-muted-foreground">
-            {t("upstreamConnector.transformTab")}
-          </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            loading={running}
-            disabled={disabled || running}
-            onClick={onTransformPreview}
-          >
-            {!running && <Eye className="h-3.5 w-3.5" />}
-            {t("upstreamConnector.transformPreview")}
-          </Button>
-        </div>
-      )}
-
-      <div className="overflow-hidden">
-        <SheetRow label={t("upstreamConnector.adapter")}>
+      <WorkbenchFieldSection
+        title={t("upstreamConnector.transformTab")}
+        actions={
+          onTransformPreview ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={running}
+              disabled={disabled || running}
+              onClick={onTransformPreview}
+            >
+              {!running && <Eye className="h-3.5 w-3.5" />}
+              {t("upstreamConnector.transformPreview")}
+            </Button>
+          ) : undefined
+        }
+      >
+        <WorkbenchFieldRow label={t("upstreamConnector.adapter")}>
           <Select
             value={adapter}
             options={adapterOptions}
@@ -160,10 +136,10 @@ export function WorkbenchTransformPane({
               onUpdateEndpoint((ep) => ({ ...ep, adapter: nextAdapter }));
             }}
           />
-        </SheetRow>
+        </WorkbenchFieldRow>
 
         {adapter !== "http_json" && (
-          <SheetRow label={t("upstreamConnector.operation")}>
+          <WorkbenchFieldRow label={t("upstreamConnector.operation")}>
             <Input
               value={endpoint.operation || ""}
               disabled={disabled}
@@ -175,11 +151,11 @@ export function WorkbenchTransformPane({
                 onUpdateEndpoint((ep) => ({ ...ep, operation: val }));
               }}
             />
-          </SheetRow>
+          </WorkbenchFieldRow>
         )}
 
         {(adapter === "http_envelope" || adapter === "ws_unary") && (
-          <SheetRow label={t("upstreamConnector.wrap")}>
+          <WorkbenchFieldRow label={t("upstreamConnector.wrap")}>
             <Select
               value={endpoint.wrap || "method_biz_content"}
               options={wrapOptions}
@@ -191,13 +167,13 @@ export function WorkbenchTransformPane({
                 onUpdateEndpoint((ep) => ({ ...ep, wrap: val }));
               }}
             />
-          </SheetRow>
+          </WorkbenchFieldRow>
         )}
 
         {(adapter === "http_envelope" ||
           adapter === "http_json" ||
           adapter === "sign_form") && (
-          <SheetRow label={t("upstreamConnector.unwrap")}>
+          <WorkbenchFieldRow label={t("upstreamConnector.unwrap")}>
             <Input
               value={endpoint.unwrap || ""}
               disabled={disabled}
@@ -209,11 +185,11 @@ export function WorkbenchTransformPane({
                 onUpdateEndpoint((ep) => ({ ...ep, unwrap: val }));
               }}
             />
-          </SheetRow>
+          </WorkbenchFieldRow>
         )}
 
         {(adapter === "http_json" || adapter === "http_envelope") && (
-          <SheetRow label={t("upstreamConnector.egressContentType")}>
+          <WorkbenchFieldRow label={t("upstreamConnector.egressContentType")}>
             <Input
               value={isMultipart ? "" : endpoint.content_type || ""}
               disabled={disabled || isMultipart}
@@ -229,11 +205,11 @@ export function WorkbenchTransformPane({
                 onUpdateEndpoint((ep) => ({ ...ep, content_type: val }));
               }}
             />
-          </SheetRow>
+          </WorkbenchFieldRow>
         )}
 
         {adapter === "http_json" && (
-          <SheetRow label={t("upstreamConnector.egressBodyEncoding")}>
+          <WorkbenchFieldRow label={t("upstreamConnector.egressBodyEncoding")}>
             <Select
               value={resolvedBodyEncoding(endpoint)}
               options={encodingOptions}
@@ -242,10 +218,10 @@ export function WorkbenchTransformPane({
               className="w-full"
               onChange={(e) => onBodyEncodingChange(e.target.value)}
             />
-          </SheetRow>
+          </WorkbenchFieldRow>
         )}
 
-        <SheetRow label={t("upstreamConnector.cryptoSection")} alignTop>
+        <WorkbenchFieldRow label={t("upstreamConnector.cryptoSection")} alignTop>
           <CryptoProfileEditor
             value={isMultipart ? null : endpoint.crypto}
             onChange={onCryptoProfileChange}
@@ -253,21 +229,23 @@ export function WorkbenchTransformPane({
             canToggleInsecure={isSuperAdmin}
             credentialKeys={credentialKeys}
           />
-        </SheetRow>
-      </div>
+        </WorkbenchFieldRow>
+      </WorkbenchFieldSection>
 
       {adapter === "graphql" && (
-        <WorkbenchKvRows
-          rows={gqlEnumRows}
-          onChange={onChangeGqlEnumRows}
-          emptyCompact
-          title={t("upstreamConnector.graphqlEnumMap")}
-          addTitle={t("upstreamConnector.addQuery")}
-          clearTitle={t("upstreamConnector.clearKv")}
-          env={env}
-          disabled={disabled}
-          maskPreview={maskPreview}
-        />
+        <WorkbenchFieldFull>
+          <WorkbenchKvRows
+            rows={gqlEnumRows}
+            onChange={onChangeGqlEnumRows}
+            emptyCompact
+            title={t("upstreamConnector.graphqlEnumMap")}
+            addTitle={t("upstreamConnector.addQuery")}
+            clearTitle={t("upstreamConnector.clearKv")}
+            env={env}
+            disabled={disabled}
+            maskPreview={maskPreview}
+          />
+        </WorkbenchFieldFull>
       )}
     </div>
   );

@@ -1,7 +1,13 @@
 import { useMemo } from "react";
 import type React from "react";
-import { FolderTree, History, ShieldCheck } from "lucide-react";
-import { ResizableWorkspace, cn } from "@/components/ui";
+import {
+  ChevronsLeft,
+  ChevronsRight,
+  FolderTree,
+  History,
+  ShieldCheck,
+} from "lucide-react";
+import { IconButton, ResizableWorkspace, Tooltip, cn } from "@/components/ui";
 import { useT } from "@/locales";
 import {
   extractRunResponse,
@@ -9,7 +15,6 @@ import {
 } from "../engine/workbenchHelpers";
 import {
   selectActiveRuntime,
-  selectGateView,
   useWorkbenchStore,
   type SidebarPanelId,
 } from "../store";
@@ -41,9 +46,6 @@ export function WorkbenchShell({
   const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
   const responseCollapsed = useWorkbenchStore((s) => s.responseCollapsed);
   const activeRuntime = useWorkbenchStore(selectActiveRuntime);
-  const endpointsCount = useWorkbenchStore((s) => s.endpoints.length);
-  const runsCount = useWorkbenchStore((s) => s.runs.length);
-  const gate = useWorkbenchStore(selectGateView);
 
   const setSidebarPanel = useWorkbenchStore((s) => s.setSidebarPanel);
   const setSidebarCollapsed = useWorkbenchStore((s) => s.setSidebarCollapsed);
@@ -57,25 +59,21 @@ export function WorkbenchShell({
     id: Exclude<SidebarPanelId, "env">;
     icon: React.ReactNode;
     label: string;
-    badge: string;
   }> = [
     {
       id: "endpoints",
       icon: <FolderTree className="h-4 w-4" />,
       label: t("upstreamConnector.sidebarEndpoints"),
-      badge: endpointsCount ? String(endpointsCount) : "",
     },
     {
       id: "gate",
       icon: <ShieldCheck className="h-4 w-4" />,
       label: t("upstreamConnector.sidebarGate"),
-      badge: gate.total ? `${gate.ok}/${gate.total}` : "",
     },
     {
       id: "history",
       icon: <History className="h-4 w-4" />,
       label: t("upstreamConnector.sidebarHistory"),
-      badge: runsCount ? String(runsCount) : "",
     },
   ];
 
@@ -171,25 +169,35 @@ export function WorkbenchShell({
               data-testid={`wb-rail-${item.id}`}
               onClick={() => handleRailClick(item.id)}
               className={cn(
-                "inline-flex h-7 min-w-0 items-center justify-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors cursor-pointer",
+                "inline-flex h-7 min-w-0 items-center justify-center rounded-md px-1.5 text-[11px] font-medium transition-colors cursor-pointer",
                 active
-                  ? "bg-white/95 text-xblue font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.06)] dark:bg-white/[0.08] dark:shadow-none"
+                  ? "bg-sidebar-active text-xblue font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.06)] dark:shadow-none"
                   : "text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-fg",
               )}
             >
               <span className="shrink-0 [&>svg]:h-3.5 [&>svg]:w-3.5">
                 {item.icon}
               </span>
-              {item.badge && (
-                <span className="truncate font-mono-tech text-[10px] tabular-nums leading-none">
-                  {item.badge}
-                </span>
-              )}
             </button>
           );
         })}
       </nav>
       <div className="min-h-0 flex-1 overflow-hidden">{sidebarContent}</div>
+      <div className="flex h-8 shrink-0 items-center justify-end px-2">
+        <Tooltip
+          content={`${t("upstreamConnector.collapseSidebar")} (⌘B)`}
+          side="right"
+        >
+          <IconButton
+            size="sm"
+            onClick={() => setSidebarCollapsed(true)}
+            aria-label={t("upstreamConnector.collapseSidebar")}
+            data-testid="wb-sidebar-collapse"
+          >
+            <ChevronsLeft className="h-3.5 w-3.5" />
+          </IconButton>
+        </Tooltip>
+      </div>
     </div>
   );
 
@@ -203,7 +211,54 @@ export function WorkbenchShell({
       <main className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
         <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
           {sidebarCollapsed ? (
-            <div className="flex h-full w-full min-h-0 min-w-0 md:pl-1.5">
+            <div className="flex h-full w-full min-h-0 min-w-0">
+              <aside
+                data-testid="wb-sidebar-rail-collapsed"
+                className="flex h-full w-[52px] shrink-0 flex-col items-center justify-between bg-transparent px-1.5 py-2 select-none"
+              >
+                <nav
+                  aria-label={t("upstreamConnector.workbenchTitle")}
+                  className="flex flex-col items-center gap-1"
+                >
+                  {railItems.map((item) => {
+                    const active = effectivePanel === item.id;
+                    return (
+                      <Tooltip key={item.id} content={item.label} side="right">
+                        <button
+                          type="button"
+                          aria-label={item.label}
+                          aria-pressed={active}
+                          data-testid={`wb-rail-${item.id}`}
+                          onClick={() => handleRailClick(item.id)}
+                          className={cn(
+                            "inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors cursor-pointer",
+                            active
+                              ? "bg-sidebar-active text-xblue font-semibold"
+                              : "text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-fg",
+                          )}
+                        >
+                          <span className="shrink-0 [&>svg]:h-4 [&>svg]:w-4">
+                            {item.icon}
+                          </span>
+                        </button>
+                      </Tooltip>
+                    );
+                  })}
+                </nav>
+                <Tooltip
+                  content={`${t("upstreamConnector.expandSidebar")} (⌘B)`}
+                  side="right"
+                >
+                  <IconButton
+                    size="sm"
+                    onClick={() => setSidebarCollapsed(false)}
+                    aria-label={t("upstreamConnector.expandSidebar")}
+                    data-testid="wb-sidebar-expand"
+                  >
+                    <ChevronsRight className="h-3.5 w-3.5" />
+                  </IconButton>
+                </Tooltip>
+              </aside>
               {mainWorkspace}
             </div>
           ) : (

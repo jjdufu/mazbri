@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Upload, Wand2 } from "lucide-react";
 import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 import {
@@ -32,6 +32,11 @@ import {
   type BodyContentType,
   type KvRow,
 } from "../engine/workbenchHelpers";
+import {
+  WorkbenchFieldFull,
+  WorkbenchFieldRow,
+  WorkbenchFieldSection,
+} from "./WorkbenchForm";
 import { WorkbenchKvRows } from "./WorkbenchKvRows";
 import { WorkbenchMultipartPane } from "./WorkbenchMultipartPane";
 
@@ -47,21 +52,6 @@ export interface WorkbenchBodyPaneProps {
   ) => void;
   onChangeGqlVarRows: (rows: KvRow[]) => void;
   onUploadArtifact: (file: File) => void;
-}
-
-function FieldRow({
-  label,
-  children,
-}: {
-  label: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] items-center gap-2 px-3 py-1.5">
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      <div className="min-w-0">{children}</div>
-    </div>
-  );
 }
 
 function getHeaderValue(ep: ConnectorEndpoint, name: string): string {
@@ -355,90 +345,87 @@ export function WorkbenchBodyPane({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-muted-foreground">
-            {t("upstreamConnector.bodyContentType")}
-          </span>
+      <WorkbenchFieldRow label={t("upstreamConnector.bodyContentType")}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Select
             value={contentType}
             options={contentTypeOptions}
             disabled={disabled}
             aria-label={t("upstreamConnector.bodyContentType")}
             onChange={(e) => handleContentTypeChange(e.target.value)}
-            className="w-36"
+            className="w-full max-w-xs"
           />
-        </div>
 
-        {isMultipartEncoding ? (
-          <div className="flex items-center gap-2">
-            <div className="inline-flex items-center rounded-md border border-control-border bg-muted/45 p-0.5">
-              <button
-                type="button"
-                onClick={() => setMultipartView("parts")}
-                className={cn(
-                  "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
-                  multipartView === "parts"
-                    ? "bg-card text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {t("upstreamConnector.multipartViewTable")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setMultipartView("json")}
-                className={cn(
-                  "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
-                  multipartView === "json"
-                    ? "bg-card text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {t("upstreamConnector.multipartViewJson")}
-              </button>
+          {isMultipartEncoding ? (
+            <div className="flex items-center gap-2">
+              <div className="inline-flex items-center rounded-md border border-control-border bg-muted/45 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setMultipartView("parts")}
+                  className={cn(
+                    "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                    multipartView === "parts"
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("upstreamConnector.multipartViewTable")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMultipartView("json")}
+                  className={cn(
+                    "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                    multipartView === "json"
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("upstreamConnector.multipartViewJson")}
+                </button>
+              </div>
+              {multipartView === "parts" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    disabled ||
+                    (Array.isArray(endpoint.multipart_parts) &&
+                      endpoint.multipart_parts.length >= MAX_MULTIPART_PARTS)
+                  }
+                  onClick={handleAddMultipartPart}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {t("upstreamConnector.multipartAddPart")}
+                </Button>
+              )}
             </div>
-            {multipartView === "parts" && (
+          ) : (
+            contentType === "json" &&
+            !isFormEncoding &&
+            !isSoapXmlBody && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={
-                  disabled ||
-                  (Array.isArray(endpoint.multipart_parts) &&
-                    endpoint.multipart_parts.length >= MAX_MULTIPART_PARTS)
-                }
-                onClick={handleAddMultipartPart}
+                disabled={disabled || !editorText.trim()}
+                onClick={handleFormatJson}
               >
-                <Plus className="h-3.5 w-3.5" />
-                {t("upstreamConnector.multipartAddPart")}
+                <Wand2 className="h-3.5 w-3.5" />
+                {t("supplier.jsonTemplate.formatJson")}
               </Button>
-            )}
-          </div>
-        ) : (
-          contentType === "json" &&
-          !isFormEncoding &&
-          !isSoapXmlBody && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={disabled || !editorText.trim()}
-              onClick={handleFormatJson}
-            >
-              <Wand2 className="h-3.5 w-3.5" />
-              {t("supplier.jsonTemplate.formatJson")}
-            </Button>
-          )
-        )}
-      </div>
+            )
+          )}
+        </div>
+      </WorkbenchFieldRow>
 
       {contentType === "none" ? (
-        <div className="flex min-h-[120px] flex-1 items-center justify-center px-4 py-8 text-center text-xs text-muted-foreground">
+        <div className="flex min-h-[120px] flex-1 items-center justify-center py-8 text-center text-xs text-muted-foreground">
           {t("upstreamConnector.bodyNoneEmpty")}
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <WorkbenchFieldFull className="flex flex-col gap-2">
           {jsonCoerceFailed && (
             <div className="rounded-md border border-danger-fg/35 bg-danger-fg/10 px-3 py-1.5 text-xs text-danger-fg">
               {t("upstreamConnector.bodyNeedsJsonObject")}
@@ -473,7 +460,7 @@ export function WorkbenchBodyPane({
               placeholder={isSoapXmlBody ? "<Envelope />" : "{}"}
             />
           )}
-        </div>
+        </WorkbenchFieldFull>
       )}
 
       {missingFields.length > 0 && (
@@ -493,11 +480,11 @@ export function WorkbenchBodyPane({
       )}
 
       {adapterKind === "graphql" && (
-        <div className="overflow-hidden rounded-lg bg-muted/20">
-          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
-            {t("upstreamConnector.adapterParamsSection")}
-          </div>
-          <div className="p-3 space-y-3">
+        <WorkbenchFieldSection
+          title={t("upstreamConnector.adapterParamsSection")}
+          className="gap-2"
+        >
+          <WorkbenchFieldFull>
             <CodeEditor
               value={gqlDocument}
               onChange={(val) =>
@@ -512,27 +499,27 @@ export function WorkbenchBodyPane({
               minHeight={160}
               placeholder="query { }"
             />
-            <div>
-              <FieldRow label={t("upstreamConnector.graphqlOperationName")}>
-                <Input
-                  value={gqlOperation}
-                  disabled={disabled}
-                  placeholder="GetOrder"
-                  aria-label={t("upstreamConnector.graphqlOperationName")}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    onUpdateEndpoint((ep) => {
-                      const next = ensureEndpointAdapterFields({ ...ep });
-                      next.graphql = {
-                        ...(next.graphql || {}),
-                        operation_name: val,
-                      };
-                      return next;
-                    });
-                  }}
-                />
-              </FieldRow>
-            </div>
+          </WorkbenchFieldFull>
+          <WorkbenchFieldRow label={t("upstreamConnector.graphqlOperationName")}>
+            <Input
+              value={gqlOperation}
+              disabled={disabled}
+              placeholder="GetOrder"
+              aria-label={t("upstreamConnector.graphqlOperationName")}
+              onChange={(e) => {
+                const val = e.target.value;
+                onUpdateEndpoint((ep) => {
+                  const next = ensureEndpointAdapterFields({ ...ep });
+                  next.graphql = {
+                    ...(next.graphql || {}),
+                    operation_name: val,
+                  };
+                  return next;
+                });
+              }}
+            />
+          </WorkbenchFieldRow>
+          <WorkbenchFieldFull>
             <WorkbenchKvRows
               rows={gqlVarRows}
               onChange={onChangeGqlVarRows}
@@ -543,61 +530,57 @@ export function WorkbenchBodyPane({
               disabled={disabled}
               maskPreview={maskPreview}
             />
-          </div>
-        </div>
+          </WorkbenchFieldFull>
+        </WorkbenchFieldSection>
       )}
 
       {adapterKind === "job_poll" && (
-        <div className="overflow-hidden rounded-lg bg-muted/20">
-          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
-            {t("upstreamConnector.adapterParamsSection")}
-          </div>
-          <div className="px-3 pt-2.5">
+        <WorkbenchFieldSection
+          title={t("upstreamConnector.adapterParamsSection")}
+        >
+          <WorkbenchFieldFull className="py-1.5">
             <div className="rounded-md border border-danger-fg/35 bg-danger-fg/8 px-2.5 py-1.5 text-xs text-danger-fg">
               {t("upstreamConnector.jobPollAsyncHint")}
             </div>
-          </div>
-          <div className="mt-1">
-            <FieldRow label={t("upstreamConnector.jobSubmitPath")}>
-              <Input
-                value={jobField("submit_path")}
-                disabled={disabled}
-                placeholder={endpoint.path || "/"}
-                aria-label={t("upstreamConnector.jobSubmitPath")}
-                className="font-mono-tech"
-                onChange={(e) => setJobField("submit_path", e.target.value)}
-              />
-            </FieldRow>
-            <FieldRow label={t("upstreamConnector.jobQueryPath")}>
-              <Input
-                value={jobField("query_path")}
-                disabled={disabled}
-                placeholder="/jobs/{job_id}"
-                aria-label={t("upstreamConnector.jobQueryPath")}
-                className="font-mono-tech"
-                onChange={(e) => setJobField("query_path", e.target.value)}
-              />
-            </FieldRow>
-            <FieldRow label={t("upstreamConnector.jobIdPath")}>
-              <Input
-                value={jobField("job_id_jsonpath")}
-                disabled={disabled}
-                placeholder="$.job_id"
-                aria-label={t("upstreamConnector.jobIdPath")}
-                className="font-mono-tech"
-                onChange={(e) => setJobField("job_id_jsonpath", e.target.value)}
-              />
-            </FieldRow>
-          </div>
-        </div>
+          </WorkbenchFieldFull>
+          <WorkbenchFieldRow label={t("upstreamConnector.jobSubmitPath")}>
+            <Input
+              value={jobField("submit_path")}
+              disabled={disabled}
+              placeholder={endpoint.path || "/"}
+              aria-label={t("upstreamConnector.jobSubmitPath")}
+              className="font-mono-tech"
+              onChange={(e) => setJobField("submit_path", e.target.value)}
+            />
+          </WorkbenchFieldRow>
+          <WorkbenchFieldRow label={t("upstreamConnector.jobQueryPath")}>
+            <Input
+              value={jobField("query_path")}
+              disabled={disabled}
+              placeholder="/jobs/{job_id}"
+              aria-label={t("upstreamConnector.jobQueryPath")}
+              className="font-mono-tech"
+              onChange={(e) => setJobField("query_path", e.target.value)}
+            />
+          </WorkbenchFieldRow>
+          <WorkbenchFieldRow label={t("upstreamConnector.jobIdPath")}>
+            <Input
+              value={jobField("job_id_jsonpath")}
+              disabled={disabled}
+              placeholder="$.job_id"
+              aria-label={t("upstreamConnector.jobIdPath")}
+              className="font-mono-tech"
+              onChange={(e) => setJobField("job_id_jsonpath", e.target.value)}
+            />
+          </WorkbenchFieldRow>
+        </WorkbenchFieldSection>
       )}
 
       {adapterKind === "grpc" && (
-        <div className="overflow-hidden rounded-lg bg-muted/20">
-          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
-            {t("upstreamConnector.adapterParamsSection")}
-          </div>
-          <FieldRow label={t("upstreamConnector.artifactId")}>
+        <WorkbenchFieldSection
+          title={t("upstreamConnector.adapterParamsSection")}
+        >
+          <WorkbenchFieldRow label={t("upstreamConnector.artifactId")}>
             <div className="flex items-center gap-2">
               <Input
                 value={endpoint.artifact_id || ""}
@@ -634,16 +617,15 @@ export function WorkbenchBodyPane({
                 }}
               />
             </div>
-          </FieldRow>
-        </div>
+          </WorkbenchFieldRow>
+        </WorkbenchFieldSection>
       )}
 
       {adapterKind === "http_envelope" && (
-        <div className="overflow-hidden rounded-lg bg-muted/20">
-          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
-            {t("upstreamConnector.adapterParamsSection")}
-          </div>
-          <FieldRow label={t("upstreamConnector.operation")}>
+        <WorkbenchFieldSection
+          title={t("upstreamConnector.adapterParamsSection")}
+        >
+          <WorkbenchFieldRow label={t("upstreamConnector.operation")}>
             <Input
               value={endpoint.operation || ""}
               disabled={disabled}
@@ -655,8 +637,8 @@ export function WorkbenchBodyPane({
                 onUpdateEndpoint((ep) => ({ ...ep, operation: val }));
               }}
             />
-          </FieldRow>
-          <FieldRow label={t("upstreamConnector.wrap")}>
+          </WorkbenchFieldRow>
+          <WorkbenchFieldRow label={t("upstreamConnector.wrap")}>
             <Select
               value={endpoint.wrap || "method_biz_content"}
               options={wrapOptions}
@@ -668,8 +650,8 @@ export function WorkbenchBodyPane({
                 onUpdateEndpoint((ep) => ({ ...ep, wrap: val }));
               }}
             />
-          </FieldRow>
-          <FieldRow label={t("upstreamConnector.unwrap")}>
+          </WorkbenchFieldRow>
+          <WorkbenchFieldRow label={t("upstreamConnector.unwrap")}>
             <Input
               value={endpoint.unwrap || ""}
               disabled={disabled}
@@ -681,17 +663,20 @@ export function WorkbenchBodyPane({
                 onUpdateEndpoint((ep) => ({ ...ep, unwrap: val }));
               }}
             />
-          </FieldRow>
-        </div>
+          </WorkbenchFieldRow>
+        </WorkbenchFieldSection>
       )}
 
       {adapterKind === "jsonrpc" && (
-        <div className="overflow-hidden rounded-lg bg-muted/20 pb-1.5">
-          <div className="flex items-center gap-1.5 bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
-            <span>{t("upstreamConnector.adapterParamsSection")}</span>
-            <InfoHint content={t("upstreamConnector.jsonrpcIdHint")} />
-          </div>
-          <FieldRow label={t("upstreamConnector.jsonrpcMethod")}>
+        <WorkbenchFieldSection
+          title={
+            <>
+              <span>{t("upstreamConnector.adapterParamsSection")}</span>
+              <InfoHint content={t("upstreamConnector.jsonrpcIdHint")} />
+            </>
+          }
+        >
+          <WorkbenchFieldRow label={t("upstreamConnector.jsonrpcMethod")}>
             <Input
               value={endpoint.operation || ""}
               disabled={disabled}
@@ -703,16 +688,15 @@ export function WorkbenchBodyPane({
                 onUpdateEndpoint((ep) => ({ ...ep, operation: val }));
               }}
             />
-          </FieldRow>
-        </div>
+          </WorkbenchFieldRow>
+        </WorkbenchFieldSection>
       )}
 
       {adapterKind === "soap_xml" && (
-        <div className="overflow-hidden rounded-lg bg-muted/20">
-          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
-            {t("upstreamConnector.adapterParamsSection")}
-          </div>
-          <FieldRow label={t("upstreamConnector.soapOperation")}>
+        <WorkbenchFieldSection
+          title={t("upstreamConnector.adapterParamsSection")}
+        >
+          <WorkbenchFieldRow label={t("upstreamConnector.soapOperation")}>
             <Input
               value={endpoint.operation || ""}
               disabled={disabled}
@@ -726,8 +710,8 @@ export function WorkbenchBodyPane({
                 );
               }}
             />
-          </FieldRow>
-          <FieldRow label={t("upstreamConnector.soapAction")}>
+          </WorkbenchFieldRow>
+          <WorkbenchFieldRow label={t("upstreamConnector.soapAction")}>
             <Input
               value={soapAction}
               disabled={disabled}
@@ -741,8 +725,8 @@ export function WorkbenchBodyPane({
                 );
               }}
             />
-          </FieldRow>
-          <div className="px-3 py-2">
+          </WorkbenchFieldRow>
+          <WorkbenchFieldFull className="py-1.5">
             <WorkbenchKvRows
               rows={soapFieldMapRows}
               onChange={handleSoapFieldMapChange}
@@ -753,8 +737,8 @@ export function WorkbenchBodyPane({
               disabled={disabled}
               maskPreview={maskPreview}
             />
-          </div>
-          <FieldRow label={t("upstreamConnector.soapNumberFields")}>
+          </WorkbenchFieldFull>
+          <WorkbenchFieldRow label={t("upstreamConnector.soapNumberFields")}>
             <Input
               value={soapNumberFieldsText}
               disabled={disabled}
@@ -773,16 +757,15 @@ export function WorkbenchBodyPane({
                 });
               }}
             />
-          </FieldRow>
-        </div>
+          </WorkbenchFieldRow>
+        </WorkbenchFieldSection>
       )}
 
       {adapterKind === "ws_unary" && (
-        <div className="overflow-hidden rounded-lg bg-muted/20">
-          <div className="bg-muted/35 px-3 py-2 text-xs font-semibold text-muted-foreground">
-            {t("upstreamConnector.adapterParamsSection")}
-          </div>
-          <FieldRow label={t("upstreamConnector.operation")}>
+        <WorkbenchFieldSection
+          title={t("upstreamConnector.adapterParamsSection")}
+        >
+          <WorkbenchFieldRow label={t("upstreamConnector.operation")}>
             <Input
               value={endpoint.operation || ""}
               disabled={disabled}
@@ -794,8 +777,8 @@ export function WorkbenchBodyPane({
                 onUpdateEndpoint((ep) => ({ ...ep, operation: val }));
               }}
             />
-          </FieldRow>
-          <FieldRow label={t("upstreamConnector.wsPath")}>
+          </WorkbenchFieldRow>
+          <WorkbenchFieldRow label={t("upstreamConnector.wsPath")}>
             <Input
               value={wsPath}
               disabled={disabled}
@@ -811,8 +794,8 @@ export function WorkbenchBodyPane({
                 });
               }}
             />
-          </FieldRow>
-          <FieldRow label={t("upstreamConnector.wrap")}>
+          </WorkbenchFieldRow>
+          <WorkbenchFieldRow label={t("upstreamConnector.wrap")}>
             <Select
               value={endpoint.wrap || "none"}
               options={wrapOptions}
@@ -824,8 +807,8 @@ export function WorkbenchBodyPane({
                 onUpdateEndpoint((ep) => ({ ...ep, wrap: val }));
               }}
             />
-          </FieldRow>
-          <FieldRow
+          </WorkbenchFieldRow>
+          <WorkbenchFieldRow
             label={
               <span className="inline-flex items-center gap-1">
                 <span>{t("upstreamConnector.wsAuthIn")}</span>
@@ -853,8 +836,8 @@ export function WorkbenchBodyPane({
                 });
               }}
             />
-          </FieldRow>
-        </div>
+          </WorkbenchFieldRow>
+        </WorkbenchFieldSection>
       )}
     </div>
   );

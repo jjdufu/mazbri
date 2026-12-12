@@ -1,15 +1,24 @@
 import { useMemo } from "react";
-import { AlertTriangle, ShieldCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  CircleOff,
+  CircleX,
+  RefreshCcwDot,
+  ShieldCheck,
+} from "lucide-react";
 import { useT } from "@/locales";
-import { Badge, Button, cn, EmptyState, Switch, Tooltip } from "@/components/ui";
+import { Badge, Button, cn, EmptyState, Tooltip } from "@/components/ui";
 import {
   displayMethodBadge,
   methodTone,
   type GateEpStatus,
 } from "../engine/workbenchHelpers";
+import { WorkbenchPanelHeader } from "../layout";
 import {
   selectActiveEp,
-  selectCanWriteWorkbench,
   selectGateView,
   selectLeftoverTokens,
   useWorkbenchStore,
@@ -20,19 +29,23 @@ export interface WorkbenchGatePanelProps {
   onAfterSelect?: () => void;
 }
 
-function gateStatusVariant(
-  item: GateEpStatus,
-): "success" | "warning" | "neutral" | "outline" {
-  if (!item.gated) return "neutral";
-  if (item.ok) return "success";
-  if (
-    item.reason === "spec_changed" ||
-    item.reason === "unresolved_vars" ||
-    item.reason === "spec_invalid"
-  ) {
-    return "warning";
+function gateStatusIcon(item: GateEpStatus) {
+  if (!item.gated) {
+    return <CircleOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />;
   }
-  return "outline";
+  if (item.ok) {
+    return <CircleCheck className="h-3.5 w-3.5 shrink-0 text-success-fg" />;
+  }
+  switch (item.reason) {
+    case "spec_changed":
+      return <RefreshCcwDot className="h-3.5 w-3.5 shrink-0 text-warning-fg" />;
+    case "unresolved_vars":
+      return <CircleAlert className="h-3.5 w-3.5 shrink-0 text-warning-fg" />;
+    case "spec_invalid":
+      return <CircleX className="h-3.5 w-3.5 shrink-0 text-danger-fg" />;
+    default:
+      return <CircleDashed className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
+  }
 }
 
 export function WorkbenchGatePanel({
@@ -43,7 +56,6 @@ export function WorkbenchGatePanel({
   const state = useWorkbenchStore();
   const gate = useMemo(() => selectGateView(state), [state]);
   const leftoverTokens = useMemo(() => selectLeftoverTokens(state), [state]);
-  const canWrite = useMemo(() => selectCanWriteWorkbench(state), [state]);
   const activeEp = useMemo(() => selectActiveEp(state), [state]);
 
   const gateReasonText = (item: GateEpStatus): string => {
@@ -70,20 +82,20 @@ export function WorkbenchGatePanel({
         className,
       )}
     >
-      <div className="flex h-9 shrink-0 items-center justify-between px-3">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-          <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
-          {t("upstreamConnector.sidebarGate")}
-        </span>
-        <Badge
-          variant={allMet ? "success" : gate.total > 0 ? "warning" : "neutral"}
-          className="font-mono-tech tabular-nums"
-        >
-          {gate.ok}/{gate.total}
-        </Badge>
-      </div>
+      <WorkbenchPanelHeader
+        icon={<ShieldCheck className="h-3.5 w-3.5" />}
+        title={t("upstreamConnector.sidebarGate")}
+        count={
+          <Badge
+            variant={allMet ? "success" : gate.total > 0 ? "warning" : "neutral"}
+            className="font-mono-tech tabular-nums"
+          >
+            {gate.ok}/{gate.total}
+          </Badge>
+        }
+      />
 
-      <div className="flex-1 min-h-0 overflow-auto p-2 space-y-2">
+      <div className="flex-1 min-h-0 overflow-auto px-1.5 pb-2 space-y-2">
         {leftoverTokens.length > 0 && (
           <div className="rounded-lg border border-warning-border bg-warning-bg p-2.5 space-y-2">
             <div className="flex items-start gap-1.5 text-[11px] leading-snug text-warning-fg">
@@ -111,7 +123,7 @@ export function WorkbenchGatePanel({
         {gate.items.length === 0 ? (
           <EmptyState title={t("upstreamConnector.noEndpoints")} />
         ) : (
-          <div className="space-y-1">
+          <div className="space-y-0.5">
             {gate.items.map((item, idx) => {
               const isActive = activeEp?.id === item.id;
               return (
@@ -131,14 +143,14 @@ export function WorkbenchGatePanel({
                     }
                   }}
                   className={cn(
-                    "flex items-center gap-2 rounded-md border px-2 py-2 text-left transition-colors cursor-pointer",
+                    "flex h-8 items-center gap-1.5 rounded-md px-2 text-left transition-colors cursor-pointer",
                     isActive
-                      ? "border-primary/45 bg-primary-soft/65"
-                      : "border-transparent hover:bg-hover-bg",
+                      ? "bg-sidebar-active text-xblue font-semibold"
+                      : "text-sidebar-fg hover:bg-sidebar-hover",
                   )}
                 >
                   <span
-                    className="w-11 shrink-0 font-mono-tech text-[10px] font-bold uppercase tracking-tight"
+                    className="w-9 shrink-0 font-mono-tech text-[10px] font-bold uppercase tracking-tight"
                     style={{
                       color: `var(--wb-method-${methodTone(item.method)}, var(--foreground))`,
                     }}
@@ -146,43 +158,15 @@ export function WorkbenchGatePanel({
                     {displayMethodBadge(item.method)}
                   </span>
 
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="truncate text-xs font-medium text-foreground">
-                      {item.name}
-                    </div>
-                    <Badge
-                      variant={gateStatusVariant(item)}
-                      className="max-w-full truncate"
-                    >
-                      {gateReasonText(item)}
-                    </Badge>
-                  </div>
+                  <Tooltip content={gateReasonText(item)} side="right">
+                    <span className="inline-flex shrink-0 items-center justify-center">
+                      {gateStatusIcon(item)}
+                    </span>
+                  </Tooltip>
 
-                  {canWrite && (
-                    <Tooltip
-                      content={
-                        item.gated
-                          ? t("upstreamConnector.gateOnHint")
-                          : t("upstreamConnector.gateOffHint")
-                      }
-                      side="left"
-                    >
-                      <span
-                        onClick={(e) => e.stopPropagation()}
-                        onKeyDown={(e) => e.stopPropagation()}
-                      >
-                        <Switch
-                          checked={item.gated}
-                          onCheckedChange={() => state.toggleEndpointGate(idx)}
-                          aria-label={
-                            item.gated
-                              ? t("upstreamConnector.gateOnHint")
-                              : t("upstreamConnector.gateOffHint")
-                          }
-                        />
-                      </span>
-                    </Tooltip>
-                  )}
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                    {item.name}
+                  </span>
                 </div>
               );
             })}

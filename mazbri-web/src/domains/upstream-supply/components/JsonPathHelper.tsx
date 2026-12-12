@@ -179,8 +179,8 @@ export function JsonPathHelper({
           onClick={() => handleOpenChange(!open)}
           className={
             plain
-              ? "inline-flex items-center gap-1 text-xs font-medium text-primary hover:text-primary-hover disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
-              : "inline-flex items-center gap-1 rounded-md bg-primary-soft px-2 py-0.5 text-xs font-medium text-primary hover:bg-primary-soft-hover disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
+              ? "inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:text-primary-hover disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
+              : "inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-primary-soft px-2 py-0.5 text-xs font-medium text-primary hover:bg-primary-soft-hover disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
           }
         >
           <Compass className="h-3.5 w-3.5" />

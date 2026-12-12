@@ -183,14 +183,37 @@ export function namedKeysForPicker(picker: AuthPickerId): string[] {
   }
 }
 
+export function pruneUnusedEmptyCredentials(
+  flow: AuthFlowLike,
+  prevKeys: readonly string[],
+  keepKeys: readonly string[],
+): void {
+  if (!Array.isArray(flow.credentials) || !prevKeys.length) return;
+  const removable = new Set(prevKeys);
+  const keep = new Set(keepKeys);
+  flow.credentials = flow.credentials.filter((row) => {
+    const key = String(row.key || "").trim();
+    if (!removable.has(key) || keep.has(key)) return true;
+    return Boolean(String(row.value ?? "").trim());
+  });
+}
+
 export function applyPickerDefaults(picker: AuthPickerId, flow: AuthFlowLike): void {
   ensureCredentialKeys(flow, namedKeysForPicker(picker));
+  const leavingGrpcMetadata =
+    picker !== "grpc_metadata" && String(flow.inject_to || "").trim() === "metadata";
+  if (leavingGrpcMetadata) {
+    flow.inject_to = "header";
+  }
   if (picker === "oauth_cc_form") {
     if (!String(flow.method || "").trim()) flow.method = "POST";
     if (!String(flow.token_jsonpath || "").trim()) flow.token_jsonpath = "$.access_token";
     if (!String(flow.expiry_jsonpath || "").trim()) flow.expiry_jsonpath = "$.expires_in";
     if (!String(flow.inject_to || "").trim()) flow.inject_to = "header";
-    if (!String(flow.inject_value_format || "").trim()) {
+    if (
+      !String(flow.inject_value_format || "").trim() ||
+      (leavingGrpcMetadata && String(flow.inject_value_format).trim() === "{}")
+    ) {
       flow.inject_value_format = "Bearer {}";
     }
   }
@@ -198,13 +221,19 @@ export function applyPickerDefaults(picker: AuthPickerId, flow: AuthFlowLike): v
     if (!String(flow.method || "").trim()) flow.method = "GET";
     if (!String(flow.token_jsonpath || "").trim()) flow.token_jsonpath = "$.token";
     if (!String(flow.inject_to || "").trim()) flow.inject_to = "header";
-    if (!String(flow.inject_value_format || "").trim()) {
+    if (
+      !String(flow.inject_value_format || "").trim() ||
+      (leavingGrpcMetadata && String(flow.inject_value_format).trim() === "{}")
+    ) {
       flow.inject_value_format = "Bearer {}";
     }
   }
   if (picker === "api_key" || picker === "bearer" || picker === "jwt") {
     if (!String(flow.inject_to || "").trim()) flow.inject_to = "header";
-    if (!String(flow.inject_value_format || "").trim()) {
+    if (
+      !String(flow.inject_value_format || "").trim() ||
+      (leavingGrpcMetadata && String(flow.inject_value_format).trim() === "{}")
+    ) {
       flow.inject_value_format = "Bearer {}";
     }
   }

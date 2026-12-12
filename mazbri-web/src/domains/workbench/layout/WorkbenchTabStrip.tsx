@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent } from "react";
-import { Loader2, PanelLeft, Plus, X } from "lucide-react";
-import { Tooltip, cn } from "@/components/ui";
+import { Loader2, Plus, X } from "lucide-react";
+import { cn } from "@/components/ui";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import { canWriteUpstreamConnector } from "@/utils/ops/roles";
@@ -44,13 +44,11 @@ export function WorkbenchTabStrip() {
 
   const tabs = useWorkbenchStore(selectOpenTabs);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
-  const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
   const gate = useWorkbenchStore(selectGateView);
   const openEndpointTab = useWorkbenchStore((s) => s.openEndpointTab);
   const closeEndpointTab = useWorkbenchStore((s) => s.closeEndpointTab);
   const addEndpoint = useWorkbenchStore((s) => s.addEndpoint);
   const updateEndpointAt = useWorkbenchStore((s) => s.updateEndpointAt);
-  const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const activeTag =
     (tabs.find((tab) => tab.id === activeTabId)?.ep.tag || "").trim();
@@ -86,34 +84,6 @@ export function WorkbenchTabStrip() {
 
   return (
     <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border-subtle/60 bg-transparent px-2">
-      <Tooltip
-        content={
-          sidebarCollapsed
-            ? t("upstreamConnector.expandSidebar")
-            : t("upstreamConnector.collapseSidebar")
-        }
-        side="bottom"
-      >
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          aria-label={
-            sidebarCollapsed
-              ? t("upstreamConnector.expandSidebar")
-              : t("upstreamConnector.collapseSidebar")
-          }
-          data-testid="wb-status-toggle-sidebar"
-          className={cn(
-            "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors cursor-pointer",
-            !sidebarCollapsed
-              ? "text-foreground/80 hover:bg-hover-bg hover:text-foreground"
-              : "text-muted-foreground hover:bg-hover-bg hover:text-foreground",
-          )}
-        >
-          <PanelLeft className="h-3.5 w-3.5" />
-        </button>
-      </Tooltip>
-
       <div
         role="tablist"
         className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"

@@ -57,7 +57,7 @@ export function WorkbenchCapturesEditor({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2 min-h-8 px-1">
+        <div className="flex items-center justify-between gap-2 min-h-8">
           <span className="text-xs font-semibold text-muted-foreground">
             {t("upstreamConnector.capturesTab")}
           </span>
@@ -86,9 +86,9 @@ export function WorkbenchCapturesEditor({
         {captures.length > 0 && (
           <div className="w-full space-y-2">
             <div className="grid grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)_minmax(140px,0.9fr)_32px] items-center gap-2 text-[11px] font-medium text-muted-foreground/85">
-              <span className="px-0.5">{t("upstreamConnector.fields.envName")}</span>
-              <span className="px-0.5">JSONPath</span>
-              <span className="px-0.5">{t("upstreamConnector.capturesTab")}</span>
+              <span>{t("upstreamConnector.fields.envName")}</span>
+              <span>JSONPath</span>
+              <span>{t("upstreamConnector.capturesTab")}</span>
               <span />
             </div>
             {captures.map((row, idx) => {
@@ -149,7 +149,7 @@ export function WorkbenchCapturesEditor({
       </div>
 
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2 min-h-8 px-1">
+        <div className="flex items-center justify-between gap-2 min-h-8">
           <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
             <span>{t("upstreamConnector.capturedPoolTitle")}</span>
             <Badge variant="neutral" className="font-mono-tech tabular-nums">
@@ -170,7 +170,7 @@ export function WorkbenchCapturesEditor({
         </div>
 
         {!capturedEntries.length ? (
-          <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+          <div className="py-4 text-center text-xs text-muted-foreground">
             {t("upstreamConnector.capturedEmpty")}
           </div>
         ) : (

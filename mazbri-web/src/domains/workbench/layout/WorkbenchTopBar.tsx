@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ChevronDown,
   Command,
   Download,
@@ -144,7 +145,7 @@ export function WorkbenchTopBar({
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-2 bg-transparent px-3">
       {/* Left: Back + Draft name + Session Switcher + Status */}
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
         <Button
           type="button"
           variant="ghost"
@@ -533,16 +534,25 @@ export function WorkbenchTopBar({
                 align="right"
                 matchTriggerWidth
                 trigger={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="md"
-                    onClick={() => setIoMenuOpen((v) => !v)}
-                    data-testid="wb-topbar-io"
+                  <Tooltip
+                    content={t("upstreamConnector.importExport")}
+                    side="bottom"
                   >
-                    <span>{t("upstreamConnector.importExport")}</span>
-                    <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                  </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="md"
+                      aria-label={t("upstreamConnector.importExport")}
+                      onClick={() => setIoMenuOpen((v) => !v)}
+                      data-testid="wb-topbar-io"
+                    >
+                      <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      <span className="hidden xl:inline">
+                        {t("upstreamConnector.importExport")}
+                      </span>
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    </Button>
+                  </Tooltip>
                 }
                 contentClassName="p-1 space-y-0.5"
               >
@@ -617,24 +627,36 @@ export function WorkbenchTopBar({
                 onChange={(e) => void handleEnvFilePicked(e)}
               />
 
-              <Button
-                type="button"
-                variant="ghost"
-                size="md"
-                loading={saving}
-                title="Ctrl/⌘+S"
-                onClick={() => void saveDraftExplicit(navigate)}
-                data-testid="wb-topbar-save"
-                className="bg-sidebar-hover/65 hover:bg-sidebar-active text-foreground"
+              <Tooltip
+                content={`${t("upstreamConnector.saveDraft")} (Ctrl/⌘+S)`}
+                side="bottom"
               >
-                {!saving &&
-                  (dirty ? (
-                    <span className="h-2 w-2 rounded-full bg-warning-fg" />
-                  ) : (
-                    <Save className="h-3.5 w-3.5 text-muted-foreground" />
-                  ))}
-                <span>{t("upstreamConnector.saveDraft")}</span>
-              </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  loading={saving}
+                  aria-label={t("upstreamConnector.saveDraft")}
+                  onClick={() => void saveDraftExplicit(navigate)}
+                  data-testid="wb-topbar-save"
+                  className="bg-sidebar-hover/65 hover:bg-sidebar-active text-foreground"
+                >
+                  {!saving && (
+                    <span className="relative inline-flex items-center">
+                      <Save className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      {dirty && (
+                        <span
+                          className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-warning-fg"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </span>
+                  )}
+                  <span className="hidden xl:inline">
+                    {t("upstreamConnector.saveDraft")}
+                  </span>
+                </Button>
+              </Tooltip>
 
               <button
                 type="button"

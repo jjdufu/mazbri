@@ -8,6 +8,9 @@
   --wb-urlbar-h: 32px;
   --wb-tab-h: 36px;
   --wb-label-col: 10.5rem;
+  --wb-pane-pad: 12px;
+  --wb-gutter: 26px;
+  --wb-form-max: 64rem;
   --wb-runbar-gap: 8px;
   --wb-bg: #f4f6f9;
   --wb-surface: #ffffff;

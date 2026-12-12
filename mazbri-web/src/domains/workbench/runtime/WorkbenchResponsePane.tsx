@@ -294,7 +294,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
         </div>
       ) : (
         <>
-          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border-subtle/60 bg-transparent px-2">
+          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border-subtle/60 bg-transparent px-[var(--wb-pane-pad)]">
             <div
               role="tablist"
               className="flex min-w-0 items-stretch gap-0.5 overflow-x-auto"
@@ -344,7 +344,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
 
               {showJsonTree && (
                 <div className="flex items-center gap-1">
-                  <div className="flex h-6 w-40 lg:w-48 items-center gap-1 rounded-md border border-control-border bg-control-bg px-2 focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25">
+                  <div className="flex h-6 w-full max-w-48 min-w-28 items-center gap-1 rounded-md border border-control-border bg-control-bg px-2 focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25">
                     <Search className="h-3 w-3 shrink-0 text-muted-foreground" />
                     <input
                       type="search"
@@ -398,7 +398,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
               )}
 
               {showHeaderSearch && (
-                <div className="flex h-6 w-40 lg:w-48 items-center gap-1 rounded-md border border-control-border bg-control-bg px-2 focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25">
+                <div className="flex h-6 w-full max-w-48 min-w-28 items-center gap-1 rounded-md border border-control-border bg-control-bg px-2 focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25">
                   <Search className="h-3 w-3 shrink-0 text-muted-foreground" />
                   <input
                     type="search"
@@ -455,7 +455,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
           </div>
 
           {hasTraceBar && (
-            <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border-subtle/60 bg-muted/20 px-3 py-1 text-[11px]">
+            <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border-subtle/60 bg-muted/20 px-[var(--wb-pane-pad)] py-1 text-[11px]">
               {requestId && (
                 <span className="inline-flex min-w-0 items-center gap-1.5">
                   <span className="shrink-0 text-muted-foreground">
@@ -502,7 +502,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
             {activeTab === "json" && (
               <div className="flex-1 min-h-0 flex flex-col gap-1.5 overflow-hidden">
                 {runCapturedEntries.length > 0 && (
-                  <div className="mx-2.5 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-success-fg/8 px-2.5 py-1.5 text-[11px] shrink-0">
+                  <div className="mx-[var(--wb-pane-pad)] mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-success-fg/8 px-2.5 py-1.5 text-[11px] shrink-0">
                     <span className="inline-flex items-center gap-1 font-medium text-success-fg">
                       <Sparkles className="h-3 w-3" />
                       {t("upstreamConnector.capturesTab")}
@@ -526,7 +526,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
                 )}
 
                 {jsonTooLarge && (
-                  <p className="px-3 pt-2 text-[11px] text-muted-foreground shrink-0">
+                  <p className="px-[var(--wb-pane-pad)] pt-2 text-[11px] text-muted-foreground shrink-0">
                     {t("upstreamConnector.jsonTooLarge")}
                   </p>
                 )}
@@ -564,7 +564,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
             )}
 
             {activeTab === "headers" && (
-              <div className="flex-1 min-h-0 flex flex-col p-2.5 overflow-hidden">
+              <div className="flex-1 min-h-0 flex flex-col p-[var(--wb-pane-pad)] overflow-hidden">
                 <div className="flex-1 min-h-0 overflow-auto">
                   {filteredHeaderEntries.length === 0 ? (
                     <EmptyState title={t("common.feedback.noData")} />
@@ -573,7 +573,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
                       {filteredHeaderEntries.map(([k, v]) => (
                         <div
                           key={k}
-                          className="grid grid-cols-[minmax(140px,0.7fr)_minmax(0,1.5fr)] items-center gap-3 px-2 py-1.5 text-xs font-mono-tech hover:bg-hover-bg/50 transition-colors"
+                          className="grid grid-cols-[var(--wb-label-col)_minmax(0,1fr)] items-center gap-3 py-1.5 text-xs font-mono-tech hover:bg-hover-bg/50 transition-colors"
                         >
                           <span className="text-muted-foreground break-all">{k}</span>
                           <CopyableText
@@ -590,7 +590,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
             )}
 
             {activeTab === "assertions" && (
-              <div className="flex-1 min-h-0 overflow-auto p-3 space-y-4">
+              <div className="flex-1 min-h-0 overflow-auto p-[var(--wb-pane-pad)] space-y-4">
                 <section className="space-y-2">
                   <header className="flex items-center justify-between text-xs font-semibold text-foreground">
                     <span>{t("upstreamConnector.assertions")}</span>
@@ -675,7 +675,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
                       {runCapturedEntries.map(([k, v]) => (
                         <div
                           key={k}
-                          className="grid grid-cols-[minmax(140px,0.7fr)_minmax(0,1.5fr)] items-center gap-3 px-2 py-1.5 text-xs font-mono-tech hover:bg-hover-bg/50 transition-colors"
+                          className="grid grid-cols-[var(--wb-label-col)_minmax(0,1fr)] items-center gap-3 py-1.5 text-xs font-mono-tech hover:bg-hover-bg/50 transition-colors"
                         >
                           <CopyableText
                             value={`{{captures.${k}}}`}
@@ -696,7 +696,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
             )}
 
             {activeTab === "pipeline" && (
-              <div className="flex-1 min-h-0 overflow-auto p-3">
+              <div className="flex-1 min-h-0 overflow-auto p-[var(--wb-pane-pad)]">
                 <WorkbenchPipeline run={run} inbound={inbound} />
               </div>
             )}

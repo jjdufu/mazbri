@@ -60,7 +60,16 @@ export function useWorkbenchHotkeys(
         if (selectCanWriteWorkbench(store)) {
           void store.saveDraftExplicit(navigate);
         }
-      } else if (lower === "b") {
+      } else if (lower === "b" && !e.shiftKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          target?.isContentEditable
+        ) {
+          return;
+        }
         e.preventDefault();
         store.toggleSidebar();
       } else if (lower === "k") {

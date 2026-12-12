@@ -7,7 +7,10 @@ import {
   authPickerFromState,
   authProfileFromPicker,
   ensureCredentialKeys,
+  namedKeysForPicker,
+  pruneUnusedEmptyCredentials,
   sanitizeAuthSpec,
+  type AuthPickerId,
 } from "../authMatrix";
 import { isAuthSignFormProfile } from "../cryptoProfileHelpers";
 import {
@@ -126,6 +129,132 @@ test("authMatrix field groups, picker mapping and sanitization", () => {
   assert.deepEqual(
     sanitizeAuthSpec({ profile: "skip", token_url: "https://x" }),
     { profile: "skip" },
+  );
+});
+
+test("applyPickerDefaults resets metadata inject_to when leaving grpc_metadata", () => {
+  const mkFlow = () => ({
+    enabled: false,
+    profile: "",
+    token_url: "",
+    token_path: "",
+    method: "",
+    headers: [] as { key: string; value: string }[],
+    request_body_tpl: "",
+    credentials: [] as { key: string; value: string }[],
+    token_jsonpath: "",
+    expiry_jsonpath: "",
+    inject_to: "",
+    inject_key: "",
+    inject_value_format: "",
+    jwt: { algorithm: "HS256", ttl_secs: 300, claims_tpl: "{}", kid: "" },
+    digest: { algorithm: "MD5", realm: "" },
+    aws: { region: "", service: "" },
+    hawk: { algorithm: "sha256", ext: "" },
+  });
+
+  // oauth_cc_form -> grpc_metadata -> oauth_cc_form
+  const f1 = mkFlow();
+  applyPickerDefaults("oauth_cc_form", f1);
+  assert.equal(f1.inject_to, "header");
+  applyPickerDefaults("grpc_metadata", f1);
+  assert.equal(f1.inject_to, "metadata");
+  applyPickerDefaults("oauth_cc_form", f1);
+  assert.equal(f1.inject_to, "header");
+  assert.equal(f1.inject_value_format, "Bearer {}");
+
+  // grpc_metadata -> basic -> jwt (covers profiles without default inject_to branch)
+  const f2 = mkFlow();
+  applyPickerDefaults("grpc_metadata", f2);
+  assert.equal(f2.inject_to, "metadata");
+  assert.equal(f2.inject_value_format, "{}");
+  applyPickerDefaults("basic", f2);
+  assert.equal(f2.inject_to, "header");
+  applyPickerDefaults("jwt", f2);
+  assert.equal(f2.inject_to, "header");
+
+  // first_frame chosen explicitly on injectable type stays intact when switching to bearer
+  const f3 = mkFlow();
+  applyPickerDefaults("api_key", f3);
+  f3.inject_to = "first_frame";
+  applyPickerDefaults("bearer", f3);
+  assert.equal(f3.inject_to, "first_frame");
+});
+
+test("pruneUnusedEmptyCredentials prevents empty row accumulation across all 12 auth types", () => {
+  const flow = {
+    enabled: false,
+    profile: "",
+    token_url: "",
+    token_path: "",
+    method: "",
+    headers: [] as { key: string; value: string }[],
+    request_body_tpl: "",
+    credentials: [
+      { key: "custom_key", value: "" },
+      { key: "username", value: "alice" },
+    ],
+    token_jsonpath: "",
+    expiry_jsonpath: "",
+    inject_to: "",
+    inject_key: "",
+    inject_value_format: "",
+    jwt: { algorithm: "HS256", ttl_secs: 300, claims_tpl: "{}", kid: "" },
+    digest: { algorithm: "MD5", realm: "" },
+    aws: { region: "", service: "" },
+    hawk: { algorithm: "sha256", ext: "" },
+  };
+
+  const initialCount = flow.credentials.length;
+  const sequence: AuthPickerId[] = [
+    "api_key",
+    "oauth_cc_form",
+    "gettoken",
+    "basic",
+    "sign_form",
+    "grpc_metadata",
+    "bearer",
+    "jwt",
+    "digest",
+    "aws_sigv4",
+    "hawk",
+    "none",
+  ];
+
+  let prev: AuthPickerId = "none";
+  for (const next of sequence) {
+    pruneUnusedEmptyCredentials(
+      flow,
+      namedKeysForPicker(prev),
+      namedKeysForPicker(next),
+    );
+    applyPickerDefaults(next, flow);
+    prev = next;
+  }
+
+  assert.equal(flow.credentials.length, initialCount);
+  assert.deepEqual(
+    flow.credentials.map((c) => c.key),
+    ["custom_key", "username"],
+  );
+  assert.equal(flow.credentials.find((c) => c.key === "username")?.value, "alice");
+
+  // Sibling endpoint pinned keys are preserved even when empty
+  applyPickerDefaults("basic", flow);
+  assert.ok(flow.credentials.some((c) => c.key === "password"));
+  pruneUnusedEmptyCredentials(
+    flow,
+    namedKeysForPicker("basic"),
+    [...namedKeysForPicker("jwt"), "password"],
+  );
+  applyPickerDefaults("jwt", flow);
+  assert.ok(flow.credentials.some((c) => c.key === "password"));
+});
+
+test("authMatrix sanitize oauth and remaining helpers", () => {
+  assert.equal(
+    sanitizeAuthSpec({ profile: "skip", token_url: "https://x" })?.profile,
+    "skip",
   );
 
   const oauth = sanitizeAuthSpec({

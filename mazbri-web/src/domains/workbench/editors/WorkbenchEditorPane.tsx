@@ -16,7 +16,12 @@ import {
   type RequestSubTabId,
 } from "../store";
 import { invalidationSource } from "@/utils/authInvalidation";
-import { AUTH_PROFILES, isSessionHttpAuthActive } from "../engine/authMatrix";
+import {
+  AUTH_PROFILES,
+  authPickerFromState,
+  isSessionHttpAuthActive,
+  namedKeysForPicker,
+} from "../engine/authMatrix";
 import {
   adapterBodyFilled,
   kvEnabledCount,
@@ -54,6 +59,7 @@ export function WorkbenchEditorPane({
   const internalUrlRef = useRef<WorkbenchEnvTextHandle | null>(null);
   const urlRef = externalUrlRef ?? internalUrlRef;
 
+  const endpoints = useWorkbenchStore((s) => s.endpoints);
   const headerRows = useWorkbenchStore((s) => s.headerRows);
   const queryRows = useWorkbenchStore((s) => s.queryRows);
   const gqlVarRows = useWorkbenchStore((s) => s.gqlVarRows);
@@ -151,6 +157,21 @@ export function WorkbenchEditorPane({
     if (Boolean(wrap) && wrap !== "none") return true;
     return Boolean(activeEp.crypto && typeof activeEp.crypto === "object");
   }, [activeEp]);
+
+  const siblingCredKeys = useMemo(() => {
+    const out = new Set<string>();
+    const flow = configForm.auth_flow;
+    endpoints.forEach((ep, idx) => {
+      if (idx === activeEpIdx) return;
+      const p = authPickerFromState(
+        String(ep.auth?.profile || "none"),
+        flow.enabled,
+        flow.profile,
+      );
+      for (const k of namedKeysForPicker(p)) out.add(k);
+    });
+    return Array.from(out);
+  }, [endpoints, activeEpIdx, configForm.auth_flow]);
 
   const gateOn = activeEp ? activeEp.gate !== false : false;
 
@@ -344,7 +365,8 @@ export function WorkbenchEditorPane({
         })}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 overflow-y-auto py-[var(--wb-pane-pad)] pr-[var(--wb-pane-pad)] pl-[calc(var(--wb-pane-pad)+var(--wb-gutter))]">
+        <div className="max-w-[var(--wb-form-max)]">
         {reqTab === "params" && (
           <WorkbenchKvRows
             rows={queryRows}
@@ -399,6 +421,7 @@ export function WorkbenchEditorPane({
             running={activeRuntime.running}
             disabled={!canWrite}
             requiredCredKeys={requiredCredKeys}
+            siblingCredKeys={siblingCredKeys}
             onChangeProfile={setEpAuthProfile}
             onUpdateFlow={(updater) =>
               setConfigForm((prev) => ({
@@ -478,6 +501,7 @@ export function WorkbenchEditorPane({
             onChangeEndpointTls={setEndpointTlsForm}
           />
         )}
+        </div>
       </div>
     </div>
   );

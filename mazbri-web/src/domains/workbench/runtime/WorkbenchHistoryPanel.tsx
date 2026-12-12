@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { History, Search, X } from "lucide-react";
+import { History } from "lucide-react";
 import type { ConnectorRun } from "@/api/upstream-connectors";
 import { useT } from "@/locales";
 import { Badge, cn, EmptyState } from "@/components/ui";
@@ -7,6 +7,7 @@ import {
   BYPASS_MGMT_PROBE_PATH,
   formatTime,
 } from "../engine/workbenchHelpers";
+import { WorkbenchPanelHeader, WorkbenchPanelSearch } from "../layout";
 import { selectActiveRuntime, useWorkbenchStore } from "../store";
 
 export interface WorkbenchHistoryPanelProps {
@@ -60,37 +61,17 @@ export function WorkbenchHistoryPanel({
         className,
       )}
     >
-      <div className="flex h-9 shrink-0 items-center justify-between px-3">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-          <History className="h-3.5 w-3.5 text-muted-foreground" />
-          {t("upstreamConnector.sidebarHistory")}
-        </span>
-        <span className="font-mono-tech text-[11px] text-muted-foreground tabular-nums">
-          {runs.length}
-        </span>
-      </div>
+      <WorkbenchPanelHeader
+        icon={<History className="h-3.5 w-3.5" />}
+        title={t("upstreamConnector.sidebarHistory")}
+        count={runs.length}
+      />
 
-      <div className="mx-2 mb-1.5 flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-sidebar-hover/70 px-2.5">
-        <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t("upstreamConnector.filterHistoryPh")}
-          aria-label={t("upstreamConnector.filterHistoryPh")}
-          className="flex-1 min-w-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/75 focus:placeholder:text-transparent focus:outline-none"
-        />
-        {query && (
-          <button
-            type="button"
-            onClick={() => setQuery("")}
-            aria-label={t("upstreamConnector.clearKv")}
-            className="inline-flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        )}
-      </div>
+      <WorkbenchPanelSearch
+        value={query}
+        onChange={setQuery}
+        placeholder={t("upstreamConnector.filterHistoryPh")}
+      />
 
       <div className="flex-1 min-h-0 overflow-auto p-1.5 space-y-1">
         {filteredRuns.length === 0 ? (

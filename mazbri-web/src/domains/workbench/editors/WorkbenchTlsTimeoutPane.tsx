@@ -1,10 +1,10 @@
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { AlertTriangle } from "lucide-react";
 import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 import {
   Badge,
-  InlineSwitch,
   Input,
+  Switch,
   Textarea,
   Tooltip,
   cn,
@@ -14,6 +14,7 @@ import {
   validateTlsFormClient,
   type TlsFormState,
 } from "../engine/workbenchHelpers";
+import { WorkbenchFieldRow, WorkbenchFieldSection } from "./WorkbenchForm";
 
 export interface WorkbenchTlsTimeoutPaneProps {
   endpoint: ConnectorEndpoint;
@@ -28,21 +29,6 @@ export interface WorkbenchTlsTimeoutPaneProps {
   onChangeSupplierTimeoutMs: (ms: number) => void;
   onChangeSupplierTls: (form: TlsFormState) => void;
   onChangeEndpointTls: (form: TlsFormState) => void;
-}
-
-function SheetRow({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] items-center gap-2 px-1 py-1.5">
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      <div className="min-w-0">{children}</div>
-    </div>
-  );
 }
 
 function TlsCard({
@@ -62,47 +48,48 @@ function TlsCard({
   const issues = useMemo(() => validateTlsFormClient(form), [form]);
 
   return (
-    <section className="flex flex-col overflow-hidden rounded-lg bg-muted/25">
-      <header className="flex min-h-9 items-center justify-between gap-2 px-3 py-1.5">
-        <span className="text-xs font-semibold text-foreground">{title}</span>
-        <InlineSwitch
-          label={t("upstreamConnector.tlsEnable")}
-          ariaLabel={`${title} ${t("upstreamConnector.tlsEnable")}`}
-          checked={form.enabled}
-          disabled={!canWrite}
-          onCheckedChange={(enabled) => onChange({ ...form, enabled })}
-        />
-      </header>
+    <WorkbenchFieldSection title={title}>
+      <WorkbenchFieldRow label={t("upstreamConnector.tlsEnable")}>
+        <div className="flex items-center gap-2">
+          <Switch
+            checked={form.enabled}
+            disabled={!canWrite}
+            aria-label={`${title} ${t("upstreamConnector.tlsEnable")}`}
+            onCheckedChange={(enabled) => onChange({ ...form, enabled })}
+          />
+        </div>
+      </WorkbenchFieldRow>
 
       {form.enabled && (
-        <div className="flex flex-col gap-3 p-3">
-          <Tooltip
-            content={
-              isSuperAdmin ? "" : t("upstreamConnector.tlsInsecureAdminOnly")
-            }
-            disabled={isSuperAdmin}
-            side="top"
-          >
-            <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={form.insecure_skip_verify}
-                disabled={!canWrite || !isSuperAdmin}
-                onChange={(e) =>
-                  onChange({
-                    ...form,
-                    insecure_skip_verify: e.target.checked,
-                  })
-                }
-              />
-              <span>{t("upstreamConnector.tlsInsecureSkip")}</span>
-            </label>
-          </Tooltip>
+        <>
+          <WorkbenchFieldRow label={t("upstreamConnector.tlsInsecureSkip")}>
+            <Tooltip
+              content={
+                isSuperAdmin ? "" : t("upstreamConnector.tlsInsecureAdminOnly")
+              }
+              disabled={isSuperAdmin}
+              side="top"
+            >
+              <div className="inline-flex items-center gap-2">
+                <Switch
+                  checked={form.insecure_skip_verify}
+                  disabled={!canWrite || !isSuperAdmin}
+                  aria-label={t("upstreamConnector.tlsInsecureSkip")}
+                  onCheckedChange={(insecure_skip_verify) =>
+                    onChange({
+                      ...form,
+                      insecure_skip_verify,
+                    })
+                  }
+                />
+              </div>
+            </Tooltip>
+          </WorkbenchFieldRow>
 
-          <label className="flex flex-col gap-1">
-            <span className="text-[11.5px] font-medium text-muted-foreground">
-              {t("upstreamConnector.tlsCaCert")}
-            </span>
+          <WorkbenchFieldRow
+            label={t("upstreamConnector.tlsCaCert")}
+            alignTop
+          >
             <Textarea
               rows={3}
               value={form.ca_cert}
@@ -112,12 +99,12 @@ function TlsCard({
               className="font-mono-tech text-[11.5px] leading-snug"
               onChange={(e) => onChange({ ...form, ca_cert: e.target.value })}
             />
-          </label>
+          </WorkbenchFieldRow>
 
-          <label className="flex flex-col gap-1">
-            <span className="text-[11.5px] font-medium text-muted-foreground">
-              {t("upstreamConnector.tlsClientCert")}
-            </span>
+          <WorkbenchFieldRow
+            label={t("upstreamConnector.tlsClientCert")}
+            alignTop
+          >
             <Textarea
               rows={3}
               value={form.client_cert}
@@ -129,17 +116,21 @@ function TlsCard({
                 onChange({ ...form, client_cert: e.target.value })
               }
             />
-          </label>
+          </WorkbenchFieldRow>
 
-          <label className="flex flex-col gap-1">
-            <span className="inline-flex items-center gap-2 text-[11.5px] font-medium text-muted-foreground">
-              <span>{t("upstreamConnector.tlsClientKey")}</span>
-              {form.has_saved_key && !form.client_key.trim() && (
-                <Badge variant="success">
-                  {t("upstreamConnector.tlsKeySavedTag")}
-                </Badge>
-              )}
-            </span>
+          <WorkbenchFieldRow
+            label={
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                <span>{t("upstreamConnector.tlsClientKey")}</span>
+                {form.has_saved_key && !form.client_key.trim() && (
+                  <Badge variant="success">
+                    {t("upstreamConnector.tlsKeySavedTag")}
+                  </Badge>
+                )}
+              </span>
+            }
+            alignTop
+          >
             <Textarea
               rows={3}
               value={form.client_key}
@@ -151,10 +142,10 @@ function TlsCard({
                 onChange({ ...form, client_key: e.target.value })
               }
             />
-          </label>
+          </WorkbenchFieldRow>
 
           {issues.length > 0 && (
-            <div className="rounded-md border border-warning-border bg-warning-bg px-2.5 py-2 space-y-1">
+            <div className="mt-1 rounded-md border border-warning-border bg-warning-bg px-2.5 py-2 space-y-1">
               {issues.map((code) => (
                 <div
                   key={code}
@@ -166,9 +157,9 @@ function TlsCard({
               ))}
             </div>
           )}
-        </div>
+        </>
       )}
-    </section>
+    </WorkbenchFieldSection>
   );
 }
 
@@ -212,8 +203,8 @@ export function WorkbenchTlsTimeoutPane({
         !canWrite && "pointer-events-none opacity-75",
       )}
     >
-      <div className="overflow-hidden">
-        <SheetRow label={t("upstreamConnector.timeoutEndpoint")}>
+      <div className="flex flex-col">
+        <WorkbenchFieldRow label={t("upstreamConnector.timeoutEndpoint")}>
           <Input
             type="number"
             min={100}
@@ -225,9 +216,9 @@ export function WorkbenchTlsTimeoutPane({
             className="font-mono-tech tabular-nums"
             onChange={(e) => handleEndpointTimeout(e.target.value)}
           />
-        </SheetRow>
+        </WorkbenchFieldRow>
 
-        <SheetRow label={t("upstreamConnector.timeoutSupplier")}>
+        <WorkbenchFieldRow label={t("upstreamConnector.timeoutSupplier")}>
           <Input
             type="number"
             min={100}
@@ -239,9 +230,9 @@ export function WorkbenchTlsTimeoutPane({
             className="font-mono-tech tabular-nums"
             onChange={(e) => handleSupplierTimeout(e.target.value)}
           />
-        </SheetRow>
+        </WorkbenchFieldRow>
 
-        <SheetRow label={t("upstreamConnector.endpointBaseUrl")}>
+        <WorkbenchFieldRow label={t("upstreamConnector.endpointBaseUrl")}>
           <Input
             type="text"
             disabled={!canWrite}
@@ -255,9 +246,9 @@ export function WorkbenchTlsTimeoutPane({
               onUpdateEndpoint((ep) => ({ ...ep, base_url: val }));
             }}
           />
-        </SheetRow>
+        </WorkbenchFieldRow>
 
-        <SheetRow label={t("upstreamConnector.requestIdHeader")}>
+        <WorkbenchFieldRow label={t("upstreamConnector.requestIdHeader")}>
           <Input
             type="text"
             disabled={!canWrite}
@@ -271,10 +262,10 @@ export function WorkbenchTlsTimeoutPane({
               onUpdateEndpoint((ep) => ({ ...ep, request_id_header: val }));
             }}
           />
-        </SheetRow>
+        </WorkbenchFieldRow>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+      <div className="flex flex-col gap-3.5">
         <TlsCard
           title={t("upstreamConnector.tlsSupplierSection")}
           form={supplierTls}
