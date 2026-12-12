@@ -126,6 +126,10 @@ export interface DataTablePageProps<T> {
   onSortChange?: (sortBy: string | null, sortOrder: TableSortOrder | null) => void;
   onRowClick?: (row: T) => void;
   rowClassName?: (row: T) => string;
+  /** Controlled set of expanded row IDs (matched against `getRowId`). */
+  expandedRowIds?: ReadonlySet<string>;
+  /** Renders full-width sub-row content below each expanded row. */
+  renderExpandedRow?: (row: T) => React.ReactNode;
   /** Wraps the entire table surface inside its own Card. */
   framed?: boolean;
   /** Table is embedded inside an external Card / EntityDetailCard (applies card inner padding & flat header without double card border). */
@@ -221,6 +225,8 @@ export function DataTablePage<T extends RowData>({
   onSortChange,
   onRowClick,
   rowClassName,
+  expandedRowIds,
+  renderExpandedRow,
   framed = false,
   embedded = false,
   toolbarInHeader = false,
@@ -775,81 +781,98 @@ export function DataTablePage<T extends RowData>({
               <tbody className="[&>tr:not(:last-child)>td]:border-b [&>tr:not(:last-child)>td]:border-border-subtle/50">
                 {rows.map((row) => {
                   const selected = selectable && row.getIsSelected();
+                  const expanded = Boolean(
+                    renderExpandedRow && expandedRowIds?.has(row.id),
+                  );
+                  const cells = row.getAllCells();
                   return (
-                    <tr
-                      key={row.id}
-                      onClick={
-                        onRowClick ? () => onRowClick(row.original) : undefined
-                      }
-                      className={cn(
-                        "group/row transition-colors hover:bg-row-hover",
-                        selected && "bg-xblue-soft/65 hover:bg-xblue-soft",
-                        onRowClick && "cursor-pointer",
-                        rowClassName?.(row.original),
-                      )}
-                    >
-                      {row.getAllCells().map((cell) => {
-                        const colId = cell.column.id;
-                        const meta = colMetaById.get(colId);
-                        const isSelectCol = colId === "__select__";
-                        const align = meta?.align ?? "left";
-                        return (
-                          <td
-                            key={cell.id}
-                            className={cn(
-                              "px-3 py-3 align-middle overflow-hidden",
-                              isSelectCol && "w-10 text-center px-3",
-                              !isSelectCol && align === "left" && "text-left",
-                              !isSelectCol &&
-                                align === "center" &&
-                                "text-center",
-                              !isSelectCol &&
-                                align === "right" &&
-                                "text-right pr-4 tabular-nums",
-                              meta?.mono && "font-mono-tech tabular-nums",
-                              meta?.className,
-                            )}
-                          >
-                            {isSelectCol ||
-                            colId === "actions" ||
-                            colId === "operations" ||
-                            colId === "action" ||
-                            colId === "ops" ? (
-                              flexRender(
-                                cell.column.columnDef.cell,
-                                cell.getContext(),
-                              )
-                            ) : (
-                              <TableCellAutoCopy
-                                align={align}
-                                fullText={() => {
-                                  if (meta?.textValue) {
-                                    return meta.textValue(row.original);
-                                  }
-                                  if (meta?.accessorKey) {
-                                    const raw = (
-                                      row.original as Record<string, unknown>
-                                    )[meta.accessorKey];
-                                    if (
-                                      typeof raw === "string" ||
-                                      typeof raw === "number"
-                                    ) {
-                                      return String(raw);
-                                    }
-                                  }
-                                  return undefined;
-                                }}
-                              >
-                                {flexRender(
+                    <React.Fragment key={row.id}>
+                      <tr
+                        onClick={
+                          onRowClick ? () => onRowClick(row.original) : undefined
+                        }
+                        className={cn(
+                          "group/row transition-colors hover:bg-row-hover",
+                          selected && "bg-xblue-soft/65 hover:bg-xblue-soft",
+                          onRowClick && "cursor-pointer",
+                          rowClassName?.(row.original),
+                        )}
+                      >
+                        {cells.map((cell) => {
+                          const colId = cell.column.id;
+                          const meta = colMetaById.get(colId);
+                          const isSelectCol = colId === "__select__";
+                          const align = meta?.align ?? "left";
+                          return (
+                            <td
+                              key={cell.id}
+                              className={cn(
+                                "px-3 py-3 align-middle overflow-hidden",
+                                isSelectCol && "w-10 text-center px-3",
+                                !isSelectCol && align === "left" && "text-left",
+                                !isSelectCol &&
+                                  align === "center" &&
+                                  "text-center",
+                                !isSelectCol &&
+                                  align === "right" &&
+                                  "text-right pr-4 tabular-nums",
+                                meta?.mono && "font-mono-tech tabular-nums",
+                                meta?.className,
+                              )}
+                            >
+                              {isSelectCol ||
+                              colId === "__expand__" ||
+                              colId === "expand" ||
+                              colId === "actions" ||
+                              colId === "operations" ||
+                              colId === "action" ||
+                              colId === "ops" ? (
+                                flexRender(
                                   cell.column.columnDef.cell,
                                   cell.getContext(),
-                                )}
-                              </TableCellAutoCopy>
-                            )}
+                                )
+                              ) : (
+                                <TableCellAutoCopy
+                                  align={align}
+                                  fullText={() => {
+                                    if (meta?.textValue) {
+                                      return meta.textValue(row.original);
+                                    }
+                                    if (meta?.accessorKey) {
+                                      const raw = (
+                                        row.original as Record<string, unknown>
+                                      )[meta.accessorKey];
+                                      if (
+                                        typeof raw === "string" ||
+                                        typeof raw === "number"
+                                      ) {
+                                        return String(raw);
+                                      }
+                                    }
+                                    return undefined;
+                                  }}
+                                >
+                                  {flexRender(
+                                    cell.column.columnDef.cell,
+                                    cell.getContext(),
+                                  )}
+                                </TableCellAutoCopy>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                      {expanded && renderExpandedRow && (
+                        <tr data-expanded-row="true">
+                          <td
+                            colSpan={cells.length}
+                            className="px-4 py-2 bg-muted/20"
+                          >
+                            {renderExpandedRow(row.original)}
                           </td>
-                        );
-                      })}
-                    </tr>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </tbody>

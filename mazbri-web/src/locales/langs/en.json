@@ -5456,7 +5456,9 @@
     },
     "charts": {
       "empty": "No data",
-      "noSamplesInRange": "No samples in range"
+      "noSamplesInRange": "No samples in range",
+      "collapse": "Collapse",
+      "expand": "Expand"
     },
     "layout": {
       "windowSubtitle": "Window: {label}",

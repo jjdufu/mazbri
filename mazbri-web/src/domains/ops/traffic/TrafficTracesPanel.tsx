@@ -357,7 +357,7 @@ export function TrafficTracesPanel({
         Number(r.duration_ms.toFixed(2)),
       ];
       return {
-        grid: { ...OPS_CHART_GRID, top: 36 },
+        grid: { ...OPS_CHART_GRID, top: 28, bottom: 8 },
         tooltip: {
           trigger: "item",
           formatter: (p: unknown) => {
@@ -371,13 +371,13 @@ export function TrafficTracesPanel({
         },
         legend: {
           top: 0,
-          right: 0,
-          left: 84,
+          left: 8,
+          right: 16,
           icon: "circle",
           itemWidth: 8,
           itemHeight: 8,
-          padding: [2, 0, 2, 0],
-          textStyle: { color: tokens.textColor, fontSize: 12 },
+          padding: [0, 0, 2, 0],
+          textStyle: { color: tokens.textColor, fontSize: 11 },
         },
         xAxis: {
           type: "time",
@@ -537,14 +537,18 @@ export function TrafficTracesPanel({
   };
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
+    <div className="flex flex-col flex-1 min-h-0 gap-3 min-w-0">
       <ChartCard
         className="shrink-0"
+        compact
+        collapsible
+        defaultCollapsed={false}
+        storageKey="mazbri-ops-traffic-chart-collapsed:traces"
         title={t("ops.traces.scatter.title")}
         loading={loading}
         empty={searched && !loading && traces.length === 0}
         emptyText={emptyText}
-        height={220}
+        height={140}
         extra={
           <span className="font-mono-tech">
             {hasMore
@@ -560,13 +564,12 @@ export function TrafficTracesPanel({
       >
         <EChartBox
           option={buildScatterOption}
-          height={220}
+          height={140}
           onClick={handleScatterClick}
         />
       </ChartCard>
 
       <DataTablePage
-        className="min-h-[360px]"
         columns={columns}
         data={traces}
         getRowId={(r) => r.trace_id}

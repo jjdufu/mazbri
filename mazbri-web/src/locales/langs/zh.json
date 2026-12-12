@@ -5456,7 +5456,9 @@
     },
     "charts": {
       "empty": "暂无数据",
-      "noSamplesInRange": "当前时间窗无样本"
+      "noSamplesInRange": "当前时间窗无样本",
+      "collapse": "收起",
+      "expand": "展开"
     },
     "layout": {
       "windowSubtitle": "统计时段：{label}",

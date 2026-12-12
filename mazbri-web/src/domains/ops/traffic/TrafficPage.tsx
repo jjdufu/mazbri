@@ -56,7 +56,7 @@ export function TrafficPage() {
   );
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
+    <div className="flex flex-col flex-1 min-h-0 gap-3 min-w-0">
       {tabOptions.length > 1 && (
         <PageHeaderTabs>
           <Tabs
