@@ -83,7 +83,7 @@ export function WorkbenchTabStrip() {
   };
 
   return (
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border-subtle/60 bg-transparent px-2">
+    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border-subtle/60 bg-transparent px-3">
       <div
         role="tablist"
         className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"

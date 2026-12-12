@@ -765,7 +765,7 @@ export function WorkbenchAuthPane({
   const invalidRing = "border-danger-fg ring-2 ring-danger-fg/20";
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex w-full max-w-[var(--wb-form-max)] flex-col gap-2">
       <div className="flex flex-col">
         <WorkbenchFieldRow label={t("upstreamConnector.authType")}>
           <div className="flex flex-wrap items-center gap-2">
@@ -1283,6 +1283,7 @@ export function WorkbenchAuthPane({
                   min={1}
                   disabled={disabled}
                   aria-label={t("upstreamConnector.authJwtTtl")}
+                  className="max-w-[220px]"
                   onChange={(next) =>
                     onUpdateFlow((prev) => ({
                       ...prev,

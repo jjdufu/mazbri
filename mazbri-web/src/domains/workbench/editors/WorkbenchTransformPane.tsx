@@ -108,6 +108,7 @@ export function WorkbenchTransformPane({
     <div className="flex flex-col gap-2.5">
       <WorkbenchFieldSection
         title={t("upstreamConnector.transformTab")}
+        className="w-full max-w-[var(--wb-form-max)]"
         actions={
           onTransformPreview ? (
             <Button

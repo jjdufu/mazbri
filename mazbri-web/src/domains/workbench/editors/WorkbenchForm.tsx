@@ -8,6 +8,7 @@ export interface WorkbenchFieldRowProps {
   required?: boolean;
   hint?: ReactNode;
   alignTop?: boolean;
+  fullWidth?: boolean;
   children: ReactNode;
   className?: string;
 }
@@ -18,6 +19,7 @@ export function WorkbenchFieldRow({
   required,
   hint,
   alignTop = false,
+  fullWidth = false,
   children,
   className,
 }: WorkbenchFieldRowProps) {
@@ -29,7 +31,8 @@ export function WorkbenchFieldRow({
   return (
     <div
       className={cn(
-        "grid grid-cols-1 sm:grid-cols-[var(--wb-label-col)_minmax(0,1fr)] gap-x-2 gap-y-1 py-1.5",
+        "grid grid-cols-1 sm:grid-cols-[var(--wb-label-col)_minmax(0,1fr)] gap-x-3 gap-y-1 py-1.5",
+        !fullWidth && "max-w-[var(--wb-form-max)]",
         alignTop ? "items-start" : "items-center",
         className,
       )}

@@ -345,7 +345,10 @@ export function WorkbenchBodyPane({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2.5">
-      <WorkbenchFieldRow label={t("upstreamConnector.bodyContentType")}>
+      <WorkbenchFieldRow
+        label={t("upstreamConnector.bodyContentType")}
+        fullWidth
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Select
             value={contentType}

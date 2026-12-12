@@ -108,7 +108,7 @@ export function WorkbenchUrlBar({
   };
 
   return (
-    <div className="flex flex-col gap-1.5 bg-transparent px-3 py-2 shrink-0">
+    <div className="flex flex-col gap-1.5 bg-transparent px-[var(--wb-pane-pad)] py-2.5 shrink-0">
       <div className="flex items-center gap-2">
         {leading}
         <div

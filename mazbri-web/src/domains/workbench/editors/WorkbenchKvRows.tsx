@@ -517,7 +517,7 @@ export function WorkbenchKvRows({
                 {!isTail && !disabled && (
                   <span
                     title={t("upstreamConnector.kvDrag")}
-                    className="absolute -left-3 top-1/2 -translate-y-1/2 inline-flex h-6 w-3 items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing"
+                    className="absolute -left-4 top-1/2 -translate-y-1/2 inline-flex h-6 w-3 items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing"
                   >
                     <GripVertical className="h-3 w-3" />
                   </span>

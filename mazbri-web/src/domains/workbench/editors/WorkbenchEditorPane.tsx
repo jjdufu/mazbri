@@ -323,7 +323,7 @@ export function WorkbenchEditorPane({
 
       <div
         role="tablist"
-        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-subtle/60 bg-transparent px-3"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-subtle/60 bg-transparent px-[var(--wb-pane-pad)]"
       >
         {subTabs.map((tab) => {
           const active = reqTab === tab.id;
@@ -365,7 +365,7 @@ export function WorkbenchEditorPane({
         })}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-[var(--wb-pane-pad)]">
+      <div className="min-h-0 flex-1 overflow-y-auto px-[var(--wb-pane-pad)] py-[var(--wb-pane-py)]">
         {reqTab === "params" && (
           <WorkbenchKvRows
             rows={queryRows}

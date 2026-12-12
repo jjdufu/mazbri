@@ -23,7 +23,7 @@ export function WorkbenchGatewayPane({
   const gateOn = endpoint.gate !== false;
 
   return (
-    <div className="flex flex-col">
+    <div className="flex w-full max-w-[var(--wb-form-max)] flex-col">
       <WorkbenchFieldRow
         label={t("upstreamConnector.fields.channelCode")}
         htmlFor="wb-gw-channel"

@@ -199,7 +199,7 @@ export function WorkbenchTlsTimeoutPane({
   return (
     <div
       className={cn(
-        "flex flex-col gap-3.5",
+        "flex w-full max-w-[var(--wb-form-max)] flex-col gap-3.5",
         !canWrite && "pointer-events-none opacity-75",
       )}
     >
