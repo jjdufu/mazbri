@@ -49,6 +49,7 @@ import {
   type OverviewDrillId,
 } from "@/utils/ops/overview-drill";
 import { resolveRange } from "@/utils/ops/time-range";
+import { useOpsAutoRefresh } from "@/utils/ops/useSilentPoll";
 import { showErrorToast, showInfoToast } from "@/utils/ui/message-guard";
 import { OpsTimeBar } from "../shared/OpsTimeBar";
 import {
@@ -187,7 +188,13 @@ export function OverviewPage() {
   const { t, locale } = useT();
   const navigate = useNavigate();
   const { isAdmin, isBiz, isViewer } = useOpsRole();
-  const { timeRange, setTimeRange } = useOpsTimeRangeUrl("6h");
+  const { timeRange, setTimeRange } = useOpsTimeRangeUrl();
+  const {
+    autoRefresh,
+    setAutoRefresh,
+    autoRefreshPaused,
+    silentTick,
+  } = useOpsAutoRefresh(timeRange);
 
   const [reloadTick, setReloadTick] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -205,10 +212,16 @@ export function OverviewPage() {
     () => ({ start: resolvedRange.start, end: resolvedRange.end }),
     [resolvedRange.start, resolvedRange.end],
   );
+  const [liveChartWindow, setLiveChartWindow] = useState(chartWindow);
+
+  useEffect(() => {
+    setLiveChartWindow(chartWindow);
+  }, [chartWindow]);
 
   const seqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const staticLoadedRef = useRef(false);
+  const lastSilentTickRef = useRef(silentTick);
   const drillRole = useMemo(
     () => ({ isAdmin, isBiz, isViewer }),
     [isAdmin, isBiz, isViewer],
@@ -225,20 +238,23 @@ export function OverviewPage() {
   );
 
   const reload = useCallback(
-    async (forceStatic = false) => {
+    async (forceStatic = false, silent = false) => {
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       const mine = ++seqRef.current;
-      const win = { start: chartWindow.start, end: chartWindow.end };
+      const fresh = resolveRange(timeRange);
+      const win = { start: fresh.start, end: fresh.end };
       const step = resolveStep(Math.max(60, win.end - win.start));
       const shouldLoadStatic = forceStatic || !staticLoadedRef.current;
-      setLoading(true);
+      if (!silent) {
+        setLoading(true);
+      }
 
       try {
         const [ovData, inv, qps, p99, alerts] = await Promise.all([
           fetchMetricsOverview(win, ctrl.signal).catch((err: unknown) => {
-            if (mine === seqRef.current && !ctrl.signal.aborted) {
+            if (!silent && mine === seqRef.current && !ctrl.signal.aborted) {
               showErrorToast(
                 err instanceof Error
                   ? err.message
@@ -257,35 +273,44 @@ export function OverviewPage() {
             { metric: "p99_latency_ms", ...win, step },
             ctrl.signal,
           ).catch(() => null),
-          shouldLoadStatic
+          shouldLoadStatic || silent
             ? fetchAlertSummary().catch(() => null)
             : Promise.resolve(undefined),
         ]);
         if (mine !== seqRef.current || ctrl.signal.aborted) return;
-        setOverview(ovData ?? null);
+        if (!silent || ovData !== null) setOverview(ovData ?? null);
         if (inv !== undefined) setInventory(inv);
-        if (alerts !== undefined) setAlertSummary(alerts);
+        if (alerts !== undefined && (!silent || alerts !== null)) {
+          setAlertSummary(alerts);
+        }
         if (shouldLoadStatic) staticLoadedRef.current = true;
-        setQpsSeries(qps);
-        setP99Series(p99);
+        if (!silent || qps !== null) setQpsSeries(qps);
+        if (!silent || p99 !== null) setP99Series(p99);
+        setLiveChartWindow(win);
       } catch (error) {
-        if (mine !== seqRef.current || ctrl.signal.aborted) return;
+        if (silent || mine !== seqRef.current || ctrl.signal.aborted) return;
         showErrorToast(
           error instanceof Error ? error.message : t("ops.overview.loadFailed"),
         );
       } finally {
-        if (mine === seqRef.current && !ctrl.signal.aborted) {
+        if (!silent && mine === seqRef.current && !ctrl.signal.aborted) {
           setLoading(false);
         }
       }
     },
-    [chartWindow.start, chartWindow.end, t],
+    [timeRange, t],
   );
 
   useEffect(() => {
-    void reload(false);
+    void reload(false, false);
     return () => abortRef.current?.abort();
   }, [reload]);
+
+  useEffect(() => {
+    if (silentTick === lastSilentTickRef.current) return;
+    lastSilentTickRef.current = silentTick;
+    void reload(false, true);
+  }, [silentTick, reload]);
 
   const traffic = overview?.traffic ?? null;
   const realtime = overview?.realtime ?? null;
@@ -469,9 +494,12 @@ export function OverviewPage() {
             onChange={setTimeRange}
             onRefresh={() => {
               setReloadTick((v) => v + 1);
-              void reload(true);
+              void reload(true, false);
             }}
             loading={loading}
+            autoRefresh={autoRefresh}
+            onAutoRefreshChange={setAutoRefresh}
+            autoRefreshPaused={autoRefreshPaused}
           />
         </div>
 
@@ -764,7 +792,7 @@ export function OverviewPage() {
           >
             <MetricSeriesChart
               series={qpsSeries}
-              window={chartWindow}
+              window={liveChartWindow}
               height={216}
               hideYAxisName
               onPointClick={isViewer ? undefined : onQpsClick}
@@ -786,7 +814,7 @@ export function OverviewPage() {
           >
             <MetricSeriesChart
               series={p99Series}
-              window={chartWindow}
+              window={liveChartWindow}
               height={216}
               hideYAxisName
               onPointClick={isViewer ? undefined : (p) => void onP99Click(p)}

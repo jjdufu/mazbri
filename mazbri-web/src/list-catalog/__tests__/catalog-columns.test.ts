@@ -1,13 +1,28 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import {
+  callMonitorCatalog,
+  customerCallMonitorCatalog,
+  upstreamCallMonitorCatalog,
+} from "../call-monitor";
+import {
+  callbackDeliveriesCatalog,
+  callbackSubscriptionsCatalog,
+} from "../callbacks";
+import { certificatesCatalog } from "../certificates";
 import { tenantsCatalog } from "../tenants";
 import {
+  alertEventsCatalog,
   alertRulesCatalog,
   auditLogsCatalog,
+  authorizationsCatalog,
   billsCatalog,
   channelsCatalog,
+  configCenterCatalog,
   productsCatalog,
   reconciliationCatalog,
+  routesCatalog,
+  suppliersCatalog,
   usersCatalog,
 } from "../common-resources";
 import type { ResourceFilterCatalog } from "@/types/list-query";
@@ -64,6 +79,57 @@ describe("list-catalog visible-column contract", () => {
       const all = new Set(fieldNames(catalog));
       for (const f of qFields) {
         assert.ok(all.has(f), `${catalog.resource}.${f} must exist in fields`);
+      }
+    }
+  });
+
+  it("includes visible latency and operational columns in aligned catalogs", () => {
+    const customerFields = fieldNames(customerCallMonitorCatalog);
+    assert.ok(customerFields.includes("internal_us"));
+    assert.ok(customerFields.includes("upstream_service_time_us"));
+    assert.ok(fieldNames(callMonitorCatalog).includes("internal_us"));
+
+    const productFields = fieldNames(productsCatalog);
+    assert.ok(productFields.includes("timeout_secs"));
+    assert.ok(productFields.includes("cb_pro_enabled"));
+
+    assert.ok(fieldNames(authorizationsCatalog).includes("cb_pro_fallback"));
+    assert.ok(fieldNames(suppliersCatalog).includes("upstream_type"));
+    assert.ok(fieldNames(channelsCatalog).includes("cost_price"));
+    assert.ok(fieldNames(callbackDeliveriesCatalog).includes("created_at"));
+  });
+
+  it("has no duplicate label_key values within any single catalog", () => {
+    const allCatalogs: ResourceFilterCatalog[] = [
+      callMonitorCatalog,
+      customerCallMonitorCatalog,
+      upstreamCallMonitorCatalog,
+      callbackSubscriptionsCatalog,
+      callbackDeliveriesCatalog,
+      certificatesCatalog,
+      tenantsCatalog,
+      productsCatalog,
+      suppliersCatalog,
+      channelsCatalog,
+      authorizationsCatalog,
+      billsCatalog,
+      reconciliationCatalog,
+      usersCatalog,
+      routesCatalog,
+      configCenterCatalog,
+      auditLogsCatalog,
+      alertEventsCatalog,
+      alertRulesCatalog,
+    ];
+    for (const catalog of allCatalogs) {
+      const seen = new Set<string>();
+      for (const field of catalog.fields) {
+        assert.equal(
+          seen.has(field.label_key),
+          false,
+          `${catalog.resource} has duplicate label_key ${field.label_key} on field ${field.field}`,
+        );
+        seen.add(field.label_key);
       }
     }
   });

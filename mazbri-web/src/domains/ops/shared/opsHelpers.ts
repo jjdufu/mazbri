@@ -6,6 +6,7 @@ import type { RouteLocationRaw } from "@/types/router";
 import { isAdminRole, isBizRole, isViewerRole } from "@/utils/ops/roles";
 import { resolveOpsTab, type OpsTabDef } from "@/utils/ops/tabs";
 import {
+  DEFAULT_TIME_RANGE_PRESET,
   PRESET_SECONDS,
   defaultTimeRange,
   rangeFromQuery,
@@ -132,7 +133,7 @@ export function useOpsTabUrl<T extends string>(
 }
 
 export function useOpsTimeRangeUrl(
-  defaultPreset: Exclude<TimeRangePreset, "custom"> = "1h",
+  defaultPreset: Exclude<TimeRangePreset, "custom"> = DEFAULT_TIME_RANGE_PRESET,
 ) {
   const [searchParams, setSearchParams] = useSearchParams();
 

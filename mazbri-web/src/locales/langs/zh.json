@@ -879,8 +879,7 @@
       "opsServices": "服务概览",
       "opsNodes": "应用节点",
       "opsPipeline": "数据管道",
-      "pipelineBilling": "计费管道",
-      "pipelineStorage": "消息与存储"
+      "pipelineBilling": "计费管道"
     }
   },
   "systemSettings": {
@@ -4533,6 +4532,7 @@
       "upstreamStatusCode": "上游状态码",
       "durationUs": "总耗时",
       "upstreamServiceTimeUs": "上游耗时",
+      "internalUs": "平台耗时",
       "name": "名称",
       "contactEmail": "联系邮箱",
       "contactPerson": "联系人",
@@ -5258,10 +5258,32 @@
       "relatedChanges": "同时段变更",
       "noRelatedChanges": "无同时段变更"
     },
+    "autoRefresh": {
+      "label": "自动刷新",
+      "off": "手动",
+      "s15": "15s",
+      "s30": "30s",
+      "pausedCustom": "自定义区间已暂停"
+    },
     "infra": {
-      "pipelineNote": "展示日志与指标采集链路的吞吐量、错误数、缓冲区使用率及数据同步延迟。",
-      "middlewareNote": "展示核心数据库与消息中间件运行状态及关键性能指标（在线状态：0=离线 / 1=在线）。",
+      "middlewareNote": "展示核心数据库、消息与存储中间件运行状态及关键性能指标（在线状态：0=离线 / 1=在线）。",
       "hostsNote": "展示宿主机与容器的 CPU、内存、磁盘、网络资源使用率及重启情况。",
+      "sections": {
+        "hostResources": "宿主机资源",
+        "containerResources": "容器资源",
+        "hostCpuPeak": "主机 CPU 峰值",
+        "hostMemPeak": "主机内存峰值",
+        "hostDiskPeak": "主机磁盘峰值",
+        "hostLoadPeak": "1m 负载峰值"
+      },
+      "groups": {
+        "postgres": "PostgreSQL",
+        "redis": "Redis",
+        "clickhouse": "ClickHouse",
+        "redpanda": "Redpanda",
+        "greptime": "GreptimeDB",
+        "vector": "Vector 采集链路"
+      },
       "controlPlaneTitle": "控制面变更与热更新趋势",
       "controlPlaneNote": "展示网关路由热更新与连接器发布速率，虚线标注同时段真实配置/路由写变更锚点。",
       "onlineLabel": "在线",

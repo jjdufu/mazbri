@@ -1,6 +1,14 @@
-/** 基础设施合并页图表配置：Greptime write/query 只在 pipeline 出现一次。 */
+/** 基础设施监控页图表配置：中间件含存储与采集链路，Greptime 指标仅出现一次。 */
 
-export type InfraChartTab = "pipeline" | "middleware" | "hosts";
+export type InfraChartTab = "middleware" | "hosts";
+
+export type MiddlewareGroupId =
+  | "postgres"
+  | "redis"
+  | "clickhouse"
+  | "redpanda"
+  | "greptime"
+  | "vector";
 
 export interface InfraChartDef {
   metric: string;
@@ -8,47 +16,45 @@ export interface InfraChartDef {
   title: string;
   /** hosts 容器类指标需要显示名重映射 */
   remapContainers?: boolean;
+  /** middleware 归属组件分组 */
+  group?: MiddlewareGroupId;
 }
 
-const PIPELINE_CHARTS: readonly InfraChartDef[] = [
-  { metric: "pipeline_freshness_seconds", title: "ops.infra.charts.pipelineFreshness" },
-  { metric: "vector_events_received", title: "ops.infra.charts.vectorReceived" },
-  { metric: "vector_events_sent", title: "ops.infra.charts.vectorSent" },
-  { metric: "vector_component_errors", title: "ops.infra.charts.vectorErrors" },
-  { metric: "vector_buffer_usage_ratio", title: "ops.infra.charts.vectorBuffer" },
-  { metric: "redpanda_topic_bytes", title: "ops.infra.charts.redpandaBytes" },
-  { metric: "redpanda_consumer_lag", title: "ops.infra.charts.redpandaLag" },
-  { metric: "clickhouse_inserted_rows", title: "ops.infra.charts.chInsert" },
-  { metric: "clickhouse_kafka_errors", title: "ops.infra.charts.chKafkaErrors" },
-  { metric: "clickhouse_parts_active", title: "ops.infra.charts.chParts" },
-  { metric: "clickhouse_merges", title: "ops.infra.charts.chMerges" },
-  { metric: "clickhouse_query_time_ms", title: "ops.infra.charts.chQuery" },
-  // Greptime 写入/查询只保留在管道 Tab，中间件不再重复。
-  { metric: "greptime_write_rows", title: "ops.infra.charts.gtWrite" },
-  { metric: "greptime_promql_query_p99_ms", title: "ops.infra.charts.gtQuery" },
-] as const;
-
 const MIDDLEWARE_CHARTS: readonly InfraChartDef[] = [
-  { metric: "pg_up", title: "ops.infra.charts.pgUp" },
-  { metric: "pg_connections", title: "ops.infra.charts.pgConn" },
-  { metric: "pg_max_connections", title: "ops.infra.charts.pgMaxConn" },
-  { metric: "pg_tps", title: "ops.infra.charts.pgTps" },
-  { metric: "pg_cache_hit_ratio", title: "ops.infra.charts.pgCache" },
-  { metric: "pg_deadlocks", title: "ops.infra.charts.pgDeadlocks" },
-  { metric: "pg_slow_query_seconds", title: "ops.infra.charts.pgSlow" },
-  { metric: "pg_database_size_mb", title: "ops.infra.charts.pgSize" },
-  { metric: "redis_up", title: "ops.infra.charts.redisUp" },
-  { metric: "redis_memory_mb", title: "ops.infra.charts.redisMem" },
-  { metric: "redis_hit_ratio", title: "ops.infra.charts.redisHit" },
-  { metric: "redis_commands", title: "ops.infra.charts.redisCmds" },
-  { metric: "redis_connected_clients", title: "ops.infra.charts.redisConn" },
-  { metric: "redis_evicted_keys", title: "ops.infra.charts.redisEvict" },
-  { metric: "redis_keyspace_keys", title: "ops.infra.charts.redisKeys" },
-  { metric: "clickhouse_disk_usage_ratio", title: "ops.infra.charts.chDisk" },
-  { metric: "redpanda_partitions", title: "ops.infra.charts.rpParts" },
-  { metric: "redpanda_under_replicated", title: "ops.infra.charts.rpUnder" },
-  { metric: "redpanda_disk_free_bytes", title: "ops.infra.charts.rpDisk" },
-  { metric: "greptime_memory_usage_mb", title: "ops.infra.charts.gtMem" },
+  { metric: "pg_up", title: "ops.infra.charts.pgUp", group: "postgres" },
+  { metric: "pg_connections", title: "ops.infra.charts.pgConn", group: "postgres" },
+  { metric: "pg_max_connections", title: "ops.infra.charts.pgMaxConn", group: "postgres" },
+  { metric: "pg_tps", title: "ops.infra.charts.pgTps", group: "postgres" },
+  { metric: "pg_cache_hit_ratio", title: "ops.infra.charts.pgCache", group: "postgres" },
+  { metric: "pg_deadlocks", title: "ops.infra.charts.pgDeadlocks", group: "postgres" },
+  { metric: "pg_slow_query_seconds", title: "ops.infra.charts.pgSlow", group: "postgres" },
+  { metric: "pg_database_size_mb", title: "ops.infra.charts.pgSize", group: "postgres" },
+  { metric: "redis_up", title: "ops.infra.charts.redisUp", group: "redis" },
+  { metric: "redis_memory_mb", title: "ops.infra.charts.redisMem", group: "redis" },
+  { metric: "redis_hit_ratio", title: "ops.infra.charts.redisHit", group: "redis" },
+  { metric: "redis_commands", title: "ops.infra.charts.redisCmds", group: "redis" },
+  { metric: "redis_connected_clients", title: "ops.infra.charts.redisConn", group: "redis" },
+  { metric: "redis_evicted_keys", title: "ops.infra.charts.redisEvict", group: "redis" },
+  { metric: "redis_keyspace_keys", title: "ops.infra.charts.redisKeys", group: "redis" },
+  { metric: "clickhouse_disk_usage_ratio", title: "ops.infra.charts.chDisk", group: "clickhouse" },
+  { metric: "clickhouse_inserted_rows", title: "ops.infra.charts.chInsert", group: "clickhouse" },
+  { metric: "clickhouse_kafka_errors", title: "ops.infra.charts.chKafkaErrors", group: "clickhouse" },
+  { metric: "clickhouse_parts_active", title: "ops.infra.charts.chParts", group: "clickhouse" },
+  { metric: "clickhouse_merges", title: "ops.infra.charts.chMerges", group: "clickhouse" },
+  { metric: "clickhouse_query_time_ms", title: "ops.infra.charts.chQuery", group: "clickhouse" },
+  { metric: "redpanda_partitions", title: "ops.infra.charts.rpParts", group: "redpanda" },
+  { metric: "redpanda_under_replicated", title: "ops.infra.charts.rpUnder", group: "redpanda" },
+  { metric: "redpanda_disk_free_bytes", title: "ops.infra.charts.rpDisk", group: "redpanda" },
+  { metric: "redpanda_topic_bytes", title: "ops.infra.charts.redpandaBytes", group: "redpanda" },
+  { metric: "redpanda_consumer_lag", title: "ops.infra.charts.redpandaLag", group: "redpanda" },
+  { metric: "greptime_memory_usage_mb", title: "ops.infra.charts.gtMem", group: "greptime" },
+  { metric: "greptime_write_rows", title: "ops.infra.charts.gtWrite", group: "greptime" },
+  { metric: "greptime_promql_query_p99_ms", title: "ops.infra.charts.gtQuery", group: "greptime" },
+  { metric: "pipeline_freshness_seconds", title: "ops.infra.charts.pipelineFreshness", group: "vector" },
+  { metric: "vector_events_received", title: "ops.infra.charts.vectorReceived", group: "vector" },
+  { metric: "vector_events_sent", title: "ops.infra.charts.vectorSent", group: "vector" },
+  { metric: "vector_component_errors", title: "ops.infra.charts.vectorErrors", group: "vector" },
+  { metric: "vector_buffer_usage_ratio", title: "ops.infra.charts.vectorBuffer", group: "vector" },
 ] as const;
 
 const HOSTS_CHARTS: readonly InfraChartDef[] = [
@@ -69,7 +75,6 @@ const HOSTS_CHARTS: readonly InfraChartDef[] = [
 ] as const;
 
 const BY_TAB: Record<InfraChartTab, readonly InfraChartDef[]> = {
-  pipeline: PIPELINE_CHARTS,
   middleware: MIDDLEWARE_CHARTS,
   hosts: HOSTS_CHARTS,
 };
@@ -120,6 +125,7 @@ const SERVICE_METRIC_PREFIX_MAP: Record<string, readonly string[]> = {
   kafka: ["redpanda_"],
   greptime: ["greptime_"],
   greptimedb: ["greptime_"],
+  vector: ["vector_", "pipeline_freshness_"],
 };
 
 export function filterMiddlewareChartsByService(
@@ -128,9 +134,6 @@ export function filterMiddlewareChartsByService(
 ): readonly InfraChartDef[] {
   const key = (service ?? "").trim().toLowerCase().replace(/^mazbri-/, "");
   if (!key) return charts;
-  if (key === "vector") {
-    return PIPELINE_CHARTS.filter((c) => c.metric.startsWith("vector_"));
-  }
   if (key === "cadvisor") {
     return HOSTS_CHARTS.filter((c) => c.metric.startsWith("container_"));
   }

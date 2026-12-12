@@ -1,90 +1,39 @@
-import { useMemo, useState } from "react";
-import { PageHeaderActions, PageHeaderTabs } from "@/components/layout";
-import { Tabs, type TabOption } from "@/components/ui";
-import { useT } from "@/locales";
-import {
-  MERGED_DEFAULT_TAB,
-  getMergedRouteTabs,
-  type MergedTabId,
-} from "@/utils/ops/merged-route-tabs";
+import { useState } from "react";
+import { PageHeaderActions } from "@/components/layout";
+import { useOpsAutoRefresh } from "@/utils/ops/useSilentPoll";
 import { OpsTimeBar } from "../shared/OpsTimeBar";
-import {
-  useOpsRole,
-  useOpsTabUrl,
-  useOpsTimeRangeUrl,
-} from "../shared/opsHelpers";
+import { useOpsRole, useOpsTimeRangeUrl } from "../shared/opsHelpers";
 import { BillingPipelinePanel } from "./BillingPipelinePanel";
-import { InfraMetricsPanel } from "./InfraMetricsPanel";
-
-type PipelineTabId = MergedTabId<"pipeline">;
-
-const LABEL_MAP: Record<PipelineTabId, string> = {
-  billing: "menus.mazbri.pipelineBilling",
-  storage: "menus.mazbri.pipelineStorage",
-};
 
 export function PipelinePage() {
-  const { t } = useT();
-  const { isAdmin, isBiz } = useOpsRole();
-  const { timeRange, setTimeRange } = useOpsTimeRangeUrl("1h");
+  const { isBiz } = useOpsRole();
+  const { timeRange, setTimeRange } = useOpsTimeRangeUrl();
+  const {
+    autoRefresh,
+    setAutoRefresh,
+    autoRefreshPaused,
+    silentTick,
+  } = useOpsAutoRefresh(timeRange);
   const [reloadTick, setReloadTick] = useState(0);
-
-  const tabDefs = useMemo(
-    () =>
-      getMergedRouteTabs("pipeline").map((seed) => ({
-        ...seed,
-        label: t(LABEL_MAP[seed.id]),
-      })),
-    [t],
-  );
-
-  const { visibleTabs, activeTab, setActiveTab } = useOpsTabUrl<PipelineTabId>(
-    tabDefs,
-    MERGED_DEFAULT_TAB.pipeline,
-  );
-
-  const tabOptions = useMemo<TabOption<PipelineTabId>[]>(
-    () =>
-      visibleTabs.map((item) => ({
-        key: item.id,
-        label: item.label ?? item.id,
-      })),
-    [visibleTabs],
-  );
 
   return (
     <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
-      {tabOptions.length > 1 && (
-        <PageHeaderTabs>
-          <Tabs
-            variant="inline"
-            items={tabOptions}
-            value={activeTab}
-            onChange={setActiveTab}
-          />
-        </PageHeaderTabs>
-      )}
       <PageHeaderActions>
         <OpsTimeBar
           value={timeRange}
           onChange={setTimeRange}
           onRefresh={() => setReloadTick((v) => v + 1)}
+          autoRefresh={autoRefresh}
+          onAutoRefreshChange={setAutoRefresh}
+          autoRefreshPaused={autoRefreshPaused}
         />
       </PageHeaderActions>
 
-      {activeTab === "billing" && isBiz && (
+      {isBiz && (
         <BillingPipelinePanel
           timeRange={timeRange}
           reloadTick={reloadTick}
-        />
-      )}
-
-      {activeTab === "storage" && isAdmin && (
-        <InfraMetricsPanel
-          tab="pipeline"
-          noteKey="ops.infra.pipelineNote"
-          timeRange={timeRange}
-          reloadTick={reloadTick}
+          silentTick={silentTick}
         />
       )}
     </div>

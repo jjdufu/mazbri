@@ -34,7 +34,7 @@ import { HttpError } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { ApiStatus } from "@/utils/http/status";
 import { encodeFilters } from "@/utils/list-query/serialize";
-import { isBizRole } from "@/utils/ops/roles";
+import { isBizRole, isViewerRole } from "@/utils/ops/roles";
 import {
   exportResourceCsv,
   runResourceCsvImport,
@@ -158,18 +158,22 @@ export function ChannelListTab({
     }
   }, [canWrite, lockedSupplier]);
 
-  const effectiveCatalog = useMemo(
-    () =>
-      lockedSupplier
-        ? {
-            ...channelsCatalog,
-            fields: channelsCatalog.fields.filter(
-              (f) => f.field !== "supplier_code" && f.field !== "supplier_name",
-            ),
-          }
-        : channelsCatalog,
-    [lockedSupplier],
-  );
+  const effectiveCatalog = useMemo(() => {
+    const isViewer = isViewerRole(role);
+    if (!lockedSupplier && !isViewer) return channelsCatalog;
+    return {
+      ...channelsCatalog,
+      fields: channelsCatalog.fields.filter((f) => {
+        if (lockedSupplier && (f.field === "supplier_code" || f.field === "supplier_name")) {
+          return false;
+        }
+        if (isViewer && f.field === "cost_price") {
+          return false;
+        }
+        return true;
+      }),
+    };
+  }, [lockedSupplier, role]);
 
   const loadData = useCallback(async () => {
     if (lockedSupplier && !lockedSupplier.code) {

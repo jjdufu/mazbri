@@ -49,9 +49,11 @@ export function sameRange(a: TimeRangeValue | null, b: TimeRangeValue | null): b
   return !!a && !!b && a.preset === b.preset && a.start === b.start && a.end === b.end;
 }
 
-/** 默认近 1h（或指定预设）时间窗，供运维父页共用。 */
+export const DEFAULT_TIME_RANGE_PRESET = "15m" as const;
+
+/** 默认近 15m（或指定预设）时间窗，供运维父页共用。 */
 export function defaultTimeRange(
-  preset: Exclude<TimeRangePreset, "custom"> = "1h",
+  preset: Exclude<TimeRangePreset, "custom"> = DEFAULT_TIME_RANGE_PRESET,
 ): TimeRangeValue {
   const end = Math.floor(Date.now() / 1000);
   const start = end - PRESET_SECONDS[preset];

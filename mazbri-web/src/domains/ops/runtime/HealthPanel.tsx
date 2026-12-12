@@ -12,7 +12,6 @@ import type {
 import { formatBytes, formatDateTime } from "@/utils/format";
 import { formatShortVersion } from "@/utils/ops/components-health";
 import { buildInfraRoute } from "@/utils/ops/infra-link";
-import { buildPipelineRoute } from "@/utils/ops/pipeline-link";
 import {
   filterRowsByGroup,
   formatCpuCoresDisplay,
@@ -33,11 +32,14 @@ export interface HealthPanelProps {
   mode?: HealthPanelMode;
   timeRange: TimeRangeValue;
   reloadTick: number;
+  silentTick?: number;
   selectedService?: string | null;
   onSelectService?: (next: string | null) => void;
   selectedInstance?: string | null;
   onSelectInstance?: (next: string | null) => void;
   onInstancesChange?: (instances: ServiceNodeInstance[]) => void;
+  autoSelectDefault?: boolean;
+  defaultPreferredService?: string;
 }
 
 function mapComponentStatus(status?: ComponentStatus): HexagonStatus {
@@ -120,11 +122,14 @@ export function HealthPanel({
   mode = "apps",
   timeRange,
   reloadTick,
+  silentTick = 0,
   selectedService: controlledSelected,
   onSelectService,
   selectedInstance = null,
   onSelectInstance,
   onInstancesChange,
+  autoSelectDefault = false,
+  defaultPreferredService,
 }: HealthPanelProps) {
   const { t } = useT();
   const navigate = useNavigate();
@@ -136,11 +141,17 @@ export function HealthPanel({
   const [internalSelected, setInternalSelected] = useState<string | null>(
     () => searchParams.get("service")?.trim() || null,
   );
+  const userClearedRef = React.useRef(false);
 
   const isControlled = controlledSelected !== undefined;
   const selectedService = isControlled ? controlledSelected : internalSelected;
   const setSelectedService = useCallback(
-    (next: string | null) => {
+    (next: string | null, fromUserClear = false) => {
+      if (fromUserClear) {
+        userClearedRef.current = true;
+      } else if (next !== null) {
+        userClearedRef.current = false;
+      }
       if (!isControlled) setInternalSelected(next);
       onSelectService?.(next);
     },
@@ -157,23 +168,38 @@ export function HealthPanel({
     [rows, mode],
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const list = await fetchServicesHealth();
-      setRows(list ?? []);
-    } catch (error) {
-      showErrorToast(
-        error instanceof Error ? error.message : t("ops.services.loadFailed"),
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
+  const lastSilentTickRef = React.useRef(silentTick);
+
+  const load = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const list = await fetchServicesHealth();
+        setRows(list ?? []);
+      } catch (error) {
+        if (!silent) {
+          showErrorToast(
+            error instanceof Error
+              ? error.message
+              : t("ops.services.loadFailed"),
+          );
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load, reloadTick]);
+
+  useEffect(() => {
+    if (silentTick === lastSilentTickRef.current) return;
+    lastSilentTickRef.current = silentTick;
+    void load(true);
+  }, [silentTick, load]);
 
   useEffect(() => {
     if (
@@ -182,8 +208,30 @@ export function HealthPanel({
       !filteredRows.some((r) => r.service === selectedService)
     ) {
       setSelectedService(null);
+      return;
     }
-  }, [filteredRows, selectedService, setSelectedService]);
+    if (
+      autoSelectDefault &&
+      !userClearedRef.current &&
+      !selectedService &&
+      filteredRows.length > 0
+    ) {
+      const pref = (defaultPreferredService ?? "").trim().toLowerCase();
+      const matched = pref
+        ? filteredRows.find((r) => {
+            const svc = r.service.toLowerCase();
+            return svc === pref || svc.includes(pref) || pref.includes(svc);
+          })
+        : undefined;
+      setSelectedService((matched ?? filteredRows[0])!.service);
+    }
+  }, [
+    filteredRows,
+    selectedService,
+    setSelectedService,
+    autoSelectDefault,
+    defaultPreferredService,
+  ]);
 
   const selectedRow = useMemo(
     () => filteredRows.find((r) => r.service === selectedService) ?? null,
@@ -648,7 +696,7 @@ export function HealthPanel({
                 </Button>
               )}
               {!isSelectedApp &&
-                selectedRow.group === "observability" &&
+                selectedRow.service === "cadvisor" &&
                 isAdmin && (
                   <Button
                     type="button"
@@ -656,24 +704,18 @@ export function HealthPanel({
                     size="xs"
                     onClick={() =>
                       void navigate(
-                        toLocationHref(
-                          selectedRow.service === "vector"
-                            ? buildPipelineRoute({ tab: "storage" })
-                            : buildInfraRoute({ tab: "hosts" }),
-                        ),
+                        toLocationHref(buildInfraRoute({ tab: "hosts" })),
                       )
                     }
                   >
-                    {selectedRow.service === "vector"
-                      ? t("ops.services.openPipeline")
-                      : t("ops.services.openHosts")}
+                    {t("ops.services.openHosts")}
                   </Button>
                 )}
               <Button
                 type="button"
                 variant="ghost"
                 size="xs"
-                onClick={() => setSelectedService(null)}
+                onClick={() => setSelectedService(null, true)}
               >
                 {t("ops.services.clearSelection")}
               </Button>

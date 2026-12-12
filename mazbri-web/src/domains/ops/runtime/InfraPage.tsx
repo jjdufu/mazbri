@@ -9,6 +9,7 @@ import {
   getMergedRouteTabs,
   type MergedTabId,
 } from "@/utils/ops/merged-route-tabs";
+import { useOpsAutoRefresh } from "@/utils/ops/useSilentPoll";
 import { OpsTimeBar } from "../shared/OpsTimeBar";
 import {
   useOpsRole,
@@ -31,15 +32,23 @@ export function InfraPage() {
   const { t } = useT();
   const [searchParams] = useSearchParams();
   const { isAdmin } = useOpsRole();
-  const { timeRange, setTimeRange } = useOpsTimeRangeUrl("1h");
+  const { timeRange, setTimeRange } = useOpsTimeRangeUrl();
+  const {
+    autoRefresh,
+    setAutoRefresh,
+    autoRefreshPaused,
+    silentTick,
+  } = useOpsAutoRefresh(timeRange);
   const [reloadTick, setReloadTick] = useState(0);
-  const [selectedNode, setSelectedNodeState] = useState<string | null>(
-    () => searchParams.get("service")?.trim() || null,
+  const initialTab = searchParams.get("tab")?.trim() || null;
+  const initialService = searchParams.get("service")?.trim() || null;
+  const [selectedNode, setSelectedNodeState] = useState<string | null>(() =>
+    initialTab === "middleware" ? null : initialService,
   );
   const [selectedInstance, setSelectedInstance] = useState<string | null>(null);
   const [nodeInstances, setNodeInstances] = useState<ServiceNodeInstance[]>([]);
   const [selectedMiddleware, setSelectedMiddleware] = useState<string | null>(
-    null,
+    () => (initialTab === "middleware" ? initialService : null),
   );
 
   const setSelectedNode = useCallback((next: string | null) => {
@@ -87,6 +96,9 @@ export function InfraPage() {
           value={timeRange}
           onChange={setTimeRange}
           onRefresh={() => setReloadTick((v) => v + 1)}
+          autoRefresh={autoRefresh}
+          onAutoRefreshChange={setAutoRefresh}
+          autoRefreshPaused={autoRefreshPaused}
         />
       </PageHeaderActions>
 
@@ -96,11 +108,14 @@ export function InfraPage() {
             mode="apps"
             timeRange={timeRange}
             reloadTick={reloadTick}
+            silentTick={silentTick}
             selectedService={selectedNode}
             onSelectService={setSelectedNode}
             selectedInstance={selectedInstance}
             onSelectInstance={setSelectedInstance}
             onInstancesChange={setNodeInstances}
+            autoSelectDefault
+            defaultPreferredService="mazbri-gateway"
           />
           <AppNodeMetricsPanel
             selectedService={selectedNode}
@@ -109,6 +124,7 @@ export function InfraPage() {
             instances={nodeInstances}
             timeRange={timeRange}
             reloadTick={reloadTick}
+            silentTick={silentTick}
           />
         </div>
       )}
@@ -119,14 +135,18 @@ export function InfraPage() {
             mode="infra"
             timeRange={timeRange}
             reloadTick={reloadTick}
+            silentTick={silentTick}
             selectedService={selectedMiddleware}
             onSelectService={setSelectedMiddleware}
+            autoSelectDefault
+            defaultPreferredService="postgresql"
           />
           <InfraMetricsPanel
             tab="middleware"
             noteKey="ops.infra.middlewareNote"
             timeRange={timeRange}
             reloadTick={reloadTick}
+            silentTick={silentTick}
             selectedService={selectedMiddleware}
           />
         </div>
@@ -138,6 +158,7 @@ export function InfraPage() {
           noteKey="ops.infra.hostsNote"
           timeRange={timeRange}
           reloadTick={reloadTick}
+          silentTick={silentTick}
         />
       )}
     </div>

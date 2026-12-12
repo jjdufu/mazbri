@@ -222,6 +222,20 @@ pub const CALL_MONITOR_FIELDS: &[FieldDef] = &[
         numeric: true,
         temporal: false,
     },
+    FieldDef {
+        field: "internal_us",
+        ops: &[
+            FilterOp::Eq,
+            FilterOp::Gt,
+            FilterOp::Gte,
+            FilterOp::Lt,
+            FilterOp::Lte,
+            FilterOp::Between,
+        ],
+        in_q: false,
+        numeric: true,
+        temporal: false,
+    },
 ];
 
 #[must_use]
@@ -288,6 +302,10 @@ pub struct FlatNumericFilters {
     pub status_code_neq: Option<u16>,
     pub upstream_service_time_us_gt: Option<u64>,
     pub upstream_service_time_us_gte: Option<u64>,
+    pub internal_us_gt: Option<u64>,
+    pub internal_us_gte: Option<u64>,
+    pub internal_us_lt: Option<u64>,
+    pub internal_us_lte: Option<u64>,
 }
 
 /// Collect flat filter params from typed optional fields into `ListFilter` list.
@@ -306,6 +324,10 @@ pub fn collect_flat_numeric_filters(params: &FlatNumericFilters) -> Vec<ListFilt
         status_code_neq,
         upstream_service_time_us_gt,
         upstream_service_time_us_gte,
+        internal_us_gt,
+        internal_us_gte,
+        internal_us_lt,
+        internal_us_lte,
     } = params;
     let mut out = Vec::new();
     let push_u64 = |out: &mut Vec<ListFilter>, field: &str, op: FilterOp, v: Option<u64>| {
@@ -348,6 +370,10 @@ pub fn collect_flat_numeric_filters(params: &FlatNumericFilters) -> Vec<ListFilt
         FilterOp::Gte,
         *upstream_service_time_us_gte,
     );
+    push_u64(&mut out, "internal_us", FilterOp::Gt, *internal_us_gt);
+    push_u64(&mut out, "internal_us", FilterOp::Gte, *internal_us_gte);
+    push_u64(&mut out, "internal_us", FilterOp::Lt, *internal_us_lt);
+    push_u64(&mut out, "internal_us", FilterOp::Lte, *internal_us_lte);
     out
 }
 
@@ -832,5 +858,18 @@ mod tests {
         .expect("eq");
         assert_eq!(eq.sql, "supplier_code = ?");
         assert_eq!(eq.binds, vec![BoundValue::Str("test\\?x='1'".to_string())]);
+    }
+
+    #[test]
+    fn internal_us_filter_validates_and_compiles() {
+        let f = ListFilter {
+            field: "internal_us".into(),
+            op: FilterOp::Gte,
+            value: Some(FilterValue::Number(5_000.0)),
+        };
+        assert!(validate_call_monitor_filters(std::slice::from_ref(&f)).is_ok());
+        let cond = compile_filter_condition(&f).expect("compile internal_us");
+        assert_eq!(cond.sql, "internal_us >= ?");
+        assert_eq!(cond.binds, vec![BoundValue::U64(5_000)]);
     }
 }

@@ -879,8 +879,7 @@
       "opsServices": "Services Overview",
       "opsNodes": "App Nodes",
       "opsPipeline": "Data Pipelines",
-      "pipelineBilling": "Billing",
-      "pipelineStorage": "Messaging & Storage"
+      "pipelineBilling": "Billing"
     }
   },
   "systemSettings": {
@@ -4533,6 +4532,7 @@
       "upstreamStatusCode": "Upstream status",
       "durationUs": "Total latency",
       "upstreamServiceTimeUs": "Upstream latency",
+      "internalUs": "Platform latency",
       "name": "Name",
       "contactEmail": "Contact email",
       "contactPerson": "Contact person",
@@ -5258,10 +5258,32 @@
       "relatedChanges": "Related changes",
       "noRelatedChanges": "No related changes"
     },
+    "autoRefresh": {
+      "label": "Auto refresh",
+      "off": "Manual",
+      "s15": "15s",
+      "s30": "30s",
+      "pausedCustom": "Paused (custom range)"
+    },
     "infra": {
-      "pipelineNote": "Vector / Redpanda / ClickHouse / GreptimeDB throughput, errors, buffers, and end-to-end freshness. Idle envs may show near-empty write series.",
-      "middlewareNote": "PostgreSQL / Redis / ClickHouse / Redpanda / GreptimeDB runtime metrics (online status: 0=Offline / 1=Online).",
+      "middlewareNote": "PostgreSQL / Redis / ClickHouse / Redpanda / GreptimeDB / Vector runtime and storage metrics (online status: 0=Offline / 1=Online).",
       "hostsNote": "Host USE (CPU/memory/disk/network) and per-container resources. Names prefer compose service / k8s labels, else short id. Restarts are start_time changes (cAdvisor has no RestartCount).",
+      "sections": {
+        "hostResources": "Host resources",
+        "containerResources": "Container resources",
+        "hostCpuPeak": "Host CPU peak",
+        "hostMemPeak": "Host memory peak",
+        "hostDiskPeak": "Host disk peak",
+        "hostLoadPeak": "1m load peak"
+      },
+      "groups": {
+        "postgres": "PostgreSQL",
+        "redis": "Redis",
+        "clickhouse": "ClickHouse",
+        "redpanda": "Redpanda",
+        "greptime": "GreptimeDB",
+        "vector": "Vector pipeline"
+      },
       "controlPlaneTitle": "Control-Plane Reload & Publish Trends",
       "controlPlaneNote": "Gateway route reloads and connector publish rates with vertical markers for configuration and route write changes.",
       "onlineLabel": "Online",

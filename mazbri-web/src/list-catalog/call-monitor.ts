@@ -131,6 +131,13 @@ const FIELD = {
     label_key: "listFilters.fields.upstreamServiceTimeUs",
     unit: "μs",
   },
+  internal_us: {
+    field: "internal_us",
+    value_type: "uint",
+    ops: ["eq", "gt", "gte", "lt", "lte", "between"],
+    label_key: "listFilters.fields.internalUs",
+    unit: "μs",
+  },
 } as const satisfies Record<string, FilterFieldDef>;
 
 function withLabel(def: FilterFieldDef, label_key: string): FilterFieldDef {
@@ -188,6 +195,11 @@ export const customerCallMonitorCatalog: ResourceFilterCatalog = {
     withLabel(FIELD.channel_code, "operations.monitoring.columns.channelName"),
     withLabel(FIELD.client_ip, "operations.monitoring.columns.requestIp"),
     withLabel(FIELD.duration_us, "operations.monitoring.columns.customerLatency"),
+    withLabel(FIELD.internal_us, "operations.monitoring.columns.internalLatency"),
+    withLabel(
+      FIELD.upstream_service_time_us,
+      "operations.monitoring.columns.upstreamLatency",
+    ),
     withLabel(FIELD.status_code, "operations.monitoring.columns.statusCode"),
     FIELD.error_code,
   ],

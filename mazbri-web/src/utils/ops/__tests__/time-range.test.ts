@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  DEFAULT_TIME_RANGE_PRESET,
   defaultTimeRange,
   formatAxisTime,
   formatClockHm,
@@ -33,10 +34,14 @@ test("sameRange compares preset and bounds", () => {
   assert.ok(!sameRange(null, v));
 });
 
-test("defaultTimeRange uses preset seconds", () => {
+test("defaultTimeRange defaults to 15m and honors explicit preset seconds", () => {
   const before = Math.floor(Date.now() / 1000);
+  const defRange = defaultTimeRange();
   const range = defaultTimeRange("1h");
   const after = Math.floor(Date.now() / 1000);
+  assert.equal(DEFAULT_TIME_RANGE_PRESET, "15m");
+  assert.equal(defRange.preset, "15m");
+  assert.equal(defRange.end - defRange.start, PRESET_SECONDS["15m"]);
   assert.equal(range.preset, "1h");
   assert.ok(range.end >= before && range.end <= after);
   assert.equal(range.end - range.start, PRESET_SECONDS["1h"]);

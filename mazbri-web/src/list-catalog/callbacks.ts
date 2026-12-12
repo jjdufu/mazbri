@@ -1,5 +1,5 @@
 import type { ResourceFilterCatalog } from "@/types/list-query";
-import { ENUM_OPS, NUMBER_OPS, STRING_OPS } from "@/types/list-query";
+import { DATETIME_OPS, ENUM_OPS, NUMBER_OPS, STRING_OPS } from "@/types/list-query";
 
 export const callbackSubscriptionsCatalog: ResourceFilterCatalog = {
   resource: "callback_subscriptions",
@@ -93,6 +93,12 @@ export const callbackDeliveriesCatalog: ResourceFilterCatalog = {
       value_type: "int",
       ops: NUMBER_OPS,
       label_key: "callbacks.columns.retryCount",
+    },
+    {
+      field: "created_at",
+      value_type: "datetime",
+      ops: DATETIME_OPS,
+      label_key: "common.fields.createdAt",
     },
   ],
 };

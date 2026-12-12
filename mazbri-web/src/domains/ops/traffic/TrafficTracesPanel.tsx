@@ -26,7 +26,7 @@ import type { ListFilter, ResourceFilterCatalog } from "@/types/list-query";
 import { formatDateTime } from "@/utils/format";
 import { escapeHtml } from "@/utils/html";
 import { HttpError } from "@/utils/http/error";
-import type { TimeRangeValue } from "@/utils/ops/time-range";
+import { resolveRange, type TimeRangeValue } from "@/utils/ops/time-range";
 import { buildTraceRoute } from "@/utils/ops/trace-link";
 import { showErrorToast } from "@/utils/ui/message-guard";
 import { StructuredFilterBar } from "../shared/StructuredFilterBar";
@@ -37,11 +37,13 @@ const MAX_SEARCH_SECONDS = 3 * 86400;
 export interface TrafficTracesPanelProps {
   timeRange: TimeRangeValue;
   reloadTick: number;
+  silentTick?: number;
 }
 
 export function TrafficTracesPanel({
   timeRange,
   reloadTick,
+  silentTick = 0,
 }: TrafficTracesPanelProps) {
   const { t } = useT();
   const navigate = useNavigate();
@@ -95,6 +97,8 @@ export function TrafficTracesPanel({
 
   const seqRef = useRef(0);
   const lastCatalogKeyRef = useRef("");
+  const lastSilentTickRef = useRef(silentTick);
+  const filterDropdownOpenRef = useRef(false);
 
   const clampedRange = useMemo(() => {
     const start = Math.max(timeRange.start, timeRange.end - MAX_SEARCH_SECONDS);
@@ -175,12 +179,16 @@ export function TrafficTracesPanel({
       reqFilters: readonly ListFilter[];
       reqErrorsOnly: boolean;
       reqIncludeInternal: boolean;
+      silent?: boolean;
+      rangeOverride?: { start: number; end: number };
     }) => {
+      const silent = Boolean(opts.silent);
+      const effectiveRange = opts.rangeOverride ?? clampedRange;
       const seq = ++seqRef.current;
-      setLoading(true);
+      if (!silent) setLoading(true);
       const query: TraceSearchQuery = {
-        start: clampedRange.start,
-        end: clampedRange.end,
+        start: effectiveRange.start,
+        end: effectiveRange.end,
         page: opts.reqPage,
         page_size: opts.reqPageSize,
       };
@@ -222,28 +230,30 @@ export function TrafficTracesPanel({
         setResolvedFromLogs(res.resolved_from_logs ?? null);
         setSearched(true);
 
-        setSearchParams(
-          (prev) => {
-            const next = new URLSearchParams(prev);
-            const setOrDel = (k: string, v: string | number | boolean | undefined) => {
-              if (v === undefined || v === "" || v === false) next.delete(k);
-              else next.set(k, String(v));
-            };
-            setOrDel("trace_id", query.trace_id);
-            setOrDel("request_id", query.request_id);
-            setOrDel("tenant_code", query.tenant_code);
-            setOrDel("product_id", query.product_id);
-            setOrDel("service", query.service);
-            setOrDel("min_duration_ms", query.min_duration_ms);
-            setOrDel("max_duration_ms", query.max_duration_ms);
-            setOrDel("errors_only", query.errors_only);
-            setOrDel("include_internal", query.include_internal);
-            return next;
-          },
-          { replace: true },
-        );
+        if (!silent) {
+          setSearchParams(
+            (prev) => {
+              const next = new URLSearchParams(prev);
+              const setOrDel = (k: string, v: string | number | boolean | undefined) => {
+                if (v === undefined || v === "" || v === false) next.delete(k);
+                else next.set(k, String(v));
+              };
+              setOrDel("trace_id", query.trace_id);
+              setOrDel("request_id", query.request_id);
+              setOrDel("tenant_code", query.tenant_code);
+              setOrDel("product_id", query.product_id);
+              setOrDel("service", query.service);
+              setOrDel("min_duration_ms", query.min_duration_ms);
+              setOrDel("max_duration_ms", query.max_duration_ms);
+              setOrDel("errors_only", query.errors_only);
+              setOrDel("include_internal", query.include_internal);
+              return next;
+            },
+            { replace: true },
+          );
+        }
       } catch (error: unknown) {
-        if (seq === seqRef.current) {
+        if (!silent && seq === seqRef.current) {
           if (error instanceof HttpError && error.code === 504) {
             showErrorToast(t("ops.traces.queryTimeout"));
           } else {
@@ -251,7 +261,7 @@ export function TrafficTracesPanel({
           }
         }
       } finally {
-        if (seq === seqRef.current) setLoading(false);
+        if (!silent && seq === seqRef.current) setLoading(false);
       }
     },
     [clampedRange.start, clampedRange.end, setSearchParams, t],
@@ -283,6 +293,37 @@ export function TrafficTracesPanel({
       reqIncludeInternal: includeInternal,
     });
   }, [clampedRange.start, clampedRange.end, reloadTick]);
+
+  useEffect(() => {
+    if (silentTick === lastSilentTickRef.current) return;
+    lastSilentTickRef.current = silentTick;
+    if (page > 1 || filterDropdownOpenRef.current) return;
+    const fresh = resolveRange(timeRange);
+    const freshClamped = {
+      start: Math.max(fresh.start, fresh.end - MAX_SEARCH_SECONDS),
+      end: fresh.end,
+    };
+    void runSearch({
+      reqPage: 1,
+      reqPageSize: pageSize,
+      reqKeyword: keyword,
+      reqFilters: listFilters,
+      reqErrorsOnly: errorsOnly,
+      reqIncludeInternal: includeInternal,
+      silent: true,
+      rangeOverride: freshClamped,
+    });
+  }, [
+    silentTick,
+    page,
+    timeRange,
+    pageSize,
+    keyword,
+    listFilters,
+    errorsOnly,
+    includeInternal,
+    runSearch,
+  ]);
 
   const okTraces = useMemo(
     () => traces.filter((r) => r.error_count === 0),
@@ -574,6 +615,9 @@ export function TrafficTracesPanel({
                   reqErrorsOnly: errorsOnly,
                   reqIncludeInternal: includeInternal,
                 });
+              }}
+              onDropdownOpenChange={(open) => {
+                filterDropdownOpenRef.current = open;
               }}
             />
 

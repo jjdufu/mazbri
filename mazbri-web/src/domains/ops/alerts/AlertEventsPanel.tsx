@@ -57,6 +57,10 @@ import {
   isTraceExpired,
 } from "@/utils/ops/trace-link";
 import { showErrorToast, showSuccessToast } from "@/utils/ui/message-guard";
+import {
+  useAutoRefreshInterval,
+  useSilentPoll,
+} from "@/utils/ops/useSilentPoll";
 import { toLocationHref, useOpsRole } from "../shared/opsHelpers";
 
 function severityStatusKey(severity: string): string {
@@ -99,6 +103,9 @@ export function AlertEventsPanel() {
   const [silenceComment, setSilenceComment] = useState("");
   const [silenceSaving, setSilenceSaving] = useState(false);
 
+  const [filterDropdownOpen, setFilterDropdownOpen] = useState(false);
+  const [autoRefresh] = useAutoRefreshInterval();
+
   const eventIdFilter = searchParams.get("event_id")?.trim() ?? "";
   const listReq = useAbortableRequest();
   const changesReq = useAbortableRequest();
@@ -134,45 +141,59 @@ export function AlertEventsPanel() {
     return first ? String(first.value ?? "").trim() : "";
   }, [ruleNameFilters]);
 
-  const load = useCallback(async () => {
-    const { signal, isCurrent } = listReq.begin();
-    setLoading(true);
-    try {
-      const res = await fetchAlertEvents(
-        {
-          status: statusFilter || undefined,
-          severity: severityFilter || undefined,
-          event_id: eventIdFilter || undefined,
-          q: keyword.trim() || undefined,
-          rule_name: ruleNameQuery || undefined,
-          page,
-          page_size: pageSize,
-        },
-        signal,
-      );
-      if (!isCurrent()) return;
-      setRows(res.data ?? []);
-      setTotal(res.total ?? 0);
-    } catch (error) {
-      if (isRequestCancelled(error)) return;
-      // http layer handles errors
-    } finally {
-      if (isCurrent()) setLoading(false);
-    }
-  }, [
-    listReq,
-    statusFilter,
-    severityFilter,
-    eventIdFilter,
-    keyword,
-    ruleNameQuery,
-    page,
-    pageSize,
-  ]);
+  const load = useCallback(
+    async (silent = false) => {
+      const { signal, isCurrent } = listReq.begin();
+      if (!silent) setLoading(true);
+      try {
+        const res = await fetchAlertEvents(
+          {
+            status: statusFilter || undefined,
+            severity: severityFilter || undefined,
+            event_id: eventIdFilter || undefined,
+            q: keyword.trim() || undefined,
+            rule_name: ruleNameQuery || undefined,
+            page,
+            page_size: pageSize,
+          },
+          signal,
+        );
+        if (!isCurrent()) return;
+        setRows(res.data ?? []);
+        setTotal(res.total ?? 0);
+      } catch (error) {
+        if (isRequestCancelled(error)) return;
+        // http layer handles errors
+      } finally {
+        if (!silent && isCurrent()) setLoading(false);
+      }
+    },
+    [
+      listReq,
+      statusFilter,
+      severityFilter,
+      eventIdFilter,
+      keyword,
+      ruleNameQuery,
+      page,
+      pageSize,
+    ],
+  );
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load]);
+
+  const handleSilentPoll = useCallback(() => load(true), [load]);
+  useSilentPoll({
+    interval: autoRefresh,
+    paused:
+      page > 1 ||
+      Boolean(selected) ||
+      Boolean(silenceTarget) ||
+      filterDropdownOpen,
+    onTick: handleSilentPoll,
+  });
 
   const loadRelatedChanges = useCallback(
     (row: AlertEvent) => {
@@ -525,6 +546,7 @@ export function AlertEventsPanel() {
               }}
               catalog={alertEventsCatalog}
               onSearch={() => setPage(1)}
+              onDropdownOpenChange={setFilterDropdownOpen}
             />
 
             <ActionChip

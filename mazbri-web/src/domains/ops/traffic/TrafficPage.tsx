@@ -7,6 +7,7 @@ import {
   getMergedRouteTabs,
   type MergedTabId,
 } from "@/utils/ops/merged-route-tabs";
+import { useOpsAutoRefresh } from "@/utils/ops/useSilentPoll";
 import { OpsTimeBar } from "../shared/OpsTimeBar";
 import { useOpsTabUrl, useOpsTimeRangeUrl } from "../shared/opsHelpers";
 import { CallMonitorPanel } from "./CallMonitorPanel";
@@ -22,7 +23,13 @@ const LABEL_MAP: Record<TrafficTabId, string> = {
 
 export function TrafficPage() {
   const { t } = useT();
-  const { timeRange, setTimeRange } = useOpsTimeRangeUrl("1h");
+  const { timeRange, setTimeRange } = useOpsTimeRangeUrl();
+  const {
+    autoRefresh,
+    setAutoRefresh,
+    autoRefreshPaused,
+    silentTick,
+  } = useOpsAutoRefresh(timeRange);
   const [reloadTick, setReloadTick] = useState(0);
 
   const tabDefs = useMemo(
@@ -65,6 +72,9 @@ export function TrafficPage() {
           value={timeRange}
           onChange={setTimeRange}
           onRefresh={() => setReloadTick((v) => v + 1)}
+          autoRefresh={autoRefresh}
+          onAutoRefreshChange={setAutoRefresh}
+          autoRefreshPaused={autoRefreshPaused}
         />
       </PageHeaderActions>
 
@@ -74,6 +84,7 @@ export function TrafficPage() {
           timeRange={timeRange}
           onTimeRangeChange={setTimeRange}
           reloadTick={reloadTick}
+          silentTick={silentTick}
         />
       )}
 
@@ -83,11 +94,16 @@ export function TrafficPage() {
           timeRange={timeRange}
           onTimeRangeChange={setTimeRange}
           reloadTick={reloadTick}
+          silentTick={silentTick}
         />
       )}
 
       {activeTab === "traces" && (
-        <TrafficTracesPanel timeRange={timeRange} reloadTick={reloadTick} />
+        <TrafficTracesPanel
+          timeRange={timeRange}
+          reloadTick={reloadTick}
+          silentTick={silentTick}
+        />
       )}
     </div>
   );

@@ -31,7 +31,7 @@ import type { MetricSeries } from "@/types/api/monitoring";
 import { getStatusLabel } from "@/utils/display-labels";
 import { formatDateTime } from "@/utils/format";
 import { aggregateLastMetricValue } from "@/utils/ops/metric-series";
-import type { TimeRangeValue } from "@/utils/ops/time-range";
+import { resolveRange, type TimeRangeValue } from "@/utils/ops/time-range";
 import { showErrorToast } from "@/utils/ui/message-guard";
 import { resolveStep, toOpsRange } from "../shared/opsHelpers";
 import {
@@ -58,11 +58,13 @@ type ChartMetric = (typeof CHART_METRICS)[number];
 export interface BillingPipelinePanelProps {
   timeRange: TimeRangeValue;
   reloadTick: number;
+  silentTick?: number;
 }
 
 export function BillingPipelinePanel({
   timeRange,
   reloadTick,
+  silentTick = 0,
 }: BillingPipelinePanelProps) {
   const { t, locale } = useT();
   const [chartsLoading, setChartsLoading] = useState(false);
@@ -89,8 +91,14 @@ export function BillingPipelinePanel({
   );
 
   const seqRef = useRef(0);
+  const lastHardKeyRef = useRef("");
+  const lastSilentTickRef = useRef(silentTick);
+  const failurePageRef = useRef(failurePage);
+  const deadPageRef = useRef(deadPage);
   const failurePageSizeRef = useRef(failurePageSize);
   const deadPageSizeRef = useRef(deadPageSize);
+  failurePageRef.current = failurePage;
+  deadPageRef.current = deadPage;
   failurePageSizeRef.current = failurePageSize;
   deadPageSizeRef.current = deadPageSize;
 
@@ -99,31 +107,47 @@ export function BillingPipelinePanel({
   const failureSeqRef = useRef(0);
   const deadSeqRef = useRef(0);
 
-  const chartWindow = useMemo(
-    () => ({ start: timeRange.start, end: timeRange.end }),
-    [timeRange.start, timeRange.end],
-  );
+  const [liveWindow, setLiveWindow] = useState(() => ({
+    start: timeRange.start,
+    end: timeRange.end,
+  }));
 
   useEffect(() => {
+    setLiveWindow({ start: timeRange.start, end: timeRange.end });
+  }, [timeRange.start, timeRange.end]);
+
+  const chartWindow = liveWindow;
+
+  useEffect(() => {
+    const hardKey = `${timeRange.preset}|${timeRange.start}|${timeRange.end}|${reloadTick}`;
+    const isSilent =
+      hardKey === lastHardKeyRef.current &&
+      silentTick !== lastSilentTickRef.current;
+    lastHardKeyRef.current = hardKey;
+    lastSilentTickRef.current = silentTick;
+
     const mine = ++seqRef.current;
     const ctrl = new AbortController();
-    failureAbortRef.current?.abort();
-    deadAbortRef.current?.abort();
-    const start = timeRange.start;
-    const end = timeRange.end;
+    const fresh = resolveRange(timeRange);
+    const start = fresh.start;
+    const end = fresh.end;
     const step = resolveStep(end - start);
-    const opsRange = toOpsRange(timeRange);
+    const opsRange = toOpsRange(fresh);
 
-    setFailurePage(1);
-    setDeadPage(1);
-    setChartsLoading(true);
-    setFunnelLoading(true);
-    setFailuresLoading(true);
-    setDeadLoading(true);
+    if (!isSilent) {
+      failureAbortRef.current?.abort();
+      deadAbortRef.current?.abort();
+      setFailurePage(1);
+      setDeadPage(1);
+      setChartsLoading(true);
+      setFunnelLoading(true);
+      setFailuresLoading(true);
+      setDeadLoading(true);
+    }
 
     let toasted = false;
     const notifyLoadFailedOnce = () => {
-      if (!toasted && mine === seqRef.current && !ctrl.signal.aborted) {
+      if (!isSilent && !toasted && mine === seqRef.current && !ctrl.signal.aborted) {
         toasted = true;
         showErrorToast(t("ops.billing.loadFailed"));
       }
@@ -138,15 +162,19 @@ export function BillingPipelinePanel({
     )
       .then((charts) => {
         if (mine !== seqRef.current || ctrl.signal.aborted) return;
-        const next: Partial<Record<ChartMetric, MetricSeries | null>> = {};
-        CHART_METRICS.forEach((m, i) => {
-          next[m] = (charts[i] as MetricSeries | null) ?? null;
+        setSeries((prev) => {
+          const next: Partial<Record<ChartMetric, MetricSeries | null>> = {};
+          CHART_METRICS.forEach((m, i) => {
+            const val = (charts[i] as MetricSeries | null) ?? null;
+            next[m] = isSilent && val === null ? (prev[m] ?? null) : val;
+          });
+          return next as Record<ChartMetric, MetricSeries | null>;
         });
-        setSeries(next as Record<ChartMetric, MetricSeries | null>);
+        setLiveWindow({ start, end });
       })
       .catch(notifyLoadFailedOnce)
       .finally(() => {
-        if (mine === seqRef.current) setChartsLoading(false);
+        if (!isSilent && mine === seqRef.current) setChartsLoading(false);
       });
 
     fetchBillingFunnel(opsRange, ctrl.signal)
@@ -156,43 +184,53 @@ export function BillingPipelinePanel({
       })
       .catch(notifyLoadFailedOnce)
       .finally(() => {
-        if (mine === seqRef.current) setFunnelLoading(false);
+        if (!isSilent && mine === seqRef.current) setFunnelLoading(false);
       });
 
-    const fSize = failurePageSizeRef.current;
-    const dSize = deadPageSizeRef.current;
-    fetchBillingFailures(
-      {
-        range: opsRange,
-        limit: Math.max(fSize, dSize),
-        failed_offset: 0,
-        dlq_offset: 0,
-      },
-      50,
-      0,
-      ctrl.signal,
-    )
-      .then((fail) => {
-        if (mine !== seqRef.current || ctrl.signal.aborted) return;
-        setFailures((fail.failures ?? []).slice(0, fSize));
-        setDeadLetters((fail.dead_letters ?? []).slice(0, dSize));
-        setFailuresTotal(fail.failures_total ?? 0);
-        setDeadLettersTotal(fail.dead_letters_total ?? 0);
-      })
-      .catch(notifyLoadFailedOnce)
-      .finally(() => {
-        if (mine === seqRef.current) {
-          setFailuresLoading(false);
-          setDeadLoading(false);
-        }
-      });
+    const shouldRefreshFailures = !isSilent || failurePageRef.current === 1;
+    const shouldRefreshDead = !isSilent || deadPageRef.current === 1;
+    if (shouldRefreshFailures || shouldRefreshDead) {
+      const fSize = failurePageSizeRef.current;
+      const dSize = deadPageSizeRef.current;
+      fetchBillingFailures(
+        {
+          range: opsRange,
+          limit: Math.max(fSize, dSize),
+          failed_offset: 0,
+          dlq_offset: 0,
+        },
+        50,
+        0,
+        ctrl.signal,
+      )
+        .then((fail) => {
+          if (mine !== seqRef.current || ctrl.signal.aborted) return;
+          if (shouldRefreshFailures) {
+            setFailures((fail.failures ?? []).slice(0, fSize));
+            setFailuresTotal(fail.failures_total ?? 0);
+          }
+          if (shouldRefreshDead) {
+            setDeadLetters((fail.dead_letters ?? []).slice(0, dSize));
+            setDeadLettersTotal(fail.dead_letters_total ?? 0);
+          }
+        })
+        .catch(notifyLoadFailedOnce)
+        .finally(() => {
+          if (!isSilent && mine === seqRef.current) {
+            setFailuresLoading(false);
+            setDeadLoading(false);
+          }
+        });
+    }
 
     return () => {
       ctrl.abort();
-      failureAbortRef.current?.abort();
-      deadAbortRef.current?.abort();
+      if (!isSilent) {
+        failureAbortRef.current?.abort();
+        deadAbortRef.current?.abort();
+      }
     };
-  }, [timeRange.start, timeRange.end, timeRange.preset, reloadTick]);
+  }, [timeRange, reloadTick, silentTick]);
 
   const loadFailuresPage = useCallback(
     async (nextPage: number, nextSize: number) => {

@@ -1,9 +1,9 @@
 import type { RouteLocationRaw } from "@/types/router";
 
-/** 数据管道监控页（计费管道 + 消息与存储时序）。 */
+/** 计费管线监控页。 */
 export const PIPELINE_PATH = "/ops/pipeline";
 
-export type PipelineTabId = "billing" | "storage";
+export type PipelineTabId = "billing";
 
 export interface PipelineLinkOptions {
   tab?: PipelineTabId;

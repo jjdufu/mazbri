@@ -784,4 +784,87 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn catalogs_accept_visible_list_columns() {
+        let products = validate_filters(
+            &crate::list_query::products_catalog(),
+            &[
+                ListFilter {
+                    field: "timeout_secs".into(),
+                    op: FilterOp::Gte,
+                    value: Some(FilterValue::Number(5.0)),
+                },
+                ListFilter {
+                    field: "cb_pro_enabled".into(),
+                    op: FilterOp::Eq,
+                    value: Some(FilterValue::Bool(true)),
+                },
+            ],
+        )
+        .expect("products visible columns");
+        let mut pb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT 1 FROM products WHERE 1=1");
+        apply_pg_filters(&mut pb, &products).expect("products sql");
+        assert!(pb.sql().as_str().contains("timeout_secs >="));
+        assert!(pb.sql().as_str().contains("cb_pro_enabled ="));
+
+        let auths = validate_filters(
+            &crate::list_query::authorizations_catalog(),
+            &[ListFilter {
+                field: "cb_pro_fallback".into(),
+                op: FilterOp::Eq,
+                value: Some(FilterValue::Bool(true)),
+            }],
+        )
+        .expect("authorizations cb_pro_fallback");
+        let mut ab: QueryBuilder<Postgres> = QueryBuilder::new("SELECT 1 FROM tenant_products tp WHERE 1=1");
+        apply_pg_filters(&mut ab, &auths).expect("auths sql");
+        assert!(ab.sql().as_str().contains("cb_pro_fallback"));
+
+        let suppliers = validate_filters(
+            &crate::list_query::suppliers_catalog(),
+            &[ListFilter {
+                field: "upstream_type".into(),
+                op: FilterOp::Eq,
+                value: Some(FilterValue::String("transparent".into())),
+            }],
+        )
+        .expect("suppliers upstream_type");
+        let mut sb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT 1 FROM suppliers WHERE 1=1");
+        apply_pg_filters(&mut sb, &suppliers).expect("suppliers sql");
+        assert!(sb.sql().as_str().contains("upstream_type"));
+
+        let channels = validate_filters(
+            &crate::list_query::channels_catalog(),
+            &[ListFilter {
+                field: "cost_price".into(),
+                op: FilterOp::Lte,
+                value: Some(FilterValue::String("0.5".into())),
+            }],
+        )
+        .expect("channels cost_price");
+        let mut cb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT 1 FROM channels c WHERE 1=1");
+        apply_pg_filters(&mut cb, &channels).expect("channels sql");
+        assert!(cb.sql().as_str().contains("c.cost_price <="));
+
+        let deliveries = validate_filters(
+            &crate::list_query::callback_deliveries_catalog(),
+            &[ListFilter {
+                field: "created_at".into(),
+                op: FilterOp::Gte,
+                value: Some(FilterValue::String("2026-01-01T00:00:00Z".into())),
+            }],
+        )
+        .expect("callback_deliveries created_at");
+        let mut db: QueryBuilder<Postgres> =
+            QueryBuilder::new("SELECT 1 FROM mazbri_platform.callback_delivery_logs d WHERE 1=1");
+        apply_pg_filters(&mut db, &deliveries).expect("deliveries sql");
+        assert!(db.sql().as_str().contains("d.created_at >="));
+
+        assert!(
+            crate::list_query::call_monitor_catalog()
+                .field("internal_us")
+                .is_some()
+        );
+    }
 }

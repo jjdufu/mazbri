@@ -39,9 +39,9 @@ test("opsRoutes builders write ?tab= and ?service= for deep links", () => {
     path: INFRA_PATH,
     query: { tab: "hosts" },
   });
-  assert.deepEqual(buildPipelineRoute({ tab: "storage" }), {
+  assert.deepEqual(buildPipelineRoute({ tab: "billing" }), {
     path: PIPELINE_PATH,
-    query: { tab: "storage" },
+    query: { tab: "billing" },
   });
   assert.deepEqual(buildAlertsRoute({ tab: "rules" }), {
     path: ALERTS_PATH,

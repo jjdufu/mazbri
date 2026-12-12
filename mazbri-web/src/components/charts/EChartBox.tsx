@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart, ScatterChart } from "echarts/charts";
@@ -359,11 +359,62 @@ export function EChartBox({
 }: EChartBoxProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<EChartsInstance | null>(null);
+  const hasRenderedRef = useRef(false);
+  const isInteractingRef = useRef(false);
+  const pendingOptionRef = useRef<EChartsCoreOption | null>(null);
+  const lastDarkRef = useRef<boolean | null>(null);
   const [inView, setInView] = useState<boolean>(
     () => typeof IntersectionObserver === "undefined",
   );
   const isDark = useChartDarkMode();
   const tokens = useMemo(() => getChartThemeTokens(isDark), [isDark]);
+  const autoBrushLineXRef = useRef(autoBrushLineX);
+  autoBrushLineXRef.current = autoBrushLineX;
+
+  const applyOptionToChart = useCallback(
+    (instance: EChartsInstance, rawNext: EChartsCoreOption) => {
+      let nextOption = rawNext;
+      if (hasRenderedRef.current) {
+        const current = instance.getOption() as {
+          legend?: Array<{ selected?: Record<string, boolean> }>;
+        };
+        const currentSelected = current?.legend?.[0]?.selected;
+        const baseLegend = nextOption.legend;
+        nextOption = {
+          ...nextOption,
+          animation: false,
+          animationDuration: 0,
+          animationDurationUpdate: 0,
+          ...(currentSelected &&
+          baseLegend &&
+          typeof baseLegend === "object" &&
+          !Array.isArray(baseLegend)
+            ? {
+                legend: {
+                  ...baseLegend,
+                  selected: {
+                    ...((baseLegend as { selected?: Record<string, boolean> })
+                      .selected ?? {}),
+                    ...currentSelected,
+                  },
+                },
+              }
+            : {}),
+        };
+      }
+      instance.setOption(nextOption, { notMerge: true, lazyUpdate: true });
+      const wasFirstRender = !hasRenderedRef.current;
+      hasRenderedRef.current = true;
+      if (wasFirstRender && autoBrushLineXRef.current) {
+        instance.dispatchAction({
+          type: "takeGlobalCursor",
+          key: "brush",
+          brushOption: { brushType: "lineX", brushMode: "single" },
+        });
+      }
+    },
+    [],
+  );
 
   const onClickRef = useRef(onClick);
   const onBrushEndRef = useRef(onBrushEnd);
@@ -409,13 +460,32 @@ export function EChartBox({
       renderer: "canvas",
     });
     chartRef.current = instance;
+    hasRenderedRef.current = false;
+    isInteractingRef.current = false;
+    pendingOptionRef.current = null;
+
+    const flushPending = () => {
+      isInteractingRef.current = false;
+      const queued = pendingOptionRef.current;
+      if (queued && chartRef.current === instance) {
+        pendingOptionRef.current = null;
+        applyOptionToChart(instance, queued);
+      }
+    };
+    const onPointerEnter = () => {
+      isInteractingRef.current = true;
+    };
+    el.addEventListener("pointerenter", onPointerEnter);
+    el.addEventListener("pointerleave", flushPending);
 
     instance.on("click", (params) => {
       onClickRef.current?.(params);
     });
     instance.on("brushEnd", (params) => {
       onBrushEndRef.current?.(params);
+      flushPending();
     });
+    instance.on("globalout", flushPending);
     instance.getZr().on("click", (event) => {
       onZrClickRef.current?.(event.offsetX, event.offsetY, instance);
     });
@@ -449,6 +519,8 @@ export function EChartBox({
     }
 
     return () => {
+      el.removeEventListener("pointerenter", onPointerEnter);
+      el.removeEventListener("pointerleave", flushPending);
       if (rafId) cancelAnimationFrame(rafId);
       observer?.disconnect();
       if (!observer) {
@@ -456,21 +528,34 @@ export function EChartBox({
       }
       instance.dispose();
       chartRef.current = null;
+      hasRenderedRef.current = false;
+      pendingOptionRef.current = null;
     };
-  }, [inView]);
+  }, [inView, applyOptionToChart]);
 
   useEffect(() => {
     const instance = chartRef.current;
     if (!instance || !resolvedOption) return;
-    instance.setOption(resolvedOption, { notMerge: true, lazyUpdate: true });
-    if (autoBrushLineX) {
-      instance.dispatchAction({
-        type: "takeGlobalCursor",
-        key: "brush",
-        brushOption: { brushType: "lineX", brushMode: "single" },
-      });
+    const themeChanged =
+      lastDarkRef.current !== null && lastDarkRef.current !== isDark;
+    lastDarkRef.current = isDark;
+    if (hasRenderedRef.current && isInteractingRef.current && !themeChanged) {
+      pendingOptionRef.current = resolvedOption;
+      return;
     }
-  }, [resolvedOption, autoBrushLineX]);
+    pendingOptionRef.current = null;
+    applyOptionToChart(instance, resolvedOption);
+  }, [resolvedOption, isDark, applyOptionToChart]);
+
+  useEffect(() => {
+    const instance = chartRef.current;
+    if (!instance || !hasRenderedRef.current || !autoBrushLineX) return;
+    instance.dispatchAction({
+      type: "takeGlobalCursor",
+      key: "brush",
+      brushOption: { brushType: "lineX", brushMode: "single" },
+    });
+  }, [autoBrushLineX]);
 
   const styleHeight = typeof height === "number" ? `${height}px` : height;
 

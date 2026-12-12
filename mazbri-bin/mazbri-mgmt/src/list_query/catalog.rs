@@ -212,6 +212,21 @@ const CALL_MONITOR_FIELDS: &[FilterFieldDef] = &[
         requires_time_window: false,
         sql_expr: "upstream_service_time_us",
     },
+    FilterFieldDef {
+        field: "internal_us",
+        value_type: FilterValueType::Uint,
+        ops: &[
+            FilterOp::Eq,
+            FilterOp::Gt,
+            FilterOp::Gte,
+            FilterOp::Lt,
+            FilterOp::Lte,
+            FilterOp::Between,
+        ],
+        in_q: false,
+        requires_time_window: false,
+        sql_expr: "internal_us",
+    },
 ];
 
 #[must_use]
@@ -355,6 +370,14 @@ const SUPPLIERS_FIELDS: &[FilterFieldDef] = &[
         sql_expr: "upstream_url",
     },
     FilterFieldDef {
+        field: "upstream_type",
+        value_type: FilterValueType::Enum,
+        ops: ENUM_OPS,
+        in_q: false,
+        requires_time_window: false,
+        sql_expr: "CASE WHEN config->>'upstream_type' = 'transparent' THEN 'transparent' ELSE 'microservice' END",
+    },
+    FilterFieldDef {
         field: "status",
         value_type: FilterValueType::Enum,
         ops: ENUM_OPS,
@@ -416,6 +439,14 @@ const CHANNELS_FIELDS: &[FilterFieldDef] = &[
         sql_expr: "c.status",
     },
     FilterFieldDef {
+        field: "cost_price",
+        value_type: FilterValueType::Decimal,
+        ops: NUMBER_OPS,
+        in_q: false,
+        requires_time_window: false,
+        sql_expr: "c.cost_price",
+    },
+    FilterFieldDef {
         field: "qps_limit",
         value_type: FilterValueType::Int,
         ops: NUMBER_OPS,
@@ -451,6 +482,22 @@ const PRODUCTS_FIELDS: &[FilterFieldDef] = &[
         in_q: true,
         requires_time_window: false,
         sql_expr: "name",
+    },
+    FilterFieldDef {
+        field: "timeout_secs",
+        value_type: FilterValueType::Int,
+        ops: NUMBER_OPS,
+        in_q: false,
+        requires_time_window: false,
+        sql_expr: "timeout_secs",
+    },
+    FilterFieldDef {
+        field: "cb_pro_enabled",
+        value_type: FilterValueType::Bool,
+        ops: &[FilterOp::Eq],
+        in_q: false,
+        requires_time_window: false,
+        sql_expr: "cb_pro_enabled",
     },
     FilterFieldDef {
         field: "enabled",
@@ -520,6 +567,14 @@ const AUTHORIZATIONS_FIELDS: &[FilterFieldDef] = &[
         in_q: false,
         requires_time_window: false,
         sql_expr: "COALESCE((tp.custom_config->>'unit_price')::numeric, 0.001)",
+    },
+    FilterFieldDef {
+        field: "cb_pro_fallback",
+        value_type: FilterValueType::Bool,
+        ops: &[FilterOp::Eq],
+        in_q: false,
+        requires_time_window: false,
+        sql_expr: "COALESCE((tp.custom_config->>'cb_pro_fallback')::BOOLEAN, false)",
     },
     FilterFieldDef {
         field: "created_at",
@@ -843,6 +898,14 @@ const CALLBACK_DELIVERIES_FIELDS: &[FilterFieldDef] = &[
         in_q: false,
         requires_time_window: false,
         sql_expr: "d.retry_count",
+    },
+    FilterFieldDef {
+        field: "created_at",
+        value_type: FilterValueType::Datetime,
+        ops: DATETIME_OPS,
+        in_q: false,
+        requires_time_window: false,
+        sql_expr: "d.created_at",
     },
 ];
 

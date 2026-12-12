@@ -94,14 +94,20 @@ export function resolveAlertDrillRoute(
 
   if (
     category === "billing" ||
-    category === "pipeline" ||
     expr.includes("billing_dead_letters") ||
-    expr.includes("mazbri_pipeline_freshness_seconds") ||
     expr.includes("billing_outbox_pending") ||
     expr.includes("billing_oldest_pending_age") ||
     expr.includes("billing_charge_failures")
   ) {
     return role.isBiz ? buildPipelineRoute() : null;
+  }
+  if (
+    category === "pipeline" ||
+    expr.includes("mazbri_pipeline_freshness_seconds")
+  ) {
+    return role.isAdmin
+      ? buildInfraRoute({ tab: "middleware", service: "vector" })
+      : null;
   }
   if (category === "middleware") {
     return role.isAdmin ? buildInfraRoute({ tab: "middleware" }) : null;

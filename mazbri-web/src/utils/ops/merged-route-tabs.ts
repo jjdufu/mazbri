@@ -26,8 +26,7 @@ const INFRA_TABS = [
 
 const PIPELINE_TABS = [
   { id: "billing", roles: ROLES_BIZ },
-  { id: "storage", roles: ROLES_ADMIN },
-] as const satisfies readonly TabSeed<"billing" | "storage">[];
+] as const satisfies readonly TabSeed<"billing">[];
 
 const DOMAIN_TABS = {
   infra: INFRA_TABS,

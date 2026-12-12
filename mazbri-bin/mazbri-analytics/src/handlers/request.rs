@@ -62,6 +62,14 @@ pub struct RequestLogQueryRequest {
     #[serde(default)]
     pub upstream_service_time_us_gte: Option<u64>,
     #[serde(default)]
+    pub internal_us_gt: Option<u64>,
+    #[serde(default)]
+    pub internal_us_gte: Option<u64>,
+    #[serde(default)]
+    pub internal_us_lt: Option<u64>,
+    #[serde(default)]
+    pub internal_us_lte: Option<u64>,
+    #[serde(default)]
     pub request_id: Option<String>,
     #[serde(default)]
     pub trace_id: Option<String>,
@@ -336,6 +344,10 @@ pub(super) fn parse_request_filters(
             status_code_neq: req.status_code_neq,
             upstream_service_time_us_gt: req.upstream_service_time_us_gt,
             upstream_service_time_us_gte: req.upstream_service_time_us_gte,
+            internal_us_gt: req.internal_us_gt,
+            internal_us_gte: req.internal_us_gte,
+            internal_us_lt: req.internal_us_lt,
+            internal_us_lte: req.internal_us_lte,
         },
     ));
     mazbri_core::list_query::validate_call_monitor_filters(&filters).map_err(list_query_error)?;

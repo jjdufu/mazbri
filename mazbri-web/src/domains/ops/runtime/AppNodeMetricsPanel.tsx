@@ -17,7 +17,7 @@ import type {
   ServiceNodeInstance,
 } from "@/types/api/monitoring";
 import { getServiceMetricCapabilities } from "@/utils/ops/service-metrics-matrix";
-import type { TimeRangeValue } from "@/utils/ops/time-range";
+import { resolveRange, type TimeRangeValue } from "@/utils/ops/time-range";
 import { resolveStep, useOpsRole } from "../shared/opsHelpers";
 
 const USE_METRIC_KEYS = [
@@ -36,6 +36,7 @@ export interface AppNodeMetricsPanelProps {
   instances?: readonly ServiceNodeInstance[];
   timeRange: TimeRangeValue;
   reloadTick: number;
+  silentTick?: number;
 }
 
 function resolveMetricsByKeys(
@@ -55,6 +56,7 @@ export function AppNodeMetricsPanel({
   instances = [],
   timeRange,
   reloadTick,
+  silentTick = 0,
 }: AppNodeMetricsPanelProps) {
   const { t } = useT();
   const { isAdmin } = useOpsRole();
@@ -73,11 +75,18 @@ export function AppNodeMetricsPanel({
   >({});
   const catalogCacheRef = useRef<MetricCatalogItem[] | null>(null);
   const srvSeqRef = useRef(0);
+  const lastHardKeyRef = useRef("");
+  const lastSilentTickRef = useRef(silentTick);
+  const [liveWindow, setLiveWindow] = useState(() => ({
+    start: timeRange.start,
+    end: timeRange.end,
+  }));
 
-  const chartWindow = useMemo(
-    () => ({ start: timeRange.start, end: timeRange.end }),
-    [timeRange.start, timeRange.end],
-  );
+  useEffect(() => {
+    setLiveWindow({ start: timeRange.start, end: timeRange.end });
+  }, [timeRange.start, timeRange.end]);
+
+  const chartWindow = liveWindow;
 
   const serviceKey = (selectedService ?? "").trim();
   const instanceParam = (selectedInstance ?? "").trim() || undefined;
@@ -104,19 +113,29 @@ export function AppNodeMetricsPanel({
 
   useEffect(() => {
     if (!serviceKey || !isAdmin) return;
+    const hardKey = `${serviceKey}|${instanceParam ?? ""}|${timeRange.preset}|${timeRange.start}|${timeRange.end}|${reloadTick}`;
+    const isSilent =
+      hardKey === lastHardKeyRef.current &&
+      silentTick !== lastSilentTickRef.current;
+    lastHardKeyRef.current = hardKey;
+    lastSilentTickRef.current = silentTick;
+
     const mine = ++srvSeqRef.current;
     const ctrl = new AbortController();
-    const start = timeRange.start;
-    const end = timeRange.end;
+    const fresh = resolveRange(timeRange);
+    const start = fresh.start;
+    const end = fresh.end;
     const step = resolveStep(Math.max(60, end - start));
     const shouldFetchRed = capabilities.redMode !== "none";
 
-    setRedLoading(shouldFetchRed);
-    setSecondaryLoading(true);
-    if (!shouldFetchRed) {
-      setQpsSeries(null);
-      setErrorSeries(null);
-      setLatencySeries(null);
+    if (!isSilent) {
+      setRedLoading(shouldFetchRed);
+      setSecondaryLoading(true);
+      if (!shouldFetchRed) {
+        setQpsSeries(null);
+        setErrorSeries(null);
+        setLatencySeries(null);
+      }
     }
 
     void (async () => {
@@ -171,10 +190,11 @@ export function AppNodeMetricsPanel({
           catalogCacheRef.current = metricsList;
         }
         setCatalogMetrics(metricsList);
-        setQpsSeries(qps);
-        setErrorSeries(errors);
-        setLatencySeries(latency);
-        setRedLoading(false);
+        if (!isSilent || qps !== null) setQpsSeries(qps);
+        if (!isSilent || errors !== null) setErrorSeries(errors);
+        if (!isSilent || latency !== null) setLatencySeries(latency);
+        setLiveWindow({ start, end });
+        if (!isSilent) setRedLoading(false);
 
         const resolvedUse = resolveMetricsByKeys(metricsList, USE_METRIC_KEYS);
         const resolvedSpecific = resolveMetricsByKeys(metricsList, [
@@ -210,18 +230,24 @@ export function AppNodeMetricsPanel({
         );
 
         if (mine !== srvSeqRef.current || ctrl.signal.aborted) return;
-        setUseSeries(
+        setUseSeries((prev) =>
           Object.fromEntries(
-            resolvedUse.map((m) => [m.key, results.get(m.key) ?? null]),
+            resolvedUse.map((m) => {
+              const nextVal = results.get(m.key) ?? null;
+              return [m.key, isSilent && nextVal === null ? (prev[m.key] ?? null) : nextVal];
+            }),
           ),
         );
-        setSpecificSeries(
+        setSpecificSeries((prev) =>
           Object.fromEntries(
-            resolvedSpecific.map((m) => [m.key, results.get(m.key) ?? null]),
+            resolvedSpecific.map((m) => {
+              const nextVal = results.get(m.key) ?? null;
+              return [m.key, isSilent && nextVal === null ? (prev[m.key] ?? null) : nextVal];
+            }),
           ),
         );
       } finally {
-        if (mine === srvSeqRef.current && !ctrl.signal.aborted) {
+        if (!isSilent && mine === srvSeqRef.current && !ctrl.signal.aborted) {
           setRedLoading(false);
           setSecondaryLoading(false);
         }
@@ -233,10 +259,10 @@ export function AppNodeMetricsPanel({
     serviceKey,
     instanceParam,
     isAdmin,
-    timeRange.start,
-    timeRange.end,
+    timeRange,
     capabilities,
     reloadTick,
+    silentTick,
   ]);
 
   const redHasNoTraffic =

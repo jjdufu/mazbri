@@ -61,6 +61,7 @@ export interface StructuredFilterBarProps {
   onSearch: () => void;
   className?: string;
   liveCommit?: boolean;
+  onDropdownOpenChange?: (open: boolean) => void;
 }
 
 interface CommittedChipItem {
@@ -96,6 +97,7 @@ export function StructuredFilterBar({
   onSearch,
   className,
   liveCommit = true,
+  onDropdownOpenChange,
 }: StructuredFilterBarProps) {
   const { t } = useT();
   const liveTable = useContext(DataTableLiveContext);
@@ -110,6 +112,7 @@ export function StructuredFilterBar({
     top: number;
     left: number;
     width: number;
+    maxWidth: number;
   } | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -360,16 +363,28 @@ export function StructuredFilterBar({
     const el = shellRef.current;
     if (!el || typeof window === "undefined") return;
     const rect = el.getBoundingClientRect();
-    const width = Math.round(Math.max(rect.width, 260));
+    const width = Math.round(rect.width);
     const maxLeft = Math.max(8, window.innerWidth - width - 8);
     const left = Math.round(Math.min(Math.max(8, rect.left), maxLeft));
+    const maxWidth = Math.max(
+      width,
+      Math.min(360, Math.round(window.innerWidth - left - 8)),
+    );
     const top = Math.round(rect.bottom + 4);
     setSuggestCoords((prev) =>
-      prev && prev.top === top && prev.left === left && prev.width === width
+      prev &&
+      prev.top === top &&
+      prev.left === left &&
+      prev.width === width &&
+      prev.maxWidth === maxWidth
         ? prev
-        : { top, left, width },
+        : { top, left, width, maxWidth },
     );
   }, []);
+
+  useEffect(() => {
+    onDropdownOpenChange?.(suggestOpen || overflowOpen);
+  }, [suggestOpen, overflowOpen, onDropdownOpenChange]);
 
   useEffect(() => {
     if (!suggestOpen || !suggestItems.length) {
@@ -646,7 +661,9 @@ export function StructuredFilterBar({
               position: "fixed",
               top: suggestCoords.top,
               left: suggestCoords.left,
-              width: suggestCoords.width,
+              minWidth: suggestCoords.width,
+              maxWidth: suggestCoords.maxWidth,
+              width: "max-content",
             }}
             className="z-[60] max-h-[min(320px,50vh)] overflow-y-auto rounded-lg border mazbri-glass-popover py-1 text-card-foreground"
           >
@@ -747,7 +764,7 @@ export function StructuredFilterBar({
                   open={overflowOpen}
                   onOpenChange={setOverflowOpen}
                   align="left"
-                  contentClassName="w-[300px] p-2.5 space-y-2"
+                  contentClassName="w-[280px] max-w-[calc(100vw-16px)] p-2.5 space-y-2"
                   trigger={
                     <button
                       type="button"

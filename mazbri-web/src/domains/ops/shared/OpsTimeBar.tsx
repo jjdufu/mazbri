@@ -9,9 +9,14 @@ import {
 import { useT } from "@/locales";
 import { formatDateTime, parseDisplayWallClockMs } from "@/utils/format";
 import {
+  DEFAULT_TIME_RANGE_PRESET,
   PRESET_SECONDS,
   type TimeRangeValue,
 } from "@/utils/ops/time-range";
+import {
+  AUTO_REFRESH_INTERVALS,
+  type AutoRefreshInterval,
+} from "@/utils/ops/useSilentPoll";
 
 type QuickPreset = "15m" | "1h" | "6h" | "24h";
 
@@ -31,6 +36,9 @@ export interface OpsTimeBarProps {
   onChange: (next: TimeRangeValue) => void;
   onRefresh?: () => void;
   loading?: boolean;
+  autoRefresh?: AutoRefreshInterval;
+  onAutoRefreshChange?: (next: AutoRefreshInterval) => void;
+  autoRefreshPaused?: boolean;
   extra?: React.ReactNode;
   className?: string;
 }
@@ -40,6 +48,9 @@ export function OpsTimeBar({
   onChange,
   onRefresh,
   loading = false,
+  autoRefresh,
+  onAutoRefreshChange,
+  autoRefreshPaused = false,
   extra,
   className,
 }: OpsTimeBarProps) {
@@ -66,7 +77,7 @@ export function OpsTimeBar({
 
   const handleCustomChange = (next: DateRangeValue) => {
     if (!next.start || !next.end) {
-      handlePresetClick("1h");
+      handlePresetClick(DEFAULT_TIME_RANGE_PRESET);
       return;
     }
     const sMs = parseDisplayWallClockMs(next.start);
@@ -124,6 +135,57 @@ export function OpsTimeBar({
         clearable={!isQuickPreset}
         align="right"
       />
+
+      {autoRefresh !== undefined && onAutoRefreshChange && (
+        <div
+          role="group"
+          aria-label={t("ops.autoRefresh.label")}
+          title={
+            autoRefresh !== "off" && autoRefreshPaused
+              ? t("ops.autoRefresh.pausedCustom")
+              : t("ops.autoRefresh.label")
+          }
+          className="inline-flex h-8 items-center gap-0.5 rounded-md border border-control-border bg-muted p-0.5"
+        >
+          {AUTO_REFRESH_INTERVALS.map((opt) => {
+            const active = autoRefresh === opt;
+            const isPolling = active && opt !== "off";
+            const label =
+              opt === "off"
+                ? t("ops.autoRefresh.off")
+                : opt === "15"
+                  ? t("ops.autoRefresh.s15")
+                  : t("ops.autoRefresh.s30");
+            return (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => onAutoRefreshChange(opt)}
+                className={cn(
+                  "inline-flex h-full items-center gap-1 justify-center rounded-md px-2 text-xs transition-colors cursor-pointer whitespace-nowrap",
+                  opt !== "off" && "font-mono-tech",
+                  active
+                    ? "bg-card text-xblue font-semibold shadow-xs"
+                    : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg",
+                )}
+              >
+                {isPolling && (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full shrink-0",
+                      autoRefreshPaused
+                        ? "bg-muted-foreground/50"
+                        : "bg-success-fg animate-pulse",
+                    )}
+                  />
+                )}
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <RefreshButton onRefresh={onRefresh} loading={loading} />
     </div>

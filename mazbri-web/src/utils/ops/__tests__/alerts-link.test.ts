@@ -8,6 +8,7 @@ import {
   stripAlertEventIdQuery,
 } from "../alerts-link";
 import { TRAFFIC_PATH } from "../calls-link";
+import { INFRA_PATH } from "../infra-link";
 import { PIPELINE_PATH } from "../pipeline-link";
 
 test("buildAlertsRoute defaults to bare path", () => {
@@ -35,7 +36,7 @@ test("stripAlertEventIdQuery preserves tab", () => {
   );
 });
 
-test("resolveAlertDrillRoute maps billing_dead_letters and mazbri_pipeline_freshness_seconds to /ops/pipeline", () => {
+test("resolveAlertDrillRoute maps billing alerts to /ops/pipeline and pipeline freshness to /ops/infra middleware", () => {
   const admin = { isAdmin: true, isBiz: true, isViewer: false };
   const finance = { isAdmin: false, isBiz: true, isViewer: false };
   const viewer = { isAdmin: false, isBiz: false, isViewer: true };
@@ -53,9 +54,19 @@ test("resolveAlertDrillRoute maps billing_dead_letters and mazbri_pipeline_fresh
         labels: { category: "pipeline" },
         expr: "max by (store, table) (mazbri_pipeline_freshness_seconds)",
       },
+      admin,
+    ),
+    { path: INFRA_PATH, query: { tab: "middleware", service: "vector" } },
+  );
+  assert.equal(
+    resolveAlertDrillRoute(
+      {
+        labels: { category: "pipeline" },
+        expr: "max by (store, table) (mazbri_pipeline_freshness_seconds)",
+      },
       finance,
     ),
-    { path: PIPELINE_PATH, query: {} },
+    null,
   );
   assert.equal(
     resolveAlertDrillRoute(

@@ -73,7 +73,11 @@ import { buildListQueryParams } from "@/utils/list-query/serialize";
 import { resolveCallChannel } from "@/utils/ops/call-channel";
 import { timestampFiltersToUnix } from "@/utils/ops/call-filters";
 import { CALLS_FILTER_KEYS } from "@/utils/ops/calls-link";
-import { sameRange, type TimeRangeValue } from "@/utils/ops/time-range";
+import {
+  resolveRange,
+  sameRange,
+  type TimeRangeValue,
+} from "@/utils/ops/time-range";
 import {
   buildTraceRoute,
   canDrillToTrace,
@@ -224,6 +228,7 @@ export interface CallMonitorPanelProps {
   timeRange: TimeRangeValue;
   onTimeRangeChange: (next: TimeRangeValue) => void;
   reloadTick: number;
+  silentTick?: number;
 }
 
 export function CallMonitorPanel({
@@ -231,6 +236,7 @@ export function CallMonitorPanel({
   timeRange,
   onTimeRangeChange,
   reloadTick,
+  silentTick = 0,
 }: CallMonitorPanelProps) {
   const { t, locale } = useT();
   const navigate = useNavigate();
@@ -294,6 +300,8 @@ export function CallMonitorPanel({
 
   const lastBrushRef = useRef<TimeRangeValue | null>(null);
   const autoOpenedSeedRef = useRef(false);
+  const filterDropdownOpenRef = useRef(false);
+  const lastSilentTickRef = useRef(silentTick);
   const logReq = useAbortableRequest();
   const histReq = useAbortableRequest();
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
@@ -320,7 +328,9 @@ export function CallMonitorPanel({
       reqPageSize: number,
       reqQ: string,
       reqFilters: readonly ListFilter[],
+      rangeOverride?: TimeRangeValue,
     ): CallMonitorQuery => {
+      const effectiveRange = rangeOverride ?? timeRange;
       const mapped = timestampFiltersToUnix([...reqFilters]);
       const selectiveSerial =
         parseRequestIdLookup(reqQ) ?? requestIdFromFilters([...reqFilters]);
@@ -359,7 +369,7 @@ export function CallMonitorPanel({
       }
 
       const timeWindowParams = !hasTimestampFilter(reqFilters)
-        ? { start_time: timeRange.start, end_time: timeRange.end }
+        ? { start_time: effectiveRange.start, end_time: effectiveRange.end }
         : {};
 
       return buildListQueryParams({
@@ -373,11 +383,16 @@ export function CallMonitorPanel({
         },
       }) as CallMonitorQuery;
     },
-    [timeRange.start, timeRange.end],
+    [timeRange],
   );
 
   const buildHistogramQuery = useCallback(
-    (reqQ: string, reqFilters: readonly ListFilter[]): CallHistogramQuery => {
+    (
+      reqQ: string,
+      reqFilters: readonly ListFilter[],
+      rangeOverride?: TimeRangeValue,
+    ): CallHistogramQuery => {
+      const effectiveRange = rangeOverride ?? timeRange;
       const mapped = timestampFiltersToUnix([...reqFilters]);
       const params = buildListQueryParams({
         q: reqQ,
@@ -388,11 +403,11 @@ export function CallMonitorPanel({
       delete params.page_size;
       return {
         ...params,
-        start_time: timeRange.start,
-        end_time: timeRange.end,
+        start_time: effectiveRange.start,
+        end_time: effectiveRange.end,
       };
     },
-    [timeRange.start, timeRange.end],
+    [timeRange],
   );
 
   const loadAll = useCallback(
@@ -401,16 +416,21 @@ export function CallMonitorPanel({
       reqPageSize: number,
       reqQ: string,
       reqFilters: readonly ListFilter[],
+      opts?: { silent?: boolean; rangeOverride?: TimeRangeValue },
     ) => {
+      const silent = Boolean(opts?.silent);
+      const rangeOverride = opts?.rangeOverride;
       const logHandle = logReq.begin();
       const histHandle = histReq.begin();
 
-      setLoading(true);
-      setHistogramLoading(true);
+      if (!silent) {
+        setLoading(true);
+        setHistogramLoading(true);
+      }
 
       const histPromise = fetchCallHistogram(
         mode,
-        buildHistogramQuery(reqQ, reqFilters),
+        buildHistogramQuery(reqQ, reqFilters, rangeOverride),
         histHandle.signal,
       )
         .then((res) => {
@@ -418,15 +438,15 @@ export function CallMonitorPanel({
           setHistogram(res);
         })
         .catch((error) => {
-          if (!histHandle.isCurrent() || isRequestCancelled(error)) return;
+          if (silent || !histHandle.isCurrent() || isRequestCancelled(error)) return;
           showErrorToast($t("ops.calls.histogram.loadFailed"));
         })
         .finally(() => {
-          if (histHandle.isCurrent()) setHistogramLoading(false);
+          if (!silent && histHandle.isCurrent()) setHistogramLoading(false);
         });
 
       const logsPromise = fetchLogs(
-        buildQuery(reqPage, reqPageSize, reqQ, reqFilters),
+        buildQuery(reqPage, reqPageSize, reqQ, reqFilters, rangeOverride),
         logHandle.signal,
       )
         .then(async (response) => {
@@ -445,7 +465,7 @@ export function CallMonitorPanel({
           if (rows.length === 0 && respTotal > 0 && safePage !== reqPage) {
             setPage(safePage);
             const retry = await fetchLogs(
-              buildQuery(safePage, reqPageSize, reqQ, reqFilters),
+              buildQuery(safePage, reqPageSize, reqQ, reqFilters, rangeOverride),
               logHandle.signal,
             );
             if (!logHandle.isCurrent()) return;
@@ -481,11 +501,11 @@ export function CallMonitorPanel({
           }
         })
         .catch((error) => {
-          if (!logHandle.isCurrent() || isRequestCancelled(error)) return;
+          if (silent || !logHandle.isCurrent() || isRequestCancelled(error)) return;
           showErrorToast($t("common.table.fetchFailed"));
         })
         .finally(() => {
-          if (logHandle.isCurrent()) setLoading(false);
+          if (!silent && logHandle.isCurrent()) setLoading(false);
         });
 
       await Promise.all([histPromise, logsPromise]);
@@ -503,6 +523,36 @@ export function CallMonitorPanel({
     setExpandedKeys(new Set());
     void loadAll(1, pageSize, q, validFilters);
   }, [mode, listCatalog, timeRange.start, timeRange.end, reloadTick]);
+
+  useEffect(() => {
+    if (silentTick === lastSilentTickRef.current) return;
+    lastSilentTickRef.current = silentTick;
+    if (
+      page > 1 ||
+      expandedKeys.size > 0 ||
+      currentDetail !== null ||
+      exportOpen ||
+      filterDropdownOpenRef.current
+    ) {
+      return;
+    }
+    const freshRange = resolveRange(timeRange);
+    void loadAll(1, pageSize, q, filters, {
+      silent: true,
+      rangeOverride: freshRange,
+    });
+  }, [
+    silentTick,
+    page,
+    expandedKeys.size,
+    currentDetail,
+    exportOpen,
+    timeRange,
+    pageSize,
+    q,
+    filters,
+    loadAll,
+  ]);
 
   const triggerSearch = (nextQ = q, nextFilters = filters) => {
     setPage(1);
@@ -1021,6 +1071,9 @@ export function CallMonitorPanel({
               data={tableData as unknown as readonly Record<string, unknown>[]}
               placeholder={queryPlaceholder}
               onSearch={() => triggerSearch()}
+              onDropdownOpenChange={(open) => {
+                filterDropdownOpenRef.current = open;
+              }}
             />
             {quickFilters.map((qf) => (
               <ActionChip
