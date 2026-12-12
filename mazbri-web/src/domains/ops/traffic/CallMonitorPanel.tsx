@@ -1098,7 +1098,8 @@ export function CallMonitorPanel({
               open={exportOpen}
               onOpenChange={setExportOpen}
               align="right"
-              contentClassName="w-44 p-1 space-y-0.5"
+              matchTriggerWidth
+              contentClassName="p-1 space-y-0.5"
               trigger={
                 <Button
                   type="button"
@@ -1117,7 +1118,7 @@ export function CallMonitorPanel({
                 type="button"
                 disabled={tableData.length === 0}
                 onClick={() => void handleExportCommand("page")}
-                className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-hover-bg disabled:opacity-40 cursor-pointer"
+                className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground whitespace-nowrap hover:bg-hover-bg disabled:opacity-40 cursor-pointer"
               >
                 {t("operations.monitoring.actions.exportPage")}
               </button>
@@ -1125,7 +1126,7 @@ export function CallMonitorPanel({
                 type="button"
                 disabled={total === 0 && tableData.length === 0}
                 onClick={() => void handleExportCommand("filtered")}
-                className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-hover-bg disabled:opacity-40 cursor-pointer"
+                className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground whitespace-nowrap hover:bg-hover-bg disabled:opacity-40 cursor-pointer"
               >
                 {t("operations.monitoring.actions.exportFiltered")}
               </button>

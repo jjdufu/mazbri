@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
@@ -59,11 +59,13 @@ function HeaderKeyAutoComplete({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [open, setOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
-  const [pos, setPos] = useState<{ top: number; left: number; width: number }>({
-    top: 0,
-    left: 0,
-    width: 220,
-  });
+  const [pos, setPos] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    minWidth: number;
+    maxWidth: number;
+  } | null>(null);
 
   const matches = useMemo(() => {
     const q = value.trim().toLowerCase();
@@ -73,16 +75,50 @@ function HeaderKeyAutoComplete({
     return list.slice(0, 12);
   }, [value]);
 
-  const measure = () => {
+  const measure = useCallback(() => {
     const el = inputRef.current;
     if (!el || typeof window === "undefined") return;
     const rect = el.getBoundingClientRect();
-    setPos({
-      top: Math.round(rect.bottom + 4),
-      left: Math.round(rect.left),
-      width: Math.max(200, Math.round(rect.width)),
-    });
-  };
+    const minWidth = Math.round(rect.width);
+    const maxWidth = Math.max(
+      minWidth,
+      Math.min(320, Math.round(window.innerWidth - 16)),
+    );
+    const left = Math.max(
+      8,
+      Math.min(Math.round(rect.left), Math.max(8, window.innerWidth - minWidth - 8)),
+    );
+    const spaceBelow = window.innerHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
+    setPos(
+      openUpward
+        ? {
+            bottom: Math.round(window.innerHeight - rect.top + 4),
+            left,
+            minWidth,
+            maxWidth,
+          }
+        : {
+            top: Math.round(rect.bottom + 4),
+            left,
+            minWidth,
+            maxWidth,
+          },
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!open || disabled) return;
+    measure();
+    const onViewportChange = () => measure();
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
+    return () => {
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
+    };
+  }, [open, disabled, measure]);
 
   const commit = (next: string) => {
     onChange(next);
@@ -133,6 +169,7 @@ function HeaderKeyAutoComplete({
         className="h-8 w-full min-w-0 rounded-md border border-control-border bg-control-bg px-2.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none transition-colors hover:border-border-hover focus:bg-card focus:border-xblue focus:ring-2 focus:ring-xblue/20 disabled:cursor-not-allowed disabled:opacity-50"
       />
       {open &&
+        pos &&
         !disabled &&
         matches.length > 0 &&
         typeof document !== "undefined" &&
@@ -141,9 +178,13 @@ function HeaderKeyAutoComplete({
             role="listbox"
             style={{
               position: "fixed",
-              top: `${pos.top}px`,
+              ...(pos.top !== undefined
+                ? { top: `${pos.top}px` }
+                : { bottom: `${pos.bottom}px` }),
               left: `${pos.left}px`,
-              width: `${pos.width}px`,
+              minWidth: `${pos.minWidth}px`,
+              maxWidth: `${pos.maxWidth}px`,
+              width: "max-content",
               zIndex: 90,
             }}
             className="max-h-52 overflow-y-auto rounded-lg border border-border bg-card p-1 shadow-lg"
@@ -157,7 +198,7 @@ function HeaderKeyAutoComplete({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => commit(item)}
                 className={cn(
-                  "flex w-full items-center rounded-md px-2 py-1.5 text-left font-mono-tech text-xs transition-colors cursor-pointer",
+                  "flex w-full items-center rounded-md px-2 py-1.5 text-left font-mono-tech text-xs whitespace-nowrap transition-colors cursor-pointer",
                   idx === activeIdx
                     ? "bg-primary-soft text-primary font-medium"
                     : "text-foreground hover:bg-hover-bg",

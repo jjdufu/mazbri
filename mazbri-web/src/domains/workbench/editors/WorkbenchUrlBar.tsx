@@ -58,6 +58,7 @@ export function WorkbenchUrlBar({
   const { t } = useT();
   const [methodOpen, setMethodOpen] = useState(false);
   const customInputRef = useRef<HTMLInputElement | null>(null);
+  const methodBoxRef = useRef<HTMLDivElement | null>(null);
 
   const upperMethod = (method || "GET").toUpperCase();
   const isCustomMethod =
@@ -115,7 +116,10 @@ export function WorkbenchUrlBar({
             !canWrite && "opacity-75",
           )}
         >
-          <div className="flex h-full w-24 shrink-0 items-center border-r border-border-subtle/60 pl-2.5 pr-1">
+          <div
+            ref={methodBoxRef}
+            className="flex h-full w-24 shrink-0 items-center border-r border-border-subtle/60 pl-2.5 pr-1"
+          >
             {isCustomMethod && (
               <input
                 ref={customInputRef}
@@ -138,8 +142,10 @@ export function WorkbenchUrlBar({
                 if (next) urlInputRef?.current?.blur();
               }}
               align="left"
+              matchTriggerWidth
+              anchorRef={methodBoxRef}
               className={cn(isCustomMethod ? "shrink-0" : "w-full")}
-              contentClassName="w-32 p-1"
+              contentClassName="p-1"
               trigger={
                 <button
                   type="button"
@@ -174,7 +180,7 @@ export function WorkbenchUrlBar({
                       style={{ color: methodColorVar(m) }}
                       onClick={() => handlePickMethod(m)}
                       className={cn(
-                        "flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs font-semibold transition-colors cursor-pointer",
+                        "flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer",
                         selected ? "bg-primary-soft" : "hover:bg-hover-bg",
                       )}
                     >

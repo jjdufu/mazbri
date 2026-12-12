@@ -189,7 +189,8 @@ export function WorkbenchMetaBar({
           open={adapterMenuOpen}
           onOpenChange={setAdapterMenuOpen}
           align="right"
-          contentClassName="min-w-[190px] p-1"
+          matchTriggerWidth
+          contentClassName="p-1"
           trigger={
             <button
               type="button"
@@ -234,7 +235,7 @@ export function WorkbenchMetaBar({
                     if (canWrite) onSelectAdapter(item);
                   }}
                   className={cn(
-                    "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors disabled:opacity-45 cursor-pointer",
+                    "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs whitespace-nowrap transition-colors disabled:opacity-45 cursor-pointer",
                     current
                       ? "bg-primary-soft text-primary font-semibold"
                       : "text-foreground hover:bg-hover-bg",
@@ -251,7 +252,7 @@ export function WorkbenchMetaBar({
                 setAdapterMenuOpen(false);
                 onEditAdapter();
               }}
-              className="flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
+              className="flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs whitespace-nowrap text-muted-foreground hover:bg-hover-bg hover:text-foreground cursor-pointer"
             >
               {t("upstreamConnector.adapterChipHint")}
             </button>

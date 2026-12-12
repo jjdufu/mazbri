@@ -531,6 +531,7 @@ export function WorkbenchTopBar({
                 open={ioMenuOpen}
                 onOpenChange={setIoMenuOpen}
                 align="right"
+                matchTriggerWidth
                 trigger={
                   <Button
                     type="button"
@@ -543,7 +544,7 @@ export function WorkbenchTopBar({
                     <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
                   </Button>
                 }
-                contentClassName="w-48 p-1 space-y-0.5"
+                contentClassName="p-1 space-y-0.5"
               >
                 <button
                   type="button"
@@ -551,7 +552,7 @@ export function WorkbenchTopBar({
                     setIoMenuOpen(false);
                     setShowImport(true);
                   }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground hover:bg-hover-bg cursor-pointer"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground whitespace-nowrap hover:bg-hover-bg cursor-pointer"
                 >
                   <Upload className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>{t("upstreamConnector.import")}</span>
@@ -562,7 +563,7 @@ export function WorkbenchTopBar({
                     setIoMenuOpen(false);
                     void doExport(navigate);
                   }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground hover:bg-hover-bg cursor-pointer"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground whitespace-nowrap hover:bg-hover-bg cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>{t("upstreamConnector.exportPostman")}</span>
@@ -574,7 +575,7 @@ export function WorkbenchTopBar({
                     setIoMenuOpen(false);
                     envFileInputRef.current?.click();
                   }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground hover:bg-hover-bg cursor-pointer"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground whitespace-nowrap hover:bg-hover-bg cursor-pointer"
                 >
                   <FileJson className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>{t("upstreamConnector.importEnvJson")}</span>
@@ -585,7 +586,7 @@ export function WorkbenchTopBar({
                     setIoMenuOpen(false);
                     exportEnvToFile();
                   }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground hover:bg-hover-bg cursor-pointer"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground whitespace-nowrap hover:bg-hover-bg cursor-pointer"
                 >
                   <FileJson className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>{t("upstreamConnector.exportEnvJson")}</span>
@@ -599,7 +600,7 @@ export function WorkbenchTopBar({
                         setIoMenuOpen(false);
                         void resyncFromLiveSupplier(navigate);
                       }}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground hover:bg-hover-bg cursor-pointer"
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground whitespace-nowrap hover:bg-hover-bg cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5 text-muted-foreground" />
                       <span>{t("upstreamConnector.resyncFromLive")}</span>

@@ -74,10 +74,12 @@ export const WorkbenchEnvText = forwardRef<
   const [activeIdx, setActiveIdx] = useState(0);
   const [hovered, setHovered] = useState(false);
   const [popupPos, setPopupPos] = useState<{
-    top: number;
+    top?: number;
+    bottom?: number;
     left: number;
-    width: number;
-  }>({ top: 0, left: 0, width: 260 });
+    minWidth: number;
+    maxWidth: number;
+  } | null>(null);
 
   useImperativeHandle(ref, () => ({
     focus: () => inputRef.current?.focus(),
@@ -119,17 +121,46 @@ export const WorkbenchEnvText = forwardRef<
     const el = wrapRef.current;
     if (!el || typeof window === "undefined") return;
     const rect = el.getBoundingClientRect();
-    const width = Math.max(240, Math.min(340, Math.round(rect.width)));
+    const minWidth = Math.round(rect.width);
+    const maxWidth = Math.max(
+      minWidth,
+      Math.min(420, Math.round(window.innerWidth - 16)),
+    );
     const left = Math.max(
       8,
-      Math.min(Math.round(rect.left), window.innerWidth - width - 8),
+      Math.min(Math.round(rect.left), Math.max(8, window.innerWidth - minWidth - 8)),
     );
-    setPopupPos({
-      top: Math.round(rect.bottom + 4),
-      left,
-      width,
-    });
+    const spaceBelow = window.innerHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
+    setPopupPos(
+      openUpward
+        ? {
+            bottom: Math.round(window.innerHeight - rect.top + 4),
+            left,
+            minWidth,
+            maxWidth,
+          }
+        : {
+            top: Math.round(rect.bottom + 4),
+            left,
+            minWidth,
+            maxWidth,
+          },
+    );
   }, []);
+
+  useEffect(() => {
+    if (!suggestOpen && !hovered) return;
+    measurePopup();
+    const onViewportChange = () => measurePopup();
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
+    return () => {
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
+    };
+  }, [suggestOpen, hovered, measurePopup]);
 
   const updateSuggest = useCallback(
     (el: HTMLInputElement) => {
@@ -301,15 +332,20 @@ export const WorkbenchEnvText = forwardRef<
       />
 
       {suggestOpen &&
+        popupPos &&
         typeof document !== "undefined" &&
         createPortal(
           <div
             role="listbox"
             style={{
               position: "fixed",
-              top: `${popupPos.top}px`,
+              ...(popupPos.top !== undefined
+                ? { top: `${popupPos.top}px` }
+                : { bottom: `${popupPos.bottom}px` }),
               left: `${popupPos.left}px`,
-              width: `${popupPos.width}px`,
+              minWidth: `${popupPos.minWidth}px`,
+              maxWidth: `${popupPos.maxWidth}px`,
+              width: "max-content",
               zIndex: 90,
             }}
             className="max-h-56 overflow-y-auto rounded-lg border border-border bg-card p-1 shadow-lg"
@@ -323,7 +359,7 @@ export const WorkbenchEnvText = forwardRef<
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(k)}
                 className={cn(
-                  "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer",
+                  "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs whitespace-nowrap transition-colors cursor-pointer",
                   i === activeIdx
                     ? "bg-primary-soft text-primary font-medium"
                     : "text-foreground hover:bg-hover-bg",
@@ -340,14 +376,19 @@ export const WorkbenchEnvText = forwardRef<
         )}
 
       {showPreview &&
+        popupPos &&
         typeof document !== "undefined" &&
         createPortal(
           <div
             style={{
               position: "fixed",
-              top: `${popupPos.top}px`,
+              ...(popupPos.top !== undefined
+                ? { top: `${popupPos.top}px` }
+                : { bottom: `${popupPos.bottom}px` }),
               left: `${popupPos.left}px`,
-              width: `${Math.max(260, popupPos.width)}px`,
+              minWidth: `${popupPos.minWidth}px`,
+              maxWidth: `${popupPos.maxWidth}px`,
+              width: "max-content",
               zIndex: 85,
             }}
             className="pointer-events-none rounded-lg border border-border bg-card p-2.5 shadow-lg space-y-1.5"

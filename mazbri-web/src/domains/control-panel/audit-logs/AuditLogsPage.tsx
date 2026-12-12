@@ -463,7 +463,8 @@ export function AuditLogsPage() {
               open={exportMenuOpen}
               onOpenChange={setExportMenuOpen}
               align="right"
-              contentClassName="w-44 p-1 space-y-0.5"
+              matchTriggerWidth
+              contentClassName="p-1 space-y-0.5"
               trigger={
                 <Button
                   type="button"
@@ -482,7 +483,7 @@ export function AuditLogsPage() {
                 type="button"
                 disabled={displayData.length === 0}
                 onClick={() => void handleExport("all")}
-                className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-hover-bg disabled:opacity-40 transition-colors cursor-pointer"
+                className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground whitespace-nowrap hover:bg-hover-bg disabled:opacity-40 transition-colors cursor-pointer"
               >
                 {t("common.actions.exportAll")}
               </button>
@@ -490,7 +491,7 @@ export function AuditLogsPage() {
                 type="button"
                 disabled={selectedIds.length === 0}
                 onClick={() => void handleExport("selected")}
-                className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-hover-bg disabled:opacity-40 transition-colors cursor-pointer"
+                className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground whitespace-nowrap hover:bg-hover-bg disabled:opacity-40 transition-colors cursor-pointer"
               >
                 {t("common.actions.exportSelected", {
                   count: selectedIds.length,

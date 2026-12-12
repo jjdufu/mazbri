@@ -65,8 +65,9 @@ export function ExportDropdown({
       open={open}
       onOpenChange={setOpen}
       align="right"
+      matchTriggerWidth
       trigger={triggerBtn}
-      contentClassName="min-w-[152px] p-1"
+      contentClassName="p-1"
     >
       <div className="flex flex-col gap-0.5">
         {items.map((item) => (

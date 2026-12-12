@@ -199,6 +199,8 @@ export interface PopoverProps {
   trigger: React.ReactNode;
   children: React.ReactNode;
   align?: "left" | "right";
+  matchTriggerWidth?: boolean;
+  anchorRef?: React.RefObject<HTMLElement | null>;
   className?: string;
   contentClassName?: string;
   contentTestId?: string;
@@ -210,6 +212,8 @@ export function Popover({
   trigger,
   children,
   align = "right",
+  matchTriggerWidth = false,
+  anchorRef,
   className,
   contentClassName,
   contentTestId,
@@ -220,15 +224,19 @@ export function Popover({
     top: number;
     left?: number;
     right?: number;
+    triggerWidth: number;
+    maxWidth: number;
   } | null>(null);
 
   const updateCoords = useCallback(() => {
-    const el = rootRef.current;
+    const el = anchorRef?.current ?? rootRef.current;
     if (!el || typeof window === "undefined") return;
     const rect = el.getBoundingClientRect();
     const contentEl = contentRef.current;
     const contentHeight = contentEl?.offsetHeight ?? 0;
     const contentWidth = contentEl?.offsetWidth ?? 0;
+    const triggerWidth = Math.round(rect.width);
+    const maxWidth = Math.max(triggerWidth, Math.round(window.innerWidth - 16));
 
     let top = Math.round(rect.bottom + 6);
     if (contentHeight > 0 && top + contentHeight > window.innerHeight - 8) {
@@ -246,22 +254,51 @@ export function Popover({
         maxRight,
         Math.max(8, Math.round(window.innerWidth - rect.right)),
       );
-      setCoords({ top, right });
+      setCoords((prev) =>
+        prev &&
+        prev.top === top &&
+        prev.right === right &&
+        prev.left === undefined &&
+        prev.triggerWidth === triggerWidth &&
+        prev.maxWidth === maxWidth
+          ? prev
+          : { top, right, triggerWidth, maxWidth },
+      );
     } else {
       const maxLeft =
         contentWidth > 0 ? Math.max(8, window.innerWidth - contentWidth - 8) : Infinity;
       const left = Math.min(maxLeft, Math.max(8, Math.round(rect.left)));
-      setCoords({ top, left });
+      setCoords((prev) =>
+        prev &&
+        prev.top === top &&
+        prev.left === left &&
+        prev.right === undefined &&
+        prev.triggerWidth === triggerWidth &&
+        prev.maxWidth === maxWidth
+          ? prev
+          : { top, left, triggerWidth, maxWidth },
+      );
     }
-  }, [align]);
+  }, [align, anchorRef]);
 
-  useEffect(() => {
+  const coordsMounted = coords !== null;
+
+  useLayoutEffect(() => {
     if (!open) {
       setCoords(null);
       return;
     }
     updateCoords();
+  }, [open, coordsMounted, updateCoords]);
+
+  useEffect(() => {
+    if (!open) return;
     const rafId = requestAnimationFrame(() => updateCoords());
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && contentRef.current) {
+      ro = new ResizeObserver(() => updateCoords());
+      ro.observe(contentRef.current);
+    }
     const onDown = (ev: MouseEvent) => {
       const target = ev.target as Node | null;
       if (
@@ -285,12 +322,13 @@ export function Popover({
     window.addEventListener("scroll", onViewportChange, true);
     return () => {
       cancelAnimationFrame(rafId);
+      ro?.disconnect();
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("scroll", onViewportChange, true);
     };
-  }, [open, onOpenChange, updateCoords]);
+  }, [open, coordsMounted, onOpenChange, updateCoords]);
 
   const portalContent =
     open && coords && typeof document !== "undefined"
@@ -303,6 +341,13 @@ export function Popover({
               top: coords.top,
               left: coords.left,
               right: coords.right,
+              ...(matchTriggerWidth
+                ? {
+                    minWidth: coords.triggerWidth,
+                    maxWidth: coords.maxWidth,
+                    width: "max-content",
+                  }
+                : {}),
             }}
             className={cn(
               "z-[60] rounded-lg border mazbri-glass-popover text-card-foreground",

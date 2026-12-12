@@ -379,7 +379,8 @@ export function JsonTemplateEditor({
                               setVarPopoverIndex(o ? idx : null)
                             }
                             align="right"
-                            contentClassName="min-w-[140px] p-1"
+                            matchTriggerWidth
+                            contentClassName="p-1"
                             trigger={
                               <Button
                                 type="button"
@@ -413,7 +414,7 @@ export function JsonTemplateEditor({
                                     updateItems(next);
                                     setVarPopoverIndex(null);
                                   }}
-                                  className="rounded-md px-2 py-1 text-left font-mono-tech text-xs text-foreground hover:bg-hover-bg cursor-pointer"
+                                  className="rounded-md px-2 py-1 text-left font-mono-tech text-xs whitespace-nowrap text-foreground hover:bg-hover-bg cursor-pointer"
                                 >
                                   {`{{ ${v} }}`}
                                 </button>

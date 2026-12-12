@@ -427,7 +427,8 @@ export function CertificateDetailDrawer({
                 open={downloadMenuOpen}
                 onOpenChange={setDownloadMenuOpen}
                 align="right"
-                contentClassName="w-52 p-1 space-y-0.5 bottom-full top-auto mb-1.5 mt-0"
+                matchTriggerWidth
+                contentClassName="p-1 space-y-0.5"
                 trigger={
                   <AuthorizationTooltipButton
                     type="button"
@@ -450,14 +451,14 @@ export function CertificateDetailDrawer({
                 <button
                   type="button"
                   onClick={handleDownloadPublicCert}
-                  className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-hover-bg transition-colors cursor-pointer"
+                  className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground whitespace-nowrap hover:bg-hover-bg transition-colors cursor-pointer"
                 >
                   {t("certificate.detail.actions.downloadPublicCert")}
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleDownloadFullBundle()}
-                  className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-hover-bg transition-colors cursor-pointer"
+                  className="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-foreground whitespace-nowrap hover:bg-hover-bg transition-colors cursor-pointer"
                 >
                   {t("certificate.detail.actions.downloadFullBundle")}
                 </button>

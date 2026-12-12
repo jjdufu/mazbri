@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { cn } from "../cn";
@@ -135,13 +142,7 @@ export function Select({
     minWidth: number;
     maxWidth: number;
     listMaxHeight: number;
-  }>({
-    top: 0,
-    left: 0,
-    minWidth: 144,
-    maxWidth: 280,
-    listMaxHeight: 196,
-  });
+  } | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -180,33 +181,53 @@ export function Select({
     const listMaxHeight = Math.max(70, cappedTotal - searchBarH);
 
     const triggerW = Math.round(rect.width);
-    const minWidth = matchTriggerWidth ? triggerW : Math.max(120, triggerW);
+    const minWidth =
+      enableSearch && !matchTriggerWidth ? Math.max(triggerW, 180) : triggerW;
     const maxWidth = matchTriggerWidth
       ? triggerW
-      : Math.max(minWidth, Math.min(288, viewportW - margin * 2));
-    const left = Math.max(
-      margin,
-      Math.min(Math.round(rect.left), viewportW - minWidth - margin),
-    );
-    if (openUpward) {
-      setMenuPos({
-        top: undefined,
-        bottom: Math.round(viewportH - rect.top + gap),
-        left,
-        minWidth,
-        maxWidth,
-        listMaxHeight,
-      });
-    } else {
-      setMenuPos({
-        top: Math.round(rect.bottom + gap),
-        bottom: undefined,
-        left,
-        minWidth,
-        maxWidth,
-        listMaxHeight,
-      });
+      : Math.max(minWidth, Math.min(320, viewportW - margin * 2));
+    const renderedW = menuRef.current
+      ? Math.ceil(menuRef.current.getBoundingClientRect().width)
+      : 0;
+    const effectiveW = matchTriggerWidth
+      ? triggerW
+      : Math.min(maxWidth, Math.max(minWidth, renderedW));
+    let left = Math.round(rect.left);
+    if (left + effectiveW > viewportW - margin) {
+      left = Math.round(rect.right - effectiveW);
     }
+    left = Math.max(
+      margin,
+      Math.min(left, Math.max(margin, viewportW - effectiveW - margin)),
+    );
+    const nextPos = openUpward
+      ? {
+          top: undefined,
+          bottom: Math.round(viewportH - rect.top + gap),
+          left,
+          minWidth,
+          maxWidth,
+          listMaxHeight,
+        }
+      : {
+          top: Math.round(rect.bottom + gap),
+          bottom: undefined,
+          left,
+          minWidth,
+          maxWidth,
+          listMaxHeight,
+        };
+    setMenuPos((prev) =>
+      prev &&
+      prev.top === nextPos.top &&
+      prev.bottom === nextPos.bottom &&
+      prev.left === nextPos.left &&
+      prev.minWidth === nextPos.minWidth &&
+      prev.maxWidth === nextPos.maxWidth &&
+      prev.listMaxHeight === nextPos.listMaxHeight
+        ? prev
+        : nextPos,
+    );
   }, [filteredOptions.length, enableSearch, matchTriggerWidth]);
 
   const commitValue = useCallback(
@@ -229,9 +250,18 @@ export function Select({
     [value, onChange, name],
   );
 
+  const menuMounted = menuPos !== null;
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setMenuPos(null);
+      return;
+    }
+    updatePosition();
+  }, [open, menuMounted, updatePosition]);
+
   useEffect(() => {
     if (!open) return;
-    updatePosition();
     const selectedIdx = filteredOptions.findIndex(
       (o) => o.value === currentValue,
     );
@@ -364,6 +394,7 @@ export function Select({
       </button>
 
       {open &&
+        menuPos &&
         typeof document !== "undefined" &&
         createPortal(
           <div
@@ -379,6 +410,7 @@ export function Select({
               left: `${menuPos.left}px`,
               minWidth: `${menuPos.minWidth}px`,
               maxWidth: `${menuPos.maxWidth}px`,
+              width: matchTriggerWidth ? `${menuPos.minWidth}px` : "max-content",
               zIndex: 80,
             }}
             className="rounded-lg border mazbri-glass-popover text-card-foreground overflow-hidden"

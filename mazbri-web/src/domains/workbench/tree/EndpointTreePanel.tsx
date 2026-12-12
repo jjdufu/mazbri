@@ -244,7 +244,7 @@ export function EndpointTreePanel() {
                                     <MoreVertical className="h-3.5 w-3.5" />
                                   </button>
                                 }
-                                contentClassName="w-36 p-1 space-y-0.5"
+                                contentClassName="w-max min-w-[96px] max-w-[220px] p-1 space-y-0.5"
                               >
                                 <button
                                   type="button"
@@ -253,7 +253,7 @@ export function EndpointTreePanel() {
                                     setOpenMenuId(null);
                                     duplicateEndpoint(index);
                                   }}
-                                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground hover:bg-hover-bg cursor-pointer"
+                                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground whitespace-nowrap hover:bg-hover-bg cursor-pointer"
                                 >
                                   <Copy className="h-3.5 w-3.5 text-muted-foreground" />
                                   <span>{t("upstreamConnector.duplicate")}</span>
@@ -265,7 +265,7 @@ export function EndpointTreePanel() {
                                     setOpenMenuId(null);
                                     toggleEndpointGate(index);
                                   }}
-                                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground hover:bg-hover-bg cursor-pointer"
+                                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-foreground whitespace-nowrap hover:bg-hover-bg cursor-pointer"
                                 >
                                   <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
                                   <span>{t("upstreamConnector.gateShort")}</span>
@@ -280,7 +280,7 @@ export function EndpointTreePanel() {
                                         setOpenMenuId(null);
                                         deleteEndpoint(index);
                                       }}
-                                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-danger-fg hover:bg-danger-fg/10 cursor-pointer"
+                                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-danger-fg whitespace-nowrap hover:bg-danger-fg/10 cursor-pointer"
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />
                                       <span>{t("common.actions.delete")}</span>

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T21:41:22Z",
-  "updated_at": "2026-12-12T05:30:37Z",
+  "updated_at": "2026-12-12T05:56:56Z",
   "files": {
     ".agents/skills/mz-rt-pr/SKILL.md": {
       "role": "index",
@@ -77,9 +77,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "4a05c171cfe5ec655a6602005e120d4e6e137920e8ec7fd6aa83e5024f37b190",
-      "size": 533754,
-      "normalized_sha256": "4a05c171cfe5ec655a6602005e120d4e6e137920e8ec7fd6aa83e5024f37b190"
+      "sha256": "dfd7573b813aeff45dbb1287ca6eccd8ea30520ef658e2c1f5ba97eac3f93bf7",
+      "size": 534101,
+      "normalized_sha256": "dfd7573b813aeff45dbb1287ca6eccd8ea30520ef658e2c1f5ba97eac3f93bf7"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -5196,9 +5196,9 @@
     },
     "mazbri-web/src/components/common/ExportDropdown.tsx": {
       "role": "index",
-      "sha256": "7d3f69857fd97fa69d1d92c8ac29ca62cef27a5747be6391a01672b6ad7f96a1",
-      "size": 2336,
-      "normalized_sha256": "7d3f69857fd97fa69d1d92c8ac29ca62cef27a5747be6391a01672b6ad7f96a1"
+      "sha256": "24a274ff4e857abaabb13f067e82d29f3672d3548a1ab280d83f3823dd4cfb9e",
+      "size": 2346,
+      "normalized_sha256": "24a274ff4e857abaabb13f067e82d29f3672d3548a1ab280d83f3823dd4cfb9e"
     },
     "mazbri-web/src/components/common/hopp-autocomplete/filter.ts": {
       "role": "index",
@@ -5376,9 +5376,9 @@
     },
     "mazbri-web/src/components/ui/ListQueryBar.tsx": {
       "role": "index",
-      "sha256": "7906a15b372b9dc230455273908997e38eeb960ee4b9985ee81646eab7a4fe9d",
-      "size": 27360,
-      "normalized_sha256": "7906a15b372b9dc230455273908997e38eeb960ee4b9985ee81646eab7a4fe9d"
+      "sha256": "84aee6f40c7df5152ce0945f872db87ce72abb2ce1f3dc3e5c230c01f0ceba16",
+      "size": 28023,
+      "normalized_sha256": "84aee6f40c7df5152ce0945f872db87ce72abb2ce1f3dc3e5c230c01f0ceba16"
     },
     "mazbri-web/src/components/ui/ResizableWorkspace.tsx": {
       "role": "index",
@@ -5394,9 +5394,9 @@
     },
     "mazbri-web/src/components/ui/TableRowActions.tsx": {
       "role": "index",
-      "sha256": "de1a25c011a48d1ac0f5c946313efa098f3244bba5f5801cdd9aa9ec8c03b532",
-      "size": 4786,
-      "normalized_sha256": "de1a25c011a48d1ac0f5c946313efa098f3244bba5f5801cdd9aa9ec8c03b532"
+      "sha256": "bcbc0ca1381397ba3bba549bdbe791ac87b53a040859ca0bb21e1c71bef42b74",
+      "size": 4805,
+      "normalized_sha256": "bcbc0ca1381397ba3bba549bdbe791ac87b53a040859ca0bb21e1c71bef42b74"
     },
     "mazbri-web/src/components/ui/__tests__/tableColumnLayout.test.ts": {
       "role": "observe",
@@ -5466,15 +5466,15 @@
     },
     "mazbri-web/src/components/ui/primitives/overlays.tsx": {
       "role": "index",
-      "sha256": "9da0abf0bf10fd969c0056580759074d5d5c734ab86fd12fa0b3791773d447df",
-      "size": 18003,
-      "normalized_sha256": "9da0abf0bf10fd969c0056580759074d5d5c734ab86fd12fa0b3791773d447df"
+      "sha256": "3273d37203a8b2c43ceb21c74943f72ca2edceb8cb25aa527571bfac05a252a0",
+      "size": 19486,
+      "normalized_sha256": "3273d37203a8b2c43ceb21c74943f72ca2edceb8cb25aa527571bfac05a252a0"
     },
     "mazbri-web/src/components/ui/primitives/select.tsx": {
       "role": "index",
-      "sha256": "f94d134583bbe41b2117fc330ea108b1d3899ff4ed9aa46bc6fa03e581555dd5",
-      "size": 16143,
-      "normalized_sha256": "f94d134583bbe41b2117fc330ea108b1d3899ff4ed9aa46bc6fa03e581555dd5"
+      "sha256": "4699d95e37b44fceca6dcc49e58094f25b8f48e0344ec207b29742bc8a73c0dd",
+      "size": 17086,
+      "normalized_sha256": "4699d95e37b44fceca6dcc49e58094f25b8f48e0344ec207b29742bc8a73c0dd"
     },
     "mazbri-web/src/components/ui/primitives/surfaces.tsx": {
       "role": "index",
@@ -5628,9 +5628,9 @@
     },
     "mazbri-web/src/domains/control-panel/audit-logs/AuditLogsPage.tsx": {
       "role": "index",
-      "sha256": "bab231714915ad29ff598525110bfa505a24c433e3bd1c21d6b0aab6b63ad6c9",
-      "size": 16834,
-      "normalized_sha256": "bab231714915ad29ff598525110bfa505a24c433e3bd1c21d6b0aab6b63ad6c9"
+      "sha256": "d389e54cd9f4df582cb77510443197818a8afa0412b119a79a8af1f9b4a88498",
+      "size": 16897,
+      "normalized_sha256": "d389e54cd9f4df582cb77510443197818a8afa0412b119a79a8af1f9b4a88498"
     },
     "mazbri-web/src/domains/control-panel/audit-logs/__tests__/labels.test.ts": {
       "role": "observe",
@@ -5646,9 +5646,9 @@
     },
     "mazbri-web/src/domains/control-panel/certificates/CertificateDetailDrawer.tsx": {
       "role": "index",
-      "sha256": "b589a6bf78ba52e6500deec28f7281806dec86f3b2945e9fd7e56fb63425d4b9",
-      "size": 33138,
-      "normalized_sha256": "b589a6bf78ba52e6500deec28f7281806dec86f3b2945e9fd7e56fb63425d4b9"
+      "sha256": "266faca469c5a3a1ff5c784cce34fa252e90b76e22619bfd76344d6bcb119fd3",
+      "size": 33170,
+      "normalized_sha256": "266faca469c5a3a1ff5c784cce34fa252e90b76e22619bfd76344d6bcb119fd3"
     },
     "mazbri-web/src/domains/control-panel/certificates/CertificatesPage.tsx": {
       "role": "index",
@@ -5970,9 +5970,9 @@
     },
     "mazbri-web/src/domains/ops/traffic/CallMonitorPanel.tsx": {
       "role": "index",
-      "sha256": "2c8dc625c5426dd6c4d0d0d96eeffed70c0da5a5fe01f5a8ffffaab4b605aefa",
-      "size": 61927,
-      "normalized_sha256": "2c8dc625c5426dd6c4d0d0d96eeffed70c0da5a5fe01f5a8ffffaab4b605aefa"
+      "sha256": "ec2422a9781f5cb15b3b0b66bfd102a8858d39ba4a0b9a77f3823ef2be8a79fb",
+      "size": 61990,
+      "normalized_sha256": "ec2422a9781f5cb15b3b0b66bfd102a8858d39ba4a0b9a77f3823ef2be8a79fb"
     },
     "mazbri-web/src/domains/ops/traffic/StageBreakdown.tsx": {
       "role": "index",
@@ -6252,9 +6252,9 @@
     },
     "mazbri-web/src/domains/upstream-supply/components/JsonTemplateEditor.tsx": {
       "role": "index",
-      "sha256": "c6f84601262526fb5d22399d0381331314d50fa3599535992a89931f723bbec2",
-      "size": 15635,
-      "normalized_sha256": "c6f84601262526fb5d22399d0381331314d50fa3599535992a89931f723bbec2"
+      "sha256": "bf5cde47b70049403664e0b27b18714efeb3a2e9058148e942c5c56c3db0a105",
+      "size": 15685,
+      "normalized_sha256": "bf5cde47b70049403664e0b27b18714efeb3a2e9058148e942c5c56c3db0a105"
     },
     "mazbri-web/src/domains/upstream-supply/costPrice.ts": {
       "role": "index",
@@ -6360,21 +6360,21 @@
     },
     "mazbri-web/src/domains/workbench/editors/WorkbenchEnvText.tsx": {
       "role": "index",
-      "sha256": "ce5561eaa7278faef9054ade12ae1e6d0578be6804aed9303a84dc141251db80",
-      "size": 11386,
-      "normalized_sha256": "ce5561eaa7278faef9054ade12ae1e6d0578be6804aed9303a84dc141251db80"
+      "sha256": "9dfc4536cae9ddf89ed5be99687a614fb409ec9407c69aa0d665d181edf45a18",
+      "size": 12810,
+      "normalized_sha256": "9dfc4536cae9ddf89ed5be99687a614fb409ec9407c69aa0d665d181edf45a18"
     },
     "mazbri-web/src/domains/workbench/editors/WorkbenchKvRows.tsx": {
       "role": "index",
-      "sha256": "82ff38e37a907e8bfb543847a7b7327847efc8bf2864dec473862f1880f4c771",
-      "size": 20047,
-      "normalized_sha256": "82ff38e37a907e8bfb543847a7b7327847efc8bf2864dec473862f1880f4c771"
+      "sha256": "79d3210c45b36298293d25aeadad2c43ca4a17fcf32ed4162ee86ebe88336548",
+      "size": 21372,
+      "normalized_sha256": "79d3210c45b36298293d25aeadad2c43ca4a17fcf32ed4162ee86ebe88336548"
     },
     "mazbri-web/src/domains/workbench/editors/WorkbenchMetaBar.tsx": {
       "role": "index",
-      "sha256": "9e2f21b11dcbe2699ce0e6a403a65d6fd74369f767cd956447654930c10ac303",
-      "size": 10680,
-      "normalized_sha256": "9e2f21b11dcbe2699ce0e6a403a65d6fd74369f767cd956447654930c10ac303"
+      "sha256": "ebbf834b06ab32c3532486e3a4ce95016f8ba064aeaba7e34638339bf54bb4f3",
+      "size": 10730,
+      "normalized_sha256": "ebbf834b06ab32c3532486e3a4ce95016f8ba064aeaba7e34638339bf54bb4f3"
     },
     "mazbri-web/src/domains/workbench/editors/WorkbenchMultipartPane.tsx": {
       "role": "index",
@@ -6396,9 +6396,9 @@
     },
     "mazbri-web/src/domains/workbench/editors/WorkbenchUrlBar.tsx": {
       "role": "index",
-      "sha256": "4b711260ae9116056b349072d5482e573e8108e6b39ef128e8e81929935d9d75",
-      "size": 8930,
-      "normalized_sha256": "4b711260ae9116056b349072d5482e573e8108e6b39ef128e8e81929935d9d75"
+      "sha256": "733f2f1513d7f2bd0713da1b253cb2c03ba840b6921d798eed9c80b546bac90d",
+      "size": 9128,
+      "normalized_sha256": "733f2f1513d7f2bd0713da1b253cb2c03ba840b6921d798eed9c80b546bac90d"
     },
     "mazbri-web/src/domains/workbench/editors/index.ts": {
       "role": "index",
@@ -6492,9 +6492,9 @@
     },
     "mazbri-web/src/domains/workbench/layout/WorkbenchTopBar.tsx": {
       "role": "index",
-      "sha256": "3215ec2af76339de701c9427ad67d8417a2a7a1d3de2af5a9e9366a9f3d92514",
-      "size": 27686,
-      "normalized_sha256": "3215ec2af76339de701c9427ad67d8417a2a7a1d3de2af5a9e9366a9f3d92514"
+      "sha256": "42335e8976d9ed7d7e24a15cc292dd853fbd73ffd5f8a2d2250b28f4dc6c08ac",
+      "size": 27805,
+      "normalized_sha256": "42335e8976d9ed7d7e24a15cc292dd853fbd73ffd5f8a2d2250b28f4dc6c08ac"
     },
     "mazbri-web/src/domains/workbench/layout/index.ts": {
       "role": "index",
@@ -6624,9 +6624,9 @@
     },
     "mazbri-web/src/domains/workbench/tree/EndpointTreePanel.tsx": {
       "role": "index",
-      "sha256": "c32fc7294add0a2d68571aff17768768ac1948f29f96f04463242c11a5bf0f62",
-      "size": 14075,
-      "normalized_sha256": "c32fc7294add0a2d68571aff17768768ac1948f29f96f04463242c11a5bf0f62"
+      "sha256": "72948a50e5110c6cd9ab89f5e6b9cfb677a4666eb30b356bad7d663d9610955a",
+      "size": 14157,
+      "normalized_sha256": "72948a50e5110c6cd9ab89f5e6b9cfb677a4666eb30b356bad7d663d9610955a"
     },
     "mazbri-web/src/domains/workbench/tree/index.ts": {
       "role": "index",

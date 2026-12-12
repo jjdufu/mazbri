@@ -109,7 +109,8 @@ export function StructuredFilterBar({
   const [parseError, setParseError] = useState<string | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [suggestCoords, setSuggestCoords] = useState<{
-    top: number;
+    top?: number;
+    bottom?: number;
     left: number;
     width: number;
     maxWidth: number;
@@ -370,15 +371,33 @@ export function StructuredFilterBar({
       width,
       Math.min(360, Math.round(window.innerWidth - left - 8)),
     );
-    const top = Math.round(rect.bottom + 4);
+    const spaceBelow = window.innerHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const next = openUpward
+      ? {
+          top: undefined,
+          bottom: Math.round(window.innerHeight - rect.top + 4),
+          left,
+          width,
+          maxWidth,
+        }
+      : {
+          top: Math.round(rect.bottom + 4),
+          bottom: undefined,
+          left,
+          width,
+          maxWidth,
+        };
     setSuggestCoords((prev) =>
       prev &&
-      prev.top === top &&
-      prev.left === left &&
-      prev.width === width &&
-      prev.maxWidth === maxWidth
+      prev.top === next.top &&
+      prev.bottom === next.bottom &&
+      prev.left === next.left &&
+      prev.width === next.width &&
+      prev.maxWidth === next.maxWidth
         ? prev
-        : { top, left, width, maxWidth },
+        : next,
     );
   }, []);
 
@@ -659,7 +678,9 @@ export function StructuredFilterBar({
             data-testid="list-query-bar-suggest"
             style={{
               position: "fixed",
-              top: suggestCoords.top,
+              ...(suggestCoords.top !== undefined
+                ? { top: suggestCoords.top }
+                : { bottom: suggestCoords.bottom }),
               left: suggestCoords.left,
               minWidth: suggestCoords.width,
               maxWidth: suggestCoords.maxWidth,
@@ -764,7 +785,9 @@ export function StructuredFilterBar({
                   open={overflowOpen}
                   onOpenChange={setOverflowOpen}
                   align="left"
-                  contentClassName="w-[280px] max-w-[calc(100vw-16px)] p-2.5 space-y-2"
+                  matchTriggerWidth
+                  anchorRef={shellRef}
+                  contentClassName="p-2.5 space-y-2"
                   trigger={
                     <button
                       type="button"

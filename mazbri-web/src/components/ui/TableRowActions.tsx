@@ -118,7 +118,7 @@ export function TableRowActions({
           open={menuOpen}
           onOpenChange={setMenuOpen}
           align="right"
-          contentClassName="min-w-[128px] p-1"
+          contentClassName="w-max min-w-[88px] max-w-[240px] p-1"
           trigger={
             <IconButton
               size="sm"
