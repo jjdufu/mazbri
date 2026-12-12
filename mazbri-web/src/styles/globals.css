@@ -565,11 +565,8 @@
   .mazbri-auth-stage {
     position: relative;
     isolation: isolate;
-    background-color: #f4f6f9;
-  }
-
-  .dark .mazbri-auth-stage {
-    background-color: #0e1015;
+    background-color: var(--app-frame);
+    background-image: var(--canvas-wash);
   }
 
   /* Subtle radially-faded micro-dot veil for LockScreen (zero edge clipping) */

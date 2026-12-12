@@ -165,7 +165,7 @@ export function WorkbenchStatusBar() {
           toggleResponseCollapsed();
         }
       }}
-      className="flex h-8 shrink-0 items-center justify-between gap-2 border-t border-border-subtle/60 bg-card px-3 text-xs text-muted-foreground transition-colors hover:bg-hover-bg/50 cursor-pointer select-none"
+      className="flex h-8 shrink-0 items-center justify-between gap-2 border-t border-border-subtle/60 bg-transparent px-3 text-xs text-muted-foreground transition-colors hover:bg-hover-bg/50 cursor-pointer select-none"
     >
       <div className="flex min-w-0 items-center gap-2.5">
         <WorkbenchRunStatusSummary />

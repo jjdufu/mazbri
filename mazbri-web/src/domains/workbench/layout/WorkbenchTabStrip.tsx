@@ -1,4 +1,4 @@
-import type React from "react";
+import { useState, type KeyboardEvent } from "react";
 import { Loader2, PanelLeft, Plus, X } from "lucide-react";
 import { Tooltip, cn } from "@/components/ui";
 import { useT } from "@/locales";
@@ -12,6 +12,7 @@ import {
   useWorkbenchStore,
 } from "../store";
 import { methodTextClasses } from "./methodStyles";
+import { InlineRenameInput } from "./InlineRenameInput";
 
 function shortAdapterBadge(adapter: string): string {
   switch (adapter) {
@@ -48,8 +49,11 @@ export function WorkbenchTabStrip() {
   const openEndpointTab = useWorkbenchStore((s) => s.openEndpointTab);
   const closeEndpointTab = useWorkbenchStore((s) => s.closeEndpointTab);
   const addEndpoint = useWorkbenchStore((s) => s.addEndpoint);
-  const duplicateEndpoint = useWorkbenchStore((s) => s.duplicateEndpoint);
+  const updateEndpointAt = useWorkbenchStore((s) => s.updateEndpointAt);
   const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const activeTag =
+    (tabs.find((tab) => tab.id === activeTabId)?.ep.tag || "").trim();
 
   const gateDotClass = (ep: ConnectorEndpoint) => {
     if (ep.gate === false) {
@@ -60,9 +64,10 @@ export function WorkbenchTabStrip() {
   };
 
   const handleTabKeyDown = (
-    ev: React.KeyboardEvent<HTMLDivElement>,
+    ev: KeyboardEvent<HTMLDivElement>,
     idx: number,
   ) => {
+    if (renamingId) return;
     if (tabs.length === 0) return;
     if (ev.key === "ArrowRight") {
       ev.preventDefault();
@@ -80,7 +85,7 @@ export function WorkbenchTabStrip() {
   };
 
   return (
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border-subtle/60 bg-card px-2">
+    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border-subtle/60 bg-transparent px-2">
       <Tooltip
         content={
           sidebarCollapsed
@@ -115,6 +120,7 @@ export function WorkbenchTabStrip() {
       >
         {tabs.map((item, idx) => {
           const isActive = item.id === activeTabId;
+          const renaming = renamingId === item.id;
           return (
             <div
               key={item.id}
@@ -123,7 +129,7 @@ export function WorkbenchTabStrip() {
               aria-selected={isActive}
               onClick={() => openEndpointTab(item.id)}
               onDoubleClick={() => {
-                if (canWrite) duplicateEndpoint(item.index);
+                if (canWrite) setRenamingId(item.id);
               }}
               onKeyDown={(e) => handleTabKeyDown(e, idx)}
               data-testid={`wb-tab-${item.id}`}
@@ -143,9 +149,23 @@ export function WorkbenchTabStrip() {
                 {displayMethodBadge(item.ep.method)}
               </span>
 
-              <span className="min-w-0 truncate">
-                {item.ep.name || item.ep.path || `endpoint-${item.index + 1}`}
-              </span>
+              {renaming ? (
+                <InlineRenameInput
+                  value={item.ep.name || ""}
+                  placeholder={item.ep.path || `endpoint-${item.index + 1}`}
+                  ariaLabel={t("upstreamConnector.rename")}
+                  className="w-36"
+                  onCommit={(next) => {
+                    setRenamingId(null);
+                    updateEndpointAt(item.index, (ep) => ({ ...ep, name: next }));
+                  }}
+                  onCancel={() => setRenamingId(null)}
+                />
+              ) : (
+                <span className="min-w-0 truncate">
+                  {item.ep.name || item.ep.path || `endpoint-${item.index + 1}`}
+                </span>
+              )}
 
               {item.ep.adapter && item.ep.adapter !== "http_json" && (
                 <span className="shrink-0 rounded-md bg-muted px-1 py-0 text-[9.5px] font-mono-tech font-semibold text-muted-foreground">
@@ -186,20 +206,20 @@ export function WorkbenchTabStrip() {
             </div>
           );
         })}
-      </div>
 
-      {canWrite && (
-        <button
-          type="button"
-          onClick={() => addEndpoint("")}
-          title={t("upstreamConnector.newEndpoint")}
-          aria-label={t("upstreamConnector.newEndpoint")}
-          data-testid="wb-tab-add"
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground transition-colors cursor-pointer"
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-      )}
+        {canWrite && (
+          <button
+            type="button"
+            onClick={() => addEndpoint(activeTag)}
+            title={t("upstreamConnector.newEndpoint")}
+            aria-label={t("upstreamConnector.newEndpoint")}
+            data-testid="wb-tab-add"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground transition-colors cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
     </div>
   );
 }

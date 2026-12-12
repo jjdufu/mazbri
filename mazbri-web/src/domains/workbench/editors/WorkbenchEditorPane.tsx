@@ -30,7 +30,8 @@ import { WorkbenchBodyPane } from "./WorkbenchBodyPane";
 import { WorkbenchCapturesEditor } from "./WorkbenchCapturesEditor";
 import type { WorkbenchEnvTextHandle } from "./WorkbenchEnvText";
 import { WorkbenchKvRows } from "./WorkbenchKvRows";
-import { WorkbenchMetaBar } from "./WorkbenchMetaBar";
+import { WorkbenchAdapterChip } from "./WorkbenchAdapterChip";
+import { WorkbenchGatewayPane } from "./WorkbenchGatewayPane";
 import { WorkbenchTlsTimeoutPane } from "./WorkbenchTlsTimeoutPane";
 import { WorkbenchTransformPane } from "./WorkbenchTransformPane";
 import { WorkbenchUrlBar } from "./WorkbenchUrlBar";
@@ -53,7 +54,6 @@ export function WorkbenchEditorPane({
   const internalUrlRef = useRef<WorkbenchEnvTextHandle | null>(null);
   const urlRef = externalUrlRef ?? internalUrlRef;
 
-  const endpoints = useWorkbenchStore((s) => s.endpoints);
   const headerRows = useWorkbenchStore((s) => s.headerRows);
   const queryRows = useWorkbenchStore((s) => s.queryRows);
   const gqlVarRows = useWorkbenchStore((s) => s.gqlVarRows);
@@ -152,6 +152,8 @@ export function WorkbenchEditorPane({
     return Boolean(activeEp.crypto && typeof activeEp.crypto === "object");
   }, [activeEp]);
 
+  const gateOn = activeEp ? activeEp.gate !== false : false;
+
   const assertFilled = useMemo(
     () => (activeEp?.assertions || []).some((a) => (a.type || "").trim()),
     [activeEp?.assertions],
@@ -217,6 +219,11 @@ export function WorkbenchEditorPane({
         dot: transformFilled,
       },
       {
+        id: "gateway",
+        label: t("upstreamConnector.gatewayTab"),
+        dot: gateOn,
+      },
+      {
         id: "assert",
         label: t("upstreamConnector.assertTab"),
         dot: assertFilled,
@@ -239,6 +246,7 @@ export function WorkbenchEditorPane({
       headerCount,
       authFilled,
       transformFilled,
+      gateOn,
       assertFilled,
       captureCount,
       tlsFilled,
@@ -259,18 +267,16 @@ export function WorkbenchEditorPane({
   const reqTab = activeRuntime.reqTab;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-card">
-      <WorkbenchMetaBar
-        endpoint={activeEp}
-        endpoints={endpoints}
-        activeIndex={activeEpIdx}
-        canWrite={canWrite}
-        onUpdateEndpoint={updateActiveEndpoint}
-        onSelectAdapter={onAdapterQuickSelect}
-        onEditAdapter={() => setReqTab("transform")}
-      />
-
+    <div className="flex h-full min-h-0 flex-col bg-transparent">
       <WorkbenchUrlBar
+        leading={
+          <WorkbenchAdapterChip
+            endpoint={activeEp}
+            canWrite={canWrite}
+            onSelectAdapter={onAdapterQuickSelect}
+            onEditAdapter={() => setReqTab("transform")}
+          />
+        }
         method={activeEp.method || "GET"}
         urlDraft={urlDraft}
         urlMissing={urlMissing}
@@ -296,7 +302,7 @@ export function WorkbenchEditorPane({
 
       <div
         role="tablist"
-        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-subtle/60 bg-card px-3"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-subtle/60 bg-transparent px-3"
       >
         {subTabs.map((tab) => {
           const active = reqTab === tab.id;
@@ -423,6 +429,15 @@ export function WorkbenchEditorPane({
             onTransformPreview={() => {
               void doTransformPreview();
             }}
+          />
+        )}
+
+        {reqTab === "gateway" && (
+          <WorkbenchGatewayPane
+            endpoint={activeEp}
+            activeIndex={activeEpIdx}
+            canWrite={canWrite}
+            onUpdateEndpoint={updateActiveEndpoint}
           />
         )}
 

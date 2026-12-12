@@ -247,7 +247,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
   return (
     <div
       className={cn(
-        "flex flex-col h-full min-h-0 bg-card text-foreground",
+        "flex flex-col h-full min-h-0 bg-transparent text-foreground",
         className,
       )}
     >
@@ -294,7 +294,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
         </div>
       ) : (
         <>
-          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border-subtle/60 bg-card px-2">
+          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border-subtle/60 bg-transparent px-2">
             <div
               role="tablist"
               className="flex min-w-0 items-stretch gap-0.5 overflow-x-auto"

@@ -26,6 +26,8 @@ export interface WorkbenchUrlBarProps {
   unresolved: string[];
   staticCaptureWarnings: string[];
   urlInputRef?: React.RefObject<WorkbenchEnvTextHandle | null>;
+  /** Rendered left of the URL box (request-mode chip). */
+  leading?: React.ReactNode;
   onMethodChange: (method: string) => void;
   onUrlFocus: () => void;
   onUrlInput: (raw: string) => void;
@@ -46,6 +48,7 @@ export function WorkbenchUrlBar({
   unresolved,
   staticCaptureWarnings,
   urlInputRef,
+  leading,
   onMethodChange,
   onUrlFocus,
   onUrlInput,
@@ -105,8 +108,9 @@ export function WorkbenchUrlBar({
   };
 
   return (
-    <div className="flex flex-col gap-1.5 bg-card px-3 py-2 shrink-0">
+    <div className="flex flex-col gap-1.5 bg-transparent px-3 py-2 shrink-0">
       <div className="flex items-center gap-2">
+        {leading}
         <div
           className={cn(
             "flex h-8 min-w-0 flex-1 items-center rounded-md border bg-control-bg transition-colors focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",

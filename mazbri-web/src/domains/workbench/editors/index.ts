@@ -1,5 +1,6 @@
 export { WorkbenchEditorPane, type WorkbenchEditorPaneProps } from "./WorkbenchEditorPane";
-export { WorkbenchMetaBar, type WorkbenchMetaBarProps } from "./WorkbenchMetaBar";
+export { WorkbenchAdapterChip, type WorkbenchAdapterChipProps } from "./WorkbenchAdapterChip";
+export { WorkbenchGatewayPane, type WorkbenchGatewayPaneProps } from "./WorkbenchGatewayPane";
 export { WorkbenchUrlBar, type WorkbenchUrlBarProps } from "./WorkbenchUrlBar";
 export { WorkbenchKvRows, type WorkbenchKvRowsProps } from "./WorkbenchKvRows";
 export { WorkbenchBodyPane, type WorkbenchBodyPaneProps } from "./WorkbenchBodyPane";

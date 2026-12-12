@@ -134,7 +134,7 @@ export function WorkbenchShell({
                   id: "request",
                   defaultSize: 100 - adaptiveResponsePct,
                   minSize: 30,
-                  className: "bg-card",
+                  className: "bg-transparent",
                   children: editorPane,
                 },
                 {
@@ -142,7 +142,7 @@ export function WorkbenchShell({
                   defaultSize: adaptiveResponsePct,
                   minSize: 18,
                   minPx: 140,
-                  className: "bg-card border-t border-border-subtle/60",
+                  className: "bg-transparent border-t border-border-subtle/60",
                   children: responsePane,
                 },
               ]}
@@ -154,7 +154,7 @@ export function WorkbenchShell({
   );
 
   const sidebarBody = (
-    <div className="flex h-full w-full min-h-0 min-w-0 flex-col bg-sidebar-bg">
+    <div className="flex h-full w-full min-h-0 min-w-0 flex-col bg-transparent">
       <nav
         aria-label={t("upstreamConnector.workbenchTitle")}
         className="grid shrink-0 grid-cols-3 gap-0.5 px-2 pt-1.5 pb-1"
@@ -218,7 +218,7 @@ export function WorkbenchShell({
                   minSize: 12,
                   minPx: 172,
                   maxSize: 30,
-                  className: "bg-sidebar-bg",
+                  className: "bg-transparent",
                   children: sidebarBody,
                 },
                 {

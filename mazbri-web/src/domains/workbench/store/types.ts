@@ -22,6 +22,7 @@ export type RequestSubTabId =
   | "headers"
   | "auth"
   | "transform"
+  | "gateway"
   | "assert"
   | "captures"
   | "tls";
