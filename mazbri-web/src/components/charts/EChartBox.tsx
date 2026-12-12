@@ -402,10 +402,14 @@ export function EChartBox({
             : {}),
         };
       }
+      const hasSeries = Array.isArray(nextOption.series)
+        ? nextOption.series.length > 0
+        : Boolean(nextOption.series);
       instance.setOption(nextOption, { notMerge: true, lazyUpdate: true });
-      const wasFirstRender = !hasRenderedRef.current;
-      hasRenderedRef.current = true;
-      if (wasFirstRender && autoBrushLineXRef.current) {
+      if (hasSeries) {
+        hasRenderedRef.current = true;
+      }
+      if (autoBrushLineXRef.current && Boolean(nextOption.brush)) {
         instance.dispatchAction({
           type: "takeGlobalCursor",
           key: "brush",
@@ -482,8 +486,9 @@ export function EChartBox({
       onClickRef.current?.(params);
     });
     instance.on("brushEnd", (params) => {
+      isInteractingRef.current = false;
+      pendingOptionRef.current = null;
       onBrushEndRef.current?.(params);
-      flushPending();
     });
     instance.on("globalout", flushPending);
     instance.getZr().on("click", (event) => {
@@ -550,6 +555,8 @@ export function EChartBox({
   useEffect(() => {
     const instance = chartRef.current;
     if (!instance || !hasRenderedRef.current || !autoBrushLineX) return;
+    const current = instance.getOption() as { brush?: unknown[] };
+    if (!Array.isArray(current?.brush) || current.brush.length === 0) return;
     instance.dispatchAction({
       type: "takeGlobalCursor",
       key: "brush",

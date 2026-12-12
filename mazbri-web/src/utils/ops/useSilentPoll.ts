@@ -9,9 +9,9 @@ export const AUTO_REFRESH_INTERVALS: readonly AutoRefreshInterval[] = [
   "30",
 ];
 
-export const DEFAULT_AUTO_REFRESH_INTERVAL: AutoRefreshInterval = "15";
+export const DEFAULT_AUTO_REFRESH_INTERVAL: AutoRefreshInterval = "off";
 
-export const AUTO_REFRESH_STORAGE_KEY = "mazbri.ops.autoRefreshInterval";
+export const AUTO_REFRESH_STORAGE_KEY = "mazbri.ops.autoRefreshInterval.v2";
 
 const listeners = new Set<() => void>();
 
