@@ -217,7 +217,7 @@ export function ChartCard({
       <div
         data-testid={testId}
         className={cn(
-          "rounded-lg border border-border bg-card text-card-foreground overflow-hidden",
+          "rounded-lg border border-border mazbri-card text-card-foreground overflow-hidden",
           className,
         )}
       >

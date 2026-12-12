@@ -187,7 +187,7 @@ function HeaderKeyAutoComplete({
               width: "max-content",
               zIndex: 90,
             }}
-            className="max-h-52 overflow-y-auto rounded-lg border border-border bg-card p-1 shadow-lg"
+            className="max-h-52 overflow-y-auto rounded-lg border mazbri-glass-popover p-1"
           >
             {matches.map((item, idx) => (
               <button

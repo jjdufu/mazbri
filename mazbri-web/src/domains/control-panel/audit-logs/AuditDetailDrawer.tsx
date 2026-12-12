@@ -304,7 +304,7 @@ export function AuditDetailDrawer({
       ) : log ? (
         <div className="space-y-5">
           {relatedChainRecords.length > 1 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border mazbri-card px-3 py-2">
               <span className="text-xs font-medium text-muted-foreground">
                 {t("auditLogs.chain.detailTitle")}
               </span>

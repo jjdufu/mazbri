@@ -9,13 +9,24 @@
     --sidebar-fg: #334155;
     --sidebar-muted: #64748b;
     --sidebar-hover: rgba(15, 23, 42, 0.06);
-    --sidebar-active: #ffffff;
+    --sidebar-active: rgba(255, 255, 255, 0.72);
     --sidebar-active-fg: #1d4ed8;
     --canvas-bg: #f4f6f9;
     --canvas-glow-primary: transparent;
     --canvas-glow-secondary: transparent;
     --canvas-glow-tertiary: transparent;
-    --canvas-wash: none;
+    --canvas-wash:
+      radial-gradient(60% 70% at 10% 0%, rgba(37, 99, 235, 0.16) 0%, transparent 70%),
+      radial-gradient(50% 60% at 100% 10%, rgba(139, 92, 246, 0.1) 0%, transparent 70%),
+      radial-gradient(60% 60% at 70% 105%, rgba(14, 165, 233, 0.14) 0%, transparent 70%);
+
+    /* Unified frosted-glass material (shared by sheet, cards, popovers, dialogs) */
+    --glass-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .05 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    --glass-sheet-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.4) 100%);
+    --glass-sheet-edge: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --glass-surface-bg: rgba(255, 255, 255, 0.7);
+    --glass-surface-border: rgba(15, 23, 42, 0.07);
+    --glass-surface-border-subtle: rgba(15, 23, 42, 0.05);
     --background: #ffffff;
     --card: #ffffff;
     --panel-bg: #ffffff;
@@ -68,24 +79,24 @@
     --card-surface-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
     --card-surface-hover-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.1);
     --sheet-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
-    --glass-topbar-scrolled-bg: rgba(244, 246, 249, 0.9);
-    --glass-topbar-scrolled-shadow: 0 1px 0 var(--border);
-    --glass-popover-bg: linear-gradient(180deg, #ffffff 0%, #ffffff 100%);
-    --glass-popover-border: #cbd5e1;
+    --glass-topbar-scrolled-bg: rgba(248, 250, 252, 0.68);
+    --glass-topbar-scrolled-shadow: 0 1px 0 var(--glass-surface-border);
+    --glass-popover-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.8) 0%, rgba(255, 255, 255, 0.72) 100%);
+    --glass-popover-border: rgba(148, 163, 184, 0.35);
     --glass-popover-shadow:
       0 10px 28px -8px rgba(15, 23, 42, 0.14),
       0 2px 6px -2px rgba(15, 23, 42, 0.06);
-    --glass-dialog-bg: linear-gradient(180deg, #ffffff 0%, #ffffff 100%);
-    --glass-dialog-border: #cbd5e1;
+    --glass-dialog-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.78) 100%);
+    --glass-dialog-border: rgba(148, 163, 184, 0.35);
     --glass-dialog-shadow:
       0 20px 50px -16px rgba(15, 23, 42, 0.22),
       0 4px 12px -4px rgba(15, 23, 42, 0.08);
-    --glass-card-bg: linear-gradient(180deg, #ffffff 0%, #ffffff 100%);
-    --glass-card-border: #cbd5e1;
+    --glass-card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.76) 0%, rgba(255, 255, 255, 0.64) 100%);
+    --glass-card-border: rgba(148, 163, 184, 0.35);
     --glass-card-shadow:
       0 16px 40px -16px rgba(15, 23, 42, 0.16),
       0 2px 8px -2px rgba(15, 23, 42, 0.06);
-    --glass-backdrop-bg: rgba(15, 23, 42, 0.36);
+    --glass-backdrop-bg: rgba(15, 23, 42, 0.14);
     --lock-backdrop-bg: rgba(244, 246, 249, 0.85);
   }
 
@@ -95,15 +106,21 @@
     --brand-hero-bg: #0c0e12;
     --sidebar-bg: #0c0e12;
     --sidebar-fg: #a1a8b5;
-    --sidebar-muted: #6f7785;
+    --sidebar-muted: #808a9a;
     --sidebar-hover: rgba(255, 255, 255, 0.055);
-    --sidebar-active: #1a1d24;
+    --sidebar-active: rgba(255, 255, 255, 0.075);
     --sidebar-active-fg: #f1f5f9;
     --canvas-bg: #111318;
     --canvas-glow-primary: transparent;
     --canvas-glow-secondary: transparent;
     --canvas-glow-tertiary: transparent;
-    --canvas-wash: none;
+    --canvas-wash: var(--glass-noise), linear-gradient(180deg, #1b2030 0%, #161a25 55%, #12151d 100%);
+    --glass-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .02 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    --glass-sheet-bg: linear-gradient(180deg, rgba(20, 22, 28, 0.97) 0%, rgba(17, 19, 24, 0.97) 100%);
+    --glass-sheet-edge: none;
+    --glass-surface-bg: rgba(28, 31, 39, 0.86);
+    --glass-surface-border: rgba(255, 255, 255, 0.055);
+    --glass-surface-border-subtle: rgba(255, 255, 255, 0.04);
     --background: #111318;
     --card: #171a21;
     --panel-bg: #171a21;
@@ -141,25 +158,27 @@
     --card-surface-bg: none;
     --card-surface-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
     --card-surface-hover-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-    --sheet-shadow: none;
-    --glass-topbar-scrolled-bg: rgba(17, 19, 24, 0.9);
-    --glass-topbar-scrolled-shadow: 0 1px 0 var(--border);
-    --glass-popover-bg: linear-gradient(180deg, #1b1f27 0%, #191d24 100%);
-    --glass-popover-border: rgba(255, 255, 255, 0.12);
+    --sheet-shadow:
+      0 12px 40px -12px rgba(0, 0, 0, 0.55),
+      0 2px 8px rgba(0, 0, 0, 0.25);
+    --glass-topbar-scrolled-bg: rgba(20, 22, 28, 0.6);
+    --glass-topbar-scrolled-shadow: 0 1px 0 var(--glass-surface-border);
+    --glass-popover-bg: linear-gradient(180deg, rgba(32, 36, 46, 0.8) 0%, rgba(25, 29, 37, 0.76) 100%);
+    --glass-popover-border: rgba(255, 255, 255, 0.09);
     --glass-popover-shadow:
       0 16px 38px -10px rgba(0, 0, 0, 0.68),
       0 2px 8px rgba(0, 0, 0, 0.35);
-    --glass-dialog-bg: linear-gradient(180deg, #1a1e26 0%, #171a21 100%);
-    --glass-dialog-border: rgba(255, 255, 255, 0.12);
+    --glass-dialog-bg: linear-gradient(180deg, rgba(30, 34, 43, 0.86) 0%, rgba(23, 26, 33, 0.82) 100%);
+    --glass-dialog-border: rgba(255, 255, 255, 0.08);
     --glass-dialog-shadow:
       0 24px 56px -16px rgba(0, 0, 0, 0.78),
       0 4px 14px rgba(0, 0, 0, 0.4);
-    --glass-card-bg: linear-gradient(180deg, #1a1e26 0%, #161920 100%);
-    --glass-card-border: rgba(255, 255, 255, 0.11);
+    --glass-card-bg: linear-gradient(180deg, rgba(30, 34, 43, 0.72) 0%, rgba(22, 25, 32, 0.66) 100%);
+    --glass-card-border: rgba(255, 255, 255, 0.08);
     --glass-card-shadow:
       0 24px 56px -18px rgba(0, 0, 0, 0.72),
       0 4px 14px rgba(0, 0, 0, 0.35);
-    --glass-backdrop-bg: rgba(6, 8, 12, 0.62);
+    --glass-backdrop-bg: rgba(4, 6, 10, 0.34);
     --lock-backdrop-bg: rgba(12, 14, 18, 0.82);
 
     /* Calm, restrained enterprise semantic status tokens (dark) */
@@ -486,13 +505,29 @@
   /* Outer ambient shell behind sidebar & inset sheet (clean xBlueNode tone) */
   .mazbri-frame-surface {
     background-color: var(--app-frame);
+    background-image: var(--canvas-wash);
   }
 
-  /* Inset workspace sheet: clean solid neutral canvas (zero disco glow / zero dot noise) */
+  /* Inset workspace sheet: translucent frosted canvas over the ambient frame wash.
+     Blur lives on ::before so the sheet never becomes a containing block for fixed descendants. */
   .mazbri-canvas-surface {
     position: relative;
     isolation: isolate;
-    background-color: var(--canvas-bg);
+    background-color: transparent;
+  }
+
+  .mazbri-canvas-surface::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+    background-color: transparent;
+    background-image: var(--glass-noise), var(--glass-sheet-bg);
+    box-shadow: var(--glass-sheet-edge);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+    backdrop-filter: blur(24px) saturate(160%);
   }
 
   .mazbri-title-enter {
@@ -568,8 +603,11 @@
   }
 
   /* Tier 2: Crystalline optical business card (crisp legibility, airy elevation, zero scroll-blur jank) */
+  /* Scoped --border/--border-subtle soften the card outline and every inner divider at once. */
   .mazbri-card {
-    background-color: var(--card);
+    --border: var(--glass-surface-border);
+    --border-subtle: var(--glass-surface-border-subtle);
+    background-color: var(--glass-surface-bg);
     background-image: var(--card-surface-bg);
     box-shadow: var(--card-surface-shadow);
   }
@@ -612,7 +650,7 @@
   /* Tier 1b: Liquid frosted glass floating popovers, command palette, selects, tooltips, toasts */
   .mazbri-glass-popover {
     background-color: transparent;
-    background-image: var(--glass-popover-bg);
+    background-image: var(--glass-noise), var(--glass-popover-bg);
     border-color: var(--glass-popover-border);
     box-shadow: var(--glass-popover-shadow);
     -webkit-backdrop-filter: blur(20px) saturate(185%);
@@ -622,7 +660,7 @@
   /* Tier 1c: Modal / Drawer frosted high-readability panel */
   .mazbri-glass-dialog {
     background-color: transparent;
-    background-image: var(--glass-dialog-bg);
+    background-image: var(--glass-noise), var(--glass-dialog-bg);
     border-color: var(--glass-dialog-border);
     box-shadow: var(--glass-dialog-shadow);
     -webkit-backdrop-filter: blur(22px) saturate(175%);
@@ -632,7 +670,7 @@
   /* Tier 1d: Hero liquid-glass card (Login, LockScreen, Exception) */
   .mazbri-glass-card {
     background-color: transparent;
-    background-image: var(--glass-card-bg);
+    background-image: var(--glass-noise), var(--glass-card-bg);
     border-color: var(--glass-card-border);
     box-shadow: var(--glass-card-shadow);
     -webkit-backdrop-filter: blur(28px) saturate(190%);
@@ -642,8 +680,8 @@
   /* Frosted overlay scrims */
   .mazbri-glass-backdrop {
     background-color: var(--glass-backdrop-bg);
-    -webkit-backdrop-filter: blur(6px);
-    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(2px);
+    backdrop-filter: blur(2px);
   }
 
   .mazbri-lock-backdrop {
@@ -654,6 +692,21 @@
 
   /* Accessibility fallback when OS/browser requests reduced transparency */
   @media (prefers-reduced-transparency: reduce) {
+    .mazbri-frame-surface {
+      background-image: none;
+    }
+
+    .mazbri-card {
+      background-color: var(--card);
+    }
+
+    .mazbri-canvas-surface::before {
+      background-color: var(--canvas-bg);
+      background-image: none;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
     .mazbri-glass-topbar[data-scrolled="true"] {
       background: var(--canvas-bg);
       -webkit-backdrop-filter: none;

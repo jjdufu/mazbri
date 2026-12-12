@@ -136,7 +136,7 @@ export function WorkbenchPipeline({
   return (
     <div className={cn("space-y-4", className)}>
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-2">
-        <section className="min-w-0 rounded-lg border border-border bg-card overflow-hidden">
+        <section className="min-w-0 rounded-lg border border-border mazbri-card overflow-hidden">
           <header className="flex items-center justify-between gap-1.5 border-b border-border bg-muted/45 px-2.5 py-1.5 text-xs font-semibold text-foreground">
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <Send className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
@@ -149,7 +149,7 @@ export function WorkbenchPipeline({
           </pre>
         </section>
 
-        <section className="min-w-0 rounded-lg border border-border bg-card overflow-hidden">
+        <section className="min-w-0 rounded-lg border border-border mazbri-card overflow-hidden">
           <header className="flex items-center justify-between gap-1.5 border-b border-border bg-muted/45 px-2.5 py-1.5 text-xs font-semibold text-foreground">
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <Zap className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
@@ -162,7 +162,7 @@ export function WorkbenchPipeline({
           </pre>
         </section>
 
-        <section className="min-w-0 rounded-lg border border-border bg-card overflow-hidden">
+        <section className="min-w-0 rounded-lg border border-border mazbri-card overflow-hidden">
           <header className="flex items-center justify-between gap-1.5 border-b border-border bg-muted/45 px-2.5 py-1.5 text-xs font-semibold text-foreground">
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <ArrowLeftRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
@@ -185,7 +185,7 @@ export function WorkbenchPipeline({
             </span>
           </header>
 
-          <div className="rounded-lg border border-border bg-card divide-y divide-border-subtle overflow-hidden">
+          <div className="rounded-lg border border-border mazbri-card divide-y divide-border-subtle overflow-hidden">
             {stages.map((s) => {
               const isOpen = openStage === s.name;
               return (

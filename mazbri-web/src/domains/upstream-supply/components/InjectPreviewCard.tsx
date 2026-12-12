@@ -25,7 +25,7 @@ export function InjectPreviewCard({
     : `${format} ${DUMMY_TOKEN}`.trim();
 
   return (
-    <div className="rounded-lg border border-border bg-card overflow-hidden">
+    <div className="rounded-lg border border-border mazbri-card overflow-hidden">
       <div
         className={`flex items-center gap-1.5 border-b border-border bg-card font-semibold text-foreground ${
           compact ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-xs"

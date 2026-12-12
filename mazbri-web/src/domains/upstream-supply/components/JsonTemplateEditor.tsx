@@ -284,7 +284,7 @@ export function JsonTemplateEditor({
     valuePlaceholder || t("supplier.jsonTemplate.valuePlaceholder");
 
   return (
-    <div className="rounded-lg border border-border bg-card overflow-hidden w-full">
+    <div className="rounded-lg border border-border mazbri-card overflow-hidden w-full">
       <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5">
         <SegmentedControl
           value={mode}

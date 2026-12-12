@@ -348,7 +348,7 @@ export const WorkbenchEnvText = forwardRef<
               width: "max-content",
               zIndex: 90,
             }}
-            className="max-h-56 overflow-y-auto rounded-lg border border-border bg-card p-1 shadow-lg"
+            className="max-h-56 overflow-y-auto rounded-lg border mazbri-glass-popover p-1"
           >
             {suggestions.map((k, i) => (
               <button
@@ -391,7 +391,7 @@ export const WorkbenchEnvText = forwardRef<
               width: "max-content",
               zIndex: 85,
             }}
-            className="pointer-events-none rounded-lg border border-border bg-card p-2.5 shadow-lg space-y-1.5"
+            className="pointer-events-none rounded-lg border mazbri-glass-popover p-2.5 space-y-1.5"
           >
             {varTokens.map((v) => (
               <div

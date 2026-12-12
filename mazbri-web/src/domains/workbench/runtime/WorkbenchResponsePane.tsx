@@ -609,7 +609,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
                         <div
                           key={`${a.name}-${i}`}
                           className={cn(
-                            "rounded-lg border border-border border-l-3 bg-card p-2.5 space-y-1.5",
+                            "rounded-lg border border-border border-l-3 mazbri-card p-2.5 space-y-1.5",
                             a.ok
                               ? "border-l-success-fg"
                               : "border-l-danger-fg",

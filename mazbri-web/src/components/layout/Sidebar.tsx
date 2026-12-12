@@ -119,7 +119,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
                               : "w-full gap-2 px-2 py-1.5",
                             isActive
                               ? cn(
-                                  "bg-white/95 text-xblue font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.06)] dark:bg-white/[0.075] dark:shadow-none before:absolute before:w-[2.5px] before:rounded-full before:bg-primary",
+                                  "bg-sidebar-active text-xblue font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.06)] dark:shadow-none before:absolute before:w-[2.5px] before:rounded-full before:bg-primary",
                                   collapsed
                                     ? "before:-left-1.5 before:top-2 before:bottom-2"
                                     : "before:left-1 before:top-2 before:bottom-2",

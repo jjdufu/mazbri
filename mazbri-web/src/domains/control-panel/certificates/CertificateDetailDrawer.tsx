@@ -779,7 +779,7 @@ export function CertificateDetailDrawer({
 
               {activePemTab === "key" &&
                 (!keyPem ? (
-                  <div className="flex flex-col items-center justify-center gap-2.5 rounded-lg border border-border bg-card py-8 px-4 text-center">
+                  <div className="flex flex-col items-center justify-center gap-2.5 rounded-lg border border-border mazbri-card py-8 px-4 text-center">
                     <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-primary-soft text-primary">
                       <KeyRound className="h-5 w-5" />
                     </div>
