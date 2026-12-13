@@ -19,7 +19,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -27,9 +27,18 @@ const MAX_POOL_SIZE: usize = 256;
 const NO_STRIKE_SENTINEL_MS: u64 = u64::MAX;
 const SLOT_EVICT_STRIKES: u32 = 2;
 const SLOT_REPLACE_RETRY_BACKOFF_MS: u64 = 300;
+const MAX_CONCURRENT_SLOT_REPLACES: usize = 4;
 const MIN_STRIKE_DECAY_IDLE_MS: u64 = 65_000;
+const MIN_POOL_TCP_USER_TIMEOUT: Duration = Duration::from_millis(1_500);
+const MAX_POOL_TCP_USER_TIMEOUT: Duration = Duration::from_millis(2_000);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const KEEPALIVE_CONCURRENCY: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplaceReason {
+    Timeout,
+    Broken,
+}
 
 /// Nonce 防重放 Hash 分桶粒度（秒）：基于已验签的 `envelope.timestamp` 分桶，
 /// 避免跨窗重放的同时控制单桶大小（防止 Big-Key 删除停顿）。
@@ -232,6 +241,21 @@ impl SlotControl {
         self.replace_notify.notify_waiters();
     }
 
+    fn cancel_healed_timeout_replace(&self, guard: &mut ReplaceSlotGuard) -> bool {
+        {
+            let mut h = self.health.lock();
+            if h.timeout_strikes > 0 {
+                return false;
+            }
+            h.replacing = false;
+            self.replacing_mirror.store(false, Ordering::Release);
+            self.healthy_mirror.store(true, Ordering::Release);
+            guard.disarm();
+        }
+        self.replace_notify.notify_waiters();
+        true
+    }
+
     fn abort_replace(&self) {
         {
             let mut h = self.health.lock();
@@ -291,6 +315,7 @@ struct StandaloneClient {
     connect_timeout: Duration,
     command_timeout: Duration,
     strike_decay_idle_ms: u64,
+    replace_semaphore: Arc<Semaphore>,
 }
 
 enum InnerClient {
@@ -344,9 +369,10 @@ fn build_pool_tcp_settings(command_timeout: Duration) -> TcpSettings {
 
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
     let settings = {
-        let user_timeout = command_timeout
-            .saturating_mul(5)
-            .max(Duration::from_millis(1_500));
+        let user_timeout = command_timeout.saturating_mul(5).clamp(
+            MIN_POOL_TCP_USER_TIMEOUT,
+            MAX_POOL_TCP_USER_TIMEOUT.max(command_timeout.saturating_mul(2)),
+        );
         settings.set_user_timeout(user_timeout)
     };
 
@@ -517,6 +543,7 @@ impl RedisClient {
                 connect_timeout,
                 command_timeout,
                 strike_decay_idle_ms: compute_strike_decay_idle_ms(0, command_timeout),
+                replace_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_SLOT_REPLACES)),
             }))),
             key_prefix: Arc::from(""),
             connect_timeout,
@@ -586,6 +613,7 @@ impl RedisClient {
                 connect_timeout,
                 command_timeout,
                 strike_decay_idle_ms: compute_strike_decay_idle_ms(pool_size, command_timeout),
+                replace_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_SLOT_REPLACES)),
             }))
         };
 
@@ -738,7 +766,7 @@ impl RedisClient {
                     dedup_window_ms,
                     standalone.strike_decay_idle_ms,
                 ) {
-                    Self::spawn_slot_replace(inner, slot_ref.idx);
+                    Self::spawn_slot_replace(inner, slot_ref.idx, ReplaceReason::Timeout);
                 }
             }
             Err(RedisError::Connection(err)) if err.is_timeout() => {
@@ -750,13 +778,13 @@ impl RedisClient {
                     dedup_window_ms,
                     standalone.strike_decay_idle_ms,
                 ) {
-                    Self::spawn_slot_replace(inner, slot_ref.idx);
+                    Self::spawn_slot_replace(inner, slot_ref.idx, ReplaceReason::Timeout);
                 }
             }
             Err(RedisError::Connection(err)) if Self::should_retry_connection(err) => {
                 let now_ms = crate::num::millis_u64(standalone.created_at.elapsed());
                 if slot.control.record_broken(slot_ref.epoch, now_ms) {
-                    Self::spawn_slot_replace(inner, slot_ref.idx);
+                    Self::spawn_slot_replace(inner, slot_ref.idx, ReplaceReason::Broken);
                 }
             }
             Err(_) => {}
@@ -777,12 +805,12 @@ impl RedisClient {
         let now_ms = crate::num::millis_u64(standalone.created_at.elapsed());
         let (status, should_spawn) = slot.control.try_claim_replace(expected_epoch, now_ms);
         if should_spawn {
-            Self::spawn_slot_replace(inner, slot_idx);
+            Self::spawn_slot_replace(inner, slot_idx, ReplaceReason::Broken);
         }
         status
     }
 
-    fn spawn_slot_replace(inner: &Arc<InnerClient>, slot_idx: usize) {
+    fn spawn_slot_replace(inner: &Arc<InnerClient>, slot_idx: usize, reason: ReplaceReason) {
         let InnerClient::Standalone(standalone) = &**inner else {
             return;
         };
@@ -795,7 +823,30 @@ impl RedisClient {
         let connection_config = standalone.connection_config.clone();
         let created_at = standalone.created_at;
         let connect_timeout = standalone.connect_timeout;
+        let replace_semaphore = Arc::clone(&standalone.replace_semaphore);
         tokio::spawn(async move {
+            let Ok(_permit) = replace_semaphore.acquire_owned().await else {
+                return;
+            };
+            {
+                let Some(inner) = weak_inner.upgrade() else {
+                    guard.disarm();
+                    return;
+                };
+                let InnerClient::Standalone(standalone) = &*inner else {
+                    guard.disarm();
+                    return;
+                };
+                let Some(slot) = standalone.slots.get(slot_idx) else {
+                    guard.disarm();
+                    return;
+                };
+                if reason == ReplaceReason::Timeout
+                    && slot.control.cancel_healed_timeout_replace(&mut guard)
+                {
+                    return;
+                }
+            }
             let started = Instant::now();
             let connect_res = timeout(
                 connect_timeout,
@@ -814,64 +865,84 @@ impl RedisClient {
                 guard.disarm();
                 return;
             };
-            match connect_res {
-                Ok(Ok(new_conn)) => {
-                    let (old_conn, new_epoch) = {
-                        let mut conn_guard = slot.conn.write();
-                        let mut h = slot.control.health.lock();
-                        let new_epoch = h.epoch.saturating_add(1);
-                        let (old_conn, _) =
-                            std::mem::replace(&mut *conn_guard, (new_conn, new_epoch));
-                        h.epoch = new_epoch;
-                        h.timeout_strikes = 0;
-                        h.last_strike_ms = NO_STRIKE_SENTINEL_MS;
-                        h.retry_after_ms = 0;
-                        h.replacing = false;
-                        slot.control
-                            .has_strikes_mirror
-                            .store(false, Ordering::Release);
-                        slot.control
-                            .replacing_mirror
-                            .store(false, Ordering::Release);
-                        slot.control.healthy_mirror.store(true, Ordering::Release);
-                        guard.disarm();
-                        drop(h);
-                        drop(conn_guard);
-                        (old_conn, new_epoch)
-                    };
-                    drop(old_conn);
-                    slot.control.replace_notify.notify_waiters();
-                    crate::metrics::record_redis_slot_replace(true);
-                    tracing::warn!(
-                        slot_idx,
-                        new_epoch,
-                        elapsed_ms = crate::num::millis_u64(started.elapsed()),
-                        "Replaced unhealthy standalone Redis slot connection"
-                    );
-                }
-                Ok(Err(error)) => {
-                    let now_ms = crate::num::millis_u64(created_at.elapsed());
-                    slot.control.record_replace_failure(now_ms, &mut guard);
-                    crate::metrics::record_redis_slot_replace(false);
-                    tracing::warn!(
-                        slot_idx,
-                        elapsed_ms = crate::num::millis_u64(started.elapsed()),
-                        error = %error,
-                        "Failed to replace unhealthy standalone Redis slot connection"
-                    );
-                }
-                Err(_) => {
-                    let now_ms = crate::num::millis_u64(created_at.elapsed());
-                    slot.control.record_replace_failure(now_ms, &mut guard);
-                    crate::metrics::record_redis_slot_replace(false);
-                    tracing::warn!(
-                        slot_idx,
-                        elapsed_ms = crate::num::millis_u64(started.elapsed()),
-                        "Timed out replacing unhealthy standalone Redis slot connection"
-                    );
-                }
-            }
+            Self::apply_slot_replace_result(
+                slot,
+                slot_idx,
+                started,
+                created_at,
+                connect_res,
+                &mut guard,
+            );
         });
+    }
+
+    fn apply_slot_replace_result(
+        slot: &StandaloneSlot,
+        slot_idx: usize,
+        started: Instant,
+        created_at: Instant,
+        connect_res: std::result::Result<
+            redis::RedisResult<MultiplexedConnection>,
+            tokio::time::error::Elapsed,
+        >,
+        guard: &mut ReplaceSlotGuard,
+    ) {
+        match connect_res {
+            Ok(Ok(new_conn)) => {
+                let (old_conn, new_epoch) = {
+                    let mut conn_guard = slot.conn.write();
+                    let mut h = slot.control.health.lock();
+                    let new_epoch = h.epoch.saturating_add(1);
+                    let (old_conn, _) = std::mem::replace(&mut *conn_guard, (new_conn, new_epoch));
+                    h.epoch = new_epoch;
+                    h.timeout_strikes = 0;
+                    h.last_strike_ms = NO_STRIKE_SENTINEL_MS;
+                    h.retry_after_ms = 0;
+                    h.replacing = false;
+                    slot.control
+                        .has_strikes_mirror
+                        .store(false, Ordering::Release);
+                    slot.control
+                        .replacing_mirror
+                        .store(false, Ordering::Release);
+                    slot.control.healthy_mirror.store(true, Ordering::Release);
+                    guard.disarm();
+                    drop(h);
+                    drop(conn_guard);
+                    (old_conn, new_epoch)
+                };
+                drop(old_conn);
+                slot.control.replace_notify.notify_waiters();
+                crate::metrics::record_redis_slot_replace(true);
+                tracing::warn!(
+                    slot_idx,
+                    new_epoch,
+                    elapsed_ms = crate::num::millis_u64(started.elapsed()),
+                    "Replaced unhealthy standalone Redis slot connection"
+                );
+            }
+            Ok(Err(error)) => {
+                let now_ms = crate::num::millis_u64(created_at.elapsed());
+                slot.control.record_replace_failure(now_ms, guard);
+                crate::metrics::record_redis_slot_replace(false);
+                tracing::warn!(
+                    slot_idx,
+                    elapsed_ms = crate::num::millis_u64(started.elapsed()),
+                    error = %error,
+                    "Failed to replace unhealthy standalone Redis slot connection"
+                );
+            }
+            Err(_) => {
+                let now_ms = crate::num::millis_u64(created_at.elapsed());
+                slot.control.record_replace_failure(now_ms, guard);
+                crate::metrics::record_redis_slot_replace(false);
+                tracing::warn!(
+                    slot_idx,
+                    elapsed_ms = crate::num::millis_u64(started.elapsed()),
+                    "Timed out replacing unhealthy standalone Redis slot connection"
+                );
+            }
+        }
     }
 
     async fn acquire_retry_connection(
@@ -1676,11 +1747,11 @@ impl RedisClient {
 #[cfg(test)]
 mod tests {
     use super::{
-        InnerClient, MAX_POOL_SIZE, MIN_STRIKE_DECAY_IDLE_MS, NO_STRIKE_SENTINEL_MS, RedisClient,
-        ReplaceSlotGuard, ReplaceStart, SLOT_EVICT_STRIKES, SLOT_REPLACE_RETRY_BACKOFF_MS,
-        SlotControl, build_pool_tcp_settings, build_pubsub_tcp_settings,
-        build_redis_url_from_config, compute_dedup_window_ms, compute_strike_decay_idle_ms,
-        pick_slot_index, standalone_connection_config,
+        InnerClient, MAX_CONCURRENT_SLOT_REPLACES, MAX_POOL_SIZE, MIN_STRIKE_DECAY_IDLE_MS,
+        NO_STRIKE_SENTINEL_MS, RedisClient, ReplaceReason, ReplaceSlotGuard, ReplaceStart,
+        SLOT_EVICT_STRIKES, SLOT_REPLACE_RETRY_BACKOFF_MS, SlotControl, build_pool_tcp_settings,
+        build_pubsub_tcp_settings, build_redis_url_from_config, compute_dedup_window_ms,
+        compute_strike_decay_idle_ms, pick_slot_index, standalone_connection_config,
     };
     use crate::redis::config::RedisConfig;
     use std::sync::Arc;
@@ -1707,11 +1778,15 @@ mod tests {
     #[test]
     fn tcp_settings_enforce_nodelay_pool_user_timeout_and_pubsub_keepalive() {
         let pool_short = build_pool_tcp_settings(Duration::from_millis(200));
-        let pool_long = build_pool_tcp_settings(Duration::from_millis(500));
+        let pool_mid = build_pool_tcp_settings(Duration::from_millis(500));
+        let pool_one_sec = build_pool_tcp_settings(Duration::from_millis(1_000));
+        let pool_slow = build_pool_tcp_settings(Duration::from_millis(3_000));
         let pubsub = build_pubsub_tcp_settings();
 
         assert!(pool_short.nodelay());
-        assert!(pool_long.nodelay());
+        assert!(pool_mid.nodelay());
+        assert!(pool_one_sec.nodelay());
+        assert!(pool_slow.nodelay());
         assert!(pubsub.nodelay());
 
         #[cfg(not(target_family = "wasm"))]
@@ -1739,7 +1814,12 @@ mod tests {
                 pool_short.user_timeout(),
                 Some(Duration::from_millis(1_500))
             );
-            assert_eq!(pool_long.user_timeout(), Some(Duration::from_millis(2_500)));
+            assert_eq!(pool_mid.user_timeout(), Some(Duration::from_millis(2_000)));
+            assert_eq!(
+                pool_one_sec.user_timeout(),
+                Some(Duration::from_millis(2_000))
+            );
+            assert_eq!(pool_slow.user_timeout(), Some(Duration::from_millis(6_000)));
             assert!(pubsub.user_timeout().is_none());
         }
     }
@@ -2721,5 +2801,152 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(slot_snapshot(&client, 0), (1, 0, true, false));
+    }
+
+    async fn spawn_gated_replace_mock_server(
+        initial_slots: usize,
+    ) -> (
+        std::net::SocketAddr,
+        Arc<AtomicUsize>,
+        Arc<AtomicUsize>,
+        Arc<AtomicUsize>,
+        Arc<Notify>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let active_handshakes = Arc::new(AtomicUsize::new(0));
+        let peak_handshakes = Arc::new(AtomicUsize::new(0));
+        let replace_handshakes = Arc::new(AtomicUsize::new(0));
+        let handshake_gate = Arc::new(Notify::new());
+        let accepted = Arc::new(AtomicUsize::new(0));
+
+        let srv_active = Arc::clone(&active_handshakes);
+        let srv_peak = Arc::clone(&peak_handshakes);
+        let srv_replaces = Arc::clone(&replace_handshakes);
+        let srv_gate = Arc::clone(&handshake_gate);
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                let conn_idx = accepted.fetch_add(1, Ordering::SeqCst);
+                let (active, peak, replaces, gate) = (
+                    Arc::clone(&srv_active),
+                    Arc::clone(&srv_peak),
+                    Arc::clone(&srv_replaces),
+                    Arc::clone(&srv_gate),
+                );
+                tokio::spawn(async move {
+                    let (rd, mut wr) = sock.into_split();
+                    let mut reader = tokio::io::BufReader::new(rd);
+                    while let Some(args) = read_resp_command(&mut reader).await {
+                        let cmd = args.first().map_or("", String::as_str);
+                        if cmd.eq_ignore_ascii_case("SELECT") {
+                            if conn_idx >= initial_slots {
+                                replaces.fetch_add(1, Ordering::SeqCst);
+                                let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                                peak.fetch_max(cur, Ordering::SeqCst);
+                                gate.notified().await;
+                                active.fetch_sub(1, Ordering::SeqCst);
+                            }
+                            let _ = wr.write_all(b"+OK\r\n").await;
+                        } else if cmd.eq_ignore_ascii_case("HELLO") {
+                            let _ = wr
+                                .write_all(b"-NOPROTO unsupported protocol version\r\n")
+                                .await;
+                        } else {
+                            let _ = wr.write_all(b"+OK\r\n").await;
+                        }
+                    }
+                });
+            }
+        });
+        (
+            addr,
+            active_handshakes,
+            peak_handshakes,
+            replace_handshakes,
+            handshake_gate,
+        )
+    }
+
+    #[tokio::test]
+    async fn timeout_replace_cancels_when_slot_heals_before_handshake_and_concurrency_is_bounded() {
+        let initial_slots = MAX_CONCURRENT_SLOT_REPLACES + 4;
+        let (addr, active_handshakes, peak_handshakes, replace_handshakes, handshake_gate) =
+            spawn_gated_replace_mock_server(initial_slots).await;
+
+        let cfg = RedisConfig {
+            url: format!("redis://{addr}/1"),
+            pool_max_size: initial_slots,
+            connect_timeout_ms: 1_500,
+            command_timeout_ms: 80,
+            ..RedisConfig::default()
+        };
+        let client = RedisClient::connect_with_config(&cfg)
+            .await
+            .expect("connect mock redis");
+
+        // Trigger timeout eviction across all `initial_slots` slots simultaneously.
+        let dedup_ms = compute_dedup_window_ms(Duration::from_millis(80));
+        let decay_ms = compute_strike_decay_idle_ms(initial_slots, Duration::from_millis(80));
+        let InnerClient::Standalone(standalone) = &*client.inner else {
+            panic!("expected standalone client");
+        };
+        for idx in 0..initial_slots {
+            assert!(
+                !standalone.slots[idx]
+                    .control
+                    .record_timeout(0, 1_000, dedup_ms, decay_ms)
+            );
+            assert!(
+                standalone.slots[idx]
+                    .control
+                    .record_timeout(0, 1_100, dedup_ms, decay_ms)
+            );
+            RedisClient::spawn_slot_replace(&client.inner, idx, ReplaceReason::Timeout);
+        }
+
+        // Wait until the bounded permits are saturated.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while active_handshakes.load(Ordering::SeqCst) < MAX_CONCURRENT_SLOT_REPLACES {
+            assert!(
+                Instant::now() < deadline,
+                "expected bounded handshakes to start"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(
+            peak_handshakes.load(Ordering::SeqCst),
+            MAX_CONCURRENT_SLOT_REPLACES,
+            "concurrent slot replacements must never exceed MAX_CONCURRENT_SLOT_REPLACES"
+        );
+
+        // Heal one queued slot while permits are held; it must skip reconnect once unblocked.
+        let queued_idx = initial_slots - 1;
+        standalone.slots[queued_idx].control.record_success(0);
+
+        // Release all gated handshakes.
+        for _ in 0..initial_slots {
+            handshake_gate.notify_waiters();
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (0..initial_slots).any(|i| slot_snapshot(&client, i).3) {
+            assert!(
+                Instant::now() < deadline,
+                "all slot replacements must settle"
+            );
+            handshake_gate.notify_waiters();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            peak_handshakes.load(Ordering::SeqCst) <= MAX_CONCURRENT_SLOT_REPLACES,
+            "peak concurrent replacements exceeded bound"
+        );
+        assert!(
+            replace_handshakes.load(Ordering::SeqCst) < initial_slots,
+            "healed queued timeout slot must skip redundant reconnect"
+        );
+        assert!(slot_snapshot(&client, queued_idx).2);
+        assert!(!slot_snapshot(&client, queued_idx).3);
     }
 }
