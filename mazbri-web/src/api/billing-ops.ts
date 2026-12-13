@@ -31,15 +31,9 @@ export async function fetchBillingFunnel(
 }
 
 export async function fetchBillingFailures(
-  paramsOrRange: BillingFailuresQuery | OpsRange,
-  limit = 50,
-  offset = 0,
+  params: BillingFailuresQuery,
   signal?: AbortSignal,
 ) {
-  const params: BillingFailuresQuery =
-    typeof paramsOrRange === "string"
-      ? { range: paramsOrRange, limit, offset }
-      : paramsOrRange;
   return request.get<BillingFailures>({
     url: `${BASE_PATH}/failures`,
     params,

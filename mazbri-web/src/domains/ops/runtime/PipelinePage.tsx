@@ -20,6 +20,7 @@ export function PipelinePage() {
     <div className="flex flex-col flex-1 min-h-0 gap-4 min-w-0">
       <PageHeaderActions>
         <OpsTimeBar
+          className="ml-auto"
           value={timeRange}
           onChange={setTimeRange}
           onRefresh={() => setReloadTick((v) => v + 1)}

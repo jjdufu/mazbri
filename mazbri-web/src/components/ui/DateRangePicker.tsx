@@ -28,8 +28,6 @@ export interface DateRangePickerProps {
   value: DateRangeValue;
   onChange: (next: DateRangeValue) => void;
   presets?: readonly DateRangePreset[];
-  /** Show scene-appropriate preset chip strip at top of popover; defaults to true. */
-  showPresets?: boolean;
   /** Optional label above preset chips. */
   presetTitle?: string;
   /** Active preset key to highlight when parent manages rolling presets. */
@@ -341,7 +339,6 @@ export function DateRangePicker({
   value,
   onChange,
   presets,
-  showPresets = true,
   presetTitle,
   activePresetKey = null,
   onPresetSelect,
@@ -535,7 +532,7 @@ export function DateRangePicker({
         </button>
       }
     >
-      {showPresets && effectivePresets.length > 0 && (
+      {effectivePresets.length > 0 && (
         <div className="space-y-1.5 pb-2.5 border-b border-border-subtle/70">
           {presetTitle && (
             <div className="text-[11px] font-medium text-muted-foreground">

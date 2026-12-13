@@ -203,8 +203,6 @@ export function BillingPipelinePanel({
           failed_offset: 0,
           dlq_offset: 0,
         },
-        50,
-        0,
         ctrl.signal,
       )
         .then((fail) => {
@@ -246,8 +244,6 @@ export function BillingPipelinePanel({
       try {
         const res = await fetchBillingFailures(
           buildFailuresQueueQuery(toOpsRange(timeRange), nextPage, nextSize),
-          50,
-          0,
           ctrl.signal,
         );
         if (mine !== failureSeqRef.current || ctrl.signal.aborted) return;
@@ -274,8 +270,6 @@ export function BillingPipelinePanel({
       try {
         const res = await fetchBillingFailures(
           buildDeadLettersQueueQuery(toOpsRange(timeRange), nextPage, nextSize),
-          50,
-          0,
           ctrl.signal,
         );
         if (mine !== deadSeqRef.current || ctrl.signal.aborted) return;
