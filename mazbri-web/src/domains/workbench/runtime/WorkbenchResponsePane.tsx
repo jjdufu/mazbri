@@ -286,7 +286,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
           <div className="flex h-9 shrink-0 items-center justify-between gap-2 bg-transparent px-[var(--wb-pane-pad)]">
             <div
               role="tablist"
-              className="flex min-w-0 items-stretch gap-0.5 overflow-x-auto"
+              className="no-scrollbar flex min-w-0 items-stretch gap-0.5 overflow-x-auto"
             >
               {subTabs.map((tab) => {
                 const active = activeTab === tab.id;

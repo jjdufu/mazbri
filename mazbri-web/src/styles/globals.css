@@ -1191,3 +1191,15 @@
   background-color: var(--btn-tonal-active);
   box-shadow: var(--btn-tonal-shadow-active);
 }
+
+/* Completely hide scrollbars (overrides @layer base *::-webkit-scrollbar) */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
