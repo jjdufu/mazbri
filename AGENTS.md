@@ -58,7 +58,7 @@
    - **列表页**：统一使用 `DataTablePage`（搜索、筛选、操作收进主卡片 Header，左筛右操；0 选中时隐藏或禁用批量危险操作；真服务端分页与准确 `total`；数值列右对齐且表头/单元格一致）。
    - **详情页**：统一使用 `EntityDetailLayout`（身份页头 + 全局操作 → Tab 栏 → 带标题内容卡片）。
    - **设置页**：统一使用 `SettingsSectionLayout`（双栏等高拉伸、图标风格统一，严禁铺设全宽空白保存横条）。
-   - **弹窗与抽屉**：统一使用 `FormModal` / `Modal` / `FormDrawer` / `Drawer` / `ConfirmDialog`（强制 Header 底线 + 可滚 Body + Footer 顶线；宽度锁定 `480 / 600 / 760px` 三档；表单默认 `label-top` 防折行重叠；超 6 字段、向导或代码编辑器一律使用右侧 Drawer）。
+   - **弹窗与抽屉**：统一使用 `FormModal` / `Modal` / `FormDrawer` / `Drawer` / `ConfirmDialog`（默认无静态分割线，仅 Body 发生滚动时按需显现细边；宽度锁定 `480 / 600 / 760px` 三档；表单默认 `label-top` 防折行重叠；超 6 字段、向导或代码编辑器一律使用右侧 Drawer）。
    - **图表与可观测**：统一使用 `ChartCard` 与标准 ECharts 包装器（同排空态一致、Y 轴单位统一、强制 `UTC+8` 时区、亮/暗主题联动与 `ResizeObserver` 自适应）。
 
 3. **核心业务与体验不变量（`U1 ~ U4` 永久守卫）**

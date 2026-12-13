@@ -1542,6 +1542,7 @@ export function TraceDetailPage() {
             />
 
             <Tabs
+              variant="inline"
               value={panelTab}
               onChange={setPanelTab}
               items={[

@@ -425,7 +425,7 @@ export function GlobalCommandPalette({
         }}
         className="w-full max-w-[600px] overflow-hidden rounded-lg border mazbri-glass-popover text-card-foreground"
       >
-        <div className="flex items-center gap-2.5 border-b border-border px-3.5 py-2.5">
+        <div className="flex items-center gap-2.5 border-b border-border-subtle/50 px-3.5 py-2.5">
           <Search className="h-4 w-4 text-xblue shrink-0" />
           <input
             ref={inputRef}

@@ -348,6 +348,7 @@ export function ConfigEditDrawer({
 
       {isGateway && (
         <Tabs<GatewayTab>
+          variant="inline"
           value={activeTab}
           onChange={handleTabChange}
           items={[

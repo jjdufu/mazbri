@@ -325,7 +325,7 @@ export function WorkbenchEditorPane({
 
       <div
         role="tablist"
-        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border-subtle/60 bg-transparent px-[var(--wb-pane-pad)]"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto bg-transparent px-[var(--wb-pane-pad)]"
       >
         {subTabs.map((tab) => {
           const active = reqTab === tab.id;
@@ -337,7 +337,7 @@ export function WorkbenchEditorPane({
               aria-selected={active}
               onClick={() => setReqTab(tab.id)}
               className={cn(
-                "inline-flex h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium whitespace-nowrap transition-colors -mb-px cursor-pointer",
+                "inline-flex h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer",
                 active
                   ? "border-primary text-primary font-semibold"
                   : "border-transparent text-muted-foreground hover:text-foreground hover:bg-hover-bg/60",
@@ -378,7 +378,7 @@ export function WorkbenchEditorPane({
           data-testid="wb-tab-env"
           onClick={() => setReqTab("env")}
           className={cn(
-            "inline-flex h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium whitespace-nowrap transition-colors -mb-px cursor-pointer",
+            "inline-flex h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer",
             reqTab === "env"
               ? "border-primary text-primary font-semibold"
               : "border-transparent text-muted-foreground hover:text-foreground hover:bg-hover-bg/60",

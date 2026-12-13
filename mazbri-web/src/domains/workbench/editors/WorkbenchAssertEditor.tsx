@@ -149,7 +149,7 @@ export function WorkbenchAssertEditor({
                   {!tail && !disabled ? (
                     <span
                       title={t("upstreamConnector.kvDrag")}
-                      className="inline-flex h-6 w-4 items-center justify-center text-muted-foreground/70 opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing transition-opacity"
+                      className="inline-flex h-6 w-4 items-center justify-center text-muted-foreground opacity-50 group-hover:opacity-100 group-hover:text-foreground cursor-grab active:cursor-grabbing transition-[opacity,color]"
                     >
                       <GripVertical className="h-3.5 w-3.5" />
                     </span>

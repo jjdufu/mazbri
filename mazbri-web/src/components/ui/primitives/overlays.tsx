@@ -26,6 +26,43 @@ function useOverlayEscapeAndLock(open: boolean, onClose: () => void): void {
   }, [open, onClose]);
 }
 
+function useScrollEdges(open: boolean) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [edges, setEdges] = useState({ top: false, bottom: false });
+
+  const update = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const top = el.scrollTop > 2;
+    const bottom = el.scrollHeight - el.clientHeight - el.scrollTop > 2;
+    setEdges((prev) =>
+      prev.top === top && prev.bottom === bottom ? prev : { top, bottom },
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      setEdges({ top: false, bottom: false });
+      return;
+    }
+    const rafId = requestAnimationFrame(() => update());
+    const el = ref.current;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && el) {
+      ro = new ResizeObserver(() => update());
+      ro.observe(el);
+    }
+    window.addEventListener("resize", update);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [open, update]);
+
+  return { ref, edges, onScroll: update };
+}
+
 const OVERLAY_SIZE_CLASSES = {
   sm: "max-w-[480px]",
   md: "max-w-[600px]",
@@ -57,6 +94,7 @@ export function Modal({
 }) {
   const { tx } = useUiTx();
   useOverlayEscapeAndLock(open, onClose);
+  const scroll = useScrollEdges(open);
   if (!open || typeof document === "undefined") return null;
 
   return createPortal(
@@ -76,7 +114,12 @@ export function Modal({
           OVERLAY_SIZE_CLASSES[size],
         )}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5 shrink-0">
+        <div
+          className={cn(
+            "flex items-start justify-between gap-3 px-5 pt-4 pb-2.5 shrink-0 transition-colors",
+            scroll.edges.top && "border-b border-border-subtle/55",
+          )}
+        >
           <div className="min-w-0 space-y-0.5">
             <div className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate text-foreground">
               {title}
@@ -97,11 +140,20 @@ export function Modal({
             <X className="h-4 w-4" />
           </IconButton>
         </div>
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4 text-xs">
+        <div
+          ref={scroll.ref}
+          onScroll={scroll.onScroll}
+          className="flex-1 overflow-y-auto px-5 py-3 space-y-4 text-xs"
+        >
           {children}
         </div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3 bg-muted/20 shrink-0">
+          <div
+            className={cn(
+              "flex items-center justify-end gap-2 px-5 pt-2.5 pb-4 shrink-0 transition-colors",
+              scroll.edges.bottom && "border-t border-border-subtle/55",
+            )}
+          >
             {footer}
           </div>
         )}
@@ -138,6 +190,7 @@ export function Drawer({
 }) {
   const { tx } = useUiTx();
   useOverlayEscapeAndLock(open, onClose);
+  const scroll = useScrollEdges(open);
   if (!open || typeof document === "undefined") return null;
   const closeLabel = closeAriaLabel ?? tx("关闭", "Close");
 
@@ -158,7 +211,12 @@ export function Drawer({
           OVERLAY_SIZE_CLASSES[size],
         )}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3 shrink-0">
+        <div
+          className={cn(
+            "flex items-start justify-between gap-3 px-5 pt-4 pb-2.5 shrink-0 transition-colors",
+            scroll.edges.top && "border-b border-border-subtle/55",
+          )}
+        >
           <div className="min-w-0 space-y-0.5">
             <div className="text-sm font-semibold flex items-center gap-2 min-w-0 truncate text-foreground">
               {title}
@@ -179,11 +237,20 @@ export function Drawer({
             <X className="h-4 w-4" />
           </IconButton>
         </div>
-        <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+        <div
+          ref={scroll.ref}
+          onScroll={scroll.onScroll}
+          className="flex-1 overflow-y-auto px-5 py-3 space-y-3 text-xs"
+        >
           {children}
         </div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3 bg-muted/20 shrink-0">
+          <div
+            className={cn(
+              "flex items-center justify-end gap-2 px-5 pt-2.5 pb-4 shrink-0 transition-colors",
+              scroll.edges.bottom && "border-t border-border-subtle/55",
+            )}
+          >
             {footer}
           </div>
         )}
