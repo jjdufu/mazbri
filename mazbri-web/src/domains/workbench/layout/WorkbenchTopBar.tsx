@@ -338,12 +338,11 @@ export function WorkbenchTopBar({ onBack }: WorkbenchTopBarProps) {
               trigger={
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="outline"
                   size="md"
                   aria-label={t("upstreamConnector.importExport")}
                   onClick={() => setIoMenuOpen((v) => !v)}
                   data-testid="wb-topbar-io"
-                  className="mazbri-btn-tonal text-foreground"
                 >
                   <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   <span className="hidden xl:inline">
@@ -380,7 +379,7 @@ export function WorkbenchTopBar({ onBack }: WorkbenchTopBarProps) {
 
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="md"
               loading={saving}
               aria-label={t("upstreamConnector.saveDraft")}
@@ -393,7 +392,6 @@ export function WorkbenchTopBar({ onBack }: WorkbenchTopBarProps) {
               }
               onClick={() => void saveDraftExplicit(navigate)}
               data-testid="wb-topbar-save"
-              className="mazbri-btn-tonal text-foreground"
             >
               {!saving && (
                 <span className="relative inline-flex items-center">
