@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.23](https://github.com/jjdufu/mazbri/compare/v0.7.22...v0.7.23) (2026-12-13)
+
+
+### Bug Fixes
+
+* **core:** 收敛 Redis 池 TCP_USER_TIMEOUT 上限并限制并发替槽防冷突发重连风暴 ([2dbb989](https://github.com/jjdufu/mazbri/commit/2dbb989fedbee7288e94ed5db37dfc6863f1a1c3))
+
 ## [0.7.22](https://github.com/jjdufu/mazbri/compare/v0.7.21...v0.7.22) (2026-12-13)
 
 
