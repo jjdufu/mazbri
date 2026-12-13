@@ -817,7 +817,8 @@ mod tests {
             }],
         )
         .expect("authorizations cb_pro_fallback");
-        let mut ab: QueryBuilder<Postgres> = QueryBuilder::new("SELECT 1 FROM tenant_products tp WHERE 1=1");
+        let mut ab: QueryBuilder<Postgres> =
+            QueryBuilder::new("SELECT 1 FROM tenant_products tp WHERE 1=1");
         apply_pg_filters(&mut ab, &auths).expect("auths sql");
         assert!(ab.sql().as_str().contains("cb_pro_fallback"));
 
@@ -843,7 +844,8 @@ mod tests {
             }],
         )
         .expect("channels cost_price");
-        let mut cb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT 1 FROM channels c WHERE 1=1");
+        let mut cb: QueryBuilder<Postgres> =
+            QueryBuilder::new("SELECT 1 FROM channels c WHERE 1=1");
         apply_pg_filters(&mut cb, &channels).expect("channels sql");
         assert!(cb.sql().as_str().contains("c.cost_price <="));
 
