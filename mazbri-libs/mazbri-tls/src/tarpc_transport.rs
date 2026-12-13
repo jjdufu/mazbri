@@ -258,8 +258,8 @@ mod tests {
             ..TlsConfig::default()
         };
         let acceptor = TlsAcceptor::from_cert_handle(&srv_handle, &srv_cfg).expect("acceptor");
-        let listener = TlsTarpcListener::bind("127.0.0.1:0".parse().expect("addr"), acceptor)
-            .expect("bind");
+        let listener =
+            TlsTarpcListener::bind("127.0.0.1:0".parse().expect("addr"), acceptor).expect("bind");
         let addr = listener.listener.local_addr().expect("local addr");
         let mut incoming =
             Box::pin(listener.listen(tarpc::tokio_serde::formats::Bincode::<u64, u64>::default));

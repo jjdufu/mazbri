@@ -545,7 +545,10 @@ async fn serve_mgmt(app: Router, config: &MgmtApiConfig) -> Result<()> {
     let addr = config.server.socket_addr()?;
     let listen_backlog = config.server.listen_backlog();
     let listener = mazbri_core::net::bind_tcp_listener(addr, listen_backlog)?;
-    info!(dev = mazbri_core::is_dev_flag(), listen_backlog, "mgmt 安全模式");
+    info!(
+        dev = mazbri_core::is_dev_flag(),
+        listen_backlog, "mgmt 安全模式"
+    );
     info!("Management API V2 server listening on {}", addr);
     axum::serve(
         listener,

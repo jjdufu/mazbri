@@ -20,13 +20,12 @@ macro_rules! run_tarpc_server {
                     max_connections
                 );
                 let serve_fn = $serve_closure;
-                let listener = mazbri_tls::TlsTarpcListener::bind(addr, acceptor)
-                    .map_err(|e| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::AddrInUse,
-                            format!("Failed to bind tarpc TLS server on {}: {}", addr, e),
-                        )
-                    })?;
+                let listener = mazbri_tls::TlsTarpcListener::bind(addr, acceptor).map_err(|e| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::AddrInUse,
+                        format!("Failed to bind tarpc TLS server on {}: {}", addr, e),
+                    )
+                })?;
                 $crate::_serve_tarpc_listener!(
                     listener.listen(tarpc::tokio_serde::formats::Bincode::default),
                     service,
