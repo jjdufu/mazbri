@@ -543,8 +543,9 @@ fn spawn_reconciliation_supervisor(
 async fn serve_mgmt(app: Router, config: &MgmtApiConfig) -> Result<()> {
     let graceful_secs = config.server.graceful_shutdown_timeout_secs;
     let addr = config.server.socket_addr()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    info!(dev = mazbri_core::is_dev_flag(), "mgmt 安全模式");
+    let listen_backlog = config.server.listen_backlog();
+    let listener = mazbri_core::net::bind_tcp_listener(addr, listen_backlog)?;
+    info!(dev = mazbri_core::is_dev_flag(), listen_backlog, "mgmt 安全模式");
     info!("Management API V2 server listening on {}", addr);
     axum::serve(
         listener,

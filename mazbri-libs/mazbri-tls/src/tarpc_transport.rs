@@ -13,6 +13,9 @@ const MAX_CONCURRENT_HANDSHAKES: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPTED_CHANNEL_CAPACITY: usize = 256;
 
+pub type ServerTarpcTransport<Item, SinkItem, Codec> =
+    tarpc::serde_transport::Transport<ServerTlsStream<TcpStream>, Item, SinkItem, Codec>;
+
 pub struct TlsTarpcListener {
     listener: tokio::net::TcpListener,
     acceptor: TlsAcceptor,
@@ -22,21 +25,17 @@ impl TlsTarpcListener {
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn bind(addr: SocketAddr, acceptor: TlsAcceptor) -> TlsResult<Self> {
-        let listener = tokio::net::TcpListener::bind(addr).await?;
-        info!(addr = %addr, "TLS tarpc listener bound");
+    pub fn bind(addr: SocketAddr, acceptor: TlsAcceptor) -> TlsResult<Self> {
+        let backlog = mazbri_core::net::DEFAULT_TCP_LISTEN_BACKLOG;
+        let listener = mazbri_core::net::bind_tcp_listener(addr, backlog)?;
+        info!(addr = %addr, listen_backlog = backlog, "TLS tarpc listener bound");
         Ok(Self { listener, acceptor })
     }
 
     pub fn listen<Item, SinkItem, Codec, F>(
         self,
         codec_factory: F,
-    ) -> impl Stream<
-        Item = Result<
-            tarpc::serde_transport::Transport<ServerTlsStream<TcpStream>, Item, SinkItem, Codec>,
-            TlsError,
-        >,
-    >
+    ) -> impl Stream<Item = Result<ServerTarpcTransport<Item, SinkItem, Codec>, TlsError>>
     where
         Item: for<'de> serde::Deserialize<'de>,
         SinkItem: serde::Serialize,
@@ -166,25 +165,18 @@ impl TlsTarpcConnector {
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn tls_listen<Item, SinkItem, Codec, F>(
+pub fn tls_listen<Item, SinkItem, Codec, F>(
     addr: SocketAddr,
     acceptor: TlsAcceptor,
     codec_factory: F,
-) -> TlsResult<
-    impl Stream<
-        Item = Result<
-            tarpc::serde_transport::Transport<ServerTlsStream<TcpStream>, Item, SinkItem, Codec>,
-            TlsError,
-        >,
-    >,
->
+) -> TlsResult<impl Stream<Item = Result<ServerTarpcTransport<Item, SinkItem, Codec>, TlsError>>>
 where
     Item: for<'de> serde::Deserialize<'de>,
     SinkItem: serde::Serialize,
     Codec: tarpc::tokio_serde::Serializer<SinkItem> + tarpc::tokio_serde::Deserializer<Item>,
     F: Fn() -> Codec,
 {
-    let listener = TlsTarpcListener::bind(addr, acceptor).await?;
+    let listener = TlsTarpcListener::bind(addr, acceptor)?;
     Ok(listener.listen(codec_factory))
 }
 
@@ -267,7 +259,6 @@ mod tests {
         };
         let acceptor = TlsAcceptor::from_cert_handle(&srv_handle, &srv_cfg).expect("acceptor");
         let listener = TlsTarpcListener::bind("127.0.0.1:0".parse().expect("addr"), acceptor)
-            .await
             .expect("bind");
         let addr = listener.listener.local_addr().expect("local addr");
         let mut incoming =

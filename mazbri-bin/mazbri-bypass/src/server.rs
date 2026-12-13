@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use tonic::body::Body;
 use tonic::server::{Grpc, NamedService, UnaryService};
@@ -228,7 +228,8 @@ pub async fn serve(
 ) -> Result<()> {
     let acceptor = TlsAcceptor::new_h2(&cert_handle, &tls_config)
         .map_err(|e| anyhow::anyhow!("failed to configure dynamic H2 mTLS acceptor: {e}"))?;
-    let tcp_listener = TcpListener::bind(addr).await?;
+    let listen_backlog = mazbri_core::net::tcp_listen_backlog(max_connections);
+    let tcp_listener = mazbri_core::net::bind_tcp_listener(addr, listen_backlog)?;
     let max_handshakes = (max_connections as usize).clamp(32, 1024);
     let semaphore = Arc::new(Semaphore::new(max_handshakes));
     let (tx, rx) = mpsc::channel::<io::Result<BypassMtlsStream>>(max_handshakes);

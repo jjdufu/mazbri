@@ -157,7 +157,7 @@ async fn serve_with_graceful_drain(
         callback_worker,
         balance_cache,
     } = shutdown;
-    let (addr, listener, mut configure) = bind_listener(server_config).await?;
+    let (addr, listener, mut configure) = bind_listener(server_config)?;
     if let Some(ref state) = admin_state {
         state.set_ready(true);
         info!("Service marked as ready");
@@ -392,7 +392,7 @@ async fn start_registry(
 }
 
 /// 绑定监听地址，返回地址、监听器与「接入连接时」设置 NODELAY/keepalive 的回调。
-async fn bind_listener(
+fn bind_listener(
     server: &mazbri_core::ServerConfig,
 ) -> Result<(
     SocketAddr,
@@ -400,7 +400,8 @@ async fn bind_listener(
     impl FnMut(&mut tokio::net::TcpStream) + Send + 'static,
 )> {
     let addr = server.socket_addr()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listen_backlog = server.listen_backlog();
+    let listener = mazbri_core::net::bind_tcp_listener(addr, listen_backlog)?;
     let tcp_nodelay = server.tcp_nodelay;
     let tcp_keepalive = server.tcp_keepalive();
     let configure = move |stream: &mut tokio::net::TcpStream| {
@@ -419,6 +420,7 @@ async fn bind_listener(
         http1_keep_alive = server.http1_keep_alive,
         http1_header_read_timeout_secs = server.http1_header_read_timeout_secs,
         max_connections = server.max_connections,
+        listen_backlog,
         "TCP accept and HTTP/1 connection options configured"
     );
     Ok((addr, listener, configure))

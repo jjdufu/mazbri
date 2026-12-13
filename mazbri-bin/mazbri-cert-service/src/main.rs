@@ -389,8 +389,9 @@ async fn main() -> Result<()> {
     }
     let app = server::create_app(state.clone());
     let addr = config.server.socket_addr()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    info!("证书服务监听于 {}", addr);
+    let listen_backlog = config.server.listen_backlog();
+    let listener = mazbri_core::net::bind_tcp_listener(addr, listen_backlog)?;
+    info!(listen_backlog, "证书服务监听于 {}", addr);
     let sync_handle = spawn_authorization_sync(&state);
     let shutdown_token = CancellationToken::new();
     let auto_renewal_handle = spawn_auto_renewal_patrol(&state, shutdown_token.clone());

@@ -77,6 +77,10 @@ impl ServerConfig {
             Some(Duration::from_secs(self.http1_header_read_timeout_secs))
         }
     }
+    #[must_use]
+    pub fn listen_backlog(&self) -> u32 {
+        crate::net::tcp_listen_backlog(self.max_connections)
+    }
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

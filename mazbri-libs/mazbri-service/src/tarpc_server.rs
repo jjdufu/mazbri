@@ -21,7 +21,6 @@ macro_rules! run_tarpc_server {
                 );
                 let serve_fn = $serve_closure;
                 let listener = mazbri_tls::TlsTarpcListener::bind(addr, acceptor)
-                    .await
                     .map_err(|e| {
                         std::io::Error::new(
                             std::io::ErrorKind::AddrInUse,

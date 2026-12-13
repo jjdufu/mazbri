@@ -254,8 +254,9 @@ async fn main() -> Result<()> {
     };
     let app = router::create_router(app_state);
     let addr = config.server.socket_addr()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    info!("分析服务监听于 {}", addr);
+    let listen_backlog = config.server.listen_backlog();
+    let listener = mazbri_core::net::bind_tcp_listener(addr, listen_backlog)?;
+    info!(listen_backlog, "分析服务监听于 {}", addr);
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             tokio::select! {
