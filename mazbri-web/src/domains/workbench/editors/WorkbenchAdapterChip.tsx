@@ -60,7 +60,7 @@ export function WorkbenchAdapterChip({
               ? "border-danger-fg/30 bg-danger-fg/12 text-danger-fg hover:bg-danger-fg/18"
               : isWsUnary
                 ? "border-primary/30 bg-primary-soft text-primary hover:bg-primary-soft-hover"
-                : "border-transparent bg-muted/85 dark:bg-white/[0.075] text-foreground hover:bg-active-bg dark:hover:bg-white/[0.13]",
+                : "border-transparent bg-btn-tonal text-foreground hover:bg-btn-tonal-hover active:bg-btn-tonal-active",
           )}
         >
           <span className="truncate">{displayName}</span>

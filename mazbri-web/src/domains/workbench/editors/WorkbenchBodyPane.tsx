@@ -373,7 +373,7 @@ export function WorkbenchBodyPane({
         <div
           role="radiogroup"
           aria-label={t("upstreamConnector.bodyContentType")}
-          className="inline-flex items-center rounded-md bg-muted/80 dark:bg-white/[0.06] p-0.5"
+          className="inline-flex items-center rounded-md bg-btn-tonal p-0.5"
         >
           {bodyModeOptions.map((opt) => {
             const active = bodyMode === opt.value;
@@ -400,7 +400,7 @@ export function WorkbenchBodyPane({
 
         {isMultipartEncoding ? (
           <div className="flex items-center gap-2">
-            <div className="inline-flex items-center rounded-md bg-muted/80 dark:bg-white/[0.06] p-0.5">
+            <div className="inline-flex items-center rounded-md bg-btn-tonal p-0.5">
               <button
                 type="button"
                 onClick={() => setMultipartView("parts")}

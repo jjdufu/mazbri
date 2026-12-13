@@ -343,7 +343,7 @@ export function WorkbenchTopBar({ onBack }: WorkbenchTopBarProps) {
                   aria-label={t("upstreamConnector.importExport")}
                   onClick={() => setIoMenuOpen((v) => !v)}
                   data-testid="wb-topbar-io"
-                  className="bg-sidebar-hover/65 hover:bg-sidebar-active text-foreground"
+                  className="bg-btn-tonal hover:bg-btn-tonal-hover active:bg-btn-tonal-active text-foreground"
                 >
                   <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   <span className="hidden xl:inline">
@@ -393,7 +393,7 @@ export function WorkbenchTopBar({ onBack }: WorkbenchTopBarProps) {
               }
               onClick={() => void saveDraftExplicit(navigate)}
               data-testid="wb-topbar-save"
-              className="bg-sidebar-hover/65 hover:bg-sidebar-active text-foreground"
+              className="bg-btn-tonal hover:bg-btn-tonal-hover active:bg-btn-tonal-active text-foreground"
             >
               {!saving && (
                 <span className="relative inline-flex items-center">
@@ -423,7 +423,7 @@ export function WorkbenchTopBar({ onBack }: WorkbenchTopBarProps) {
                 "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium tabular-nums transition-colors cursor-pointer",
                 isGateReady
                   ? "bg-success-fg/12 text-success-fg hover:bg-success-fg/18"
-                  : "bg-sidebar-hover/75 text-muted-foreground hover:bg-sidebar-active hover:text-foreground",
+                  : "bg-btn-tonal text-foreground/85 hover:bg-btn-tonal-hover hover:text-foreground",
               )}
             >
               <span

@@ -46,6 +46,9 @@
     --hover-bg: rgba(15, 23, 42, 0.055);
     --nav-hover-bg: rgba(15, 23, 42, 0.055);
     --active-bg: rgba(15, 23, 42, 0.095);
+    --btn-tonal-bg: rgba(15, 23, 42, 0.08);
+    --btn-tonal-hover: rgba(15, 23, 42, 0.14);
+    --btn-tonal-active: rgba(15, 23, 42, 0.19);
     --row-hover: rgba(37, 99, 235, 0.04);
     --table-thead-bg: #e9eef5;
     --table-thead-card-bg: #f1f5f9;
@@ -143,6 +146,9 @@
     --hover-bg: rgba(255, 255, 255, 0.065);
     --nav-hover-bg: rgba(255, 255, 255, 0.055);
     --active-bg: rgba(255, 255, 255, 0.11);
+    --btn-tonal-bg: rgba(255, 255, 255, 0.075);
+    --btn-tonal-hover: rgba(255, 255, 255, 0.13);
+    --btn-tonal-active: rgba(255, 255, 255, 0.18);
     --row-hover: rgba(255, 255, 255, 0.035);
     --table-thead-bg: #191d25;
     --table-thead-card-bg: #1c2029;
@@ -232,6 +238,9 @@
   --color-hover-bg: var(--hover-bg);
   --color-nav-hover-bg: var(--nav-hover-bg);
   --color-active-bg: var(--active-bg);
+  --color-btn-tonal: var(--btn-tonal-bg);
+  --color-btn-tonal-hover: var(--btn-tonal-hover);
+  --color-btn-tonal-active: var(--btn-tonal-active);
   --color-row-hover: var(--row-hover);
   --color-border: var(--border);
   --color-border-subtle: var(--border-subtle);

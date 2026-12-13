@@ -33,7 +33,7 @@ export function Button({
         variant === "outline" &&
           (active
             ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:scale-[0.98] disabled:opacity-45"
-            : "bg-muted/85 text-foreground hover:bg-active-bg dark:bg-white/[0.075] dark:hover:bg-white/[0.13] enabled:active:scale-[0.98] disabled:opacity-45"),
+            : "bg-btn-tonal text-foreground hover:bg-btn-tonal-hover enabled:active:bg-btn-tonal-active enabled:active:scale-[0.98] disabled:opacity-45"),
         variant === "ghost" &&
           (active
             ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:scale-[0.98] disabled:opacity-45"
@@ -102,7 +102,7 @@ export function ActionChip({
         size === "xs" ? "h-6 px-2 text-[11px]" : "h-7 px-2.5 text-xs",
         active
           ? "bg-xblue-soft text-xblue hover:bg-xblue-soft-hover enabled:active:brightness-97"
-          : "bg-muted/85 text-foreground/95 hover:bg-active-bg dark:bg-white/[0.075] dark:hover:bg-white/[0.13] hover:text-foreground",
+          : "bg-btn-tonal text-foreground/95 hover:bg-btn-tonal-hover enabled:active:bg-btn-tonal-active hover:text-foreground",
         className,
       )}
       {...props}
