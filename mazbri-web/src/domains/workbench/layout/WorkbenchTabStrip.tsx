@@ -83,7 +83,7 @@ export function WorkbenchTabStrip() {
   };
 
   return (
-    <div className="flex h-9 shrink-0 items-stretch border-b border-border-subtle/60 bg-slate-900/[0.045] dark:bg-black/25">
+    <div className="flex h-[30px] shrink-0 items-stretch border-b border-border-subtle/45 bg-[var(--wb-tabstrip-bg)]">
       <div
         role="tablist"
         className="flex min-w-0 flex-1 items-stretch overflow-x-auto"
@@ -105,11 +105,11 @@ export function WorkbenchTabStrip() {
               onKeyDown={(e) => handleTabKeyDown(e, idx)}
               data-testid={`wb-tab-${item.id}`}
               className={cn(
-                "group relative inline-flex h-full max-w-[232px] shrink-0 items-center gap-1.5 px-3.5 text-xs select-none transition-colors cursor-pointer border-r border-border-subtle/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45",
+                "group relative inline-flex h-full max-w-[224px] shrink-0 items-center gap-1.5 px-3 text-[11.5px] select-none transition-colors cursor-pointer border-r border-border-subtle/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45",
                 isFirst && "md:rounded-tl-xl",
                 isActive
-                  ? "z-10 bg-white/90 text-primary font-semibold shadow-[0_1px_0_0_rgba(255,255,255,0.92)] dark:bg-[#1a1f2a] dark:text-xblue dark:shadow-[0_1px_0_0_#1a1f2a]"
-                  : "bg-transparent text-muted-foreground hover:bg-white/45 dark:hover:bg-white/[0.05] hover:text-foreground",
+                  ? "z-10 bg-[var(--wb-tab-active-bg)] text-primary font-semibold shadow-[0_1px_0_0_var(--wb-tab-active-bg)]"
+                  : "bg-transparent text-muted-foreground hover:bg-[var(--wb-tab-hover-bg)] hover:text-foreground",
               )}
             >
               <span
@@ -166,7 +166,7 @@ export function WorkbenchTabStrip() {
                     closeEndpointTab(item.id);
                   }}
                   className={cn(
-                    "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-active-bg hover:text-foreground transition-opacity cursor-pointer",
+                    "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-active-bg hover:text-foreground transition-opacity cursor-pointer",
                     isActive
                       ? "opacity-75 hover:opacity-100"
                       : "opacity-0 group-hover:opacity-75 hover:opacity-100",
@@ -186,7 +186,7 @@ export function WorkbenchTabStrip() {
             title={t("upstreamConnector.newEndpoint")}
             aria-label={t("upstreamConnector.newEndpoint")}
             data-testid="wb-tab-add"
-            className="my-auto ml-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-white/60 dark:hover:bg-white/[0.08] hover:text-foreground transition-colors cursor-pointer"
+            className="my-auto ml-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[var(--wb-tab-hover-bg)] hover:text-foreground transition-colors cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
