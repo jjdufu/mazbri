@@ -6,8 +6,6 @@ import {
   ChevronsUpDown,
   Code2,
   Download,
-  Columns2,
-  Rows2,
   Loader2,
   Search,
   Sparkles,
@@ -65,8 +63,6 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
   const runtime = useMemo(() => selectActiveRuntime(state), [state]);
   const urlMissing = state.urlMissing;
   const setResTab = state.setResTab;
-  const responseSplitDir = state.responseSplitDir;
-  const toggleSplitDirection = state.toggleSplitDirection;
   const abortActiveRun = state.abortActiveRun;
   const toggleResponseCollapsed = state.toggleResponseCollapsed;
 
@@ -428,23 +424,6 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
                   className="h-6 w-6"
                 >
                   <Download className="h-3.5 w-3.5" />
-                </IconButton>
-              </Tooltip>
-              <Tooltip
-                content={t("upstreamConnector.toggleSplitDir")}
-                side="bottom"
-              >
-                <IconButton
-                  size="sm"
-                  aria-label={t("upstreamConnector.toggleSplitDir")}
-                  onClick={toggleSplitDirection}
-                  className="h-6 w-6"
-                >
-                  {responseSplitDir === "vertical" ? (
-                    <Columns2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <Rows2 className="h-3.5 w-3.5" />
-                  )}
                 </IconButton>
               </Tooltip>
               <Tooltip

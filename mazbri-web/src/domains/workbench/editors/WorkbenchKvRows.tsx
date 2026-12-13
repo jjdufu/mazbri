@@ -9,7 +9,8 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { IconButton, Textarea, cn } from "@/components/ui";
+import { IconButton, cn } from "@/components/ui";
+import { CodeEditor } from "@/components/ui/CodeEditor";
 import { useT } from "@/locales";
 import {
   duplicateKvKeys,
@@ -236,6 +237,8 @@ export function WorkbenchKvRows({
   const { t } = useT();
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState("");
+  const bulkInitTextRef = useRef("");
+  const bulkMinRowsRef = useRef(0);
   const [forceShow, setForceShow] = useState(false);
   const [userFolded, setUserFolded] = useState<boolean | null>(null);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
@@ -348,20 +351,42 @@ export function WorkbenchKvRows({
     );
   };
 
+  const mergeBulkRows = (text: string, minRows: number): KvRow[] => {
+    const parsed = parseKvBulk(text);
+    const targetLen = Math.max(
+      parsed.length > 0 ? parsed.length + 1 : 0,
+      minRows,
+      1,
+    );
+    const out = [...parsed];
+    while (out.length < targetLen) {
+      out.push(emptyKvRow());
+    }
+    return out;
+  };
+
+  const handleBulkChange = (nextText: string) => {
+    setBulkText(nextText);
+    if (nextText !== bulkInitTextRef.current) {
+      emitRows(mergeBulkRows(nextText, bulkMinRowsRef.current));
+    }
+  };
+
   const toggleBulk = () => {
     if (secretValues) return;
     if (foldable) setUserFolded(false);
     if (bulkOpen) {
-      emitRows(parseKvBulk(bulkText));
+      if (bulkText !== bulkInitTextRef.current) {
+        emitRows(mergeBulkRows(bulkText, bulkMinRowsRef.current));
+      }
       setBulkOpen(false);
       return;
     }
-    setBulkText(serializeKvBulk(rows));
+    const serialized = serializeKvBulk(rows);
+    bulkInitTextRef.current = serialized;
+    bulkMinRowsRef.current = rows.length;
+    setBulkText(serialized);
     setBulkOpen(true);
-  };
-
-  const applyBulk = () => {
-    emitRows(parseKvBulk(bulkText));
   };
 
   const isRowRequiredInvalid = (row: KvRow): boolean => {
@@ -459,15 +484,13 @@ export function WorkbenchKvRows({
       </div>
 
       {!secretValues && !folded && bulkOpen ? (
-        <Textarea
+        <CodeEditor
           value={bulkText}
-          onChange={(e) => setBulkText(e.target.value)}
-          onBlur={applyBulk}
-          disabled={disabled}
-          rows={7}
-          aria-label={t("upstreamConnector.kvBulk")}
+          onChange={handleBulkChange}
+          language="text"
+          readOnly={disabled}
+          minHeight={180}
           placeholder={t("upstreamConnector.kvBulkHint")}
-          className="font-mono-tech text-xs leading-relaxed"
         />
       ) : !folded && tableVisible ? (
         <div className="w-full space-y-2">

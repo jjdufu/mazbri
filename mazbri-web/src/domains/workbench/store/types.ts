@@ -10,7 +10,6 @@ import type {
   ChannelDraft,
   KvRow,
   ParsedImport,
-  SplitDirection,
   TlsFormState,
   WorkbenchEnvState,
 } from "../engine/workbenchHelpers";
@@ -89,7 +88,6 @@ export interface WorkbenchState {
   activeSidebarPanel: SidebarPanelId;
   sidebarCollapsed: boolean;
   responseCollapsed: boolean;
-  responseSplitDir: SplitDirection;
 
   // Session
   draft: ConnectorDraft | null;
@@ -148,7 +146,6 @@ export interface WorkbenchActions {
   openSidebarTo: (panel: SidebarPanelId) => void;
   setResponseCollapsed: (collapsed: boolean) => void;
   toggleResponseCollapsed: () => void;
-  toggleSplitDirection: () => void;
   setShowImport: (open: boolean) => void;
   setShowPublish: (open: boolean) => void;
   setImportTab: (tab: ImportTabId) => void;

@@ -72,7 +72,6 @@ export {
 } from "./authMatrix";
 export type { AuthFieldGroup, AuthPickerId, AuthProfileId } from "./authMatrix";
 export const WRAP_OPTIONS = ["method_biz_content", "none"] as const;
-export type SplitDirection = "horizontal" | "vertical";
 
 
 export const CODE_FREE_UPSTREAM_TYPE = "transparent";

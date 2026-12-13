@@ -56,7 +56,6 @@ import {
   trySplitRequestUrl,
   validateTlsFormClient,
   type KvRow,
-  type SplitDirection,
   type TlsFormState,
 } from "../engine/workbenchHelpers";
 import {
@@ -108,13 +107,11 @@ export function readPersistedIdeLayout(): {
   sidebarPanel: SidebarPanelId;
   sidebarCollapsed: boolean;
   responseCollapsed: boolean;
-  responseSplitDir: SplitDirection;
 } {
   const defaults = {
     sidebarPanel: "endpoints" as SidebarPanelId,
     sidebarCollapsed: false,
     responseCollapsed: false,
-    responseSplitDir: "horizontal" as SplitDirection,
   };
   if (typeof localStorage === "undefined") return defaults;
   try {
@@ -133,8 +130,6 @@ export function readPersistedIdeLayout(): {
       sidebarPanel,
       sidebarCollapsed: Boolean(p.sidebarCollapsed),
       responseCollapsed: Boolean(p.responseCollapsed),
-      responseSplitDir:
-        p.responseSplitDir === "vertical" ? "vertical" : "horizontal",
     };
   } catch {
     return defaults;
@@ -147,7 +142,6 @@ export function persistIdeLayout(
     | "activeSidebarPanel"
     | "sidebarCollapsed"
     | "responseCollapsed"
-    | "responseSplitDir"
   >,
 ): void {
   if (typeof localStorage === "undefined") return;
@@ -164,7 +158,6 @@ export function persistIdeLayout(
         sidebarPanel: state.activeSidebarPanel,
         sidebarCollapsed: state.sidebarCollapsed,
         responseCollapsed: state.responseCollapsed,
-        responseSplitDir: state.responseSplitDir,
       }),
     );
   } catch {
@@ -197,7 +190,6 @@ export function createInitialState(): WorkbenchState {
     activeSidebarPanel: layout.sidebarPanel,
     sidebarCollapsed: layout.sidebarCollapsed,
     responseCollapsed: layout.responseCollapsed,
-    responseSplitDir: layout.responseSplitDir,
 
     draft: null,
     recentDrafts: [],
@@ -641,7 +633,6 @@ export function createWorkbenchInternals(set: WorkbenchSet, get: WorkbenchGet) {
         activeSidebarPanel: prev.activeSidebarPanel,
         sidebarCollapsed: prev.sidebarCollapsed,
         responseCollapsed: false,
-        responseSplitDir: prev.responseSplitDir,
       };
       persistIdeLayout(nextLayout);
       return {

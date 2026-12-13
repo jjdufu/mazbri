@@ -43,7 +43,6 @@ export function WorkbenchShell({
   const activeSidebarPanel = useWorkbenchStore((s) => s.activeSidebarPanel);
   const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
   const responseCollapsed = useWorkbenchStore((s) => s.responseCollapsed);
-  const responseSplitDir = useWorkbenchStore((s) => s.responseSplitDir);
   const activeRuntime = useWorkbenchStore(selectActiveRuntime);
 
   const setSidebarPanel = useWorkbenchStore((s) => s.setSidebarPanel);
@@ -123,9 +122,9 @@ export function WorkbenchShell({
             </div>
           ) : (
             <ResizableWorkspace
-              key={`workbench-inner-v4-${responseSplitDir}-${activeRuntime.lastRun?.id ?? "loading"}`}
-              storageKey={`workbench-inner-v4-${responseSplitDir}`}
-              direction={responseSplitDir}
+              key={`workbench-inner-v3-${activeRuntime.lastRun?.id ?? "loading"}`}
+              storageKey="workbench-inner-v3"
+              direction="vertical"
               panes={[
                 {
                   id: "request",
@@ -139,12 +138,7 @@ export function WorkbenchShell({
                   defaultSize: adaptiveResponsePct,
                   minSize: 18,
                   minPx: 140,
-                  className: cn(
-                    "bg-transparent",
-                    responseSplitDir === "horizontal"
-                      ? "border-l border-border-subtle/60"
-                      : "border-t border-border-subtle/60",
-                  ),
+                  className: "bg-transparent border-t border-border-subtle/60",
                   children: responsePane,
                 },
               ]}

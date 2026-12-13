@@ -1,4 +1,3 @@
-import type { SplitDirection } from "../../engine/workbenchHelpers";
 import { selectActiveEp } from "../selectors";
 import {
   createTabRuntime,
@@ -16,7 +15,6 @@ export type LayoutSliceActions = Pick<
   | "openSidebarTo"
   | "setResponseCollapsed"
   | "toggleResponseCollapsed"
-  | "toggleSplitDirection"
   | "setShowImport"
   | "setShowPublish"
   | "setImportTab"
@@ -77,16 +75,6 @@ export function createLayoutSlice(
 
     toggleResponseCollapsed() {
       get().setResponseCollapsed(!get().responseCollapsed);
-    },
-
-    toggleSplitDirection() {
-      set((prev) => {
-        const responseSplitDir: SplitDirection =
-          prev.responseSplitDir === "vertical" ? "horizontal" : "vertical";
-        const next = { ...prev, responseSplitDir };
-        persistIdeLayout(next);
-        return { responseSplitDir };
-      });
     },
 
     setShowImport(open) {

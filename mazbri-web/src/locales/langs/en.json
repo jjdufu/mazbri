@@ -4454,8 +4454,7 @@
     "jsonValid": "Valid JSON",
     "minifyJson": "Minify",
     "renameSession": "Rename Session",
-    "searchGate": "Filter gate items",
-    "toggleSplitDir": "Toggle Split Layout"
+    "searchGate": "Filter gate items"
   },
   "listQueryBar": {
     "tooltip": "Search & filters",
