@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.7.22](https://github.com/jjdufu/mazbri/compare/v0.7.21...v0.7.22) (2026-12-13)
+
+
+### Features
+
+* **ops,web:** 优化筛选栏宽度与列对齐、重构基础设施页并引入 15s 静默刷新 ([5eb174c](https://github.com/jjdufu/mazbri/commit/5eb174c06c0aa6fe869738153bf7b6d31290fb42))
+* **ops:** 重构前后端时间区间分区体系并解耦日期选择器快捷项 ([8f910a4](https://github.com/jjdufu/mazbri/commit/8f910a4a40bb09a1dea83420fdf97a97378f3ff4))
+* **ui:** 消除全站列表横向滚动条并收敛超宽表格列结构 ([b402377](https://github.com/jjdufu/mazbri/commit/b402377c651e64f8c5d17cbaf26e13ee07c5cdd5))
+* **web:** 工作台鉴权路径助手内嵌输入框并将“移动到”收拢为二级浮层子菜单 ([d7a15c7](https://github.com/jjdufu/mazbri/commit/d7a15c7f0248bd7ad3fdfb6ec3585b7b9643b1aa))
+* **web:** 统一工作台表单排版基元、重构侧栏与顶栏响应式并修复鉴权状态缺陷 ([b07c5e0](https://github.com/jjdufu/mazbri/commit/b07c5e065b97467ff9b7ff7015b29984791fc1a4))
+* **web:** 统一毛玻璃材质体系，亮色通透、暗色 Arc 风格有色磨砂 ([9fdde12](https://github.com/jjdufu/mazbri/commit/9fdde12e57061a152a19878a15f66aceac6384cd))
+
+
+### Bug Fixes
+
+* **ops,web:** 修复静默自动刷新中止前台请求导致 loading 卡死的竞态 ([e3d33a5](https://github.com/jjdufu/mazbri/commit/e3d33a5fa30e175ceabd5316f6131783c243ddec))
+* **ops,web:** 恢复图表划选缩放模式并将全站自动刷新默认置为关闭 ([ac3d134](https://github.com/jjdufu/mazbri/commit/ac3d13433811866b81f022a8129867a2cd505374))
+* **ui:** 修复 Tailwind v4 缺少 class-based dark 变体导致系统暗色反色泄漏，并压缩工作台接口 Tab 高度至 30px ([eaba73f](https://github.com/jjdufu/mazbri/commit/eaba73f808d89d87fb4e449f1fb31465848555f0))
+* **ui:** 修复亮色白瓷按钮 Hover 背景反馈与 Tailwind 级联覆盖问题 ([d35243f](https://github.com/jjdufu/mazbri/commit/d35243fcad62faccce86dbed3526cb15278aad70))
+* **web:** 平衡工作台编辑区留白与表单分档宽度，消除贴边与宽屏过分拉伸 ([7347b3a](https://github.com/jjdufu/mazbri/commit/7347b3a3427feffb0ba5569ba003914eff935a7e))
+* **web:** 恢复工作台编辑区全宽对称满铺并去除多余左侧缩进与右限宽 ([22be48c](https://github.com/jjdufu/mazbri/commit/22be48cb9ca231771edc39897a53f8433a1ec3bd))
+* **web:** 统一全站下拉/上拉菜单与补全浮层的宽度贴合及防错位定位 ([1515186](https://github.com/jjdufu/mazbri/commit/1515186df3db4024856dc7b3eed9980bf0637f6d))
+* **workbench:** 彻底移除左右分屏并固定上下分屏，批量编辑升级带行号编辑器且保留空白多行 ([204101c](https://github.com/jjdufu/mazbri/commit/204101c9fb00c77d43bd49f2e2abc813437dc53e))
+* **workbench:** 拖拽手柄改为单行隐藏、多行常显半透明 ([a7e90e2](https://github.com/jjdufu/mazbri/commit/a7e90e2372764da1731e782f4c9c5290177b87d5))
+* **workbench:** 接口标签栏升级浏览器式渐进压缩、固定新建按钮并彻底移除横向滚动条 ([1947807](https://github.com/jjdufu/mazbri/commit/194780748f2c69a11baf8c6a3ea9a9ea51eb951e))
+
 ## [0.7.21](https://github.com/jjdufu/mazbri/compare/v0.7.20...v0.7.21) (2026-12-11)
 
 
