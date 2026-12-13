@@ -49,7 +49,7 @@ export function RefreshButton({
         aria-label={label}
         data-testid={testId}
         className={cn(
-          "border border-control-border bg-control-bg shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-none hover:bg-control-hover hover:border-border-hover",
+          "bg-muted/85 hover:bg-active-bg dark:bg-white/[0.075] dark:hover:bg-white/[0.13]",
           className,
         )}
         {...props}

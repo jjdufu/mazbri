@@ -268,10 +268,10 @@ function NumberTagInput({
                 disabled={disabled}
                 onClick={() => togglePreset(code)}
                 className={cn(
-                  "h-6 rounded-md border px-2 font-mono-tech text-[11px] transition-colors disabled:opacity-45 cursor-pointer",
+                  "h-6 rounded-md px-2 font-mono-tech text-[11px] transition-colors disabled:opacity-45 cursor-pointer",
                   active
-                    ? "border-primary/50 bg-primary-soft text-primary font-semibold"
-                    : "border-border bg-muted/40 text-muted-foreground hover:bg-hover-bg hover:text-foreground",
+                    ? "bg-xblue-soft text-xblue font-semibold"
+                    : "bg-muted/80 dark:bg-white/[0.07] text-muted-foreground hover:bg-active-bg dark:hover:bg-white/[0.13] hover:text-foreground",
                 )}
               >
                 {code}
@@ -937,7 +937,7 @@ export function WorkbenchAuthPane({
               <WorkbenchFieldSection
                 title={t("upstreamConnector.authTokenReqSection")}
                 actions={
-                  <div className="inline-flex items-center rounded-md border border-control-border bg-muted/40 p-0.5">
+                  <div className="inline-flex items-center rounded-md bg-muted/80 dark:bg-white/[0.06] p-0.5">
                     {(
                       [
                         { id: "basic", label: t("upstreamConnector.authSubTabBasic") },

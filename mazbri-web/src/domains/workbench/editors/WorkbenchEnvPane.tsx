@@ -107,10 +107,10 @@ export function WorkbenchEnvPane() {
               type="button"
               onClick={() => state.setActiveEnv(null)}
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
                 !envState.activeEnvId
-                  ? "border-primary/50 bg-primary-soft text-primary"
-                  : "border-control-border bg-control-bg text-foreground hover:bg-hover-bg",
+                  ? "bg-xblue-soft text-xblue"
+                  : "bg-muted/85 dark:bg-white/[0.075] text-foreground hover:bg-active-bg dark:hover:bg-white/[0.13]",
               )}
             >
               {!envState.activeEnvId && <Check className="h-3 w-3" />}
@@ -128,10 +128,10 @@ export function WorkbenchEnvPane() {
                   type="button"
                   onClick={() => state.setActiveEnv(env.id)}
                   className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                    "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
                     isActive
-                      ? "border-primary/50 bg-primary-soft text-primary"
-                      : "border-control-border bg-control-bg text-foreground hover:bg-hover-bg",
+                      ? "bg-xblue-soft text-xblue"
+                      : "bg-muted/85 dark:bg-white/[0.075] text-foreground hover:bg-active-bg dark:hover:bg-white/[0.13]",
                   )}
                 >
                   {isActive && <Check className="h-3 w-3" />}
