@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.24](https://github.com/jjdufu/mazbri/compare/v0.7.23...v0.7.24) (2026-12-13)
+
+
+### Bug Fixes
+
+* **core,gateway,tls:** 显式提升全服务 TCP listen backlog 根治冷启动 SYN 队列溢出 ([5106cf3](https://github.com/jjdufu/mazbri/commit/5106cf30b5b8d1713902b358991ad2a5e691e0c6))
+
 ## [0.7.23](https://github.com/jjdufu/mazbri/compare/v0.7.22...v0.7.23) (2026-12-13)
 
 
