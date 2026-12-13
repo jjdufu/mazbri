@@ -49,7 +49,7 @@ export function RefreshButton({
         aria-label={label}
         data-testid={testId}
         className={cn(
-          "bg-btn-tonal hover:bg-btn-tonal-hover enabled:active:bg-btn-tonal-active",
+          "mazbri-btn-tonal",
           className,
         )}
         {...props}

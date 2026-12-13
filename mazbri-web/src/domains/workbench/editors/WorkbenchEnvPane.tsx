@@ -110,7 +110,7 @@ export function WorkbenchEnvPane() {
                 "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
                 !envState.activeEnvId
                   ? "bg-xblue-soft text-xblue"
-                  : "bg-btn-tonal text-foreground hover:bg-btn-tonal-hover active:bg-btn-tonal-active",
+                  : "mazbri-btn-tonal text-foreground",
               )}
             >
               {!envState.activeEnvId && <Check className="h-3 w-3" />}
@@ -131,7 +131,7 @@ export function WorkbenchEnvPane() {
                     "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
                     isActive
                       ? "bg-xblue-soft text-xblue"
-                      : "bg-btn-tonal text-foreground hover:bg-btn-tonal-hover active:bg-btn-tonal-active",
+                      : "mazbri-btn-tonal text-foreground",
                   )}
                 >
                   {isActive && <Check className="h-3 w-3" />}

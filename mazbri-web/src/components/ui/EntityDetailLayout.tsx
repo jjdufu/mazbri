@@ -81,7 +81,7 @@ export function EntityDetailLayout<K extends string = string>({
                 onClick={onBack}
                 aria-label={resolvedBackLabel}
                 title={resolvedBackLabel}
-                className="h-7 w-7 shrink-0 bg-btn-tonal hover:bg-btn-tonal-hover enabled:active:bg-btn-tonal-active"
+                className="h-7 w-7 shrink-0 mazbri-btn-tonal"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
               </IconButton>

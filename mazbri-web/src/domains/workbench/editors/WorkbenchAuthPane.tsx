@@ -271,7 +271,7 @@ function NumberTagInput({
                   "h-6 rounded-md px-2 font-mono-tech text-[11px] transition-colors disabled:opacity-45 cursor-pointer",
                   active
                     ? "bg-xblue-soft text-xblue font-semibold"
-                    : "bg-btn-tonal text-foreground/80 hover:bg-btn-tonal-hover hover:text-foreground",
+                    : "mazbri-btn-tonal text-foreground/80 hover:text-foreground",
                 )}
               >
                 {code}
@@ -937,7 +937,7 @@ export function WorkbenchAuthPane({
               <WorkbenchFieldSection
                 title={t("upstreamConnector.authTokenReqSection")}
                 actions={
-                  <div className="inline-flex items-center rounded-md bg-btn-tonal p-0.5">
+                  <div className="inline-flex items-center rounded-md bg-slate-900/[0.045] dark:bg-white/[0.06] p-0.5">
                     {(
                       [
                         { id: "basic", label: t("upstreamConnector.authSubTabBasic") },

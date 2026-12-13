@@ -159,7 +159,7 @@ export function WorkbenchCapturesEditor({
                   title={
                     trimmedName ? `{{captures.${trimmedName}}}` : undefined
                   }
-                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md bg-btn-tonal px-2.5 text-xs text-foreground/85 transition-colors hover:bg-btn-tonal-hover active:bg-btn-tonal-active hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md mazbri-btn-tonal px-2.5 text-xs text-foreground/85 transition-[background-color,color,box-shadow] hover:text-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
                 >
                   {isCopied ? (
                     <Check className="h-3 w-3 text-success-fg" />
