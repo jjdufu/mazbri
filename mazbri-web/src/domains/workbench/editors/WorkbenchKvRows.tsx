@@ -370,12 +370,10 @@ export function WorkbenchKvRows({
     return !row.value.trim();
   };
 
+  const canReorder = !disabled && rows.length > 1;
+
   const handleDrop = (targetIdx: number) => {
-    if (dragIdx === null || dragIdx === targetIdx) {
-      setDragIdx(null);
-      return;
-    }
-    if (targetIdx === rows.length - 1 && isKvBlank(rows[targetIdx]!)) {
+    if (!canReorder || dragIdx === null || dragIdx === targetIdx) {
       setDragIdx(null);
       return;
     }
@@ -474,38 +472,41 @@ export function WorkbenchKvRows({
       ) : !folded && tableVisible ? (
         <div className="w-full space-y-2">
           {rows.map((row, idx) => {
-            const isTail = idx === rows.length - 1;
             const isOff = row.enabled === false;
             const isInvalid = isRowRequiredInvalid(row);
             return (
               <div
                 key={row.uid || idx}
-                draggable={!disabled && !isTail && !isKvBlank(row)}
+                draggable={canReorder}
                 onDragStart={() => setDragIdx(idx)}
                 onDragOver={(e) => {
-                  if (!disabled && !isTail) e.preventDefault();
+                  if (canReorder) e.preventDefault();
                 }}
                 onDrop={() => handleDrop(idx)}
                 onDragEnd={() => setDragIdx(null)}
                 className={cn(
                   "group grid items-center gap-2 rounded-md transition-colors",
-                  isKeys
-                    ? "grid-cols-[18px_minmax(0,1fr)_28px_28px]"
-                    : "grid-cols-[18px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_28px_28px]",
+                  canReorder
+                    ? isKeys
+                      ? "grid-cols-[18px_minmax(0,1fr)_28px_28px]"
+                      : "grid-cols-[18px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_28px_28px]"
+                    : isKeys
+                      ? "grid-cols-[minmax(0,1fr)_28px_28px]"
+                      : "grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_28px_28px]",
                   isInvalid && "bg-danger-fg/6",
                   dragIdx === idx && "opacity-60",
                 )}
               >
-                <div className="flex items-center justify-center">
-                  {!isTail && !isKvBlank(row) && !disabled ? (
+                {canReorder && (
+                  <div className="flex items-center justify-center">
                     <span
                       title={t("upstreamConnector.kvDrag")}
                       className="inline-flex h-6 w-4 items-center justify-center text-muted-foreground opacity-50 group-hover:opacity-100 group-hover:text-foreground cursor-grab active:cursor-grabbing transition-[opacity,color]"
                     >
                       <GripVertical className="h-3.5 w-3.5" />
                     </span>
-                  ) : null}
-                </div>
+                  </div>
+                )}
 
                 <div
                   className={cn(

@@ -54,8 +54,7 @@ export function WorkbenchAssertEditor({
     [],
   );
 
-  const isTail = (idx: number) =>
-    idx === assertions.length - 1 && !(assertions[idx]?.type || "").trim();
+  const canReorder = !disabled && assertions.length > 1;
 
   const patchRow = (idx: number, patch: Partial<AssertionSpec>) => {
     const next = assertions.map((row, i) =>
@@ -77,7 +76,7 @@ export function WorkbenchAssertEditor({
   };
 
   const handleDrop = (targetIdx: number) => {
-    if (dragIdx === null || dragIdx === targetIdx || isTail(targetIdx)) {
+    if (!canReorder || dragIdx === null || dragIdx === targetIdx) {
       setDragIdx(null);
       return;
     }
@@ -128,33 +127,35 @@ export function WorkbenchAssertEditor({
       {assertions.length > 0 && (
         <div className="w-full space-y-2">
           {assertions.map((a, idx) => {
-            const tail = isTail(idx);
             const rowKey = a.uid || `assert-${idx}`;
             return (
               <div
                 key={rowKey}
-                draggable={!disabled && !tail}
+                draggable={canReorder}
                 onDragStart={() => setDragIdx(idx)}
                 onDragOver={(e) => {
-                  if (!disabled && !tail) e.preventDefault();
+                  if (canReorder) e.preventDefault();
                 }}
                 onDrop={() => handleDrop(idx)}
                 onDragEnd={() => setDragIdx(null)}
                 className={cn(
-                  "group grid grid-cols-[18px_minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 rounded-md transition-colors",
+                  "group grid items-center gap-2 rounded-md transition-colors",
+                  canReorder
+                    ? "grid-cols-[18px_minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px]"
+                    : "grid-cols-[minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px]",
                   dragIdx === idx && "opacity-60",
                 )}
               >
-                <div className="flex items-center justify-center">
-                  {!tail && !disabled ? (
+                {canReorder && (
+                  <div className="flex items-center justify-center">
                     <span
                       title={t("upstreamConnector.kvDrag")}
                       className="inline-flex h-6 w-4 items-center justify-center text-muted-foreground opacity-50 group-hover:opacity-100 group-hover:text-foreground cursor-grab active:cursor-grabbing transition-[opacity,color]"
                     >
                       <GripVertical className="h-3.5 w-3.5" />
                     </span>
-                  ) : null}
-                </div>
+                  </div>
+                )}
 
                 <Select
                   value={a.type || ""}
