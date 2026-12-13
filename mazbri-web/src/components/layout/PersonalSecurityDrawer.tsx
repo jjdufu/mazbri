@@ -780,7 +780,7 @@ export function PersonalSecurityDrawer() {
         onClose={() => {
           if (!actionLoading) setBindModalOpen(false);
         }}
-        size="sm"
+        size="xs"
         closeOnBackdrop={false}
         testId="mfa-bind-password-modal"
         title={

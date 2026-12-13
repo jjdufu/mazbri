@@ -37,7 +37,7 @@ function ExceptionView({ code, messageKey }: ExceptionViewProps) {
       data-testid={`exception-page-${code}`}
       className="min-h-screen w-full flex items-center justify-center mazbri-auth-stage p-6"
     >
-      <Card className="relative z-10 w-full max-w-md rounded-2xl p-8 text-center space-y-5 mazbri-glass-card">
+      <Card className="relative z-10 w-full max-w-[360px] rounded-2xl p-6 text-center space-y-4 mazbri-glass-card">
         <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-full bg-xblue-soft text-xblue">
           <Icon className="h-6 w-6" />
         </div>

@@ -168,7 +168,7 @@ export function AuthorizationConfigModal({
         onClose={onClose}
         onSubmit={handleSave}
         title={title}
-        size="sm"
+        size="xs"
         submitLabel={t("common.actions.save")}
         cancelLabel={t("common.cancel")}
         submitting={saving}
@@ -232,7 +232,7 @@ export function AuthorizationConfigModal({
             <span>{t("authorization.config.conflictTitle")}</span>
           </span>
         }
-        size="sm"
+        size="xs"
         footer={
           <Button
             type="button"

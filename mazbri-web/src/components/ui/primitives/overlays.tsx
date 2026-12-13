@@ -63,9 +63,16 @@ function useScrollEdges(open: boolean) {
   return { ref, edges, onScroll: update };
 }
 
-const OVERLAY_SIZE_CLASSES = {
-  sm: "max-w-[480px]",
-  md: "max-w-[600px]",
+const MODAL_SIZE_CLASSES = {
+  xs: "max-w-[380px]",
+  sm: "max-w-[440px]",
+  md: "max-w-[560px]",
+  lg: "max-w-[740px]",
+} as const;
+
+const DRAWER_SIZE_CLASSES = {
+  sm: "max-w-[460px]",
+  md: "max-w-[580px]",
   lg: "max-w-[760px]",
 } as const;
 
@@ -87,7 +94,7 @@ export function Modal({
   subtitle?: React.ReactNode;
   footer?: React.ReactNode;
   children: React.ReactNode;
-  size?: "sm" | "md" | "lg";
+  size?: "xs" | "sm" | "md" | "lg";
   closeOnBackdrop?: boolean;
   testId?: string;
   closeTestId?: string;
@@ -111,7 +118,7 @@ export function Modal({
       <Card
         className={cn(
           "w-full max-h-[88vh] rounded-lg flex flex-col overflow-hidden mazbri-glass-dialog mazbri-modal-enter",
-          OVERLAY_SIZE_CLASSES[size],
+          MODAL_SIZE_CLASSES[size],
         )}
       >
         <div
@@ -208,7 +215,7 @@ export function Drawer({
       <div
         className={cn(
           "w-full h-full mazbri-glass-dialog mazbri-drawer-enter text-card-foreground border-l flex flex-col",
-          OVERLAY_SIZE_CLASSES[size],
+          DRAWER_SIZE_CLASSES[size],
         )}
       >
         <div
@@ -709,7 +716,7 @@ export function ConfirmDialog({
     <Modal
       open={open}
       onClose={onClose}
-      size="sm"
+      size="xs"
       title={
         <>
           <AlertTriangle

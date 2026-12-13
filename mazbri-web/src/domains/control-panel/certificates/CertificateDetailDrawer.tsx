@@ -872,7 +872,7 @@ export function CertificateDetailDrawer({
         onClose={() => setRenewModalOpen(false)}
         onSubmit={handleConfirmRenew}
         title={t("certificate.messages.renewPromptTitle")}
-        size="sm"
+        size="xs"
         submitLabel={t("certificate.messages.confirmRenew")}
         cancelLabel={t("common.cancel")}
         submitting={renewing}

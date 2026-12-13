@@ -399,7 +399,7 @@ export function TenantDetailPage() {
         onClose={() => setEditOpen(false)}
         onSubmit={handleSaveBasic}
         title={t("tenant.detail.basicInfo.editTitle")}
-        size="sm"
+        size="md"
         submitting={savingBasic}
         testId="tenant-basic-edit-modal"
       >

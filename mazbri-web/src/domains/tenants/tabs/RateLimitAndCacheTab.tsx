@@ -1161,7 +1161,7 @@ export function RateLimitAndCacheTab({
         open={guideDrawerOpen}
         onClose={() => setGuideDrawerOpen(false)}
         title={t("rateLimit.reasons.title")}
-        size="md"
+        size="sm"
       >
         <div className="divide-y divide-border-subtle/70">
           {RATE_LIMIT_REASON_GUIDE.map((item) => {
@@ -1213,7 +1213,7 @@ export function RateLimitAndCacheTab({
             <span>{t("common.conflict.title")}</span>
           </span>
         }
-        size="sm"
+        size="xs"
         footer={
           <Button
             type="button"

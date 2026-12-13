@@ -61,7 +61,7 @@ export interface FormModalProps {
   onSubmit: (e: React.FormEvent<HTMLFormElement>) => void | Promise<void>;
   title: React.ReactNode;
   subtitle?: React.ReactNode;
-  size?: "sm" | "md" | "lg";
+  size?: "xs" | "sm" | "md" | "lg";
   submitLabel?: React.ReactNode;
   cancelLabel?: React.ReactNode;
   submitting?: boolean;

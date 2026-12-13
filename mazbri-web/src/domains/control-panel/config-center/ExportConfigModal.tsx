@@ -100,7 +100,7 @@ export function ExportConfigModal({
       onClose={onClose}
       onSubmit={handleSubmit}
       title={t("configCenter.exportDialog.title")}
-      size="sm"
+      size="xs"
       submitLabel={t("configCenter.exportDialog.confirm")}
       cancelLabel={t("common.cancel")}
       submitting={exporting}

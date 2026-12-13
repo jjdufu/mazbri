@@ -123,7 +123,7 @@ export function UserResetPasswordModal({
       onSubmit={handleSubmit}
       title={t("userManagement.resetPasswordDialog.title")}
       subtitle={admin?.username}
-      size="sm"
+      size="xs"
       submitLabel={t("common.confirm")}
       cancelLabel={t("common.cancel")}
       submitting={submitting}

@@ -16,7 +16,7 @@ import {
   Badge,
   Button,
   CopyIconButton,
-  Drawer,
+  Modal,
   FormDrawer,
   FormField,
   SwitchGrid,
@@ -181,11 +181,11 @@ function WorkbenchPublishDrawerBody() {
 
   if (result) {
     return (
-      <Drawer
+      <Modal
         open
         onClose={closeDrawer}
         title={t("upstreamConnector.publish")}
-        size="lg"
+        size="md"
         footer={
           <Button type="button" variant="primary" onClick={closeDrawer}>
             {t("common.actions.close")}
@@ -270,7 +270,7 @@ function WorkbenchPublishDrawerBody() {
             </div>
           )}
         </div>
-      </Drawer>
+      </Modal>
     );
   }
 

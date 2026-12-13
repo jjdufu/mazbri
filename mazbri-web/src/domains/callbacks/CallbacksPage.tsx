@@ -24,7 +24,7 @@ import {
   CopyableText,
   DataTablePage,
   DetailKeyValueGrid,
-  Drawer,
+  Modal,
   ListQueryBar,
   TableRowActions,
   StatusBadge,
@@ -881,7 +881,7 @@ export function CallbacksPage() {
         loading={Boolean(retryTarget && retryingId === retryTarget.id)}
       />
 
-      <Drawer
+      <Modal
         open={Boolean(detailDelivery)}
         onClose={() => setDetailDelivery(null)}
         title={t("callbacks.tabs.deliveries")}
@@ -973,7 +973,7 @@ export function CallbacksPage() {
             ]}
           />
         )}
-      </Drawer>
+      </Modal>
     </div>
   );
 }

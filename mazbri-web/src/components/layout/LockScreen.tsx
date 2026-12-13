@@ -87,7 +87,7 @@ export function LockScreen() {
       />
       <Card
         className={cn(
-          "relative z-10 w-full max-w-[480px] rounded-lg p-6 space-y-5 mazbri-glass-card",
+          "relative z-10 w-full max-w-[356px] rounded-xl p-6 space-y-4 mazbri-glass-card",
           shaking && "animate-mazbri-shake",
         )}
       >
@@ -102,7 +102,7 @@ export function LockScreen() {
 
         <form
           onSubmit={(e) => void handleUnlockSubmit(e)}
-          className="space-y-4"
+          className="space-y-3.5"
         >
           <input
             type="text"

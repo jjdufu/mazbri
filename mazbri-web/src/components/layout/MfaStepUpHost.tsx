@@ -127,7 +127,7 @@ export function MfaStepUpHost() {
       <Modal
         open={view.visible}
         onClose={handleCancel}
-        size="sm"
+        size="xs"
         closeOnBackdrop={false}
         testId="mfa-step-up-modal"
         title={

@@ -426,7 +426,7 @@ export function CredentialsAndSecurityTab({
         onClose={() => setCreateKeyOpen(false)}
         onSubmit={handleCreateKey}
         title={t("tenant.apiKey.createTitle")}
-        size="sm"
+        size="xs"
         submitLabel={t("common.confirm")}
         submitting={creatingKey}
         testId="tenant-create-apikey-modal"

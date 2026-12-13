@@ -768,7 +768,7 @@ export function ProductDetailPage() {
         onClose={() => setEditOpen(false)}
         onSubmit={handleSaveEdit}
         title={t("product.detail.editTitle")}
-        size="sm"
+        size="md"
         submitLabel={t("common.actions.save")}
         cancelLabel={t("common.cancel")}
         submitting={saving}

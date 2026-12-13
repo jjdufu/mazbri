@@ -982,7 +982,6 @@ export function UsageReconciliationPanel({
         }
       />
 
-      {/* P0 A-13 Fix: Reconciliation Policy Settings Modal (size="md" 600px, label-top FormFields, non-wrapping units & switch rows) */}
       <FormModal
         open={policyOpen}
         onClose={() => setPolicyOpen(false)}
@@ -993,7 +992,7 @@ export function UsageReconciliationPanel({
             <InfoHint content={settingsSummaryLine} />
           </>
         }
-        size="sm"
+        size="md"
         submitLabel={t("common.save")}
         submitting={policySaving}
         submitDisabled={settingsLoadError || settingsLoading}
@@ -1154,7 +1153,7 @@ export function UsageReconciliationPanel({
         onClose={() => setRunOpen(false)}
         onSubmit={handleRunAudit}
         title={t("billing.reconciliation.runAudit")}
-        size="sm"
+        size="xs"
         submitLabel={t("billing.reconciliation.runAudit")}
         submitting={runLoading}
         testId="reconcile-run-modal"
@@ -1184,7 +1183,7 @@ export function UsageReconciliationPanel({
             ? t("billing.reconciliation.resolveTitle")
             : t("billing.reconciliation.acknowledgeTitle")
         }
-        size="sm"
+        size="xs"
         submitLabel={t("common.confirm")}
         submitting={resolveLoading}
       >
