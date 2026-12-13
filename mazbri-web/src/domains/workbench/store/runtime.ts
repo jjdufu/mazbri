@@ -161,10 +161,7 @@ export function persistIdeLayout(
       LAYOUT_STORAGE_KEY,
       JSON.stringify({
         ...existing,
-        sidebarPanel:
-          state.activeSidebarPanel === "env"
-            ? "endpoints"
-            : state.activeSidebarPanel,
+        sidebarPanel: state.activeSidebarPanel,
         sidebarCollapsed: state.sidebarCollapsed,
         responseCollapsed: state.responseCollapsed,
         responseSplitDir: state.responseSplitDir,
@@ -201,7 +198,6 @@ export function createInitialState(): WorkbenchState {
     sidebarCollapsed: layout.sidebarCollapsed,
     responseCollapsed: layout.responseCollapsed,
     responseSplitDir: layout.responseSplitDir,
-    envDrawerOpen: false,
 
     draft: null,
     recentDrafts: [],
@@ -244,8 +240,6 @@ export function createInitialState(): WorkbenchState {
     publishing: false,
     showImport: false,
     showPublish: false,
-    showCommands: false,
-    showShortcuts: false,
     importTab: "curl",
     importMode: "merge",
     importCurlText: "",

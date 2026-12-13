@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Upload, Wand2 } from "lucide-react";
+import { Minimize2, Plus, Upload, Wand2 } from "lucide-react";
 import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 import {
   Button,
+  CopyIconButton,
   InfoHint,
   Input,
   Select,
@@ -12,7 +13,6 @@ import {
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { useT } from "@/locales";
 import {
-  WRAP_OPTIONS,
   MAX_MULTIPART_PARTS,
   adapterBodyKind,
   bodyAsFormRows,
@@ -50,6 +50,7 @@ export interface WorkbenchBodyPaneProps {
   onUpdateEndpoint: (
     updater: (ep: ConnectorEndpoint) => ConnectorEndpoint,
   ) => void;
+  onBodyEncodingChange: (encoding: string) => void;
   onChangeGqlVarRows: (rows: KvRow[]) => void;
   onUploadArtifact: (file: File) => void;
 }
@@ -120,6 +121,7 @@ export function WorkbenchBodyPane({
   disabled = false,
   maskPreview = false,
   onUpdateEndpoint,
+  onBodyEncodingChange,
   onChangeGqlVarRows,
   onUploadArtifact,
 }: WorkbenchBodyPaneProps) {
@@ -186,32 +188,41 @@ export function WorkbenchBodyPane({
     );
   }, [adapterKind, endpoint.soap]);
 
-  const contentTypeOptions: SelectOptionItem[] = useMemo(
-    () => [
-      {
-        value: "none",
-        label: t("upstreamConnector.bodyTypeNone"),
-        text: t("upstreamConnector.bodyTypeNone"),
-      },
-      {
-        value: "json",
-        label: t("upstreamConnector.bodyTypeJson"),
-        text: t("upstreamConnector.bodyTypeJson"),
-      },
-    ],
-    [t],
-  );
+  const isHttpJsonAdapter = (endpoint.adapter || "http_json") === "http_json";
+  const bodyMode: "none" | "json" | "form" | "multipart" =
+    contentType === "none"
+      ? "none"
+      : isHttpJsonAdapter && encoding === "form"
+        ? "form"
+        : isHttpJsonAdapter && encoding === "multipart"
+          ? "multipart"
+          : "json";
 
-  const wrapOptions: SelectOptionItem[] = useMemo(
-    () =>
-      WRAP_OPTIONS.map((w) => {
-        const key = `upstreamConnector.wrapNames.${w}`;
-        const label = t(key);
-        const text = label === key ? w : label;
-        return { value: w, label: text, text };
-      }),
-    [t],
-  );
+  const bodyModeOptions = useMemo(() => {
+    const base: Array<{ value: "none" | "json" | "form" | "multipart"; label: string }> = [
+      { value: "none", label: t("upstreamConnector.bodyTypeNone") },
+      { value: "json", label: t("upstreamConnector.bodyTypeJson") },
+    ];
+    if (isHttpJsonAdapter) {
+      base.push(
+        { value: "form", label: t("upstreamConnector.egressEncodingForm") },
+        { value: "multipart", label: t("upstreamConnector.egressEncodingMultipart") },
+      );
+    }
+    return base;
+  }, [isHttpJsonAdapter, t]);
+
+  const jsonStatus = useMemo(() => {
+    if (bodyMode !== "json" || isSoapXmlBody) return "idle" as const;
+    const trimmed = editorText.trim();
+    if (!trimmed) return "empty" as const;
+    try {
+      JSON.parse(trimmed);
+      return "valid" as const;
+    } catch {
+      return "invalid" as const;
+    }
+  }, [bodyMode, isSoapXmlBody, editorText]);
 
   const wsAuthInOptions: SelectOptionItem[] = useMemo(
     () => [
@@ -239,18 +250,31 @@ export function WorkbenchBodyPane({
     [t],
   );
 
-  const handleContentTypeChange = (value: string) => {
-    const nextKind: BodyContentType = value === "none" ? "none" : "json";
+  const handleBodyModeChange = (next: "none" | "json" | "form" | "multipart") => {
+    const nextKind: BodyContentType = next === "none" ? "none" : "json";
     let coerceOk = true;
     onUpdateEndpoint((ep) => {
-      const next = { ...ep };
-      setTenantBodyKind(next, nextKind);
+      const cloned = { ...ep };
+      setTenantBodyKind(cloned, nextKind);
       if (nextKind === "json") {
-        coerceOk = coerceEndpointJsonBody(next);
+        coerceOk = coerceEndpointJsonBody(cloned);
       }
-      return next;
+      return cloned;
     });
+    if (isHttpJsonAdapter) {
+      onBodyEncodingChange(next);
+    }
     setJsonCoerceFailed(nextKind === "json" ? !coerceOk : false);
+  };
+
+  const handleMinifyJson = () => {
+    if (disabled || isSoapXmlBody) return;
+    try {
+      const minified = JSON.stringify(JSON.parse(editorText));
+      handleEditorChange(minified);
+    } catch {
+      // keep user text intact on syntax error
+    }
   };
 
   const handleEditorChange = (nextText: string) => {
@@ -345,69 +369,96 @@ export function WorkbenchBodyPane({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2.5">
-      <WorkbenchFieldRow
-        label={t("upstreamConnector.bodyContentType")}
-        fullWidth
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Select
-            value={contentType}
-            options={contentTypeOptions}
-            disabled={disabled}
-            aria-label={t("upstreamConnector.bodyContentType")}
-            onChange={(e) => handleContentTypeChange(e.target.value)}
-            className="w-full max-w-xs"
-          />
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div
+          role="radiogroup"
+          aria-label={t("upstreamConnector.bodyContentType")}
+          className="inline-flex items-center rounded-md border border-control-border bg-muted/40 p-0.5"
+        >
+          {bodyModeOptions.map((opt) => {
+            const active = bodyMode === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                disabled={disabled}
+                onClick={() => handleBodyModeChange(opt.value)}
+                className={cn(
+                  "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50",
+                  active
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
 
-          {isMultipartEncoding ? (
-            <div className="flex items-center gap-2">
-              <div className="inline-flex items-center rounded-md border border-control-border bg-muted/45 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setMultipartView("parts")}
-                  className={cn(
-                    "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
-                    multipartView === "parts"
-                      ? "bg-card text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {t("upstreamConnector.multipartViewTable")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMultipartView("json")}
-                  className={cn(
-                    "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
-                    multipartView === "json"
-                      ? "bg-card text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {t("upstreamConnector.multipartViewJson")}
-                </button>
-              </div>
-              {multipartView === "parts" && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={
-                    disabled ||
-                    (Array.isArray(endpoint.multipart_parts) &&
-                      endpoint.multipart_parts.length >= MAX_MULTIPART_PARTS)
-                  }
-                  onClick={handleAddMultipartPart}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {t("upstreamConnector.multipartAddPart")}
-                </Button>
-              )}
+        {isMultipartEncoding ? (
+          <div className="flex items-center gap-2">
+            <div className="inline-flex items-center rounded-md border border-control-border bg-muted/45 p-0.5">
+              <button
+                type="button"
+                onClick={() => setMultipartView("parts")}
+                className={cn(
+                  "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                  multipartView === "parts"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t("upstreamConnector.multipartViewTable")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMultipartView("json")}
+                className={cn(
+                  "h-7 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                  multipartView === "json"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t("upstreamConnector.multipartViewJson")}
+              </button>
             </div>
-          ) : (
-            contentType === "json" &&
-            !isFormEncoding &&
-            !isSoapXmlBody && (
+            {multipartView === "parts" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={
+                  disabled ||
+                  (Array.isArray(endpoint.multipart_parts) &&
+                    endpoint.multipart_parts.length >= MAX_MULTIPART_PARTS)
+                }
+                onClick={handleAddMultipartPart}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("upstreamConnector.multipartAddPart")}
+              </Button>
+            )}
+          </div>
+        ) : (
+          bodyMode === "json" &&
+          !isSoapXmlBody && (
+            <div className="flex items-center gap-1.5">
+              {jsonStatus === "valid" && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-success-fg/10 px-2 py-0.5 text-[11px] font-medium text-success-fg">
+                  <span className="h-1.5 w-1.5 rounded-full bg-success-fg" />
+                  {t("upstreamConnector.jsonValid")}
+                </span>
+              )}
+              {jsonStatus === "invalid" && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-danger-fg/10 px-2 py-0.5 text-[11px] font-medium text-danger-fg">
+                  <span className="h-1.5 w-1.5 rounded-full bg-danger-fg" />
+                  {t("upstreamConnector.jsonInvalid")}
+                </span>
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -418,10 +469,25 @@ export function WorkbenchBodyPane({
                 <Wand2 className="h-3.5 w-3.5" />
                 {t("supplier.jsonTemplate.formatJson")}
               </Button>
-            )
-          )}
-        </div>
-      </WorkbenchFieldRow>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={disabled || !editorText.trim()}
+                onClick={handleMinifyJson}
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+                {t("upstreamConnector.minifyJson")}
+              </Button>
+              <CopyIconButton
+                value={editorText}
+                tooltip={t("common.actions.copy")}
+                side="bottom"
+              />
+            </div>
+          )
+        )}
+      </div>
 
       {contentType === "none" ? (
         <div className="flex min-h-[120px] flex-1 items-center justify-center py-8 text-center text-xs text-muted-foreground">
@@ -440,7 +506,7 @@ export function WorkbenchBodyPane({
               rows={formRows}
               onChange={handleFormRowsChange}
               title={t("upstreamConnector.formBody")}
-              addTitle={t("upstreamConnector.addQuery")}
+              addTitle={t("common.actions.add")}
               clearTitle={t("upstreamConnector.clearKv")}
               env={env}
               disabled={disabled}
@@ -624,51 +690,7 @@ export function WorkbenchBodyPane({
         </WorkbenchFieldSection>
       )}
 
-      {adapterKind === "http_envelope" && (
-        <WorkbenchFieldSection
-          title={t("upstreamConnector.adapterParamsSection")}
-        >
-          <WorkbenchFieldRow label={t("upstreamConnector.operation")}>
-            <Input
-              value={endpoint.operation || ""}
-              disabled={disabled}
-              placeholder={t("upstreamConnector.operationHintEnvelope")}
-              aria-label={t("upstreamConnector.operation")}
-              className="font-mono-tech"
-              onChange={(e) => {
-                const val = e.target.value;
-                onUpdateEndpoint((ep) => ({ ...ep, operation: val }));
-              }}
-            />
-          </WorkbenchFieldRow>
-          <WorkbenchFieldRow label={t("upstreamConnector.wrap")}>
-            <Select
-              value={endpoint.wrap || "method_biz_content"}
-              options={wrapOptions}
-              disabled={disabled}
-              aria-label={t("upstreamConnector.wrap")}
-              className="w-full"
-              onChange={(e) => {
-                const val = e.target.value;
-                onUpdateEndpoint((ep) => ({ ...ep, wrap: val }));
-              }}
-            />
-          </WorkbenchFieldRow>
-          <WorkbenchFieldRow label={t("upstreamConnector.unwrap")}>
-            <Input
-              value={endpoint.unwrap || ""}
-              disabled={disabled}
-              placeholder="$.data"
-              aria-label={t("upstreamConnector.unwrap")}
-              className="font-mono-tech"
-              onChange={(e) => {
-                const val = e.target.value;
-                onUpdateEndpoint((ep) => ({ ...ep, unwrap: val }));
-              }}
-            />
-          </WorkbenchFieldRow>
-        </WorkbenchFieldSection>
-      )}
+
 
       {adapterKind === "jsonrpc" && (
         <WorkbenchFieldSection
@@ -768,19 +790,7 @@ export function WorkbenchBodyPane({
         <WorkbenchFieldSection
           title={t("upstreamConnector.adapterParamsSection")}
         >
-          <WorkbenchFieldRow label={t("upstreamConnector.operation")}>
-            <Input
-              value={endpoint.operation || ""}
-              disabled={disabled}
-              placeholder={t("upstreamConnector.wsOperationHint")}
-              aria-label={t("upstreamConnector.operation")}
-              className="font-mono-tech"
-              onChange={(e) => {
-                const val = e.target.value;
-                onUpdateEndpoint((ep) => ({ ...ep, operation: val }));
-              }}
-            />
-          </WorkbenchFieldRow>
+
           <WorkbenchFieldRow label={t("upstreamConnector.wsPath")}>
             <Input
               value={wsPath}
@@ -798,19 +808,7 @@ export function WorkbenchBodyPane({
               }}
             />
           </WorkbenchFieldRow>
-          <WorkbenchFieldRow label={t("upstreamConnector.wrap")}>
-            <Select
-              value={endpoint.wrap || "none"}
-              options={wrapOptions}
-              disabled={disabled}
-              aria-label={t("upstreamConnector.wrap")}
-              className="w-full"
-              onChange={(e) => {
-                const val = e.target.value;
-                onUpdateEndpoint((ep) => ({ ...ep, wrap: val }));
-              }}
-            />
-          </WorkbenchFieldRow>
+
           <WorkbenchFieldRow
             label={
               <span className="inline-flex items-center gap-1">

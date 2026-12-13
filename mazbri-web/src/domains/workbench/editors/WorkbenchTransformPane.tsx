@@ -4,7 +4,6 @@ import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 import { Button, Input, Select, type SelectOptionItem } from "@/components/ui";
 import { useT } from "@/locales";
 import {
-  EGRESS_ADAPTERS,
   WRAP_OPTIONS,
   resolvedBodyEncoding,
   type KvRow,
@@ -12,8 +11,8 @@ import {
 import { CryptoProfileEditor } from "./CryptoProfileEditor";
 import {
   WorkbenchFieldFull,
-  WorkbenchFieldRow,
   WorkbenchFieldSection,
+  WorkbenchTopField,
 } from "./WorkbenchForm";
 import { WorkbenchKvRows } from "./WorkbenchKvRows";
 
@@ -29,7 +28,6 @@ export interface WorkbenchTransformPaneProps {
   onUpdateEndpoint: (
     updater: (ep: ConnectorEndpoint) => ConnectorEndpoint,
   ) => void;
-  onBodyEncodingChange: (encoding: string) => void;
   onCryptoProfileChange: (value: Record<string, unknown> | null) => void;
   onChangeGqlEnumRows: (rows: KvRow[]) => void;
   onTransformPreview?: () => void;
@@ -45,24 +43,12 @@ export function WorkbenchTransformPane({
   maskPreview = false,
   running = false,
   onUpdateEndpoint,
-  onBodyEncodingChange,
   onCryptoProfileChange,
   onChangeGqlEnumRows,
   onTransformPreview,
 }: WorkbenchTransformPaneProps) {
   const { t } = useT();
   const adapter = endpoint.adapter || "http_json";
-
-  const adapterOptions: SelectOptionItem[] = useMemo(
-    () =>
-      EGRESS_ADAPTERS.map((a) => {
-        const key = `upstreamConnector.adapterNames.${a}`;
-        const label = t(key);
-        const text = label === key ? a : label;
-        return { value: a, label: text, text };
-      }),
-    [t],
-  );
 
   const wrapOptions: SelectOptionItem[] = useMemo(
     () =>
@@ -75,166 +61,123 @@ export function WorkbenchTransformPane({
     [t],
   );
 
-  const encodingOptions: SelectOptionItem[] = useMemo(
-    () => [
-      {
-        value: "json",
-        label: t("upstreamConnector.egressEncodingJson"),
-        text: t("upstreamConnector.egressEncodingJson"),
-      },
-      {
-        value: "form",
-        label: t("upstreamConnector.egressEncodingForm"),
-        text: t("upstreamConnector.egressEncodingForm"),
-      },
-      {
-        value: "multipart",
-        label: t("upstreamConnector.egressEncodingMultipart"),
-        text: t("upstreamConnector.egressEncodingMultipart"),
-      },
-      {
-        value: "none",
-        label: t("upstreamConnector.egressEncodingNone"),
-        text: t("upstreamConnector.egressEncodingNone"),
-      },
-    ],
-    [t],
-  );
-
   const isMultipart =
     adapter === "http_json" && resolvedBodyEncoding(endpoint) === "multipart";
 
+  const showProtocolFields =
+    adapter !== "http_json" ||
+    adapter === "http_json";
+
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="flex w-full max-w-[var(--wb-form-max)] flex-col gap-5">
+      {showProtocolFields && (
+        <WorkbenchFieldSection
+          title={t("upstreamConnector.transformTab")}
+          actions={
+            onTransformPreview ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                loading={running}
+                disabled={disabled || running}
+                onClick={onTransformPreview}
+              >
+                {!running && <Eye className="h-3.5 w-3.5" />}
+                {t("upstreamConnector.transformPreview")}
+              </Button>
+            ) : undefined
+          }
+        >
+          <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+            {adapter !== "http_json" && (
+              <WorkbenchTopField label={t("upstreamConnector.operation")}>
+                <Input
+                  value={endpoint.operation || ""}
+                  disabled={disabled}
+                  placeholder={t("upstreamConnector.operationHint")}
+                  aria-label={t("upstreamConnector.operation")}
+                  className="font-mono-tech"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onUpdateEndpoint((ep) => ({ ...ep, operation: val }));
+                  }}
+                />
+              </WorkbenchTopField>
+            )}
+
+            {(adapter === "http_envelope" || adapter === "ws_unary") && (
+              <WorkbenchTopField label={t("upstreamConnector.wrap")}>
+                <Select
+                  value={endpoint.wrap || "method_biz_content"}
+                  options={wrapOptions}
+                  disabled={disabled}
+                  aria-label={t("upstreamConnector.wrap")}
+                  className="w-full"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onUpdateEndpoint((ep) => ({ ...ep, wrap: val }));
+                  }}
+                />
+              </WorkbenchTopField>
+            )}
+
+            {(adapter === "http_envelope" ||
+              adapter === "http_json" ||
+              adapter === "sign_form") && (
+              <WorkbenchTopField label={t("upstreamConnector.unwrap")}>
+                <Input
+                  value={endpoint.unwrap || ""}
+                  disabled={disabled}
+                  placeholder="$.data"
+                  aria-label={t("upstreamConnector.unwrap")}
+                  className="font-mono-tech"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onUpdateEndpoint((ep) => ({ ...ep, unwrap: val }));
+                  }}
+                />
+              </WorkbenchTopField>
+            )}
+
+            {(adapter === "http_json" || adapter === "http_envelope") && (
+              <WorkbenchTopField label={t("upstreamConnector.egressContentType")}>
+                <Input
+                  value={isMultipart ? "" : endpoint.content_type || ""}
+                  disabled={disabled || isMultipart}
+                  placeholder={
+                    isMultipart
+                      ? "multipart/form-data; boundary=…"
+                      : "application/json"
+                  }
+                  aria-label={t("upstreamConnector.egressContentType")}
+                  className="font-mono-tech"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onUpdateEndpoint((ep) => ({ ...ep, content_type: val }));
+                  }}
+                />
+              </WorkbenchTopField>
+            )}
+          </div>
+        </WorkbenchFieldSection>
+      )}
+
       <WorkbenchFieldSection
-        title={t("upstreamConnector.transformTab")}
-        className="w-full max-w-[var(--wb-form-max)]"
-        actions={
-          onTransformPreview ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              loading={running}
-              disabled={disabled || running}
-              onClick={onTransformPreview}
-            >
-              {!running && <Eye className="h-3.5 w-3.5" />}
-              {t("upstreamConnector.transformPreview")}
-            </Button>
-          ) : undefined
-        }
+        title={t("upstreamConnector.cryptoSection")}
+        divider
       >
-        <WorkbenchFieldRow label={t("upstreamConnector.adapter")}>
-          <Select
-            value={adapter}
-            options={adapterOptions}
-            disabled={disabled}
-            aria-label={t("upstreamConnector.adapter")}
-            className="w-full"
-            onChange={(e) => {
-              const nextAdapter = e.target.value;
-              onUpdateEndpoint((ep) => ({ ...ep, adapter: nextAdapter }));
-            }}
-          />
-        </WorkbenchFieldRow>
-
-        {adapter !== "http_json" && (
-          <WorkbenchFieldRow label={t("upstreamConnector.operation")}>
-            <Input
-              value={endpoint.operation || ""}
-              disabled={disabled}
-              placeholder={t("upstreamConnector.operationHint")}
-              aria-label={t("upstreamConnector.operation")}
-              className="font-mono-tech"
-              onChange={(e) => {
-                const val = e.target.value;
-                onUpdateEndpoint((ep) => ({ ...ep, operation: val }));
-              }}
-            />
-          </WorkbenchFieldRow>
-        )}
-
-        {(adapter === "http_envelope" || adapter === "ws_unary") && (
-          <WorkbenchFieldRow label={t("upstreamConnector.wrap")}>
-            <Select
-              value={endpoint.wrap || "method_biz_content"}
-              options={wrapOptions}
-              disabled={disabled}
-              aria-label={t("upstreamConnector.wrap")}
-              className="w-full"
-              onChange={(e) => {
-                const val = e.target.value;
-                onUpdateEndpoint((ep) => ({ ...ep, wrap: val }));
-              }}
-            />
-          </WorkbenchFieldRow>
-        )}
-
-        {(adapter === "http_envelope" ||
-          adapter === "http_json" ||
-          adapter === "sign_form") && (
-          <WorkbenchFieldRow label={t("upstreamConnector.unwrap")}>
-            <Input
-              value={endpoint.unwrap || ""}
-              disabled={disabled}
-              placeholder="$.data"
-              aria-label={t("upstreamConnector.unwrap")}
-              className="font-mono-tech"
-              onChange={(e) => {
-                const val = e.target.value;
-                onUpdateEndpoint((ep) => ({ ...ep, unwrap: val }));
-              }}
-            />
-          </WorkbenchFieldRow>
-        )}
-
-        {(adapter === "http_json" || adapter === "http_envelope") && (
-          <WorkbenchFieldRow label={t("upstreamConnector.egressContentType")}>
-            <Input
-              value={isMultipart ? "" : endpoint.content_type || ""}
-              disabled={disabled || isMultipart}
-              placeholder={
-                isMultipart
-                  ? "multipart/form-data; boundary=…"
-                  : "application/json"
-              }
-              aria-label={t("upstreamConnector.egressContentType")}
-              className="font-mono-tech"
-              onChange={(e) => {
-                const val = e.target.value;
-                onUpdateEndpoint((ep) => ({ ...ep, content_type: val }));
-              }}
-            />
-          </WorkbenchFieldRow>
-        )}
-
-        {adapter === "http_json" && (
-          <WorkbenchFieldRow label={t("upstreamConnector.egressBodyEncoding")}>
-            <Select
-              value={resolvedBodyEncoding(endpoint)}
-              options={encodingOptions}
-              disabled={disabled}
-              aria-label={t("upstreamConnector.egressBodyEncoding")}
-              className="w-full"
-              onChange={(e) => onBodyEncodingChange(e.target.value)}
-            />
-          </WorkbenchFieldRow>
-        )}
-
-        <WorkbenchFieldRow label={t("upstreamConnector.cryptoSection")} alignTop>
-          <CryptoProfileEditor
-            value={isMultipart ? null : endpoint.crypto}
-            onChange={onCryptoProfileChange}
-            disabled={disabled || isMultipart}
-            canToggleInsecure={isSuperAdmin}
-            credentialKeys={credentialKeys}
-          />
-        </WorkbenchFieldRow>
+        <CryptoProfileEditor
+          value={isMultipart ? null : endpoint.crypto}
+          onChange={onCryptoProfileChange}
+          disabled={disabled || isMultipart}
+          canToggleInsecure={isSuperAdmin}
+          credentialKeys={credentialKeys}
+        />
       </WorkbenchFieldSection>
 
       {adapter === "graphql" && (
-        <WorkbenchFieldFull>
+        <WorkbenchFieldFull className="border-t border-border-subtle/60 pt-4">
           <WorkbenchKvRows
             rows={gqlEnumRows}
             onChange={onChangeGqlEnumRows}

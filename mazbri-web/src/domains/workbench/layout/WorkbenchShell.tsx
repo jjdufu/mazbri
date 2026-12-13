@@ -29,7 +29,6 @@ export interface WorkbenchShellProps {
   gatePanel: React.ReactNode;
   historyPanel: React.ReactNode;
   onBack: () => void;
-  onOpenEnvDrawer: () => void;
 }
 
 export function WorkbenchShell({
@@ -38,25 +37,25 @@ export function WorkbenchShell({
   gatePanel,
   historyPanel,
   onBack,
-  onOpenEnvDrawer,
 }: WorkbenchShellProps) {
   const { t } = useT();
 
   const activeSidebarPanel = useWorkbenchStore((s) => s.activeSidebarPanel);
   const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
   const responseCollapsed = useWorkbenchStore((s) => s.responseCollapsed);
+  const responseSplitDir = useWorkbenchStore((s) => s.responseSplitDir);
   const activeRuntime = useWorkbenchStore(selectActiveRuntime);
 
   const setSidebarPanel = useWorkbenchStore((s) => s.setSidebarPanel);
   const setSidebarCollapsed = useWorkbenchStore((s) => s.setSidebarCollapsed);
 
-  const effectivePanel: Exclude<SidebarPanelId, "env"> =
+  const effectivePanel: SidebarPanelId =
     activeSidebarPanel === "gate" || activeSidebarPanel === "history"
       ? activeSidebarPanel
       : "endpoints";
 
   const railItems: Array<{
-    id: Exclude<SidebarPanelId, "env">;
+    id: SidebarPanelId;
     icon: React.ReactNode;
     label: string;
   }> = [
@@ -77,7 +76,7 @@ export function WorkbenchShell({
     },
   ];
 
-  const handleRailClick = (id: Exclude<SidebarPanelId, "env">) => {
+  const handleRailClick = (id: SidebarPanelId) => {
     setSidebarPanel(id);
     if (sidebarCollapsed) setSidebarCollapsed(false);
   };
@@ -124,9 +123,9 @@ export function WorkbenchShell({
             </div>
           ) : (
             <ResizableWorkspace
-              key={`workbench-inner-v3-${activeRuntime.lastRun?.id ?? "loading"}`}
-              storageKey="workbench-inner-v3"
-              direction="vertical"
+              key={`workbench-inner-v4-${responseSplitDir}-${activeRuntime.lastRun?.id ?? "loading"}`}
+              storageKey={`workbench-inner-v4-${responseSplitDir}`}
+              direction={responseSplitDir}
               panes={[
                 {
                   id: "request",
@@ -140,7 +139,12 @@ export function WorkbenchShell({
                   defaultSize: adaptiveResponsePct,
                   minSize: 18,
                   minPx: 140,
-                  className: "bg-transparent border-t border-border-subtle/60",
+                  className: cn(
+                    "bg-transparent",
+                    responseSplitDir === "horizontal"
+                      ? "border-l border-border-subtle/60"
+                      : "border-t border-border-subtle/60",
+                  ),
                   children: responsePane,
                 },
               ]}
@@ -185,7 +189,7 @@ export function WorkbenchShell({
       <div className="min-h-0 flex-1 overflow-hidden">{sidebarContent}</div>
       <div className="flex h-8 shrink-0 items-center justify-end px-2">
         <Tooltip
-          content={`${t("upstreamConnector.collapseSidebar")} (⌘B)`}
+          content={t("upstreamConnector.collapseSidebar")}
           side="right"
         >
           <IconButton
@@ -206,7 +210,7 @@ export function WorkbenchShell({
       data-testid="wb-shell"
       className="connector-workbench-page flex h-screen w-full flex-col overflow-hidden mazbri-frame-surface text-foreground"
     >
-      <WorkbenchTopBar onBack={onBack} onOpenEnvDrawer={onOpenEnvDrawer} />
+      <WorkbenchTopBar onBack={onBack} />
 
       <main className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
         <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
@@ -246,7 +250,7 @@ export function WorkbenchShell({
                   })}
                 </nav>
                 <Tooltip
-                  content={`${t("upstreamConnector.expandSidebar")} (⌘B)`}
+                  content={t("upstreamConnector.expandSidebar")}
                   side="right"
                 >
                   <IconButton

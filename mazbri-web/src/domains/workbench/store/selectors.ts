@@ -638,8 +638,9 @@ export const selectSaveBadge = createMemoizedSelector(
       state.draft?.id,
       selectDirty(state),
       useLocaleStore.getState().locale,
+      useLocaleStore.getState().dictVersion,
     ] as const,
-  (saving, saveError, lastSavedAt, draftId, dirty, _locale): SaveBadgeState => {
+  (saving, saveError, lastSavedAt, draftId, dirty, _locale, _dictVersion): SaveBadgeState => {
     if (saving) {
       return { type: "info", text: $t("upstreamConnector.savingDraft") };
     }

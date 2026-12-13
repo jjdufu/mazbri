@@ -15,7 +15,6 @@ import {
 } from "@/components/ui";
 import { useT } from "@/locales";
 import type { AuthFlowForm } from "@/domains/upstream-supply/supplier-form";
-import { InjectPreviewCard } from "@/domains/upstream-supply/components/InjectPreviewCard";
 import { JsonPathHelper } from "@/domains/upstream-supply/components/JsonPathHelper";
 import { JsonTemplateEditor } from "@/domains/upstream-supply/components/JsonTemplateEditor";
 import {
@@ -42,8 +41,8 @@ import {
 import { normalizeKvRow, type KvRow } from "../engine/workbenchHelpers";
 import {
   WorkbenchFieldFull,
-  WorkbenchFieldRow,
   WorkbenchFieldSection,
+  WorkbenchTopField,
 } from "./WorkbenchForm";
 import { WorkbenchKvRows } from "./WorkbenchKvRows";
 
@@ -106,7 +105,6 @@ function AuthInjectSection({
   onUpdateFlow: (updater: (flow: AuthFlowForm) => AuthFlowForm) => void;
 }) {
   const { t } = useT();
-  const [previewOpen, setPreviewOpen] = useState(false);
 
   const injectToOptions: SelectOptionItem[] = useMemo(
     () => [
@@ -135,8 +133,8 @@ function AuthInjectSection({
   );
 
   return (
-    <>
-      <WorkbenchFieldRow label={t("supplier.config.injectLocation")}>
+    <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-3">
+      <WorkbenchTopField label={t("supplier.config.injectLocation")}>
         <Select
           value={flow.inject_to || "header"}
           options={injectToOptions}
@@ -148,8 +146,8 @@ function AuthInjectSection({
             onUpdateFlow((prev) => ({ ...prev, inject_to: val }));
           }}
         />
-      </WorkbenchFieldRow>
-      <WorkbenchFieldRow label={t("supplier.config.injectKey")}>
+      </WorkbenchTopField>
+      <WorkbenchTopField label={t("supplier.config.injectKey")}>
         <Input
           value={flow.inject_key}
           disabled={disabled}
@@ -161,8 +159,8 @@ function AuthInjectSection({
             onUpdateFlow((prev) => ({ ...prev, inject_key: val }));
           }}
         />
-      </WorkbenchFieldRow>
-      <WorkbenchFieldRow label={t("supplier.config.injectFormat")}>
+      </WorkbenchTopField>
+      <WorkbenchTopField label={t("supplier.config.injectFormat")}>
         <Input
           value={flow.inject_value_format}
           disabled={disabled}
@@ -174,24 +172,8 @@ function AuthInjectSection({
             onUpdateFlow((prev) => ({ ...prev, inject_value_format: val }));
           }}
         />
-      </WorkbenchFieldRow>
-      <WorkbenchFieldSection
-        title={t("supplier.config.injectPreview")}
-        collapsible
-        open={previewOpen}
-        onOpenChange={setPreviewOpen}
-        className="mt-1"
-      >
-        <WorkbenchFieldFull className="py-1.5">
-          <InjectPreviewCard
-            injectTo={flow.inject_to}
-            injectKey={flow.inject_key}
-            injectValueFormat={flow.inject_value_format}
-            compact
-          />
-        </WorkbenchFieldFull>
-      </WorkbenchFieldSection>
-    </>
+      </WorkbenchTopField>
+    </div>
   );
 }
 
@@ -375,18 +357,16 @@ function AuthInvalidationSection({
           )}
         </>
       }
-      className="mt-2 border-t border-border-subtle pt-2.5"
+      actions={
+        <Switch
+          checked={form.enabled}
+          disabled={disabled}
+          aria-label={t("upstreamConnector.invalidation")}
+          onCheckedChange={(enabled) => onChange({ ...form, enabled })}
+        />
+      }
+      divider
     >
-      <WorkbenchFieldRow label={t("upstreamConnector.invalidation")}>
-        <div className="flex items-center gap-2">
-          <Switch
-            checked={form.enabled}
-            disabled={disabled}
-            aria-label={t("upstreamConnector.invalidation")}
-            onCheckedChange={(enabled) => onChange({ ...form, enabled })}
-          />
-        </div>
-      </WorkbenchFieldRow>
 
       {source === "channel" && (
         <WorkbenchFieldFull className="py-1">
@@ -398,9 +378,8 @@ function AuthInvalidationSection({
 
       {form.enabled && (
         <>
-          <WorkbenchFieldRow
+          <WorkbenchTopField
             label={t("upstreamConnector.invalidationHttpStatus")}
-            alignTop
           >
             <NumberTagInput
               values={form.http_status}
@@ -410,13 +389,12 @@ function AuthInvalidationSection({
               disabled={disabled}
               onChange={(http_status) => onChange({ ...form, http_status })}
             />
-          </WorkbenchFieldRow>
+          </WorkbenchTopField>
 
           {fields.jsonrpc && (
-            <WorkbenchFieldRow
+            <WorkbenchTopField
               label={t("upstreamConnector.invalidationJsonrpcCodes")}
-              alignTop
-            >
+              >
               <NumberTagInput
                 values={form.jsonrpc_codes}
                 placeholder="-32001, -32002"
@@ -426,10 +404,10 @@ function AuthInvalidationSection({
                   onChange({ ...form, jsonrpc_codes })
                 }
               />
-            </WorkbenchFieldRow>
+            </WorkbenchTopField>
           )}
 
-          <WorkbenchFieldRow
+          <WorkbenchTopField
             label={
               <span className="inline-flex items-center gap-1">
                 <span>{t("upstreamConnector.invalidationBodyMatch")}</span>
@@ -438,7 +416,6 @@ function AuthInvalidationSection({
                 />
               </span>
             }
-            alignTop
           >
             <div className="space-y-1.5">
               {form.body_match.map((row, idx) => (
@@ -504,10 +481,10 @@ function AuthInvalidationSection({
                 </Button>
               </div>
             </div>
-          </WorkbenchFieldRow>
+          </WorkbenchTopField>
 
           {fields.wsClose && (
-            <WorkbenchFieldRow
+            <WorkbenchTopField
               label={t("upstreamConnector.invalidationWsClose")}
               hint={t("upstreamConnector.invalidationWsCloseDesc")}
             >
@@ -521,7 +498,7 @@ function AuthInvalidationSection({
                   }
                 />
               </div>
-            </WorkbenchFieldRow>
+            </WorkbenchTopField>
           )}
 
           {issueText && (
@@ -553,7 +530,7 @@ export function WorkbenchAuthPane({
   onRunAuth,
 }: WorkbenchAuthPaneProps) {
   const { t } = useT();
-  const [bodyOpen, setBodyOpen] = useState(false);
+  const [reqSubTab, setReqSubTab] = useState<"basic" | "headers" | "body">("basic");
 
   const sessionHttpActive = isSessionHttpAuthActive(flow.enabled, flow.profile);
   const picker = authPickerFromState(profile, flow.enabled, flow.profile);
@@ -764,69 +741,87 @@ export function WorkbenchAuthPane({
 
   const invalidRing = "border-danger-fg ring-2 ring-danger-fg/20";
 
-  return (
-    <div className="flex w-full max-w-[var(--wb-form-max)] flex-col gap-2">
-      <div className="flex flex-col">
-        <WorkbenchFieldRow label={t("upstreamConnector.authType")}>
-          <div className="flex flex-wrap items-center gap-2">
-            <Select
-              value={picker}
-              options={pickerOptions}
-              disabled={disabled}
-              aria-label={t("upstreamConnector.authType")}
-              className="w-full max-w-xs"
-              onChange={(e) => handlePick(e.target.value)}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={disabled || !canSetSession}
-              onClick={handleSetSessionDefault}
-            >
-              {t("upstreamConnector.authSetSessionDefault")}
-            </Button>
-            <IconButton
-              size="sm"
-              disabled={disabled}
-              title={t("upstreamConnector.authClear")}
-              aria-label={t("upstreamConnector.authClear")}
-              onClick={handleClearProfile}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </IconButton>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              loading={running}
-              disabled={disabled || running}
-              onClick={onRunAuth}
-            >
-              {!running && <Play className="h-3.5 w-3.5" />}
-              {t("upstreamConnector.runAuth")}
-            </Button>
-          </div>
-        </WorkbenchFieldRow>
+  const filledHeaderCount = useMemo(
+    () => headerRows.filter((r) => r.key.trim() || r.value.trim()).length,
+    [headerRows],
+  );
 
-        <WorkbenchFieldRow label={t("upstreamConnector.authEnabled")}>
-          <div className="flex flex-wrap items-center gap-2">
-            <Switch
-              checked={sessionHttpActive}
-              disabled={disabled}
-              aria-label={t("upstreamConnector.authEnabled")}
-              onCheckedChange={handleEnabledChange}
-            />
-            <span className="text-xs text-muted-foreground">
-              {t("upstreamConnector.authSessionDefault")}:{" "}
-              <span className="font-medium text-foreground">{sessionLabel}</span>
-            </span>
-          </div>
-        </WorkbenchFieldRow>
+  const tokenEndpointValue = flow.token_url || flow.token_path || "";
+  const handleTokenEndpointChange = (raw: string) => {
+    const trimmed = raw.trim();
+    const isFullUrl = /^https?:\/\//i.test(trimmed) || trimmed.includes("://");
+    onUpdateFlow((prev) => ({
+      ...prev,
+      token_url: isFullUrl ? raw : "",
+      token_path: isFullUrl ? "" : raw,
+    }));
+  };
+
+  return (
+    <div className="flex w-full max-w-[var(--wb-form-max)] flex-col gap-5">
+      {/* Top Auth Controls Bar — Delete pushed to far right */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle/60 pb-3.5">
+        <Select
+          value={picker}
+          options={pickerOptions}
+          disabled={disabled}
+          aria-label={t("upstreamConnector.authType")}
+          className="w-56"
+          onChange={(e) => handlePick(e.target.value)}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled || !canSetSession}
+          onClick={handleSetSessionDefault}
+        >
+          {t("upstreamConnector.authSetSessionDefault")}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          loading={running}
+          disabled={disabled || running}
+          onClick={onRunAuth}
+        >
+          {!running && <Play className="h-3.5 w-3.5" />}
+          {t("upstreamConnector.runAuth")}
+        </Button>
+
+        <span
+          className="mx-1 hidden h-4 w-px bg-border-subtle/80 sm:inline-block"
+          aria-hidden="true"
+        />
+
+        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+          <Switch
+            checked={sessionHttpActive}
+            disabled={disabled}
+            aria-label={t("upstreamConnector.authEnabled")}
+            onCheckedChange={handleEnabledChange}
+          />
+          <span>
+            {t("upstreamConnector.authSessionDefault")}:{" "}
+            <span className="font-medium text-foreground">{sessionLabel}</span>
+          </span>
+        </label>
+
+        <IconButton
+          size="sm"
+          disabled={disabled}
+          title={t("upstreamConnector.authClear")}
+          aria-label={t("upstreamConnector.authClear")}
+          onClick={handleClearProfile}
+          className="ml-auto hover:text-danger-fg"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </IconButton>
       </div>
 
       {group === "empty" ? (
-        <div className="py-6 text-center text-xs text-muted-foreground">
+        <div className="py-8 text-center text-xs text-muted-foreground">
           {picker === "inherit"
             ? t("upstreamConnector.authInheritDesc", { profile: sessionLabel })
             : picker === "skip"
@@ -834,20 +829,18 @@ export function WorkbenchAuthPane({
               : t("upstreamConnector.authNoneEmpty")}
         </div>
       ) : (
-        <div className="flex flex-col">
-
-
+        <div className="flex flex-col gap-5">
           {(group === "basic" || group === "digest") && (
-            <>
-              <WorkbenchFieldRow label={t("upstreamConnector.authUsername")}>
+            <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+              <WorkbenchTopField label={t("upstreamConnector.authUsername")}>
                 <Input
                   value={cred("username")}
                   disabled={disabled}
                   aria-label={t("upstreamConnector.authUsername")}
                   onChange={(e) => setCred("username", e.target.value)}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow
+              </WorkbenchTopField>
+              <WorkbenchTopField
                 label={t("upstreamConnector.authPassword")}
                 required={isCredRequired("password")}
               >
@@ -858,10 +851,10 @@ export function WorkbenchAuthPane({
                   className={cn(isCredRequired("password") && invalidRing)}
                   onChange={(e) => setCred("password", e.target.value)}
                 />
-              </WorkbenchFieldRow>
+              </WorkbenchTopField>
               {group === "digest" && (
                 <>
-                  <WorkbenchFieldRow label={t("upstreamConnector.authDigestAlgo")}>
+                  <WorkbenchTopField label={t("upstreamConnector.authDigestAlgo")}>
                     <Select
                       value={flow.digest?.algorithm || "MD5"}
                       options={digestAlgoOptions}
@@ -879,8 +872,8 @@ export function WorkbenchAuthPane({
                         }));
                       }}
                     />
-                  </WorkbenchFieldRow>
-                  <WorkbenchFieldRow label={t("upstreamConnector.authDigestRealm")}>
+                  </WorkbenchTopField>
+                  <WorkbenchTopField label={t("upstreamConnector.authDigestRealm")}>
                     <Input
                       value={flow.digest?.realm || ""}
                       disabled={disabled}
@@ -896,16 +889,16 @@ export function WorkbenchAuthPane({
                         }));
                       }}
                     />
-                  </WorkbenchFieldRow>
+                  </WorkbenchTopField>
                 </>
               )}
-            </>
+            </div>
           )}
 
           {(group === "api_key" || group === "bearer") && (
-            <>
+            <div className="flex flex-col gap-4">
               {group === "api_key" ? (
-                <WorkbenchFieldRow
+                <WorkbenchTopField
                   label={t("upstreamConnector.authApiKeyLabel")}
                   required={isCredRequired("api_key")}
                 >
@@ -916,9 +909,9 @@ export function WorkbenchAuthPane({
                     className={cn(isCredRequired("api_key") && invalidRing)}
                     onChange={(e) => setCred("api_key", e.target.value)}
                   />
-                </WorkbenchFieldRow>
+                </WorkbenchTopField>
               ) : (
-                <WorkbenchFieldRow
+                <WorkbenchTopField
                   label={t("upstreamConnector.authTokenLabel")}
                   required={isCredRequired("token")}
                 >
@@ -929,258 +922,305 @@ export function WorkbenchAuthPane({
                     className={cn(isCredRequired("token") && invalidRing)}
                     onChange={(e) => setCred("token", e.target.value)}
                   />
-                </WorkbenchFieldRow>
+                </WorkbenchTopField>
               )}
               <AuthInjectSection
                 flow={flow}
                 disabled={disabled}
                 onUpdateFlow={onUpdateFlow}
               />
-            </>
+            </div>
           )}
 
           {group === "ticket" && (
             <>
-              <WorkbenchFieldRow label={t("supplier.config.tokenUrl")}>
-                <Input
-                  value={flow.token_url}
-                  disabled={disabled}
-                  placeholder="https://api.upstream.com/get/token"
-                  aria-label={t("supplier.config.tokenUrl")}
-                  className="font-mono-tech"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    onUpdateFlow((prev) => ({ ...prev, token_url: val }));
-                  }}
-                />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow label={t("upstreamConnector.authTokenPath")}>
-                <Input
-                  value={flow.token_path}
-                  disabled={disabled}
-                  placeholder="/oauth/token"
-                  aria-label={t("upstreamConnector.authTokenPath")}
-                  className="font-mono-tech"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    onUpdateFlow((prev) => ({ ...prev, token_path: val }));
-                  }}
-                />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow label={t("supplier.config.method")}>
-                <Select
-                  value={flow.method || (picker === "gettoken" ? "GET" : "POST")}
-                  options={methodOptions}
-                  disabled={disabled}
-                  aria-label={t("supplier.config.method")}
-                  className="w-full"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    onUpdateFlow((prev) => ({ ...prev, method: val }));
-                  }}
-                />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldFull className="py-1.5">
-                <WorkbenchKvRows
-                  rows={headerRows}
-                  onChange={(rows) =>
-                    onUpdateFlow((prev) => ({
-                      ...prev,
-                      headers: rows.map((r) => ({
-                        key: r.key,
-                        value: r.value,
-                      })),
-                    }))
-                  }
-                  variant="headers"
-                  emptyCompact
-                  foldable
-                  title={t("supplier.config.authHeaders")}
-                  addTitle={t("upstreamConnector.addHeader")}
-                  clearTitle={t("upstreamConnector.clearKv")}
-                  env={env}
-                  disabled={disabled}
-                />
-              </WorkbenchFieldFull>
+              <WorkbenchFieldSection
+                title={t("upstreamConnector.authTokenReqSection")}
+                actions={
+                  <div className="inline-flex items-center rounded-md border border-control-border bg-muted/40 p-0.5">
+                    {(
+                      [
+                        { id: "basic", label: t("upstreamConnector.authSubTabBasic") },
+                        {
+                          id: "headers",
+                          label:
+                            filledHeaderCount > 0
+                              ? `${t("upstreamConnector.headersTab")} (${filledHeaderCount})`
+                              : t("upstreamConnector.headersTab"),
+                        },
+                        ...(picker === "oauth_cc_form"
+                          ? [
+                              {
+                                id: "body",
+                                label: t("supplier.config.requestBodyTpl"),
+                              },
+                            ]
+                          : []),
+                      ] as Array<{ id: "basic" | "headers" | "body"; label: string }>
+                    ).map((st) => {
+                      const active = reqSubTab === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setReqSubTab(st.id)}
+                          className={cn(
+                            "h-6 rounded-md px-2.5 text-[11px] font-medium transition-colors cursor-pointer",
+                            active
+                              ? "bg-card text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {st.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                }
+              >
+                {reqSubTab === "basic" && (
+                  <div className="flex flex-col gap-3">
+                    <WorkbenchTopField label={t("upstreamConnector.authTokenEndpoint")}>
+                      <div className="flex items-center gap-2">
+                        <Select
+                          value={
+                            flow.method ||
+                            (picker === "gettoken" ? "GET" : "POST")
+                          }
+                          options={methodOptions}
+                          disabled={disabled}
+                          aria-label={t("supplier.config.method")}
+                          className="w-24 shrink-0 font-mono-tech"
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            onUpdateFlow((prev) => ({ ...prev, method: val }));
+                          }}
+                        />
+                        <Input
+                          value={tokenEndpointValue}
+                          disabled={disabled}
+                          placeholder="https://api.upstream.com/oauth/token"
+                          aria-label={t("upstreamConnector.authTokenEndpoint")}
+                          className="min-w-0 flex-1 font-mono-tech"
+                          onChange={(e) =>
+                            handleTokenEndpointChange(e.target.value)
+                          }
+                        />
+                      </div>
+                    </WorkbenchTopField>
 
-              {picker === "oauth_cc_form" && (
-                <>
-                  <WorkbenchFieldRow label={t("upstreamConnector.authClientId")}>
-                    <Input
-                      value={cred("client_id")}
+                    {picker === "oauth_cc_form" && (
+                      <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+                        <WorkbenchTopField label={t("upstreamConnector.authClientId")}>
+                          <Input
+                            value={cred("client_id")}
+                            disabled={disabled}
+                            aria-label={t("upstreamConnector.authClientId")}
+                            onChange={(e) =>
+                              setCred("client_id", e.target.value)
+                            }
+                          />
+                        </WorkbenchTopField>
+                        <WorkbenchTopField
+                          label={t("upstreamConnector.authClientSecret")}
+                          required={isCredRequired("client_secret")}
+                        >
+                          <PasswordInput
+                            value={cred("client_secret")}
+                            disabled={disabled}
+                            aria-label={t("upstreamConnector.authClientSecret")}
+                            className={cn(
+                              isCredRequired("client_secret") && invalidRing,
+                            )}
+                            onChange={(e) =>
+                              setCred("client_secret", e.target.value)
+                            }
+                          />
+                        </WorkbenchTopField>
+                      </div>
+                    )}
+
+                    {picker === "gettoken" && (
+                      <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+                        <WorkbenchTopField label={t("upstreamConnector.authAppId")}>
+                          <Input
+                            value={cred("app_id")}
+                            disabled={disabled}
+                            aria-label={t("upstreamConnector.authAppId")}
+                            onChange={(e) => setCred("app_id", e.target.value)}
+                          />
+                        </WorkbenchTopField>
+                        <WorkbenchTopField
+                          label={t("upstreamConnector.authSecret")}
+                          required={isCredRequired("secret")}
+                        >
+                          <PasswordInput
+                            value={cred("secret")}
+                            disabled={disabled}
+                            aria-label={t("upstreamConnector.authSecret")}
+                            className={cn(
+                              isCredRequired("secret") && invalidRing,
+                            )}
+                            onChange={(e) => setCred("secret", e.target.value)}
+                          />
+                        </WorkbenchTopField>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {reqSubTab === "headers" && (
+                  <WorkbenchFieldFull>
+                    <WorkbenchKvRows
+                      rows={headerRows}
+                      onChange={(rows) =>
+                        onUpdateFlow((prev) => ({
+                          ...prev,
+                          headers: rows.map((r) => ({
+                            key: r.key,
+                            value: r.value,
+                          })),
+                        }))
+                      }
+                      variant="headers"
+                      title={t("supplier.config.authHeaders")}
+                      addTitle={t("upstreamConnector.addHeader")}
+                      clearTitle={t("upstreamConnector.clearKv")}
+                      env={env}
                       disabled={disabled}
-                      aria-label={t("upstreamConnector.authClientId")}
-                      onChange={(e) => setCred("client_id", e.target.value)}
                     />
-                  </WorkbenchFieldRow>
-                  <WorkbenchFieldRow
-                    label={t("upstreamConnector.authClientSecret")}
-                    required={isCredRequired("client_secret")}
-                  >
-                    <PasswordInput
-                      value={cred("client_secret")}
+                  </WorkbenchFieldFull>
+                )}
+
+                {reqSubTab === "body" && picker === "oauth_cc_form" && (
+                  <WorkbenchFieldFull>
+                    <JsonTemplateEditor
+                      value={flow.request_body_tpl}
+                      onChange={(val) =>
+                        onUpdateFlow((prev) => ({
+                          ...prev,
+                          request_body_tpl: val,
+                        }))
+                      }
                       disabled={disabled}
-                      aria-label={t("upstreamConnector.authClientSecret")}
+                      emptyPlaceholder
+                      variables={authVariables}
+                      keyColumnLabel={t("upstreamConnector.kvKey")}
+                      valueColumnLabel={t("upstreamConnector.kvValue")}
+                      opColumnLabel={t("common.fields.operations")}
+                      keyPlaceholder={t("upstreamConnector.kvPhKey")}
+                      valuePlaceholder={t("upstreamConnector.kvPhValue")}
+                    />
+                  </WorkbenchFieldFull>
+                )}
+              </WorkbenchFieldSection>
+
+              <WorkbenchFieldSection
+                title={t("upstreamConnector.authExtractInjectSection")}
+                divider
+              >
+                <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+                  <WorkbenchTopField label={t("supplier.config.tokenJsonpath")}>
+                    <div
                       className={cn(
-                        isCredRequired("client_secret") && invalidRing,
+                        "flex h-8 w-full min-w-0 items-center rounded-md border border-control-border bg-control-bg transition-[background-color,border-color,box-shadow,color] duration-150 hover:bg-control-hover hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
+                        disabled && "opacity-50",
                       )}
-                      onChange={(e) => setCred("client_secret", e.target.value)}
-                    />
-                  </WorkbenchFieldRow>
-                  <WorkbenchFieldSection
-                    title={t("supplier.config.requestBodyTpl")}
-                    collapsible
-                    open={bodyOpen}
-                    onOpenChange={setBodyOpen}
-                    className="mt-1"
-                  >
-                    <WorkbenchFieldFull className="py-1.5">
-                      <JsonTemplateEditor
-                        value={flow.request_body_tpl}
-                        onChange={(val) =>
+                    >
+                      <input
+                        type="text"
+                        value={flow.token_jsonpath}
+                        disabled={disabled}
+                        placeholder={
+                          picker === "gettoken" ? "$.token" : "$.access_token"
+                        }
+                        aria-label={t("supplier.config.tokenJsonpath")}
+                        spellCheck={false}
+                        className="min-w-0 flex-1 bg-transparent px-2.5 py-1 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground outline-none"
+                        onChange={(e) => {
+                          const val = e.target.value;
                           onUpdateFlow((prev) => ({
                             ...prev,
-                            request_body_tpl: val,
-                          }))
-                        }
-                        disabled={disabled}
-                        emptyPlaceholder
-                        variables={authVariables}
-                        keyColumnLabel={t("upstreamConnector.kvKey")}
-                        valueColumnLabel={t("upstreamConnector.kvValue")}
-                        opColumnLabel={t("common.fields.operations")}
-                        keyPlaceholder={t("upstreamConnector.kvPhKey")}
-                        valuePlaceholder={t("upstreamConnector.kvPhValue")}
+                            token_jsonpath: val,
+                          }));
+                        }}
                       />
-                    </WorkbenchFieldFull>
-                  </WorkbenchFieldSection>
-                </>
-              )}
+                      <div className="flex shrink-0 items-center pr-1">
+                        <JsonPathHelper
+                          embedded
+                          disabled={disabled}
+                          seedJson={seedJson}
+                          onSelect={(path) =>
+                            onUpdateFlow((prev) => ({
+                              ...prev,
+                              token_jsonpath: path,
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+                  </WorkbenchTopField>
 
-              {picker === "gettoken" && (
-                <>
-                  <WorkbenchFieldRow label={t("upstreamConnector.authAppId")}>
-                    <Input
-                      value={cred("app_id")}
-                      disabled={disabled}
-                      aria-label={t("upstreamConnector.authAppId")}
-                      onChange={(e) => setCred("app_id", e.target.value)}
-                    />
-                  </WorkbenchFieldRow>
-                  <WorkbenchFieldRow
-                    label={t("upstreamConnector.authSecret")}
-                    required={isCredRequired("secret")}
-                  >
-                    <PasswordInput
-                      value={cred("secret")}
-                      disabled={disabled}
-                      aria-label={t("upstreamConnector.authSecret")}
-                      className={cn(isCredRequired("secret") && invalidRing)}
-                      onChange={(e) => setCred("secret", e.target.value)}
-                    />
-                  </WorkbenchFieldRow>
-                </>
-              )}
-
-              <WorkbenchFieldRow label={t("supplier.config.tokenJsonpath")}>
-                <div
-                  className={cn(
-                    "flex h-8 w-full min-w-0 items-center rounded-md border border-control-border bg-control-bg transition-[background-color,border-color,box-shadow,color] duration-150 hover:bg-control-hover hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
-                    disabled && "opacity-50",
-                  )}
-                >
-                  <input
-                    type="text"
-                    value={flow.token_jsonpath}
-                    disabled={disabled}
-                    placeholder={
-                      picker === "gettoken" ? "$.token" : "$.access_token"
-                    }
-                    aria-label={t("supplier.config.tokenJsonpath")}
-                    spellCheck={false}
-                    className="min-w-0 flex-1 bg-transparent px-2.5 py-1 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground outline-none"
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      onUpdateFlow((prev) => ({
-                        ...prev,
-                        token_jsonpath: val,
-                      }));
-                    }}
-                  />
-                  <div className="flex shrink-0 items-center pr-1">
-                    <JsonPathHelper
-                      embedded
-                      disabled={disabled}
-                      seedJson={seedJson}
-                      onSelect={(path) =>
-                        onUpdateFlow((prev) => ({
-                          ...prev,
-                          token_jsonpath: path,
-                        }))
-                      }
-                    />
-                  </div>
+                  <WorkbenchTopField label={t("supplier.config.expiryJsonpath")}>
+                    <div
+                      className={cn(
+                        "flex h-8 w-full min-w-0 items-center rounded-md border border-control-border bg-control-bg transition-[background-color,border-color,box-shadow,color] duration-150 hover:bg-control-hover hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
+                        disabled && "opacity-50",
+                      )}
+                    >
+                      <input
+                        type="text"
+                        value={flow.expiry_jsonpath}
+                        disabled={disabled}
+                        placeholder="$.expires_in"
+                        aria-label={t("supplier.config.expiryJsonpath")}
+                        spellCheck={false}
+                        className="min-w-0 flex-1 bg-transparent px-2.5 py-1 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground outline-none"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          onUpdateFlow((prev) => ({
+                            ...prev,
+                            expiry_jsonpath: val,
+                          }));
+                        }}
+                      />
+                      <div className="flex shrink-0 items-center pr-1">
+                        <JsonPathHelper
+                          embedded
+                          disabled={disabled}
+                          seedJson={seedJson}
+                          onSelect={(path) =>
+                            onUpdateFlow((prev) => ({
+                              ...prev,
+                              expiry_jsonpath: path,
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+                  </WorkbenchTopField>
                 </div>
-              </WorkbenchFieldRow>
 
-              <WorkbenchFieldRow label={t("supplier.config.expiryJsonpath")}>
-                <div
-                  className={cn(
-                    "flex h-8 w-full min-w-0 items-center rounded-md border border-control-border bg-control-bg transition-[background-color,border-color,box-shadow,color] duration-150 hover:bg-control-hover hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/25",
-                    disabled && "opacity-50",
-                  )}
-                >
-                  <input
-                    type="text"
-                    value={flow.expiry_jsonpath}
-                    disabled={disabled}
-                    placeholder="$.expires_in"
-                    aria-label={t("supplier.config.expiryJsonpath")}
-                    spellCheck={false}
-                    className="min-w-0 flex-1 bg-transparent px-2.5 py-1 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground outline-none"
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      onUpdateFlow((prev) => ({
-                        ...prev,
-                        expiry_jsonpath: val,
-                      }));
-                    }}
-                  />
-                  <div className="flex shrink-0 items-center pr-1">
-                    <JsonPathHelper
-                      embedded
-                      disabled={disabled}
-                      seedJson={seedJson}
-                      onSelect={(path) =>
-                        onUpdateFlow((prev) => ({
-                          ...prev,
-                          expiry_jsonpath: path,
-                        }))
-                      }
-                    />
-                  </div>
-                </div>
-              </WorkbenchFieldRow>
-
-              <AuthInjectSection
-                flow={flow}
-                disabled={disabled}
-                onUpdateFlow={onUpdateFlow}
-              />
+                <AuthInjectSection
+                  flow={flow}
+                  disabled={disabled}
+                  onUpdateFlow={onUpdateFlow}
+                />
+              </WorkbenchFieldSection>
             </>
           )}
 
           {group === "sign_form" && (
-            <>
-              <WorkbenchFieldRow label={t("upstreamConnector.authAppId")}>
+            <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+              <WorkbenchTopField label={t("upstreamConnector.authAppId")}>
                 <Input
                   value={cred("app_id")}
                   disabled={disabled}
                   aria-label={t("upstreamConnector.authAppId")}
                   onChange={(e) => setCred("app_id", e.target.value)}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow
+              </WorkbenchTopField>
+              <WorkbenchTopField
                 label={t("upstreamConnector.authClientSecret")}
                 required={isCredRequired("client_secret")}
                 hint={
@@ -1198,13 +1238,13 @@ export function WorkbenchAuthPane({
                   className={cn(isCredRequired("client_secret") && invalidRing)}
                   onChange={(e) => setCred("client_secret", e.target.value)}
                 />
-              </WorkbenchFieldRow>
-            </>
+              </WorkbenchTopField>
+            </div>
           )}
 
           {group === "grpc_metadata" && (
-            <>
-              <WorkbenchFieldRow label={t("supplier.config.injectKey")}>
+            <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-3">
+              <WorkbenchTopField label={t("supplier.config.injectKey")}>
                 <Input
                   value={flow.inject_key}
                   disabled={disabled}
@@ -1216,8 +1256,8 @@ export function WorkbenchAuthPane({
                     onUpdateFlow((prev) => ({ ...prev, inject_key: val }));
                   }}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow label={t("supplier.config.injectFormat")}>
+              </WorkbenchTopField>
+              <WorkbenchTopField label={t("supplier.config.injectFormat")}>
                 <Input
                   value={flow.inject_value_format}
                   disabled={disabled}
@@ -1232,8 +1272,8 @@ export function WorkbenchAuthPane({
                     }));
                   }}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow
+              </WorkbenchTopField>
+              <WorkbenchTopField
                 label={t("upstreamConnector.authSecret")}
                 required={isCredRequired("api_key") || isCredRequired("secret")}
               >
@@ -1247,86 +1287,85 @@ export function WorkbenchAuthPane({
                   )}
                   onChange={(e) => setCred("api_key", e.target.value)}
                 />
-              </WorkbenchFieldRow>
-            </>
+              </WorkbenchTopField>
+            </div>
           )}
 
           {group === "jwt" && (
-            <>
-              <WorkbenchFieldRow label={t("upstreamConnector.authJwtAlgo")}>
-                <Select
-                  value={flow.jwt?.algorithm || "HS256"}
-                  options={jwtAlgoOptions}
-                  disabled={disabled}
-                  aria-label={t("upstreamConnector.authJwtAlgo")}
-                  className="w-full"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    onUpdateFlow((prev) => ({
-                      ...prev,
-                      jwt: {
-                        ...(prev.jwt || {
-                          algorithm: "HS256",
-                          ttl_secs: 300,
-                          claims_tpl: '{"sub":"mazbri"}',
-                          kid: "",
-                        }),
-                        algorithm: val,
-                      },
-                    }));
-                  }}
-                />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow label={t("upstreamConnector.authJwtTtl")}>
-                <NumberInput
-                  value={flow.jwt?.ttl_secs || 300}
-                  min={1}
-                  disabled={disabled}
-                  aria-label={t("upstreamConnector.authJwtTtl")}
-                  className="max-w-[220px]"
-                  onChange={(next) =>
-                    onUpdateFlow((prev) => ({
-                      ...prev,
-                      jwt: {
-                        ...(prev.jwt || {
-                          algorithm: "HS256",
-                          ttl_secs: 300,
-                          claims_tpl: '{"sub":"mazbri"}',
-                          kid: "",
-                        }),
-                        ttl_secs: next || 300,
-                      },
-                    }))
-                  }
-                />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow label={t("upstreamConnector.authJwtKid")}>
-                <Input
-                  value={flow.jwt?.kid || ""}
-                  disabled={disabled}
-                  aria-label={t("upstreamConnector.authJwtKid")}
-                  className="font-mono-tech"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    onUpdateFlow((prev) => ({
-                      ...prev,
-                      jwt: {
-                        ...(prev.jwt || {
-                          algorithm: "HS256",
-                          ttl_secs: 300,
-                          claims_tpl: '{"sub":"mazbri"}',
-                          kid: "",
-                        }),
-                        kid: val,
-                      },
-                    }));
-                  }}
-                />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow
-                label={t("upstreamConnector.authJwtClaims")}
-                alignTop
-              >
+            <div className="flex flex-col gap-4">
+              <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-3">
+                <WorkbenchTopField label={t("upstreamConnector.authJwtAlgo")}>
+                  <Select
+                    value={flow.jwt?.algorithm || "HS256"}
+                    options={jwtAlgoOptions}
+                    disabled={disabled}
+                    aria-label={t("upstreamConnector.authJwtAlgo")}
+                    className="w-full"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      onUpdateFlow((prev) => ({
+                        ...prev,
+                        jwt: {
+                          ...(prev.jwt || {
+                            algorithm: "HS256",
+                            ttl_secs: 300,
+                            claims_tpl: '{"sub":"mazbri"}',
+                            kid: "",
+                          }),
+                          algorithm: val,
+                        },
+                      }));
+                    }}
+                  />
+                </WorkbenchTopField>
+                <WorkbenchTopField label={t("upstreamConnector.authJwtTtl")}>
+                  <NumberInput
+                    value={flow.jwt?.ttl_secs || 300}
+                    min={1}
+                    disabled={disabled}
+                    aria-label={t("upstreamConnector.authJwtTtl")}
+                    onChange={(next) =>
+                      onUpdateFlow((prev) => ({
+                        ...prev,
+                        jwt: {
+                          ...(prev.jwt || {
+                            algorithm: "HS256",
+                            ttl_secs: 300,
+                            claims_tpl: '{"sub":"mazbri"}',
+                            kid: "",
+                          }),
+                          ttl_secs: next || 300,
+                        },
+                      }))
+                    }
+                  />
+                </WorkbenchTopField>
+                <WorkbenchTopField label={t("upstreamConnector.authJwtKid")}>
+                  <Input
+                    value={flow.jwt?.kid || ""}
+                    disabled={disabled}
+                    aria-label={t("upstreamConnector.authJwtKid")}
+                    className="font-mono-tech"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      onUpdateFlow((prev) => ({
+                        ...prev,
+                        jwt: {
+                          ...(prev.jwt || {
+                            algorithm: "HS256",
+                            ttl_secs: 300,
+                            claims_tpl: '{"sub":"mazbri"}',
+                            kid: "",
+                          }),
+                          kid: val,
+                        },
+                      }));
+                    }}
+                  />
+                </WorkbenchTopField>
+              </div>
+
+              <WorkbenchTopField label={t("upstreamConnector.authJwtClaims")}>
                 <JsonTemplateEditor
                   value={flow.jwt?.claims_tpl || ""}
                   onChange={(val) =>
@@ -1352,9 +1391,10 @@ export function WorkbenchAuthPane({
                   keyPlaceholder={t("upstreamConnector.kvPhKey")}
                   valuePlaceholder={t("upstreamConnector.kvPhValue")}
                 />
-              </WorkbenchFieldRow>
+              </WorkbenchTopField>
+
               {isHsJwt ? (
-                <WorkbenchFieldRow
+                <WorkbenchTopField
                   label={t("upstreamConnector.authJwtSecret")}
                   required={isCredRequired("jwt_secret")}
                 >
@@ -1365,9 +1405,9 @@ export function WorkbenchAuthPane({
                     className={cn(isCredRequired("jwt_secret") && invalidRing)}
                     onChange={(e) => setCred("jwt_secret", e.target.value)}
                   />
-                </WorkbenchFieldRow>
+                </WorkbenchTopField>
               ) : (
-                <WorkbenchFieldRow
+                <WorkbenchTopField
                   label={t("upstreamConnector.authJwtPrivateKey")}
                   required={isCredRequired("jwt_private_key")}
                 >
@@ -1380,19 +1420,20 @@ export function WorkbenchAuthPane({
                     )}
                     onChange={(e) => setCred("jwt_private_key", e.target.value)}
                   />
-                </WorkbenchFieldRow>
+                </WorkbenchTopField>
               )}
+
               <AuthInjectSection
                 flow={flow}
                 disabled={disabled}
                 onUpdateFlow={onUpdateFlow}
               />
-            </>
+            </div>
           )}
 
           {group === "aws_sigv4" && (
-            <>
-              <WorkbenchFieldRow label={t("upstreamConnector.authAwsRegion")}>
+            <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+              <WorkbenchTopField label={t("upstreamConnector.authAwsRegion")}>
                 <Input
                   value={flow.aws?.region || ""}
                   disabled={disabled}
@@ -1410,8 +1451,8 @@ export function WorkbenchAuthPane({
                     }));
                   }}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow label={t("upstreamConnector.authAwsService")}>
+              </WorkbenchTopField>
+              <WorkbenchTopField label={t("upstreamConnector.authAwsService")}>
                 <Input
                   value={flow.aws?.service || ""}
                   disabled={disabled}
@@ -1429,8 +1470,8 @@ export function WorkbenchAuthPane({
                     }));
                   }}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow
+              </WorkbenchTopField>
+              <WorkbenchTopField
                 label={t("upstreamConnector.authAwsAccessKey")}
                 required={isCredRequired("access_key_id")}
               >
@@ -1443,8 +1484,8 @@ export function WorkbenchAuthPane({
                   )}
                   onChange={(e) => setCred("access_key_id", e.target.value)}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow
+              </WorkbenchTopField>
+              <WorkbenchTopField
                 label={t("upstreamConnector.authAwsSecretKey")}
                 required={isCredRequired("secret_access_key")}
               >
@@ -1457,10 +1498,11 @@ export function WorkbenchAuthPane({
                   )}
                   onChange={(e) => setCred("secret_access_key", e.target.value)}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow
+              </WorkbenchTopField>
+              <WorkbenchTopField
                 label={t("upstreamConnector.authAwsSession")}
                 required={isCredRequired("session_token")}
+                className="md:col-span-2"
               >
                 <PasswordInput
                   value={cred("session_token")}
@@ -1471,21 +1513,21 @@ export function WorkbenchAuthPane({
                   )}
                   onChange={(e) => setCred("session_token", e.target.value)}
                 />
-              </WorkbenchFieldRow>
-            </>
+              </WorkbenchTopField>
+            </div>
           )}
 
           {group === "hawk" && (
-            <>
-              <WorkbenchFieldRow label={t("upstreamConnector.authHawkId")}>
+            <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+              <WorkbenchTopField label={t("upstreamConnector.authHawkId")}>
                 <Input
                   value={cred("hawk_id")}
                   disabled={disabled}
                   aria-label={t("upstreamConnector.authHawkId")}
                   onChange={(e) => setCred("hawk_id", e.target.value)}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow
+              </WorkbenchTopField>
+              <WorkbenchTopField
                 label={t("upstreamConnector.authHawkKey")}
                 required={isCredRequired("hawk_key")}
               >
@@ -1496,8 +1538,8 @@ export function WorkbenchAuthPane({
                   className={cn(isCredRequired("hawk_key") && invalidRing)}
                   onChange={(e) => setCred("hawk_key", e.target.value)}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow label={t("upstreamConnector.authHawkAlgo")}>
+              </WorkbenchTopField>
+              <WorkbenchTopField label={t("upstreamConnector.authHawkAlgo")}>
                 <Select
                   value={flow.hawk?.algorithm || "sha256"}
                   options={hawkAlgoOptions}
@@ -1515,8 +1557,8 @@ export function WorkbenchAuthPane({
                     }));
                   }}
                 />
-              </WorkbenchFieldRow>
-              <WorkbenchFieldRow label={t("upstreamConnector.authHawkExt")}>
+              </WorkbenchTopField>
+              <WorkbenchTopField label={t("upstreamConnector.authHawkExt")}>
                 <Input
                   value={flow.hawk?.ext || ""}
                   disabled={disabled}
@@ -1532,8 +1574,8 @@ export function WorkbenchAuthPane({
                     }));
                   }}
                 />
-              </WorkbenchFieldRow>
-            </>
+              </WorkbenchTopField>
+            </div>
           )}
 
           {(group === "ticket" || group === "jwt") && (
@@ -1550,6 +1592,7 @@ export function WorkbenchAuthPane({
         </div>
       )}
 
+      {/* Session Credentials Vault — unified WorkbenchKvRows structure, collapsed by default */}
       <WorkbenchFieldSection
         title={
           <>
@@ -1564,9 +1607,9 @@ export function WorkbenchAuthPane({
         collapsible
         open={rawOpen}
         onOpenChange={setRawOpen}
-        className="mt-2 border-t border-border-subtle pt-2.5"
+        divider
       >
-        <WorkbenchFieldFull className="py-1.5">
+        <WorkbenchFieldFull>
           <WorkbenchKvRows
             rows={credRows}
             onChange={(rows) =>
@@ -1579,7 +1622,6 @@ export function WorkbenchAuthPane({
               }))
             }
             secretValues
-            emptyCompact
             requiredKeys={requiredCredKeys}
             disabled={disabled}
             title={t("supplier.config.credentials")}

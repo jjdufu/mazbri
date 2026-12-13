@@ -2,7 +2,7 @@ import type { ConnectorEndpoint } from "@/api/upstream-connectors";
 import { Input, Switch, Tooltip } from "@/components/ui";
 import { useT } from "@/locales";
 import { suggestChannelCode } from "../engine/workbenchHelpers";
-import { WorkbenchFieldRow } from "./WorkbenchForm";
+import { WorkbenchFieldSection, WorkbenchTopField } from "./WorkbenchForm";
 
 export interface WorkbenchGatewayPaneProps {
   endpoint: ConnectorEndpoint;
@@ -24,73 +24,74 @@ export function WorkbenchGatewayPane({
 
   return (
     <div className="flex w-full max-w-[var(--wb-form-max)] flex-col">
-      <WorkbenchFieldRow
-        label={t("upstreamConnector.fields.channelCode")}
-        htmlFor="wb-gw-channel"
-      >
-        <Input
-          id="wb-gw-channel"
-          type="text"
-          value={endpoint.channel_code || ""}
-          disabled={!canWrite}
-          placeholder={suggestChannelCode(endpoint, activeIndex)}
-          spellCheck={false}
-          className="font-mono-tech"
-          onChange={(e) => {
-            const val = e.target.value;
-            onUpdateEndpoint((ep) => ({ ...ep, channel_code: val }));
-          }}
-        />
-      </WorkbenchFieldRow>
-
-      <WorkbenchFieldRow
-        label={
-          <Tooltip
-            content={t("upstreamConnector.pathPrefixTooltip")}
-            side="top"
-          >
-            <label
-              htmlFor="wb-gw-prefix"
-              className="w-max cursor-help underline decoration-dashed decoration-border underline-offset-2"
-            >
-              {t("upstreamConnector.gatewayPrefixLabel")}
-            </label>
-          </Tooltip>
+      <WorkbenchFieldSection
+        title={t("upstreamConnector.gatewaySection")}
+        actions={
+          <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+            <Switch
+              checked={gateOn}
+              disabled={!canWrite}
+              aria-label={t("upstreamConnector.gate")}
+              data-testid="wb-gateway-gate"
+              onCheckedChange={(next) =>
+                onUpdateEndpoint((ep) => ({ ...ep, gate: next }))
+              }
+            />
+            <span className="font-medium text-foreground">
+              {t("upstreamConnector.gate")}
+            </span>
+          </label>
         }
       >
-        <Input
-          id="wb-gw-prefix"
-          type="text"
-          value={endpoint.path_prefix || ""}
-          disabled={!canWrite}
-          placeholder={endpoint.path || "/"}
-          spellCheck={false}
-          className="font-mono-tech"
-          onChange={(e) => {
-            const val = e.target.value;
-            onUpdateEndpoint((ep) => ({ ...ep, path_prefix: val }));
-          }}
-        />
-      </WorkbenchFieldRow>
+        <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+          <WorkbenchTopField
+            label={t("upstreamConnector.fields.channelCode")}
+            htmlFor="wb-gw-channel"
+          >
+            <Input
+              id="wb-gw-channel"
+              type="text"
+              value={endpoint.channel_code || ""}
+              disabled={!canWrite}
+              placeholder={suggestChannelCode(endpoint, activeIndex)}
+              spellCheck={false}
+              className="font-mono-tech"
+              onChange={(e) => {
+                const val = e.target.value;
+                onUpdateEndpoint((ep) => ({ ...ep, channel_code: val }));
+              }}
+            />
+          </WorkbenchTopField>
 
-      <WorkbenchFieldRow label={t("upstreamConnector.gate")}>
-        <div className="flex items-center gap-2">
-          <Switch
-            checked={gateOn}
-            disabled={!canWrite}
-            aria-label={t("upstreamConnector.gate")}
-            data-testid="wb-gateway-gate"
-            onCheckedChange={(next) =>
-              onUpdateEndpoint((ep) => ({ ...ep, gate: next }))
+          <WorkbenchTopField
+            label={
+              <Tooltip
+                content={t("upstreamConnector.pathPrefixTooltip")}
+                side="top"
+              >
+                <span className="w-max cursor-help underline decoration-dashed decoration-border underline-offset-2">
+                  {t("upstreamConnector.gatewayPrefixLabel")}
+                </span>
+              </Tooltip>
             }
-          />
-          <span className="text-xs text-muted-foreground">
-            {gateOn
-              ? t("upstreamConnector.gateOnHint")
-              : t("upstreamConnector.gateOffHint")}
-          </span>
+            htmlFor="wb-gw-prefix"
+          >
+            <Input
+              id="wb-gw-prefix"
+              type="text"
+              value={endpoint.path_prefix || ""}
+              disabled={!canWrite}
+              placeholder={endpoint.path || "/"}
+              spellCheck={false}
+              className="font-mono-tech"
+              onChange={(e) => {
+                const val = e.target.value;
+                onUpdateEndpoint((ep) => ({ ...ep, path_prefix: val }));
+              }}
+            />
+          </WorkbenchTopField>
         </div>
-      </WorkbenchFieldRow>
+      </WorkbenchFieldSection>
     </div>
   );
 }

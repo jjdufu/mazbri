@@ -14,7 +14,7 @@ import {
   validateTlsFormClient,
   type TlsFormState,
 } from "../engine/workbenchHelpers";
-import { WorkbenchFieldRow, WorkbenchFieldSection } from "./WorkbenchForm";
+import { WorkbenchFieldSection, WorkbenchTopField } from "./WorkbenchForm";
 
 export interface WorkbenchTlsTimeoutPaneProps {
   endpoint: ConnectorEndpoint;
@@ -49,7 +49,7 @@ function TlsCard({
 
   return (
     <WorkbenchFieldSection title={title}>
-      <WorkbenchFieldRow label={t("upstreamConnector.tlsEnable")}>
+      <WorkbenchTopField label={t("upstreamConnector.tlsEnable")}>
         <div className="flex items-center gap-2">
           <Switch
             checked={form.enabled}
@@ -58,11 +58,11 @@ function TlsCard({
             onCheckedChange={(enabled) => onChange({ ...form, enabled })}
           />
         </div>
-      </WorkbenchFieldRow>
+      </WorkbenchTopField>
 
       {form.enabled && (
         <>
-          <WorkbenchFieldRow label={t("upstreamConnector.tlsInsecureSkip")}>
+          <WorkbenchTopField label={t("upstreamConnector.tlsInsecureSkip")}>
             <Tooltip
               content={
                 isSuperAdmin ? "" : t("upstreamConnector.tlsInsecureAdminOnly")
@@ -84,11 +84,11 @@ function TlsCard({
                 />
               </div>
             </Tooltip>
-          </WorkbenchFieldRow>
+          </WorkbenchTopField>
 
-          <WorkbenchFieldRow
+          <WorkbenchTopField
             label={t("upstreamConnector.tlsCaCert")}
-            alignTop
+           
           >
             <Textarea
               rows={3}
@@ -99,11 +99,11 @@ function TlsCard({
               className="font-mono-tech text-[11.5px] leading-snug"
               onChange={(e) => onChange({ ...form, ca_cert: e.target.value })}
             />
-          </WorkbenchFieldRow>
+          </WorkbenchTopField>
 
-          <WorkbenchFieldRow
+          <WorkbenchTopField
             label={t("upstreamConnector.tlsClientCert")}
-            alignTop
+           
           >
             <Textarea
               rows={3}
@@ -116,9 +116,9 @@ function TlsCard({
                 onChange({ ...form, client_cert: e.target.value })
               }
             />
-          </WorkbenchFieldRow>
+          </WorkbenchTopField>
 
-          <WorkbenchFieldRow
+          <WorkbenchTopField
             label={
               <span className="inline-flex flex-wrap items-center gap-1.5">
                 <span>{t("upstreamConnector.tlsClientKey")}</span>
@@ -129,7 +129,7 @@ function TlsCard({
                 )}
               </span>
             }
-            alignTop
+           
           >
             <Textarea
               rows={3}
@@ -142,7 +142,7 @@ function TlsCard({
                 onChange({ ...form, client_key: e.target.value })
               }
             />
-          </WorkbenchFieldRow>
+          </WorkbenchTopField>
 
           {issues.length > 0 && (
             <div className="mt-1 rounded-md border border-warning-border bg-warning-bg px-2.5 py-2 space-y-1">
@@ -199,88 +199,88 @@ export function WorkbenchTlsTimeoutPane({
   return (
     <div
       className={cn(
-        "flex w-full max-w-[var(--wb-form-max)] flex-col gap-3.5",
+        "flex w-full max-w-[var(--wb-form-max)] flex-col gap-5",
         !canWrite && "pointer-events-none opacity-75",
       )}
     >
-      <div className="flex flex-col">
-        <WorkbenchFieldRow label={t("upstreamConnector.timeoutEndpoint")}>
-          <Input
-            type="number"
-            min={100}
-            max={600000}
-            disabled={!canWrite}
-            value={endpoint.timeout_ms ?? ""}
-            placeholder="15000"
-            aria-label={t("upstreamConnector.timeoutEndpoint")}
-            className="font-mono-tech tabular-nums"
-            onChange={(e) => handleEndpointTimeout(e.target.value)}
-          />
-        </WorkbenchFieldRow>
+      <WorkbenchFieldSection title={t("upstreamConnector.tlsTab")}>
+        <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+          <WorkbenchTopField label={t("upstreamConnector.timeoutEndpoint")}>
+            <Input
+              type="number"
+              min={100}
+              max={600000}
+              disabled={!canWrite}
+              value={endpoint.timeout_ms ?? ""}
+              placeholder="15000"
+              aria-label={t("upstreamConnector.timeoutEndpoint")}
+              className="font-mono-tech tabular-nums"
+              onChange={(e) => handleEndpointTimeout(e.target.value)}
+            />
+          </WorkbenchTopField>
 
-        <WorkbenchFieldRow label={t("upstreamConnector.timeoutSupplier")}>
-          <Input
-            type="number"
-            min={100}
-            max={600000}
-            disabled={!canWrite}
-            value={supplierTimeoutMs}
-            placeholder="15000"
-            aria-label={t("upstreamConnector.timeoutSupplier")}
-            className="font-mono-tech tabular-nums"
-            onChange={(e) => handleSupplierTimeout(e.target.value)}
-          />
-        </WorkbenchFieldRow>
+          <WorkbenchTopField label={t("upstreamConnector.timeoutSupplier")}>
+            <Input
+              type="number"
+              min={100}
+              max={600000}
+              disabled={!canWrite}
+              value={supplierTimeoutMs}
+              placeholder="15000"
+              aria-label={t("upstreamConnector.timeoutSupplier")}
+              className="font-mono-tech tabular-nums"
+              onChange={(e) => handleSupplierTimeout(e.target.value)}
+            />
+          </WorkbenchTopField>
 
-        <WorkbenchFieldRow label={t("upstreamConnector.endpointBaseUrl")}>
-          <Input
-            type="text"
-            disabled={!canWrite}
-            value={endpoint.base_url || ""}
-            placeholder="https://api.example.com"
-            aria-label={t("upstreamConnector.endpointBaseUrl")}
-            spellCheck={false}
-            className="font-mono-tech"
-            onChange={(e) => {
-              const val = e.target.value;
-              onUpdateEndpoint((ep) => ({ ...ep, base_url: val }));
-            }}
-          />
-        </WorkbenchFieldRow>
+          <WorkbenchTopField label={t("upstreamConnector.endpointBaseUrl")}>
+            <Input
+              type="text"
+              disabled={!canWrite}
+              value={endpoint.base_url || ""}
+              placeholder="https://api.example.com"
+              aria-label={t("upstreamConnector.endpointBaseUrl")}
+              spellCheck={false}
+              className="font-mono-tech"
+              onChange={(e) => {
+                const val = e.target.value;
+                onUpdateEndpoint((ep) => ({ ...ep, base_url: val }));
+              }}
+            />
+          </WorkbenchTopField>
 
-        <WorkbenchFieldRow label={t("upstreamConnector.requestIdHeader")}>
-          <Input
-            type="text"
-            disabled={!canWrite}
-            value={endpoint.request_id_header || ""}
-            placeholder="X-Upstream-Req-Id"
-            aria-label={t("upstreamConnector.requestIdHeader")}
-            spellCheck={false}
-            className="font-mono-tech"
-            onChange={(e) => {
-              const val = e.target.value;
-              onUpdateEndpoint((ep) => ({ ...ep, request_id_header: val }));
-            }}
-          />
-        </WorkbenchFieldRow>
-      </div>
+          <WorkbenchTopField label={t("upstreamConnector.requestIdHeader")}>
+            <Input
+              type="text"
+              disabled={!canWrite}
+              value={endpoint.request_id_header || ""}
+              placeholder="X-Upstream-Req-Id"
+              aria-label={t("upstreamConnector.requestIdHeader")}
+              spellCheck={false}
+              className="font-mono-tech"
+              onChange={(e) => {
+                const val = e.target.value;
+                onUpdateEndpoint((ep) => ({ ...ep, request_id_header: val }));
+              }}
+            />
+          </WorkbenchTopField>
+        </div>
+      </WorkbenchFieldSection>
 
-      <div className="flex flex-col gap-3.5">
-        <TlsCard
-          title={t("upstreamConnector.tlsSupplierSection")}
-          form={supplierTls}
-          canWrite={canWrite}
-          isSuperAdmin={isSuperAdmin}
-          onChange={onChangeSupplierTls}
-        />
-        <TlsCard
-          title={t("upstreamConnector.tlsEndpointSection")}
-          form={endpointTls}
-          canWrite={canWrite}
-          isSuperAdmin={isSuperAdmin}
-          onChange={onChangeEndpointTls}
-        />
-      </div>
+      <TlsCard
+        title={t("upstreamConnector.tlsSupplierSection")}
+        form={supplierTls}
+        canWrite={canWrite}
+        isSuperAdmin={isSuperAdmin}
+        onChange={onChangeSupplierTls}
+      />
+      <TlsCard
+        title={t("upstreamConnector.tlsEndpointSection")}
+        form={endpointTls}
+        canWrite={canWrite}
+        isSuperAdmin={isSuperAdmin}
+        onChange={onChangeEndpointTls}
+      />
     </div>
   );
 }

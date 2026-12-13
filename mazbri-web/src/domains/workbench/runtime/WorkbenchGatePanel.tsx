@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   CircleAlert,
@@ -16,7 +16,7 @@ import {
   methodTone,
   type GateEpStatus,
 } from "../engine/workbenchHelpers";
-import { WorkbenchPanelHeader } from "../layout";
+import { WorkbenchPanelHeader, WorkbenchPanelSearch } from "../layout";
 import {
   selectActiveEp,
   selectGateView,
@@ -58,6 +58,9 @@ export function WorkbenchGatePanel({
   const leftoverTokens = useMemo(() => selectLeftoverTokens(state), [state]);
   const activeEp = useMemo(() => selectActiveEp(state), [state]);
 
+  const [query, setQuery] = useState("");
+  const [onlyPending, setOnlyPending] = useState(false);
+
   const gateReasonText = (item: GateEpStatus): string => {
     if (!item.gated) return t("upstreamConnector.gateOffHint");
     if (item.ok) return t("upstreamConnector.runOk");
@@ -72,6 +75,20 @@ export function WorkbenchGatePanel({
         return t("upstreamConnector.gateReasonNotRun");
     }
   };
+
+  const filteredItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return gate.items
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => {
+        if (onlyPending && (item.ok || !item.gated)) return false;
+        if (!q) return true;
+        return (
+          item.name.toLowerCase().includes(q) ||
+          item.method.toLowerCase().includes(q)
+        );
+      });
+  }, [gate.items, query, onlyPending]);
 
   const allMet = gate.total > 0 && gate.ok === gate.total;
 
@@ -94,6 +111,39 @@ export function WorkbenchGatePanel({
           </Badge>
         }
       />
+
+      <WorkbenchPanelSearch
+        value={query}
+        onChange={setQuery}
+        placeholder={t("upstreamConnector.searchGate")}
+      />
+
+      <div className="flex items-center gap-1 px-2 pb-1.5">
+        <button
+          type="button"
+          onClick={() => setOnlyPending(false)}
+          className={cn(
+            "h-6 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer",
+            !onlyPending
+              ? "bg-sidebar-active text-xblue"
+              : "text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-fg",
+          )}
+        >
+          {t("common.all")}
+        </button>
+        <button
+          type="button"
+          onClick={() => setOnlyPending(true)}
+          className={cn(
+            "h-6 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer",
+            onlyPending
+              ? "bg-sidebar-active text-xblue"
+              : "text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-fg",
+          )}
+        >
+          {t("upstreamConnector.gateFilterPending")}
+        </button>
+      </div>
 
       <div className="flex-1 min-h-0 overflow-auto px-1.5 pb-2 space-y-2">
         {leftoverTokens.length > 0 && (
@@ -120,11 +170,11 @@ export function WorkbenchGatePanel({
           </div>
         )}
 
-        {gate.items.length === 0 ? (
+        {filteredItems.length === 0 ? (
           <EmptyState title={t("upstreamConnector.noEndpoints")} />
         ) : (
           <div className="space-y-0.5">
-            {gate.items.map((item, idx) => {
+            {filteredItems.map(({ item, idx }) => {
               const isActive = activeEp?.id === item.id;
               return (
                 <div

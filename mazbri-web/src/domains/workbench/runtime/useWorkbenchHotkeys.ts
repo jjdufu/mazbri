@@ -24,21 +24,6 @@ export function useWorkbenchHotkeys(
       if (useLockScreenStore.getState().isLocked) return;
 
       const store = useWorkbenchStore.getState();
-
-      if (e.key === "Escape") {
-        if (store.showCommands) {
-          e.preventDefault();
-          store.setShowCommands(false);
-          return;
-        }
-        if (store.showShortcuts) {
-          e.preventDefault();
-          store.setShowShortcuts(false);
-          return;
-        }
-        return;
-      }
-
       const meta = e.ctrlKey || e.metaKey;
       if (!meta) return;
 
@@ -72,14 +57,6 @@ export function useWorkbenchHotkeys(
         }
         e.preventDefault();
         store.toggleSidebar();
-      } else if (lower === "k") {
-        e.preventDefault();
-        store.setShowCommands(!store.showCommands);
-        store.setShowShortcuts(false);
-      } else if (e.key === "/") {
-        e.preventDefault();
-        store.setShowShortcuts(!store.showShortcuts);
-        store.setShowCommands(false);
       }
     };
 

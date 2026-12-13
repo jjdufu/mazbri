@@ -17,11 +17,8 @@ export type LayoutSliceActions = Pick<
   | "setResponseCollapsed"
   | "toggleResponseCollapsed"
   | "toggleSplitDirection"
-  | "setEnvDrawerOpen"
   | "setShowImport"
   | "setShowPublish"
-  | "setShowCommands"
-  | "setShowShortcuts"
   | "setImportTab"
   | "setImportMode"
   | "setImportCurlText"
@@ -39,10 +36,6 @@ export function createLayoutSlice(
 ): LayoutSliceActions {
   return {
     setSidebarPanel(panel) {
-      if (panel === "env") {
-        set({ envDrawerOpen: true });
-        return;
-      }
       set((prev) => {
         const next = { ...prev, activeSidebarPanel: panel };
         persistIdeLayout(next);
@@ -63,10 +56,6 @@ export function createLayoutSlice(
     },
 
     openSidebarTo(panel) {
-      if (panel === "env") {
-        set({ envDrawerOpen: true });
-        return;
-      }
       set((prev) => {
         const next = {
           ...prev,
@@ -100,24 +89,12 @@ export function createLayoutSlice(
       });
     },
 
-    setEnvDrawerOpen(open) {
-      set({ envDrawerOpen: open });
-    },
-
     setShowImport(open) {
       set({ showImport: open });
     },
 
     setShowPublish(open) {
       set({ showPublish: open });
-    },
-
-    setShowCommands(open) {
-      set({ showCommands: open });
-    },
-
-    setShowShortcuts(open) {
-      set({ showShortcuts: open });
     },
 
     setImportTab(tab) {

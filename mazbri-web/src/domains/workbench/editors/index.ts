@@ -1,9 +1,11 @@
 export { WorkbenchEditorPane, type WorkbenchEditorPaneProps } from "./WorkbenchEditorPane";
 export {
   WorkbenchFieldRow,
+  WorkbenchTopField,
   WorkbenchFieldSection,
   WorkbenchFieldFull,
   type WorkbenchFieldRowProps,
+  type WorkbenchTopFieldProps,
   type WorkbenchFieldSectionProps,
 } from "./WorkbenchForm";
 export { WorkbenchAdapterChip, type WorkbenchAdapterChipProps } from "./WorkbenchAdapterChip";
@@ -37,3 +39,4 @@ export {
   type WorkbenchEnvTextHandle,
   type WorkbenchEnvTextProps,
 } from "./WorkbenchEnvText";
+export { WorkbenchEnvPane } from "./WorkbenchEnvPane";

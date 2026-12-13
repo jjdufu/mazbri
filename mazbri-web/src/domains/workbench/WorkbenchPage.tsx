@@ -12,12 +12,9 @@ import { useAuthStore } from "@/stores/auth";
 import { useMfaStepUpStore } from "@/stores/mfa-step-up";
 import { useWatermarkStore } from "@/stores/watermark";
 import {
-  WorkbenchCommandPalette,
   WorkbenchConfirmHost,
-  WorkbenchEnvDrawer,
   WorkbenchImportDialog,
   WorkbenchPublishDrawer,
-  WorkbenchShortcutsModal,
 } from "./dialogs";
 import {
   WorkbenchEditorPane,
@@ -50,7 +47,6 @@ export function WorkbenchPage() {
   const draft = useWorkbenchStore((s) => s.draft);
   const bootstrapping = useWorkbenchStore((s) => s.bootstrapping);
   const canWrite = useWorkbenchStore(selectCanWriteWorkbench);
-  const setEnvDrawerOpen = useWorkbenchStore((s) => s.setEnvDrawerOpen);
   const bootstrap = useWorkbenchStore((s) => s.bootstrap);
   const switchToSupplier = useWorkbenchStore((s) => s.switchToSupplier);
   const switchToDraft = useWorkbenchStore((s) => s.switchToDraft);
@@ -162,10 +158,6 @@ export function WorkbenchPage() {
     })();
   }, [confirmDiscardIfDirty, navigate]);
 
-  const handleOpenEnvDrawer = useCallback(() => {
-    setEnvDrawerOpen(true);
-  }, [setEnvDrawerOpen]);
-
   return (
     <>
       {bootstrapping && !draft ? (
@@ -173,10 +165,7 @@ export function WorkbenchPage() {
           data-testid="wb-loading"
           className="connector-workbench-page flex h-screen w-full flex-col overflow-hidden mazbri-frame-surface text-foreground"
         >
-          <WorkbenchTopBar
-            onBack={handleBack}
-            onOpenEnvDrawer={handleOpenEnvDrawer}
-          />
+          <WorkbenchTopBar onBack={handleBack} />
           <main className="flex flex-1 items-center justify-center p-6">
             <div className="inline-flex items-center gap-2 text-xs text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -189,10 +178,7 @@ export function WorkbenchPage() {
           data-testid="wb-empty-shell"
           className="connector-workbench-page flex h-screen w-full flex-col overflow-hidden mazbri-frame-surface text-foreground"
         >
-          <WorkbenchTopBar
-            onBack={handleBack}
-            onOpenEnvDrawer={handleOpenEnvDrawer}
-          />
+          <WorkbenchTopBar onBack={handleBack} />
           <main className="flex flex-1 items-center justify-center p-6">
             <EmptyState
               title={t("upstreamConnector.emptyHint")}
@@ -222,15 +208,11 @@ export function WorkbenchPage() {
           gatePanel={<WorkbenchGatePanel />}
           historyPanel={<WorkbenchHistoryPanel />}
           onBack={handleBack}
-          onOpenEnvDrawer={handleOpenEnvDrawer}
         />
       )}
 
-      <WorkbenchEnvDrawer />
       <WorkbenchImportDialog />
       <WorkbenchPublishDrawer />
-      <WorkbenchShortcutsModal />
-      <WorkbenchCommandPalette />
       <WorkbenchConfirmHost />
 
       <PersonalSecurityDrawer />

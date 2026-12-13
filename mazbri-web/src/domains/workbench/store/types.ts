@@ -15,7 +15,7 @@ import type {
   WorkbenchEnvState,
 } from "../engine/workbenchHelpers";
 
-export type SidebarPanelId = "endpoints" | "env" | "gate" | "history";
+export type SidebarPanelId = "endpoints" | "gate" | "history";
 export type RequestSubTabId =
   | "params"
   | "body"
@@ -25,7 +25,8 @@ export type RequestSubTabId =
   | "gateway"
   | "assert"
   | "captures"
-  | "tls";
+  | "tls"
+  | "env";
 export type ResponseSubTabId =
   | "json"
   | "raw"
@@ -89,7 +90,6 @@ export interface WorkbenchState {
   sidebarCollapsed: boolean;
   responseCollapsed: boolean;
   responseSplitDir: SplitDirection;
-  envDrawerOpen: boolean;
 
   // Session
   draft: ConnectorDraft | null;
@@ -131,8 +131,6 @@ export interface WorkbenchState {
   publishing: boolean;
   showImport: boolean;
   showPublish: boolean;
-  showCommands: boolean;
-  showShortcuts: boolean;
   importTab: ImportTabId;
   importMode: ImportMode;
   importCurlText: string;
@@ -151,11 +149,8 @@ export interface WorkbenchActions {
   setResponseCollapsed: (collapsed: boolean) => void;
   toggleResponseCollapsed: () => void;
   toggleSplitDirection: () => void;
-  setEnvDrawerOpen: (open: boolean) => void;
   setShowImport: (open: boolean) => void;
   setShowPublish: (open: boolean) => void;
-  setShowCommands: (open: boolean) => void;
-  setShowShortcuts: (open: boolean) => void;
   setImportTab: (tab: ImportTabId) => void;
   setImportMode: (mode: ImportMode) => void;
   setImportCurlText: (text: string) => void;

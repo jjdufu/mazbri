@@ -60,12 +60,57 @@ export function WorkbenchFieldRow({
   );
 }
 
+export interface WorkbenchTopFieldProps {
+  label: ReactNode;
+  htmlFor?: string;
+  required?: boolean;
+  hint?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}
+
+export function WorkbenchTopField({
+  label,
+  htmlFor,
+  required,
+  hint,
+  children,
+  className,
+}: WorkbenchTopFieldProps) {
+  const labelClass = "text-xs font-medium text-muted-foreground";
+
+  return (
+    <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
+      {htmlFor ? (
+        <label htmlFor={htmlFor} className={labelClass}>
+          {label}
+          {required && <span className="ml-0.5 text-danger-fg">*</span>}
+        </label>
+      ) : (
+        <div className={labelClass}>
+          {label}
+          {required && <span className="ml-0.5 text-danger-fg">*</span>}
+        </div>
+      )}
+      <div className="min-w-0 space-y-1">
+        {children}
+        {hint && (
+          <div className="text-[11px] leading-snug text-muted-foreground">
+            {hint}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export interface WorkbenchFieldSectionProps {
   title: ReactNode;
   collapsible?: boolean;
   defaultOpen?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  divider?: boolean;
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
@@ -77,6 +122,7 @@ export function WorkbenchFieldSection({
   defaultOpen = true,
   open,
   onOpenChange,
+  divider = false,
   actions,
   children,
   className,
@@ -91,8 +137,14 @@ export function WorkbenchFieldSection({
   };
 
   return (
-    <section className={cn("flex flex-col", className)}>
-      <div className="flex h-7 items-center justify-between gap-2">
+    <section
+      className={cn(
+        "flex flex-col gap-3",
+        divider && "border-t border-border-subtle/60 pt-4",
+        className,
+      )}
+    >
+      <div className="flex min-h-7 items-center justify-between gap-2">
         {collapsible ? (
           <button
             type="button"
@@ -117,10 +169,10 @@ export function WorkbenchFieldSection({
           </div>
         )}
         {actions && (
-          <div className="flex shrink-0 items-center gap-1">{actions}</div>
+          <div className="flex shrink-0 items-center gap-2">{actions}</div>
         )}
       </div>
-      {isOpen && <div className="flex flex-col">{children}</div>}
+      {isOpen && <div className="flex flex-col gap-3">{children}</div>}
     </section>
   );
 }

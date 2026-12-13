@@ -4438,7 +4438,24 @@
       "probe_contract": "Contract probe"
     },
     "workbench": "Workbench",
-    "gateNotReadyTip": "Gate not ready ({ok}/{total})"
+    "gateNotReadyTip": "Gate not ready ({ok}/{total})",
+    "authExtractInjectSection": "Extract & Inject",
+    "authSubTabBasic": "Endpoint",
+    "authTokenEndpoint": "Token Endpoint",
+    "authTokenReqSection": "Token Request",
+    "captureEmpty": "No capture rules",
+    "captureSectionTitle": "Extract Variables from Response",
+    "copyCaptureRef": "Copy Ref",
+    "envTabSectionTitle": "Environments",
+    "export": "Export",
+    "gateFilterPending": "Pending",
+    "gatewaySection": "Gateway Routing & Gate",
+    "jsonInvalid": "Invalid JSON",
+    "jsonValid": "Valid JSON",
+    "minifyJson": "Minify",
+    "renameSession": "Rename Session",
+    "searchGate": "Filter gate items",
+    "toggleSplitDir": "Toggle Split Layout"
   },
   "listQueryBar": {
     "tooltip": "Search & filters",

@@ -102,17 +102,6 @@ export function WorkbenchAssertEditor({
           {t("upstreamConnector.assertTab")}
         </span>
         <div className="flex items-center gap-0.5">
-
-          <IconButton
-            size="sm"
-            disabled={disabled || !assertions.length}
-            title={t("upstreamConnector.clearKv")}
-            aria-label={t("upstreamConnector.clearKv")}
-            onClick={clear}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </IconButton>
-
           <IconButton
             size="sm"
             disabled={disabled}
@@ -121,6 +110,17 @@ export function WorkbenchAssertEditor({
             onClick={add}
           >
             <Plus className="h-3.5 w-3.5" />
+          </IconButton>
+
+          <IconButton
+            size="sm"
+            disabled={disabled || !assertions.length}
+            title={t("upstreamConnector.clearKv")}
+            aria-label={t("upstreamConnector.clearKv")}
+            onClick={clear}
+            className="hover:text-danger-fg"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
           </IconButton>
         </div>
       </div>
@@ -141,18 +141,20 @@ export function WorkbenchAssertEditor({
                 onDrop={() => handleDrop(idx)}
                 onDragEnd={() => setDragIdx(null)}
                 className={cn(
-                  "group relative grid grid-cols-[minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 rounded-md transition-colors",
+                  "group grid grid-cols-[18px_minmax(152px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 rounded-md transition-colors",
                   dragIdx === idx && "opacity-60",
                 )}
               >
-                {!tail && !disabled && (
-                  <span
-                    title={t("upstreamConnector.kvDrag")}
-                    className="absolute -left-4 top-1/2 -translate-y-1/2 inline-flex h-6 w-3 items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing"
-                  >
-                    <GripVertical className="h-3 w-3" />
-                  </span>
-                )}
+                <div className="flex items-center justify-center">
+                  {!tail && !disabled ? (
+                    <span
+                      title={t("upstreamConnector.kvDrag")}
+                      className="inline-flex h-6 w-4 items-center justify-center text-muted-foreground/70 opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing transition-opacity"
+                    >
+                      <GripVertical className="h-3.5 w-3.5" />
+                    </span>
+                  ) : null}
+                </div>
 
                 <Select
                   value={a.type || ""}

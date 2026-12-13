@@ -1,33 +1,28 @@
-import { useMemo } from "react";
-import { Plus, Trash2, X } from "lucide-react";
+import { useState } from "react";
+import { ArrowRight, Check, Copy, Plus, Trash2 } from "lucide-react";
 import type { CaptureSpec } from "@/api/upstream-connectors";
-import { Badge, Button, CopyableText, IconButton, Input } from "@/components/ui";
+import { IconButton, Input, cn } from "@/components/ui";
+import { JsonPathHelper } from "@/domains/upstream-supply/components/JsonPathHelper";
 import { useT } from "@/locales";
 import { normalizeCaptureRow } from "../engine/workbenchHelpers";
 
 export interface WorkbenchCapturesEditorProps {
   captures: CaptureSpec[];
   capturedVars: Record<string, string>;
+  seedJson?: string;
   disabled?: boolean;
   onChange: (next: CaptureSpec[]) => void;
-  onClearCaptured: () => void;
-  onRemoveCaptured: (name: string) => void;
 }
 
 export function WorkbenchCapturesEditor({
   captures,
   capturedVars,
+  seedJson = "",
   disabled = false,
   onChange,
-  onClearCaptured,
-  onRemoveCaptured,
 }: WorkbenchCapturesEditorProps) {
   const { t } = useT();
-
-  const capturedEntries = useMemo(
-    () => Object.entries(capturedVars || {}),
-    [capturedVars],
-  );
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
 
   const addRow = () => {
     onChange([...captures, normalizeCaptureRow({ name: "", path: "" })]);
@@ -54,50 +49,90 @@ export function WorkbenchCapturesEditor({
     onChange([]);
   };
 
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2 min-h-8">
-          <span className="text-xs font-semibold text-muted-foreground">
-            {t("upstreamConnector.capturesTab")}
-          </span>
-          <div className="flex items-center gap-0.5">
-            <IconButton
-              size="sm"
-              disabled={!captures.length || disabled}
-              title={t("upstreamConnector.clearKv")}
-              aria-label={t("upstreamConnector.clearKv")}
-              onClick={clearRows}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </IconButton>
-            <IconButton
-              size="sm"
-              disabled={disabled}
-              title={t("upstreamConnector.addCapture")}
-              aria-label={t("upstreamConnector.addCapture")}
-              onClick={addRow}
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </IconButton>
-          </div>
-        </div>
+  const copyRef = (idx: number, name: string) => {
+    const expr = `{{captures.${name}}}`;
+    void navigator.clipboard?.writeText(expr);
+    setCopiedIdx(idx);
+    window.setTimeout(() => {
+      setCopiedIdx((cur) => (cur === idx ? null : cur));
+    }, 1500);
+  };
 
-        {captures.length > 0 && (
-          <div className="w-full space-y-2">
-            <div className="grid grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)_minmax(140px,0.9fr)_32px] items-center gap-2 text-[11px] font-medium text-muted-foreground/85">
-              <span>{t("upstreamConnector.fields.envName")}</span>
-              <span>JSONPath</span>
-              <span>{t("upstreamConnector.capturesTab")}</span>
-              <span />
-            </div>
-            {captures.map((row, idx) => {
-              const trimmedName = row.name.trim();
-              return (
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex min-h-8 items-center justify-between gap-2 pb-0.5">
+        <span className="text-xs font-medium text-muted-foreground">
+          {t("upstreamConnector.captureSectionTitle")}
+        </span>
+        <div className="flex items-center gap-0.5">
+          <IconButton
+            size="sm"
+            disabled={disabled}
+            title={t("upstreamConnector.addCapture")}
+            aria-label={t("upstreamConnector.addCapture")}
+            onClick={addRow}
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </IconButton>
+          <IconButton
+            size="sm"
+            disabled={!captures.length || disabled}
+            title={t("upstreamConnector.clearKv")}
+            aria-label={t("upstreamConnector.clearKv")}
+            onClick={clearRows}
+            className="hover:text-danger-fg"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </IconButton>
+        </div>
+      </div>
+
+      {captures.length === 0 ? (
+        <div className="py-6 text-center text-xs text-muted-foreground">
+          {t("upstreamConnector.captureEmpty")}
+        </div>
+      ) : (
+        <div className="w-full space-y-2">
+          {captures.map((row, idx) => {
+            const trimmedName = row.name.trim();
+            const liveVal = trimmedName ? capturedVars?.[trimmedName] : undefined;
+            const isCopied = copiedIdx === idx;
+            return (
+              <div
+                key={row.uid || idx}
+                className="grid grid-cols-[minmax(0,1.25fr)_20px_minmax(0,1fr)_auto_28px] items-center gap-2"
+              >
                 <div
-                  key={row.uid || idx}
-                  className="grid grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)_minmax(140px,0.9fr)_32px] items-center gap-2"
+                  className={cn(
+                    "flex h-8 w-full min-w-0 items-center rounded-md border border-control-border bg-control-bg transition-colors hover:border-border-hover focus-within:bg-card focus-within:border-xblue focus-within:ring-2 focus-within:ring-xblue/20",
+                    disabled && "opacity-50",
+                  )}
                 >
+                  <input
+                    type="text"
+                    value={row.path}
+                    disabled={disabled}
+                    placeholder={t("upstreamConnector.capturePathPh")}
+                    aria-label="JSONPath"
+                    spellCheck={false}
+                    onChange={(e) => patchRow(idx, { path: e.target.value })}
+                    className="min-w-0 flex-1 bg-transparent px-2.5 py-1 font-mono-tech text-xs text-foreground placeholder:text-muted-foreground/70 focus:placeholder:text-transparent outline-none"
+                  />
+                  <div className="flex shrink-0 items-center pr-1">
+                    <JsonPathHelper
+                      embedded
+                      disabled={disabled}
+                      seedJson={seedJson}
+                      onSelect={(path) => patchRow(idx, { path })}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-center text-muted-foreground/60">
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </div>
+
+                <div className="flex min-w-0 items-center gap-1.5">
                   <Input
                     value={row.name}
                     disabled={disabled}
@@ -105,109 +140,52 @@ export function WorkbenchCapturesEditor({
                     aria-label={t("upstreamConnector.fields.envName")}
                     spellCheck={false}
                     onChange={(e) => patchRow(idx, { name: e.target.value })}
-                    className="h-8 font-mono-tech text-xs"
+                    className="h-8 min-w-0 flex-1 font-mono-tech text-xs"
                   />
-                  <Input
-                    value={row.path}
-                    disabled={disabled}
-                    placeholder={t("upstreamConnector.capturePathPh")}
-                    aria-label="JSONPath"
-                    spellCheck={false}
-                    onChange={(e) => patchRow(idx, { path: e.target.value })}
-                    className="h-8 font-mono-tech text-xs"
-                  />
-                  <div className="flex h-8 min-w-0 items-center px-1 text-[11.5px] text-muted-foreground">
-                    {trimmedName ? (
-                      <CopyableText
-                        value={`{{captures.${trimmedName}}}`}
-                        truncate
-                        className="w-full text-[11.5px] text-muted-foreground"
-                      />
-                    ) : (
-                      <span className="font-mono-tech opacity-50">
-                        {"{{captures.*}}"}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-center">
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      title={t("common.actions.delete")}
-                      aria-label={t("common.actions.delete")}
-                      onClick={() => removeRow(idx)}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-danger-fg hover:bg-danger-fg/10 disabled:opacity-40 cursor-pointer"
+                  {liveVal !== undefined && (
+                    <span
+                      title={liveVal}
+                      className="max-w-[140px] shrink-0 truncate rounded-md bg-success-fg/12 px-1.5 py-0.5 font-mono-tech text-[11px] text-success-fg"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2 min-h-8">
-          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-            <span>{t("upstreamConnector.capturedPoolTitle")}</span>
-            <Badge variant="neutral" className="font-mono-tech tabular-nums">
-              {capturedEntries.length}
-            </Badge>
-          </div>
-          {capturedEntries.length > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={disabled}
-              onClick={onClearCaptured}
-            >
-              {t("upstreamConnector.clearKv")}
-            </Button>
-          )}
-        </div>
-
-        {!capturedEntries.length ? (
-          <div className="py-4 text-center text-xs text-muted-foreground">
-            {t("upstreamConnector.capturedEmpty")}
-          </div>
-        ) : (
-          <div className="w-full space-y-1.5">
-            {capturedEntries.map(([k, v]) => (
-              <div
-                key={k}
-                className="grid grid-cols-[minmax(160px,0.9fr)_minmax(0,1.5fr)_32px] items-center gap-2"
-              >
-                <div className="flex h-8 min-w-0 items-center px-1">
-                  <CopyableText
-                    value={`{{captures.${k}}}`}
-                    truncate
-                    className="w-full text-[11.5px] text-success-fg"
-                  />
-                </div>
-                <div className="flex h-8 min-w-0 items-center px-1 text-xs text-foreground">
-                  <CopyableText value={v} truncate className="w-full text-xs" />
-                </div>
-                <div className="flex items-center justify-center">
-                  {!disabled && (
-                    <button
-                      type="button"
-                      title={t("common.actions.delete")}
-                      aria-label={t("common.actions.delete")}
-                      onClick={() => onRemoveCaptured(k)}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-danger-fg hover:bg-danger-fg/10 cursor-pointer"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                      = {liveVal}
+                    </span>
                   )}
                 </div>
+
+                <button
+                  type="button"
+                  disabled={!trimmedName}
+                  onClick={() => trimmedName && copyRef(idx, trimmedName)}
+                  title={
+                    trimmedName ? `{{captures.${trimmedName}}}` : undefined
+                  }
+                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-control-border bg-control-bg px-2.5 text-xs text-muted-foreground transition-colors hover:border-border-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                >
+                  {isCopied ? (
+                    <Check className="h-3 w-3 text-success-fg" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{t("upstreamConnector.copyCaptureRef")}</span>
+                </button>
+
+                <div className="flex items-center justify-center">
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    title={t("common.actions.delete")}
+                    aria-label={t("common.actions.delete")}
+                    onClick={() => removeRow(idx)}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-danger-fg hover:bg-danger-fg/10 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

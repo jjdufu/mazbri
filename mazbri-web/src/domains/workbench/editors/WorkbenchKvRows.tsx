@@ -424,15 +424,14 @@ export function WorkbenchKvRows({
           className="flex items-center gap-0.5 shrink-0"
           onClick={(e) => e.stopPropagation()}
         >
-
           <IconButton
             size="sm"
-            disabled={!canClear || disabled}
-            title={clearTitle || t("upstreamConnector.clearKv")}
-            aria-label={clearTitle || t("upstreamConnector.clearKv")}
-            onClick={clear}
+            disabled={disabled}
+            title={addTitle || title}
+            aria-label={addTitle || title}
+            onClick={add}
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5" />
           </IconButton>
 
           {!secretValues && (
@@ -450,12 +449,13 @@ export function WorkbenchKvRows({
 
           <IconButton
             size="sm"
-            disabled={disabled}
-            title={addTitle || title}
-            aria-label={addTitle || title}
-            onClick={add}
+            disabled={!canClear || disabled}
+            title={clearTitle || t("upstreamConnector.clearKv")}
+            aria-label={clearTitle || t("upstreamConnector.clearKv")}
+            onClick={clear}
+            className="hover:text-danger-fg"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" />
           </IconButton>
         </div>
       </div>
@@ -473,24 +473,6 @@ export function WorkbenchKvRows({
         />
       ) : !folded && tableVisible ? (
         <div className="w-full space-y-2">
-          <div
-            className={cn(
-              "grid items-center gap-2 text-[11px] font-medium text-muted-foreground/85",
-              isKeys
-                ? "grid-cols-[minmax(0,1fr)_28px_28px]"
-                : "grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_28px_28px]",
-            )}
-          >
-            <span className="truncate">{keyPh}</span>
-            {!isKeys && (
-              <>
-                <span className="truncate">{valuePh}</span>
-                <span className="truncate">{descPh}</span>
-              </>
-            )}
-            <span />
-            <span />
-          </div>
           {rows.map((row, idx) => {
             const isTail = idx === rows.length - 1;
             const isOff = row.enabled === false;
@@ -506,22 +488,24 @@ export function WorkbenchKvRows({
                 onDrop={() => handleDrop(idx)}
                 onDragEnd={() => setDragIdx(null)}
                 className={cn(
-                  "group relative grid items-center gap-2 rounded-md transition-colors",
+                  "group grid items-center gap-2 rounded-md transition-colors",
                   isKeys
-                    ? "grid-cols-[minmax(0,1fr)_28px_28px]"
-                    : "grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_28px_28px]",
+                    ? "grid-cols-[18px_minmax(0,1fr)_28px_28px]"
+                    : "grid-cols-[18px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_28px_28px]",
                   isInvalid && "bg-danger-fg/6",
                   dragIdx === idx && "opacity-60",
                 )}
               >
-                {!isTail && !disabled && (
-                  <span
-                    title={t("upstreamConnector.kvDrag")}
-                    className="absolute -left-4 top-1/2 -translate-y-1/2 inline-flex h-6 w-3 items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing"
-                  >
-                    <GripVertical className="h-3 w-3" />
-                  </span>
-                )}
+                <div className="flex items-center justify-center">
+                  {!isTail && !disabled ? (
+                    <span
+                      title={t("upstreamConnector.kvDrag")}
+                      className="inline-flex h-6 w-4 items-center justify-center text-muted-foreground/70 opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing transition-opacity"
+                    >
+                      <GripVertical className="h-3.5 w-3.5" />
+                    </span>
+                  ) : null}
+                </div>
 
                 <div
                   className={cn(

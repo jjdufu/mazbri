@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo, useRef } from "react";
+import { Globe } from "lucide-react";
 import { EmptyState, cn } from "@/components/ui";
 import { useT } from "@/locales";
 import {
@@ -10,6 +11,7 @@ import {
   selectIsSuperAdmin,
   selectRequiredCredKeys,
   selectRuntimeEnvMap,
+  selectStaticEnvMap,
   selectSessionCredentialKeys,
   selectUnresolvedRun,
   useWorkbenchStore,
@@ -33,6 +35,7 @@ import { WorkbenchAssertEditor } from "./WorkbenchAssertEditor";
 import { WorkbenchAuthPane } from "./WorkbenchAuthPane";
 import { WorkbenchBodyPane } from "./WorkbenchBodyPane";
 import { WorkbenchCapturesEditor } from "./WorkbenchCapturesEditor";
+import { WorkbenchEnvPane } from "./WorkbenchEnvPane";
 import type { WorkbenchEnvTextHandle } from "./WorkbenchEnvText";
 import { WorkbenchKvRows } from "./WorkbenchKvRows";
 import { WorkbenchAdapterChip } from "./WorkbenchAdapterChip";
@@ -77,6 +80,7 @@ export function WorkbenchEditorPane({
   const activeEpIdx = useWorkbenchStore(selectActiveEpIdx);
   const activeRuntime = useWorkbenchStore(selectActiveRuntime);
   const runtimeEnvMap = useWorkbenchStore(selectRuntimeEnvMap);
+  const staticEnvMap = useWorkbenchStore(selectStaticEnvMap);
   const unresolved = useWorkbenchStore(selectUnresolvedRun);
   const staticCaptureWarnings = useWorkbenchStore(
     selectActiveStaticCaptureWarnings,
@@ -107,8 +111,6 @@ export function WorkbenchEditorPane({
   const onBodyEncodingChange = useWorkbenchStore((s) => s.onBodyEncodingChange);
   const onAdapterQuickSelect = useWorkbenchStore((s) => s.onAdapterQuickSelect);
   const uploadArtifactFile = useWorkbenchStore((s) => s.uploadArtifactFile);
-  const clearCapturedVars = useWorkbenchStore((s) => s.clearCapturedVars);
-  const removeCapturedVar = useWorkbenchStore((s) => s.removeCapturedVar);
   const doRun = useWorkbenchStore((s) => s.doRun);
   const doTransformPreview = useWorkbenchStore((s) => s.doTransformPreview);
   const abortActiveRun = useWorkbenchStore((s) => s.abortActiveRun);
@@ -363,6 +365,40 @@ export function WorkbenchEditorPane({
             </button>
           );
         })}
+
+        <span
+          className="mx-1 h-4 w-px shrink-0 bg-border-subtle/80"
+          aria-hidden="true"
+        />
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={reqTab === "env"}
+          data-testid="wb-tab-env"
+          onClick={() => setReqTab("env")}
+          className={cn(
+            "inline-flex h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium whitespace-nowrap transition-colors -mb-px cursor-pointer",
+            reqTab === "env"
+              ? "border-primary text-primary font-semibold"
+              : "border-transparent text-muted-foreground hover:text-foreground hover:bg-hover-bg/60",
+          )}
+        >
+          <Globe className="h-3.5 w-3.5 shrink-0" />
+          <span>{t("upstreamConnector.envVars")}</span>
+          {Object.keys(staticEnvMap).length > 0 && (
+            <span
+              className={cn(
+                "rounded-full px-1.5 py-0 text-[10px] font-mono-tech tabular-nums leading-4",
+                reqTab === "env"
+                  ? "bg-primary-soft text-primary"
+                  : "bg-muted text-muted-foreground",
+              )}
+            >
+              {Object.keys(staticEnvMap).length}
+            </span>
+          )}
+        </button>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-[var(--wb-pane-pad)] py-[var(--wb-pane-py)]">
@@ -388,6 +424,7 @@ export function WorkbenchEditorPane({
             disabled={!canWrite}
             maskPreview={!canWrite}
             onUpdateEndpoint={updateActiveEndpoint}
+            onBodyEncodingChange={onBodyEncodingChange}
             onChangeGqlVarRows={setGqlVarRows}
             onUploadArtifact={(file) => {
               void uploadArtifactFile(file);
@@ -445,7 +482,6 @@ export function WorkbenchEditorPane({
             maskPreview={!canWrite}
             running={activeRuntime.running}
             onUpdateEndpoint={updateActiveEndpoint}
-            onBodyEncodingChange={onBodyEncodingChange}
             onCryptoProfileChange={onCryptoProfileChange}
             onChangeGqlEnumRows={setGqlEnumRows}
             onTransformPreview={() => {
@@ -477,12 +513,11 @@ export function WorkbenchEditorPane({
           <WorkbenchCapturesEditor
             captures={activeEp.captures || []}
             capturedVars={capturedVars}
+            seedJson={authSeedJson}
             disabled={!canWrite}
             onChange={(captures) =>
               updateActiveEndpoint((ep) => ({ ...ep, captures }))
             }
-            onClearCaptured={clearCapturedVars}
-            onRemoveCaptured={removeCapturedVar}
           />
         )}
 
@@ -500,6 +535,8 @@ export function WorkbenchEditorPane({
             onChangeEndpointTls={setEndpointTlsForm}
           />
         )}
+
+        {reqTab === "env" && <WorkbenchEnvPane />}
       </div>
     </div>
   );
