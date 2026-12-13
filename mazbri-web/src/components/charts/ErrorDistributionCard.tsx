@@ -232,7 +232,7 @@ export function ErrorDistributionCard({
             />
           </div>
 
-          <div className="xl:col-span-5 overflow-x-auto">
+          <div className="xl:col-span-5 overflow-x-auto no-scrollbar">
             <table className="w-full border-collapse text-xs text-foreground">
               <thead>
                 <tr className="border-b border-border-subtle/60 text-muted-foreground">

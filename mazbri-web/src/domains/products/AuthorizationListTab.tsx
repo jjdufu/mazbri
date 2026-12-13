@@ -358,49 +358,49 @@ export function AuthorizationListTab({
   const columns = useMemo<DataTableColumn<AuthorizationDetail>[]>(() => {
     const cols: DataTableColumn<AuthorizationDetail>[] = [
       {
-        id: "tenant_code",
-        header: t("authorization.list.tenantCode"),
-        width: 136,
-        cell: (row) => <CopyableText value={row.tenant_code} />,
-      },
-      {
         id: "tenant_name",
         header: t("authorization.list.tenantName"),
-        minWidth: 160,
-        textValue: (row) => row.tenant_name || "",
+        minWidth: 168,
+        textValue: (row) =>
+          `${row.tenant_name || ""} ${row.tenant_code || ""}`.trim(),
         cell: (row) => (
-          <span
-            className="block w-full truncate font-medium text-foreground"
-            title={row.tenant_name}
-          >
-            {row.tenant_name || EMPTY_PLACEHOLDER}
-          </span>
+          <div className="min-w-0 leading-tight">
+            <div
+              className="truncate font-medium text-foreground"
+              title={row.tenant_name}
+            >
+              {row.tenant_name || EMPTY_PLACEHOLDER}
+            </div>
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
+              <CopyableText value={row.tenant_code} mono truncate />
+            </div>
+          </div>
         ),
-      },
-      {
-        id: "product_code",
-        header: t("authorization.list.productCode"),
-        width: 140,
-        cell: (row) => <CopyableText value={row.product_code} />,
       },
       {
         id: "product_name",
         header: t("authorization.list.productName"),
-        minWidth: 160,
-        textValue: (row) => row.product_name || "",
+        minWidth: 168,
+        textValue: (row) =>
+          `${row.product_name || ""} ${row.product_code || ""}`.trim(),
         cell: (row) => (
-          <span
-            className="block w-full truncate font-medium text-foreground"
-            title={row.product_name}
-          >
-            {row.product_name || EMPTY_PLACEHOLDER}
-          </span>
+          <div className="min-w-0 leading-tight">
+            <div
+              className="truncate font-medium text-foreground"
+              title={row.product_name}
+            >
+              {row.product_name || EMPTY_PLACEHOLDER}
+            </div>
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
+              <CopyableText value={row.product_code} mono truncate />
+            </div>
+          </div>
         ),
       },
       {
         id: "unit_price",
         header: t("authorization.list.unitPrice"),
-        width: 136,
+        width: 124,
         align: "right",
         mono: true,
         cell: (row) => (
@@ -412,7 +412,7 @@ export function AuthorizationListTab({
       {
         id: "cb_pro_fallback",
         header: t("authorization.config.cbProFallback"),
-        width: 108,
+        width: 104,
         cell: (row) => (
           <StatusBadge
             status={row.cb_pro_fallback ? "WARNING" : "DISABLED"}
@@ -427,7 +427,7 @@ export function AuthorizationListTab({
       {
         id: "created_at",
         header: t("authorization.list.createdAt"),
-        width: 168,
+        width: 156,
         mono: true,
         cell: (row) => formatDateTime(row.created_at),
       },

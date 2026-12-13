@@ -73,7 +73,7 @@ export function DiffViewer({
         <EmptyState title={tx("内容无差异", "No differences")} />
       ) : (
         <div
-          className="overflow-x-auto rounded-lg"
+          className="overflow-x-auto no-scrollbar rounded-lg"
           dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
         />
       )}

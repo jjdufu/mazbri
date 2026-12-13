@@ -42,16 +42,16 @@ export interface SloColumnOption {
 }
 
 export const SLO_COLUMN_DEFS: readonly SloColumnDef[] = [
-  { prop: "name", labelKey: "ops.slo.colName", minWidth: 180 },
-  { prop: "sli_type", labelKey: "ops.slo.colType", width: 108 },
-  { prop: "objective", labelKey: "ops.slo.colObjective", width: 104 },
-  { prop: "window_days", labelKey: "ops.slo.colWindow", width: 96 },
-  { prop: "sli", labelKey: "ops.slo.colSli", width: 104 },
-  { prop: "remaining", labelKey: "ops.slo.colBudget", minWidth: 116 },
-  { prop: "burn_5m", labelKey: "ops.slo.colBurn5m", minWidth: 104, adminOnly: true },
-  { prop: "burn_page", labelKey: "ops.slo.colBurnPage", minWidth: 124, adminOnly: true },
-  { prop: "burn_ticket", labelKey: "ops.slo.colBurnTicket", minWidth: 124, adminOnly: true },
-  { prop: "ts", labelKey: "ops.slo.colTs", width: 170 },
+  { prop: "name", labelKey: "ops.slo.colName", minWidth: 144 },
+  { prop: "sli_type", labelKey: "ops.slo.colType", width: 86 },
+  { prop: "objective", labelKey: "ops.slo.colObjective", width: 84 },
+  { prop: "window_days", labelKey: "ops.slo.colWindow", width: 76 },
+  { prop: "sli", labelKey: "ops.slo.colSli", width: 84 },
+  { prop: "remaining", labelKey: "ops.slo.colBudget", minWidth: 94 },
+  { prop: "burn_5m", labelKey: "ops.slo.colBurn5m", minWidth: 84, adminOnly: true },
+  { prop: "burn_page", labelKey: "ops.slo.colBurnPage", minWidth: 120, adminOnly: true },
+  { prop: "burn_ticket", labelKey: "ops.slo.colBurnTicket", minWidth: 120, adminOnly: true },
+  { prop: "ts", labelKey: "ops.slo.colTs", width: 144 },
 ];
 
 export type SloTranslate = (key: string) => string;

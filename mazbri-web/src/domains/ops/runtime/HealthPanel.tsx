@@ -768,15 +768,12 @@ export function HealthPanel({
                   )}
                 </div>
 
-                <div className="overflow-x-auto rounded-lg bg-muted/25 px-3.5 py-1.5">
+                <div className="overflow-x-auto no-scrollbar rounded-lg bg-muted/25 px-3.5 py-1.5">
                   <table className="w-full border-collapse text-xs text-foreground">
                     <thead>
                       <tr className="border-b border-border-subtle/55 text-[11px] text-muted-foreground">
                         <th className="h-8 pr-3 text-left font-medium whitespace-nowrap">
-                          {t("ops.services.instanceColumns.nodeIp")}
-                        </th>
-                        <th className="h-8 px-3 text-left font-medium whitespace-nowrap">
-                          {t("ops.services.instanceColumns.instance")}
+                          {t("ops.services.instanceColumns.instance")} / {t("ops.services.instanceColumns.nodeIp")}
                         </th>
                         {!isSelectedApp && (
                           <th className="h-8 px-3 text-left font-medium whitespace-nowrap">
@@ -792,21 +789,12 @@ export function HealthPanel({
                           </th>
                         )}
                         <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
-                          {t("ops.services.instanceColumns.cpu")}
-                        </th>
-                        <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
-                          {t("ops.services.instanceColumns.memory")}
+                          {t("ops.services.instanceColumns.cpu")} / {t("ops.services.instanceColumns.memory")}
                         </th>
                         {isSelectedApp && (
                           <>
                             <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
-                              {t("ops.services.instanceColumns.fds")}
-                            </th>
-                            <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
-                              {t("ops.services.instanceColumns.tokio")}
-                            </th>
-                            <th className="h-8 px-3 text-right font-medium whitespace-nowrap">
-                              {t("ops.services.instanceColumns.dbPool")}
+                              {t("ops.services.instanceColumns.fds")} / {t("ops.services.instanceColumns.tokio")} / {t("ops.services.instanceColumns.dbPool")}
                             </th>
                             <th className="h-8 px-3 text-left font-medium whitespace-nowrap">
                               {t("ops.services.instanceColumns.version")}
@@ -826,6 +814,32 @@ export function HealthPanel({
                         const rowSelected =
                           canFilterByInstance &&
                           selectedInstance === inst.instance;
+                        const cpuText = formatCpuCoresDisplay(
+                          inst.cpu_cores,
+                          t("ops.components.cores"),
+                        );
+                        const memText =
+                          inst.memory_bytes !== null &&
+                          inst.memory_bytes !== undefined
+                            ? formatBytes(inst.memory_bytes)
+                            : "—";
+                        const fdText =
+                          inst.open_fds !== null && inst.open_fds !== undefined
+                            ? inst.open_fds.toFixed(0)
+                            : "—";
+                        const tokioText =
+                          inst.tokio_busy !== null &&
+                          inst.tokio_busy !== undefined
+                            ? `${(inst.tokio_busy * 100).toFixed(1)}%`
+                            : "—";
+                        const dbPoolText = !serviceHasPostgresPool(
+                          selectedRow.service,
+                        )
+                          ? t("ops.services.notApplicable")
+                          : inst.db_pool_usage !== null &&
+                              inst.db_pool_usage !== undefined
+                            ? `${(inst.db_pool_usage * 100).toFixed(1)}%`
+                            : "—";
                         return (
                           <tr
                             key={inst.instance}
@@ -852,14 +866,16 @@ export function HealthPanel({
                             )}
                           >
                             <td className="py-2 pr-3 whitespace-nowrap">
-                              {resolvedIp ? (
-                                <CopyableText value={resolvedIp} mono />
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
-                            </td>
-                            <td className="px-3 py-2 whitespace-nowrap">
-                              <CopyableText value={inst.instance} mono />
+                              <div className="leading-tight">
+                                <CopyableText value={inst.instance} mono />
+                                <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                  {resolvedIp ? (
+                                    <CopyableText value={resolvedIp} mono />
+                                  ) : (
+                                    "—"
+                                  )}
+                                </div>
+                              </div>
                             </td>
                             {!isSelectedApp && (
                               <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
@@ -907,44 +923,18 @@ export function HealthPanel({
                               </td>
                             )}
                             <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
-                              {formatCpuCoresDisplay(
-                                inst.cpu_cores,
-                                t("ops.components.cores"),
-                              )}
-                            </td>
-                            <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
-                              {inst.memory_bytes !== null &&
-                              inst.memory_bytes !== undefined
-                                ? formatBytes(inst.memory_bytes)
-                                : "—"}
+                              <span>{cpuText}</span>
+                              <span className="mx-1 text-muted-foreground/60">/</span>
+                              <span className="text-muted-foreground">{memText}</span>
                             </td>
                             {isSelectedApp && (
                               <>
-                                <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
-                                  {inst.open_fds !== null &&
-                                  inst.open_fds !== undefined
-                                    ? inst.open_fds.toFixed(0)
-                                    : "—"}
-                                </td>
-                                <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
-                                  {inst.tokio_busy !== null &&
-                                  inst.tokio_busy !== undefined
-                                    ? `${(inst.tokio_busy * 100).toFixed(1)}%`
-                                    : "—"}
-                                </td>
-                                <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap">
-                                  {!serviceHasPostgresPool(
-                                    selectedRow.service,
-                                  ) ? (
-                                    <span className="font-sans text-muted-foreground">
-                                      {t("ops.services.notApplicable")}
-                                    </span>
-                                  ) : inst.db_pool_usage !== null &&
-                                    inst.db_pool_usage !== undefined ? (
-                                    `${(inst.db_pool_usage * 100).toFixed(1)}%`
-                                  ) : (
-                                    "—"
-                                  )}
+                                <td className="px-3 py-2 text-right font-mono-tech tabular-nums whitespace-nowrap text-muted-foreground">
+                                  <span className="text-foreground">{fdText}</span>
+                                  <span className="mx-1 opacity-50">/</span>
+                                  <span>{tokioText}</span>
+                                  <span className="mx-1 opacity-50">/</span>
+                                  <span>{dbPoolText}</span>
                                 </td>
                                 <td className="px-3 py-2 font-mono-tech whitespace-nowrap">
                                   {formatShortVersion(inst.version) ||

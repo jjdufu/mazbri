@@ -9,7 +9,7 @@ import {
   type RowSelectionState,
   type Updater,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, ArrowUpDown, Loader2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { PageHeaderActions } from "@/components/layout/PageHeaderActions";
 import { cn } from "./cn";
 import { TableCellAutoCopy } from "./CopyableText";
@@ -237,6 +237,7 @@ export function DataTablePage<T extends RowData>({
   const { tx } = useUiTx();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
+  const [hScroll, setHScroll] = useState({ left: false, right: false });
   const [internalSelection, setInternalSelection] = useState<RowSelectionState>(
     {},
   );
@@ -585,6 +586,42 @@ export function DataTablePage<T extends RowData>({
   }, [columns, selectable, tableData, containerWidth, isColumnSortable]);
 
 
+  const syncHorizontalEdges = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setHScroll((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right },
+    );
+  }, []);
+
+  useEffect(() => {
+    syncHorizontalEdges();
+  }, [adaptiveLayout.tableWidth, containerWidth, rows.length, syncHorizontalEdges]);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !adaptiveLayout.overflowsX) return;
+    const onWheel = (ev: WheelEvent) => {
+      if (!ev.shiftKey) return;
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+        ev.preventDefault();
+        el.scrollLeft += ev.deltaY;
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [adaptiveLayout.overflowsX]);
+
+  const panHorizontal = useCallback((dir: -1 | 1) => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const step = Math.max(180, Math.round(el.clientWidth * 0.45));
+    el.scrollBy({ left: dir * step, behavior: "smooth" });
+  }, []);
+
   const scrollTableToTop = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
@@ -658,10 +695,50 @@ export function DataTablePage<T extends RowData>({
           </div>
         )}
 
+        {adaptiveLayout.overflowsX && hScroll.left && (
+          <>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 z-10 w-5 bg-gradient-to-r from-card/90 to-transparent"
+            />
+            <button
+              type="button"
+              onClick={() => panHorizontal(-1)}
+              aria-label={tx("向左滚动", "Scroll left")}
+              className="absolute left-1 top-1.5 z-20 inline-flex h-6 w-6 items-center justify-center rounded-full mazbri-btn-tonal text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+          </>
+        )}
+        {adaptiveLayout.overflowsX && hScroll.right && (
+          <>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 z-10 w-5 bg-gradient-to-l from-card/90 to-transparent"
+            />
+            <button
+              type="button"
+              onClick={() => panHorizontal(1)}
+              aria-label={tx("向右滚动", "Scroll right")}
+              className="absolute right-1 top-1.5 z-20 inline-flex h-6 w-6 items-center justify-center rounded-full mazbri-btn-tonal text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </>
+        )}
+
         <div
           ref={scrollContainerRef}
+          onScroll={adaptiveLayout.overflowsX ? syncHorizontalEdges : undefined}
           data-table-scroll-container="true"
-          className={cn("min-h-0 overflow-auto", !isCardSurface && "flex-1")}
+          className={cn(
+            "min-h-0",
+            adaptiveLayout.overflowsX
+              ? "overflow-auto no-scrollbar"
+              : "overflow-x-hidden overflow-y-auto",
+            !isCardSurface && "flex-1",
+          )}
         >
           {loading && rows.length === 0 ? (
             <div className="flex min-h-[200px] items-center justify-center gap-2 py-14 text-xs text-muted-foreground">

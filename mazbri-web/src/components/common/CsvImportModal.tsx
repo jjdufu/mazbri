@@ -390,7 +390,7 @@ export function CsvImportModal({
                   count: PREVIEW_LIMIT,
                 })}
               </div>
-              <div className="max-h-64 overflow-auto rounded-lg border border-border">
+              <div className="max-h-64 overflow-auto no-scrollbar rounded-lg border border-border">
                 <table className="w-full border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-border bg-muted/45 text-muted-foreground">

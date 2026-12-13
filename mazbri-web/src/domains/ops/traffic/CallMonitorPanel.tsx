@@ -969,7 +969,7 @@ export function CallMonitorPanel({
       {
         id: "response_time",
         header: t("operations.monitoring.columns.responseTime"),
-        width: 176,
+        width: 160,
         mono: true,
         sortable: true,
         sortValue: (row) => row.timestamp ?? row.response_time ?? "",
@@ -983,7 +983,7 @@ export function CallMonitorPanel({
       {
         id: "status_code",
         header: t("operations.monitoring.columns.statusCode"),
-        width: 78,
+        width: 72,
         sortable: true,
         sortValue: (row) => row.status_code,
         textValue: (row) => (row.status_code ? String(row.status_code) : ""),
@@ -999,7 +999,7 @@ export function CallMonitorPanel({
           mode === "customer"
             ? t("operations.monitoring.columns.customerLatency")
             : t("operations.monitoring.columns.upstreamLatency"),
-        width: 96,
+        width: 88,
         align: "right",
         mono: true,
         sortable: true,
@@ -1020,40 +1020,32 @@ export function CallMonitorPanel({
     ];
 
     if (mode === "customer") {
-      cols.push(
-        {
-          id: "upstream_latency",
-          header: t("operations.monitoring.columns.upstreamLatency"),
-          width: 96,
-          align: "right",
-          mono: true,
-          sortable: true,
-          className: "text-muted-foreground",
-          sortValue: (row) => row.upstream_service_time_us,
-          textValue: (row) => formatUsAsMs(row.upstream_service_time_us),
-          cell: (row) => (
-            <span className="whitespace-nowrap">
-              {formatUsAsMs(row.upstream_service_time_us)}
+      cols.push({
+        id: "upstream_latency",
+        header: `${t("operations.monitoring.columns.upstreamLatency")} / ${t("operations.monitoring.columns.internalLatency")}`,
+        width: 122,
+        align: "right",
+        mono: true,
+        sortable: true,
+        className: "text-muted-foreground",
+        sortValue: (row) => row.upstream_service_time_us,
+        textValue: (row) =>
+          `${formatUsAsMs(row.upstream_service_time_us)} / ${formatUsAsMs(row.internal_us)}`,
+        cell: (row) => {
+          const up = formatUsAsMs(row.upstream_service_time_us);
+          const inner = formatUsAsMs(row.internal_us);
+          return (
+            <span
+              className="whitespace-nowrap"
+              title={`${t("operations.monitoring.columns.upstreamLatency")}: ${up} · ${t("operations.monitoring.columns.internalLatency")}: ${inner}`}
+            >
+              <span className="text-foreground">{up}</span>
+              <span className="mx-1 opacity-50">/</span>
+              <span>{inner}</span>
             </span>
-          ),
+          );
         },
-        {
-          id: "internal_latency",
-          header: t("operations.monitoring.columns.internalLatency"),
-          width: 96,
-          align: "right",
-          mono: true,
-          sortable: true,
-          className: "text-muted-foreground",
-          sortValue: (row) => row.internal_us,
-          textValue: (row) => formatUsAsMs(row.internal_us),
-          cell: (row) => (
-            <span className="whitespace-nowrap">
-              {formatUsAsMs(row.internal_us)}
-            </span>
-          ),
-        },
-      );
+      });
     }
 
     cols.push(
@@ -1088,7 +1080,7 @@ export function CallMonitorPanel({
           mode === "upstream"
             ? t("operations.monitoring.columns.channelNameUpstream")
             : t("operations.monitoring.columns.channelName"),
-        minWidth: 130,
+        minWidth: 116,
         maxWidth: 220,
         sortable: true,
         sortValue: (row) => channelText(row),
@@ -1112,7 +1104,7 @@ export function CallMonitorPanel({
       {
         id: "serial_no",
         header: t("operations.monitoring.columns.serialNo"),
-        minWidth: 140,
+        minWidth: 124,
         maxWidth: 190,
         mono: true,
         sortable: true,
@@ -1126,7 +1118,7 @@ export function CallMonitorPanel({
       cols.push({
         id: "request_ip",
         header: t("operations.monitoring.columns.requestIp"),
-        width: 128,
+        width: 116,
         mono: true,
         sortable: true,
         sortValue: (row) => row.request_ip || row.client_ip || "",

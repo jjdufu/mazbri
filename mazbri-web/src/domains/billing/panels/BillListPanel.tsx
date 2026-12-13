@@ -1004,7 +1004,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
               {billItems.length === 0 ? (
                 <EmptyState title={t("billing.detail.emptyItems")} />
               ) : (
-                <div className="overflow-x-auto rounded-lg bg-muted/25">
+                <div className="overflow-x-auto no-scrollbar rounded-lg bg-muted/25">
                   <table className="w-full border-collapse text-xs text-foreground">
                     <thead>
                       <tr className="border-b border-border-subtle text-muted-foreground">

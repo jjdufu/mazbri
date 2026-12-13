@@ -12,15 +12,15 @@ export interface AnomalyColumnDef {
 }
 
 export const ANOMALY_COLUMN_DEFS: readonly AnomalyColumnDef[] = [
-  { prop: "detected_at", labelKey: "ops.anomaly.colTime", width: 180 },
-  { prop: "kind", labelKey: "ops.anomaly.colKind", width: 120 },
-  { prop: "severity", labelKey: "ops.anomaly.colSev", width: 90 },
-  { prop: "entity_id", labelKey: "ops.anomaly.colEntity", width: 140 },
-  { prop: "metric", labelKey: "ops.anomaly.colMetric", width: 90 },
-  { prop: "value", labelKey: "ops.anomaly.colValue", width: 100 },
-  { prop: "baseline", labelKey: "ops.anomaly.colBase", width: 100 },
-  { prop: "score", labelKey: "ops.anomaly.colScore", width: 90 },
-  { prop: "status", labelKey: "ops.anomaly.colStatus", width: 90 },
+  { prop: "detected_at", labelKey: "ops.anomaly.colTime", width: 152 },
+  { prop: "kind", labelKey: "ops.anomaly.colKind", width: 104 },
+  { prop: "severity", labelKey: "ops.anomaly.colSev", width: 76 },
+  { prop: "entity_id", labelKey: "ops.anomaly.colEntity", width: 120 },
+  { prop: "metric", labelKey: "ops.anomaly.colMetric", width: 80 },
+  { prop: "value", labelKey: "ops.anomaly.colValue", width: 84 },
+  { prop: "baseline", labelKey: "ops.anomaly.colBase", width: 84 },
+  { prop: "score", labelKey: "ops.anomaly.colScore", width: 76 },
+  { prop: "status", labelKey: "ops.anomaly.colStatus", width: 80 },
   { prop: "detail", labelKey: "ops.anomaly.colDetail", drawerOnly: true },
 ];
 

@@ -362,7 +362,7 @@ export function AlertEventsPanel() {
       {
         id: "labels",
         header: t("ops.alerts.columns.labels"),
-        minWidth: 150,
+        minWidth: 136,
         cell: (row) => (
           <span
             className="block max-w-[180px] truncate font-mono-tech text-muted-foreground"
@@ -375,7 +375,7 @@ export function AlertEventsPanel() {
       {
         id: "trace_ids",
         header: t("ops.traces.traceIds"),
-        minWidth: 128,
+        minWidth: 116,
         cell: (row) => {
           if (!row.trace_ids?.length) return "—";
           return (
@@ -451,19 +451,22 @@ export function AlertEventsPanel() {
       },
       {
         id: "started_at",
-        header: t("ops.alerts.columns.startedAt"),
-        width: 152,
+        header: `${t("ops.alerts.columns.startedAt")} / ${t("ops.alerts.columns.resolvedAt")}`,
+        width: 156,
         mono: true,
         className: "whitespace-nowrap",
-        cell: (row) => formatAlertTime(row.started_at),
-      },
-      {
-        id: "resolved_at",
-        header: t("ops.alerts.columns.resolvedAt"),
-        width: 152,
-        mono: true,
-        className: "whitespace-nowrap",
-        cell: (row) => (row.resolved_at ? formatAlertTime(row.resolved_at) : "—"),
+        textValue: (row) =>
+          row.resolved_at
+            ? `${formatAlertTime(row.started_at)} / ${formatAlertTime(row.resolved_at)}`
+            : formatAlertTime(row.started_at),
+        cell: (row) => (
+          <div className="leading-tight tabular-nums">
+            <div className="text-foreground">{formatAlertTime(row.started_at)}</div>
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
+              {row.resolved_at ? formatAlertTime(row.resolved_at) : "—"}
+            </div>
+          </div>
+        ),
       },
       {
         id: "actions",

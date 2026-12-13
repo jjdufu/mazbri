@@ -691,20 +691,20 @@ export function TraceDetailPage() {
       {
         id: "timestamp",
         header: t("ops.calls.stages.columns.time"),
-        minWidth: 164,
+        width: 150,
         mono: true,
         cell: (r) => formatDateTime(r.timestamp),
       },
       {
         id: "target",
         header: t("ops.calls.stages.columns.source"),
-        minWidth: 110,
+        minWidth: 96,
         accessorKey: "target",
       },
       {
         id: "request_id",
         header: t("ops.traces.columns.requestId"),
-        minWidth: 240,
+        minWidth: 156,
         cell: (r) => (
           <CopyableText
             value={r.request_id}
@@ -725,26 +725,30 @@ export function TraceDetailPage() {
         ),
       },
       {
-        id: "supplier_code",
-        header: t("ops.calls.stages.columns.supplier"),
-        minWidth: 100,
-        accessorKey: "supplier_code",
-      },
-      {
         id: "channel_code",
-        header: t("ops.calls.stages.columns.channel"),
-        minWidth: 150,
-        cell: (r) =>
-          r.channel_code ? (
-            <CopyableText value={r.channel_code} mono />
-          ) : (
-            "—"
-          ),
+        header: `${t("ops.calls.stages.columns.channel")} / ${t("ops.calls.stages.columns.supplier")}`,
+        minWidth: 140,
+        textValue: (r) =>
+          [r.channel_code, r.supplier_code].filter(Boolean).join(" "),
+        cell: (r) => (
+          <div className="min-w-0 leading-tight">
+            {r.channel_code ? (
+              <CopyableText value={r.channel_code} mono truncate />
+            ) : (
+              <span className="text-muted-foreground">—</span>
+            )}
+            {r.supplier_code && (
+              <div className="mt-0.5 truncate font-mono-tech text-[11px] text-muted-foreground">
+                {r.supplier_code}
+              </div>
+            )}
+          </div>
+        ),
       },
       {
         id: "status_code",
         header: t("ops.calls.stages.columns.status"),
-        width: 84,
+        width: 72,
         align: "right",
         mono: true,
         accessorKey: "status_code",
@@ -752,42 +756,40 @@ export function TraceDetailPage() {
       {
         id: "duration_us",
         header: t("ops.calls.stages.columns.duration"),
-        width: 100,
+        width: 96,
         align: "right",
         mono: true,
         cell: (r) => formatUsAsMs(r.duration_us),
       },
       {
         id: "upstream_service_time_us",
-        header: t("ops.traces.detail.upstreamDuration"),
-        width: 120,
+        header: `${t("ops.traces.detail.upstreamDuration")} / ${t("ops.traces.detail.platformDuration")}`,
+        width: 148,
         align: "right",
         mono: true,
-        cell: (r) => formatUsAsMs(r.upstream_service_time_us),
-      },
-      {
-        id: "internal_us",
-        header: t("ops.traces.detail.platformDuration"),
-        width: 112,
-        align: "right",
-        mono: true,
-        cell: (r) => formatUsAsMs(r.internal_us),
-      },
-      {
-        id: "dependency_wait_us",
-        header: t("ops.traces.detail.dependencyDuration"),
-        width: 112,
-        align: "right",
-        mono: true,
-        cell: (r) =>
-          r.dependency_wait_us !== undefined
-            ? formatUsAsMs(r.dependency_wait_us)
-            : "—",
+        cell: (r) => {
+          const up = formatUsAsMs(r.upstream_service_time_us);
+          const inner = formatUsAsMs(r.internal_us);
+          const dep =
+            r.dependency_wait_us !== undefined
+              ? formatUsAsMs(r.dependency_wait_us)
+              : "—";
+          return (
+            <span
+              className="whitespace-nowrap text-muted-foreground"
+              title={`${t("ops.traces.detail.upstreamDuration")}: ${up} · ${t("ops.traces.detail.platformDuration")}: ${inner} · ${t("ops.traces.detail.dependencyDuration")}: ${dep}`}
+            >
+              <span className="text-foreground">{up}</span>
+              <span className="mx-1 opacity-50">/</span>
+              <span>{inner}</span>
+            </span>
+          );
+        },
       },
       {
         id: "error_code",
         header: t("ops.calls.stages.columns.errorCode"),
-        minWidth: 120,
+        minWidth: 104,
         accessorKey: "error_code",
       },
     ],
@@ -799,19 +801,19 @@ export function TraceDetailPage() {
       {
         id: "request_id",
         header: t("ops.traces.columns.requestId"),
-        minWidth: 230,
-        cell: (r) => <CopyableText value={r.request_id} mono />,
+        minWidth: 156,
+        cell: (r) => <CopyableText value={r.request_id} mono truncate />,
       },
       {
         id: "outbox_status",
         header: t("ops.traces.detail.outbox"),
-        width: 110,
+        width: 96,
         accessorKey: "outbox_status",
       },
       {
         id: "retry_count",
         header: t("ops.traces.billing.retries"),
-        width: 84,
+        width: 72,
         align: "right",
         mono: true,
         accessorKey: "retry_count",
@@ -819,14 +821,18 @@ export function TraceDetailPage() {
       {
         id: "product_id",
         header: t("ops.traces.form.product"),
-        minWidth: 120,
+        minWidth: 108,
         cell: (r) =>
-          r.product_id ? <CopyableText value={r.product_id} mono /> : "—",
+          r.product_id ? (
+            <CopyableText value={r.product_id} mono truncate />
+          ) : (
+            "—"
+          ),
       },
       {
         id: "billable_units",
         header: t("ops.traces.billing.units"),
-        width: 90,
+        width: 78,
         align: "right",
         mono: true,
         accessorKey: "billable_units",
@@ -834,7 +840,7 @@ export function TraceDetailPage() {
       {
         id: "billable_amount",
         header: t("ops.traces.billing.amount"),
-        width: 120,
+        width: 104,
         align: "right",
         mono: true,
         cell: (r) => formatMoney(r.billable_amount),
@@ -842,20 +848,20 @@ export function TraceDetailPage() {
       {
         id: "charge_status",
         header: t("ops.traces.billing.charge"),
-        width: 100,
+        width: 92,
         accessorKey: "charge_status",
       },
       {
         id: "processed_at",
         header: t("ops.traces.billing.processedAt"),
-        minWidth: 164,
+        width: 148,
         mono: true,
         cell: (r) => (r.processed_at ? formatDateTime(r.processed_at) : "—"),
       },
       {
         id: "error_message",
         header: t("ops.traces.billing.error"),
-        minWidth: 160,
+        minWidth: 136,
         accessorKey: "error_message",
       },
     ],
@@ -993,7 +999,7 @@ export function TraceDetailPage() {
           />
         </Card>
       ) : detail ? (
-        <Card className="shrink-0 p-4 space-y-4 overflow-x-auto">
+        <Card className="shrink-0 p-4 space-y-4 overflow-x-auto no-scrollbar">
           <div className="space-y-3 border-b border-border-subtle pb-3.5">
             {/* Compact Trace Identity & Meta strip */}
             <div className="space-y-1.5">

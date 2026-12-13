@@ -533,31 +533,31 @@ export function CallbacksPage() {
       {
         id: "event_id",
         header: t("callbacks.columns.eventId"),
-        width: 180,
+        width: 148,
         cell: (row) => (
           <CopyableText
             value={row.event_id}
             truncate
-            maxWidthClass="max-w-[150px]"
+            maxWidthClass="max-w-[126px]"
           />
         ),
       },
       {
         id: "callback_url",
         header: t("callbacks.columns.callbackUrl"),
-        minWidth: 180,
+        minWidth: 160,
         cell: (row) => (
           <CopyableText
             value={row.callback_url}
             truncate
-            maxWidthClass="max-w-[240px]"
+            maxWidthClass="max-w-[220px]"
           />
         ),
       },
       {
         id: "status",
         header: t("common.fields.status"),
-        width: 108,
+        width: 96,
         cell: (row) => (
           <StatusBadge
             status={deliveryStatusKey(row.status)}
@@ -568,7 +568,7 @@ export function CallbacksPage() {
       {
         id: "retry_count",
         header: t("callbacks.columns.retryCount"),
-        width: 96,
+        width: 80,
         align: "right",
         mono: true,
         accessorKey: "retry_count",
@@ -576,7 +576,7 @@ export function CallbacksPage() {
       {
         id: "last_response_code",
         header: t("callbacks.columns.responseCode"),
-        width: 104,
+        width: 88,
         align: "right",
         mono: true,
         cell: (row) =>
@@ -587,11 +587,11 @@ export function CallbacksPage() {
       {
         id: "last_error",
         header: t("callbacks.columns.failureReason"),
-        minWidth: 140,
+        minWidth: 132,
         cell: (row) =>
           row.last_error ? (
             <span
-              className="block max-w-[220px] truncate text-danger-fg"
+              className="block max-w-[200px] truncate text-danger-fg"
               title={row.last_error}
             >
               {row.last_error}
@@ -603,7 +603,7 @@ export function CallbacksPage() {
       {
         id: "created_at",
         header: t("common.fields.createdAt"),
-        width: 168,
+        width: 152,
         mono: true,
         cell: (row) => formatDateTime(row.created_at),
       },

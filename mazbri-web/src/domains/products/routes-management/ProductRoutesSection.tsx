@@ -45,6 +45,7 @@ import {
   SettingRow,
   StatusBadge,
   Switch,
+  TableRowActions,
   Textarea,
   type DataTableColumn,
   type SelectOptionItem,
@@ -1198,55 +1199,45 @@ export function ProductRoutesSection({
       {
         id: "operations",
         header: t("common.fields.operations"),
-        width: canWrite ? 260 : 100,
+        width: canWrite ? 96 : 68,
         align: "right",
         cell: (row) => {
           const example = isExampleRoute(row);
           const emergency = isEmergencySwitchEnabled(row.metadata);
           return (
-            <div className="inline-flex items-center justify-end gap-1">
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={() => void openBindings(row)}
-              >
-                {t("routes.actions.bindings")}
-              </Button>
-              {canWrite && (
-                <>
-                  {emergency && !example && (
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      onClick={() => setRecoverTarget(row)}
-                    >
-                      {t("routes.actions.emergencyRecover")}
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    disabled={example}
-                    onClick={() => void openEditRoute(row)}
-                  >
-                    {t("common.actions.modify")}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    disabled={example}
-                    className="text-danger-fg hover:text-danger-fg hover:bg-danger-fg/10"
-                    onClick={() => setDeleteRouteTarget(row)}
-                  >
-                    {t("common.actions.delete")}
-                  </Button>
-                </>
-              )}
-            </div>
+            <TableRowActions
+              primary={{
+                key: "bindings",
+                label: t("routes.actions.bindings"),
+                onClick: () => void openBindings(row),
+              }}
+              secondary={
+                canWrite
+                  ? [
+                      emergency && !example
+                        ? {
+                            key: "recover",
+                            label: t("routes.actions.emergencyRecover"),
+                            onClick: () => setRecoverTarget(row),
+                          }
+                        : false,
+                      {
+                        key: "modify",
+                        label: t("common.actions.modify"),
+                        disabled: example,
+                        onClick: () => void openEditRoute(row),
+                      },
+                      {
+                        key: "delete",
+                        label: t("common.actions.delete"),
+                        danger: true,
+                        disabled: example,
+                        onClick: () => setDeleteRouteTarget(row),
+                      },
+                    ]
+                  : undefined
+              }
+            />
           );
         },
       },

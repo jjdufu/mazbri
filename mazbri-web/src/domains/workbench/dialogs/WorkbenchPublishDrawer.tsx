@@ -414,7 +414,7 @@ function WorkbenchPublishDrawerBody() {
           <div className="text-xs font-semibold text-foreground">
             {t("upstreamConnector.channelMapping")}
           </div>
-          <div className="rounded-lg border border-border overflow-x-auto">
+          <div className="rounded-lg border border-border overflow-x-auto no-scrollbar">
             <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="border-b border-border bg-muted/45 text-left text-[11px] text-muted-foreground">

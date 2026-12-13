@@ -105,4 +105,24 @@ describe("tableColumnLayout", () => {
     assert.equal(result.tableWidth, 650);
     assert.deepEqual(result.colWidths, [200, 250, 200]);
   });
+
+  it("gently squeezes non-anchor columns to avoid horizontal overflow on <=15% mild deficit", () => {
+    const specs: AdaptiveColumnSpec[] = [
+      { id: "__select__", width: 40, headerChars: 0, sampleP90Chars: 0 },
+      { id: "a", width: 200, headerChars: 4, sampleP90Chars: 10 },
+      { id: "b", width: 200, headerChars: 4, sampleP90Chars: 10 },
+      { id: "c", width: 200, headerChars: 4, sampleP90Chars: 10 },
+      { id: "operations", width: 96, headerChars: 4, sampleP90Chars: 4 },
+    ];
+    // totalMin = 736; container = 680 (~8.2% deficit <= 15%)
+    const result = computeAdaptiveColumnWidths(specs, 680);
+    assert.equal(result.overflowsX, false);
+    assert.equal(result.tableWidth, 680);
+    assert.equal(result.colWidths[0], 40);
+    assert.equal(result.colWidths[4], 96);
+    assert.equal(
+      result.colWidths.reduce((sum, w) => sum + w, 0),
+      680,
+    );
+  });
 });

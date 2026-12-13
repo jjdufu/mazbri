@@ -152,6 +152,50 @@ export function computeAdaptiveColumnWidths(
       ? Math.floor(containerWidth)
       : totalMin;
 
+  // Mild narrow viewport (<=15% deficit): gently squeeze non-anchor columns down to safe floor
+  if (safeContainer > 0 && safeContainer < totalMin && totalMin <= safeContainer * 1.15) {
+    const floors = mins.map((m, idx) =>
+      isAnchor[idx] ? m : Math.max(68, Math.round(m * 0.84)),
+    );
+    const flexSlack = mins.map((m, idx) => Math.max(0, m - floors[idx]));
+    const totalSlack = flexSlack.reduce((a, b) => a + b, 0);
+    const deficit = totalMin - safeContainer;
+    if (totalSlack >= deficit) {
+      const squeezed = [...mins];
+      let shaved = 0;
+      const flexIndices = flexSlack
+        .map((s, idx) => (s > 0 ? idx : -1))
+        .filter((idx) => idx >= 0);
+      flexIndices.forEach((idx, pos) => {
+        const cut =
+          pos === flexIndices.length - 1
+            ? Math.min(flexSlack[idx], deficit - shaved)
+            : Math.min(
+                flexSlack[idx],
+                Math.round((deficit * flexSlack[idx]) / totalSlack),
+              );
+        squeezed[idx] -= cut;
+        shaved += cut;
+      });
+      // Trim any leftover 1-2px rounding residual
+      for (const idx of flexIndices) {
+        if (shaved >= deficit) break;
+        const extra = Math.min(squeezed[idx] - floors[idx], deficit - shaved);
+        if (extra > 0) {
+          squeezed[idx] -= extra;
+          shaved += extra;
+        }
+      }
+      if (shaved >= deficit) {
+        return {
+          tableWidth: safeContainer,
+          colWidths: squeezed.map((w) => Math.round(w)),
+          overflowsX: false,
+        };
+      }
+    }
+  }
+
   // Narrow viewport: cannot fit all column minimums without horizontal scrolling
   if (safeContainer <= totalMin) {
     return {

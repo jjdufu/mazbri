@@ -1,4 +1,4 @@
-import type React from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "../cn";
 import { useUiTx } from "../tx";
@@ -7,8 +7,8 @@ import { Select, type SelectOptionItem } from "./select";
 
 export interface TabOption<K extends string = string> {
   readonly key: K;
-  readonly label: React.ReactNode;
-  readonly icon?: React.ReactNode;
+  readonly label: ReactNode;
+  readonly icon?: ReactNode;
   readonly count?: number;
   readonly disabled?: boolean;
   readonly testId?: string;
@@ -34,13 +34,30 @@ export function Tabs<K extends string>({
 }) {
   const isInline = variant === "inline";
   const isRight = align === "right";
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const host = listRef.current;
+    if (!host) return;
+    const onWheel = (ev: WheelEvent) => {
+      if (host.scrollWidth <= host.clientWidth) return;
+      if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+        ev.preventDefault();
+        host.scrollLeft += ev.deltaY;
+      }
+    };
+    host.addEventListener("wheel", onWheel, { passive: false });
+    return () => host.removeEventListener("wheel", onWheel);
+  }, []);
+
   return (
     <div
+      ref={listRef}
       role="tablist"
       className={cn(
         isInline
-          ? "inline-flex max-w-full items-center gap-1 overflow-x-auto"
-          : "flex items-center gap-1 border-b border-border-subtle overflow-x-auto",
+          ? "no-scrollbar inline-flex max-w-full items-center gap-1 overflow-x-auto"
+          : "no-scrollbar flex items-center gap-1 border-b border-border-subtle overflow-x-auto",
         isRight && (isInline ? "ml-auto justify-end" : "justify-end"),
         className,
       )}

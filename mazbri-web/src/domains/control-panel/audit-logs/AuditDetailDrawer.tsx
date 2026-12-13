@@ -491,7 +491,7 @@ export function AuditDetailDrawer({
               title={t("auditLogs.detail.changesTitle")}
               divider
             >
-              <div className="overflow-x-auto rounded-lg bg-muted/25">
+              <div className="overflow-x-auto no-scrollbar rounded-lg bg-muted/25">
                 <table className="w-full border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-border-subtle text-muted-foreground">
