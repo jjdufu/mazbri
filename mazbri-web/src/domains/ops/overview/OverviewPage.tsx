@@ -487,12 +487,11 @@ export function OverviewPage() {
     <div className="space-y-4 min-w-0">
       {/* Window KPI section (merged header + time-range bar) */}
       <section className="space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <h2 className="text-sm font-semibold text-foreground">
+        <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-2.5">
+          <h2 className="text-sm font-semibold text-foreground whitespace-nowrap shrink-0">
             {t("ops.overview.sections.kpi")}
           </h2>
           <OpsTimeBar
-            className="xl:flex-nowrap"
             value={timeRange}
             onChange={setTimeRange}
             onRefresh={() => {

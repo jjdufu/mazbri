@@ -170,11 +170,11 @@ export function AppShell() {
           {pageHeader && (
             <div
               data-testid="page-sub-header"
-              className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-1 mb-3 shrink-0 [&:not(:has(>*>*))]:hidden"
+              className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-3 gap-y-2 pb-1 mb-3 shrink-0 [&:not(:has(>*>*))]:hidden"
             >
               <div
                 ref={setHeaderTabsEl}
-                className="peer flex flex-wrap items-center gap-1 min-w-0 empty:hidden"
+                className="peer flex items-center gap-1 shrink-0 min-w-0 empty:hidden"
               />
               <div
                 ref={setHeaderActionsEl}

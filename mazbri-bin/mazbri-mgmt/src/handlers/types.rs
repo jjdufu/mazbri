@@ -340,21 +340,35 @@ pub struct RegenerateBackupCodesResponse {
     pub backup_codes: Vec<String>,
 }
 
-/// 查询时间窗（相对当前时刻），与 OLAP 模板的 `range` 取值一致。
+/// 查询时间窗（相对当前时刻），与运维时间栏全量相对预设 1:1 对齐。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize, Serialize, TS)]
 #[ts(export_to = "billing_ops.ts")]
 pub enum OpsRange {
+    #[serde(rename = "1m")]
+    M1,
+    #[serde(rename = "5m")]
+    M5,
     #[serde(rename = "15m")]
     M15,
+    #[serde(rename = "30m")]
+    M30,
     #[default]
     #[serde(rename = "1h")]
     H1,
+    #[serde(rename = "3h")]
+    H3,
     #[serde(rename = "6h")]
     H6,
+    #[serde(rename = "12h")]
+    H12,
     #[serde(rename = "24h")]
     H24,
+    #[serde(rename = "3d")]
+    D3,
     #[serde(rename = "7d")]
     D7,
+    #[serde(rename = "15d")]
+    D15,
     #[serde(rename = "30d")]
     D30,
 }

@@ -3,6 +3,7 @@ import {
   DateRangePicker,
   RefreshButton,
   cn,
+  type DateRangePreset,
   type DateRangeValue,
   type RefreshButtonProps,
 } from "@/components/ui";
@@ -11,6 +12,7 @@ import { formatDateTime, parseDisplayWallClockMs } from "@/utils/format";
 import {
   DEFAULT_TIME_RANGE_PRESET,
   PRESET_SECONDS,
+  type TimeRangePreset,
   type TimeRangeValue,
 } from "@/utils/ops/time-range";
 import {
@@ -18,16 +20,26 @@ import {
   type AutoRefreshInterval,
 } from "@/utils/ops/useSilentPoll";
 
-type QuickPreset = "15m" | "1h" | "6h" | "24h";
+type RollingPreset = Exclude<TimeRangePreset, "custom">;
 
-const PRESETS: readonly QuickPreset[] = ["15m", "1h", "6h", "24h"];
+const QUICK_PRESETS: readonly RollingPreset[] = [
+  "5m",
+  "15m",
+  "1h",
+  "6h",
+  "24h",
+  "7d",
+];
 
-const SHORT_PRESET_LABELS: Record<QuickPreset, string> = {
-  "15m": "15m",
-  "1h": "1h",
-  "6h": "6h",
-  "24h": "24h",
-};
+const MORE_PRESETS: readonly RollingPreset[] = [
+  "1m",
+  "30m",
+  "3h",
+  "12h",
+  "3d",
+  "15d",
+  "30d",
+];
 
 export { RefreshButton, type RefreshButtonProps };
 
@@ -56,20 +68,39 @@ export function OpsTimeBar({
 }: OpsTimeBarProps) {
   const { t } = useT();
 
-  const isQuickPreset = (PRESETS as readonly string[]).includes(value.preset);
+  const isQuickPreset = (QUICK_PRESETS as readonly string[]).includes(
+    value.preset,
+  );
+  const isExtendedPreset = (MORE_PRESETS as readonly string[]).includes(
+    value.preset,
+  );
+
+  const extendedPresetItems = useMemo<readonly DateRangePreset[]>(
+    () =>
+      MORE_PRESETS.map((key) => ({
+        key,
+        label: key,
+        durationMs: PRESET_SECONDS[key] * 1000,
+      })),
+    [],
+  );
 
   const pickerValue = useMemo<DateRangeValue>(
     () =>
-      !isQuickPreset
+      value.preset === "custom"
         ? {
             start: formatDateTime(value.start * 1000),
             end: formatDateTime(value.end * 1000),
           }
         : { start: "", end: "" },
-    [isQuickPreset, value.start, value.end],
+    [value.preset, value.start, value.end],
   );
 
-  const handlePresetClick = (preset: QuickPreset) => {
+  const pickerDisplayLabel = isExtendedPreset
+    ? t(`ops.timeRange.presets.${value.preset}`)
+    : undefined;
+
+  const handlePresetSelect = (preset: RollingPreset) => {
     const end = Math.floor(Date.now() / 1000);
     const start = end - PRESET_SECONDS[preset];
     onChange({ preset, start, end });
@@ -77,7 +108,7 @@ export function OpsTimeBar({
 
   const handleCustomChange = (next: DateRangeValue) => {
     if (!next.start || !next.end) {
-      handlePresetClick(DEFAULT_TIME_RANGE_PRESET);
+      handlePresetSelect(DEFAULT_TIME_RANGE_PRESET);
       return;
     }
     const sMs = parseDisplayWallClockMs(next.start);
@@ -95,7 +126,7 @@ export function OpsTimeBar({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center gap-1.5 shrink-0",
+        "flex flex-wrap lg:flex-nowrap items-center gap-1.5 shrink-0",
         className,
       )}
     >
@@ -104,24 +135,24 @@ export function OpsTimeBar({
       <div
         role="group"
         aria-label={t("ops.timeRange.start")}
-        className="inline-flex h-8 items-center gap-0.5 rounded-md border border-control-border bg-muted p-0.5"
+        className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md border border-control-border bg-muted p-0.5"
       >
-        {PRESETS.map((preset) => {
+        {QUICK_PRESETS.map((preset) => {
           const active = value.preset === preset;
           return (
             <button
               key={preset}
               type="button"
-              onClick={() => handlePresetClick(preset)}
+              onClick={() => handlePresetSelect(preset)}
               title={t(`ops.timeRange.presets.${preset}`)}
               className={cn(
-                "inline-flex h-full items-center justify-center rounded-md px-2 text-xs font-mono-tech transition-colors cursor-pointer whitespace-nowrap",
+                "inline-flex h-full items-center justify-center rounded-md px-1.5 text-xs font-mono-tech transition-colors cursor-pointer whitespace-nowrap",
                 active
                   ? "bg-card text-xblue font-semibold shadow-xs"
                   : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg",
               )}
             >
-              {SHORT_PRESET_LABELS[preset]}
+              {preset}
             </button>
           );
         })}
@@ -130,10 +161,17 @@ export function OpsTimeBar({
       <DateRangePicker
         value={pickerValue}
         onChange={handleCustomChange}
-        showPresets={false}
+        presets={extendedPresetItems}
+        presetTitle={t("ops.timeRange.moreRanges")}
+        activePresetKey={isExtendedPreset ? value.preset : null}
+        onPresetSelect={(preset) =>
+          handlePresetSelect(preset.key as RollingPreset)
+        }
+        displayLabel={pickerDisplayLabel}
         placeholder={t("ops.timeRange.presets.custom")}
         clearable={!isQuickPreset}
         align="right"
+        className="w-auto max-w-[205px] shrink-0"
       />
 
       {autoRefresh !== undefined && onAutoRefreshChange && (
@@ -145,7 +183,7 @@ export function OpsTimeBar({
               ? t("ops.autoRefresh.pausedCustom")
               : t("ops.autoRefresh.label")
           }
-          className="inline-flex h-8 items-center gap-0.5 rounded-md border border-control-border bg-muted p-0.5"
+          className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md border border-control-border bg-muted p-0.5"
         >
           {AUTO_REFRESH_INTERVALS.map((opt) => {
             const active = autoRefresh === opt;
@@ -162,8 +200,7 @@ export function OpsTimeBar({
                 type="button"
                 onClick={() => onAutoRefreshChange(opt)}
                 className={cn(
-                  "inline-flex h-full items-center gap-1 justify-center rounded-md px-2 text-xs transition-colors cursor-pointer whitespace-nowrap",
-                  opt !== "off" && "font-mono-tech",
+                  "inline-flex h-full items-center gap-1 rounded-md px-1.5 text-xs font-mono-tech transition-colors cursor-pointer whitespace-nowrap",
                   active
                     ? "bg-card text-xblue font-semibold shadow-xs"
                     : "font-medium text-muted-foreground hover:text-foreground hover:bg-nav-hover-bg",
@@ -171,11 +208,10 @@ export function OpsTimeBar({
               >
                 {isPolling && (
                   <span
-                    aria-hidden="true"
                     className={cn(
                       "h-1.5 w-1.5 rounded-full shrink-0",
                       autoRefreshPaused
-                        ? "bg-muted-foreground/50"
+                        ? "bg-warning-fg"
                         : "bg-success-fg animate-pulse",
                     )}
                   />
@@ -187,7 +223,7 @@ export function OpsTimeBar({
         </div>
       )}
 
-      <RefreshButton onRefresh={onRefresh} loading={loading} />
+      {onRefresh && <RefreshButton onRefresh={onRefresh} loading={loading} />}
     </div>
   );
 }

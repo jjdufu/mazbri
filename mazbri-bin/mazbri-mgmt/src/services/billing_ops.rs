@@ -20,9 +20,10 @@ use tracing::error;
 #[must_use]
 const fn usage_records_cache_ttl(range: OpsRange) -> StdDuration {
     match range {
-        OpsRange::M15 | OpsRange::H1 => StdDuration::from_secs(10),
-        OpsRange::H6 | OpsRange::H24 => StdDuration::from_secs(30),
-        OpsRange::D7 | OpsRange::D30 => StdDuration::from_secs(120),
+        OpsRange::M1 | OpsRange::M5 => StdDuration::from_secs(5),
+        OpsRange::M15 | OpsRange::M30 | OpsRange::H1 => StdDuration::from_secs(10),
+        OpsRange::H3 | OpsRange::H6 | OpsRange::H12 | OpsRange::H24 => StdDuration::from_secs(30),
+        OpsRange::D3 | OpsRange::D7 | OpsRange::D15 | OpsRange::D30 => StdDuration::from_secs(120),
     }
 }
 
@@ -50,11 +51,18 @@ impl OpsRange {
     #[must_use]
     pub const fn seconds(self) -> i64 {
         match self {
+            Self::M1 => 60,
+            Self::M5 => 300,
             Self::M15 => 900,
+            Self::M30 => 1_800,
             Self::H1 => 3_600,
+            Self::H3 => 10_800,
             Self::H6 => 21_600,
+            Self::H12 => 43_200,
             Self::H24 => 86_400,
+            Self::D3 => 259_200,
             Self::D7 => 604_800,
+            Self::D15 => 1_296_000,
             Self::D30 => 2_592_000,
         }
     }
@@ -67,11 +75,18 @@ impl OpsRange {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::M1 => "近 1 分钟",
+            Self::M5 => "近 5 分钟",
             Self::M15 => "近 15 分钟",
+            Self::M30 => "近 30 分钟",
             Self::H1 => "近 1 小时",
+            Self::H3 => "近 3 小时",
             Self::H6 => "近 6 小时",
+            Self::H12 => "近 12 小时",
             Self::H24 => "近 24 小时",
+            Self::D3 => "近 3 日",
             Self::D7 => "近 7 日",
+            Self::D15 => "近 15 日",
             Self::D30 => "近 30 日",
         }
     }
@@ -207,10 +222,7 @@ pub async fn billing_funnel_pg(
 ) -> Result<BillingFunnelPg, BillingError> {
     let end = Utc::now();
     let start = range.since(end);
-    let is_short_medium = matches!(
-        range,
-        OpsRange::M15 | OpsRange::H1 | OpsRange::H6 | OpsRange::H24
-    );
+    let is_short_medium = range.seconds() <= 86_400;
     let (outbox, failures, (recorded_total, ledger), unrecorded_outbox) = tokio::try_join!(
         async {
             repo::outbox_by_status(pool, start)
@@ -401,6 +413,11 @@ mod tests {
 
     #[test]
     fn range_parses_and_rejects_unknown() {
+        let m1: OpsRange = serde_json::from_str("\"1m\"").unwrap_or_default();
+        assert_eq!(m1.seconds(), 60);
+        assert_eq!(m1.label(), "近 1 分钟");
+        let m5: OpsRange = serde_json::from_str("\"5m\"").unwrap_or_default();
+        assert_eq!(m5.seconds(), 300);
         let r: OpsRange = serde_json::from_str("\"30d\"").unwrap_or_default();
         assert_eq!(r.seconds(), 2_592_000);
         assert_eq!(r.label(), "近 30 日");
@@ -429,8 +446,36 @@ mod tests {
     #[test]
     fn usage_records_cache_ttl_tiers_and_dedup_sql_match_contract() {
         assert_eq!(
+            usage_records_cache_ttl(OpsRange::M1),
+            StdDuration::from_secs(5)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::M5),
+            StdDuration::from_secs(5)
+        );
+        assert_eq!(
             usage_records_cache_ttl(OpsRange::M15),
             StdDuration::from_secs(10)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::M30),
+            StdDuration::from_secs(10)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::H3),
+            StdDuration::from_secs(30)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::H12),
+            StdDuration::from_secs(30)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::D3),
+            StdDuration::from_secs(120)
+        );
+        assert_eq!(
+            usage_records_cache_ttl(OpsRange::D15),
+            StdDuration::from_secs(120)
         );
         assert_eq!(
             usage_records_cache_ttl(OpsRange::H1),

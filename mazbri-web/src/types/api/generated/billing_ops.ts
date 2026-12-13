@@ -5,6 +5,6 @@ export type FailureQueueKind = "failures" | "dead_letters";
 export type OpsFailuresQuery = { range: OpsRange, limit?: number, offset?: number, failed_offset?: number, dlq_offset?: number, queue?: FailureQueueKind, };
 
 /**
- * 查询时间窗（相对当前时刻），与 OLAP 模板的 `range` 取值一致。
+ * 查询时间窗（相对当前时刻），与运维时间栏全量相对预设 1:1 对齐。
  */
-export type OpsRange = "15m" | "1h" | "6h" | "24h" | "7d" | "30d";
+export type OpsRange = "1m" | "5m" | "15m" | "30m" | "1h" | "3h" | "6h" | "12h" | "24h" | "3d" | "7d" | "15d" | "30d";

@@ -2,11 +2,18 @@
 import { formatWallClockHm, formatWallClockMdHm } from "@/utils/format";
 
 export type TimeRangePreset =
+  | "1m"
+  | "5m"
   | "15m"
+  | "30m"
   | "1h"
+  | "3h"
   | "6h"
+  | "12h"
   | "24h"
+  | "3d"
   | "7d"
+  | "15d"
   | "30d"
   | "custom";
 
@@ -17,11 +24,18 @@ export interface TimeRangeValue {
 }
 
 export const PRESET_SECONDS: Record<Exclude<TimeRangePreset, "custom">, number> = {
+  "1m": 60,
+  "5m": 5 * 60,
   "15m": 15 * 60,
+  "30m": 30 * 60,
   "1h": 3600,
+  "3h": 3 * 3600,
   "6h": 6 * 3600,
+  "12h": 12 * 3600,
   "24h": 86400,
+  "3d": 3 * 86400,
   "7d": 7 * 86400,
+  "15d": 15 * 86400,
   "30d": 30 * 86400,
 };
 

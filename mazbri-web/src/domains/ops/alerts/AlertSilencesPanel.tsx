@@ -531,7 +531,12 @@ export function AlertSilencesPanel() {
           <DateRangePicker
             value={silenceWindow}
             onChange={setSilenceWindow}
-            showPresets={false}
+            presets={[
+              { key: "1h", label: `+${t("ops.timeRange.presets.1h")}`, durationMs: 3_600_000, direction: "future" },
+              { key: "6h", label: `+${t("ops.timeRange.presets.6h")}`, durationMs: 6 * 3_600_000, direction: "future" },
+              { key: "24h", label: `+${t("ops.timeRange.presets.24h")}`, durationMs: 86_400_000, direction: "future" },
+              { key: "7d", label: `+${t("ops.timeRange.presets.7d")}`, durationMs: 7 * 86_400_000, direction: "future" },
+            ]}
             className="w-full justify-between"
           />
         </FormField>

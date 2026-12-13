@@ -907,16 +907,16 @@ export function UsageReconciliationPanel({
               }}
             />
             <DateRangePicker
+              showTime={false}
               value={{
-                start: filterFrom ? `${filterFrom} 00:00:00` : "",
-                end: filterTo ? `${filterTo} 23:59:59` : "",
+                start: filterFrom,
+                end: filterTo,
               }}
               onChange={(next) => {
                 setFilterFrom(next.start ? next.start.slice(0, 10) : "");
                 setFilterTo(next.end ? next.end.slice(0, 10) : "");
                 setPage(1);
               }}
-              showPresets={false}
               clearable={Boolean(filterFrom || filterTo)}
               placeholder={t("billing.reconciliation.columns.date")}
             />

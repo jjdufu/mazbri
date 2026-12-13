@@ -60,6 +60,10 @@ test("formatAxisTime adds the date only for windows over 24h", () => {
 test("resolveRange rolls presets to now and keeps custom ranges", () => {
   const rolled = resolveRange({ preset: "6h", start: 1, end: 2 }, 100_000);
   assert.deepEqual(rolled, { preset: "6h", start: 100_000 - 6 * 3600, end: 100_000 });
+  const short = resolveRange({ preset: "5m", start: 1, end: 2 }, 100_000);
+  assert.deepEqual(short, { preset: "5m", start: 100_000 - 300, end: 100_000 });
+  const mid = resolveRange({ preset: "30m", start: 1, end: 2 }, 100_000);
+  assert.deepEqual(mid, { preset: "30m", start: 100_000 - 1800, end: 100_000 });
   const custom = { preset: "custom" as const, start: 10, end: 500 };
   assert.deepEqual(resolveRange(custom, 100_000), custom);
 });

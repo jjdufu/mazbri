@@ -35,11 +35,18 @@ export function toOpsRange(range: TimeRangeValue): OpsRange {
     return range.preset;
   }
   const secs = Math.max(1, range.end - range.start);
+  if (secs <= 60) return "1m";
+  if (secs <= 300) return "5m";
   if (secs <= 900) return "15m";
+  if (secs <= 1800) return "30m";
   if (secs <= 3600) return "1h";
+  if (secs <= 3 * 3600) return "3h";
   if (secs <= 6 * 3600) return "6h";
+  if (secs <= 12 * 3600) return "12h";
   if (secs <= 86400) return "24h";
+  if (secs <= 3 * 86400) return "3d";
   if (secs <= 7 * 86400) return "7d";
+  if (secs <= 15 * 86400) return "15d";
   return "30d";
 }
 
