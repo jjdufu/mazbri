@@ -213,6 +213,7 @@ fn record_root_span_timing(timing: &GatewayRequestTiming, upstream_service_time_
     };
     set_us("client_body_read_us", timing.client_body_read_us);
     set_us("ratelimit_us", timing.ratelimit_us);
+    set_us("profile_lookup_us", timing.profile_lookup_us);
     set_us("nonce_check_us", timing.nonce_check_us);
     set_us("balance_check_us", timing.balance_check_us);
     set_us("product_detail_lookup_us", timing.product_detail_lookup_us);

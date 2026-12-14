@@ -49,13 +49,22 @@ pub async fn routes_status_handler(State(state): State<Arc<AdminState>>) -> impl
 }
 
 pub async fn metrics_handler(State(state): State<Arc<AdminState>>) -> impl IntoResponse {
-    let encoder = TextEncoder::new();
-    let metric_families = state.registry.gather();
-    let mut buffer = Vec::new();
-    match encoder.encode(&metric_families, &mut buffer) {
-        Ok(()) => {
+    let registry = Arc::clone(&state.registry);
+    let encoded = tokio::task::spawn_blocking(move || {
+        let encoder = TextEncoder::new();
+        let metric_families = registry.gather();
+        let count = metric_families.len();
+        let mut buffer = Vec::new();
+        encoder
+            .encode(&metric_families, &mut buffer)
+            .map(|()| (buffer, count))
+    })
+    .await;
+
+    match encoded {
+        Ok(Ok((buffer, metrics_count))) => {
             debug!(
-                service = % state.service_name, metrics_count = metric_families.len(),
+                service = % state.service_name, metrics_count,
                 "Metrics exported successfully"
             );
             Response::builder()
@@ -67,9 +76,18 @@ pub async fn metrics_handler(State(state): State<Arc<AdminState>>) -> impl IntoR
                 .body(Body::from(buffer))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             error!(
                 service = % state.service_name, error = % e, "Failed to encode metrics"
+            );
+            Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .body(Body::from("Failed to encode metrics"))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+        Err(e) => {
+            error!(
+                service = % state.service_name, error = % e, "Metrics encoding task failed"
             );
             Response::builder()
                 .status(StatusCode::INTERNAL_SERVER_ERROR)

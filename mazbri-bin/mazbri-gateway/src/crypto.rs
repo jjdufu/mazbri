@@ -23,12 +23,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tracing::{Instrument as _, info, warn};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const CRYPTO_PROFILE_COLD_WAIT_BUDGET: Duration = Duration::from_millis(400);
 const CRYPTO_PROFILE_BG_HARD_TIMEOUT: Duration = Duration::from_secs(2);
+const CRYPTO_KEY_COLD_WAIT_BUDGET: Duration = Duration::from_millis(400);
+const CRYPTO_KEY_BG_HARD_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub static GATEWAY_CRYPTO_CACHE_TOTAL: std::sync::LazyLock<CounterVec> =
     std::sync::LazyLock::new(|| {
@@ -165,23 +167,42 @@ struct TenantCryptoSnapshotRow {
 #[derive(Debug, Clone, Default)]
 /// Per-stage durations in microseconds.
 pub struct TenantCryptoTiming {
+    pub profile: u64,
     pub nonce: u64,
 }
 
-struct ProfileInflightSlot {
-    slot_id: u64,
-    rx: watch::Receiver<Option<Result<TenantCryptoProfile, String>>>,
+#[derive(Debug, Clone)]
+enum KeyLookupError {
+    Forbidden(String),
+    Unavailable(String),
+    Internal(String),
 }
 
-struct ProfileCleanupGuard {
-    inflight: Arc<Mutex<HashMap<Uuid, ProfileInflightSlot>>>,
+impl KeyLookupError {
+    fn into_proxy_error(self) -> ProxyError {
+        match self {
+            Self::Forbidden(msg) => ProxyError::Forbidden(msg),
+            Self::Unavailable(msg) => ProxyError::ServiceUnavailable(msg),
+            Self::Internal(msg) => ProxyError::InternalError(msg),
+        }
+    }
+}
+
+struct InflightSlot<T, E> {
+    slot_id: u64,
+    rx: watch::Receiver<Option<Result<T, E>>>,
+}
+
+struct InflightCleanupGuard<T, E> {
+    inflight: Arc<Mutex<HashMap<Uuid, InflightSlot<T, E>>>>,
     tenant_id: Uuid,
     slot_id: u64,
-    tx: watch::Sender<Option<Result<TenantCryptoProfile, String>>>,
+    tx: watch::Sender<Option<Result<T, E>>>,
+    on_cancel: fn() -> E,
     sent: bool,
 }
 
-impl Drop for ProfileCleanupGuard {
+impl<T, E> Drop for InflightCleanupGuard<T, E> {
     fn drop(&mut self) {
         {
             let mut map = self.inflight.lock().unwrap_or_else(PoisonError::into_inner);
@@ -193,18 +214,25 @@ impl Drop for ProfileCleanupGuard {
             }
         }
         if !self.sent {
-            let _ = self.tx.send(Some(Err("cancelled".to_string())));
+            let _ = self.tx.send(Some(Err((self.on_cancel)())));
         }
     }
 }
+
+type SharedKeyBytes = Arc<Zeroizing<Vec<u8>>>;
+type KeyLookupRx = watch::Receiver<Option<Result<SharedKeyBytes, KeyLookupError>>>;
+type ProfileInflightMap = Arc<Mutex<HashMap<Uuid, InflightSlot<TenantCryptoProfile, String>>>>;
+type KeyInflightMap = Arc<Mutex<HashMap<Uuid, InflightSlot<SharedKeyBytes, KeyLookupError>>>>;
 
 #[derive(Clone)]
 pub struct TenantCryptoState {
     db: Arc<PgPool>,
     profile_cache: moka::future::Cache<Uuid, TenantCryptoProfile>,
-    profile_inflight: Arc<Mutex<HashMap<Uuid, ProfileInflightSlot>>>,
+    profile_inflight: ProfileInflightMap,
     profile_next_slot_id: Arc<AtomicU64>,
     key_cache: moka::sync::Cache<Uuid, Arc<Zeroizing<Vec<u8>>>>,
+    key_inflight: KeyInflightMap,
+    key_next_slot_id: Arc<AtomicU64>,
     root_material_cache: moka::sync::Cache<String, Arc<RootMaterialKeyring>>,
     root_material_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     http_client: reqwest::Client,
@@ -241,6 +269,8 @@ impl TenantCryptoState {
                 .support_invalidation_closures()
                 .time_to_live(Duration::from_mins(15))
                 .build(),
+            key_inflight: Arc::new(Mutex::new(HashMap::new())),
+            key_next_slot_id: Arc::new(AtomicU64::new(1)),
             root_material_cache: moka::sync::Cache::builder()
                 .max_capacity(1)
                 .time_to_live(Duration::from_secs(300))
@@ -402,11 +432,13 @@ impl TenantCryptoState {
             return Ok(profile);
         }
 
+        let miss_span = tracing::info_span!("crypto_profile_lookup", tenant_id = %tenant_id);
         let mut rx = self.spawn_profile_singleflight(tenant_id);
         let result = if let Ok(Ok(guard)) = tokio::time::timeout(
             CRYPTO_PROFILE_COLD_WAIT_BUDGET,
             rx.wait_for(Option::is_some),
         )
+        .instrument(miss_span)
         .await
         {
             match guard.as_ref() {
@@ -456,7 +488,7 @@ impl TenantCryptoState {
             let (tx, rx) = watch::channel(None);
             map.insert(
                 tenant_id,
-                ProfileInflightSlot {
+                InflightSlot {
                     slot_id,
                     rx: rx.clone(),
                 },
@@ -464,11 +496,12 @@ impl TenantCryptoState {
             (slot_id, tx, rx)
         };
 
-        let mut guard = ProfileCleanupGuard {
+        let mut guard = InflightCleanupGuard {
             inflight: Arc::clone(&self.profile_inflight),
             tenant_id,
             slot_id,
             tx,
+            on_cancel: || "cancelled".to_string(),
             sent: false,
         };
         let state = self.clone();
@@ -653,7 +686,6 @@ impl TenantCryptoState {
             FROM tenant_crypto_profiles p
             LEFT JOIN tenant_crypto_keys k
                 ON k.tenant_id = p.tenant_id
-            WHERE p.encryption_mode <> 'none'
             ORDER BY p.tenant_id
             ",
         )
@@ -664,17 +696,25 @@ impl TenantCryptoState {
         })?;
         let mut active_tenants = HashSet::with_capacity(snapshots.len());
         let mut usable_key_tenants = HashSet::with_capacity(snapshots.len());
-        let root_keyring = match self.root_materials().await {
-            Ok(keyring) => Some(keyring),
-            Err(error) => {
-                warn!(error = %error, "Tenant crypto root material lookup failed during snapshot refresh");
-                None
+        let has_encrypted_snapshot = snapshots.iter().any(|s| s.encryption_mode != "none");
+        let root_keyring = if has_encrypted_snapshot {
+            match self.root_materials().await {
+                Ok(keyring) => Some(keyring),
+                Err(error) => {
+                    warn!(error = %error, "Tenant crypto root material lookup failed during snapshot refresh");
+                    None
+                }
             }
+        } else {
+            None
         };
         for snapshot in snapshots {
             active_tenants.insert(snapshot.tenant_id);
             let profile = Self::profile_from_snapshot(&snapshot);
             self.profile_cache.insert(snapshot.tenant_id, profile).await;
+            if snapshot.encryption_mode == "none" {
+                continue;
+            }
             if let Some(key_row) = Self::key_from_snapshot(&snapshot) {
                 usable_key_tenants.insert(key_row.tenant_id);
                 if let Some(keyring) = root_keyring.as_deref() {
@@ -726,9 +766,7 @@ impl TenantCryptoState {
         let active_tenants = Arc::new(active_tenants);
         let invalidate_result = self.profile_cache.invalidate_entries_if({
             let active_tenants = Arc::clone(&active_tenants);
-            move |tenant_id, cached| {
-                cached.encryption_mode != "none" && !active_tenants.contains(tenant_id)
-            }
+            move |tenant_id, _| !active_tenants.contains(tenant_id)
         });
         if let Err(error) = invalidate_result {
             warn!(
@@ -842,7 +880,9 @@ impl TenantCryptoState {
         ProxyError,
     > {
         let mut timing = TenantCryptoTiming::default();
+        let profile_started_at = Instant::now();
         let profile = self.profile(tenant_id).await?;
+        timing.profile = mazbri_core::num::micros_u64(profile_started_at.elapsed());
         match body {
             GatewayRequestPayload::Plain(req) => {
                 if profile.encryption_mode != "none" {
@@ -929,7 +969,105 @@ impl TenantCryptoState {
             record_crypto_lookup_duration("key", "hit", started_at.elapsed());
             return Ok(key);
         }
+        let miss_span = tracing::info_span!("crypto_key_lookup", tenant_id = %tenant_id);
+        let mut rx = self.spawn_key_singleflight(tenant_id);
+        let result = if let Ok(Ok(guard)) =
+            tokio::time::timeout(CRYPTO_KEY_COLD_WAIT_BUDGET, rx.wait_for(Option::is_some))
+                .instrument(miss_span)
+                .await
+        {
+            match guard.as_ref() {
+                Some(Ok(key)) => Ok(Arc::clone(key)),
+                Some(Err(err)) => Err(err.clone().into_proxy_error()),
+                None => Err(ProxyError::ServiceUnavailable(
+                    "tenant crypto key temporarily unavailable".to_string(),
+                )),
+            }
+        } else {
+            warn!(
+                tenant_id = %tenant_id,
+                budget_ms = CRYPTO_KEY_COLD_WAIT_BUDGET.as_millis(),
+                "Tenant crypto key lookup timed out"
+            );
+            Err(ProxyError::ServiceUnavailable(
+                "tenant crypto key temporarily unavailable".to_string(),
+            ))
+        };
         record_crypto_cache_result("key", "miss");
+        record_crypto_lookup_duration("key", "miss", started_at.elapsed());
+        result
+    }
+
+    fn spawn_key_singleflight(&self, tenant_id: Uuid) -> KeyLookupRx {
+        let (slot_id, tx, rx) = {
+            let mut map = self
+                .key_inflight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = map.get(&tenant_id) {
+                return existing.rx.clone();
+            }
+            let slot_id = self.key_next_slot_id.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = watch::channel(None);
+            map.insert(
+                tenant_id,
+                InflightSlot {
+                    slot_id,
+                    rx: rx.clone(),
+                },
+            );
+            (slot_id, tx, rx)
+        };
+
+        let mut guard = InflightCleanupGuard {
+            inflight: Arc::clone(&self.key_inflight),
+            tenant_id,
+            slot_id,
+            tx,
+            on_cancel: || {
+                KeyLookupError::Unavailable("tenant crypto key lookup cancelled".to_string())
+            },
+            sent: false,
+        };
+        let state = self.clone();
+        tokio::spawn(async move {
+            let fetched = match tokio::time::timeout(
+                CRYPTO_KEY_BG_HARD_TIMEOUT,
+                state.fetch_and_materialize_key(tenant_id),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => Err(KeyLookupError::Unavailable(format!(
+                    "tenant crypto key DB lookup timed out after {}ms",
+                    CRYPTO_KEY_BG_HARD_TIMEOUT.as_millis()
+                ))),
+            };
+            if let Ok(ref key) = fetched {
+                state.key_cache.insert(tenant_id, Arc::clone(key));
+            }
+            {
+                let mut map = guard
+                    .inflight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if map
+                    .get(&tenant_id)
+                    .is_some_and(|slot| slot.slot_id == slot_id)
+                {
+                    map.remove(&tenant_id);
+                }
+            }
+            guard.sent = true;
+            let _ = guard.tx.send(Some(fetched));
+        });
+        rx
+    }
+
+    async fn fetch_and_materialize_key(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<Arc<Zeroizing<Vec<u8>>>, KeyLookupError> {
         let row = sqlx::query_as::<_, TenantCryptoKey>(
             r"
             SELECT tenant_id, encrypted_secret_key, secret_key_digest
@@ -939,22 +1077,27 @@ impl TenantCryptoState {
         )
         .bind(tenant_id)
         .fetch_optional(self.db.as_ref())
-        .await;
-        let row = row
-            .map_err(|error| {
-                ProxyError::InternalError(format!("crypto key lookup failed: {error}"))
-            })?
-            .ok_or_else(|| ProxyError::Forbidden("Invalid encrypted request".to_string()))?;
-        let mut keyring = self.root_materials().await?;
+        .await
+        .map_err(|error| KeyLookupError::Internal(format!("crypto key lookup failed: {error}")))?
+        .ok_or_else(|| KeyLookupError::Forbidden("Invalid encrypted request".to_string()))?;
+
+        let mut keyring = self
+            .root_materials()
+            .await
+            .map_err(|err| KeyLookupError::Internal(err.to_string()))?;
         let key = if let Ok(materialized) = Self::materialize_key_row(&row, &keyring) {
             materialized
         } else {
-            self.refresh_root_material_cache().await?;
-            keyring = self.root_materials().await?;
-            Self::materialize_key_row(&row, &keyring)?
+            self.refresh_root_material_cache()
+                .await
+                .map_err(|err| KeyLookupError::Internal(err.to_string()))?;
+            keyring = self
+                .root_materials()
+                .await
+                .map_err(|err| KeyLookupError::Internal(err.to_string()))?;
+            Self::materialize_key_row(&row, &keyring)
+                .map_err(|err| KeyLookupError::Internal(err.to_string()))?
         };
-        self.key_cache.insert(tenant_id, Arc::clone(&key));
-        record_crypto_lookup_duration("key", "miss", started_at.elapsed());
         Ok(key)
     }
 
@@ -1362,7 +1505,7 @@ mod transport_profile_tests {
     }
 
     #[tokio::test]
-    async fn evict_stale_crypto_caches_preserves_plaintext_tenants() {
+    async fn evict_stale_crypto_caches_evicts_absent_plaintext_and_encrypted_tenants() {
         let redis = crate::redis_client::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
         let kr = mazbri_core::crypto::supplier_secrets::RootMaterialKeyring::from_raw_keys(
             Some("v1".into()),
@@ -1371,25 +1514,28 @@ mod transport_profile_tests {
         )
         .unwrap();
         let state = super::TenantCryptoState::for_test_with_keyring(redis, kr);
-        let plain_tenant = uuid::Uuid::new_v4();
+        let active_plain_tenant = uuid::Uuid::new_v4();
+        let stale_plain_tenant = uuid::Uuid::new_v4();
         let active_enc_tenant = uuid::Uuid::new_v4();
         let stale_enc_tenant = uuid::Uuid::new_v4();
 
+        let plain_profile = TenantCryptoProfile {
+            encryption_mode: "none".into(),
+            suite: None,
+            data_alg: None,
+            mac_alg: None,
+            require_signature: false,
+            allow_insecure: false,
+            nonce_ttl_seconds: 660,
+            clock_skew_seconds: 300,
+        };
         state
             .profile_cache
-            .insert(
-                plain_tenant,
-                TenantCryptoProfile {
-                    encryption_mode: "none".into(),
-                    suite: None,
-                    data_alg: None,
-                    mac_alg: None,
-                    require_signature: false,
-                    allow_insecure: false,
-                    nonce_ttl_seconds: 660,
-                    clock_skew_seconds: 300,
-                },
-            )
+            .insert(active_plain_tenant, plain_profile.clone())
+            .await;
+        state
+            .profile_cache
+            .insert(stale_plain_tenant, plain_profile)
             .await;
         state
             .profile_cache
@@ -1400,16 +1546,69 @@ mod transport_profile_tests {
             .insert(stale_enc_tenant, full_aes_db_profile())
             .await;
 
-        let active = std::collections::HashSet::from([active_enc_tenant]);
+        let active = std::collections::HashSet::from([active_plain_tenant, active_enc_tenant]);
         state.evict_stale_crypto_caches(active, std::collections::HashSet::new());
         state.profile_cache.run_pending_tasks().await;
 
         assert!(
-            state.profile_cache.get(&plain_tenant).await.is_some(),
-            "plaintext tenant must remain cached across snapshot refreshes"
+            state
+                .profile_cache
+                .get(&active_plain_tenant)
+                .await
+                .is_some(),
+            "active plaintext tenant must remain cached across full snapshot refreshes"
+        );
+        assert!(
+            state.profile_cache.get(&stale_plain_tenant).await.is_none(),
+            "deleted plaintext tenant absent from full snapshot must be evicted"
         );
         assert!(state.profile_cache.get(&active_enc_tenant).await.is_some());
         assert!(state.profile_cache.get(&stale_enc_tenant).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn key_inflight_coalesces_waiters_and_cleans_up_on_drop() {
+        let redis = crate::redis_client::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let kr = mazbri_core::crypto::supplier_secrets::RootMaterialKeyring::from_raw_keys(
+            Some("v1".into()),
+            true,
+            [("v1".into(), [0x55u8; 32])],
+        )
+        .unwrap();
+        let state = super::TenantCryptoState::for_test_with_keyring(redis, kr);
+        let tenant_id = uuid::Uuid::new_v4();
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        {
+            let mut map = state.key_inflight.lock().unwrap();
+            map.insert(
+                tenant_id,
+                super::InflightSlot {
+                    slot_id: 99,
+                    rx: rx.clone(),
+                },
+            );
+        }
+        let guard = super::InflightCleanupGuard {
+            inflight: std::sync::Arc::clone(&state.key_inflight),
+            tenant_id,
+            slot_id: 99,
+            tx,
+            on_cancel: || super::KeyLookupError::Unavailable("cancelled".to_string()),
+            sent: false,
+        };
+        let mut rx1 = state.spawn_key_singleflight(tenant_id);
+        let mut rx2 = state.spawn_key_singleflight(tenant_id);
+        assert_eq!(state.key_inflight.lock().unwrap().len(), 1);
+        drop(guard);
+        assert!(state.key_inflight.lock().unwrap().is_empty());
+        assert!(matches!(
+            rx1.wait_for(Option::is_some).await.unwrap().as_ref(),
+            Some(Err(super::KeyLookupError::Unavailable(_)))
+        ));
+        assert!(matches!(
+            rx2.wait_for(Option::is_some).await.unwrap().as_ref(),
+            Some(Err(super::KeyLookupError::Unavailable(_)))
+        ));
     }
 
     #[tokio::test]

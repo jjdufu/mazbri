@@ -186,6 +186,7 @@ async fn decrypt_and_validate_payload(
             }
         }
     };
+    args.timing.profile_lookup_us = crypto_timing.profile;
     args.timing.nonce_check_us = crypto_timing.nonce;
     if request_was_encrypted && let Some(slot) = args.rejection_slot {
         slot.update_inner_request(

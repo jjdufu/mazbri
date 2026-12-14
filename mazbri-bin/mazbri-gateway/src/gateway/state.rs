@@ -25,6 +25,7 @@ pub struct GatewayRequestTiming {
     /// Time spent reading client HTTP request body bytes from the socket (`client_body_read_us`).
     pub client_body_read_us: u64,
     pub ratelimit_us: u64,
+    pub profile_lookup_us: u64,
     pub nonce_check_us: u64,
     pub balance_check_us: u64,
     pub product_detail_lookup_us: u64,
@@ -44,6 +45,7 @@ impl GatewayRequestTiming {
             started_at,
             client_body_read_us: 0,
             ratelimit_us: 0,
+            profile_lookup_us: 0,
             nonce_check_us: 0,
             balance_check_us: 0,
             product_detail_lookup_us: 0,
@@ -60,6 +62,7 @@ impl GatewayRequestTiming {
     #[must_use]
     pub const fn dependency_wait_us(&self) -> u64 {
         self.ratelimit_us
+            .saturating_add(self.profile_lookup_us)
             .saturating_add(self.nonce_check_us)
             .saturating_add(self.balance_check_us)
             .saturating_add(self.product_detail_lookup_us)
