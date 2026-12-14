@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.26](https://github.com/jjdufu/mazbri/compare/v0.7.25...v0.7.26) (2026-12-14)
+
+
+### Bug Fixes
+
+* **gateway,admin:** 修复明文租户加密配置缓存15分钟硬过期、补齐密钥单飞并异步化指标编码 ([a4cfd11](https://github.com/jjdufu/mazbri/commit/a4cfd11f3b9d9c3b84264175353d4e87826dbc54))
+
 ## [0.7.25](https://github.com/jjdufu/mazbri/compare/v0.7.24...v0.7.25) (2026-12-14)
 
 
