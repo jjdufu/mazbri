@@ -3,7 +3,7 @@ use super::{
     CircuitBreakerConfig, Deserialize, Duration, GATEWAY_UPSTREAM_ATTEMPTS_TOTAL,
     GatewayCandidateChannel, GatewayRequest, MazbriClaims, ProxyError, ProxyState, RetryReason,
     RouteMatchContext, Serialize, TraceContext, Uuid, classify_proxy_result, debug,
-    execute_channel_attempt, info, record_retry, should_switch, should_switch_status,
+    execute_channel_attempt, record_retry, should_switch, should_switch_status,
     spawn_store_fallback_snapshot, try_cbpro_fallback, warn,
 };
 use mazbri_core::num::SaturatingFrom;
@@ -197,7 +197,7 @@ pub(crate) fn get_or_create_breaker(
     state.circuit_breakers.get_with(cache_key, || {
         let metric_name = format!("channel:{}", channel.channel_id);
         let breaker = Arc::new(CircuitBreaker::new(metric_name, cb_config.clone()));
-        info!(
+        debug!(
             channel_id = %channel.channel_id,
             channel_code = %channel.channel_code,
             product_id = %product_id,

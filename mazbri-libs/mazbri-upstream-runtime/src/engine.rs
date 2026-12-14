@@ -14,6 +14,7 @@ use crate::adapters::{
 };
 use crate::auth::{AppliedAuth, apply_auth, issued_token_key, token_cache_key};
 use crate::crypto_pipeline::pipeline_keys_from_credentials;
+use crate::http_call::read_body_bounded;
 use crate::mask::{mask_headers, redact_body_preview};
 use crate::observe::{
     NoopObserver, RetryKind, RetryLog, RetryOutcome, RuntimeEvent, RuntimeObserver,
@@ -186,12 +187,21 @@ fn effective_token_cache_key(input: &InvokeInput) -> String {
 }
 
 const MAX_CACHED_TLS_CLIENTS: usize = 128;
+pub const DEFAULT_HTTP_POOL_MAX_IDLE_PER_HOST: usize = 512;
+pub const DEFAULT_HTTP_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+const MAX_HTTP_POOL_MAX_IDLE_PER_HOST: usize = 4096;
+const MAX_WARMUP_RESPONSE_BYTES: usize = 64 * 1024;
 
+/// 出站 HTTP 客户端连接池与并发握手限流默认参数（统一注入默认 `client`、`h2c_client` 与自定义 TLS 缓存池）。
 #[derive(Debug, Clone)]
-struct HttpClientDefaults {
-    user_agent: String,
-    connect_timeout: Duration,
-    timeout: Duration,
+pub struct HttpClientDefaults {
+    pub user_agent: String,
+    pub connect_timeout: Duration,
+    pub timeout: Duration,
+    pub pool_max_idle_per_host: usize,
+    pub pool_idle_timeout: Duration,
+    max_concurrent_connects: Option<usize>,
+    connect_limiter: Option<tower::limit::GlobalConcurrencyLimitLayer>,
 }
 
 impl Default for HttpClientDefaults {
@@ -200,8 +210,133 @@ impl Default for HttpClientDefaults {
             user_agent: "reqwest".to_string(),
             connect_timeout: Duration::from_secs(3),
             timeout: Duration::from_secs(15),
+            pool_max_idle_per_host: DEFAULT_HTTP_POOL_MAX_IDLE_PER_HOST,
+            pool_idle_timeout: DEFAULT_HTTP_POOL_IDLE_TIMEOUT,
+            max_concurrent_connects: None,
+            connect_limiter: None,
         }
     }
+}
+
+impl HttpClientDefaults {
+    #[must_use]
+    pub fn new(
+        user_agent: impl Into<String>,
+        connect_timeout: Duration,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            user_agent: user_agent.into(),
+            connect_timeout,
+            timeout,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn with_pool_max_idle_per_host(mut self, max_idle: usize) -> Self {
+        self.pool_max_idle_per_host = max_idle.clamp(1, MAX_HTTP_POOL_MAX_IDLE_PER_HOST);
+        self
+    }
+
+    #[must_use]
+    pub fn with_pool_idle_timeout(mut self, idle_timeout: Duration) -> Self {
+        self.pool_idle_timeout = idle_timeout;
+        self
+    }
+
+    #[must_use]
+    pub fn with_max_concurrent_connects(mut self, max_connects: Option<usize>) -> Self {
+        let normalized = max_connects.filter(|&n| n > 0);
+        self.max_concurrent_connects = normalized;
+        self.connect_limiter = normalized.map(tower::limit::GlobalConcurrencyLimitLayer::new);
+        self
+    }
+
+    #[must_use]
+    pub fn max_concurrent_connects(&self) -> Option<usize> {
+        self.max_concurrent_connects
+    }
+
+    #[must_use = "the returned ClientBuilder must be used to keep SSRF protections and pool limits"]
+    pub fn configure_builder(
+        &self,
+        ssrf: &SsrfChecker,
+        builder: reqwest::ClientBuilder,
+    ) -> reqwest::ClientBuilder {
+        let mut builder = ssrf.configure_http_client(
+            builder
+                .timeout(self.timeout)
+                .connect_timeout(self.connect_timeout)
+                .user_agent(&self.user_agent)
+                .pool_max_idle_per_host(
+                    self.pool_max_idle_per_host
+                        .clamp(1, MAX_HTTP_POOL_MAX_IDLE_PER_HOST),
+                )
+                .pool_idle_timeout(self.pool_idle_timeout)
+                .tcp_nodelay(true)
+                .tcp_keepalive(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none()),
+        );
+        if let Some(ref limiter) = self.connect_limiter {
+            builder = builder.connector_layer(limiter.clone());
+        }
+        builder
+    }
+
+    /// 构建应用了 SSRF 防护、连接池参数与并发握手限流器的出站 [`reqwest::Client`]。
+    ///
+    /// # Errors
+    ///
+    /// 当底层 TLS 或 HTTP 客户端初始化失败时返回 [`reqwest::Error`]。
+    pub fn build_client(&self, ssrf: &SsrfChecker) -> Result<reqwest::Client, reqwest::Error> {
+        self.configure_builder(ssrf, reqwest::Client::builder())
+            .build()
+    }
+}
+
+/// 单个上游接入面保活预热目标（仅允许无副作用 HTTP 探测）。
+#[derive(Debug, Clone, Copy)]
+pub struct WarmTargetSpec<'a> {
+    pub url: &'a str,
+    pub method: &'a str,
+    pub connections: usize,
+    pub h2c: bool,
+    pub tls: Option<&'a UpstreamTlsSpec>,
+    pub probe_timeout: Duration,
+}
+
+fn has_connection_close(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get_all(reqwest::header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .any(|tok| tok.trim().eq_ignore_ascii_case("close"))
+}
+
+async fn send_warmup_probe(
+    client: &reqwest::Client,
+    method: &reqwest::Method,
+    url: &str,
+    timeout: Duration,
+    force_h2: bool,
+) -> Result<Option<http::Version>, ExecuteError> {
+    let mut req = client.request(method.clone(), url).timeout(timeout);
+    if force_h2 {
+        req = req.version(http::Version::HTTP_2);
+    }
+    let resp = req.send().await.map_err(|e| {
+        if let Some(ssrf_msg) = crate::ssrf::extract_ssrf_error(&e) {
+            ExecuteError::SsrfBlocked(ssrf_msg)
+        } else {
+            ExecuteError::UpstreamTransport(e.to_string())
+        }
+    })?;
+    let version = resp.version();
+    let closing = has_connection_close(resp.headers());
+    let _ = read_body_bounded(resp, MAX_WARMUP_RESPONSE_BYTES).await?;
+    Ok((!closing).then_some(version))
 }
 
 #[derive(Clone)]
@@ -221,19 +356,8 @@ pub struct RuntimeEngine {
 }
 
 fn build_h2c_client(ssrf: &SsrfChecker, defaults: &HttpClientDefaults) -> Arc<reqwest::Client> {
-    let built = ssrf
-        .configure_http_client(
-            reqwest::Client::builder()
-                .http2_prior_knowledge()
-                .timeout(defaults.timeout)
-                .connect_timeout(defaults.connect_timeout)
-                .user_agent(&defaults.user_agent)
-                .pool_max_idle_per_host(512)
-                .pool_idle_timeout(Duration::from_secs(90))
-                .tcp_nodelay(true)
-                .tcp_keepalive(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none()),
-        )
+    let built = defaults
+        .configure_builder(ssrf, reqwest::Client::builder().http2_prior_knowledge())
         .build()
         .unwrap_or_else(|_| {
             ssrf.build_safe_http_client(defaults.connect_timeout, defaults.timeout)
@@ -274,24 +398,25 @@ impl RuntimeEngine {
         }
     }
 
-    /// 注入自定义 TLS 连接池构造时复用的基础 HTTP 参数（`User-Agent`、连接超时与请求超时）。
+    /// 注入 `h2c_client` 与自定义 TLS 连接池复用的基础 HTTP 连接池和并发握手限流参数。
     #[must_use]
-    pub fn with_http_client_defaults(
-        mut self,
-        user_agent: impl Into<String>,
-        connect_timeout: Duration,
-        timeout: Duration,
-    ) -> Self {
-        self.http_defaults = HttpClientDefaults {
-            user_agent: user_agent.into(),
-            connect_timeout,
-            timeout,
-        };
+    pub fn with_http_client_defaults(mut self, defaults: HttpClientDefaults) -> Self {
+        self.http_defaults = defaults;
         self.h2c_client = build_h2c_client(&self.ssrf, &self.http_defaults);
         self
     }
 
-    fn resolve_http_client(
+    #[must_use]
+    pub fn http_client_defaults(&self) -> &HttpClientDefaults {
+        &self.http_defaults
+    }
+
+    /// 按可选自定义 TLS 规格解析共享出站 [`reqwest::Client`] 连接池（无自定义 TLS 时返回默认共享客户端）。
+    ///
+    /// # Errors
+    ///
+    /// 当自定义 CA 证书或客户端 mTLS 身份 PEM 非法，或底层客户端构建失败时返回 [`ExecuteError::SpecInvalid`]。
+    pub fn resolve_http_client(
         &self,
         tls: Option<&UpstreamTlsSpec>,
     ) -> Result<Arc<reqwest::Client>, ExecuteError> {
@@ -305,17 +430,9 @@ impl RuntimeEngine {
             return Ok(cached.clone());
         }
 
-        let mut builder = self.ssrf.configure_http_client(
-            reqwest::Client::builder()
-                .timeout(self.http_defaults.timeout)
-                .connect_timeout(self.http_defaults.connect_timeout)
-                .user_agent(&self.http_defaults.user_agent)
-                .pool_max_idle_per_host(512)
-                .pool_idle_timeout(Duration::from_secs(90))
-                .tcp_nodelay(true)
-                .tcp_keepalive(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .danger_accept_invalid_certs(spec.insecure_skip_verify),
+        let mut builder = self.http_defaults.configure_builder(
+            &self.ssrf,
+            reqwest::Client::builder().danger_accept_invalid_certs(spec.insecure_skip_verify),
         );
 
         if let Some(ca_pem) = spec
@@ -357,12 +474,92 @@ impl RuntimeEngine {
         })?);
 
         if let Ok(mut guard) = self.tls_clients.lock() {
+            if let Some(existing) = guard.get(&fp) {
+                return Ok(existing.clone());
+            }
             if guard.len() >= MAX_CACHED_TLS_CLIENTS {
                 guard.clear();
             }
             guard.insert(fp, built.clone());
         }
         Ok(built)
+    }
+
+    /// 按协议语义异步预热目标上游连接池：
+    /// - `h2c` 或 TLS ALPN 协商为 `HTTP/2` 的目标单连接多路复用，单次探测保活即可；
+    /// - `HTTP/1.1` 目标按 `target.connections` 并发发送无副作用轻量探测，读尽响应体且确认无 `Connection: close` 后归池。
+    ///
+    /// # Errors
+    ///
+    /// 当方法非法、URL 命中 SSRF 拦截、自定义 TLS 客户端构造失败或全部探测传输失败时返回 [`ExecuteError`]。
+    pub async fn warm_http_target(
+        &self,
+        target: WarmTargetSpec<'_>,
+    ) -> Result<usize, ExecuteError> {
+        if let Err(e) = self.ssrf.validate_url_syntax_and_literal(target.url) {
+            return Err(ExecuteError::SsrfBlocked(e));
+        }
+        let method_trimmed = target.method.trim();
+        if !method_trimmed.eq_ignore_ascii_case("GET")
+            && !method_trimmed.eq_ignore_ascii_case("HEAD")
+            && !method_trimmed.eq_ignore_ascii_case("OPTIONS")
+        {
+            return Err(ExecuteError::InvalidMethod(format!(
+                "warmup method '{}' must be GET, HEAD, or OPTIONS",
+                target.method
+            )));
+        }
+        let method = reqwest::Method::from_bytes(method_trimmed.to_ascii_uppercase().as_bytes())
+            .map_err(|e| ExecuteError::InvalidMethod(format!("invalid warmup HTTP method: {e}")))?;
+        let desired = target.connections.clamp(
+            1,
+            self.http_defaults
+                .pool_max_idle_per_host
+                .clamp(1, MAX_HTTP_POOL_MAX_IDLE_PER_HOST),
+        );
+        if target.h2c {
+            let outcome = send_warmup_probe(
+                &self.h2c_client,
+                &method,
+                target.url,
+                target.probe_timeout,
+                true,
+            )
+            .await?;
+            return Ok(usize::from(outcome.is_some()));
+        }
+        let client = self.resolve_http_client(target.tls)?;
+        if target.url.starts_with("https://") || desired == 1 {
+            let first =
+                send_warmup_probe(&client, &method, target.url, target.probe_timeout, false)
+                    .await?;
+            let Some(version) = first else {
+                return Ok(0);
+            };
+            if version == http::Version::HTTP_2 || desired == 1 {
+                return Ok(1);
+            }
+        }
+        let results =
+            futures_util::future::join_all((0..desired).map(|_| {
+                send_warmup_probe(&client, &method, target.url, target.probe_timeout, false)
+            }))
+            .await;
+        let mut pooled = 0usize;
+        let mut last_err = None;
+        for res in results {
+            match res {
+                Ok(Some(_)) => pooled += 1,
+                Ok(None) => {}
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if pooled == 0
+            && let Some(err) = last_err
+        {
+            return Err(err);
+        }
+        Ok(pooled)
     }
 
     /// 注入内部事件观测者（服务据此记录指标）。
@@ -1448,9 +1645,20 @@ mod options_tests {
             SsrfChecker::with_allow_private_and_loopback(true, true),
         )
         .with_http_client_defaults(
-            "reqwest",
-            Duration::from_secs(3),
-            Duration::from_secs(10),
+            HttpClientDefaults::new("reqwest", Duration::from_secs(3), Duration::from_secs(10))
+                .with_pool_max_idle_per_host(256)
+                .with_pool_idle_timeout(Duration::from_secs(120))
+                .with_max_concurrent_connects(Some(64)),
+        );
+
+        assert_eq!(engine.http_client_defaults().pool_max_idle_per_host, 256);
+        assert_eq!(
+            engine.http_client_defaults().pool_idle_timeout,
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            engine.http_client_defaults().max_concurrent_connects(),
+            Some(64)
         );
 
         let default_resolved = engine.resolve_http_client(None).unwrap();
@@ -1473,5 +1681,139 @@ mod options_tests {
             ..UpstreamTlsSpec::default()
         };
         assert!(engine.resolve_http_client(Some(&bad_ca)).is_err());
+    }
+
+    #[tokio::test]
+    async fn warm_http_target_maintains_http1_pool_and_skips_connection_close() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let force_close = Arc::new(AtomicBool::new(false));
+        let accepted_srv = Arc::clone(&accepted);
+        let close_srv = Arc::clone(&force_close);
+
+        let srv = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                accepted_srv.fetch_add(1, Ordering::Relaxed);
+                let close_flag = Arc::clone(&close_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    while let Ok(n) = stream.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if close_flag.load(Ordering::Relaxed) {
+                            let _ = stream
+                                .write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 9\r\n\r\nnot found",
+                                )
+                                .await;
+                            break;
+                        }
+                        if stream
+                            .write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found",
+                            )
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
+        let defaults =
+            HttpClientDefaults::new("reqwest", Duration::from_secs(2), Duration::from_secs(2))
+                .with_pool_max_idle_per_host(64)
+                .with_pool_idle_timeout(Duration::from_secs(30))
+                .with_max_concurrent_connects(Some(32));
+        let client = Arc::new(defaults.build_client(&ssrf).unwrap());
+        let engine = RuntimeEngine::new(client, ssrf).with_http_client_defaults(defaults);
+        let url = format!("http://{addr}/health");
+
+        let spec = WarmTargetSpec {
+            url: &url,
+            method: "GET",
+            connections: 8,
+            h2c: false,
+            tls: None,
+            probe_timeout: Duration::from_secs(2),
+        };
+        let pooled1 = engine.warm_http_target(spec).await.unwrap();
+        assert_eq!(pooled1, 8);
+        assert_eq!(accepted.load(Ordering::Relaxed), 8);
+
+        // Second cycle reuses all 8 warm connections without opening extra sockets.
+        let pooled2 = engine.warm_http_target(spec).await.unwrap();
+        assert_eq!(pooled2, 8);
+        assert_eq!(accepted.load(Ordering::Relaxed), 8);
+
+        // Side-effect methods are rejected.
+        let bad_method = WarmTargetSpec {
+            method: "POST",
+            ..spec
+        };
+        assert!(engine.warm_http_target(bad_method).await.is_err());
+
+        // Connection: close responses return 0 pooled count.
+        force_close.store(true, Ordering::Relaxed);
+        let closed = engine
+            .warm_http_target(WarmTargetSpec {
+                connections: 1,
+                ..spec
+            })
+            .await
+            .unwrap();
+        assert_eq!(closed, 0);
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn global_connect_limiter_caps_in_flight_handshakes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Hold accepted sockets briefly before TLS handshake completes so connect stays in-flight.
+        let active_handshakes = Arc::new(AtomicUsize::new(0));
+        let peak_handshakes = Arc::new(AtomicUsize::new(0));
+        let active_srv = Arc::clone(&active_handshakes);
+        let peak_srv = Arc::clone(&peak_handshakes);
+
+        let srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let active = Arc::clone(&active_srv);
+                let peak = Arc::clone(&peak_srv);
+                tokio::spawn(async move {
+                    let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    drop(stream);
+                });
+            }
+        });
+
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
+        let defaults =
+            HttpClientDefaults::new("reqwest", Duration::from_secs(2), Duration::from_secs(2))
+                .with_max_concurrent_connects(Some(3));
+        let client = Arc::new(defaults.build_client(&ssrf).unwrap());
+        let url = format!("https://{addr}/health");
+
+        let _ = futures_util::future::join_all((0..12).map(|_| client.get(&url).send())).await;
+        let observed_peak = peak_handshakes.load(Ordering::SeqCst);
+        assert!(
+            (1..=3).contains(&observed_peak),
+            "expected peak concurrent handshakes in 1..=3, got {observed_peak}"
+        );
+        srv.abort();
     }
 }

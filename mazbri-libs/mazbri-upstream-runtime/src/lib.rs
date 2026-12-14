@@ -38,7 +38,10 @@ pub use crypto_pipeline::{
     default_slots_sign_form, open_response, parts_from_json_object, pipeline_keys_from_credentials,
     seal_request,
 };
-pub use engine::{RuntimeEngine, RuntimeOptions, resolve_timeout};
+pub use engine::{
+    DEFAULT_HTTP_POOL_IDLE_TIMEOUT, DEFAULT_HTTP_POOL_MAX_IDLE_PER_HOST, HttpClientDefaults,
+    RuntimeEngine, RuntimeOptions, WarmTargetSpec, resolve_timeout,
+};
 pub use mask::{mask_headers, mask_secret, mask_string_map, redact_body_preview};
 pub use prost_reflect::DescriptorPool;
 pub use retry_budget::{RetryBudget, RetryBudgets};

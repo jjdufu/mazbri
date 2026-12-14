@@ -13,8 +13,8 @@ use mazbri_upstream_contracts::UPSTREAM_AUTH_REJECTED_PREFIX;
 use mazbri_upstream_contracts::mgmt_probe::{ProbeInvokeRequest, ProbeInvokeResponse};
 use mazbri_upstream_contracts::shared as upstream_proto;
 use mazbri_upstream_runtime::{
-    DescriptorPool, ExecuteMode, ExecuteOptions, InvokeInput, PipelineKeys, RuntimeEngine,
-    RuntimeOptions, SsrfChecker, StageResult, decode_grpc_descriptor_pool,
+    DescriptorPool, ExecuteMode, ExecuteOptions, HttpClientDefaults, InvokeInput, PipelineKeys,
+    RuntimeEngine, RuntimeOptions, SsrfChecker, StageResult, decode_grpc_descriptor_pool,
     pipeline_keys_from_credentials,
 };
 use moka::Expiry;
@@ -246,17 +246,15 @@ impl MazbriBypassServiceImpl {
     }
 
     #[must_use]
-    pub fn with_http_client_defaults(
-        mut self,
-        user_agent: &str,
-        connect_timeout: Duration,
-        timeout: Duration,
-    ) -> Self {
-        self.user_agent = Arc::from(user_agent);
-        self.engine = self
-            .engine
-            .with_http_client_defaults(user_agent, connect_timeout, timeout);
+    pub fn with_http_client_defaults(mut self, defaults: HttpClientDefaults) -> Self {
+        self.user_agent = Arc::from(defaults.user_agent.as_str());
+        self.engine = self.engine.with_http_client_defaults(defaults);
         self
+    }
+
+    #[must_use]
+    pub fn engine(&self) -> &RuntimeEngine {
+        &self.engine
     }
 
     #[must_use]

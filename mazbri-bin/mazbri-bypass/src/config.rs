@@ -101,6 +101,15 @@ pub struct UpstreamConfig {
     /// 出站 HTTP 连接池每 Host 最大空闲连接数（默认 512，支持高并发复用）。
     #[serde(default = "default_http_pool_max_idle_per_host")]
     pub http_pool_max_idle_per_host: usize,
+    /// 出站 HTTP 连接池空闲连接回收秒数（默认 90）。
+    #[serde(default = "default_http_pool_idle_timeout_secs")]
+    pub http_pool_idle_timeout_secs: u64,
+    /// 全局并发新建 HTTP/HTTPS TCP+TLS 握手上限（连接池命中复用不占配额；缺省不限）。
+    #[serde(default)]
+    pub http_max_concurrent_connects: Option<usize>,
+    /// 出站 HTTP 连接池周期保活预热配置（缺省关闭）。
+    #[serde(default)]
+    pub warmup: UpstreamWarmupConfig,
     #[serde(default = "default_ws_handshake_timeout_secs")]
     pub ws_handshake_timeout_secs: u64,
     /// 全局 `ws_unary` 并发上限；超限失败快（无排队、无短连回退）。
@@ -159,6 +168,143 @@ fn default_user_agent() -> String {
 
 fn default_http_pool_max_idle_per_host() -> usize {
     512
+}
+
+fn default_http_pool_idle_timeout_secs() -> u64 {
+    90
+}
+
+fn default_warmup_interval_secs() -> u64 {
+    45
+}
+
+fn default_warmup_probe_timeout_ms() -> u64 {
+    1500
+}
+
+fn default_warmup_connections_per_target() -> usize {
+    32
+}
+
+fn default_warmup_method() -> String {
+    "GET".to_string()
+}
+
+/// 单副本出站 HTTP 连接池周期保活预热配置。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamWarmupConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// 预热周期（秒）；开启时必须 `> 0` 且严格小于 `http_pool_idle_timeout_secs`。
+    #[serde(default = "default_warmup_interval_secs")]
+    pub interval_secs: u64,
+    /// 单次轻量探测超时（毫秒，默认 1500）。
+    #[serde(default = "default_warmup_probe_timeout_ms")]
+    pub probe_timeout_ms: u64,
+    /// 每接入面默认 HTTP/1.1 热池水位（默认 32；HTTP/2 自动单次探测）。
+    #[serde(default = "default_warmup_connections_per_target")]
+    pub connections_per_target: usize,
+    /// 允许预热的上游接入面 allowlist。
+    #[serde(default)]
+    pub targets: Vec<UpstreamWarmupTarget>,
+}
+
+impl Default for UpstreamWarmupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_secs: default_warmup_interval_secs(),
+            probe_timeout_ms: default_warmup_probe_timeout_ms(),
+            connections_per_target: default_warmup_connections_per_target(),
+            targets: Vec::new(),
+        }
+    }
+}
+
+/// 单个上游接入面保活探测目标。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamWarmupTarget {
+    pub url: String,
+    #[serde(default = "default_warmup_method")]
+    pub method: String,
+    #[serde(default)]
+    pub connections: Option<usize>,
+    #[serde(default)]
+    pub h2c: bool,
+    #[serde(default)]
+    pub tls: Option<mazbri_core::UpstreamTlsSpec>,
+}
+
+impl UpstreamWarmupConfig {
+    pub fn validate(
+        &self,
+        pool_idle_timeout_secs: u64,
+        pool_max_idle_per_host: usize,
+    ) -> Result<()> {
+        let max_idle = pool_max_idle_per_host.clamp(1, 4096);
+        if self.enabled {
+            if self.interval_secs == 0 || self.interval_secs >= pool_idle_timeout_secs {
+                anyhow::bail!(
+                    "warmup.interval_secs ({}) must be greater than 0 and less than http_pool_idle_timeout_secs ({})",
+                    self.interval_secs,
+                    pool_idle_timeout_secs
+                );
+            }
+            if self.probe_timeout_ms == 0 {
+                anyhow::bail!("warmup.probe_timeout_ms must be greater than 0");
+            }
+            if !(1..=max_idle).contains(&self.connections_per_target) {
+                anyhow::bail!(
+                    "warmup.connections_per_target ({}) must be in 1..={max_idle}",
+                    self.connections_per_target
+                );
+            }
+        }
+        for (idx, target) in self.targets.iter().enumerate() {
+            let parsed = url::Url::parse(target.url.trim()).map_err(|e| {
+                anyhow::anyhow!("warmup.targets[{idx}].url '{}' is invalid: {e}", target.url)
+            })?;
+            let scheme = parsed.scheme();
+            if (scheme != "http" && scheme != "https") || parsed.host_str().is_none() {
+                anyhow::bail!(
+                    "warmup.targets[{idx}].url '{}' must be a valid http:// or https:// URL",
+                    target.url
+                );
+            }
+            let method = target.method.trim();
+            if !method.eq_ignore_ascii_case("GET")
+                && !method.eq_ignore_ascii_case("HEAD")
+                && !method.eq_ignore_ascii_case("OPTIONS")
+            {
+                anyhow::bail!(
+                    "warmup.targets[{idx}].method '{}' must be GET, HEAD, or OPTIONS",
+                    target.method
+                );
+            }
+            if let Some(conns) = target.connections
+                && !(1..=max_idle).contains(&conns)
+            {
+                anyhow::bail!(
+                    "warmup.targets[{idx}].connections ({conns}) must be in 1..={max_idle}"
+                );
+            }
+            if target.h2c {
+                if scheme != "http" {
+                    anyhow::bail!("warmup.targets[{idx}].h2c requires an http:// URL");
+                }
+                if target.tls.as_ref().is_some_and(|tls| !tls.is_empty()) {
+                    anyhow::bail!("warmup.targets[{idx}].h2c cannot be combined with custom tls");
+                }
+            }
+            if let Some(ref tls) = target.tls {
+                tls.validate(&format!("upstream.warmup.targets[{idx}].tls"))
+                    .map_err(|e| anyhow::anyhow!(e))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn default_ws_handshake_timeout_secs() -> u64 {
@@ -245,6 +391,17 @@ impl UpstreamConfig {
     pub fn connect_timeout(&self) -> Duration {
         Duration::from_secs(self.connect_timeout_secs)
     }
+    #[must_use]
+    pub fn http_client_defaults(&self) -> mazbri_upstream_runtime::HttpClientDefaults {
+        mazbri_upstream_runtime::HttpClientDefaults::new(
+            &self.user_agent,
+            self.connect_timeout(),
+            self.timeout(),
+        )
+        .with_pool_max_idle_per_host(self.http_pool_max_idle_per_host)
+        .with_pool_idle_timeout(Duration::from_secs(self.http_pool_idle_timeout_secs))
+        .with_max_concurrent_connects(self.http_max_concurrent_connects)
+    }
     pub fn validate(&self) -> Result<()> {
         if self.timeout_secs == 0 {
             anyhow::bail!("timeout_secs must be greater than 0");
@@ -252,9 +409,19 @@ impl UpstreamConfig {
         if self.connect_timeout_secs == 0 {
             anyhow::bail!("connect_timeout_secs must be greater than 0");
         }
+        if self.http_pool_idle_timeout_secs == 0 {
+            anyhow::bail!("http_pool_idle_timeout_secs must be greater than 0");
+        }
+        if self.http_max_concurrent_connects == Some(0) {
+            anyhow::bail!("http_max_concurrent_connects must be greater than 0 when set");
+        }
         if self.grpc_max_concurrency == 0 {
             anyhow::bail!("grpc_max_concurrency must be greater than 0");
         }
+        self.warmup.validate(
+            self.http_pool_idle_timeout_secs,
+            self.http_pool_max_idle_per_host,
+        )?;
         RuntimeOptions::from(self)
             .validate()
             .map_err(|e| anyhow::anyhow!("upstream: {e}"))
@@ -319,7 +486,49 @@ password = "p"
         assert!((u.retry_budget_ratio - 0.2).abs() < f64::EPSILON);
         assert_eq!(u.retry_budget_min_per_window, 3);
         assert_eq!(u.retry_budget_window_secs, 10);
+        assert_eq!(u.http_pool_idle_timeout_secs, 90);
+        assert_eq!(u.http_max_concurrent_connects, None);
+        assert!(!u.warmup.enabled);
         assert!(u.validate().is_ok());
+    }
+
+    #[test]
+    fn upstream_pool_limiter_and_warmup_validation() {
+        let valid = parse(
+            r#"http_pool_idle_timeout_secs = 120
+http_max_concurrent_connects = 96
+
+[upstream.warmup]
+enabled = true
+interval_secs = 45
+probe_timeout_ms = 1500
+connections_per_target = 24
+
+[[upstream.warmup.targets]]
+url = "http://192.168.50.254:16010/health"
+connections = 64
+
+[[upstream.warmup.targets]]
+url = "http://192.168.50.254:16005/health"
+h2c = true
+"#,
+        )
+        .expect("parse valid warmup");
+        assert!(valid.upstream.validate().is_ok());
+        let defaults = valid.upstream.http_client_defaults();
+        assert_eq!(defaults.pool_idle_timeout, Duration::from_secs(120));
+        assert_eq!(defaults.max_concurrent_connects(), Some(96));
+
+        for bad_extra in [
+            "http_pool_idle_timeout_secs = 0",
+            "http_max_concurrent_connects = 0",
+            "http_pool_idle_timeout_secs = 30\n[upstream.warmup]\nenabled = true\ninterval_secs = 30",
+            "[upstream.warmup]\nenabled = true\ninterval_secs = 45\n[[upstream.warmup.targets]]\nurl = \"http://192.168.50.254:16002/health\"\nmethod = \"POST\"",
+            "[upstream.warmup]\nenabled = true\ninterval_secs = 45\n[[upstream.warmup.targets]]\nurl = \"https://192.168.50.254:16005/health\"\nh2c = true",
+        ] {
+            let cfg = parse(bad_extra).expect("parse bad_extra");
+            assert!(cfg.upstream.validate().is_err(), "{bad_extra}");
+        }
     }
 
     #[test]

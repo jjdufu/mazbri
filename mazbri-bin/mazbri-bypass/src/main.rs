@@ -4,6 +4,7 @@ mod mgmt_probe;
 mod server;
 mod service;
 mod ssrf;
+mod warmup;
 
 use crate::config::BypassServiceConfig;
 use crate::metrics::register_upstream_metrics;
@@ -34,26 +35,8 @@ async fn main() -> Result<()> {
         runtime.ctx.config.ssrf.log_startup("mazbri-bypass");
         let ssrf_checker: SsrfChecker = runtime.ctx.config.ssrf.checker();
         // Connect-time DNS filter + disabled redirects + .no_proxy() closes SSRF & redirect leaks.
-        let client = Arc::new(
-            ssrf_checker
-                .safe_http_client_builder(
-                    runtime.ctx.config.upstream.connect_timeout(),
-                    runtime.ctx.config.upstream.timeout(),
-                )
-                .user_agent(&runtime.ctx.config.upstream.user_agent)
-                .pool_max_idle_per_host(
-                    runtime
-                        .ctx
-                        .config
-                        .upstream
-                        .http_pool_max_idle_per_host
-                        .clamp(1, 4096),
-                )
-                .pool_idle_timeout(std::time::Duration::from_secs(90))
-                .tcp_nodelay(true)
-                .tcp_keepalive(std::time::Duration::from_secs(30))
-                .build()?,
-        );
+        let data_http_defaults = runtime.ctx.config.upstream.http_client_defaults();
+        let client = Arc::new(data_http_defaults.build_client(&ssrf_checker)?);
         let runtime_opts =
             mazbri_upstream_runtime::RuntimeOptions::from(&runtime.ctx.config.upstream);
         warm_and_spawn_root_material_keyring(&runtime.ctx.tls_config).await?;
@@ -63,27 +46,28 @@ async fn main() -> Result<()> {
             runtime.service_name.as_str().to_owned(),
             Arc::clone(&db),
         )
-        .with_http_client_defaults(
-            &runtime.ctx.config.upstream.user_agent,
-            runtime.ctx.config.upstream.connect_timeout(),
-            runtime.ctx.config.upstream.timeout(),
-        )
+        .with_http_client_defaults(data_http_defaults)
         .with_options(runtime_opts.clone());
 
         // Management probe (:8890) gets its own isolated RuntimeEngine (separate WsPool,
-        // TokenCache, RetryBudgets, and config caches) so probe runs cannot starve data-plane traffic.
+        // TokenCache, RetryBudgets, HTTP client pool, and handshake limiter) so probe runs
+        // cannot starve data-plane traffic.
+        let probe_http_defaults = runtime.ctx.config.upstream.http_client_defaults();
+        let probe_client = Arc::new(probe_http_defaults.build_client(&ssrf_checker)?);
         let probe_service = MazbriBypassServiceImpl::new(
-            client,
+            probe_client,
             ssrf_checker,
             runtime.service_name.as_str().to_owned(),
             db,
         )
-        .with_http_client_defaults(
-            &runtime.ctx.config.upstream.user_agent,
-            runtime.ctx.config.upstream.connect_timeout(),
-            runtime.ctx.config.upstream.timeout(),
-        )
+        .with_http_client_defaults(probe_http_defaults)
         .with_options(runtime_opts);
+
+        let _warmup_handle = warmup::spawn_upstream_warmup(
+            grpc_service.engine().clone(),
+            runtime.ctx.config.upstream.warmup.clone(),
+            runtime.shutdown_token(),
+        );
 
         let server_future = run_bypass_servers(BypassServerArgs {
             addr: runtime.ctx.config.server.socket_addr()?,
