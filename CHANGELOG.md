@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.25](https://github.com/jjdufu/mazbri/compare/v0.7.24...v0.7.25) (2026-12-14)
+
+
+### Performance Improvements
+
+* **gateway,bypass,upstream-runtime:** 统一出向连接池参数、并发握手限流与周期保活预热 ([43c7142](https://github.com/jjdufu/mazbri/commit/43c71420223f150efa86a2f6ee5937c8b2364226))
+
 ## [0.7.24](https://github.com/jjdufu/mazbri/compare/v0.7.23...v0.7.24) (2026-12-13)
 
 
