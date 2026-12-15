@@ -1,21 +1,17 @@
 use mazbri_auth::{
-    AuthError, AuthService as AuthServiceInner, KeyValidationRecorder, WhitelistResult,
+    AuthError, AuthService as AuthServiceInner, KeyValidationRecorder, TenantAccessError,
+    TenantStatusAndWhitelistCache,
 };
 use mazbri_rpc::RpcError;
 use mazbri_rpc::auth::{
-    AuthService, HealthResponse, TenantContext, ValidateApiKeyRequest, ValidateApiKeyResponse,
+    AuthService, HealthResponse, ValidateApiKeyRequest, ValidateApiKeyResponse,
 };
+use sqlx::PgPool;
 use sqlx::types::chrono::Utc;
-use sqlx::{PgPool, Row};
-use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
 use tarpc::context::Context;
 use uuid::Uuid;
-
-const TENANT_CACHE_MAX_CAPACITY: u64 = 10_000;
-const TENANT_CACHE_TTL_SECS: u64 = 20;
 
 fn auth_error_to_rpc(err: &AuthError) -> RpcError {
     match err {
@@ -47,9 +43,7 @@ fn db_error_to_rpc(msg: &str) -> RpcError {
 
 #[derive(Clone)]
 pub struct AuthTarpcService {
-    platform_db: Arc<PgPool>,
     auth_service: Arc<AuthServiceInner>,
-    tenant_cache: moka::sync::Cache<Uuid, TenantContext>,
 }
 
 impl AuthTarpcService {
@@ -62,126 +56,90 @@ impl AuthTarpcService {
         platform_db: Arc<PgPool>,
         config: mazbri_auth::AuthServiceConfig,
     ) -> Self {
-        let auth_service = Arc::new(AuthServiceInner::with_whitelist_db(
-            db,
-            Arc::clone(&platform_db),
-            config,
-        ));
-        let tenant_cache = moka::sync::Cache::builder()
-            .max_capacity(TENANT_CACHE_MAX_CAPACITY)
-            .time_to_live(Duration::from_secs(TENANT_CACHE_TTL_SECS))
-            .build();
-        Self {
-            platform_db,
-            auth_service,
-            tenant_cache,
-        }
+        let auth_service = Arc::new(AuthServiceInner::with_whitelist_db(db, platform_db, config));
+        Self { auth_service }
     }
 
-    pub fn invalidate_all_tenant_cache(&self) {
-        self.tenant_cache.invalidate_all();
-    }
-
-    pub fn ip_whitelist(&self) -> Arc<mazbri_auth::IpWhitelist> {
-        Arc::clone(self.auth_service.ip_whitelist())
+    pub fn tenant_security(&self) -> TenantStatusAndWhitelistCache {
+        self.auth_service.tenant_security().clone()
     }
 
     pub fn api_key_validator(&self) -> Arc<mazbri_auth::ApiKeyValidator> {
         Arc::clone(self.auth_service.api_key_validator())
     }
 
-    async fn get_tenant_context_cached(
-        &self,
-        tenant_id: &str,
-    ) -> Result<Option<TenantContext>, String> {
-        let uuid = Uuid::parse_str(tenant_id)
-            .map_err(|e| format!("Invalid tenant ID format '{tenant_id}': {e}"))?;
-        if let Some(ctx) = self.tenant_cache.get(&uuid) {
-            return Ok(Some(ctx));
-        }
-        let ctx = self.get_tenant_context_from_db(uuid).await?;
-        if let Some(ref found) = ctx {
-            self.tenant_cache.insert(uuid, found.clone());
-        }
-        Ok(ctx)
-    }
-
-    async fn get_tenant_context_from_db(
-        &self,
-        uuid: Uuid,
-    ) -> Result<Option<TenantContext>, String> {
-        let row = sqlx::query(
-            "SELECT id, name, enabled, created_at
-             FROM tenants WHERE id = $1",
-        )
-        .bind(uuid)
-        .fetch_optional(&*self.platform_db)
-        .await
-        .map_err(|e| format!("Database error: {e}"))?;
-        match row {
-            Some(row) => {
-                let id_uuid: Uuid = row.get("id");
-                let ctx = TenantContext {
-                    tenant_id: id_uuid.to_string(),
-                    tenant_name: row.get("name"),
-                    enabled: row.get("enabled"),
-                    metadata: HashMap::new(),
-                    created_at: row
-                        .get::<sqlx::types::chrono::DateTime<Utc>, _>("created_at")
-                        .timestamp(),
-                };
-                Ok(Some(ctx))
-            }
-            None => Ok(None),
-        }
-    }
-
     async fn enforce_tenant_and_ip(
         &self,
         tenant_uuid: Uuid,
         client_ip: Option<IpAddr>,
-    ) -> Result<TenantContext, RpcError> {
+    ) -> Result<(), RpcError> {
         let tenant_id_str = tenant_uuid.to_string();
-        let ctx = match self.get_tenant_context_cached(&tenant_id_str).await {
-            Ok(Some(ctx)) => ctx,
-            Ok(None) => {
+        let snapshot = match self
+            .auth_service
+            .tenant_security()
+            .get_snapshot(tenant_uuid)
+            .await
+        {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) | Err(TenantAccessError::NotFound) => {
                 return Err(RpcError::NotFound {
                     resource: "tenant".into(),
                     id: tenant_id_str,
                 });
             }
-            Err(e) => {
-                return Err(db_error_to_rpc(&e));
+            Err(TenantAccessError::Internal(msg)) => {
+                return Err(db_error_to_rpc(&msg));
+            }
+            Err(TenantAccessError::Suspended) => {
+                let err = AuthError::TenantSuspended(tenant_id_str);
+                if let Some(reason) = mazbri_auth::AuthFailureReason::from_auth_error(&err) {
+                    mazbri_auth::record_auth_failure(reason);
+                }
+                return Err(auth_error_to_rpc(&err));
+            }
+            Err(TenantAccessError::IpForbidden(ip_reason)) => {
+                let err = AuthError::IpNotWhitelisted(ip_reason);
+                if let Some(reason) = mazbri_auth::AuthFailureReason::from_auth_error(&err) {
+                    mazbri_auth::record_auth_failure(reason);
+                }
+                return Err(auth_error_to_rpc(&err));
             }
         };
-        if !ctx.enabled {
+        if !snapshot.enabled {
             let err = AuthError::TenantSuspended(tenant_id_str);
             if let Some(reason) = mazbri_auth::AuthFailureReason::from_auth_error(&err) {
                 mazbri_auth::record_auth_failure(reason);
             }
             return Err(auth_error_to_rpc(&err));
         }
-        if self.auth_service.config().enable_ip_whitelist {
-            match self
-                .auth_service
-                .ip_whitelist()
-                .check_optional(tenant_uuid, client_ip)
-                .await
-            {
-                Ok(WhitelistResult::NotConfigured | WhitelistResult::Allowed) => {}
-                Ok(WhitelistResult::Denied(ip_reason)) => {
-                    let err = AuthError::IpNotWhitelisted(ip_reason);
-                    if let Some(reason) = mazbri_auth::AuthFailureReason::from_auth_error(&err) {
+        if self.auth_service.config().enable_ip_whitelist
+            && let Err(err) = snapshot.evaluate_ip(client_ip)
+        {
+            return Err(match err {
+                TenantAccessError::IpForbidden(ip_reason) => {
+                    let auth_err = AuthError::IpNotWhitelisted(ip_reason);
+                    if let Some(reason) = mazbri_auth::AuthFailureReason::from_auth_error(&auth_err)
+                    {
                         mazbri_auth::record_auth_failure(reason);
                     }
-                    return Err(auth_error_to_rpc(&err));
+                    auth_error_to_rpc(&auth_err)
                 }
-                Err(e) => {
-                    return Err(auth_error_to_rpc(&e));
+                TenantAccessError::Internal(msg) => RpcError::Internal { message: msg },
+                TenantAccessError::NotFound => RpcError::NotFound {
+                    resource: "tenant".into(),
+                    id: tenant_id_str,
+                },
+                TenantAccessError::Suspended => {
+                    let auth_err = AuthError::TenantSuspended(tenant_id_str);
+                    if let Some(reason) = mazbri_auth::AuthFailureReason::from_auth_error(&auth_err)
+                    {
+                        mazbri_auth::record_auth_failure(reason);
+                    }
+                    auth_error_to_rpc(&auth_err)
                 }
-            }
+            });
         }
-        Ok(ctx)
+        Ok(())
     }
 }
 
@@ -280,15 +238,21 @@ impl AuthService for AuthTarpcService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mazbri_auth::TenantSecuritySnapshot;
+    use std::time::Duration;
 
-    fn test_service() -> AuthTarpcService {
+    fn test_service_with_whitelist(enable_ip_whitelist: bool) -> AuthTarpcService {
         let db =
             PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool");
         let cfg = mazbri_auth::AuthServiceConfig {
-            enable_ip_whitelist: false,
+            enable_ip_whitelist,
             ..mazbri_auth::AuthServiceConfig::default()
         };
         AuthTarpcService::new(Arc::new(db), cfg)
+    }
+
+    fn test_service() -> AuthTarpcService {
+        test_service_with_whitelist(false)
     }
 
     #[test]
@@ -326,25 +290,23 @@ mod tests {
         let svc = test_service();
         let tenant_uuid = Uuid::new_v4();
         let tenant_id = tenant_uuid.to_string();
-        svc.tenant_cache.insert(
+        // Even with whitelist rules configured, enable_ip_whitelist=false skips IP check when client_ip=None.
+        svc.tenant_security().cache_snapshot(
             tenant_uuid,
-            TenantContext {
-                tenant_id: tenant_id.clone(),
-                tenant_name: "Acme".into(),
-                enabled: true,
-                metadata: HashMap::new(),
-                created_at: 1_700_000_000,
-            },
+            TenantSecuritySnapshot::new(
+                "ACME".into(),
+                "Acme".into(),
+                true,
+                Some(3600),
+                &["203.0.113.0/24".into()],
+            ),
         );
 
-        let cached_ctx = svc
-            .get_tenant_context_cached(&tenant_id)
-            .await
-            .expect("cached tenant lookup");
-        assert_eq!(
-            cached_ctx.as_ref().map(|t| t.tenant_name.as_str()),
-            Some("Acme")
-        );
+        let cached_snap = svc
+            .tenant_security()
+            .peek_valid_snapshot(tenant_uuid)
+            .expect("cached tenant snapshot");
+        assert_eq!(cached_snap.name, "Acme");
 
         // Cached API key + cached enabled tenant succeeds without hitting DB.
         let api_key = "mazbri_live01_secretval";
@@ -371,14 +333,81 @@ mod tests {
         assert!(ok.valid);
         assert_eq!(ok.tenant_id, tenant_id);
 
-        // Tenant cache invalidation clears cached entry immediately.
-        svc.invalidate_all_tenant_cache();
-        svc.tenant_cache.run_pending_tasks();
-        assert!(svc.tenant_cache.get(&tenant_uuid).is_none());
+        // Tenant security cache invalidation clears cached snapshot immediately.
+        svc.tenant_security().invalidate_all();
+        assert!(
+            svc.tenant_security()
+                .peek_valid_snapshot(tenant_uuid)
+                .is_none()
+        );
 
         let health = svc.clone().health(tarpc::context::current()).await;
         assert_eq!(health.status, "ok");
         assert_eq!(health.service, "auth-service");
+        svc.api_key_validator().shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn enforce_tenant_and_ip_maps_suspended_ip_denied_and_malformed_cidr() {
+        let svc = test_service_with_whitelist(true);
+
+        // Suspended tenant -> Forbidden
+        let suspended_id = Uuid::new_v4();
+        svc.tenant_security().cache_snapshot(
+            suspended_id,
+            TenantSecuritySnapshot::new("SUSP".into(), "Suspended".into(), false, None, &[]),
+        );
+        assert!(matches!(
+            svc.enforce_tenant_and_ip(suspended_id, None).await,
+            Err(RpcError::Forbidden { .. })
+        ));
+
+        // Active tenant with whitelist -> allowed IP passes, denied/missing IP -> Forbidden
+        let wl_id = Uuid::new_v4();
+        svc.tenant_security().cache_snapshot(
+            wl_id,
+            TenantSecuritySnapshot::new(
+                "WL".into(),
+                "Whitelisted".into(),
+                true,
+                None,
+                &["10.20.0.0/16".into()],
+            ),
+        );
+        let allowed_ip: IpAddr = "10.20.1.5".parse().expect("ip");
+        let denied_ip: IpAddr = "198.51.100.1".parse().expect("ip");
+        assert!(
+            svc.enforce_tenant_and_ip(wl_id, Some(allowed_ip))
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            svc.enforce_tenant_and_ip(wl_id, Some(denied_ip)).await,
+            Err(RpcError::Forbidden { .. })
+        ));
+        assert!(matches!(
+            svc.enforce_tenant_and_ip(wl_id, None).await,
+            Err(RpcError::Forbidden { .. })
+        ));
+
+        // Malformed CIDR -> RpcError::Internal
+        let bad_cidr_id = Uuid::new_v4();
+        svc.tenant_security().cache_snapshot(
+            bad_cidr_id,
+            TenantSecuritySnapshot::new(
+                "BAD".into(),
+                "BadCidr".into(),
+                true,
+                None,
+                &["invalid-cidr".into()],
+            ),
+        );
+        assert!(matches!(
+            svc.enforce_tenant_and_ip(bad_cidr_id, Some(allowed_ip))
+                .await,
+            Err(RpcError::Internal { .. })
+        ));
+
         svc.api_key_validator().shutdown().await;
     }
 }

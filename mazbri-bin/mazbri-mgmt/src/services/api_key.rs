@@ -3,8 +3,8 @@ use crate::error::ApiError;
 use crate::handlers::types::{CreateApiKeyRequest, UpdateApiKeyRequest};
 use crate::repositories::api_key as repo;
 use ::chrono::TimeDelta;
-use argon2::{Argon2, PasswordHasher};
 use chrono::{DateTime, Utc};
+use mazbri_core::RootMaterialKeyring;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use sha2::{Digest, Sha256};
@@ -24,7 +24,9 @@ fn parse_expiration(expires_at: Option<i64>, expires_days: Option<i64>) -> DateT
     }
     default_expires_timestamp()
 }
-fn generate_api_key_material() -> Result<(String, String, String, String, String), ApiError> {
+fn generate_api_key_material(
+    keyring: &RootMaterialKeyring,
+) -> Result<(String, String, String, String, String), ApiError> {
     let prefix: String = rand::rng()
         .sample_iter(Alphanumeric)
         .take(16)
@@ -34,11 +36,9 @@ fn generate_api_key_material() -> Result<(String, String, String, String, String
     let random_bytes: [u8; 32] = rand::random();
     let secret: String = hex::encode(random_bytes);
     let full_api_key = format!("mazbri_{prefix}_{secret}");
-    let argon2 = Argon2::default();
-    let password_hash = argon2.hash_password(secret.as_bytes());
-    let secret_hash = password_hash
-        .map_err(|e| ApiError::internal(format!("Failed to hash API key: {e}")))?
-        .to_string();
+    let secret_hash = keyring
+        .hash_api_key_secret(secret.as_bytes())
+        .map_err(|e| ApiError::internal(format!("Failed to hash API key: {e}")))?;
     let key_hash = hex::encode(Sha256::digest(secret.as_bytes()));
     let key_suffix = secret
         .chars()
@@ -49,13 +49,6 @@ fn generate_api_key_material() -> Result<(String, String, String, String, String
         .rev()
         .collect::<String>();
     Ok((full_api_key, prefix, secret_hash, key_hash, key_suffix))
-}
-async fn generate_api_key_material_async()
--> Result<(String, String, String, String, String), ApiError> {
-    mazbri_core::panic_policy::spawn_blocking_recoverable(generate_api_key_material)
-        .await
-        .map_err(|e| ApiError::internal(format!("API key hash task join failed: {e}")))?
-        .map_err(|e| ApiError::internal(format!("API key hash task panicked: {e}")))?
 }
 fn mask_api_key(prefix: &str, suffix: &str) -> String {
     if suffix == "****" || suffix.is_empty() {
@@ -158,25 +151,36 @@ fn compute_rotated_expiration(
         Some(_) => Some(now + TimeDelta::days(365)),
     }
 }
+pub struct CreateApiKeyParams<'a> {
+    pub db: &'a PgPool,
+    pub auth_db: &'a PgPool,
+    pub audit: &'a AuditService,
+    pub keyring: &'a RootMaterialKeyring,
+    pub id_or_code: &'a str,
+    pub payload: &'a CreateApiKeyRequest,
+    pub user_id: uuid::Uuid,
+    pub client_ip: Option<String>,
+}
+
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn create_api_key(
-    db: &PgPool,
-    auth_db: &PgPool,
-    audit: &AuditService,
-    id_or_code: &str,
-    payload: &CreateApiKeyRequest,
-    user_id: uuid::Uuid,
-    client_ip: Option<String>,
-) -> Result<serde_json::Value, ApiError> {
-    info!("Creating API key for tenant: {}", id_or_code);
-    precheck_create_api_key(db, auth_db, id_or_code, payload.scopes.as_slice()).await?;
-    let tenant_id = crate::services::tenant::resolve_tenant_id(db, id_or_code).await?;
+pub async fn create_api_key(params: CreateApiKeyParams<'_>) -> Result<serde_json::Value, ApiError> {
+    info!("Creating API key for tenant: {}", params.id_or_code);
+    precheck_create_api_key(
+        params.db,
+        params.auth_db,
+        params.id_or_code,
+        params.payload.scopes.as_slice(),
+    )
+    .await?;
+    let tenant_id =
+        crate::services::tenant::resolve_tenant_id(params.db, params.id_or_code).await?;
     let (full_api_key, prefix, secret_hash, key_hash, key_suffix) =
-        generate_api_key_material_async().await?;
-    let expires_at_db = parse_expiration(payload.expires_at, payload.expires_days);
-    let mut tx = auth_db
+        generate_api_key_material(params.keyring)?;
+    let expires_at_db = parse_expiration(params.payload.expires_at, params.payload.expires_days);
+    let mut tx = params
+        .auth_db
         .begin()
         .await
         .map_err(|e| ApiError::internal(format!("Failed to begin transaction: {e}")))?;
@@ -200,7 +204,7 @@ pub async fn create_api_key(
     }
     let api_key_id = uuid::Uuid::now_v7();
     let mut scopes_array: Vec<String> = Vec::new();
-    for s in payload.scopes.as_slice() {
+    for s in params.payload.scopes.as_slice() {
         let s = s.as_str().to_string();
         if !scopes_array.contains(&s) {
             scopes_array.push(s);
@@ -229,15 +233,15 @@ pub async fn create_api_key(
     tx.commit()
         .await
         .map_err(|e| ApiError::internal(format!("Failed to commit transaction: {e}")))?;
-    notify_api_key_cache_invalidation(db).await;
+    notify_api_key_cache_invalidation(params.db).await;
     info!("Created API key {} for tenant {}", prefix, tenant_id);
-    audit.log(api_key_audit(
-        user_id,
+    params.audit.log(api_key_audit(
+        params.user_id,
         AuditAction::ApiKeyCreate,
         tenant_id,
         &prefix,
         Some(serde_json::json!({ "scopes" : scopes_array, })),
-        client_ip,
+        params.client_ip,
     ));
     Ok(serde_json::json!(
         { "api_key" : full_api_key, "key_info" : { "key_prefix" : prefix, "scopes" :
@@ -459,6 +463,7 @@ pub struct RotateApiKeyParams<'a> {
     pub db: &'a PgPool,
     pub auth_db: &'a PgPool,
     pub audit: &'a AuditService,
+    pub keyring: &'a RootMaterialKeyring,
     pub id_or_code: &'a str,
     pub key_prefix: &'a str,
     pub user_id: uuid::Uuid,
@@ -544,7 +549,7 @@ pub async fn rotate_api_key(params: RotateApiKeyParams<'_>) -> Result<serde_json
         crate::services::tenant::resolve_tenant_id(params.db, params.id_or_code).await?;
     ensure_tenant_exists(params.db, tenant_id, params.id_or_code).await?;
     let (full_api_key, new_prefix, secret_hash, key_hash, key_suffix) =
-        generate_api_key_material_async().await?;
+        generate_api_key_material(params.keyring)?;
     let material = GeneratedKeyMaterial {
         new_prefix: new_prefix.clone(),
         secret_hash,
@@ -619,16 +624,38 @@ mod tests {
 
     #[test]
     fn generated_material_matches_mazbri_key_format() {
+        let keyring = mazbri_core::RootMaterialKeyring::from_raw_keys(
+            Some("v1".to_string()),
+            true,
+            [("v1".to_string(), [0x55u8; 32])],
+        )
+        .expect("keyring");
         let (full, prefix, secret_hash, key_hash, suffix) =
-            generate_api_key_material().expect("key generation");
+            generate_api_key_material(&keyring).expect("key generation");
         assert!(full.starts_with(&format!("mazbri_{prefix}_")));
         assert_eq!(prefix.len(), 16);
-        assert!(secret_hash.starts_with("$argon2"));
+        assert!(secret_hash.starts_with("$hmac-sha256$v1$"));
+        let secret = full
+            .strip_prefix(&format!("mazbri_{prefix}_"))
+            .expect("secret segment");
+        assert!(
+            keyring
+                .verify_api_key_secret(secret.as_bytes(), &secret_hash)
+                .expect("verify generated hmac")
+        );
         assert_eq!(key_hash.len(), 64);
         assert_eq!(suffix.len(), 8);
         assert_eq!(
             mask_api_key(&prefix, &suffix),
             format!("mazbri_{prefix}_****{suffix}")
         );
+
+        let grace_keyring = mazbri_core::RootMaterialKeyring::from_raw_keys(
+            Some("v1".to_string()),
+            false,
+            [("v1".to_string(), [0x55u8; 32])],
+        )
+        .expect("grace keyring");
+        assert!(generate_api_key_material(&grace_keyring).is_err());
     }
 }

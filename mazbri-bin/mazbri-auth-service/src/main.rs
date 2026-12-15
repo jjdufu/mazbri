@@ -24,26 +24,50 @@ async fn main() -> Result<()> {
         } else {
             None
         };
-        let admin_state = runtime.start_admin(&runtime.ctx.config.admin, Some(db.clone()))?;
+        mazbri_core::warm_and_spawn_root_material_keyring(
+            &runtime.ctx.tls_config.cert_service_url,
+            &runtime.ctx.tls_config.cert_service_token,
+            "mazbri-auth",
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to warm root material keyring: {e}"))?;
         let auth_config = mazbri_auth::AuthServiceConfig {
             api_key_prefix_length: runtime.ctx.config.auth.api_key_prefix_length,
             enable_ip_whitelist: runtime.ctx.config.auth.enable_ip_whitelist,
             validation_cache_ttl_secs: runtime.ctx.config.auth.validation_cache_ttl_secs,
             validation_cache_max_entries: runtime.ctx.config.auth.validation_cache_max_entries,
+            argon2_max_concurrency: runtime.ctx.config.auth.argon2_max_concurrency,
         };
         mazbri_auth::register_auth_metrics()
             .map_err(|e| anyhow::anyhow!("Failed to register auth metrics: {e}"))?;
         tracing::info!("认证指标已注册");
+        let service = if let Some(platform) = platform.as_ref() {
+            tarpc_service::AuthTarpcService::with_whitelist_db(
+                db.clone(),
+                platform.pool.clone(),
+                auth_config,
+            )
+        } else {
+            tracing::warn!(
+                "platform_database 未配置，租户状态与 IP 白名单仍读认证库，无法监听平台库通知"
+            );
+            tarpc_service::AuthTarpcService::new(db.clone(), auth_config)
+        };
+        let shutdown_token = runtime.shutdown_token();
+        server::warm_startup_caches(&service, &shutdown_token).await;
+        server::spawn_periodic_cache_refresh(&service, shutdown_token.clone());
+        if let Some(platform) = platform {
+            server::spawn_config_watches(&service, platform);
+        }
+        let admin_state = runtime.start_admin(&runtime.ctx.config.admin, Some(db))?;
         let addr = runtime.ctx.config.server.socket_addr()?;
         tracing::info!("tarpc server listening on {} (mTLS mandatory)", addr);
         let server_future = server::serve(
             addr,
-            db,
-            auth_config,
+            service,
             Some(runtime.ctx.tls_acceptor.clone()),
             runtime.ctx.config.server.max_connections,
-            platform,
-            runtime.shutdown_token(),
+            shutdown_token,
         );
         Ok(runtime.into_graceful_output(admin_state, server_future))
     })

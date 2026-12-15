@@ -39,15 +39,22 @@ pub async fn create_api_key(
         return Ok(*response);
     }
     let user_id = extract_user_id(&claims)?;
-    let data = svc::create_api_key(
-        &state.db,
-        &state.auth_db,
-        &state.audit,
-        &code,
-        &payload,
-        user_id,
-        Some(client_ip),
+    let keyring = crate::services::root_package::ensure_root_material_keyring_for_write_raw(
+        &state.cert_http_client,
+        &state.cert_service.url,
+        &state.cert_service.token,
     )
+    .await?;
+    let data = svc::create_api_key(svc::CreateApiKeyParams {
+        db: &state.db,
+        auth_db: &state.auth_db,
+        audit: &state.audit,
+        keyring: &keyring,
+        id_or_code: &code,
+        payload: &payload,
+        user_id,
+        client_ip: Some(client_ip),
+    })
     .await?;
     Ok(created(data))
 }
@@ -178,10 +185,17 @@ pub async fn rotate_api_key(
     }
     let user_id = extract_user_id(&claims)?;
     let client_ip = extract_client_ip(&headers, Some(addr));
+    let keyring = crate::services::root_package::ensure_root_material_keyring_for_write_raw(
+        &state.cert_http_client,
+        &state.cert_service.url,
+        &state.cert_service.token,
+    )
+    .await?;
     let data = svc::rotate_api_key(svc::RotateApiKeyParams {
         db: &state.db,
         auth_db: &state.auth_db,
         audit: &state.audit,
+        keyring: &keyring,
         id_or_code: &code,
         key_prefix: &key_prefix,
         user_id,

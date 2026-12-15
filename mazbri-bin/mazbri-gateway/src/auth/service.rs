@@ -442,9 +442,8 @@ impl AuthService {
                 warn!(
                     error = %first_error,
                     endpoint = %self.auth_endpoint.url(),
-                    "Auth tarpc client failed; evicting cached client and retrying once"
+                    "Auth tarpc client failed; retrying once"
                 );
-                self.tarpc_pool.remove_client(self.auth_endpoint.url());
                 self.validate_api_key(&request)
                     .await
                     .map_err(|second_error| {
@@ -515,29 +514,98 @@ impl AuthService {
         listen_database: mazbri_core::DatabaseConfig,
         config_watch: mazbri_core::config_watch::ConfigWatchConfig,
     ) {
-        spawn_tenant_security_config_watch(
+        self.spawn_tenant_security_config_watch(
             db.clone(),
             listen_database.clone(),
             config_watch.clone(),
             mazbri_core::config_watch::AUTH_API_KEY_VERSION_KEY,
             "gateway-api-key",
-            self.token_cache.clone(),
-            self.tenant_security.clone(),
+            true,
         );
-        spawn_tenant_security_config_watch(
+        self.spawn_tenant_security_config_watch(
             db.clone(),
             listen_database.clone(),
             config_watch.clone(),
             mazbri_core::config_watch::AUTH_WHITELIST_VERSION_KEY,
             "gateway-ip-whitelist",
-            self.token_cache.clone(),
-            self.tenant_security.clone(),
+            false,
         );
         spawn_token_rate_limit_config_watch(
             db,
             listen_database,
             config_watch,
             Arc::clone(&self.ip_rate_limiter),
+        );
+    }
+
+    fn spawn_tenant_security_config_watch(
+        &self,
+        db: PgPool,
+        listen_database: mazbri_core::DatabaseConfig,
+        config_watch: mazbri_core::config_watch::ConfigWatchConfig,
+        version_key: &'static str,
+        label: &'static str,
+        clear_token_cache: bool,
+    ) {
+        let token_cache = self.token_cache.clone();
+        let tenant_security = self.tenant_security.clone();
+        let watch_state = Arc::new(std::sync::Mutex::new((None::<i64>, None::<i64>)));
+        mazbri_core::config_watch::spawn_config_watch_fallible(
+            db,
+            listen_database,
+            config_watch,
+            version_key,
+            label,
+            move |version| {
+                let token_cache = token_cache.clone();
+                let tenant_security = tenant_security.clone();
+                let watch_state = Arc::clone(&watch_state);
+                async move {
+                    if clear_token_cache {
+                        let should_clear_tokens = {
+                            let mut guard = watch_state
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if guard.0 == Some(version) {
+                                false
+                            } else {
+                                guard.0 = Some(version);
+                                true
+                            }
+                        };
+                        if should_clear_tokens {
+                            token_cache.invalidate_all();
+                        }
+                    }
+                    match tenant_security.warm_all_tenants().await {
+                        Ok(_) => true,
+                        Err(error) => {
+                            let should_invalidate = {
+                                let mut guard = watch_state
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                if guard.1 == Some(version) {
+                                    false
+                                } else {
+                                    guard.1 = Some(version);
+                                    true
+                                }
+                            };
+                            if should_invalidate {
+                                tenant_security.invalidate_all();
+                            }
+                            warn!(
+                                label,
+                                version,
+                                invalidated = should_invalidate,
+                                error = %error,
+                                "Tenant security cache warm failed; scheduling backoff retry"
+                            );
+                            false
+                        }
+                    }
+                }
+            },
         );
     }
 
@@ -565,16 +633,17 @@ impl AuthService {
         &self,
         request: &ValidateApiKeyRequest,
     ) -> Result<mazbri_rpc::auth::ValidateApiKeyResponse, TokenError> {
-        let client = self
+        let (client, created_at) = self
             .tarpc_pool
-            .get_auth_client(self.auth_endpoint.url())
+            .get_auth_client_with_created_at(self.auth_endpoint.url())
             .await
             .map_err(|e| TokenError::RpcError(format!("connect auth service failed: {e}")))?;
         let rpc_ctx = self.tarpc_pool.auth_rpc_context();
         match client.validate_api_key(rpc_ctx, request.clone()).await {
             Ok(res) => Ok(res),
             Err(e) => {
-                self.tarpc_pool.remove_client(self.auth_endpoint.url());
+                self.tarpc_pool
+                    .remove_auth_client_if_created_at(self.auth_endpoint.url(), created_at);
                 Err(TokenError::RpcError(e.to_string()))
             }
         }
@@ -679,73 +748,6 @@ pub async fn token_handler(
             (status, Json(resp)).into_response()
         }
     }
-}
-
-fn spawn_tenant_security_config_watch(
-    db: PgPool,
-    listen_database: mazbri_core::DatabaseConfig,
-    config_watch: mazbri_core::config_watch::ConfigWatchConfig,
-    version_key: &'static str,
-    label: &'static str,
-    token_cache: moka::future::Cache<[u8; 32], CachedTokenResponse>,
-    tenant_security: TenantStatusAndWhitelistCache,
-) {
-    let watch_state = Arc::new(std::sync::Mutex::new((None::<i64>, None::<i64>)));
-    mazbri_core::config_watch::spawn_config_watch_fallible(
-        db,
-        listen_database,
-        config_watch,
-        version_key,
-        label,
-        move |version| {
-            let token_cache = token_cache.clone();
-            let tenant_security = tenant_security.clone();
-            let watch_state = Arc::clone(&watch_state);
-            async move {
-                let should_clear_tokens = {
-                    let mut guard = watch_state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if guard.0 == Some(version) {
-                        false
-                    } else {
-                        guard.0 = Some(version);
-                        true
-                    }
-                };
-                if should_clear_tokens {
-                    token_cache.invalidate_all();
-                }
-                match tenant_security.warm_all_tenants().await {
-                    Ok(_) => true,
-                    Err(error) => {
-                        let should_invalidate = {
-                            let mut guard = watch_state
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if guard.1 == Some(version) {
-                                false
-                            } else {
-                                guard.1 = Some(version);
-                                true
-                            }
-                        };
-                        if should_invalidate {
-                            tenant_security.invalidate_all();
-                        }
-                        warn!(
-                            label,
-                            version,
-                            invalidated = should_invalidate,
-                            error = %error,
-                            "Tenant security cache warm failed; scheduling backoff retry"
-                        );
-                        false
-                    }
-                }
-            }
-        },
-    );
 }
 
 fn spawn_token_rate_limit_config_watch(

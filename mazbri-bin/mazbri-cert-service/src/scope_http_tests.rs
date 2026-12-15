@@ -285,6 +285,12 @@ async fn enforce_matrix_covers_keyring_and_revoked_serials() {
             "GET",
             "/authorizations/root/materials/keyring",
             auth.as_str(),
+            false,
+        ),
+        (
+            "GET",
+            "/authorizations/root/materials/keyring",
+            wait.as_str(),
             true,
         ),
         ("GET", "/certificates/revoked-serials", auth.as_str(), false),

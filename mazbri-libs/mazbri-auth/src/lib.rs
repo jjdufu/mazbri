@@ -1,15 +1,17 @@
 mod api_key;
 mod error;
 mod extractor;
-mod ip_whitelist;
 mod jwt_manager;
 mod metrics;
+mod tenant_security;
 pub use api_key::{ApiKeyAuth, ApiKeyValidator};
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 pub use error::{AuthError, AuthResult};
 pub use extractor::{CredentialType, TenantContext, TenantId};
-pub use ip_whitelist::{IpWhitelist, WhitelistResult};
 pub use jwt_manager::{JwtKeyError, JwtKeyManager, JwtKeyMaterial};
+pub use tenant_security::{
+    TenantAccessError, TenantSecuritySnapshot, TenantStatusAndWhitelistCache,
+};
 
 /// Dummy Argon2id PHC string aligned with real API-key cost (`m=19456, t=2, p=1`, ~19 MiB).
 pub(crate) const DUMMY_API_KEY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$dXBnMy1nb2xkZW4tc2FsdA$KimnAyS/e91roaggNYSQ+w2GytdjpDbz3nnmqCM3cR4";
@@ -64,6 +66,9 @@ pub struct AuthServiceConfig {
     /// Max entries in the API-key validation cache (0 = default `10_000`).
     #[serde(default = "default_validation_cache_max_entries")]
     pub validation_cache_max_entries: usize,
+    /// Max concurrent legacy Argon2 verification tasks (0 = auto from `available_parallelism() * 2`).
+    #[serde(default)]
+    pub argon2_max_concurrency: usize,
 }
 fn default_validation_cache_max_entries() -> usize {
     10_000
@@ -73,8 +78,9 @@ impl Default for AuthServiceConfig {
         Self {
             api_key_prefix_length: 8,
             enable_ip_whitelist: true,
-            validation_cache_ttl_secs: 5,
+            validation_cache_ttl_secs: 300,
             validation_cache_max_entries: default_validation_cache_max_entries(),
+            argon2_max_concurrency: 0,
         }
     }
 }
@@ -83,7 +89,7 @@ pub struct AuthService {
     db: Arc<PgPool>,
     config: Arc<AuthServiceConfig>,
     api_key_validator: Arc<ApiKeyValidator>,
-    ip_whitelist: Arc<IpWhitelist>,
+    tenant_security: TenantStatusAndWhitelistCache,
 }
 impl AuthService {
     #[must_use]
@@ -99,12 +105,12 @@ impl AuthService {
     ) -> Self {
         let config = Arc::new(config);
         let api_key_validator = Arc::new(ApiKeyValidator::new(db.clone(), config.clone()));
-        let ip_whitelist = Arc::new(IpWhitelist::new(whitelist_db));
+        let tenant_security = TenantStatusAndWhitelistCache::new(whitelist_db);
         Self {
             db,
             config,
             api_key_validator,
-            ip_whitelist,
+            tenant_security,
         }
     }
     #[must_use]
@@ -120,8 +126,8 @@ impl AuthService {
         &self.api_key_validator
     }
     #[must_use]
-    pub fn ip_whitelist(&self) -> &Arc<IpWhitelist> {
-        &self.ip_whitelist
+    pub fn tenant_security(&self) -> &TenantStatusAndWhitelistCache {
+        &self.tenant_security
     }
 }
 

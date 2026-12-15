@@ -49,6 +49,12 @@ impl ValidateConfig for AuthServiceConfig {
                 self.auth.validation_cache_max_entries
             );
         }
+        if self.auth.argon2_max_concurrency > 128 {
+            anyhow::bail!(
+                "auth.argon2_max_concurrency must be <= 128, got {}",
+                self.auth.argon2_max_concurrency
+            );
+        }
         anyhow::ensure!(
             self.platform_database.is_some(),
             "platform_database is required for tenant status and IP whitelist enforcement"
@@ -69,6 +75,9 @@ pub struct AuthConfig {
     /// Max in-memory validation-cache entries (hashed keys). 0 = library default.
     #[serde(default = "default_validation_cache_max_entries")]
     pub validation_cache_max_entries: usize,
+    /// Max concurrent legacy Argon2 verification tasks (0 = auto from container CPU quota).
+    #[serde(default)]
+    pub argon2_max_concurrency: usize,
 }
 fn default_api_key_prefix_length() -> usize {
     8
@@ -77,7 +86,7 @@ fn default_enable_ip_whitelist() -> bool {
     true
 }
 fn default_validation_cache_ttl_secs() -> u64 {
-    5
+    300
 }
 fn default_validation_cache_max_entries() -> usize {
     10_000

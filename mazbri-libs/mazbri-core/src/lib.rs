@@ -58,10 +58,12 @@ pub use config::{
     build_log_routes, get_cert_service_token, is_dev_flag, load_toml,
 };
 pub use crypto::supplier_secrets::{
-    DEFAULT_SECRET_ALGORITHM, ENCRYPTED_PREFIX, KeyringRef, RootMaterialKeyring,
-    SUPPLIER_SECRETS_HKDF_INFO, clear_root_material_keyring, decrypt_secret,
-    decrypt_secret_with_aad, encrypt_secret, encrypt_secret_with_aad,
-    install_root_material_keyring, is_encrypted_secret, supplier_secrets_key,
+    API_KEY_HMAC_PREFIX, API_KEY_PEPPER_HKDF_INFO, DEFAULT_SECRET_ALGORITHM, ENCRYPTED_PREFIX,
+    KeyringRef, RootMaterialKeyring, SUPPLIER_SECRETS_HKDF_INFO, clear_root_material_keyring,
+    decrypt_secret, decrypt_secret_with_aad, dummy_hmac_api_key_verify, encrypt_secret,
+    encrypt_secret_with_aad, install_root_material_keyring, is_encrypted_secret,
+    is_hmac_api_key_hash, parse_hmac_api_key_hash, supplier_secrets_key,
+    warm_and_spawn_root_material_keyring,
 };
 pub use db::{connect_listener, create_lazy_pool, create_pool};
 pub use error::{CoreError, ErrorResponse, Result, error_codes};

@@ -89,13 +89,20 @@ pub fn check(caller: Caller, method: &str, route: &str, params: &[(&str, &str)])
                 ScopeDecision::Deny("route_forbidden")
             }
         }
-        (
-            "GET",
-            "/authorizations/root/current/materials" | "/authorizations/root/materials/keyring",
-        ) => {
+        ("GET", "/authorizations/root/current/materials") => {
             if matches!(
                 caller,
                 Caller::Service(ServiceName::Gateway | ServiceName::Bypass)
+            ) {
+                ScopeDecision::Allow
+            } else {
+                ScopeDecision::Deny("route_forbidden")
+            }
+        }
+        ("GET", "/authorizations/root/materials/keyring") => {
+            if matches!(
+                caller,
+                Caller::Service(ServiceName::Gateway | ServiceName::Bypass | ServiceName::Auth)
             ) {
                 ScopeDecision::Allow
             } else {
@@ -336,6 +343,19 @@ mod tests {
         );
         assert_eq!(
             check(auth, "GET", "/authorizations/root/current/materials", &[]),
+            ScopeDecision::Deny("route_forbidden")
+        );
+        assert_eq!(
+            check(auth, "GET", "/authorizations/root/materials/keyring", &[]),
+            ScopeDecision::Allow
+        );
+        assert_eq!(
+            check(
+                Caller::Service(ServiceName::Billing),
+                "GET",
+                "/authorizations/root/materials/keyring",
+                &[]
+            ),
             ScopeDecision::Deny("route_forbidden")
         );
         assert_eq!(
