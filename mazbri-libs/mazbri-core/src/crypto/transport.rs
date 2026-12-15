@@ -314,18 +314,19 @@ impl TransportKeyMaterial {
             ));
         }
         let hk = Hkdf::<Sha256>::new(Some(tenant_id.as_bytes()), master_key);
-        let expand_32 = |direction: EnvelopeDirection,
-                         purpose: &str|
-         -> Result<Zeroizing<[u8; TENANT_SECRET_KEY_BYTES]>, TransportCryptoError> {
-            let info = format!(
-                "mazbri-transport-v1|{tenant_id}|{}|{purpose}",
-                direction.as_str()
-            );
-            let mut out = Zeroizing::new([0u8; TENANT_SECRET_KEY_BYTES]);
-            hk.expand(info.as_bytes(), out.as_mut_slice())
-                .map_err(|_| TransportCryptoError::InvalidKeyLength)?;
-            Ok(out)
-        };
+        let expand_32 =
+            |direction: EnvelopeDirection,
+             purpose: &str|
+             -> Result<Zeroizing<[u8; TENANT_SECRET_KEY_BYTES]>, TransportCryptoError> {
+                let info = format!(
+                    "mazbri-transport-v1|{tenant_id}|{}|{purpose}",
+                    direction.as_str()
+                );
+                let mut out = Zeroizing::new([0u8; TENANT_SECRET_KEY_BYTES]);
+                hk.expand(info.as_bytes(), out.as_mut_slice())
+                    .map_err(|_| TransportCryptoError::InvalidKeyLength)?;
+                Ok(out)
+            };
         Ok(Self {
             c2g_enc: expand_32(EnvelopeDirection::ClientToGateway, "enc")?,
             g2c_enc: expand_32(EnvelopeDirection::GatewayToClient, "enc")?,

@@ -84,7 +84,15 @@ pub async fn sign_jwt(
     credentials: &HashMap<String, String>,
     now: DateTime<Utc>,
 ) -> Result<String, ExecuteError> {
-    sign_jwt_with_lead(token_cache, jwt_key, spec, credentials, now, std::time::Duration::ZERO).await
+    sign_jwt_with_lead(
+        token_cache,
+        jwt_key,
+        spec,
+        credentials,
+        now,
+        std::time::Duration::ZERO,
+    )
+    .await
 }
 
 /// 支持提前续签窗口的 JWT 签发与缓存（用于 `ws_unary` 预热保活）。
@@ -108,8 +116,7 @@ pub async fn sign_jwt_with_lead(
         .get_token_timed_with_lead(jwt_key, preempt_lead, || {
             let raw_key = raw_key.to_string();
             async move {
-                let encoding_key =
-                    parse_encoding_key(algo, &raw_key).map_err(|e| e.to_string())?;
+                let encoding_key = parse_encoding_key(algo, &raw_key).map_err(|e| e.to_string())?;
                 let token =
                     encode_jwt(algo, &encoding_key, kid.as_deref(), &claims_tpl, ttl, now_c)
                         .map_err(|e| e.to_string())?;

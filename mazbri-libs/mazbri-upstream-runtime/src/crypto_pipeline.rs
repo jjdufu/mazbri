@@ -527,11 +527,10 @@ fn seal_named_fields(
             let plain: &[u8] = match value {
                 Value::String(s) => s.as_bytes(),
                 other => {
-                    owned_plain = serde_json::to_vec(other).map_err(|e| {
-                        PipelineError::JsonScope {
+                    owned_plain =
+                        serde_json::to_vec(other).map_err(|e| PipelineError::JsonScope {
                             reason: e.to_string(),
-                        }
-                    })?;
+                        })?;
                     &owned_plain
                 }
             };
@@ -556,7 +555,8 @@ fn seal_named_fields(
         };
         let wire = prefix_iv_if_needed(profile.iv, &field_iv, &cipher);
         let encoded = encode_wire(payload_enc, &wire);
-        estimated_out_len = estimated_out_len.saturating_add(encoded.len().saturating_sub(plain_len));
+        estimated_out_len =
+            estimated_out_len.saturating_add(encoded.len().saturating_sub(plain_len));
         map.insert(name.clone(), Value::String(encoded));
     }
 

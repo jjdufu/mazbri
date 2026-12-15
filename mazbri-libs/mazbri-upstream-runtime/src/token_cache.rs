@@ -224,15 +224,15 @@ impl CacheEntry {
     }
 
     fn is_hard_fresh(&self, now_utc: DateTime<Utc>, now_mono: Instant) -> bool {
-        let chrono_hard = chrono::Duration::from_std(self.hard_skew)
-            .unwrap_or(chrono::Duration::MAX);
-        self.token.expires_at > now_utc + chrono_hard && self.remaining_mono(now_mono) > self.hard_skew
+        let chrono_hard =
+            chrono::Duration::from_std(self.hard_skew).unwrap_or(chrono::Duration::MAX);
+        self.token.expires_at > now_utc + chrono_hard
+            && self.remaining_mono(now_mono) > self.hard_skew
     }
 
     fn is_soft_fresh(&self, now_utc: DateTime<Utc>, now_mono: Instant) -> bool {
         let soft_lead = self.soft_lead();
-        let chrono_soft =
-            chrono::Duration::from_std(soft_lead).unwrap_or(chrono::Duration::MAX);
+        let chrono_soft = chrono::Duration::from_std(soft_lead).unwrap_or(chrono::Duration::MAX);
         self.token.expires_at > now_utc + chrono_soft && self.remaining_mono(now_mono) > soft_lead
     }
 }
@@ -505,7 +505,9 @@ impl TokenCache {
         let decision = {
             let mut guard = self.inner.state.write();
             match guard.entries.get(cache_key) {
-                Some(entry) if bool::from(entry.token.token.as_bytes().ct_eq(failed.as_bytes())) => {
+                Some(entry)
+                    if bool::from(entry.token.token.as_bytes().ct_eq(failed.as_bytes())) =>
+                {
                     if gate() {
                         guard.entries.remove(cache_key);
                         guard.soft_retry_after.remove(cache_key);
@@ -729,10 +731,17 @@ mod tests {
         }
         for j in joins {
             let (tok, waited) = j.await.unwrap();
-            assert_eq!(tok, "T1", "callers in soft window return current token immediately");
+            assert_eq!(
+                tok, "T1",
+                "callers in soft window return current token immediately"
+            );
             assert_eq!(waited, Duration::ZERO);
         }
-        assert_eq!(fetches.load(Ordering::SeqCst), 1, "only one background refresh spawned");
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            1,
+            "only one background refresh spawned"
+        );
 
         // Wait for background refresh to complete, then verify cache now serves T2.
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -804,7 +813,13 @@ mod tests {
 
         // Wait until backoff is recorded and in-flight clears.
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !cache.inner.state.read().soft_retry_after.contains_key("err-key") {
+        while !cache
+            .inner
+            .state
+            .read()
+            .soft_retry_after
+            .contains_key("err-key")
+        {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -823,7 +838,14 @@ mod tests {
 
         // Eviction must clear soft_retry_after.
         assert!(cache.evict_if_current("err-key", "T1").await);
-        assert!(!cache.inner.state.read().soft_retry_after.contains_key("err-key"));
+        assert!(
+            !cache
+                .inner
+                .state
+                .read()
+                .soft_retry_after
+                .contains_key("err-key")
+        );
 
         // Panic inside soft refresh task also records backoff via RAII drop guard.
         seed(&cache, "panic-key", token("P1", 1800)).await;

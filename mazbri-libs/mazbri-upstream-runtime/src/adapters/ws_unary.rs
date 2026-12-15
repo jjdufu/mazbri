@@ -28,14 +28,11 @@ fn effective_ws_tls<'a>(
     spec: &'a mazbri_core::ChannelEgressSpec,
     config: Option<&'a mazbri_core::SupplierConfig>,
 ) -> Option<&'a UpstreamTlsSpec> {
-    spec.tls
-        .as_ref()
-        .filter(|t| !t.is_empty())
-        .or_else(|| {
-            config
-                .and_then(|c| c.tls.as_ref())
-                .filter(|t| !t.is_empty())
-        })
+    spec.tls.as_ref().filter(|t| !t.is_empty()).or_else(|| {
+        config
+            .and_then(|c| c.tls.as_ref())
+            .filter(|t| !t.is_empty())
+    })
 }
 
 pub(crate) struct WsHandshakeTarget<'a> {

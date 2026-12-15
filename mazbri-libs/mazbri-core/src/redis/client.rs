@@ -1919,7 +1919,11 @@ mod tests {
             ctrl.in_flight.store(3, Ordering::Relaxed);
         }
         let rr_picks: Vec<usize> = (0..8)
-            .map(|_| pick_slot_index(&controls, |c| c, &next, &fallback, None).expect("pick").1)
+            .map(|_| {
+                pick_slot_index(&controls, |c| c, &next, &fallback, None)
+                    .expect("pick")
+                    .1
+            })
             .collect();
         assert_eq!(rr_picks, vec![0, 1, 2, 3, 0, 1, 2, 3]);
 
@@ -2992,10 +2996,7 @@ mod tests {
 
         // Initial keepalive sweep must run immediately without waiting for KEEPALIVE_INTERVAL.
         let deadline = Instant::now() + Duration::from_secs(2);
-        while per_conn_pings
-            .iter()
-            .any(|c| c.load(Ordering::SeqCst) == 0)
-        {
+        while per_conn_pings.iter().any(|c| c.load(Ordering::SeqCst) == 0) {
             assert!(
                 Instant::now() < deadline,
                 "initial keepalive PING sweep did not hit all slots immediately"

@@ -414,9 +414,9 @@ impl MazbriBypassServiceImpl {
                     decode_cached_artifact(&artifact_type, bytes)
                 }
             })
-        .await
-        .map(Some)
-        .map_err(|e| e.as_ref().clone())
+            .await
+            .map(Some)
+            .map_err(|e| e.as_ref().clone())
     }
 
     /// 启动期受控预热 `artifact_cache`（仅查询 `upstream_artifacts` 本表，遵守服务表边界）。
@@ -449,7 +449,8 @@ impl MazbriBypassServiceImpl {
 
         let (selected, skipped_budget) =
             select_artifacts_within_budget(rows, ARTIFACT_WARMUP_BUDGET_BYTES);
-        let (loaded, failed, weighted_bytes) = self.load_warmup_artifacts(selected, &shutdown).await;
+        let (loaded, failed, weighted_bytes) =
+            self.load_warmup_artifacts(selected, &shutdown).await;
         let elapsed_ms = mazbri_core::num::millis_u64(started.elapsed());
         tracing::info!(
             loaded,
@@ -1722,8 +1723,18 @@ mod retry_passthrough_tests {
         // Non-canonical uppercase & simple (no-hyphen) UUID lookups must hit warmed cache without DB.
         let upper = id1.to_string().to_ascii_uppercase();
         let simple = id1.simple().to_string();
-        assert!(svc.load_artifact(&upper).await.expect("hit upper").is_some());
-        assert!(svc.load_artifact(&simple).await.expect("hit simple").is_some());
+        assert!(
+            svc.load_artifact(&upper)
+                .await
+                .expect("hit upper")
+                .is_some()
+        );
+        assert!(
+            svc.load_artifact(&simple)
+                .await
+                .expect("hit simple")
+                .is_some()
+        );
 
         drain_pending_logs(Duration::from_millis(50)).await;
     }

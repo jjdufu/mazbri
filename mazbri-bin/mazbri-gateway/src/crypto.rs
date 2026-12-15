@@ -218,9 +218,8 @@ impl CachedTenantCryptoProfile {
         let parsed = raw
             .transport_profile()
             .and_then(|profile| {
-                let (data_alg, mac_alg) = profile
-                    .effective_algs()
-                    .map_err(map_crypto_profile_error)?;
+                let (data_alg, mac_alg) =
+                    profile.effective_algs().map_err(map_crypto_profile_error)?;
                 Ok(Arc::new(ParsedTransportProfile {
                     profile,
                     data_alg,
@@ -348,7 +347,8 @@ impl<T, E> Drop for InflightCleanupGuard<T, E> {
 
 type SharedKeyMaterial = Arc<CachedTenantKeyMaterial>;
 type KeyLookupRx = watch::Receiver<Option<Result<SharedKeyMaterial, KeyLookupError>>>;
-type ProfileInflightMap = Arc<Mutex<HashMap<Uuid, InflightSlot<CachedTenantCryptoProfile, String>>>>;
+type ProfileInflightMap =
+    Arc<Mutex<HashMap<Uuid, InflightSlot<CachedTenantCryptoProfile, String>>>>;
 type KeyInflightMap = Arc<Mutex<HashMap<Uuid, InflightSlot<SharedKeyMaterial, KeyLookupError>>>>;
 
 #[derive(Clone)]

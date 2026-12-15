@@ -154,8 +154,10 @@ fn effective_token_cache_key_parts(
 ) -> String {
     use sha2::{Digest, Sha256};
 
-    let base = override_key
-        .map_or_else(|| token_cache_key(supplier_id, channel_id, spec), str::to_string);
+    let base = override_key.map_or_else(
+        || token_cache_key(supplier_id, channel_id, spec),
+        str::to_string,
+    );
     let mut cred_pairs: Vec<(&str, &str)> = credentials
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -912,13 +914,8 @@ impl RuntimeEngine {
                 .map_err(|e| ExecuteError::SsrfBlocked(format!("token_url: {e}")))?;
         }
 
-        let cache_key = effective_token_cache_key_parts(
-            None,
-            supplier_id,
-            channel_id,
-            &spec,
-            credentials,
-        );
+        let cache_key =
+            effective_token_cache_key_parts(None, supplier_id, channel_id, &spec, credentials);
         let (auth_client, _adapter_client) =
             self.resolve_clients_for_spec(config.as_deref(), &spec)?;
         let is_ws = spec.adapter_kind() == Ok(mazbri_core::AdapterKind::WsUnary);

@@ -306,8 +306,8 @@ async fn invoke_bypass_with<PickSlot, PickFut, ExecSlot, ExecFut>(
 where
     PickSlot: FnMut() -> PickFut,
     PickFut: std::future::Future<
-        Output = Result<Arc<crate::http2_upstream_client::PooledChannel>, String>,
-    >,
+            Output = Result<Arc<crate::http2_upstream_client::PooledChannel>, String>,
+        >,
     ExecSlot: FnMut(
         Arc<crate::http2_upstream_client::PooledChannel>,
         upstream_proto::InvokeRequest,

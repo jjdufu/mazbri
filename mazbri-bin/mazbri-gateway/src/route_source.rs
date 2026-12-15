@@ -1,8 +1,6 @@
 use crate::upstream_contract::{BYPASS_CONTRACT_ID, grpc_path_for_contract};
 use mazbri_core::num::SaturatingFrom;
-use mazbri_core::{
-    AdapterKind, AuthProfile, SupplierConfig, parse_channel_config_egress,
-};
+use mazbri_core::{AdapterKind, AuthProfile, SupplierConfig, parse_channel_config_egress};
 use mazbri_routing::{
     CandidateChannel, ChannelRateLimitOverrides, RouteEngine, RouteKey, SwitchCondition,
 };
