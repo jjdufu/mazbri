@@ -87,6 +87,9 @@ describe("list-catalog visible-column contract", () => {
     const customerFields = fieldNames(customerCallMonitorCatalog);
     assert.ok(customerFields.includes("internal_us"));
     assert.ok(customerFields.includes("upstream_service_time_us"));
+    assert.equal(customerFields.includes("client_ip"), false);
+    assert.equal(fieldNames(upstreamCallMonitorCatalog).includes("client_ip"), false);
+    assert.equal(fieldNames(callMonitorCatalog).includes("client_ip"), false);
     assert.ok(fieldNames(callMonitorCatalog).includes("internal_us"));
 
     const productFields = fieldNames(productsCatalog);

@@ -124,6 +124,7 @@ export {
   CopyableText,
   FloatingCopyOverlay,
   TableCellAutoCopy,
+  formatMiddleEllipsis,
   type CopyIconButtonProps,
   type CopyableTextProps,
   type FloatingCopyOverlayProps,

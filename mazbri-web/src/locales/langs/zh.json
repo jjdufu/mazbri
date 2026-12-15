@@ -433,7 +433,6 @@
         "channelName": "通道",
         "channelNameUpstream": "上游/通道",
         "responseTime": "时间戳",
-        "requestIp": "请求 IP",
         "customerLatency": "总耗时",
         "upstreamLatency": "上游耗时",
         "internalLatency": "平台耗时",
@@ -497,7 +496,7 @@
         }
       },
       "placeholders": {
-        "customer": "流水号 / 租户 / IP",
+        "customer": "流水号 / 租户 / 通道",
         "upstream": "流水号 / 供应商 / 通道"
       },
       "empty": {
@@ -4547,7 +4546,6 @@
       "supplierName": "供应商名称",
       "channelCode": "通道编码",
       "path": "路径",
-      "clientIp": "客户端 IP",
       "upstreamHost": "上游主机",
       "errorCode": "错误码",
       "statusCode": "状态码",

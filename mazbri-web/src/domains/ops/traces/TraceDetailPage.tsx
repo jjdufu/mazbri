@@ -705,12 +705,14 @@ export function TraceDetailPage() {
       {
         id: "request_id",
         header: t("ops.traces.columns.requestId"),
-        minWidth: 108,
+        width: 164,
+        maxWidth: 184,
+        mono: true,
         cell: (r) => (
           <CopyableText
             value={r.request_id}
             mono
-            truncate
+            middleEllipsis
             onTextClick={(e) => {
               e.stopPropagation();
               void navigate(
@@ -825,8 +827,10 @@ export function TraceDetailPage() {
       {
         id: "request_id",
         header: t("ops.traces.columns.requestId"),
-        minWidth: 156,
-        cell: (r) => <CopyableText value={r.request_id} mono truncate />,
+        width: 164,
+        maxWidth: 184,
+        mono: true,
+        cell: (r) => <CopyableText value={r.request_id} mono middleEllipsis />,
       },
       {
         id: "outbox_status",

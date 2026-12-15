@@ -416,7 +416,6 @@ export function TenantListPage() {
             value={row.tenant_id}
             mono
             truncate
-            className="w-full"
           />
         ),
       },

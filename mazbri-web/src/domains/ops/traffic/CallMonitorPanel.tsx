@@ -1117,35 +1117,15 @@ export function CallMonitorPanel({
       {
         id: "serial_no",
         header: t("operations.monitoring.columns.serialNo"),
-        minWidth: 96,
-        maxWidth: 300,
+        width: 164,
+        maxWidth: 184,
         mono: true,
         sortable: true,
         sortValue: (row) => row.serial_no,
         textValue: (row) => row.serial_no,
-        cell: (row) => <CopyableText value={row.serial_no} mono truncate />,
+        cell: (row) => <CopyableText value={row.serial_no} mono middleEllipsis />,
       },
     );
-
-    if (mode === "customer") {
-      cols.push({
-        id: "request_ip",
-        header: t("operations.monitoring.columns.requestIp"),
-        width: 108,
-        maxWidth: 132,
-        mono: true,
-        sortable: true,
-        sortValue: (row) => row.request_ip || row.client_ip || "",
-        textValue: (row) => row.request_ip || row.client_ip || "",
-        cell: (row) => (
-          <CopyableText
-            value={row.request_ip || row.client_ip || ""}
-            displayText={row.request_ip || row.client_ip || "—"}
-            mono
-          />
-        ),
-      });
-    }
 
     cols.push({
       id: "operations",

@@ -7,6 +7,17 @@ import { useUiTx } from "./tx";
 
 const PLACEHOLDER_VALUES = new Set(["", "—", "-", "--", "N/A"]);
 
+export function formatMiddleEllipsis(
+  value: string,
+  head = 8,
+  tail = 8,
+): string {
+  const normalized = value.trim();
+  const minShortenLen = head + tail + 4;
+  if (normalized.length <= minShortenLen) return normalized;
+  return `${normalized.slice(0, head)}...${normalized.slice(-tail)}`;
+}
+
 export interface FloatingCopyOverlayProps {
   readonly value: string;
   readonly copyTooltip?: string;
@@ -168,6 +179,8 @@ export interface CopyableTextProps {
   displayText?: React.ReactNode;
   mono?: boolean;
   truncate?: boolean;
+  /** Shorten long identifiers with middle ellipsis (`head...tail`) while preserving full copy value and hover title. */
+  middleEllipsis?: boolean | { readonly head?: number; readonly tail?: number };
   maxWidthClass?: string;
   copyTooltip?: string;
   copiedTooltip?: string;
@@ -181,6 +194,7 @@ export function CopyableText({
   displayText,
   mono = true,
   truncate = false,
+  middleEllipsis = false,
   maxWidthClass,
   copyTooltip,
   copiedTooltip,
@@ -191,7 +205,22 @@ export function CopyableText({
   const [copied, setCopied] = useState(false);
   const trimmed = (value ?? "").trim();
   const isCopyable = Boolean(trimmed) && !PLACEHOLDER_VALUES.has(trimmed);
-  const content = displayText !== undefined ? displayText : value;
+  const middleConfig =
+    middleEllipsis === true
+      ? { head: 8, tail: 8 }
+      : middleEllipsis
+        ? { head: middleEllipsis.head ?? 8, tail: middleEllipsis.tail ?? 8 }
+        : null;
+  const shortened =
+    displayText === undefined && middleConfig
+      ? formatMiddleEllipsis(trimmed, middleConfig.head, middleConfig.tail)
+      : null;
+  const isShortened = shortened !== null && shortened !== trimmed;
+  const content =
+    displayText !== undefined ? displayText : (shortened ?? value);
+  const effectiveTruncate = truncate || Boolean(middleConfig);
+  const effectiveTitle =
+    effectiveTruncate || isShortened ? trimmed : undefined;
 
   if (!isCopyable) {
     return (
@@ -234,7 +263,7 @@ export function CopyableText({
       data-copy-mask-host="active"
       data-copied={copied ? "true" : undefined}
       className={cn(
-        "group/copy relative inline-flex items-center min-w-0 max-w-full overflow-hidden align-middle",
+        "group/copy relative inline-flex w-fit justify-self-start items-center min-w-0 max-w-full overflow-hidden align-middle",
         maxWidthClass,
         className,
       )}
@@ -244,11 +273,11 @@ export function CopyableText({
           type="button"
           data-copy-mask-target=""
           onClick={onTextClick}
-          title={truncate ? trimmed : undefined}
+          title={effectiveTitle}
           className={cn(
             "min-w-0 max-w-full text-left text-primary hover:underline cursor-pointer",
             mono && "font-mono-tech",
-            truncate && "truncate",
+            effectiveTruncate && "truncate",
             textClassName,
           )}
         >
@@ -260,10 +289,10 @@ export function CopyableText({
           className={cn(
             "min-w-0 max-w-full",
             mono && "font-mono-tech",
-            truncate && "truncate",
+            effectiveTruncate && "truncate",
             textClassName,
           )}
-          title={truncate ? trimmed : undefined}
+          title={effectiveTitle}
         >
           {content}
         </span>

@@ -548,7 +548,7 @@ export function ChannelListTab({
             mono: true,
             textValue: (row) => row.channel_code,
             cell: (row) => (
-              <CopyableText value={row.channel_code} truncate className="w-full" />
+              <CopyableText value={row.channel_code} truncate />
             ),
           },
           {

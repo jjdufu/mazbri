@@ -533,14 +533,10 @@ export function CallbacksPage() {
       {
         id: "event_id",
         header: t("callbacks.columns.eventId"),
-        width: 148,
-        cell: (row) => (
-          <CopyableText
-            value={row.event_id}
-            truncate
-            maxWidthClass="max-w-[126px]"
-          />
-        ),
+        width: 164,
+        maxWidth: 184,
+        mono: true,
+        cell: (row) => <CopyableText value={row.event_id} middleEllipsis />,
       },
       {
         id: "callback_url",

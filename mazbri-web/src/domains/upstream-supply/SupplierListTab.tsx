@@ -312,7 +312,7 @@ export function SupplierListTab({
         mono: true,
         textValue: (row) => row.supplier_code,
         cell: (row) => (
-          <CopyableText value={row.supplier_code} truncate className="w-full" />
+          <CopyableText value={row.supplier_code} truncate />
         ),
       },
       {
@@ -355,7 +355,6 @@ export function SupplierListTab({
             value={row.upstream_url}
             displayText={formatUrlDisplay(row.upstream_url)}
             truncate
-            className="w-full"
           />
         ),
       },

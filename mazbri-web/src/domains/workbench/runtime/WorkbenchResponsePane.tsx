@@ -568,7 +568,7 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
                           <CopyableText
                             value={v}
                             truncate
-                            className="w-full text-xs text-foreground"
+                            className="text-xs text-foreground"
                           />
                         </div>
                       ))}
@@ -669,12 +669,12 @@ export function WorkbenchResponsePane({ className }: WorkbenchResponsePaneProps)
                           <CopyableText
                             value={`{{captures.${k}}}`}
                             truncate
-                            className="w-full text-xs text-success-fg"
+                            className="text-xs text-success-fg"
                           />
                           <CopyableText
                             value={v}
                             truncate
-                            className="w-full text-xs text-foreground"
+                            className="text-xs text-foreground"
                           />
                         </div>
                       ))}

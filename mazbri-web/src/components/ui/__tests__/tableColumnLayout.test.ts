@@ -136,16 +136,15 @@ describe("tableColumnLayout", () => {
       { id: "internal_latency", width: 88, maxWidth: 104, headerChars: 9.6, sampleP90Chars: 7, mono: true },
       { id: "party", minWidth: 108, maxWidth: 260, headerChars: 9.6, sampleP90Chars: 20 },
       { id: "channel", minWidth: 112, maxWidth: 320, headerChars: 9.6, sampleP90Chars: 22 },
-      { id: "serial_no", minWidth: 96, maxWidth: 300, headerChars: 7.7, sampleP90Chars: 36, mono: true },
-      { id: "request_ip", width: 108, maxWidth: 132, headerChars: 8, sampleP90Chars: 14, mono: true },
+      { id: "serial_no", width: 164, maxWidth: 184, headerChars: 7.7, sampleP90Chars: 19, mono: true },
       { id: "operations", width: 64, headerChars: 3.8, sampleP90Chars: 4 },
     ];
 
-    // 1280px desktop viewport (~1016px table canvas): fits 11 columns with zero horizontal overflow
+    // 1280px desktop viewport (~1016px table canvas): fits 10 columns with zero horizontal overflow
     const narrow = computeAdaptiveColumnWidths(specs, 1016);
     assert.equal(narrow.overflowsX, false);
     assert.equal(narrow.colWidths[0], 36);
-    assert.equal(narrow.colWidths[10], 64);
+    assert.equal(narrow.colWidths[9], 64);
     assert.equal(narrow.colWidths.reduce((a, b) => a + b, 0), 1016);
 
     // 1600px wide viewport (~1336px table canvas): status_code & latency stay compact, fluid columns absorb surplus
@@ -156,7 +155,8 @@ describe("tableColumnLayout", () => {
     assert.ok(wide.colWidths[3] <= 104);
     assert.ok(wide.colWidths[4] <= 104);
     assert.ok(wide.colWidths[5] <= 104);
-    assert.ok(wide.colWidths[8] > 160, `serial_no should expand on wide screens, got ${wide.colWidths[8]}`);
+    assert.ok(wide.colWidths[7] > 200, `channel should expand on wide screens, got ${wide.colWidths[7]}`);
+    assert.ok(wide.colWidths[8] <= 184, `middle-ellipsized serial_no stays compact <= 184px, got ${wide.colWidths[8]}`);
     assert.equal(wide.colWidths.reduce((a, b) => a + b, 0), 1336);
   });
 });

@@ -56,12 +56,6 @@ function mapStatusBadgeCode(status: CertificateStatus): string {
   return "REVOKED";
 }
 
-function formatShortFingerprint(fp: string): string {
-  const normalized = fp.trim();
-  if (normalized.length <= 20) return normalized;
-  return `${normalized.slice(0, 8)}...${normalized.slice(-8)}`;
-}
-
 export function CertificatesPage() {
   const { t } = useT();
   const {
@@ -258,7 +252,7 @@ export function CertificatesPage() {
           row.fingerprint ? (
             <CopyableText
               value={row.fingerprint}
-              displayText={formatShortFingerprint(row.fingerprint)}
+              middleEllipsis
               copyTooltip={t("certificate.list.copyFingerprint")}
             />
           ) : (

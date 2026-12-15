@@ -84,13 +84,6 @@ const FIELD = {
     in_q: true,
     label_key: "listFilters.fields.path",
   },
-  client_ip: {
-    field: "client_ip",
-    value_type: "string",
-    ops: ["eq", "contains"],
-    in_q: true,
-    label_key: "listFilters.fields.clientIp",
-  },
   upstream_host: {
     field: "upstream_host",
     value_type: "string",
@@ -193,7 +186,6 @@ export const customerCallMonitorCatalog: ResourceFilterCatalog = {
     withLabel(FIELD.tenant_code, "operations.monitoring.columns.tenantName"),
     FIELD.product_id,
     withLabel(FIELD.channel_code, "operations.monitoring.columns.channelName"),
-    withLabel(FIELD.client_ip, "operations.monitoring.columns.requestIp"),
     withLabel(FIELD.duration_us, "operations.monitoring.columns.customerLatency"),
     withLabel(FIELD.internal_us, "operations.monitoring.columns.internalLatency"),
     withLabel(

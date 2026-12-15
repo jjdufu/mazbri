@@ -405,7 +405,7 @@ export function ProductDetailPage() {
         mono: true,
         textValue: (row) => row.tenant_id || "",
         cell: (row) => (
-          <CopyableText value={row.tenant_id} mono truncate className="w-full" />
+          <CopyableText value={row.tenant_id} mono truncate />
         ),
       },
       {

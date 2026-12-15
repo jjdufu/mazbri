@@ -433,7 +433,6 @@
         "channelName": "Channel",
         "channelNameUpstream": "Upstream / Channel",
         "responseTime": "Timestamp",
-        "requestIp": "Request IP",
         "customerLatency": "Total",
         "upstreamLatency": "Upstream",
         "internalLatency": "Platform",
@@ -497,7 +496,7 @@
         }
       },
       "placeholders": {
-        "customer": "Serial No / tenant / IP",
+        "customer": "Serial No / tenant / channel",
         "upstream": "Serial No / supplier / channel"
       },
       "empty": {
@@ -4547,7 +4546,6 @@
       "supplierName": "Supplier name",
       "channelCode": "Channel code",
       "path": "Path",
-      "clientIp": "Client IP",
       "upstreamHost": "Upstream host",
       "errorCode": "Error code",
       "statusCode": "Status code",

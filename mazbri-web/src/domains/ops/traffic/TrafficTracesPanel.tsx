@@ -499,12 +499,14 @@ export function TrafficTracesPanel({
       {
         id: "trace_id",
         header: t("ops.traces.columns.traceId"),
-        minWidth: 240,
+        width: 164,
+        maxWidth: 184,
+        mono: true,
         cell: (r) => (
           <CopyableText
             value={r.trace_id}
             mono
-            truncate
+            middleEllipsis
             onTextClick={(e) => {
               e.stopPropagation();
               openTraceRow(r);
