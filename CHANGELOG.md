@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.28](https://github.com/jjdufu/mazbri/compare/v0.7.27...v0.7.28) (2026-12-15)
+
+
+### Performance Improvements
+
+* **gateway,bypass,core,mgmt:** 优化传输加密热路径、Redis P2C 与 Script EVALSHA、PG 指标计时及上游令牌软刷新 ([b687621](https://github.com/jjdufu/mazbri/commit/b68762152f41fef29b4c6a1f76dfceeb80249e87))
+* **gateway,bypass,core,runtime,routing:** 优化零爬坡冷启动大并发长尾（全槽位预热、槽位配置哈希追踪、制品预热与 WS/Redis 保活） ([43efa2b](https://github.com/jjdufu/mazbri/commit/43efa2bc9f7f6049f8d6b579af0de9edad8f9f6d))
+
 ## [0.7.27](https://github.com/jjdufu/mazbri/compare/v0.7.26...v0.7.27) (2026-12-15)
 
 
