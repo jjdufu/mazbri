@@ -37,9 +37,9 @@ permissions:
 
 concurrency:
   # workflow_call shares the caller's context; keep its group distinct so the
-  # release gate never cancels / is cancelled by a PR run.
+  # release gate never cancels / is cancelled by a PR or main push run.
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -410,8 +410,12 @@ jobs:
 
   libs:
     name: mazbri-libs clippy -D warnings + test
-    needs: changes
-    if: needs.changes.outputs.run_libs == 'true'
+    needs: [changes, lint-and-audit]
+    if: >-
+      always() &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.run_libs == 'true' &&
+      needs.lint-and-audit.result == 'success'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -444,13 +448,14 @@ jobs:
 
   bin:
     name: mazbri-bin clippy -D warnings + test
-    needs: [changes, frontend]
+    needs: [changes, lint-and-audit, frontend]
     # always() so we can skip cleanly when frontend was path-skipped; still require
-    # frontend success when we intend to run bin (real mgmt embed).
+    # lint-and-audit & frontend success when we intend to run bin (real mgmt embed).
     if: >-
       always() &&
       needs.changes.result == 'success' &&
       needs.changes.outputs.run_bin == 'true' &&
+      needs.lint-and-audit.result == 'success' &&
       needs.frontend.result == 'success'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
