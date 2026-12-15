@@ -398,6 +398,29 @@ impl TokenCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<CachedToken, String>> + Send + 'static,
     {
+        self.get_token_timed_with_lead(cache_key, Duration::ZERO, fetch_fn)
+            .await
+    }
+
+    /// 带提前续票窗口的令牌获取（用于 `ws_unary` 预热保活）。
+    ///
+    /// 当 `extra_lead > 0` 且当前已缓存令牌剩余寿命已落入 `soft_lead + extra_lead`
+    /// （且总有效期大于该窗口）时，保留旧令牌继续零阻塞服务业务流量，同时同步通过
+    /// `singleflight` 拉取新令牌并原子更新缓存，返回新令牌以便预热新 `PoolKey`。
+    ///
+    /// # Errors
+    ///
+    /// 换票请求或响应解析失败时返回错误。
+    pub async fn get_token_timed_with_lead<F, Fut>(
+        &self,
+        cache_key: &str,
+        extra_lead: Duration,
+        fetch_fn: F,
+    ) -> Result<(String, Duration), String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<CachedToken, String>> + Send + 'static,
+    {
         let soft_hit = {
             let now_utc = Utc::now();
             let now_mono = Instant::now();
@@ -406,13 +429,22 @@ impl TokenCache {
                 && entry.is_hard_fresh(now_utc, now_mono)
             {
                 let soft_lead = entry.soft_lead();
-                let needs_soft_refresh = soft_lead > entry.hard_skew
-                    && entry.remaining_mono(now_mono) <= soft_lead
-                    && guard
-                        .soft_retry_after
-                        .get(cache_key)
-                        .is_none_or(|until| now_mono >= *until);
-                Some((entry.token.token.clone(), needs_soft_refresh))
+                let remaining = entry.remaining_mono(now_mono);
+                let preempt_lead = soft_lead.saturating_add(extra_lead);
+                let need_sync_preempt = !extra_lead.is_zero()
+                    && Duration::from_secs(entry.ttl_secs) > preempt_lead
+                    && remaining <= preempt_lead;
+                if need_sync_preempt {
+                    None
+                } else {
+                    let needs_soft_refresh = soft_lead > entry.hard_skew
+                        && remaining <= soft_lead
+                        && guard
+                            .soft_retry_after
+                            .get(cache_key)
+                            .is_none_or(|until| now_mono >= *until);
+                    Some((entry.token.token.clone(), needs_soft_refresh))
+                }
             } else {
                 None
             }
@@ -442,7 +474,13 @@ impl TokenCache {
                         if let Some(entry) = guard.entries.get(&key_owned)
                             && entry.is_hard_fresh(now_utc, now_mono)
                         {
-                            return Ok(entry.token.clone());
+                            let preempt_lead = entry.soft_lead().saturating_add(extra_lead);
+                            let still_fresh = extra_lead.is_zero()
+                                || Duration::from_secs(entry.ttl_secs) <= preempt_lead
+                                || entry.remaining_mono(now_mono) > preempt_lead;
+                            if still_fresh {
+                                return Ok(entry.token.clone());
+                            }
                         }
                         guard.generations.get(&key_owned).copied().unwrap_or(0)
                     };

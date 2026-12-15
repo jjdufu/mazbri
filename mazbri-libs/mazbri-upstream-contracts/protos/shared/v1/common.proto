@@ -132,3 +132,44 @@ message HealthResponse {
   string service = 2;
   int64 timestamp = 3;
 }
+
+message WarmupChannelItem {
+  string supplier_id = 1;
+  string supplier_code = 2;
+  string channel_id = 3;
+  string channel_code = 4;
+  string supplier_config_hash = 5;
+  string supplier_config_json = 6;
+  string egress_spec_hash = 7;
+  string egress_spec_json = 8;
+  // 仅 `ws_unary` 生效：目标每 `PoolKey` 空闲连接数（0 表示按 bypass 默认）。
+  uint32 ws_connections = 9;
+}
+
+message WarmupRequest {
+  repeated WarmupChannelItem channels = 1;
+  // 本次预热总超时预算（毫秒），缺省 15000，上限 60000。
+  uint64 timeout_ms = 2;
+  // 本轮已在其他 H2 连接槽位完成预热的 bypass 实例 ID 列表；命中时服务端直接短路返回。
+  repeated string skip_instance_ids = 3;
+}
+
+message WarmupChannelResult {
+  string channel_id = 1;
+  bool config_cached = 2;
+  bool token_warmed = 3;
+  uint32 ws_connections_warmed = 4;
+  bool artifact_warmed = 5;
+  string error = 6;
+}
+
+message WarmupResponse {
+  // bypass 进程启动生成的唯一实例标识，供网关跨 16 条 H2 槽位识别同一后端 Pod。
+  string instance_id = 1;
+  // 命中 `skip_instance_ids` 短路返回时为 true。
+  bool already_warmed = 2;
+  uint32 total = 3;
+  uint32 succeeded = 4;
+  uint32 failed = 5;
+  repeated WarmupChannelResult results = 6;
+}

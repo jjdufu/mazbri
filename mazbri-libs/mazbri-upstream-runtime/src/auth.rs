@@ -92,6 +92,8 @@ pub struct AuthApply<'a> {
     pub token_default_ttl: Duration,
     pub request_id: &'a str,
     pub wire_clock: Option<&'a WireClock>,
+    /// 预热保活提前刷票窗口；业务路径为 `Duration::ZERO`。
+    pub preempt_refresh_lead: Duration,
 }
 
 /// 注入位置、键名与格式（空值回落到默认）。
@@ -238,12 +240,13 @@ pub fn issued_token_key(
 
 async fn jwt_token(args: &AuthApply<'_>, auth: &AuthSpec) -> Result<String, ExecuteError> {
     let jwt_key = crate::auth_jwt::jwt_cache_key(args.cache_key, auth.jwt.as_ref())?;
-    crate::auth_jwt::sign_jwt(
+    crate::auth_jwt::sign_jwt_with_lead(
         args.token_cache,
         &jwt_key,
         auth.jwt.as_ref(),
         args.credentials,
         Utc::now(),
+        args.preempt_refresh_lead,
     )
     .await
 }
@@ -275,6 +278,7 @@ async fn ticket_token(
             },
         },
         args.wire_clock,
+        args.preempt_refresh_lead,
     )
     .await
 }
@@ -384,6 +388,7 @@ async fn fetch_token(
     cache_key: &str,
     fetch: TokenFetch,
     wire_clock: Option<&WireClock>,
+    preempt_refresh_lead: Duration,
 ) -> Result<String, ExecuteError> {
     if let Err(e) = fetch.ssrf.validate_url_syntax_and_literal(&fetch.token_url) {
         return Err(ExecuteError::SsrfBlocked(format!(
@@ -392,7 +397,7 @@ async fn fetch_token(
     }
     let started = std::time::Instant::now();
     let outcome = token_cache
-        .get_token_timed(cache_key, || async move {
+        .get_token_timed_with_lead(cache_key, preempt_refresh_lead, || async move {
             match fetch.profile {
                 AuthProfile::Gettoken => fetch_gettoken(&fetch).await,
                 _ => fetch_oauth_cc_form(&fetch).await,
@@ -813,6 +818,7 @@ mod tests {
                     token_default_ttl: Duration::from_hours(1),
                     request_id: "rid",
                     wire_clock: None,
+                    preempt_refresh_lead: Duration::ZERO,
                 })
                 .await
                 .unwrap()

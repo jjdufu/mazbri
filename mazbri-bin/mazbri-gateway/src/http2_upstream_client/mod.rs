@@ -22,12 +22,24 @@ use crate::gateway::metrics::{
     GATEWAY_UPSTREAM_H2_STREAMS_IN_USE, classify_h2_error,
 };
 use crate::upstream_contract::grpc_path_for_contract;
+use mazbri_upstream_contracts::BYPASS_WARMUP_PATH;
 use mazbri_upstream_contracts::shared::{
-    HttpUpstreamRequest, HttpUpstreamResponse, InvokeRequest, InvokeResponse,
+    HttpUpstreamRequest, HttpUpstreamResponse, InvokeRequest, InvokeResponse, WarmupRequest,
+    WarmupResponse,
 };
+use moka::sync::Cache;
+use parking_lot::RwLock;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_GRPC_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+const SLOT_CONFIG_HINT_CAPACITY: u64 = 4_096;
+/// 严格小于 bypass 侧 `CONFIG_CACHE_IDLE` (600s)，留 60s 安全窗口。
+const SLOT_CONFIG_HINT_IDLE: Duration = Duration::from_secs(540);
+
+pub type SlotRefreshWarmupFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
+pub type SlotRefreshWarmupHook =
+    Arc<dyn Fn(String, Arc<PooledChannel>) -> SlotRefreshWarmupFuture + Send + Sync + 'static>;
 
 struct StreamInUseGuard(prometheus::IntGauge);
 
@@ -57,6 +69,8 @@ pub struct PooledChannel {
     refreshing: AtomicBool,
     ready_wait_hist: prometheus::Histogram,
     streams_in_use_gauge: prometheus::IntGauge,
+    pushed_supplier_hashes: Cache<Arc<str>, ()>,
+    pushed_egress_hashes: Cache<Arc<str>, ()>,
 }
 
 impl PooledChannel {
@@ -67,7 +81,56 @@ impl PooledChannel {
             refreshing: AtomicBool::new(false),
             ready_wait_hist: GATEWAY_UPSTREAM_H2_READY_WAIT_SECONDS.with_label_values(&[endpoint]),
             streams_in_use_gauge: GATEWAY_UPSTREAM_H2_STREAMS_IN_USE.with_label_values(&[endpoint]),
+            pushed_supplier_hashes: Cache::builder()
+                .max_capacity(SLOT_CONFIG_HINT_CAPACITY)
+                .time_to_idle(SLOT_CONFIG_HINT_IDLE)
+                .build(),
+            pushed_egress_hashes: Cache::builder()
+                .max_capacity(SLOT_CONFIG_HINT_CAPACITY)
+                .time_to_idle(SLOT_CONFIG_HINT_IDLE)
+                .build(),
         }
+    }
+
+    /// 查询该连接槽位是否已向对端 bypass 推送过指定 `supplier_hash`（使用 `.get()` 刷新 moka 空闲续期）。
+    #[must_use]
+    pub fn has_pushed_supplier_hash(&self, hash: &str) -> bool {
+        self.pushed_supplier_hashes.get(hash).is_some()
+    }
+
+    /// 查询该连接槽位是否已向对端 bypass 推送过指定 `egress_hash`（使用 `.get()` 刷新 moka 空闲续期）。
+    #[must_use]
+    pub fn has_pushed_egress_hash(&self, hash: &str) -> bool {
+        self.pushed_egress_hashes.get(hash).is_some()
+    }
+
+    /// 标记指定配置 hash 已在对端 bypass 缓存落位。
+    pub fn mark_config_pushed(&self, supplier_hash: &Arc<str>, egress_hash: &Arc<str>) {
+        if !supplier_hash.is_empty() {
+            self.pushed_supplier_hashes
+                .insert(Arc::clone(supplier_hash), ());
+        }
+        if !egress_hash.is_empty() {
+            self.pushed_egress_hashes
+                .insert(Arc::clone(egress_hash), ());
+        }
+    }
+
+    /// 遇到远端 `CONFIG_CACHE_MISS` 时作废槽位本地 hash 提示缓存。
+    pub fn invalidate_config_hashes(&self, supplier_hash: &str, egress_hash: &str) {
+        if !supplier_hash.is_empty() {
+            self.pushed_supplier_hashes.invalidate(supplier_hash);
+        }
+        if !egress_hash.is_empty() {
+            self.pushed_egress_hashes.invalidate(egress_hash);
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn new_for_test(endpoint: &str) -> Self {
+        let ch = Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
+        Self::new(ch, endpoint)
     }
 }
 
@@ -120,6 +183,7 @@ pub struct UpstreamHttp2ClientPool {
     client_cert: ManagedCertificate,
     cert_handle: Option<ManagedCertHandle>,
     tls_config: TlsConfig,
+    slot_refresh_warmup_hook: Arc<RwLock<Option<SlotRefreshWarmupHook>>>,
 }
 
 impl UpstreamHttp2ClientPool {
@@ -133,7 +197,16 @@ impl UpstreamHttp2ClientPool {
             client_cert: client_cert.clone(),
             cert_handle: None,
             tls_config: TlsConfig::default(),
+            slot_refresh_warmup_hook: Arc::new(RwLock::new(None)),
         }
+    }
+
+    pub fn set_slot_refresh_warmup_hook(&self, hook: SlotRefreshWarmupHook) {
+        *self.slot_refresh_warmup_hook.write() = Some(hook);
+    }
+
+    fn slot_refresh_warmup_hook(&self) -> Option<SlotRefreshWarmupHook> {
+        self.slot_refresh_warmup_hook.read().clone()
     }
 
     #[must_use]
@@ -181,7 +254,11 @@ impl UpstreamHttp2ClientPool {
                 tokio::spawn(async move {
                     match pool.connect_slot(&contract, &ep, "refresh").await {
                         Ok(new_slot) => {
-                            set_for_task.channels[slot_idx].store(Arc::new(new_slot));
+                            let new_slot = Arc::new(new_slot);
+                            if let Some(hook) = pool.slot_refresh_warmup_hook() {
+                                hook(ep.clone(), Arc::clone(&new_slot)).await;
+                            }
+                            set_for_task.channels[slot_idx].store(new_slot);
                         }
                         Err(error) => {
                             tracing::warn!(
@@ -344,6 +421,35 @@ impl UpstreamHttp2ClientPool {
         .await
     }
 
+    /// 获取指定 endpoint 当前连接池内的全部 H2 槽位（供全槽位预热与配置提示同步使用）。
+    #[must_use]
+    pub fn all_slots_for_endpoint(&self, endpoint: &str) -> Vec<Arc<PooledChannel>> {
+        let Some(set) = self.clients.get(endpoint).map(|e| Arc::clone(e.value())) else {
+            return Vec::new();
+        };
+        set.channels.iter().map(ArcSwap::load_full).collect()
+    }
+
+    /// 在指定连接槽位上执行 `BypassHttpProxyService/Warmup`。
+    ///
+    /// # Errors
+    ///
+    /// 传输层连接或 gRPC 调用失败时返回错误。
+    pub async fn warmup_bypass_on_slot(
+        &self,
+        slot: &PooledChannel,
+        endpoint: &str,
+        request: WarmupRequest,
+    ) -> Result<WarmupResponse, CoreError> {
+        self.call_path_on_slot::<WarmupRequest, WarmupResponse>(
+            slot,
+            BYPASS_WARMUP_PATH,
+            endpoint,
+            request,
+        )
+        .await
+    }
+
     /// 在指定连接槽位上执行 `BypassHttpProxyService/Execute`。
     ///
     /// # Errors
@@ -373,6 +479,21 @@ impl UpstreamHttp2ClientPool {
         Resp: tonic_prost::prost::Message + Default + Send + Sync + 'static,
     {
         let grpc_path = grpc_path_for_contract(contract_id)?;
+        self.call_path_on_slot(slot, grpc_path, endpoint, request)
+            .await
+    }
+
+    async fn call_path_on_slot<Req, Resp>(
+        &self,
+        slot: &PooledChannel,
+        grpc_path: &'static str,
+        endpoint: &str,
+        request: Req,
+    ) -> Result<Resp, CoreError>
+    where
+        Req: tonic_prost::prost::Message + Send + Sync + 'static,
+        Resp: tonic_prost::prost::Message + Default + Send + Sync + 'static,
+    {
         let path = http::uri::PathAndQuery::from_static(grpc_path);
 
         let mut client = tonic::client::Grpc::new(slot.channel.clone())

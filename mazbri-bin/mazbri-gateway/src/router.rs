@@ -819,13 +819,22 @@ fn spawn_background_workers(
             shutdown_rx.clone(),
         );
     }
-    spawn_periodic_callback_subscription_refresh(db.clone(), shutdown_rx);
+    spawn_periodic_callback_subscription_refresh(db.clone(), shutdown_rx.clone());
     tracing::info!(
         worker_count = config.callback.worker_count,
         batch_size = config.callback.batch_size,
         max_concurrent = config.callback.max_concurrent_deliveries,
         "Isolated CallbackWorker runtime started (callback-rt, 2 worker threads)"
     );
+    let bypass_warmup_notify = config.services.bypass.as_ref().and_then(|bypass| {
+        crate::warmup::spawn_bypass_channel_warmup(
+            proxy_state.upstream_http2_pool.clone(),
+            route_engine.clone(),
+            format!("https://{}", bypass.url()),
+            config.bypass_warmup.clone(),
+            shutdown_rx,
+        )
+    });
     let route_reload_status = crate::route_reload::RouteReloadStatus::new(&config.route_reload);
     crate::route_reload::spawn_route_hot_reload(
         db.clone(),
@@ -833,6 +842,7 @@ fn spawn_background_workers(
         route_engine.clone(),
         config.route_reload.clone(),
         route_reload_status.clone(),
+        bypass_warmup_notify,
     );
     if let Some(admin) = admin_state {
         admin.set_routes_status_provider({

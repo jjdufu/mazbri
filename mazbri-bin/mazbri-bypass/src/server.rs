@@ -8,9 +8,11 @@ use futures::{FutureExt, stream};
 use mazbri_core::panic_policy::{PanicError, recoverable};
 use mazbri_tls::{ManagedCertHandle, ServerTlsStream, TlsAcceptor, TlsConfig, verify_peer_san_acl};
 use mazbri_upstream_contracts::shared::{
-    HealthRequest, HealthResponse, InvokeRequest, InvokeResponse,
+    HealthRequest, HealthResponse, InvokeRequest, InvokeResponse, WarmupRequest, WarmupResponse,
 };
-use mazbri_upstream_contracts::{BYPASS_EXECUTE_PATH, BYPASS_HEALTH_PATH, BYPASS_SERVICE_NAME};
+use mazbri_upstream_contracts::{
+    BYPASS_EXECUTE_PATH, BYPASS_HEALTH_PATH, BYPASS_SERVICE_NAME, BYPASS_WARMUP_PATH,
+};
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
@@ -43,6 +45,11 @@ pub trait BypassRpcHandler: Send + Sync + 'static {
     ) -> impl Future<Output = Response<InvokeResponse>> + Send;
 
     fn health(&self) -> Response<HealthResponse>;
+
+    fn warmup(
+        &self,
+        request: Request<WarmupRequest>,
+    ) -> impl Future<Output = Response<WarmupResponse>> + Send;
 }
 
 impl BypassRpcHandler for MazbriBypassServiceImpl {
@@ -55,6 +62,13 @@ impl BypassRpcHandler for MazbriBypassServiceImpl {
 
     fn health(&self) -> Response<HealthResponse> {
         MazbriBypassServiceImpl::health(self)
+    }
+
+    fn warmup(
+        &self,
+        request: Request<WarmupRequest>,
+    ) -> impl Future<Output = Response<WarmupResponse>> + Send {
+        MazbriBypassServiceImpl::warmup(self, request)
     }
 }
 
@@ -149,6 +163,32 @@ impl<S: BypassRpcHandler> UnaryService<HealthRequest> for HealthMethod<S> {
     }
 }
 
+struct WarmupMethod<S>(Arc<S>);
+
+impl<S: BypassRpcHandler> UnaryService<WarmupRequest> for WarmupMethod<S> {
+    type Response = WarmupResponse;
+    type Future = BoxFuture<Response<WarmupResponse>, Status>;
+
+    fn call(&mut self, request: Request<WarmupRequest>) -> Self::Future {
+        let inner = Arc::clone(&self.0);
+        Box::pin(async move {
+            let fut = inner.warmup(request);
+            match AssertUnwindSafe(recoverable(fut)).catch_unwind().await {
+                Ok(response) => Ok(response),
+                Err(payload) => {
+                    let err = PanicError::from_payload(payload.as_ref());
+                    error!(
+                        rpc = "Warmup",
+                        panic = %err.message,
+                        "Bypass gRPC Warmup panicked; returning Status::internal"
+                    );
+                    Err(Status::internal("internal bypass error"))
+                }
+            }
+        })
+    }
+}
+
 impl<S: BypassRpcHandler> tower::Service<http::Request<Body>> for BypassGrpcServer<S> {
     type Response = http::Response<Body>;
     type Error = Infallible;
@@ -172,6 +212,12 @@ impl<S: BypassRpcHandler> tower::Service<http::Request<Body>> for BypassGrpcServ
                     .max_decoding_message_size(MAX_BYPASS_GRPC_MESSAGE_BYTES)
                     .max_encoding_message_size(MAX_BYPASS_GRPC_MESSAGE_BYTES);
                 Ok(grpc.unary(HealthMethod(inner), req).await)
+            }),
+            BYPASS_WARMUP_PATH => Box::pin(async move {
+                let mut grpc = Grpc::new(ProstCodec::<WarmupResponse, WarmupRequest>::default())
+                    .max_decoding_message_size(MAX_BYPASS_GRPC_MESSAGE_BYTES)
+                    .max_encoding_message_size(MAX_BYPASS_GRPC_MESSAGE_BYTES);
+                Ok(grpc.unary(WarmupMethod(inner), req).await)
             }),
             _ => Box::pin(async move { Ok(Status::new(Code::Unimplemented, "").into_http()) }),
         }
@@ -346,6 +392,20 @@ mod tests {
                 service: "mazbri-bypass".to_string(),
                 timestamp: 1,
             })
+        }
+
+        fn warmup(
+            &self,
+            _request: Request<WarmupRequest>,
+        ) -> impl Future<Output = Response<WarmupResponse>> + Send {
+            std::future::ready(Response::new(WarmupResponse {
+                instance_id: "test-instance".to_string(),
+                already_warmed: false,
+                total: 0,
+                succeeded: 0,
+                failed: 0,
+                results: Vec::new(),
+            }))
         }
     }
 

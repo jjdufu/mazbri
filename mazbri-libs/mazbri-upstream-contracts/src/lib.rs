@@ -32,3 +32,6 @@ pub const BYPASS_EXECUTE_PATH: &str =
 /// Unary method: `HealthRequest` → `HealthResponse`.
 pub const BYPASS_HEALTH_PATH: &str =
     "/mazbri.upstream.bypass.http_proxy.v1.BypassHttpProxyService/Health";
+/// Unary method: `WarmupRequest` → `WarmupResponse`.
+pub const BYPASS_WARMUP_PATH: &str =
+    "/mazbri.upstream.bypass.http_proxy.v1.BypassHttpProxyService/Warmup";

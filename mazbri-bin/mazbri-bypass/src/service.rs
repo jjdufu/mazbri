@@ -1,6 +1,7 @@
 //! Bypass HTTP proxy service — production path uses shared `mazbri-upstream-runtime`.
 
 use crate::metrics::UpstreamMetricsRecorder;
+use futures::StreamExt;
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::trace_propagation::{remote_span_context, set_remote_parent};
 use mazbri_core::{
@@ -100,6 +101,7 @@ struct CachedArtifact {
 pub struct MazbriBypassServiceImpl {
     engine: RuntimeEngine,
     service_name: Arc<str>,
+    instance_id: Arc<str>,
     db: Arc<PgPool>,
     supplier_config_cache: Cache<String, CachedSupplierConfig>,
     egress_spec_cache: Cache<String, CachedEgressSpec>,
@@ -116,6 +118,44 @@ const CONFIG_CACHE_IDLE: Duration = Duration::from_secs(600);
 /// 避免活跃 gRPC 通道周期性硬过期回源查库，同时防止大制品按条目计数撑爆内存。
 const ARTIFACT_CACHE_IDLE: Duration = Duration::from_secs(3_600);
 const ARTIFACT_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const ARTIFACT_WARMUP_MAX_ROWS: i64 = 256;
+const ARTIFACT_WARMUP_MAX_ITEM_BYTES: i64 = 4 * 1024 * 1024;
+const ARTIFACT_WARMUP_BUDGET_BYTES: u64 = ARTIFACT_CACHE_MAX_BYTES * 3 / 4;
+const ARTIFACT_WARMUP_DECODE_CONCURRENCY: usize = 4;
+const WARMUP_CHANNEL_CONCURRENCY: usize = 8;
+const DEFAULT_WARMUP_TIMEOUT_MS: u64 = 15_000;
+const MIN_WARMUP_TIMEOUT_MS: u64 = 1_000;
+const MAX_WARMUP_TIMEOUT_MS: u64 = 60_000;
+
+fn estimated_artifact_weight(artifact_type: &str, byte_len: usize) -> u64 {
+    let estimated = if artifact_type.eq_ignore_ascii_case("fds") {
+        byte_len.saturating_mul(2)
+    } else {
+        byte_len
+    };
+    u64::try_from(estimated.max(1)).unwrap_or(u64::MAX)
+}
+
+type WarmupArtifactRow = (Uuid, String, Arc<[u8]>);
+
+fn select_artifacts_within_budget(
+    rows: Vec<(Uuid, String, Vec<u8>)>,
+    budget_bytes: u64,
+) -> (Vec<WarmupArtifactRow>, usize) {
+    let mut selected = Vec::with_capacity(rows.len());
+    let mut used_bytes: u64 = 0;
+    let total = rows.len();
+    for (id, artifact_type, content) in rows {
+        let weight = estimated_artifact_weight(&artifact_type, content.len());
+        if used_bytes.saturating_add(weight) > budget_bytes {
+            let skipped = total.saturating_sub(selected.len());
+            return (selected, skipped);
+        }
+        used_bytes = used_bytes.saturating_add(weight);
+        selected.push((id, artifact_type, Arc::from(content)));
+    }
+    (selected, 0)
+}
 
 fn artifact_cache_weight(entry: &CachedArtifact) -> u32 {
     let estimated = if entry.descriptor_pool.is_some() {
@@ -200,6 +240,7 @@ impl MazbriBypassServiceImpl {
         Self {
             engine,
             service_name: service_name.into(),
+            instance_id: Arc::from(Uuid::new_v4().to_string()),
             db,
             supplier_config_cache: Cache::builder()
                 .max_capacity(4_096)
@@ -338,7 +379,7 @@ impl MazbriBypassServiceImpl {
         let uuid = Uuid::parse_str(id)
             .map_err(|_| format!("ARTIFACT_INVALID: artifact_id '{id}' is not a UUID"))?;
         let db = Arc::clone(&self.db);
-        let id_owned = id.to_string();
+        let id_owned = uuid.to_string();
         self.artifact_cache
             .try_get_with(id_owned.clone(), async move {
                 let db_span = tracing::info_span!("artifact_db_load", artifact_id = %id_owned);
@@ -373,9 +414,285 @@ impl MazbriBypassServiceImpl {
                     decode_cached_artifact(&artifact_type, bytes)
                 }
             })
+        .await
+        .map(Some)
+        .map_err(|e| e.as_ref().clone())
+    }
+
+    /// 启动期受控预热 `artifact_cache`（仅查询 `upstream_artifacts` 本表，遵守服务表边界）。
+    pub async fn warm_artifacts(&self, shutdown: mazbri_service::CancellationToken) {
+        if shutdown.is_cancelled() {
+            return;
+        }
+        let started = Instant::now();
+        let rows: Vec<(Uuid, String, Vec<u8>)> = match sqlx::query_as(
+            "SELECT id, artifact_type, content \
+             FROM upstream_artifacts \
+             WHERE octet_length(content) <= $1 \
+             ORDER BY COALESCE(updated_at, created_at) DESC NULLS LAST, id DESC \
+             LIMIT $2",
+        )
+        .bind(ARTIFACT_WARMUP_MAX_ITEM_BYTES)
+        .bind(ARTIFACT_WARMUP_MAX_ROWS)
+        .fetch_all(self.db.as_ref())
+        .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "Artifact cache startup warmup query failed"
+                );
+                return;
+            }
+        };
+
+        let (selected, skipped_budget) =
+            select_artifacts_within_budget(rows, ARTIFACT_WARMUP_BUDGET_BYTES);
+        let (loaded, failed, weighted_bytes) = self.load_warmup_artifacts(selected, &shutdown).await;
+        let elapsed_ms = mazbri_core::num::millis_u64(started.elapsed());
+        tracing::info!(
+            loaded,
+            skipped_budget,
+            failed,
+            weighted_bytes,
+            elapsed_ms,
+            "Artifact cache startup warmup completed"
+        );
+    }
+
+    async fn load_warmup_artifacts(
+        &self,
+        selected: Vec<WarmupArtifactRow>,
+        shutdown: &mazbri_service::CancellationToken,
+    ) -> (usize, usize, u64) {
+        let mut loaded = 0usize;
+        let mut failed = 0usize;
+        let mut weighted_bytes = 0u64;
+        let mut stream = futures::stream::iter(selected)
+            .map(|(id, artifact_type, bytes)| {
+                let shutdown = shutdown.clone();
+                async move {
+                    if shutdown.is_cancelled() {
+                        return None;
+                    }
+                    let decoded = if artifact_type.eq_ignore_ascii_case("fds") {
+                        tokio::task::spawn_blocking(move || {
+                            decode_cached_artifact(&artifact_type, bytes)
+                        })
+                        .await
+                        .map_err(|e| format!("ARTIFACT_DECODE_TASK_FAILED: {e}"))
+                        .and_then(|res| res)
+                    } else {
+                        decode_cached_artifact(&artifact_type, bytes)
+                    };
+                    if shutdown.is_cancelled() {
+                        return None;
+                    }
+                    Some((id, decoded))
+                }
+            })
+            .buffer_unordered(ARTIFACT_WARMUP_DECODE_CONCURRENCY);
+
+        while let Some(item) = stream.next().await {
+            let Some((id, decoded)) = item else {
+                continue;
+            };
+            match decoded {
+                Ok(cached) => {
+                    weighted_bytes =
+                        weighted_bytes.saturating_add(u64::from(artifact_cache_weight(&cached)));
+                    self.artifact_cache.insert(id.to_string(), cached).await;
+                    loaded += 1;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        artifact_id = %id,
+                        error = %err,
+                        "Artifact cache warmup skipped invalid artifact"
+                    );
+                    failed += 1;
+                }
+            }
+        }
+        (loaded, failed, weighted_bytes)
+    }
+
+    /// `BypassHttpProxyService/Warmup`（无业务副作用的实例级预热 RPC）。
+    pub async fn warmup(
+        &self,
+        request: Request<upstream_proto::WarmupRequest>,
+    ) -> Response<upstream_proto::WarmupResponse> {
+        let req = request.into_inner();
+        let total = u32::try_from(req.channels.len()).unwrap_or(u32::MAX);
+        if req
+            .skip_instance_ids
+            .iter()
+            .any(|id| id == self.instance_id.as_ref())
+        {
+            return Response::new(upstream_proto::WarmupResponse {
+                instance_id: self.instance_id.as_ref().to_string(),
+                already_warmed: true,
+                total,
+                succeeded: 0,
+                failed: 0,
+                results: Vec::new(),
+            });
+        }
+
+        let started = Instant::now();
+        let timeout_ms = if req.timeout_ms == 0 {
+            DEFAULT_WARMUP_TIMEOUT_MS
+        } else {
+            req.timeout_ms
+                .clamp(MIN_WARMUP_TIMEOUT_MS, MAX_WARMUP_TIMEOUT_MS)
+        };
+        let mut results = Vec::with_capacity(req.channels.len());
+        let mut timed_out = false;
+        let run_fut = async {
+            let mut stream = futures::stream::iter(req.channels)
+                .map(|item| self.warmup_single_channel(item))
+                .buffer_unordered(WARMUP_CHANNEL_CONCURRENCY);
+            while let Some(res) = stream.next().await {
+                results.push(res);
+            }
+        };
+        if tokio::time::timeout(Duration::from_millis(timeout_ms), run_fut)
             .await
-            .map(Some)
-            .map_err(|e| e.as_ref().clone())
+            .is_err()
+        {
+            timed_out = true;
+        }
+
+        let mut succeeded = 0u32;
+        let mut failed = 0u32;
+        let mut tokens_warmed = 0u32;
+        let mut ws_conns_warmed = 0u32;
+        for res in &results {
+            if res.error.is_empty() {
+                succeeded = succeeded.saturating_add(1);
+            } else {
+                failed = failed.saturating_add(1);
+            }
+            if res.token_warmed {
+                tokens_warmed = tokens_warmed.saturating_add(1);
+            }
+            ws_conns_warmed = ws_conns_warmed.saturating_add(res.ws_connections_warmed);
+        }
+        if timed_out {
+            let remaining = total.saturating_sub(succeeded.saturating_add(failed));
+            failed = failed.saturating_add(remaining);
+        }
+
+        let elapsed_ms = mazbri_core::num::millis_u64(started.elapsed());
+        if failed > 0 || timed_out {
+            tracing::warn!(
+                instance_id = %self.instance_id,
+                total,
+                succeeded,
+                failed,
+                tokens_warmed,
+                ws_conns_warmed,
+                timed_out,
+                elapsed_ms,
+                "Bypass channel warmup finished with partial failures"
+            );
+        } else {
+            tracing::debug!(
+                instance_id = %self.instance_id,
+                total,
+                succeeded,
+                tokens_warmed,
+                ws_conns_warmed,
+                elapsed_ms,
+                "Bypass channel warmup succeeded"
+            );
+        }
+
+        Response::new(upstream_proto::WarmupResponse {
+            instance_id: self.instance_id.as_ref().to_string(),
+            already_warmed: false,
+            total,
+            succeeded,
+            failed,
+            results,
+        })
+    }
+
+    async fn warmup_single_channel(
+        &self,
+        item: upstream_proto::WarmupChannelItem,
+    ) -> upstream_proto::WarmupChannelResult {
+        let mut res = upstream_proto::WarmupChannelResult {
+            channel_id: item.channel_id.clone(),
+            config_cached: false,
+            token_warmed: false,
+            ws_connections_warmed: 0,
+            artifact_warmed: false,
+            error: String::new(),
+        };
+        let cached_supplier = match self
+            .resolve_supplier_config(&item.supplier_config_hash, &item.supplier_config_json)
+        {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                res.error = err;
+                return res;
+            }
+        };
+        let spec = match self.resolve_egress_spec(&item.egress_spec_hash, &item.egress_spec_json) {
+            Ok(spec) => spec,
+            Err(err) => {
+                res.error = err;
+                return res;
+            }
+        };
+        res.config_cached = true;
+
+        if let Some(id) = spec
+            .artifact_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match self.load_artifact(id).await {
+                Ok(Some(_)) => res.artifact_warmed = true,
+                Ok(None) => {}
+                Err(err) => {
+                    res.error = err;
+                    return res;
+                }
+            }
+        }
+
+        let empty_creds = HashMap::new();
+        let (supplier_cfg, creds) = match cached_supplier.as_ref() {
+            Some(c) => (Some(Arc::clone(&c.config)), &c.credentials),
+            None => (None, &empty_creds),
+        };
+        let desired_ws = usize::try_from(item.ws_connections).unwrap_or(0);
+        match self
+            .engine
+            .warm_channel(
+                supplier_cfg,
+                Arc::clone(&spec),
+                creds,
+                &item.supplier_id,
+                &item.channel_id,
+                desired_ws,
+            )
+            .await
+        {
+            Ok(outcome) => {
+                res.token_warmed = outcome.token_warmed;
+                res.ws_connections_warmed =
+                    u32::try_from(outcome.ws_connections_warmed).unwrap_or(u32::MAX);
+            }
+            Err(err) => {
+                res.error = err.to_string();
+            }
+        }
+        res
     }
 }
 
@@ -1368,5 +1685,89 @@ mod retry_passthrough_tests {
         assert_eq!(super::effective_bypass_http_status(0, false, None), 502);
         assert_eq!(super::effective_bypass_http_status(0, true, None), 200);
         assert_eq!(super::effective_bypass_http_status(503, false, None), 503);
+    }
+
+    #[tokio::test]
+    async fn artifact_warmup_normalizes_uuid_key_enforces_budget_and_skips_corrupt_fds() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/mazbri")
+            .expect("lazy pool");
+        let client = Arc::new(reqwest::Client::new());
+        let svc = MazbriBypassServiceImpl::new(
+            client,
+            SsrfChecker::with_allow_private(true),
+            "mazbri-bypass",
+            Arc::new(pool),
+        );
+
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+        let id3 = Uuid::new_v4();
+        let rows = vec![
+            (id1, "wsdl".to_string(), vec![b'a'; 10]),
+            (id2, "fds".to_string(), b"\xff\xffcorrupt".to_vec()),
+            (id3, "wsdl".to_string(), vec![b'c'; 20]),
+        ];
+        // id1 weight=10, id2 fds weight=2*9=18 (total 28 <= 30), id3 weight=20 -> 48 > 30 skipped.
+        let (selected, skipped) = super::select_artifacts_within_budget(rows, 30);
+        assert_eq!(selected.len(), 2);
+        assert_eq!(skipped, 1);
+
+        let shutdown = mazbri_service::CancellationToken::new();
+        let (loaded, failed, weighted) = svc.load_warmup_artifacts(selected, &shutdown).await;
+        assert_eq!(loaded, 1);
+        assert_eq!(failed, 1);
+        assert_eq!(weighted, 10);
+
+        // Non-canonical uppercase & simple (no-hyphen) UUID lookups must hit warmed cache without DB.
+        let upper = id1.to_string().to_ascii_uppercase();
+        let simple = id1.simple().to_string();
+        assert!(svc.load_artifact(&upper).await.expect("hit upper").is_some());
+        assert!(svc.load_artifact(&simple).await.expect("hit simple").is_some());
+
+        drain_pending_logs(Duration::from_millis(50)).await;
+    }
+
+    #[tokio::test]
+    async fn warmup_short_circuits_when_instance_id_is_in_skip_list() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/mazbri")
+            .expect("lazy pool");
+        let client = Arc::new(reqwest::Client::new());
+        let svc = MazbriBypassServiceImpl::new(
+            client,
+            SsrfChecker::with_allow_private(true),
+            "mazbri-bypass",
+            Arc::new(pool),
+        );
+
+        let first = svc
+            .warmup(Request::new(upstream_proto::WarmupRequest {
+                channels: Vec::new(),
+                timeout_ms: 5_000,
+                skip_instance_ids: Vec::new(),
+            }))
+            .await
+            .into_inner();
+        assert!(!first.already_warmed);
+        assert_ne!(first.instance_id, "");
+
+        let second = svc
+            .warmup(Request::new(upstream_proto::WarmupRequest {
+                channels: vec![upstream_proto::WarmupChannelItem {
+                    channel_id: "ch-1".to_string(),
+                    ..Default::default()
+                }],
+                timeout_ms: 5_000,
+                skip_instance_ids: vec![first.instance_id.clone()],
+            }))
+            .await
+            .into_inner();
+        assert!(second.already_warmed);
+        assert_eq!(second.instance_id, first.instance_id);
+        assert_eq!(second.total, 1);
+        assert_eq!(second.results.len(), 0);
+
+        drain_pending_logs(Duration::from_millis(50)).await;
     }
 }

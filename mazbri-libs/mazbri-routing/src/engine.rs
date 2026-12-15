@@ -242,6 +242,15 @@ impl<P> RouteEngine<P> {
         urls.into_iter().collect()
     }
 
+    /// Read-only iteration over all candidate channels across all routes.
+    pub fn for_each_candidate_channel(&self, mut visit: impl FnMut(&CandidateChannel<P>)) {
+        for channels in self.routes.values() {
+            for channel in channels.iter() {
+                visit(channel);
+            }
+        }
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.routes.is_empty()

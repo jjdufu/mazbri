@@ -683,50 +683,45 @@ impl RedisClient {
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(KEEPALIVE_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            // Skip immediate tick right after initial connect.
-            ticker.tick().await;
             loop {
                 ticker.tick().await;
                 let Some(inner) = weak.upgrade() else {
                     break;
                 };
-                match &*inner {
-                    InnerClient::Standalone(standalone) => {
-                        let inner_ref = &inner;
-                        let slots = &standalone.slots;
-                        futures::stream::iter(0..slots.len())
-                            .for_each_concurrent(KEEPALIVE_CONCURRENCY, |idx| async move {
-                                let slot = &slots[idx];
-                                if slot.control.replacing_mirror.load(Ordering::Acquire) {
-                                    return;
-                                }
-                                let (mut conn, epoch) = slot.conn.read().clone();
-                                let res =
-                                    Self::execute_timed("PING", command_timeout, async move {
-                                        let _: String =
-                                            redis::cmd("PING").query_async(&mut conn).await?;
-                                        Ok(())
-                                    })
-                                    .await;
-                                Self::record_slot_outcome(
-                                    inner_ref,
-                                    Some(PickedSlot { idx, epoch }),
-                                    &res,
-                                );
-                            })
-                            .await;
-                    }
-                    InnerClient::Cluster { connection } => {
-                        let mut conn = connection.clone();
-                        let _ = timeout(
-                            command_timeout,
-                            redis::cmd("PING").query_async::<String>(&mut conn),
-                        )
-                        .await;
-                    }
-                }
+                Self::run_keepalive_sweep(&inner, command_timeout).await;
             }
         });
+    }
+
+    async fn run_keepalive_sweep(inner: &Arc<InnerClient>, command_timeout: Duration) {
+        match &**inner {
+            InnerClient::Standalone(standalone) => {
+                let slots = &standalone.slots;
+                futures::stream::iter(0..slots.len())
+                    .for_each_concurrent(KEEPALIVE_CONCURRENCY, |idx| async move {
+                        let slot = &slots[idx];
+                        if slot.control.replacing_mirror.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let (mut conn, epoch) = slot.conn.read().clone();
+                        let res = Self::execute_timed("PING", command_timeout, async move {
+                            let _: String = redis::cmd("PING").query_async(&mut conn).await?;
+                            Ok(())
+                        })
+                        .await;
+                        Self::record_slot_outcome(inner, Some(PickedSlot { idx, epoch }), &res);
+                    })
+                    .await;
+            }
+            InnerClient::Cluster { connection } => {
+                let mut conn = connection.clone();
+                let _ = timeout(
+                    command_timeout,
+                    redis::cmd("PING").query_async::<String>(&mut conn),
+                )
+                .await;
+            }
+        }
     }
 
     #[must_use]
@@ -2945,5 +2940,98 @@ mod tests {
         );
         assert!(slot_snapshot(&client, queued_idx).2);
         assert!(!slot_snapshot(&client, queued_idx).3);
+    }
+
+    #[tokio::test]
+    async fn spawn_keepalive_runs_initial_ping_immediately_and_skips_replacing_slots() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pool_size = 4;
+        let per_conn_pings: Arc<Vec<AtomicUsize>> =
+            Arc::new((0..pool_size).map(|_| AtomicUsize::new(0)).collect());
+        let accepted = Arc::new(AtomicUsize::new(0));
+
+        let srv_pings = Arc::clone(&per_conn_pings);
+        let srv_accepted = Arc::clone(&accepted);
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                let conn_idx = srv_accepted.fetch_add(1, Ordering::SeqCst);
+                let pings = Arc::clone(&srv_pings);
+                tokio::spawn(async move {
+                    let (rd, mut wr) = sock.into_split();
+                    let mut reader = tokio::io::BufReader::new(rd);
+                    while let Some(args) = read_resp_command(&mut reader).await {
+                        let cmd = args.first().map_or("", String::as_str);
+                        if cmd.eq_ignore_ascii_case("PING") {
+                            if let Some(counter) = pings.get(conn_idx) {
+                                counter.fetch_add(1, Ordering::SeqCst);
+                            }
+                            let _ = wr.write_all(b"+PONG\r\n").await;
+                        } else if cmd.eq_ignore_ascii_case("HELLO") {
+                            let _ = wr
+                                .write_all(b"-NOPROTO unsupported protocol version\r\n")
+                                .await;
+                        } else {
+                            let _ = wr.write_all(b"+OK\r\n").await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let cfg = RedisConfig {
+            url: format!("redis://{addr}/1"),
+            pool_max_size: pool_size,
+            connect_timeout_ms: 500,
+            command_timeout_ms: 200,
+            ..RedisConfig::default()
+        };
+        let client = RedisClient::connect_with_config(&cfg)
+            .await
+            .expect("connect mock redis");
+
+        // Initial keepalive sweep must run immediately without waiting for KEEPALIVE_INTERVAL.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while per_conn_pings
+            .iter()
+            .any(|c| c.load(Ordering::SeqCst) == 0)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "initial keepalive PING sweep did not hit all slots immediately"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let baseline: Vec<usize> = per_conn_pings
+            .iter()
+            .map(|c| c.load(Ordering::SeqCst))
+            .collect();
+
+        // Mark slot 0 as replacing and run an explicit sweep: slot 0 must be skipped.
+        let InnerClient::Standalone(standalone) = &*client.inner else {
+            panic!("expected standalone client");
+        };
+        standalone.slots[0]
+            .control
+            .replacing_mirror
+            .store(true, Ordering::Release);
+        RedisClient::run_keepalive_sweep(&client.inner, Duration::from_millis(200)).await;
+        standalone.slots[0]
+            .control
+            .replacing_mirror
+            .store(false, Ordering::Release);
+
+        assert_eq!(
+            per_conn_pings[0].load(Ordering::SeqCst),
+            baseline[0],
+            "replacing slot must be skipped during keepalive sweep"
+        );
+        for idx in 1..pool_size {
+            assert_eq!(
+                per_conn_pings[idx].load(Ordering::SeqCst),
+                baseline[idx] + 1,
+                "non-replacing slot {idx} must receive keepalive PING"
+            );
+        }
     }
 }

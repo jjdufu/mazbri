@@ -68,6 +68,13 @@ async fn main() -> Result<()> {
             runtime.ctx.config.upstream.warmup.clone(),
             runtime.shutdown_token(),
         );
+        let artifact_warmup_svc = grpc_service.clone();
+        let artifact_warmup_shutdown = runtime.shutdown_token();
+        tokio::spawn(async move {
+            artifact_warmup_svc
+                .warm_artifacts(artifact_warmup_shutdown)
+                .await;
+        });
 
         let server_future = run_bypass_servers(BypassServerArgs {
             addr: runtime.ctx.config.server.socket_addr()?,

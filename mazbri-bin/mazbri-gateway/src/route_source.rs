@@ -1,6 +1,8 @@
 use crate::upstream_contract::{BYPASS_CONTRACT_ID, grpc_path_for_contract};
 use mazbri_core::num::SaturatingFrom;
-use mazbri_core::{SupplierConfig, parse_channel_config_egress};
+use mazbri_core::{
+    AdapterKind, AuthProfile, SupplierConfig, parse_channel_config_egress,
+};
 use mazbri_routing::{
     CandidateChannel, ChannelRateLimitOverrides, RouteEngine, RouteKey, SwitchCondition,
 };
@@ -22,6 +24,15 @@ pub struct GatewayRouteEngine {
     tenant_overrides: HashMap<Arc<str>, HashSet<Arc<str>>>,
 }
 
+/// 单条 `Transparent` 渠道的 bypass 预热条目（含去重所需 hash 与保活标记）。
+#[derive(Debug, Clone)]
+pub struct TransparentWarmupChannel {
+    pub item: mazbri_upstream_contracts::shared::WarmupChannelItem,
+    pub supplier_hash: Arc<str>,
+    pub egress_hash: Arc<str>,
+    pub needs_keepalive: bool,
+}
+
 impl GatewayRouteEngine {
     #[must_use]
     pub fn from_scoped_routes(
@@ -39,6 +50,61 @@ impl GatewayRouteEngine {
         self.tenant_overrides
             .get(tenant_id)
             .is_some_and(|products| products.contains(product_id))
+    }
+
+    /// 收集全量路由中去重后的 `Transparent` 预热渠道项（按 `(channel_id, supplier_hash, egress_hash)` 去重）。
+    #[must_use]
+    pub fn unique_transparent_warmup_items(
+        &self,
+        ws_connections_per_channel: u32,
+    ) -> Vec<TransparentWarmupChannel> {
+        let mut seen: HashSet<(Arc<str>, Arc<str>, Arc<str>)> = HashSet::new();
+        let mut items = Vec::new();
+        self.inner.for_each_candidate_channel(|channel| {
+            let PreparedChannel::Transparent {
+                adapter,
+                supplier_json,
+                supplier_hash,
+                egress_json,
+                egress_hash,
+                needs_keepalive,
+                ..
+            } = &channel.prepared
+            else {
+                return;
+            };
+            let dedup_key = (
+                Arc::clone(&channel.channel_id),
+                Arc::clone(supplier_hash),
+                Arc::clone(egress_hash),
+            );
+            if !seen.insert(dedup_key) {
+                return;
+            }
+            let ws_connections = if adapter.as_ref() == "ws_unary" {
+                ws_connections_per_channel
+            } else {
+                0
+            };
+            items.push(TransparentWarmupChannel {
+                item: mazbri_upstream_contracts::shared::WarmupChannelItem {
+                    supplier_id: channel.supplier_id.to_string(),
+                    supplier_code: channel.supplier_code.to_string(),
+                    channel_id: channel.channel_id.to_string(),
+                    channel_code: channel.channel_code.to_string(),
+                    supplier_config_hash: supplier_hash.to_string(),
+                    supplier_config_json: supplier_json.to_string(),
+                    egress_spec_hash: egress_hash.to_string(),
+                    egress_spec_json: egress_json.to_string(),
+                    ws_connections,
+                },
+                supplier_hash: Arc::clone(supplier_hash),
+                egress_hash: Arc::clone(egress_hash),
+                needs_keepalive: *needs_keepalive,
+            });
+        });
+        items.sort_by(|a, b| a.item.channel_id.cmp(&b.item.channel_id));
+        items
     }
 }
 
@@ -60,6 +126,7 @@ pub enum PreparedChannel {
         supplier_hash: Arc<str>,
         egress_json: Arc<str>,
         egress_hash: Arc<str>,
+        needs_keepalive: bool,
     },
     Microservice {
         contract_id: Arc<str>,
@@ -161,6 +228,17 @@ pub fn prepare_channel(supplier_config: &Value, channel_config: &Value) -> Prepa
             .or_else(|| cfg.timeouts.as_ref().and_then(|t| t.total_ms))
             .unwrap_or(timeout_secs.saturating_mul(1000));
         let adapter: Arc<str> = Arc::from(spec.adapter.as_str());
+        let is_ws = spec.adapter_kind() == Ok(AdapterKind::WsUnary);
+        let has_issued_token = spec
+            .auth
+            .as_ref()
+            .and_then(|a| a.profile_kind().ok())
+            .is_some_and(|p| {
+                matches!(
+                    p,
+                    AuthProfile::OauthCcForm | AuthProfile::Gettoken | AuthProfile::Jwt
+                )
+            });
         return PreparedChannel::Transparent {
             adapter,
             timeout_ms,
@@ -168,6 +246,7 @@ pub fn prepare_channel(supplier_config: &Value, channel_config: &Value) -> Prepa
             supplier_hash,
             egress_json: Arc::from(egress_json_str),
             egress_hash,
+            needs_keepalive: is_ws || has_issued_token,
         };
     }
 

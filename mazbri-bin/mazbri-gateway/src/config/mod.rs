@@ -17,7 +17,7 @@ pub use redis::RedisConfig;
 pub use route_reload::RouteReloadConfig;
 use serde::Deserialize;
 pub use tarpc::{CircuitBreakerCacheConfig, TarpcConfig};
-pub use types::{ServiceEndpoint, ServicesConfig};
+pub use types::{BypassWarmupConfig, ServiceEndpoint, ServicesConfig};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,6 +162,9 @@ pub struct GatewayConfig {
     /// Outbound SSRF policy applied to tenant callback deliveries.
     #[serde(default)]
     pub ssrf: mazbri_core::net::ssrf::SsrfConfig,
+    /// 启动期与周期性 bypass 渠道预热配置（`[bypass_warmup]`）。
+    #[serde(default)]
+    pub bypass_warmup: BypassWarmupConfig,
 }
 impl ServiceConfig for GatewayConfig {
     fn admin_health(&self) -> Option<mazbri_core::config::AdminHealthEndpoint<'_>> {

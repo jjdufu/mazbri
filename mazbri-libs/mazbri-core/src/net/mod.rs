@@ -19,7 +19,7 @@ pub use ssrf::{
 pub const MIN_TCP_LISTEN_BACKLOG: u32 = 1024;
 
 /// Default upper TCP listen backlog passed to `listen(2)` (clamped by kernel `somaxconn`).
-pub const DEFAULT_TCP_LISTEN_BACKLOG: u32 = 4096;
+pub const DEFAULT_TCP_LISTEN_BACKLOG: u32 = 8192;
 
 /// Derives an appropriate TCP listen backlog from a service's `max_connections` setting.
 #[must_use]
@@ -54,6 +54,7 @@ mod tests {
         assert_eq!(tcp_listen_backlog(0), MIN_TCP_LISTEN_BACKLOG);
         assert_eq!(tcp_listen_backlog(128), MIN_TCP_LISTEN_BACKLOG);
         assert_eq!(tcp_listen_backlog(2048), 2048);
+        assert_eq!(tcp_listen_backlog(4096), 4096);
         assert_eq!(tcp_listen_backlog(10_000), DEFAULT_TCP_LISTEN_BACKLOG);
     }
 

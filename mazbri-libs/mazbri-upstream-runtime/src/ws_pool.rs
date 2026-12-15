@@ -27,6 +27,8 @@ pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CACHED_WS_TLS_CONFIGS: usize = 128;
 const DEFAULT_EVICTION_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+const WARMUP_WS_CONCURRENCY: usize = 8;
+const WS_WARMUP_PING_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct WsPoolConfig {
@@ -342,6 +344,140 @@ impl WsPool {
         Ok(self.guard(key, stream, permits, false))
     }
 
+    fn try_acquire_for_warmup(&self, key: &PoolKey) -> Option<Permits> {
+        let global = self.inner.global_sem.clone().try_acquire_owned().ok()?;
+        let key_sem = {
+            let mut map = self.inner.keys.lock().ok()?;
+            let per = self.inner.cfg.max_concurrent_per_key.max(1) as usize;
+            let slot = map.entry(key.clone()).or_insert_with(|| KeySlot {
+                idle: VecDeque::new(),
+                sem: Arc::new(Semaphore::new(per)),
+            });
+            slot.sem.clone()
+        };
+        let per_key = key_sem.try_acquire_owned().ok()?;
+        Some(Permits { global, per_key })
+    }
+
+    fn drain_half_life_idle(&self, key: &PoolKey) -> Result<Vec<WsStream>, ExecuteError> {
+        let mut map = self
+            .inner
+            .keys
+            .lock()
+            .map_err(|_| ExecuteError::AdapterFailed("ws pool lock poisoned".into()))?;
+        let Some(slot) = map.get_mut(key) else {
+            return Ok(Vec::new());
+        };
+        let ttl = self.inner.cfg.idle_ttl;
+        let half_ttl = ttl / 2;
+        let now = Instant::now();
+        let mut kept = VecDeque::with_capacity(slot.idle.len());
+        let mut to_refresh = Vec::new();
+        while let Some(conn) = slot.idle.pop_front() {
+            let age = now.duration_since(conn.last_used);
+            if age > ttl {
+                continue;
+            }
+            if age > half_ttl {
+                to_refresh.push(conn.stream);
+            } else {
+                kept.push_back(conn);
+            }
+        }
+        slot.idle = kept;
+        Ok(to_refresh)
+    }
+
+    fn count_healthy_idle(&self, key: &PoolKey) -> Result<usize, ExecuteError> {
+        let mut map = self
+            .inner
+            .keys
+            .lock()
+            .map_err(|_| ExecuteError::AdapterFailed("ws pool lock poisoned".into()))?;
+        let Some(slot) = map.get_mut(key) else {
+            return Ok(0);
+        };
+        let ttl = self.inner.cfg.idle_ttl;
+        let now = Instant::now();
+        slot.idle
+            .retain(|conn| now.duration_since(conn.last_used) <= ttl);
+        Ok(slot.idle.len())
+    }
+
+    /// 按真实 `PoolKey` 预热或保活空闲 WebSocket 连接（仅完成握手与 RFC 6455 Ping/Pong，零业务帧）。
+    ///
+    /// - 对已超 `idle_ttl / 2` 的存量空闲连接弹出池外发送 `Ping` 等 `Pong`，仅洁净存活连接归池续期；
+    /// - 先探 1 条连接，首探失败立即短路返回错误，成功后并发度 `<= 8` 补齐至目标水位；
+    /// - 若并发信号量已被线上业务占满，静默让路且**绝不递增** `rejects` 指标。
+    ///
+    /// # Errors
+    ///
+    /// 锁损坏、SSRF 阻断、TLS 配置非法或首探握手失败时返回 [`ExecuteError`]。
+    pub async fn warm_connections(
+        &self,
+        key: PoolKey,
+        url: &str,
+        handshake_headers: &[(String, String)],
+        ssrf: &SsrfChecker,
+        tls: Option<&UpstreamTlsSpec>,
+        desired: usize,
+    ) -> Result<usize, ExecuteError> {
+        let max_idle = self.inner.cfg.max_idle_per_key.max(1) as usize;
+        let target = desired.clamp(1, max_idle);
+
+        let to_refresh = self.drain_half_life_idle(&key)?;
+        if !to_refresh.is_empty() {
+            futures_util::stream::iter(to_refresh)
+                .for_each_concurrent(WARMUP_WS_CONCURRENCY, |mut ws| {
+                    let key = key.clone();
+                    async move {
+                        match refresh_idle_ping(&mut ws).await {
+                            Liveness::Alive => self.checkin(key, ws),
+                            Liveness::Dead => {
+                                self.inner.stale_discards.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                })
+                .await;
+        }
+
+        let healthy_idle = self.count_healthy_idle(&key)?;
+        let need = target.saturating_sub(healthy_idle);
+        if need == 0 {
+            return Ok(healthy_idle);
+        }
+
+        // 首探短路：先探 1 条，失败立即返回错误；若信号量被业务占满则静默让路。
+        {
+            let Some(_permits) = self.try_acquire_for_warmup(&key) else {
+                return Ok(healthy_idle);
+            };
+            let stream = self.connect(url, handshake_headers, ssrf, tls).await?;
+            self.inner.handshakes.fetch_add(1, Ordering::SeqCst);
+            self.checkin(key.clone(), stream);
+        }
+
+        if need > 1 {
+            futures_util::stream::iter(0..(need - 1))
+                .for_each_concurrent(WARMUP_WS_CONCURRENCY, |_| {
+                    let key = key.clone();
+                    async move {
+                        let Some(_permits) = self.try_acquire_for_warmup(&key) else {
+                            return;
+                        };
+                        if let Ok(stream) = self.connect(url, handshake_headers, ssrf, tls).await {
+                            self.inner.handshakes.fetch_add(1, Ordering::SeqCst);
+                            self.checkin(key, stream);
+                        }
+                    }
+                })
+                .await;
+        }
+
+        self.count_healthy_idle(&key)
+    }
+
     fn acquire_permits(&self, key: &PoolKey) -> Result<Permits, ExecuteError> {
         let global = self
             .inner
@@ -640,6 +776,43 @@ enum Liveness {
     Dead,
 }
 
+/// 预热保活主动探活：发 RFC 6455 Ping 并限时等待 Pong；
+/// 等待期间对服务端 Ping 回 Pong 后继续等，遇到 Close / EOF / 错误 / 超时或任何非预期业务帧严格判死。
+async fn refresh_idle_ping(ws: &mut WsStream) -> Liveness {
+    let deadline = Instant::now() + WS_WARMUP_PING_TIMEOUT;
+    if !matches!(
+        tokio::time::timeout(
+            WS_WARMUP_PING_TIMEOUT,
+            ws.send(Message::Ping(tokio_tungstenite::tungstenite::Bytes::new())),
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        return Liveness::Dead;
+    }
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Liveness::Dead;
+        };
+        let Ok(next_msg) = tokio::time::timeout(remaining, ws.next()).await else {
+            return Liveness::Dead;
+        };
+        match next_msg {
+            Some(Ok(Message::Pong(_))) => return Liveness::Alive,
+            Some(Ok(Message::Ping(payload))) => {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    return Liveness::Dead;
+                };
+                match tokio::time::timeout(rem, ws.send(Message::Pong(payload))).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) | Err(_) => return Liveness::Dead,
+                }
+            }
+            Some(Ok(_) | Err(_)) | None => return Liveness::Dead,
+        }
+    }
+}
+
 /// 非阻塞读一次：无积压为活；积压的 Ping 回 Pong 后继续读；
 /// Close、EOF、读错误或空闲期出现的业务帧为死。
 async fn probe_alive(ws: &mut WsStream) -> Liveness {
@@ -755,5 +928,144 @@ mod fingerprint_tests {
             .checkout(key, "ws://localhost:9999/ws", &[], &ssrf)
             .await;
         assert!(matches!(res, Err(ExecuteError::SsrfBlocked(_))));
+    }
+
+    async fn spawn_echo_ping_ws_server(send_unsolicited_text: bool) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    if send_unsolicited_text {
+                        let _ = ws.send(Message::Text("unexpected".into())).await;
+                    }
+                    while let Some(Ok(msg)) = ws.next().await {
+                        match msg {
+                            Message::Ping(p) => {
+                                let _ = ws.send(Message::Pong(p)).await;
+                            }
+                            Message::Close(_) => break,
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn warm_connections_fills_idle_pool_and_yields_without_rejects() {
+        let addr = spawn_echo_ping_ws_server(false).await;
+        let pool = WsPool::new(WsPoolConfig {
+            max_concurrent: 4,
+            max_concurrent_per_key: 4,
+            max_idle_per_key: 4,
+            idle_ttl: Duration::from_secs(60),
+            ..WsPoolConfig::default()
+        });
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
+        let key = PoolKey {
+            base_url: format!("http://{addr}"),
+            path: "/ws".into(),
+            auth_fp: "fp-a".into(),
+        };
+        let ws_url = format!("ws://{addr}/ws");
+        let warmed = pool
+            .warm_connections(key.clone(), &ws_url, &[], &ssrf, None, 3)
+            .await
+            .expect("warmup succeeds");
+        assert_eq!(warmed, 3);
+        assert_eq!(pool.handshakes(), 3);
+
+        // Checkout must reuse pre-warmed connections without extra handshakes.
+        let mut g = pool
+            .checkout(key.clone(), &ws_url, &[], &ssrf)
+            .await
+            .expect("reuse checkout");
+        assert!(g.reused());
+        assert_eq!(pool.handshakes(), 3);
+        g.mark_clean();
+        drop(g);
+
+        // Exhaust semaphore with business checkouts: warmup must yield silently without bumping rejects.
+        let mut guards = Vec::new();
+        for _ in 0..4 {
+            guards.push(
+                pool.checkout(key.clone(), &ws_url, &[], &ssrf)
+                    .await
+                    .expect("saturate permits"),
+            );
+        }
+        let before_rejects = pool.rejects();
+        let after_yield = pool
+            .warm_connections(key, &ws_url, &[], &ssrf, None, 4)
+            .await
+            .expect("warmup yields cleanly when saturated");
+        assert_eq!(after_yield, 0);
+        assert_eq!(pool.rejects(), before_rejects);
+        drop(guards);
+    }
+
+    #[tokio::test]
+    async fn warm_connections_refreshes_half_life_ping_and_discards_dirty_frame() {
+        let clean_addr = spawn_echo_ping_ws_server(false).await;
+        let dirty_addr = spawn_echo_ping_ws_server(true).await;
+        let pool = WsPool::new(WsPoolConfig {
+            max_concurrent: 4,
+            max_concurrent_per_key: 4,
+            max_idle_per_key: 2,
+            idle_ttl: Duration::from_millis(200),
+            ..WsPoolConfig::default()
+        });
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
+
+        let clean_key = PoolKey {
+            base_url: format!("http://{clean_addr}"),
+            path: "/ws".into(),
+            auth_fp: "clean".into(),
+        };
+        let clean_url = format!("ws://{clean_addr}/ws");
+        assert_eq!(
+            pool.warm_connections(clean_key.clone(), &clean_url, &[], &ssrf, None, 1)
+                .await
+                .unwrap(),
+            1
+        );
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        // Age > idle_ttl / 2 (100ms): triggers Ping/Pong refresh without new handshake.
+        assert_eq!(
+            pool.warm_connections(clean_key, &clean_url, &[], &ssrf, None, 1)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(pool.handshakes(), 1);
+
+        let dirty_key = PoolKey {
+            base_url: format!("http://{dirty_addr}"),
+            path: "/ws".into(),
+            auth_fp: "dirty".into(),
+        };
+        let dirty_url = format!("ws://{dirty_addr}/ws");
+        assert_eq!(
+            pool.warm_connections(dirty_key.clone(), &dirty_url, &[], &ssrf, None, 1)
+                .await
+                .unwrap(),
+            1
+        );
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        // Unsolicited Text frame causes refresh_idle_ping to discard and replace with a fresh conn.
+        assert_eq!(
+            pool.warm_connections(dirty_key, &dirty_url, &[], &ssrf, None, 1)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(pool.stale_discards() >= 1);
+        assert!(pool.handshakes() >= 3);
     }
 }

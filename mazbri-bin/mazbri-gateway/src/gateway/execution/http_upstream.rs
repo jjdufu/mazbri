@@ -135,7 +135,11 @@ struct TransparentInvokeSpec<'a> {
 }
 
 impl TransparentInvokeSpec<'_> {
-    fn build_request_for_slot(&self, force_full: bool) -> upstream_proto::InvokeRequest {
+    fn build_request_for_slot(
+        &self,
+        send_supplier_full: bool,
+        send_egress_full: bool,
+    ) -> upstream_proto::InvokeRequest {
         let _ = self.adapter;
         upstream_proto::InvokeRequest {
             product_id: self.req.product_id.to_string(),
@@ -152,7 +156,7 @@ impl TransparentInvokeSpec<'_> {
             timeout_ms: self.timeout_ms,
             payload_json: self.payload_json.to_string(),
             egress_spec_hash: self.egress_hash.to_string(),
-            egress_spec_json: if force_full {
+            egress_spec_json: if send_egress_full {
                 self.egress_json.to_string()
             } else {
                 String::new()
@@ -160,7 +164,7 @@ impl TransparentInvokeSpec<'_> {
             supplier_id: self.channel.supplier_id.to_string(),
             supplier_code: self.channel.supplier_code.to_string(),
             supplier_config_hash: self.supplier_hash.to_string(),
-            supplier_config_json: if force_full {
+            supplier_config_json: if send_supplier_full {
                 self.supplier_json.to_string()
             } else {
                 String::new()
@@ -253,27 +257,78 @@ async fn backoff_before_retry(attempt: &mut u32, max_retries: u32) -> bool {
     true
 }
 
+fn decide_slot_full_config(
+    slot: &crate::http2_upstream_client::PooledChannel,
+    supplier_hash: &str,
+    egress_hash: &str,
+    forced_full_config: bool,
+) -> (bool, bool) {
+    let send_supplier = forced_full_config
+        || (!supplier_hash.is_empty() && !slot.has_pushed_supplier_hash(supplier_hash));
+    let send_egress = forced_full_config
+        || (!egress_hash.is_empty() && !slot.has_pushed_egress_hash(egress_hash));
+    (send_supplier, send_egress)
+}
+
 async fn invoke_bypass(
     state: &ProxyState,
     bypass_addr: &str,
     target: &TransparentInvokeSpec<'_>,
     ctx: AttemptCtx<'_>,
 ) -> Result<UpstreamResponse, String> {
+    invoke_bypass_with(
+        target,
+        ctx,
+        || async {
+            state
+                .upstream_http2_pool
+                .pick_slot(BYPASS_CONTRACT_ID, bypass_addr)
+                .await
+                .map_err(|e| format!("upstream HTTP/2 request failed: {e}"))
+        },
+        |slot, request| async move {
+            state
+                .upstream_http2_pool
+                .execute_invoke_on_slot(&slot, BYPASS_CONTRACT_ID, bypass_addr, request)
+                .await
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await
+}
+
+async fn invoke_bypass_with<PickSlot, PickFut, ExecSlot, ExecFut>(
+    target: &TransparentInvokeSpec<'_>,
+    ctx: AttemptCtx<'_>,
+    mut pick_slot: PickSlot,
+    mut exec_slot: ExecSlot,
+) -> Result<UpstreamResponse, String>
+where
+    PickSlot: FnMut() -> PickFut,
+    PickFut: std::future::Future<
+        Output = Result<Arc<crate::http2_upstream_client::PooledChannel>, String>,
+    >,
+    ExecSlot: FnMut(
+        Arc<crate::http2_upstream_client::PooledChannel>,
+        upstream_proto::InvokeRequest,
+    ) -> ExecFut,
+    ExecFut: std::future::Future<Output = Result<upstream_proto::InvokeResponse, String>>,
+{
     let mut attempt = 0u32;
     let mut forced_full_config = false;
-    let mut slot = state
-        .upstream_http2_pool
-        .pick_slot(BYPASS_CONTRACT_ID, bypass_addr)
-        .await
-        .map_err(|e| format!("upstream HTTP/2 request failed: {e}"))?;
+    let mut slot = pick_slot().await?;
 
     loop {
-        // 正常单次路径乐观只发配置 Hash，零全量 JSON 传输；命中 CONFIG_CACHE_MISS 时在同槽原地单次补发。
-        let request = target.build_request_for_slot(forced_full_config);
-        let response = state
-            .upstream_http2_pool
-            .execute_invoke_on_slot(&slot, BYPASS_CONTRACT_ID, bypass_addr, request)
-            .await;
+        // 按 H2 连接槽位粒度追踪已推送配置 hash：冷槽位首跳主动带全量 JSON，已落位槽位走零 JSON 快路径；
+        // 若远端状态漂移返回 CONFIG_CACHE_MISS，作废本地提示并在同槽原地双发补传。
+        let (send_supplier_full, send_egress_full) = decide_slot_full_config(
+            &slot,
+            target.supplier_hash,
+            target.egress_hash,
+            forced_full_config,
+        );
+        let request = target.build_request_for_slot(send_supplier_full, send_egress_full);
+        let response = exec_slot(Arc::clone(&slot), request).await;
         if let Ok(ref response) = response {
             record_internal_retries(ctx.mode, response.internal_retries, &response.retry_reasons);
             crate::gateway::retry_ledger::note_upstream_wire(upstream_wire_duration_of(
@@ -288,6 +343,7 @@ async fn invoke_bypass(
                     response.error
                 };
                 if !forced_full_config && error.contains("CONFIG_CACHE_MISS") {
+                    slot.invalidate_config_hashes(target.supplier_hash, target.egress_hash);
                     forced_full_config = true;
                     record_retry(ctx.mode, RetryReason::ConfigCacheMiss);
                     continue;
@@ -296,10 +352,11 @@ async fn invoke_bypass(
                 return Err(error);
             }
             Ok(response) => {
+                slot.mark_config_pushed(target.supplier_hash, target.egress_hash);
                 return Ok(invoke_response_to_upstream(response));
             }
             Err(error) => {
-                record_timeout_if_any(ctx.mode, &error.to_string());
+                record_timeout_if_any(ctx.mode, &error);
                 if ctx.retry_safe && backoff_before_retry(&mut attempt, ctx.max_retries).await {
                     tracing::info!(
                         target: mazbri_core::trace_spans::SPAN_EVENT_TARGET,
@@ -308,11 +365,8 @@ async fn invoke_bypass(
                         "upstream.transport_retry"
                     );
                     record_retry(ctx.mode, RetryReason::Transport);
-                    slot = state
-                        .upstream_http2_pool
-                        .pick_slot(BYPASS_CONTRACT_ID, bypass_addr)
-                        .await
-                        .map_err(|e| format!("upstream HTTP/2 request failed: {e}"))?;
+                    forced_full_config = false;
+                    slot = pick_slot().await?;
                     continue;
                 }
                 return Err(format!("upstream HTTP/2 request failed: {error}"));
@@ -761,5 +815,233 @@ mod internal_retries_tests {
             super::extract_transparent_payload_json(req_obj.body.as_ref()).unwrap(),
             r#"{"k":"v"}"#
         );
+    }
+
+    fn make_test_transparent_fixtures() -> (
+        super::GatewayRequest,
+        super::GatewayCandidateChannel,
+        super::MazbriClaims,
+        super::TraceContext,
+    ) {
+        use std::sync::Arc;
+        let req: super::GatewayRequest =
+            serde_json::from_str(r#"{"product_id":"p1","path":"/v1","method":"POST"}"#).unwrap();
+        let channel = super::GatewayCandidateChannel {
+            channel_id: Arc::from("ch-1"),
+            channel_code: Arc::from("CH1"),
+            channel_name: "ch1".to_string(),
+            supplier_id: Arc::from("sup-1"),
+            supplier_code: Arc::from("SUP1"),
+            supplier_name: "sup1".to_string(),
+            supplier_upstream_url: Arc::from("https://mazbri-bypass:8888"),
+            path_prefix: Arc::from(""),
+            qps_limit: 0,
+            cost_price: Arc::from("0"),
+            order: 1,
+            switch_condition: mazbri_routing::SwitchCondition::default(),
+            version_tag: None,
+            weight: None,
+            rate_limit: mazbri_routing::ChannelRateLimitOverrides::default(),
+            prepared: crate::route_source::PreparedChannel::default(),
+        };
+        let claims = super::MazbriClaims {
+            sub: "u1".into(),
+            iss: "mazbri.com".into(),
+            tenant_id: Arc::from("t1"),
+            tenant_code: Arc::from("T1"),
+            tenant_name: "Tenant 1".into(),
+            api_key_id: Arc::from("ak-1"),
+            account_type: crate::auth::claims::AccountType::Standard,
+            exp: 0,
+            iat: 0,
+            jti: "j1".into(),
+            scopes: Vec::new(),
+        };
+        let trace = super::TraceContext::current();
+        (req, channel, claims, trace)
+    }
+
+    async fn run_slot_invoke_probe(
+        spec: &super::TransparentInvokeSpec<'_>,
+        slot: &std::sync::Arc<crate::http2_upstream_client::PooledChannel>,
+        responses: Vec<Result<upstream_proto::InvokeResponse, String>>,
+    ) -> (Result<super::UpstreamResponse, String>, Vec<(bool, bool)>) {
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(Vec::<(bool, bool)>::new()));
+        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
+        let ctx = super::AttemptCtx {
+            mode: "transparent",
+            attempt_order: 1,
+            retry_safe: false,
+            max_retries: 0,
+        };
+        let slot_pick = Arc::clone(slot);
+        let slot_assert = Arc::clone(slot);
+        let log = Arc::clone(&seen);
+        let res = super::invoke_bypass_with(
+            spec,
+            ctx,
+            || {
+                let s = Arc::clone(&slot_pick);
+                async move { Ok(s) }
+            },
+            |passed_slot, r| {
+                assert!(Arc::ptr_eq(&passed_slot, &slot_assert));
+                log.lock().unwrap().push((
+                    !r.supplier_config_json.is_empty(),
+                    !r.egress_spec_json.is_empty(),
+                ));
+                let next = queue.lock().unwrap().pop_front().expect("response queued");
+                async move { next }
+            },
+        )
+        .await;
+        let recorded = seen.lock().unwrap().clone();
+        (res, recorded)
+    }
+
+    #[tokio::test]
+    async fn slot_hash_tracking_pushes_full_once_and_reuses_per_slot() {
+        use crate::http2_upstream_client::PooledChannel;
+        use std::sync::Arc;
+
+        let (req, channel, claims, trace) = make_test_transparent_fixtures();
+        let adapter: Arc<str> = Arc::from("http_json");
+        let sup_json: Arc<str> = Arc::from(r#"{"supplier":1}"#);
+        let sup_hash: Arc<str> = Arc::from("sup-hash-1");
+        let eg_json_a: Arc<str> = Arc::from(r#"{"egress":"a"}"#);
+        let eg_hash_a: Arc<str> = Arc::from("eg-hash-a");
+        let eg_json_b: Arc<str> = Arc::from(r#"{"egress":"b"}"#);
+        let eg_hash_b: Arc<str> = Arc::from("eg-hash-b");
+
+        let spec_a = super::TransparentInvokeSpec {
+            req: &req,
+            channel: &channel,
+            claims: &claims,
+            trace_context: &trace,
+            request_id: "rid-1",
+            span_id: "span-1",
+            payload_json: "{}",
+            timeout_ms: 5_000,
+            attempt_order: 1,
+            adapter: &adapter,
+            supplier_json: &sup_json,
+            supplier_hash: &sup_hash,
+            egress_json: &eg_json_a,
+            egress_hash: &eg_hash_a,
+        };
+        let spec_b = super::TransparentInvokeSpec {
+            egress_json: &eg_json_b,
+            egress_hash: &eg_hash_b,
+            ..spec_a
+        };
+        let ok = || {
+            Ok(upstream_proto::InvokeResponse {
+                success: true,
+                payload_json: r#"{"ok":true}"#.into(),
+                ..Default::default()
+            })
+        };
+
+        let slot1 = Arc::new(PooledChannel::new_for_test("https://bypass:8888"));
+        let slot2 = Arc::new(PooledChannel::new_for_test("https://bypass:8888"));
+
+        // 1. Cold slot1 pushes both full JSONs and marks hashes.
+        let (r1, log1) = run_slot_invoke_probe(&spec_a, &slot1, vec![ok()]).await;
+        assert!(r1.is_ok());
+        assert_eq!(log1, vec![(true, true)]);
+        assert!(slot1.has_pushed_supplier_hash(&sup_hash));
+        assert!(slot1.has_pushed_egress_hash(&eg_hash_a));
+
+        // 2. Warm slot1 reuses both hashes (zero JSON).
+        let (r2, log2) = run_slot_invoke_probe(&spec_a, &slot1, vec![ok()]).await;
+        assert!(r2.is_ok());
+        assert_eq!(log2, vec![(false, false)]);
+
+        // 3. Same slot1, same supplier, different egress: only egress JSON is sent.
+        let (r3, log3) = run_slot_invoke_probe(&spec_b, &slot1, vec![ok()]).await;
+        assert!(r3.is_ok());
+        assert_eq!(log3, vec![(false, true)]);
+
+        // 4. Independent slot2 still tracks its own cold state.
+        let (r4, log4) = run_slot_invoke_probe(&spec_a, &slot2, vec![ok()]).await;
+        assert!(r4.is_ok());
+        assert_eq!(log4, vec![(true, true)]);
+    }
+
+    #[tokio::test]
+    async fn slot_hash_tracking_ignores_failures_and_recovers_on_cache_miss() {
+        use crate::http2_upstream_client::PooledChannel;
+        use std::sync::Arc;
+
+        let (req, channel, claims, trace) = make_test_transparent_fixtures();
+        let adapter: Arc<str> = Arc::from("http_json");
+        let sup_json: Arc<str> = Arc::from(r#"{"supplier":1}"#);
+        let sup_hash: Arc<str> = Arc::from("sup-hash-1");
+        let eg_json: Arc<str> = Arc::from(r#"{"egress":"a"}"#);
+        let eg_hash: Arc<str> = Arc::from("eg-hash-a");
+        let spec = super::TransparentInvokeSpec {
+            req: &req,
+            channel: &channel,
+            claims: &claims,
+            trace_context: &trace,
+            request_id: "rid-2",
+            span_id: "span-2",
+            payload_json: "{}",
+            timeout_ms: 5_000,
+            attempt_order: 1,
+            adapter: &adapter,
+            supplier_json: &sup_json,
+            supplier_hash: &sup_hash,
+            egress_json: &eg_json,
+            egress_hash: &eg_hash,
+        };
+        let ok_resp = upstream_proto::InvokeResponse {
+            success: true,
+            payload_json: r#"{"ok":true}"#.into(),
+            ..Default::default()
+        };
+
+        let slot = Arc::new(PooledChannel::new_for_test("https://bypass:8888"));
+
+        // SPEC_INVALID and transport Err must NOT mark hashes pushed.
+        let (err1, _) = run_slot_invoke_probe(
+            &spec,
+            &slot,
+            vec![Ok(upstream_proto::InvokeResponse {
+                success: false,
+                error: "SPEC_INVALID: bad spec".into(),
+                ..Default::default()
+            })],
+        )
+        .await;
+        assert!(err1.unwrap_err().contains("SPEC_INVALID"));
+        assert!(!slot.has_pushed_supplier_hash(&sup_hash));
+        assert!(!slot.has_pushed_egress_hash(&eg_hash));
+
+        let (err2, _) =
+            run_slot_invoke_probe(&spec, &slot, vec![Err("connection reset".into())]).await;
+        assert!(err2.unwrap_err().contains("connection reset"));
+        assert!(!slot.has_pushed_supplier_hash(&sup_hash));
+
+        // Pre-mark slot as warm, then trigger CONFIG_CACHE_MISS -> invalidates & retries in-place.
+        slot.mark_config_pushed(&sup_hash, &eg_hash);
+        let (recovered, log) = run_slot_invoke_probe(
+            &spec,
+            &slot,
+            vec![
+                Ok(upstream_proto::InvokeResponse {
+                    success: false,
+                    error: "CONFIG_CACHE_MISS: resend".into(),
+                    ..Default::default()
+                }),
+                Ok(ok_resp),
+            ],
+        )
+        .await;
+        assert!(recovered.is_ok());
+        assert_eq!(log, vec![(false, false), (true, true)]);
+        assert!(slot.has_pushed_supplier_hash(&sup_hash));
+        assert!(slot.has_pushed_egress_hash(&eg_hash));
     }
 }

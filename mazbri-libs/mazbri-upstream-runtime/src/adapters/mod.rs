@@ -10,7 +10,7 @@ mod jsonrpc;
 pub(crate) mod multipart;
 mod sign_form;
 mod soap_xml;
-mod ws_unary;
+pub(crate) mod ws_unary;
 
 use mazbri_core::{AdapterKind, AuthInvalidationSpec, ChannelEgressSpec, WRAP_METHOD_BIZ_CONTENT};
 use reqwest::Client;

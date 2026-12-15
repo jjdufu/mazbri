@@ -76,12 +76,25 @@ pub fn jwt_cache_key(cache_key: &str, spec: Option<&AuthJwtSpec>) -> Result<Stri
 }
 
 /// 以 `jwt_key`（见 [`jwt_cache_key`]）缓存签出的 JWT。
+#[cfg(test)]
 pub async fn sign_jwt(
     token_cache: &Arc<TokenCache>,
     jwt_key: &str,
     spec: Option<&AuthJwtSpec>,
     credentials: &HashMap<String, String>,
     now: DateTime<Utc>,
+) -> Result<String, ExecuteError> {
+    sign_jwt_with_lead(token_cache, jwt_key, spec, credentials, now, std::time::Duration::ZERO).await
+}
+
+/// 支持提前续签窗口的 JWT 签发与缓存（用于 `ws_unary` 预热保活）。
+pub async fn sign_jwt_with_lead(
+    token_cache: &Arc<TokenCache>,
+    jwt_key: &str,
+    spec: Option<&AuthJwtSpec>,
+    credentials: &HashMap<String, String>,
+    now: DateTime<Utc>,
+    preempt_lead: std::time::Duration,
 ) -> Result<String, ExecuteError> {
     let JwtParams {
         algo,
@@ -92,7 +105,7 @@ pub async fn sign_jwt(
     let raw_key = raw_signing_credential(algo, credentials)?;
     let now_c = now;
     token_cache
-        .get_token(jwt_key, || {
+        .get_token_timed_with_lead(jwt_key, preempt_lead, || {
             let raw_key = raw_key.to_string();
             async move {
                 let encoding_key =
@@ -107,6 +120,7 @@ pub async fn sign_jwt(
             }
         })
         .await
+        .map(|(token, _)| token)
         .map_err(ExecuteError::AuthTokenFailed)
 }
 

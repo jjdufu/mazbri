@@ -145,15 +145,18 @@ impl RuntimeOptions {
     }
 }
 
-fn effective_token_cache_key(input: &InvokeInput) -> String {
+fn effective_token_cache_key_parts(
+    override_key: Option<&str>,
+    supplier_id: &str,
+    channel_id: &str,
+    spec: &mazbri_core::ChannelEgressSpec,
+    credentials: &HashMap<String, String>,
+) -> String {
     use sha2::{Digest, Sha256};
 
-    let base = input
-        .cache_key
-        .clone()
-        .unwrap_or_else(|| token_cache_key(&input.supplier_id, &input.channel_id, &input.spec));
-    let mut cred_pairs: Vec<(&str, &str)> = input
-        .credentials
+    let base = override_key
+        .map_or_else(|| token_cache_key(supplier_id, channel_id, spec), str::to_string);
+    let mut cred_pairs: Vec<(&str, &str)> = credentials
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
@@ -166,7 +169,7 @@ fn effective_token_cache_key(input: &InvokeInput) -> String {
         hasher.update((v.len() as u64).to_be_bytes());
         hasher.update(v.as_bytes());
     }
-    if let Some(auth) = input.spec.auth.as_ref() {
+    if let Some(auth) = spec.auth.as_ref() {
         if let Some(kid) = auth.jwt.as_ref().and_then(|j| j.kid.as_deref()) {
             hasher.update(b":kid:");
             hasher.update((kid.len() as u64).to_be_bytes());
@@ -184,6 +187,25 @@ fn effective_token_cache_key(input: &InvokeInput) -> String {
     }
     let digest = hex::encode(hasher.finalize());
     format!("{base}:cred:{}", &digest[..32])
+}
+
+fn effective_token_cache_key(input: &InvokeInput) -> String {
+    effective_token_cache_key_parts(
+        input.cache_key.as_deref(),
+        &input.supplier_id,
+        &input.channel_id,
+        &input.spec,
+        &input.credentials,
+    )
+}
+
+const WS_WARMUP_TOKEN_PREEMPT_LEAD: Duration = Duration::from_secs(60);
+
+/// 单条渠道无副作用预热结果。
+#[derive(Debug, Clone, Default)]
+pub struct ChannelWarmupOutcome {
+    pub token_warmed: bool,
+    pub ws_connections_warmed: usize,
 }
 
 const MAX_CACHED_TLS_CLIENTS: usize = 128;
@@ -861,18 +883,108 @@ impl RuntimeEngine {
         Ok(base_url)
     }
 
-    fn resolve_attempt_clients(
+    /// 单渠道无副作用预热（严禁调用业务适配器）：
+    /// 1. 校验 egress 规格与 `base_url` / `token_url` 字面 SSRF；
+    /// 2. 经 `TokenCache` + `singleflight` 预热换票/JWT（对 `ws_unary` 提前续票以准备新 `PoolKey`）；
+    /// 3. 对 `ws_unary` 渠道按真实 `PoolKey` 预热/保活 WebSocket 连接池。
+    ///
+    /// # Errors
+    ///
+    /// 规格非法、SSRF 阻断、换票失败或首探 WS 握手失败时返回 [`ExecuteError`]。
+    pub async fn warm_channel(
         &self,
-        input: &InvokeInput,
+        config: Option<Arc<mazbri_core::SupplierConfig>>,
+        spec: Arc<mazbri_core::ChannelEgressSpec>,
+        credentials: &HashMap<String, String>,
+        supplier_id: &str,
+        channel_id: &str,
+        ws_connections: usize,
+    ) -> Result<ChannelWarmupOutcome, ExecuteError> {
+        mazbri_core::validate_egress_spec(&spec)
+            .map_err(|e| ExecuteError::SpecInvalid(e.to_string()))?;
+        let base_url = spec.base_url.trim();
+        self.ssrf
+            .validate_url_syntax_and_literal(base_url)
+            .map_err(ExecuteError::SsrfBlocked)?;
+        if let Some(token_url) = ticket_token_url_for_spec(&spec) {
+            self.ssrf
+                .validate_url_syntax_and_literal(token_url)
+                .map_err(|e| ExecuteError::SsrfBlocked(format!("token_url: {e}")))?;
+        }
+
+        let cache_key = effective_token_cache_key_parts(
+            None,
+            supplier_id,
+            channel_id,
+            &spec,
+            credentials,
+        );
+        let (auth_client, _adapter_client) =
+            self.resolve_clients_for_spec(config.as_deref(), &spec)?;
+        let is_ws = spec.adapter_kind() == Ok(mazbri_core::AdapterKind::WsUnary);
+        let applied = apply_auth(crate::auth::AuthApply {
+            client: &auth_client,
+            ssrf: &self.ssrf,
+            token_cache: &self.token_cache,
+            spec: &spec,
+            base_url,
+            credentials,
+            cache_key: &cache_key,
+            token_default_ttl: self.options.token_default_ttl,
+            request_id: "",
+            wire_clock: None,
+            preempt_refresh_lead: if is_ws {
+                WS_WARMUP_TOKEN_PREEMPT_LEAD
+            } else {
+                Duration::ZERO
+            },
+        })
+        .await?;
+
+        let mut outcome = ChannelWarmupOutcome {
+            token_warmed: applied.token.is_some(),
+            ws_connections_warmed: 0,
+        };
+        if is_ws {
+            let target = crate::adapters::ws_unary::build_ws_handshake_target(
+                base_url,
+                &spec,
+                config.as_deref(),
+                &applied,
+                &self.ssrf,
+            )?;
+            let default_ws = self.ws_pool.config().max_idle_per_key.clamp(1, 32) as usize;
+            let desired = if ws_connections > 0 {
+                ws_connections
+            } else {
+                default_ws
+            };
+            outcome.ws_connections_warmed = self
+                .ws_pool
+                .warm_connections(
+                    target.key,
+                    &target.url,
+                    &target.header_pairs,
+                    &self.ssrf,
+                    target.tls,
+                    desired,
+                )
+                .await?;
+        }
+        Ok(outcome)
+    }
+
+    fn resolve_clients_for_spec(
+        &self,
+        config: Option<&mazbri_core::SupplierConfig>,
+        spec: &mazbri_core::ChannelEgressSpec,
     ) -> Result<(Arc<reqwest::Client>, Arc<reqwest::Client>), ExecuteError> {
-        let supplier_tls = input
-            .config
-            .as_deref()
+        let supplier_tls = config
             .and_then(|c| c.tls.as_ref())
             .filter(|t| !t.is_empty());
-        let endpoint_tls = input.spec.tls.as_ref().filter(|t| !t.is_empty());
+        let endpoint_tls = spec.tls.as_ref().filter(|t| !t.is_empty());
         let effective_tls = endpoint_tls.or(supplier_tls);
-        let endpoint_declares_ticket = input.spec.auth.as_ref().is_some_and(|a| {
+        let endpoint_declares_ticket = spec.auth.as_ref().is_some_and(|a| {
             a.token_url.as_deref().is_some_and(|s| !s.trim().is_empty())
                 || a.token_path
                     .as_deref()
@@ -886,6 +998,13 @@ impl RuntimeEngine {
         let auth_client = self.resolve_http_client(auth_tls)?;
         let adapter_client = self.resolve_http_client(effective_tls)?;
         Ok((auth_client, adapter_client))
+    }
+
+    fn resolve_attempt_clients(
+        &self,
+        input: &InvokeInput,
+    ) -> Result<(Arc<reqwest::Client>, Arc<reqwest::Client>), ExecuteError> {
+        self.resolve_clients_for_spec(input.config.as_deref(), &input.spec)
     }
 
     async fn run_auth_stage(
@@ -925,6 +1044,7 @@ impl RuntimeEngine {
                 token_default_ttl: self.options.token_default_ttl,
                 request_id: &input.request_id,
                 wire_clock: Some(&trace.wire_clock),
+                preempt_refresh_lead: Duration::ZERO,
             })
             .await
             .map_err(|e| StageFail::new("auth", a_start, e))?;
@@ -1144,8 +1264,8 @@ fn finalize_adapter_outcome(
 }
 
 /// `token_url` of a ticket-style auth profile (must pass SSRF too).
-fn ticket_token_url(input: &InvokeInput) -> Option<&str> {
-    let auth = input.spec.auth.as_ref()?;
+fn ticket_token_url_for_spec(spec: &mazbri_core::ChannelEgressSpec) -> Option<&str> {
+    let auth = spec.auth.as_ref()?;
     if !auth
         .profile_kind()
         .is_ok_and(mazbri_core::AuthProfile::uses_ticket)
@@ -1156,6 +1276,10 @@ fn ticket_token_url(input: &InvokeInput) -> Option<&str> {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+fn ticket_token_url(input: &InvokeInput) -> Option<&str> {
+    ticket_token_url_for_spec(&input.spec)
 }
 
 /// `TransformPreview`: render the adapter wrap, no network.

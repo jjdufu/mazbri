@@ -24,19 +24,60 @@ fn generate_ws_corr_id() -> String {
     format!("mzc-{}", hex::encode(raw))
 }
 
-fn effective_ws_tls<'a>(ctx: &'a AdapterCtx<'_>) -> Option<&'a UpstreamTlsSpec> {
-    ctx.input
-        .spec
-        .tls
+fn effective_ws_tls<'a>(
+    spec: &'a mazbri_core::ChannelEgressSpec,
+    config: Option<&'a mazbri_core::SupplierConfig>,
+) -> Option<&'a UpstreamTlsSpec> {
+    spec.tls
         .as_ref()
         .filter(|t| !t.is_empty())
         .or_else(|| {
-            ctx.input
-                .config
-                .as_deref()
+            config
                 .and_then(|c| c.tls.as_ref())
                 .filter(|t| !t.is_empty())
         })
+}
+
+pub(crate) struct WsHandshakeTarget<'a> {
+    pub url: String,
+    pub header_pairs: Vec<(String, String)>,
+    pub tls: Option<&'a UpstreamTlsSpec>,
+    pub key: PoolKey,
+}
+
+/// 业务路径与预热路径共用的 `ws_unary` 握手目标与真实 `PoolKey` 构造器，
+/// 保证鉴权头、查询串与 TLS 指纹与 `WsPool::take_idle` 100% 精确一致。
+pub(crate) fn build_ws_handshake_target<'a>(
+    base_url: &str,
+    spec: &'a mazbri_core::ChannelEgressSpec,
+    config: Option<&'a mazbri_core::SupplierConfig>,
+    auth: &crate::auth::AppliedAuth,
+    ssrf: &crate::ssrf::SsrfChecker,
+) -> Result<WsHandshakeTarget<'a>, ExecuteError> {
+    let path = ws_path(spec);
+    let url = ws_url(base_url, spec, auth, ssrf, &path)?;
+    let tls = effective_ws_tls(spec, config);
+
+    // 稳定握手头：auth + spec.request；故意不注入 per-request correlation（帧 id 承担）。
+    let headers_map = super::merge_request_headers(auth, spec);
+    let query = super::merge_request_query(auth, spec);
+    let header_pairs: Vec<(String, String)> = headers_map.into_iter().collect();
+    let mut auth_fp = auth_fingerprint(&header_pairs, &query);
+    if let Some(tls_spec) = tls {
+        auth_fp.push(':');
+        auth_fp.push_str(&hex::encode(tls_spec.fingerprint_bytes()));
+    }
+    let key = PoolKey {
+        base_url: base_url.to_string(),
+        path,
+        auth_fp,
+    };
+    Ok(WsHandshakeTarget {
+        url,
+        header_pairs,
+        tls,
+        key,
+    })
 }
 
 pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError> {
@@ -45,24 +86,13 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
         .operation
         .as_deref()
         .ok_or_else(|| ExecuteError::SpecInvalid("ws_unary operation missing".into()))?;
-    let path = ws_path(ctx);
-    let url = ws_url(ctx, &path)?;
-    let tls = effective_ws_tls(ctx);
-
-    // 稳定握手头：auth + spec.request；故意不注入 per-request correlation（帧 id 承担）。
-    let headers_map = super::merge_request_headers(ctx.auth, spec);
-    let query = super::merge_request_query(ctx.auth, spec);
-    let header_pairs: Vec<(String, String)> = headers_map.into_iter().collect();
-    let mut auth_fp = auth_fingerprint(&header_pairs, &query);
-    if let Some(tls_spec) = tls {
-        auth_fp.push(':');
-        auth_fp.push_str(&hex::encode(tls_spec.fingerprint_bytes()));
-    }
-    let key = PoolKey {
-        base_url: ctx.base_url.to_string(),
-        path,
-        auth_fp,
-    };
+    let target = build_ws_handshake_target(
+        ctx.base_url,
+        spec,
+        ctx.input.config.as_deref(),
+        ctx.auth,
+        ctx.ssrf,
+    )?;
 
     let corr_id = generate_ws_corr_id();
     let mut frame = wrap_by_name(spec, &ctx.input.payload)?;
@@ -75,7 +105,16 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
         .map_err(|e| ExecuteError::SpecInvalid(format!("ws frame: {e}")))?;
 
     let wire_started = std::time::Instant::now();
-    let exchange_res = exchange(ctx, &key, &url, &header_pairs, tls, &corr_id, text).await;
+    let exchange_res = exchange(
+        ctx,
+        &target.key,
+        &target.url,
+        &target.header_pairs,
+        target.tls,
+        &corr_id,
+        text,
+    )
+    .await;
     let wire_duration = wire_started.elapsed();
     ctx.wire_clock.add(wire_duration);
     let json = match exchange_res? {
@@ -105,7 +144,7 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
                 message,
                 details: Some(json.clone()),
             }),
-            response: synthetic_response(&url, &json, wire_duration),
+            response: synthetic_response(&target.url, &json, wire_duration),
         });
     }
     let payload = json.get("data").cloned().unwrap_or(json.clone());
@@ -114,7 +153,7 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
         payload,
         raw_payload_json: None,
         biz_error: None,
-        response: synthetic_response(&url, &json, wire_duration),
+        response: synthetic_response(&target.url, &json, wire_duration),
     })
 }
 
@@ -395,8 +434,7 @@ fn is_disconnect(e: &tokio_tungstenite::tungstenite::Error) -> bool {
     )
 }
 
-fn ws_path(ctx: &AdapterCtx<'_>) -> String {
-    let spec = &ctx.input.spec;
+fn ws_path(spec: &mazbri_core::ChannelEgressSpec) -> String {
     spec.ws
         .as_ref()
         .and_then(|w| w.path.as_deref())
@@ -405,15 +443,21 @@ fn ws_path(ctx: &AdapterCtx<'_>) -> String {
         .to_string()
 }
 
-fn ws_url(ctx: &AdapterCtx<'_>, path: &str) -> Result<String, ExecuteError> {
-    let mut url = join_url(ctx.base_url, path);
+fn ws_url(
+    base_url: &str,
+    spec: &mazbri_core::ChannelEgressSpec,
+    auth: &crate::auth::AppliedAuth,
+    ssrf: &crate::ssrf::SsrfChecker,
+    path: &str,
+) -> Result<String, ExecuteError> {
+    let mut url = join_url(base_url, path);
     if url.starts_with("http://") {
         url = format!("ws://{}", url.trim_start_matches("http://"));
     } else if url.starts_with("https://") {
         url = format!("wss://{}", url.trim_start_matches("https://"));
     }
-    url = append_query(&url, &super::merge_request_query(ctx.auth, &ctx.input.spec));
-    if let Err(e) = ctx.ssrf.validate_url_syntax_and_literal(
+    url = append_query(&url, &super::merge_request_query(auth, spec));
+    if let Err(e) = ssrf.validate_url_syntax_and_literal(
         &url.replace("ws://", "http://")
             .replace("wss://", "https://"),
     ) {

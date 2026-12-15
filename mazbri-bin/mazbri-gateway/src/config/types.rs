@@ -175,3 +175,43 @@ fn default_cbpro_ext_endpoint() -> Option<ServiceEndpoint> {
 fn default_bypass_endpoint() -> Option<ServiceEndpoint> {
     None
 }
+
+fn default_bypass_warmup_enabled() -> bool {
+    true
+}
+
+fn default_bypass_warmup_interval_secs() -> u64 {
+    45
+}
+
+fn default_bypass_warmup_ws_connections() -> u32 {
+    32
+}
+
+fn default_bypass_warmup_timeout_ms() -> u64 {
+    15_000
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BypassWarmupConfig {
+    #[serde(default = "default_bypass_warmup_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_bypass_warmup_interval_secs")]
+    pub interval_secs: u64,
+    #[serde(default = "default_bypass_warmup_ws_connections")]
+    pub ws_connections_per_channel: u32,
+    #[serde(default = "default_bypass_warmup_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+impl Default for BypassWarmupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_bypass_warmup_enabled(),
+            interval_secs: default_bypass_warmup_interval_secs(),
+            ws_connections_per_channel: default_bypass_warmup_ws_connections(),
+            timeout_ms: default_bypass_warmup_timeout_ms(),
+        }
+    }
+}

@@ -243,9 +243,18 @@ pub fn spawn_route_hot_reload(
     route_engine: Arc<ArcSwap<GatewayRouteEngine>>,
     cfg: RouteReloadConfig,
     status: Arc<RouteReloadStatus>,
+    on_reload_notify: Option<tokio::sync::mpsc::Sender<()>>,
 ) {
     tokio::spawn(async move {
-        run_route_hot_reload_loop(db, listen_database, route_engine, cfg, status).await;
+        run_route_hot_reload_loop(
+            db,
+            listen_database,
+            route_engine,
+            cfg,
+            status,
+            on_reload_notify,
+        )
+        .await;
     });
 }
 
@@ -255,6 +264,7 @@ async fn run_route_hot_reload_loop(
     route_engine: Arc<ArcSwap<GatewayRouteEngine>>,
     cfg: RouteReloadConfig,
     status: Arc<RouteReloadStatus>,
+    on_reload_notify: Option<tokio::sync::mpsc::Sender<()>>,
 ) {
     let interval_secs = cfg.interval_secs.max(1);
     let max_backoff = cfg.max_backoff_secs.max(interval_secs);
@@ -323,6 +333,9 @@ async fn run_route_hot_reload_loop(
                     version,
                     "Route engine hot-reloaded successfully"
                 );
+                if let Some(ref tx) = on_reload_notify {
+                    let _ = tx.try_send(());
+                }
                 // 成功后复位为配置间隔
                 ticker = tokio::time::interval(Duration::from_secs(interval_secs));
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
