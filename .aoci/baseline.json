@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T21:41:22Z",
-  "updated_at": "2026-12-15T07:57:44Z",
+  "updated_at": "2026-12-15T08:08:26Z",
   "files": {
     ".agents/skills/mz-rt-pr/SKILL.md": {
       "role": "index",
@@ -29,9 +29,9 @@
     },
     ".github/workflows/ci.yml": {
       "role": "index",
-      "sha256": "a501f79ad05731a7d11d2ee8d1a0a2b08f9fd5b48af7ad8e1c3440021268e6b6",
-      "size": 22844,
-      "normalized_sha256": "a501f79ad05731a7d11d2ee8d1a0a2b08f9fd5b48af7ad8e1c3440021268e6b6"
+      "sha256": "f37982ed5b80d56fee374fe7349d171fba77ae4e7b51fb3031ba38a9873c03f3",
+      "size": 23040,
+      "normalized_sha256": "f37982ed5b80d56fee374fe7349d171fba77ae4e7b51fb3031ba38a9873c03f3"
     },
     ".github/workflows/release-please.yml": {
       "role": "index",
@@ -77,9 +77,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "1f987c7441da424b001dde87998405a1c8b9abe6b530c0eb3da678fe824899c6",
-      "size": 545564,
-      "normalized_sha256": "1f987c7441da424b001dde87998405a1c8b9abe6b530c0eb3da678fe824899c6"
+      "sha256": "aff348e5beefdd98640392bf4230da8ae878a2805750fd198be77232c88a7ac4",
+      "size": 545659,
+      "normalized_sha256": "aff348e5beefdd98640392bf4230da8ae878a2805750fd198be77232c88a7ac4"
     },
     "aoci.meta.txt": {
       "role": "index",
