@@ -984,8 +984,8 @@ export function CallMonitorPanel({
       {
         id: "status_code",
         header: t("operations.monitoring.columns.statusCode"),
-        width: 68,
-        maxWidth: 82,
+        width: 84,
+        maxWidth: 96,
         sortable: true,
         sortValue: (row) => row.status_code,
         textValue: (row) => (row.status_code ? String(row.status_code) : ""),
@@ -1001,8 +1001,8 @@ export function CallMonitorPanel({
           mode === "customer"
             ? t("operations.monitoring.columns.customerLatency")
             : t("operations.monitoring.columns.upstreamLatency"),
-        width: 88,
-        maxWidth: 104,
+        width: 98,
+        maxWidth: 112,
         align: "right",
         mono: true,
         sortable: true,
@@ -1027,8 +1027,8 @@ export function CallMonitorPanel({
         {
           id: "upstream_latency",
           header: t("operations.monitoring.columns.upstreamLatency"),
-          width: 88,
-          maxWidth: 104,
+          width: 98,
+          maxWidth: 112,
           align: "right",
           mono: true,
           sortable: true,
@@ -1044,8 +1044,8 @@ export function CallMonitorPanel({
         {
           id: "internal_latency",
           header: t("operations.monitoring.columns.internalLatency"),
-          width: 88,
-          maxWidth: 104,
+          width: 98,
+          maxWidth: 112,
           align: "right",
           mono: true,
           sortable: true,

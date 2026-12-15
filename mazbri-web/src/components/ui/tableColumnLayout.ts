@@ -97,6 +97,7 @@ export function computeAdaptiveColumnWidths(
 
   const isAnchor: boolean[] = [];
   const isFluid: boolean[] = [];
+  const headerMins: number[] = [];
   const mins: number[] = [];
   const maxs: number[] = [];
   const targets: number[] = [];
@@ -105,6 +106,7 @@ export function computeAdaptiveColumnWidths(
     const anchor = isAnchorColumn(spec.id);
     isAnchor.push(anchor);
     const headerMin = Math.ceil(spec.headerChars * 7.2 + cellPadding);
+    headerMins.push(headerMin);
 
     if (anchor) {
       isFluid.push(false);
@@ -118,7 +120,7 @@ export function computeAdaptiveColumnWidths(
       spec.width > 0
     ) {
       isFluid.push(false);
-      const base = Math.max(spec.width, spec.minWidth ?? 0);
+      const base = Math.max(spec.width, spec.minWidth ?? 0, headerMin);
       const cap =
         typeof spec.maxWidth === "number" && spec.maxWidth > 0
           ? Math.max(base, spec.maxWidth)
@@ -154,9 +156,10 @@ export function computeAdaptiveColumnWidths(
       : totalMin;
 
   // Mild narrow viewport (<=15% deficit): gently squeeze non-anchor columns down to safe floor
+  // without ever clipping column headers.
   if (safeContainer > 0 && safeContainer < totalMin && totalMin <= safeContainer * 1.15) {
     const floors = mins.map((m, idx) =>
-      isAnchor[idx] ? m : Math.max(68, Math.round(m * 0.84)),
+      isAnchor[idx] ? m : Math.max(68, headerMins[idx], Math.round(m * 0.84)),
     );
     const flexSlack = mins.map((m, idx) => Math.max(0, m - floors[idx]));
     const totalSlack = flexSlack.reduce((a, b) => a + b, 0);

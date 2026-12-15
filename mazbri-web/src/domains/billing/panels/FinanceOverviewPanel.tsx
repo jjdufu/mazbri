@@ -566,6 +566,7 @@ export function FinanceOverviewPanel({
               },
               {
                 id: "available_balance",
+                minWidth: 124,
                 header: (
                   <span className="inline-flex items-center justify-end gap-1">
                     <span>{t("ops.finance.available")}</span>

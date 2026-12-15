@@ -699,7 +699,7 @@ export function TraceDetailPage() {
       {
         id: "target",
         header: t("ops.calls.stages.columns.source"),
-        minWidth: 92,
+        minWidth: 84,
         accessorKey: "target",
       },
       {
@@ -730,7 +730,7 @@ export function TraceDetailPage() {
       {
         id: "channel_code",
         header: `${t("ops.calls.stages.columns.channel")} / ${t("ops.calls.stages.columns.supplier")}`,
-        minWidth: 132,
+        minWidth: 124,
         textValue: (r) =>
           [r.channel_code, r.supplier_code].filter(Boolean).join(" "),
         cell: (r) => (
@@ -751,8 +751,8 @@ export function TraceDetailPage() {
       {
         id: "status_code",
         header: t("ops.calls.stages.columns.status"),
-        width: 72,
-        maxWidth: 84,
+        width: 80,
+        maxWidth: 92,
         align: "right",
         mono: true,
         accessorKey: "status_code",
@@ -760,8 +760,8 @@ export function TraceDetailPage() {
       {
         id: "duration_us",
         header: t("ops.calls.stages.columns.duration"),
-        width: 92,
-        maxWidth: 108,
+        width: 100,
+        maxWidth: 116,
         align: "right",
         mono: true,
         sortable: true,
@@ -771,8 +771,8 @@ export function TraceDetailPage() {
       {
         id: "upstream_service_time_us",
         header: t("ops.traces.detail.upstreamDuration"),
-        width: 104,
-        maxWidth: 120,
+        width: 128,
+        maxWidth: 144,
         align: "right",
         mono: true,
         sortable: true,
@@ -786,8 +786,8 @@ export function TraceDetailPage() {
       {
         id: "internal_us",
         header: t("ops.traces.detail.platformDuration"),
-        width: 104,
-        maxWidth: 120,
+        width: 128,
+        maxWidth: 144,
         align: "right",
         mono: true,
         sortable: true,
@@ -815,7 +815,7 @@ export function TraceDetailPage() {
       {
         id: "error_code",
         header: t("ops.calls.stages.columns.errorCode"),
-        minWidth: 96,
+        minWidth: 88,
         accessorKey: "error_code",
       },
     ],
