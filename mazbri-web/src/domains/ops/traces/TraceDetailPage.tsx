@@ -692,19 +692,20 @@ export function TraceDetailPage() {
         id: "timestamp",
         header: t("ops.calls.stages.columns.time"),
         width: 150,
+        maxWidth: 170,
         mono: true,
         cell: (r) => formatDateTime(r.timestamp),
       },
       {
         id: "target",
         header: t("ops.calls.stages.columns.source"),
-        minWidth: 96,
+        minWidth: 92,
         accessorKey: "target",
       },
       {
         id: "request_id",
         header: t("ops.traces.columns.requestId"),
-        minWidth: 156,
+        minWidth: 108,
         cell: (r) => (
           <CopyableText
             value={r.request_id}
@@ -727,7 +728,7 @@ export function TraceDetailPage() {
       {
         id: "channel_code",
         header: `${t("ops.calls.stages.columns.channel")} / ${t("ops.calls.stages.columns.supplier")}`,
-        minWidth: 140,
+        minWidth: 132,
         textValue: (r) =>
           [r.channel_code, r.supplier_code].filter(Boolean).join(" "),
         cell: (r) => (
@@ -749,6 +750,7 @@ export function TraceDetailPage() {
         id: "status_code",
         header: t("ops.calls.stages.columns.status"),
         width: 72,
+        maxWidth: 84,
         align: "right",
         mono: true,
         accessorKey: "status_code",
@@ -756,32 +758,54 @@ export function TraceDetailPage() {
       {
         id: "duration_us",
         header: t("ops.calls.stages.columns.duration"),
-        width: 96,
+        width: 92,
+        maxWidth: 108,
         align: "right",
         mono: true,
+        sortable: true,
+        sortValue: (r) => r.duration_us,
         cell: (r) => formatUsAsMs(r.duration_us),
       },
       {
         id: "upstream_service_time_us",
-        header: `${t("ops.traces.detail.upstreamDuration")} / ${t("ops.traces.detail.platformDuration")}`,
-        width: 148,
+        header: t("ops.traces.detail.upstreamDuration"),
+        width: 104,
+        maxWidth: 120,
         align: "right",
         mono: true,
+        sortable: true,
+        sortValue: (r) => r.upstream_service_time_us,
+        cell: (r) => (
+          <span className="whitespace-nowrap">
+            {formatUsAsMs(r.upstream_service_time_us)}
+          </span>
+        ),
+      },
+      {
+        id: "internal_us",
+        header: t("ops.traces.detail.platformDuration"),
+        width: 104,
+        maxWidth: 120,
+        align: "right",
+        mono: true,
+        sortable: true,
+        sortValue: (r) => r.internal_us,
         cell: (r) => {
-          const up = formatUsAsMs(r.upstream_service_time_us);
           const inner = formatUsAsMs(r.internal_us);
           const dep =
             r.dependency_wait_us !== undefined
               ? formatUsAsMs(r.dependency_wait_us)
-              : "—";
+              : null;
           return (
             <span
-              className="whitespace-nowrap text-muted-foreground"
-              title={`${t("ops.traces.detail.upstreamDuration")}: ${up} · ${t("ops.traces.detail.platformDuration")}: ${inner} · ${t("ops.traces.detail.dependencyDuration")}: ${dep}`}
+              className="whitespace-nowrap"
+              title={
+                dep
+                  ? `${t("ops.traces.detail.platformDuration")}: ${inner} · ${t("ops.traces.detail.dependencyDuration")}: ${dep}`
+                  : undefined
+              }
             >
-              <span className="text-foreground">{up}</span>
-              <span className="mx-1 opacity-50">/</span>
-              <span>{inner}</span>
+              {inner}
             </span>
           );
         },
@@ -789,7 +813,7 @@ export function TraceDetailPage() {
       {
         id: "error_code",
         header: t("ops.calls.stages.columns.errorCode"),
-        minWidth: 104,
+        minWidth: 96,
         accessorKey: "error_code",
       },
     ],

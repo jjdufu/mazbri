@@ -22,6 +22,7 @@ export interface AdaptiveLayoutResult {
 
 const ANCHOR_COLUMN_IDS = new Set([
   "__select__",
+  "__expand__",
   "operations",
   "actions",
   "operation",
