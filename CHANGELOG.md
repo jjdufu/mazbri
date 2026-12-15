@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.27](https://github.com/jjdufu/mazbri/compare/v0.7.26...v0.7.27) (2026-12-15)
+
+
+### Bug Fixes
+
+* **deps:** 升级 ecdsa 至 0.17.1 修复 RUSTSEC-2026-0675 漏洞 ([4171e18](https://github.com/jjdufu/mazbri/commit/4171e186d424233234fbf86d6145c363e6eb511c))
+
+
+### Performance Improvements
+
+* **auth,gateway,bypass:** 优化 /auth/token 换票热路径与制品缓存，补齐 HMAC 凭证预热及条件连接驱逐 ([1ca2fe6](https://github.com/jjdufu/mazbri/commit/1ca2fe67a9e53ad09adece2ea1b4f85093ae13fe))
+
 ## [0.7.26](https://github.com/jjdufu/mazbri/compare/v0.7.25...v0.7.26) (2026-12-14)
 
 
