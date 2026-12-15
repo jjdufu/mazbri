@@ -279,6 +279,90 @@ pub fn derive_transport_mac_key(
     Ok(out)
 }
 
+/// 绑定单一租户主密钥的双向预派生传输子密钥（`Zeroizing` 内存安全擦除）。
+///
+/// 因 `HKDF-SHA256` 展开长度不超过 32 字节且 `info` 仅绑定 `(tenant_id, direction, enc|mac)`，
+/// 预派生 32 字节 `enc` / `mac` 根输出后，各数据算法直接切片取前 `data_key_len(data_alg)` 字节，
+/// 请求热路径零锁、零堆分配、零重复 HKDF 计算。
+pub struct TransportKeyMaterial {
+    c2g_enc: Zeroizing<[u8; TENANT_SECRET_KEY_BYTES]>,
+    g2c_enc: Zeroizing<[u8; TENANT_SECRET_KEY_BYTES]>,
+    c2g_mac: Zeroizing<[u8; TENANT_SECRET_KEY_BYTES]>,
+    g2c_mac: Zeroizing<[u8; TENANT_SECRET_KEY_BYTES]>,
+}
+
+impl core::fmt::Debug for TransportKeyMaterial {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TransportKeyMaterial")
+            .finish_non_exhaustive()
+    }
+}
+
+impl TransportKeyMaterial {
+    /// 从 32 字节租户主密钥一次性派生 `c2g` / `g2c` 双向加密与 MAC 子密钥。
+    ///
+    /// # Errors
+    ///
+    /// 主密钥非 32 字节或租户标识为空时返回错误。
+    pub fn derive(master_key: &[u8], tenant_id: &str) -> Result<Self, TransportCryptoError> {
+        if master_key.len() != TENANT_SECRET_KEY_BYTES {
+            return Err(TransportCryptoError::InvalidKeyLength);
+        }
+        if tenant_id.trim().is_empty() {
+            return Err(TransportCryptoError::InvalidProfile(
+                "tenant_id must not be empty".to_owned(),
+            ));
+        }
+        let hk = Hkdf::<Sha256>::new(Some(tenant_id.as_bytes()), master_key);
+        let expand_32 = |direction: EnvelopeDirection,
+                         purpose: &str|
+         -> Result<Zeroizing<[u8; TENANT_SECRET_KEY_BYTES]>, TransportCryptoError> {
+            let info = format!(
+                "mazbri-transport-v1|{tenant_id}|{}|{purpose}",
+                direction.as_str()
+            );
+            let mut out = Zeroizing::new([0u8; TENANT_SECRET_KEY_BYTES]);
+            hk.expand(info.as_bytes(), out.as_mut_slice())
+                .map_err(|_| TransportCryptoError::InvalidKeyLength)?;
+            Ok(out)
+        };
+        Ok(Self {
+            c2g_enc: expand_32(EnvelopeDirection::ClientToGateway, "enc")?,
+            g2c_enc: expand_32(EnvelopeDirection::GatewayToClient, "enc")?,
+            c2g_mac: expand_32(EnvelopeDirection::ClientToGateway, "mac")?,
+            g2c_mac: expand_32(EnvelopeDirection::GatewayToClient, "mac")?,
+        })
+    }
+
+    /// 按方向与数据算法借用预派生加密子密钥切片。
+    ///
+    /// # Errors
+    ///
+    /// 非已实现传输数据算法时返回 [`TransportCryptoError::UnsupportedAlgorithm`]。
+    pub fn enc_key(
+        &self,
+        direction: EnvelopeDirection,
+        data_alg: AlgorithmId,
+    ) -> Result<&[u8], TransportCryptoError> {
+        let key_len = data_key_len(data_alg)?;
+        let full = match direction {
+            EnvelopeDirection::ClientToGateway => self.c2g_enc.as_slice(),
+            EnvelopeDirection::GatewayToClient => self.g2c_enc.as_slice(),
+        };
+        full.get(..key_len)
+            .ok_or(TransportCryptoError::InvalidKeyLength)
+    }
+
+    /// 按方向借用预派生 32 字节 MAC 子密钥切片。
+    #[must_use]
+    pub fn mac_key(&self, direction: EnvelopeDirection) -> &[u8] {
+        match direction {
+            EnvelopeDirection::ClientToGateway => self.c2g_mac.as_slice(),
+            EnvelopeDirection::GatewayToClient => self.g2c_mac.as_slice(),
+        }
+    }
+}
+
 /// 数据算法所需 IV / nonce 长度。
 ///
 /// # Errors
@@ -618,6 +702,129 @@ pub fn seal_envelope(
     seal_envelope_deterministic(params, random_bytes, generate_nonce_base64url())
 }
 
+/// [`seal_envelope_with_keys`] 入参（调用方已完成 `profile.validate(registry)` 与子密钥预派生）。
+#[derive(Debug, Clone, Copy)]
+pub struct SealEnvelopeWithKeysParams<'a> {
+    /// 已校验的租户传输 Profile。
+    pub profile: &'a TenantTransportProfile,
+    /// 生效的数据算法。
+    pub data_alg: AlgorithmId,
+    /// 生效的外挂 MAC 算法（若有）。
+    pub mac_alg: Option<AlgorithmId>,
+    /// 算法注册表。
+    pub registry: &'a AlgorithmRegistry,
+    /// 已按 `(master_key, tenant_id, direction, data_alg)` 派生的加密子密钥。
+    pub enc_key: &'a [u8],
+    /// 已按 `(master_key, tenant_id, direction)` 派生的 MAC 子密钥（`mac_alg.is_some()` 时必填）。
+    pub mac_key: Option<&'a [u8]>,
+    /// 传输方向（`c2g` 或 `g2c`）。
+    pub direction: EnvelopeDirection,
+    /// 租户 id。
+    pub tenant_id: &'a str,
+    /// HTTP 路径。
+    pub http_path: &'a str,
+    /// 明文载荷。
+    pub plaintext: &'a [u8],
+    /// Unix 秒时间戳。
+    pub timestamp: i64,
+}
+
+/// [`open_envelope_with_keys`] 入参（调用方已完成 `profile.validate(registry)` 与子密钥预派生）。
+#[derive(Debug, Clone, Copy)]
+pub struct OpenEnvelopeWithKeysParams<'a> {
+    /// 已校验的租户传输 Profile。
+    pub profile: &'a TenantTransportProfile,
+    /// 生效的数据算法。
+    pub data_alg: AlgorithmId,
+    /// 生效的外挂 MAC 算法（若有）。
+    pub mac_alg: Option<AlgorithmId>,
+    /// 算法注册表。
+    pub registry: &'a AlgorithmRegistry,
+    /// 已按 `(master_key, tenant_id, direction, data_alg)` 派生的加密子密钥。
+    pub enc_key: &'a [u8],
+    /// 已按 `(master_key, tenant_id, direction)` 派生的 MAC 子密钥（`mac_alg.is_some()` 时必填）。
+    pub mac_key: Option<&'a [u8]>,
+    /// 传输方向（`c2g` 或 `g2c`）。
+    pub direction: EnvelopeDirection,
+    /// 租户 id。
+    pub tenant_id: &'a str,
+    /// HTTP 路径。
+    pub http_path: &'a str,
+    /// 待打开的传输信封。
+    pub envelope: &'a TransportEnvelope,
+}
+
+/// 使用已校验 Profile 与预派生子密钥密封传输信封（热路径零重复校验与 HKDF）。
+///
+/// # Errors
+///
+/// 模式不允许、密钥长度不匹配或加密/签名失败时返回错误。
+pub fn seal_envelope_with_keys(
+    params: SealEnvelopeWithKeysParams<'_>,
+) -> Result<TransportEnvelope, TransportCryptoError> {
+    seal_envelope_with_keys_deterministic(params, random_bytes, generate_nonce_base64url())
+}
+
+fn seal_envelope_with_keys_deterministic(
+    params: SealEnvelopeWithKeysParams<'_>,
+    make_iv: impl FnOnce(usize) -> Vec<u8>,
+    nonce: String,
+) -> Result<TransportEnvelope, TransportCryptoError> {
+    let SealEnvelopeWithKeysParams {
+        profile,
+        data_alg,
+        mac_alg,
+        registry,
+        enc_key,
+        mac_key,
+        direction,
+        tenant_id,
+        http_path,
+        plaintext,
+        timestamp,
+    } = params;
+    if matches!(profile.mode, TransportMode::None) {
+        return Err(TransportCryptoError::InvalidProfile(
+            "mode=none cannot seal".to_owned(),
+        ));
+    }
+    if enc_key.len() != data_key_len(data_alg)? {
+        return Err(TransportCryptoError::InvalidKeyLength);
+    }
+    let cipher = TransportCipher::for_profile(registry, profile);
+    let iv = make_iv(iv_len_for(data_alg)?);
+    let iv_b64 = STANDARD.encode(&iv);
+    let aad = canonical_envelope_aad(EnvelopeHeaderRef {
+        direction,
+        tenant_id,
+        http_path,
+        data_alg: data_alg.as_str(),
+        mac_alg: mac_alg.map(AlgorithmId::as_str),
+        timestamp,
+        nonce: &nonce,
+        iv_b64: &iv_b64,
+    });
+    let parts = encrypt_with_alg_iv(cipher, data_alg, enc_key, &iv, plaintext, aad.as_bytes())?;
+    let mut envelope = TransportEnvelope {
+        encrypted: true,
+        data_alg: data_alg.as_str().to_owned(),
+        mac_alg: mac_alg.map(|id| id.as_str().to_owned()),
+        timestamp,
+        nonce,
+        iv: parts.iv,
+        ciphertext: parts.ciphertext,
+        tag: parts.tag,
+        signature: String::new(),
+    };
+
+    if let Some(mac_id) = mac_alg {
+        let mac_key = mac_key.ok_or(TransportCryptoError::InvalidKeyLength)?;
+        let payload = canonical_signature_payload(&envelope, direction, tenant_id, http_path);
+        envelope.signature = sign_payload(cipher, mac_id, mac_key, &payload)?;
+    }
+    Ok(envelope)
+}
+
 /// 指定 IV 生成器与固定 `nonce` 的密封实现（供协议测试向量复现使用）。
 ///
 /// # Errors
@@ -658,38 +865,107 @@ pub fn seal_envelope_deterministic(
     }
 
     let enc_key = derive_transport_enc_key(master_key, tenant_id, direction, data_alg)?;
+    let mac_key = if mac_alg.is_some() {
+        Some(derive_transport_mac_key(master_key, tenant_id, direction)?)
+    } else {
+        None
+    };
+    seal_envelope_with_keys_deterministic(
+        SealEnvelopeWithKeysParams {
+            profile,
+            data_alg,
+            mac_alg,
+            registry,
+            enc_key: enc_key.as_slice(),
+            mac_key: mac_key.as_ref().map(|k| k.as_slice()),
+            direction,
+            tenant_id,
+            http_path,
+            plaintext,
+            timestamp,
+        },
+        make_iv,
+        nonce,
+    )
+}
+
+/// 使用已校验 Profile 与预派生子密钥打开传输信封（热路径零重复 Profile 校验与 HKDF）。
+///
+/// # Errors
+///
+/// 算法不一致、方向不匹配、签名失败或解密失败时返回错误。
+pub fn open_envelope_with_keys(
+    params: OpenEnvelopeWithKeysParams<'_>,
+) -> Result<Vec<u8>, TransportCryptoError> {
+    let OpenEnvelopeWithKeysParams {
+        profile,
+        data_alg,
+        mac_alg,
+        registry,
+        enc_key,
+        mac_key,
+        direction,
+        tenant_id,
+        http_path,
+        envelope,
+    } = params;
+    if !envelope.encrypted {
+        return Err(TransportCryptoError::UnsupportedAlgorithm);
+    }
+    if envelope.data_alg != data_alg.as_str() {
+        let env_alg = parse_algorithm_id(&envelope.data_alg)?;
+        let _ = registry.get(env_alg)?;
+        assert_not_legacy_or_allowed(env_alg, profile.allow_insecure)?;
+        return Err(TransportCryptoError::InvalidProfile(format!(
+            "envelope data_alg {env_alg} != profile {data_alg}"
+        )));
+    }
+    if envelope.mac_alg.as_deref() != mac_alg.map(AlgorithmId::as_str) {
+        let env_mac = match envelope.mac_alg.as_deref() {
+            Some(raw) => {
+                let mac = parse_algorithm_id(raw)?;
+                let _ = registry.get(mac)?;
+                assert_not_legacy_or_allowed(mac, profile.allow_insecure)?;
+                Some(mac)
+            }
+            None => None,
+        };
+        return Err(TransportCryptoError::InvalidProfile(format!(
+            "envelope mac_alg {env_mac:?} != profile {mac_alg:?}"
+        )));
+    }
     let cipher = TransportCipher::for_profile(registry, profile);
-    let iv = make_iv(iv_len_for(data_alg)?);
-    let iv_b64 = STANDARD.encode(&iv);
+    if let Some(mac_id) = mac_alg {
+        let mac_key = mac_key.ok_or(TransportCryptoError::InvalidKeyLength)?;
+        let payload = canonical_signature_payload(envelope, direction, tenant_id, http_path);
+        verify_payload_signature(cipher, mac_id, mac_key, &payload, &envelope.signature)?;
+    } else if !envelope.signature.is_empty() {
+        return Err(TransportCryptoError::InvalidProfile(
+            "signature present without mac_alg".to_owned(),
+        ));
+    }
+    if enc_key.len() != data_key_len(data_alg)? {
+        return Err(TransportCryptoError::InvalidKeyLength);
+    }
     let aad = canonical_envelope_aad(EnvelopeHeaderRef {
         direction,
         tenant_id,
         http_path,
-        data_alg: data_alg.as_str(),
-        mac_alg: mac_alg.map(AlgorithmId::as_str),
-        timestamp,
-        nonce: &nonce,
-        iv_b64: &iv_b64,
+        data_alg: &envelope.data_alg,
+        mac_alg: envelope.mac_alg.as_deref(),
+        timestamp: envelope.timestamp,
+        nonce: &envelope.nonce,
+        iv_b64: &envelope.iv,
     });
-    let parts = encrypt_with_alg_iv(cipher, data_alg, &enc_key, &iv, plaintext, aad.as_bytes())?;
-    let mut envelope = TransportEnvelope {
-        encrypted: true,
-        data_alg: data_alg.as_str().to_owned(),
-        mac_alg: mac_alg.map(|id| id.as_str().to_owned()),
-        timestamp,
-        nonce,
-        iv: parts.iv,
-        ciphertext: parts.ciphertext,
-        tag: parts.tag,
-        signature: String::new(),
-    };
-
-    if let Some(mac_id) = mac_alg {
-        let mac_key = derive_transport_mac_key(master_key, tenant_id, direction)?;
-        let payload = canonical_signature_payload(&envelope, direction, tenant_id, http_path);
-        envelope.signature = sign_payload(cipher, mac_id, mac_key.as_slice(), &payload)?;
-    }
-    Ok(envelope)
+    decrypt_with_alg(
+        cipher,
+        data_alg,
+        enc_key,
+        &envelope.iv,
+        &envelope.ciphertext,
+        &envelope.tag,
+        aad.as_bytes(),
+    )
 }
 
 /// 按 Profile 与期望方向打开传输信封。
@@ -707,44 +983,33 @@ pub fn open_envelope(
     envelope: &TransportEnvelope,
 ) -> Result<Vec<u8>, TransportCryptoError> {
     validate_transport_algorithms(envelope, profile, registry)?;
-    let cipher = TransportCipher::for_profile(registry, profile);
-    let data_alg = parse_algorithm_id(&envelope.data_alg)?;
-    if let Some(mac_raw) = envelope.mac_alg.as_deref() {
-        let mac_id = parse_algorithm_id(mac_raw)?;
-        let mac_key = derive_transport_mac_key(master_key, tenant_id, direction)?;
-        let payload = canonical_signature_payload(envelope, direction, tenant_id, http_path);
-        verify_payload_signature(
-            cipher,
-            mac_id,
-            mac_key.as_slice(),
-            &payload,
-            &envelope.signature,
-        )?;
-    } else if !envelope.signature.is_empty() {
+    let (data_alg, mac_alg) = profile.effective_algs()?;
+    let data_alg = data_alg.ok_or_else(|| {
+        TransportCryptoError::InvalidProfile("profile has no data_alg".to_owned())
+    })?;
+    if mac_alg.is_none() && !envelope.signature.is_empty() {
         return Err(TransportCryptoError::InvalidProfile(
             "signature present without mac_alg".to_owned(),
         ));
     }
+    let mac_key = if mac_alg.is_some() {
+        Some(derive_transport_mac_key(master_key, tenant_id, direction)?)
+    } else {
+        None
+    };
     let enc_key = derive_transport_enc_key(master_key, tenant_id, direction, data_alg)?;
-    let aad = canonical_envelope_aad(EnvelopeHeaderRef {
+    open_envelope_with_keys(OpenEnvelopeWithKeysParams {
+        profile,
+        data_alg,
+        mac_alg,
+        registry,
+        enc_key: enc_key.as_slice(),
+        mac_key: mac_key.as_ref().map(|k| k.as_slice()),
         direction,
         tenant_id,
         http_path,
-        data_alg: &envelope.data_alg,
-        mac_alg: envelope.mac_alg.as_deref(),
-        timestamp: envelope.timestamp,
-        nonce: &envelope.nonce,
-        iv_b64: &envelope.iv,
-    });
-    decrypt_with_alg(
-        cipher,
-        data_alg,
-        &enc_key,
-        &envelope.iv,
-        &envelope.ciphertext,
-        &envelope.tag,
-        aad.as_bytes(),
-    )
+        envelope,
+    })
 }
 
 /// 解析默认套件的数据算法 id。
@@ -1167,5 +1432,108 @@ mod tests {
     fn default_suite_resolves_aes_256_gcm() {
         assert_eq!(default_data_alg(), AlgorithmId::Aes256Gcm);
         assert_eq!(default_suite(), SUITE_AES_256_GCM);
+    }
+
+    #[test]
+    fn transport_key_material_matches_hkdf_for_all_algorithms_and_roundtrips_with_legacy_api() {
+        let master_key = [0x6du8; 32];
+        let tenant_id = "11111111-1111-1111-1111-111111111111";
+        let material = TransportKeyMaterial::derive(&master_key, tenant_id).expect("derive");
+
+        let transport_algs = [
+            AlgorithmId::Aes128Gcm,
+            AlgorithmId::Aes192Gcm,
+            AlgorithmId::Aes256Gcm,
+            AlgorithmId::Chacha20Poly1305,
+            AlgorithmId::Aes128Cbc,
+            AlgorithmId::Aes256Cbc,
+            AlgorithmId::Aes128Ctr,
+            AlgorithmId::Aes256Ctr,
+            AlgorithmId::Aes128Cfb,
+            AlgorithmId::Aes256Cfb,
+            AlgorithmId::Sm4CbcPkcs7,
+            AlgorithmId::Sm4Ctr,
+            AlgorithmId::Aes128Ecb,
+            AlgorithmId::Aes256Ecb,
+            AlgorithmId::Sm4EcbPkcs7,
+            AlgorithmId::DesCbcPkcs5,
+        ];
+        for dir in [
+            EnvelopeDirection::ClientToGateway,
+            EnvelopeDirection::GatewayToClient,
+        ] {
+            let expected_mac =
+                derive_transport_mac_key(&master_key, tenant_id, dir).expect("derive mac");
+            assert_eq!(material.mac_key(dir), expected_mac.as_slice());
+            for alg in transport_algs {
+                let expected_enc =
+                    derive_transport_enc_key(&master_key, tenant_id, dir, alg).expect("derive enc");
+                assert_eq!(
+                    material.enc_key(dir, alg).expect("enc slice"),
+                    expected_enc.as_slice()
+                );
+            }
+        }
+
+        // Cross-check seal_envelope_with_keys <-> open_envelope and seal_envelope <-> open_envelope_with_keys.
+        let reg = registry();
+        let profile = custom_profile(AlgorithmId::Aes256Cbc, AlgorithmId::HmacSha256, false);
+        profile.validate(&reg).expect("valid profile");
+        let plaintext = br#"{"fast":"path"}"#;
+        let sealed_fast = seal_envelope_with_keys(SealEnvelopeWithKeysParams {
+            profile: &profile,
+            data_alg: AlgorithmId::Aes256Cbc,
+            mac_alg: Some(AlgorithmId::HmacSha256),
+            registry: &reg,
+            enc_key: material
+                .enc_key(EnvelopeDirection::GatewayToClient, AlgorithmId::Aes256Cbc)
+                .unwrap(),
+            mac_key: Some(material.mac_key(EnvelopeDirection::GatewayToClient)),
+            direction: EnvelopeDirection::GatewayToClient,
+            tenant_id,
+            http_path: "/api/v1/gateway",
+            plaintext,
+            timestamp: 1_710_000_001,
+        })
+        .expect("seal fast");
+        let opened_std = open_envelope(
+            &profile,
+            &reg,
+            &master_key,
+            EnvelopeDirection::GatewayToClient,
+            tenant_id,
+            "/api/v1/gateway",
+            &sealed_fast,
+        )
+        .expect("open std");
+        assert_eq!(opened_std, plaintext);
+
+        let sealed_std = seal_envelope(SealEnvelopeParams {
+            profile: &profile,
+            registry: &reg,
+            master_key: &master_key,
+            direction: EnvelopeDirection::ClientToGateway,
+            tenant_id,
+            http_path: "/api/v1/gateway",
+            plaintext,
+            timestamp: 1_710_000_002,
+        })
+        .expect("seal std");
+        let opened_fast = open_envelope_with_keys(OpenEnvelopeWithKeysParams {
+            profile: &profile,
+            data_alg: AlgorithmId::Aes256Cbc,
+            mac_alg: Some(AlgorithmId::HmacSha256),
+            registry: &reg,
+            enc_key: material
+                .enc_key(EnvelopeDirection::ClientToGateway, AlgorithmId::Aes256Cbc)
+                .unwrap(),
+            mac_key: Some(material.mac_key(EnvelopeDirection::ClientToGateway)),
+            direction: EnvelopeDirection::ClientToGateway,
+            tenant_id,
+            http_path: "/api/v1/gateway",
+            envelope: &sealed_std,
+        })
+        .expect("open fast");
+        assert_eq!(opened_fast, plaintext);
     }
 }

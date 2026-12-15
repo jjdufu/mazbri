@@ -4,7 +4,6 @@ use anyhow::{Context, Result, bail};
 use sqlx::PgPool;
 use sqlx::pool::PoolConnectionMetadata;
 use sqlx::postgres::{PgConnectOptions, PgListener, PgPoolOptions, PgSslMode};
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
@@ -132,7 +131,7 @@ pub async fn connect_listener(
     let options = options.application_name(&listen_name);
     let failure = connect_failure_context(&options, config);
 
-    let pool = attach_pg_dep_metrics(PgPoolOptions::new())
+    let pool = PgPoolOptions::new()
         .max_connections(1)
         .min_connections(0)
         .max_lifetime(None)
@@ -149,11 +148,6 @@ pub async fn connect_listener(
     Ok(listener)
 }
 
-fn pg_hold_starts() -> &'static Mutex<HashMap<u128, Instant>> {
-    static HOLDS: OnceLock<Mutex<HashMap<u128, Instant>>> = OnceLock::new();
-    HOLDS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 fn pg_epoch() -> Instant {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     *EPOCH.get_or_init(Instant::now)
@@ -163,57 +157,118 @@ fn pg_epoch() -> Instant {
 ///
 /// sqlx moves `PgConnection` between idle/live slots, so pointer identity is not
 /// stable. Reconstructing `created_at` from `PoolConnectionMetadata::age` is.
-fn pg_conn_created_key(meta: &PoolConnectionMetadata) -> u128 {
+fn pg_conn_created_key_at(now: Instant, age: Duration) -> u128 {
     let epoch = pg_epoch();
-    Instant::now()
-        .checked_sub(meta.age)
+    now.checked_sub(age)
         .unwrap_or(epoch)
         .saturating_duration_since(epoch)
         .as_nanos()
 }
 
-fn pg_hold_insert(meta: &PoolConnectionMetadata) {
-    let key = pg_conn_created_key(meta);
-    if let Ok(mut map) = pg_hold_starts().lock() {
-        map.insert(key, Instant::now());
-    }
-}
-
-/// `Instant::now()` used inside sqlx for `age` and here can differ by a few µs.
+/// `Instant::now()` used inside sqlx for `age` and here can differ by a few µs,
+/// and `after_connect` runs just before `Floating::new_live` assigns `created_at`.
 const PG_HOLD_KEY_TOLERANCE_NS: u128 = 5_000_000; // 5ms
 
-fn pg_hold_take(meta: &PoolConnectionMetadata) -> Option<Instant> {
-    let key = pg_conn_created_key(meta);
-    let Ok(mut map) = pg_hold_starts().lock() else {
-        return None;
-    };
-    if let Some(started) = map.remove(&key) {
-        return Some(started);
+/// Slightly above `max_lifetime_secs` (1800s) so orphaned entries from connections
+/// closed without `after_release` (idle/lifetime expiry, close-on-drop) are pruned.
+const PG_HOLD_ORPHAN_MAX_AGE: Duration = Duration::from_secs(1_900);
+
+/// Per-pool multiset tracker for checked-out connection hold durations.
+struct PgHoldTracker {
+    entries: Mutex<Vec<(u128, Instant)>>,
+}
+
+impl PgHoldTracker {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: Mutex::new(Vec::with_capacity(capacity.min(64))),
+        }
     }
-    let nearest = map
-        .keys()
-        .copied()
-        .min_by_key(|candidate| candidate.abs_diff(key))?;
-    if nearest.abs_diff(key) <= PG_HOLD_KEY_TOLERANCE_NS {
-        map.remove(&nearest)
-    } else {
-        None
+
+    fn prune_orphans(entries: &mut Vec<(u128, Instant)>, now: Instant) {
+        entries.retain(|(_, started)| {
+            now.saturating_duration_since(*started) <= PG_HOLD_ORPHAN_MAX_AGE
+        });
+    }
+
+    fn record_connect(&self, meta: &PoolConnectionMetadata) {
+        self.record_connect_at(Instant::now(), meta.age);
+    }
+
+    fn record_connect_at(&self, now: Instant, age: Duration) {
+        let key = pg_conn_created_key_at(now, age);
+        if let Ok(mut entries) = self.entries.lock() {
+            Self::prune_orphans(&mut entries, now);
+            entries.push((key, now));
+        }
+    }
+
+    fn record_acquire(&self, meta: &PoolConnectionMetadata) {
+        self.record_acquire_at(Instant::now(), meta.age, meta.idle_for);
+    }
+
+    fn record_acquire_at(&self, now: Instant, age: Duration, idle_for: Duration) {
+        let key = pg_conn_created_key_at(now, age);
+        if let Ok(mut entries) = self.entries.lock() {
+            Self::prune_orphans(&mut entries, now);
+            // `before_acquire` only fires for idle connections. Refresh an unconsumed
+            // pre-warmed `after_connect` entry (whose elapsed time >= `idle_for`) in place
+            // so sibling in-flight checkouts (`elapsed < idle_for`) are never touched.
+            let prewarm_idx = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, (candidate, started))| {
+                    candidate.abs_diff(key) <= PG_HOLD_KEY_TOLERANCE_NS
+                        && now.saturating_duration_since(*started) >= idle_for
+                })
+                .min_by_key(|(_, (candidate, _))| candidate.abs_diff(key))
+                .map(|(idx, _)| idx);
+            if let Some(idx) = prewarm_idx {
+                entries[idx] = (key, now);
+            } else {
+                entries.push((key, now));
+            }
+        }
+    }
+
+    fn take_release(&self, meta: &PoolConnectionMetadata) -> Option<Instant> {
+        self.take_release_at(Instant::now(), meta.age)
+    }
+
+    fn take_release_at(&self, now: Instant, age: Duration) -> Option<Instant> {
+        let key = pg_conn_created_key_at(now, age);
+        let Ok(mut entries) = self.entries.lock() else {
+            return None;
+        };
+        Self::prune_orphans(&mut entries, now);
+        let idx = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, (candidate, _))| candidate.abs_diff(key) <= PG_HOLD_KEY_TOLERANCE_NS)
+            .min_by_key(|(_, (candidate, _))| candidate.abs_diff(key))
+            .map(|(idx, _)| idx)?;
+        let (_, started) = entries.swap_remove(idx);
+        Some(started)
     }
 }
 
 /// Record connection-hold time as dep=pg op=query (wrapper-layer proxy for query work).
-fn attach_pg_dep_metrics(options: PgPoolOptions) -> PgPoolOptions {
+fn attach_pg_dep_metrics(options: PgPoolOptions, max_connections: u32) -> PgPoolOptions {
+    let capacity = usize::try_from(max_connections).unwrap_or(32);
+    let connect_tracker = Arc::new(PgHoldTracker::with_capacity(capacity));
+    let acquire_tracker = Arc::clone(&connect_tracker);
+    let release_tracker = Arc::clone(&connect_tracker);
     options
-        .after_connect(|_conn, meta| {
-            pg_hold_insert(&meta);
+        .after_connect(move |_conn, meta| {
+            connect_tracker.record_connect(&meta);
             Box::pin(async { Ok(()) })
         })
-        .before_acquire(|_conn, meta| {
-            pg_hold_insert(&meta);
+        .before_acquire(move |_conn, meta| {
+            acquire_tracker.record_acquire(&meta);
             Box::pin(async { Ok(true) })
         })
-        .after_release(|_conn, meta| {
-            if let Some(started) = pg_hold_take(&meta) {
+        .after_release(move |_conn, meta| {
+            if let Some(started) = release_tracker.take_release(&meta) {
                 crate::metrics::observe_dep("pg", "query", started, true);
             }
             Box::pin(async { Ok(true) })
@@ -230,7 +285,7 @@ pub async fn create_pool(config: &DatabaseConfig, base_dir: Option<&Path>) -> Re
     // PgConnectOptions Debug 实现会自动脱敏密码
     debug!("Connecting to database with options: {:?}", options);
 
-    let pool = attach_pg_dep_metrics(PgPoolOptions::new())
+    let pool = attach_pg_dep_metrics(PgPoolOptions::new(), config.max_connections)
         .min_connections(config.min_connections)
         .max_connections(config.max_connections)
         .acquire_timeout(config.acquire_timeout())
@@ -252,7 +307,7 @@ pub async fn create_pool(config: &DatabaseConfig, base_dir: Option<&Path>) -> Re
 /// 连接参数（凭据文件等）无效时返回错误。
 pub fn create_lazy_pool(config: &DatabaseConfig, base_dir: Option<&Path>) -> Result<Arc<PgPool>> {
     let options = build_connect_options(config, base_dir)?;
-    let pool = attach_pg_dep_metrics(PgPoolOptions::new())
+    let pool = attach_pg_dep_metrics(PgPoolOptions::new(), config.max_connections)
         .min_connections(config.min_connections)
         .max_connections(config.max_connections)
         .acquire_timeout(config.acquire_timeout())
@@ -432,5 +487,109 @@ mod tests {
         let options = build_connect_options(&config, None).expect("options");
         let base = options.get_application_name().expect("application_name");
         assert_eq!(listen_application_name(base), "mazbri-gateway-listen");
+    }
+
+    #[test]
+    fn pg_hold_tracker_refreshes_prewarmed_entry_without_leaking_stale_keys() {
+        let tracker = PgHoldTracker::with_capacity(8);
+        let t0 = pg_epoch() + Duration::from_secs(10);
+
+        // Pre-warmed min_connection triggers after_connect(age=0), then sits idle for 2s.
+        tracker.record_connect_at(t0, Duration::ZERO);
+        let t_acquire = t0 + Duration::from_secs(2);
+        // Simulate 100us gap between after_connect and Floating::new_live created_at.
+        let created_offset = Duration::from_micros(100);
+        let idle = Duration::from_secs(2).saturating_sub(created_offset);
+        tracker.record_acquire_at(t_acquire, idle, idle);
+        assert_eq!(tracker.entries.lock().expect("lock").len(), 1);
+
+        let t_release = t_acquire + Duration::from_millis(5);
+        let started = tracker
+            .take_release_at(t_release, t_release.duration_since(t0 + created_offset))
+            .expect("release must match refreshed entry");
+        assert_eq!(started, t_acquire);
+        assert_eq!(t_release.duration_since(started), Duration::from_millis(5));
+        assert!(tracker.entries.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn pg_hold_tracker_handles_concurrent_same_pool_connects_and_in_flight_siblings() {
+        let tracker = PgHoldTracker::with_capacity(8);
+        let t0 = pg_epoch() + Duration::from_secs(20);
+
+        // Two simultaneous on-demand connects with identical timestamps must not overwrite each other.
+        tracker.record_connect_at(t0, Duration::ZERO);
+        tracker.record_connect_at(t0, Duration::ZERO);
+        assert_eq!(tracker.entries.lock().expect("lock").len(), 2);
+
+        let t1 = t0 + Duration::from_millis(4);
+        assert_eq!(
+            tracker.take_release_at(t1, Duration::from_millis(4)),
+            Some(t0)
+        );
+        assert_eq!(
+            tracker.take_release_at(t1, Duration::from_millis(4)),
+            Some(t0)
+        );
+        assert!(tracker.entries.lock().expect("lock").is_empty());
+
+        // Two pre-warmed connections created 200us apart: acquiring #2 while #1 is in-flight
+        // must refresh #2's pre-warmed entry rather than #1's active checkout.
+        let t_warm = pg_epoch() + Duration::from_secs(30);
+        tracker.record_connect_at(t_warm, Duration::ZERO);
+        tracker.record_connect_at(t_warm + Duration::from_micros(200), Duration::ZERO);
+
+        let t_acq1 = t_warm + Duration::from_secs(1);
+        tracker.record_acquire_at(t_acq1, Duration::from_secs(1), Duration::from_secs(1));
+
+        let t_acq2 = t_acq1 + Duration::from_millis(2);
+        let idle2 = t_acq2.duration_since(t_warm + Duration::from_micros(200));
+        tracker.record_acquire_at(t_acq2, idle2, idle2);
+
+        let t_rel1 = t_acq2 + Duration::from_millis(3);
+        let s1 = tracker
+            .take_release_at(t_rel1, t_rel1.duration_since(t_warm))
+            .expect("release #1");
+        assert_eq!(s1, t_acq1);
+
+        let s2 = tracker
+            .take_release_at(
+                t_rel1,
+                t_rel1.duration_since(t_warm + Duration::from_micros(200)),
+            )
+            .expect("release #2");
+        assert_eq!(s2, t_acq2);
+        assert!(tracker.entries.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn pg_hold_tracker_isolates_separate_pools_and_prunes_orphans() {
+        let pool_a = PgHoldTracker::with_capacity(4);
+        let pool_b = PgHoldTracker::with_capacity(4);
+        let t0 = pg_epoch() + Duration::from_secs(40);
+
+        pool_a.record_connect_at(t0, Duration::ZERO);
+        pool_b.record_connect_at(t0, Duration::ZERO);
+
+        let t1 = t0 + Duration::from_millis(3);
+        assert_eq!(
+            pool_a.take_release_at(t1, Duration::from_millis(3)),
+            Some(t0)
+        );
+        assert!(pool_a.entries.lock().expect("lock").is_empty());
+        assert_eq!(pool_b.entries.lock().expect("lock").len(), 1);
+        assert_eq!(
+            pool_b.take_release_at(t1, Duration::from_millis(3)),
+            Some(t0)
+        );
+
+        // Orphan entry older than PG_HOLD_ORPHAN_MAX_AGE is lazily pruned on next operation.
+        pool_a.record_connect_at(t0, Duration::ZERO);
+        let t_expired = t0 + PG_HOLD_ORPHAN_MAX_AGE + Duration::from_secs(1);
+        assert_eq!(
+            pool_a.take_release_at(t_expired, t_expired.duration_since(t0)),
+            None
+        );
+        assert!(pool_a.entries.lock().expect("lock").is_empty());
     }
 }

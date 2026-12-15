@@ -1,6 +1,6 @@
 use super::post_commit::encrypt_stage;
 use super::{HandlerCtx, IdempotencyStage, build_response};
-use crate::crypto::TenantCryptoProfile;
+use crate::crypto::{CachedTenantCryptoProfile, CachedTenantKeyMaterial};
 use crate::gateway::access_log::GatewayAccessLogSnapshot;
 use crate::gateway::idempotency::{IdempotencyCheckOutcome, ReplayedIdempotencyResponse};
 use crate::gateway::metrics::classify_error_class;
@@ -38,7 +38,8 @@ pub(super) async fn settle_idempotency_guard(
 
 pub(super) struct ReplayResponseArgs<'a> {
     pub(super) tenant_uuid: Uuid,
-    pub(super) crypto_profile: &'a TenantCryptoProfile,
+    pub(super) crypto_profile: &'a CachedTenantCryptoProfile,
+    pub(super) tenant_key: Option<&'a Arc<CachedTenantKeyMaterial>>,
     pub(super) replayed: &'a ReplayedIdempotencyResponse,
     pub(super) http_path: &'a str,
     pub(super) timing: &'a GatewayRequestTiming,
@@ -70,13 +71,19 @@ pub(super) async fn build_idempotency_replay_response(
         ctx,
         args.tenant_uuid,
         args.crypto_profile,
+        args.tenant_key,
         serialized,
         args.http_path,
     )
     .await?;
     emit_replay_access_log(ctx, &args);
     let http_status = StatusCode::from_u16(serialized.status).unwrap_or(StatusCode::OK);
-    let mut response = build_response(http_status, encrypted_response, serialized.bytes.clone())?;
+    let plain_bytes = if encrypted_response.is_some() {
+        Vec::new()
+    } else {
+        serialized.bytes.clone()
+    };
+    let mut response = build_response(http_status, encrypted_response, plain_bytes)?;
     response.extensions_mut().insert(AccessLogged);
     Ok(response)
 }

@@ -13,9 +13,9 @@ use crate::services::{MfaSettings, MfaSettingsCache, PasswordPolicy, PasswordPol
 use chrono::Utc;
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::panic_policy::spawn_blocking_recoverable;
-use mazbri_core::redis::RedisClient;
+use mazbri_core::redis::{RedisClient, RedisScript};
 use sqlx::PgPool;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -27,13 +27,17 @@ const LOGIN_IP_WINDOW_SECS: u64 = 900;
 const LOGIN_IP_MAX_FAILURES: i64 = 5;
 const UNIFIED_LOGIN_AUTH_ERR_MSG: &str = "用户名或密码无效";
 
-const INCR_WITH_TTL_LUA: &str = r"
+static INCR_WITH_TTL_LUA: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r"
 local n = redis.call('INCR', KEYS[1])
 if n == 1 then
   redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
 end
 return n
-";
+",
+    )
+});
 
 /// 固定短效访问令牌有效期（60s ~ 3600s），不受运行时 `session_timeout` 覆盖。
 #[must_use]
@@ -127,7 +131,7 @@ async fn record_login_ip_failure(
         login_fail_user_ip_key(username_norm, ip),
     ] {
         if let Err(error) = redis
-            .eval_i64(INCR_WITH_TTL_LUA, &[key], std::slice::from_ref(&ttl_arg))
+            .invoke_script_i64(&INCR_WITH_TTL_LUA, &[key], std::slice::from_ref(&ttl_arg))
             .await
         {
             warn!("Failed to increment Redis login failure counter: {error}");
@@ -204,7 +208,7 @@ pub(crate) async fn record_credential_verify_failure(
     }
     for key in keys {
         if let Err(error) = redis
-            .eval_i64(INCR_WITH_TTL_LUA, &[key], std::slice::from_ref(&ttl_arg))
+            .invoke_script_i64(&INCR_WITH_TTL_LUA, &[key], std::slice::from_ref(&ttl_arg))
             .await
         {
             warn!("Failed to increment Redis credential verify failure counter: {error}");

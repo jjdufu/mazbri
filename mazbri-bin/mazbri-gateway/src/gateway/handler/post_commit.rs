@@ -1,5 +1,5 @@
 use super::{CompletedRequest, FetchedResponse, HandlerCtx};
-use crate::crypto::TenantCryptoProfile;
+use crate::crypto::{CachedTenantCryptoProfile, CachedTenantKeyMaterial};
 use crate::gateway::access_log::{GatewayAccessLogSnapshot, SnapshotStr};
 use crate::gateway::execution::UpstreamResponse;
 use crate::gateway::metrics::{
@@ -75,11 +75,12 @@ pub(super) fn record_bandwidth(
 pub(super) async fn encrypt_stage(
     ctx: &HandlerCtx<'_>,
     tenant_uuid: Uuid,
-    crypto_profile: &TenantCryptoProfile,
+    crypto_profile: &CachedTenantCryptoProfile,
+    tenant_key: Option<&Arc<CachedTenantKeyMaterial>>,
     serialized: &SerializedProxyResponse,
     http_path: &str,
 ) -> Result<Option<TransportEnvelope>, ProxyError> {
-    if crypto_profile.encryption_mode != "full" {
+    if crypto_profile.encryption_mode() != "full" {
         return Ok(None);
     }
     let req = ctx.req;
@@ -88,7 +89,13 @@ pub(super) async fn encrypt_stage(
         .state
         .proxy_state
         .crypto_state
-        .encrypt_response_bytes(tenant_uuid, crypto_profile, &serialized.bytes, http_path)
+        .encrypt_response_bytes(
+            tenant_uuid,
+            crypto_profile,
+            tenant_key,
+            &serialized.bytes,
+            http_path,
+        )
         .instrument(enc_span.clone())
         .await
     {

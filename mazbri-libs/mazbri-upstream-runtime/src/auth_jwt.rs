@@ -89,16 +89,22 @@ pub async fn sign_jwt(
         kid,
         claims_tpl,
     } = jwt_params(spec)?;
-    let encoding_key = encoding_key(algo, credentials)?;
+    let raw_key = raw_signing_credential(algo, credentials)?;
     let now_c = now;
     token_cache
-        .get_token(jwt_key, || async move {
-            let token = encode_jwt(algo, &encoding_key, kid.as_deref(), &claims_tpl, ttl, now_c)
-                .map_err(|e| e.to_string())?;
-            Ok(CachedToken {
-                token,
-                expires_at: now_c + chrono::Duration::seconds(i64::saturating_from(ttl)),
-            })
+        .get_token(jwt_key, || {
+            let raw_key = raw_key.to_string();
+            async move {
+                let encoding_key =
+                    parse_encoding_key(algo, &raw_key).map_err(|e| e.to_string())?;
+                let token =
+                    encode_jwt(algo, &encoding_key, kid.as_deref(), &claims_tpl, ttl, now_c)
+                        .map_err(|e| e.to_string())?;
+                Ok(CachedToken {
+                    token,
+                    expires_at: now_c + chrono::Duration::seconds(i64::saturating_from(ttl)),
+                })
+            }
         })
         .await
         .map_err(ExecuteError::AuthTokenFailed)
@@ -128,32 +134,50 @@ pub fn encode_jwt(
         .map_err(|e| ExecuteError::AuthTokenFailed(format!("jwt encode: {e}")))
 }
 
-fn encoding_key(
+fn raw_signing_credential(
     algo: Algorithm,
     credentials: &HashMap<String, String>,
-) -> Result<EncodingKey, ExecuteError> {
+) -> Result<&str, ExecuteError> {
     match algo {
         Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512 => {
-            let secret = credential(credentials, &["jwt_secret", "secret"]).ok_or_else(|| {
+            credential(credentials, &["jwt_secret", "secret"]).ok_or_else(|| {
                 ExecuteError::AuthTokenFailed("jwt HS* missing jwt_secret/secret".into())
-            })?;
-            EncodingKey::from_secret(secret.as_bytes())
+            })
+        }
+        Algorithm::RS256 | Algorithm::RS384 | Algorithm::RS512 => {
+            credential(credentials, &["jwt_private_key", "private_key"]).ok_or_else(|| {
+                ExecuteError::AuthTokenFailed("jwt RS* missing jwt_private_key/private_key".into())
+            })
+        }
+        _ => Err(ExecuteError::SpecInvalid(
+            "jwt algorithm unsupported".into(),
+        )),
+    }
+}
+
+fn parse_encoding_key(algo: Algorithm, raw: &str) -> Result<EncodingKey, ExecuteError> {
+    match algo {
+        Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512 => {
+            EncodingKey::from_secret(raw.as_bytes())
                 .map_err(|e| ExecuteError::AuthTokenFailed(format!("jwt secret: {e}")))
         }
         Algorithm::RS256 | Algorithm::RS384 | Algorithm::RS512 => {
-            let pem =
-                credential(credentials, &["jwt_private_key", "private_key"]).ok_or_else(|| {
-                    ExecuteError::AuthTokenFailed(
-                        "jwt RS* missing jwt_private_key/private_key".into(),
-                    )
-                })?;
-            EncodingKey::from_rsa_pem(pem.as_bytes())
+            EncodingKey::from_rsa_pem(raw.as_bytes())
                 .map_err(|e| ExecuteError::AuthTokenFailed(format!("jwt rsa pem: {e}")))
         }
         _ => Err(ExecuteError::SpecInvalid(
             "jwt algorithm unsupported".into(),
         )),
     }
+}
+
+#[cfg(test)]
+fn encoding_key(
+    algo: Algorithm,
+    credentials: &HashMap<String, String>,
+) -> Result<EncodingKey, ExecuteError> {
+    let raw = raw_signing_credential(algo, credentials)?;
+    parse_encoding_key(algo, raw)
 }
 
 #[cfg(test)]
@@ -193,5 +217,47 @@ mod tests {
         assert!(DecodingKey::from_secret(b"").is_err());
         let creds = HashMap::from([("jwt_secret".to_string(), String::new())]);
         assert!(encoding_key(Algorithm::HS256, &creds).is_err());
+    }
+
+    #[tokio::test]
+    async fn sign_jwt_skips_pem_parse_on_cache_hit_and_rejects_removed_credentials() {
+        use std::time::Duration;
+
+        let cache = Arc::new(TokenCache::new(Duration::from_secs(30)));
+        let rs_spec = AuthJwtSpec {
+            algorithm: "RS256".into(),
+            ttl_secs: Some(600),
+            kid: None,
+            claims_tpl: None,
+        };
+        let key = jwt_cache_key("sup:ch", Some(&rs_spec)).unwrap();
+        let now = Utc::now();
+
+        // Pre-seed cache with a fresh token to verify cache hit does not parse PEM.
+        cache
+            .get_token(&key, || async move {
+                Ok(CachedToken {
+                    token: "cached-rs256-jwt".into(),
+                    expires_at: now + chrono::Duration::seconds(600),
+                })
+            })
+            .await
+            .unwrap();
+
+        // Non-empty placeholder PEM would fail EncodingKey::from_rsa_pem if parsed eagerly.
+        let non_empty_invalid_pem =
+            HashMap::from([("jwt_private_key".to_string(), "not-a-valid-pem".to_string())]);
+        let hit = sign_jwt(&cache, &key, Some(&rs_spec), &non_empty_invalid_pem, now)
+            .await
+            .expect("cache hit must skip PEM parsing");
+        assert_eq!(hit, "cached-rs256-jwt");
+
+        // Removing credentials must still fail immediately even if the token is cached.
+        let empty_creds = HashMap::new();
+        assert!(
+            sign_jwt(&cache, &key, Some(&rs_spec), &empty_creds, now)
+                .await
+                .is_err()
+        );
     }
 }

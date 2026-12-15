@@ -8,7 +8,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use mazbri_core::CoreError;
 use mazbri_core::num::SaturatingFrom;
-use mazbri_core::redis::{RedisClient, sha256_hex};
+use mazbri_core::redis::{RedisClient, RedisScript, sha256_hex};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -17,7 +17,7 @@ use std::future::Future;
 use std::hash::BuildHasher;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing::Instrument;
@@ -38,7 +38,9 @@ const CONFIG_RESOLVE_INVALID_DATA_COOLDOWN: Duration = Duration::from_secs(30);
 const MAX_L1_MEMORY_CAPACITY_BYTES: u64 = 256 * 1024 * 1024;
 
 /// 原子更新租户级 Redis 缓存配额索引：懒清理最多 256 条已到期键、扣除同 Key 覆盖前字节数、校验 `max_cache_size`。
-const REDIS_QUOTA_RESERVE_SCRIPT: &str = r"
+static REDIS_QUOTA_RESERVE_SCRIPT: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r"
 local exp_key = KEYS[1]
 local sizes_key = KEYS[2]
 local total_key = KEYS[3]
@@ -79,10 +81,14 @@ if index_ttl > 0 then
     redis.call('EXPIRE', total_key, index_ttl)
 end
 return next_total
-";
+",
+    )
+});
 
 /// 从租户级 Redis 缓存配额索引中摘除已删除键并扣减字节计数。
-const REDIS_QUOTA_REMOVE_SCRIPT: &str = r"
+static REDIS_QUOTA_REMOVE_SCRIPT: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r"
 local exp_key = KEYS[1]
 local sizes_key = KEYS[2]
 local total_key = KEYS[3]
@@ -98,7 +104,9 @@ if prev_size > 0 then
     return total
 end
 return 0
-";
+",
+    )
+});
 
 #[derive(Clone)]
 struct CachedTenantConfig {
@@ -973,7 +981,7 @@ impl RedisCache {
         ];
         let reserved = self
             .redis
-            .eval_i64(REDIS_QUOTA_RESERVE_SCRIPT, &quota_keys, &quota_args)
+            .invoke_script_i64(&REDIS_QUOTA_RESERVE_SCRIPT, &quota_keys, &quota_args)
             .await
             .map_err(Self::redis_unavailable)?;
         if reserved < 0 {
@@ -1156,7 +1164,7 @@ impl RedisCache {
         let quota_keys = self.quota_index_keys(&ns);
         let _ = self
             .redis
-            .eval_i64(REDIS_QUOTA_REMOVE_SCRIPT, &quota_keys, &[member])
+            .invoke_script_i64(&REDIS_QUOTA_REMOVE_SCRIPT, &quota_keys, &[member])
             .await;
         let inv_channel = self.redis.cache_l1_invalidation_channel();
         let inv_payload = format!("{KEY_INVALIDATION_PREFIX}{memory_tenant_id}:{key}");

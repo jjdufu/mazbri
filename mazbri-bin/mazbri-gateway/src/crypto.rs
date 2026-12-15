@@ -8,7 +8,9 @@ use mazbri_core::crypto::tenant_key::{
     fetch_root_protection_keyring, unwrap_and_verify_tenant_key_with_keyring,
 };
 use mazbri_core::crypto::transport::{
-    EnvelopeDirection, SealEnvelopeParams, TransportEnvelope, open_envelope, seal_envelope,
+    EnvelopeDirection, OpenEnvelopeWithKeysParams, SealEnvelopeWithKeysParams,
+    TransportCryptoError, TransportEnvelope, TransportKeyMaterial, open_envelope_with_keys,
+    seal_envelope_with_keys,
 };
 use mazbri_core::crypto::{
     AlgorithmId, AlgorithmRegistry, CryptoError, TenantTransportProfile, TransportMode,
@@ -25,7 +27,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing::{Instrument as _, info, warn};
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 const CRYPTO_PROFILE_COLD_WAIT_BUDGET: Duration = Duration::from_millis(400);
 const CRYPTO_PROFILE_BG_HARD_TIMEOUT: Duration = Duration::from_secs(2);
@@ -172,6 +173,132 @@ pub struct TenantCryptoTiming {
 }
 
 #[derive(Debug, Clone)]
+pub enum CachedProfileError {
+    BadRequest(String),
+    Forbidden(String),
+    Internal(String),
+}
+
+impl CachedProfileError {
+    fn from_proxy_error(err: ProxyError) -> Self {
+        match err {
+            ProxyError::BadRequest(msg) => Self::BadRequest(msg),
+            ProxyError::Forbidden(msg) => Self::Forbidden(msg),
+            other => Self::Internal(other.to_string()),
+        }
+    }
+
+    fn into_proxy_error(self) -> ProxyError {
+        match self {
+            Self::BadRequest(msg) => ProxyError::BadRequest(msg),
+            Self::Forbidden(msg) => ProxyError::Forbidden(msg),
+            Self::Internal(msg) => ProxyError::InternalError(msg),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedTransportProfile {
+    pub profile: TenantTransportProfile,
+    pub data_alg: Option<AlgorithmId>,
+    pub mac_alg: Option<AlgorithmId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedTenantCryptoProfile {
+    pub raw: TenantCryptoProfile,
+    pub tenant_id_str: Arc<str>,
+    pub parsed: Result<Arc<ParsedTransportProfile>, CachedProfileError>,
+}
+
+impl CachedTenantCryptoProfile {
+    #[must_use]
+    pub fn from_db(tenant_id: Uuid, raw: TenantCryptoProfile) -> Self {
+        let tenant_id_str: Arc<str> = Arc::from(tenant_id.to_string());
+        let parsed = raw
+            .transport_profile()
+            .and_then(|profile| {
+                let (data_alg, mac_alg) = profile
+                    .effective_algs()
+                    .map_err(map_crypto_profile_error)?;
+                Ok(Arc::new(ParsedTransportProfile {
+                    profile,
+                    data_alg,
+                    mac_alg,
+                }))
+            })
+            .map_err(CachedProfileError::from_proxy_error);
+        Self {
+            raw,
+            tenant_id_str,
+            parsed,
+        }
+    }
+
+    #[must_use]
+    pub fn encryption_mode(&self) -> &str {
+        &self.raw.encryption_mode
+    }
+
+    /// # Errors
+    ///
+    /// 若缓存中的租户加密配置本身非法，按原状态码映射返回对应 [`ProxyError`]。
+    pub fn parsed_transport(&self) -> Result<&ParsedTransportProfile, ProxyError> {
+        match &self.parsed {
+            Ok(parsed) => Ok(parsed.as_ref()),
+            Err(err) => Err(err.clone().into_proxy_error()),
+        }
+    }
+}
+
+pub struct CachedTenantKeyMaterial {
+    derived: Option<TransportKeyMaterial>,
+}
+
+impl std::fmt::Debug for CachedTenantKeyMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedTenantKeyMaterial")
+            .field("has_derived", &self.derived.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CachedTenantKeyMaterial {
+    #[must_use]
+    pub fn new(tenant_id_str: &str, master_key: &[u8]) -> Self {
+        let derived = TransportKeyMaterial::derive(master_key, tenant_id_str).ok();
+        Self { derived }
+    }
+
+    fn enc_key(
+        &self,
+        direction: EnvelopeDirection,
+        data_alg: AlgorithmId,
+    ) -> Result<&[u8], TransportCryptoError> {
+        self.derived
+            .as_ref()
+            .ok_or(TransportCryptoError::InvalidKeyLength)?
+            .enc_key(direction, data_alg)
+    }
+
+    fn mac_key(&self, direction: EnvelopeDirection) -> Result<&[u8], TransportCryptoError> {
+        Ok(self
+            .derived
+            .as_ref()
+            .ok_or(TransportCryptoError::InvalidKeyLength)?
+            .mac_key(direction))
+    }
+}
+
+pub struct DecryptedRequestContext {
+    pub req: GatewayRequest,
+    pub crypto_profile: CachedTenantCryptoProfile,
+    pub tenant_key: Option<Arc<CachedTenantKeyMaterial>>,
+    pub request_was_encrypted: bool,
+    pub timing: TenantCryptoTiming,
+}
+
+#[derive(Debug, Clone)]
 enum KeyLookupError {
     Forbidden(String),
     Unavailable(String),
@@ -219,18 +346,18 @@ impl<T, E> Drop for InflightCleanupGuard<T, E> {
     }
 }
 
-type SharedKeyBytes = Arc<Zeroizing<Vec<u8>>>;
-type KeyLookupRx = watch::Receiver<Option<Result<SharedKeyBytes, KeyLookupError>>>;
-type ProfileInflightMap = Arc<Mutex<HashMap<Uuid, InflightSlot<TenantCryptoProfile, String>>>>;
-type KeyInflightMap = Arc<Mutex<HashMap<Uuid, InflightSlot<SharedKeyBytes, KeyLookupError>>>>;
+type SharedKeyMaterial = Arc<CachedTenantKeyMaterial>;
+type KeyLookupRx = watch::Receiver<Option<Result<SharedKeyMaterial, KeyLookupError>>>;
+type ProfileInflightMap = Arc<Mutex<HashMap<Uuid, InflightSlot<CachedTenantCryptoProfile, String>>>>;
+type KeyInflightMap = Arc<Mutex<HashMap<Uuid, InflightSlot<SharedKeyMaterial, KeyLookupError>>>>;
 
 #[derive(Clone)]
 pub struct TenantCryptoState {
     db: Arc<PgPool>,
-    profile_cache: moka::future::Cache<Uuid, TenantCryptoProfile>,
+    profile_cache: moka::future::Cache<Uuid, CachedTenantCryptoProfile>,
     profile_inflight: ProfileInflightMap,
     profile_next_slot_id: Arc<AtomicU64>,
-    key_cache: moka::sync::Cache<Uuid, Arc<Zeroizing<Vec<u8>>>>,
+    key_cache: moka::sync::Cache<Uuid, SharedKeyMaterial>,
     key_inflight: KeyInflightMap,
     key_next_slot_id: Arc<AtomicU64>,
     root_material_cache: moka::sync::Cache<String, Arc<RootMaterialKeyring>>,
@@ -424,7 +551,7 @@ impl TenantCryptoState {
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn profile(&self, tenant_id: Uuid) -> Result<TenantCryptoProfile, ProxyError> {
+    pub async fn profile(&self, tenant_id: Uuid) -> Result<CachedTenantCryptoProfile, ProxyError> {
         let lookup_started_at = Instant::now();
         if let Some(profile) = self.profile_cache.get(&tenant_id).await {
             record_crypto_cache_result("profile", "hit");
@@ -475,7 +602,7 @@ impl TenantCryptoState {
     fn spawn_profile_singleflight(
         &self,
         tenant_id: Uuid,
-    ) -> watch::Receiver<Option<Result<TenantCryptoProfile, String>>> {
+    ) -> watch::Receiver<Option<Result<CachedTenantCryptoProfile, String>>> {
         let (slot_id, tx, rx) = {
             let mut map = self
                 .profile_inflight
@@ -542,24 +669,28 @@ impl TenantCryptoState {
     async fn fetch_and_materialize_profile(
         &self,
         tenant_id: Uuid,
-    ) -> Result<TenantCryptoProfile, String> {
+    ) -> Result<CachedTenantCryptoProfile, String> {
         let snapshot = self
             .load_profile_snapshot(tenant_id)
             .await
             .map_err(|err| err.to_string())?;
         let Some(snapshot) = snapshot else {
-            return Ok(TenantCryptoProfile {
-                encryption_mode: "none".to_string(),
-                suite: None,
-                data_alg: None,
-                mac_alg: None,
-                require_signature: false,
-                allow_insecure: false,
-                nonce_ttl_seconds: 660,
-                clock_skew_seconds: 300,
-            });
+            return Ok(CachedTenantCryptoProfile::from_db(
+                tenant_id,
+                TenantCryptoProfile {
+                    encryption_mode: "none".to_string(),
+                    suite: None,
+                    data_alg: None,
+                    mac_alg: None,
+                    require_signature: false,
+                    allow_insecure: false,
+                    nonce_ttl_seconds: 660,
+                    clock_skew_seconds: 300,
+                },
+            ));
         };
-        let profile = Self::profile_from_snapshot(&snapshot);
+        let profile =
+            CachedTenantCryptoProfile::from_db(tenant_id, Self::profile_from_snapshot(&snapshot));
         if let Some(key_row) = Self::key_from_snapshot(&snapshot)
             && let Err(error) = self.materialize_key_row_with_root(&key_row).await
         {
@@ -710,7 +841,10 @@ impl TenantCryptoState {
         };
         for snapshot in snapshots {
             active_tenants.insert(snapshot.tenant_id);
-            let profile = Self::profile_from_snapshot(&snapshot);
+            let profile = CachedTenantCryptoProfile::from_db(
+                snapshot.tenant_id,
+                Self::profile_from_snapshot(&snapshot),
+            );
             self.profile_cache.insert(snapshot.tenant_id, profile).await;
             if snapshot.encryption_mode == "none" {
                 continue;
@@ -835,21 +969,25 @@ impl TenantCryptoState {
     fn materialize_key_row(
         row: &TenantCryptoKey,
         keyring: &RootMaterialKeyring,
-    ) -> Result<Arc<Zeroizing<Vec<u8>>>, ProxyError> {
+    ) -> Result<SharedKeyMaterial, ProxyError> {
+        let tenant_id_str = row.tenant_id.to_string();
         let key = unwrap_and_verify_tenant_key_with_keyring(
             &row.encrypted_secret_key,
-            &row.tenant_id.to_string(),
+            &tenant_id_str,
             &row.secret_key_digest,
             keyring,
         )
         .map_err(|_| ProxyError::Forbidden("Invalid encrypted request".to_string()))?;
-        Ok(Arc::new(key))
+        Ok(Arc::new(CachedTenantKeyMaterial::new(
+            &tenant_id_str,
+            key.as_slice(),
+        )))
     }
 
     async fn materialize_key_row_with_root(
         &self,
         row: &TenantCryptoKey,
-    ) -> Result<Arc<Zeroizing<Vec<u8>>>, ProxyError> {
+    ) -> Result<SharedKeyMaterial, ProxyError> {
         let keyring = self.root_materials().await?;
         if let Ok(key) = Self::materialize_key_row(row, &keyring) {
             self.key_cache.insert(row.tenant_id, Arc::clone(&key));
@@ -870,54 +1008,67 @@ impl TenantCryptoState {
         tenant_id: Uuid,
         body: GatewayRequestPayload,
         http_path: &str,
-    ) -> Result<
-        (
-            GatewayRequest,
-            TenantCryptoProfile,
-            bool,
-            TenantCryptoTiming,
-        ),
-        ProxyError,
-    > {
+    ) -> Result<DecryptedRequestContext, ProxyError> {
         let mut timing = TenantCryptoTiming::default();
         let profile_started_at = Instant::now();
         let profile = self.profile(tenant_id).await?;
         timing.profile = mazbri_core::num::micros_u64(profile_started_at.elapsed());
         match body {
             GatewayRequestPayload::Plain(req) => {
-                if profile.encryption_mode != "none" {
+                if profile.encryption_mode() != "none" {
                     return Err(ProxyError::BadRequest(
                         "Encrypted request envelope is required".to_string(),
                     ));
                 }
-                Ok((req, profile, false, timing))
+                Ok(DecryptedRequestContext {
+                    req,
+                    crypto_profile: profile,
+                    tenant_key: None,
+                    request_was_encrypted: false,
+                    timing,
+                })
             }
             GatewayRequestPayload::Encrypted(envelope) => {
-                if profile.encryption_mode == "none" {
+                if profile.encryption_mode() == "none" {
                     return Err(ProxyError::BadRequest(
                         "Encrypted envelope is not allowed when encryption_mode=none".to_string(),
                     ));
                 }
-                let tenant_id_str = tenant_id.to_string();
-                let transport = profile.transport_profile()?;
+                let parsed = profile.parsed_transport()?;
+                let data_alg = parsed.data_alg.ok_or_else(|| {
+                    ProxyError::BadRequest(
+                        "invalid transport envelope/profile: profile has no data_alg".to_string(),
+                    )
+                })?;
                 validate_nonce(&envelope)?;
-                validate_timestamp(&envelope, profile.clock_skew_seconds)?;
+                validate_timestamp(&envelope, profile.raw.clock_skew_seconds)?;
                 let tenant_key = self.tenant_key(tenant_id).await?;
-                let plaintext = open_envelope(
-                    &transport,
-                    AlgorithmRegistry::global(),
-                    tenant_key.as_slice(),
-                    EnvelopeDirection::ClientToGateway,
-                    &tenant_id_str,
+                let enc_key = tenant_key
+                    .enc_key(EnvelopeDirection::ClientToGateway, data_alg)
+                    .map_err(map_transport_crypto_error)?;
+                let mac_key = parsed
+                    .mac_alg
+                    .map(|_| tenant_key.mac_key(EnvelopeDirection::ClientToGateway))
+                    .transpose()
+                    .map_err(map_transport_crypto_error)?;
+                let plaintext = open_envelope_with_keys(OpenEnvelopeWithKeysParams {
+                    profile: &parsed.profile,
+                    data_alg,
+                    mac_alg: parsed.mac_alg,
+                    registry: AlgorithmRegistry::global(),
+                    enc_key,
+                    mac_key,
+                    direction: EnvelopeDirection::ClientToGateway,
+                    tenant_id: &profile.tenant_id_str,
                     http_path,
-                    &envelope,
-                )
+                    envelope: &envelope,
+                })
                 .map_err(map_transport_crypto_error)?;
                 self.check_nonce(
                     tenant_id,
                     &envelope,
-                    profile.nonce_ttl_seconds,
-                    profile.clock_skew_seconds,
+                    profile.raw.nonce_ttl_seconds,
+                    profile.raw.clock_skew_seconds,
                     &mut timing,
                 )
                 .await?;
@@ -926,7 +1077,13 @@ impl TenantCryptoState {
                         ProxyError::BadRequest("Decrypted request body is invalid".to_string())
                     })?;
                 req.normalize();
-                Ok((req, profile, true, timing))
+                Ok(DecryptedRequestContext {
+                    req,
+                    crypto_profile: profile,
+                    tenant_key: Some(tenant_key),
+                    request_was_encrypted: true,
+                    timing,
+                })
             }
         }
     }
@@ -937,24 +1094,46 @@ impl TenantCryptoState {
     pub async fn encrypt_response_bytes(
         &self,
         tenant_id: Uuid,
-        profile: &TenantCryptoProfile,
+        profile: &CachedTenantCryptoProfile,
+        cached_key: Option<&Arc<CachedTenantKeyMaterial>>,
         plaintext: &[u8],
         http_path: &str,
     ) -> Result<TransportEnvelope, ProxyError> {
-        if profile.encryption_mode != "full" {
+        if profile.encryption_mode() != "full" {
             return Err(ProxyError::InternalError(
                 "response encryption requires encryption_mode=full".to_string(),
             ));
         }
-        let transport = profile.transport_profile()?;
-        let tenant_key = self.tenant_key(tenant_id).await?;
-        let tenant_id_str = tenant_id.to_string();
-        seal_envelope(SealEnvelopeParams {
-            profile: &transport,
+        let parsed = profile.parsed_transport()?;
+        let data_alg = parsed.data_alg.ok_or_else(|| {
+            ProxyError::BadRequest(
+                "invalid transport envelope/profile: missing data_alg".to_string(),
+            )
+        })?;
+        let fetched_key;
+        let tenant_key: &CachedTenantKeyMaterial = if let Some(key) = cached_key {
+            key.as_ref()
+        } else {
+            fetched_key = self.tenant_key(tenant_id).await?;
+            fetched_key.as_ref()
+        };
+        let enc_key = tenant_key
+            .enc_key(EnvelopeDirection::GatewayToClient, data_alg)
+            .map_err(map_transport_crypto_error)?;
+        let mac_key = parsed
+            .mac_alg
+            .map(|_| tenant_key.mac_key(EnvelopeDirection::GatewayToClient))
+            .transpose()
+            .map_err(map_transport_crypto_error)?;
+        seal_envelope_with_keys(SealEnvelopeWithKeysParams {
+            profile: &parsed.profile,
+            data_alg,
+            mac_alg: parsed.mac_alg,
             registry: AlgorithmRegistry::global(),
-            master_key: tenant_key.as_slice(),
+            enc_key,
+            mac_key,
             direction: EnvelopeDirection::GatewayToClient,
-            tenant_id: &tenant_id_str,
+            tenant_id: &profile.tenant_id_str,
             http_path,
             plaintext,
             timestamp: Utc::now().timestamp(),
@@ -962,7 +1141,7 @@ impl TenantCryptoState {
         .map_err(map_transport_crypto_error)
     }
 
-    async fn tenant_key(&self, tenant_id: Uuid) -> Result<Arc<Zeroizing<Vec<u8>>>, ProxyError> {
+    async fn tenant_key(&self, tenant_id: Uuid) -> Result<SharedKeyMaterial, ProxyError> {
         let started_at = Instant::now();
         if let Some(key) = self.key_cache.get(&tenant_id) {
             record_crypto_cache_result("key", "hit");
@@ -1067,7 +1246,7 @@ impl TenantCryptoState {
     async fn fetch_and_materialize_key(
         &self,
         tenant_id: Uuid,
-    ) -> Result<Arc<Zeroizing<Vec<u8>>>, KeyLookupError> {
+    ) -> Result<SharedKeyMaterial, KeyLookupError> {
         let row = sqlx::query_as::<_, TenantCryptoKey>(
             r"
             SELECT tenant_id, encrypted_secret_key, secret_key_digest
@@ -1531,19 +1710,34 @@ mod transport_profile_tests {
         };
         state
             .profile_cache
-            .insert(active_plain_tenant, plain_profile.clone())
+            .insert(
+                active_plain_tenant,
+                super::CachedTenantCryptoProfile::from_db(
+                    active_plain_tenant,
+                    plain_profile.clone(),
+                ),
+            )
             .await;
         state
             .profile_cache
-            .insert(stale_plain_tenant, plain_profile)
+            .insert(
+                stale_plain_tenant,
+                super::CachedTenantCryptoProfile::from_db(stale_plain_tenant, plain_profile),
+            )
             .await;
         state
             .profile_cache
-            .insert(active_enc_tenant, full_aes_db_profile())
+            .insert(
+                active_enc_tenant,
+                super::CachedTenantCryptoProfile::from_db(active_enc_tenant, full_aes_db_profile()),
+            )
             .await;
         state
             .profile_cache
-            .insert(stale_enc_tenant, full_aes_db_profile())
+            .insert(
+                stale_enc_tenant,
+                super::CachedTenantCryptoProfile::from_db(stale_enc_tenant, full_aes_db_profile()),
+            )
             .await;
 
         let active = std::collections::HashSet::from([active_plain_tenant, active_enc_tenant]);
@@ -1686,5 +1880,81 @@ mod transport_profile_tests {
             .await
             .expect_err("missing key_version with unreachable cert-service must be Transient");
         assert!(matches!(transient_err, SecretResolveError::Transient(_)));
+    }
+
+    #[tokio::test]
+    async fn cached_profile_preserves_error_mapping_and_encrypt_reuses_request_key_material() {
+        let tenant_id = uuid::Uuid::new_v4();
+        let legacy_denied = TenantCryptoProfile {
+            encryption_mode: "full".into(),
+            suite: None,
+            data_alg: Some("aes-256-ecb".into()),
+            mac_alg: Some("hmac-sha256".into()),
+            require_signature: true,
+            allow_insecure: false,
+            nonce_ttl_seconds: 300,
+            clock_skew_seconds: 300,
+        };
+        let cached_legacy = super::CachedTenantCryptoProfile::from_db(tenant_id, legacy_denied);
+        assert!(matches!(
+            cached_legacy.parsed_transport().unwrap_err(),
+            ProxyError::Forbidden(_)
+        ));
+
+        let bad_alg = TenantCryptoProfile {
+            encryption_mode: "full".into(),
+            suite: None,
+            data_alg: Some("AES-256-GCM".into()),
+            mac_alg: None,
+            require_signature: false,
+            allow_insecure: false,
+            nonce_ttl_seconds: 300,
+            clock_skew_seconds: 300,
+        };
+        let cached_bad = super::CachedTenantCryptoProfile::from_db(tenant_id, bad_alg);
+        assert!(matches!(
+            cached_bad.parsed_transport().unwrap_err(),
+            ProxyError::BadRequest(_)
+        ));
+
+        // Verify encrypt_response_bytes reuses passed CachedTenantKeyMaterial without touching key_cache/DB.
+        let redis = crate::redis_client::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let kr = mazbri_core::crypto::supplier_secrets::RootMaterialKeyring::from_raw_keys(
+            Some("v1".into()),
+            true,
+            [("v1".into(), [0x55u8; 32])],
+        )
+        .unwrap();
+        let state = super::TenantCryptoState::for_test_with_keyring(redis, kr);
+        let cached_profile =
+            super::CachedTenantCryptoProfile::from_db(tenant_id, full_aes_db_profile());
+        let raw_key = [0x42u8; 32];
+        let material = std::sync::Arc::new(super::CachedTenantKeyMaterial::new(
+            &cached_profile.tenant_id_str,
+            &raw_key,
+        ));
+
+        let sealed = state
+            .encrypt_response_bytes(
+                tenant_id,
+                &cached_profile,
+                Some(&material),
+                br#"{"reused":true}"#,
+                "/api/v1/gateway",
+            )
+            .await
+            .expect("encrypt reusing in-request key material");
+        let transport = cached_profile.raw.transport_profile().unwrap();
+        let opened = open_envelope(
+            &transport,
+            AlgorithmRegistry::global(),
+            &raw_key,
+            EnvelopeDirection::GatewayToClient,
+            &cached_profile.tenant_id_str,
+            "/api/v1/gateway",
+            &sealed,
+        )
+        .expect("decrypt sealed response");
+        assert_eq!(opened, br#"{"reused":true}"#);
     }
 }

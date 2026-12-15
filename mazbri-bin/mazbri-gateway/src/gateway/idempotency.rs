@@ -13,9 +13,9 @@ use super::serializer::SerializedProxyResponse;
 use super::validation::{GatewayRequest, canonical_request_sha256};
 use crate::crypto::TenantCryptoState;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use mazbri_core::redis::RedisClient;
+use mazbri_core::redis::{RedisClient, RedisScript};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tracing::{debug, error, warn};
 use uuid::Uuid;
 
@@ -25,7 +25,9 @@ const IDEMPOTENCY_SEAL_DOMAIN: &str = "idempotency";
 
 /// Atomically releases a processing lock if and only if the lock is still `"processing"`
 /// and owned by `ARGV[1]` (`"epoch_id":"<uuid>"`).
-const RELEASE_LOCK_LUA: &str = r#"
+static RELEASE_LOCK_LUA: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r#"
 local raw = redis.call('GET', KEYS[1])
 if not raw then
     return 0
@@ -34,7 +36,9 @@ if string.find(raw, '"status":"processing"', 1, true) and string.find(raw, ARGV[
     return redis.call('DEL', KEYS[1])
 end
 return 0
-"#;
+"#,
+    )
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredIdempotencyRecord {
@@ -155,8 +159,8 @@ impl IdempotencyInFlightGuard {
         let marker = epoch_json_marker(self.epoch_id);
         if let Err(err) = self
             .redis
-            .eval_i64(
-                RELEASE_LOCK_LUA,
+            .invoke_script_i64(
+                &RELEASE_LOCK_LUA,
                 std::slice::from_ref(&self.redis_key),
                 std::slice::from_ref(&marker),
             )
@@ -186,8 +190,8 @@ impl Drop for IdempotencyInFlightGuard {
         let marker = epoch_json_marker(self.epoch_id);
         handle.spawn(async move {
             let _ = redis
-                .eval_i64(
-                    RELEASE_LOCK_LUA,
+                .invoke_script_i64(
+                    &RELEASE_LOCK_LUA,
                     std::slice::from_ref(&redis_key),
                     std::slice::from_ref(&marker),
                 )

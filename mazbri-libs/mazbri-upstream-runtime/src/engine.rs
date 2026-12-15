@@ -529,16 +529,13 @@ impl RuntimeEngine {
             return Ok(usize::from(outcome.is_some()));
         }
         let client = self.resolve_http_client(target.tls)?;
-        if target.url.starts_with("https://") || desired == 1 {
-            let first =
-                send_warmup_probe(&client, &method, target.url, target.probe_timeout, false)
-                    .await?;
-            let Some(version) = first else {
-                return Ok(0);
-            };
-            if version == http::Version::HTTP_2 || desired == 1 {
-                return Ok(1);
-            }
+        let first =
+            send_warmup_probe(&client, &method, target.url, target.probe_timeout, false).await?;
+        let Some(version) = first else {
+            return Ok(0);
+        };
+        if version == http::Version::HTTP_2 || desired == 1 {
+            return Ok(1);
         }
         let results =
             futures_util::future::join_all((0..desired).map(|_| {
@@ -1771,6 +1768,72 @@ mod options_tests {
             .await
             .unwrap();
         assert_eq!(closed, 0);
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn warm_http_target_first_probe_short_circuits_on_failure_and_connection_close() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let drop_without_response = Arc::new(AtomicBool::new(false));
+        let accepted_srv = Arc::clone(&accepted);
+        let drop_srv = Arc::clone(&drop_without_response);
+
+        let srv = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                accepted_srv.fetch_add(1, Ordering::Relaxed);
+                let should_drop = drop_srv.load(Ordering::Relaxed);
+                tokio::spawn(async move {
+                    if should_drop {
+                        drop(stream);
+                        return;
+                    }
+                    let mut buf = [0u8; 1024];
+                    if let Ok(n) = stream.read(&mut buf).await
+                        && n > 0
+                    {
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
+                            )
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let ssrf = SsrfChecker::with_allow_private_and_loopback(true, true);
+        let defaults =
+            HttpClientDefaults::new("reqwest", Duration::from_secs(2), Duration::from_secs(2))
+                .with_pool_max_idle_per_host(64)
+                .with_pool_idle_timeout(Duration::from_secs(30));
+        let client = Arc::new(defaults.build_client(&ssrf).unwrap());
+        let engine = RuntimeEngine::new(client, ssrf).with_http_client_defaults(defaults);
+        let url = format!("http://{addr}/health");
+        let spec = WarmTargetSpec {
+            url: &url,
+            method: "GET",
+            connections: 8,
+            h2c: false,
+            tls: None,
+            probe_timeout: Duration::from_secs(2),
+        };
+
+        // Connection: close must stop after the single first probe even when desired > 1.
+        let pooled = engine.warm_http_target(spec).await.unwrap();
+        assert_eq!(pooled, 0);
+        assert_eq!(accepted.load(Ordering::Relaxed), 1);
+
+        // First-probe transport failure must also stop after a single connection attempt.
+        accepted.store(0, Ordering::Relaxed);
+        drop_without_response.store(true, Ordering::Relaxed);
+        assert!(engine.warm_http_target(spec).await.is_err());
+        assert_eq!(accepted.load(Ordering::Relaxed), 1);
 
         srv.abort();
     }

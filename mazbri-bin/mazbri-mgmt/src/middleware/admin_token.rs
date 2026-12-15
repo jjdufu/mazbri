@@ -17,7 +17,8 @@ use super::auth::{AdminClaims, revoked_jti_key};
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use mazbri_core::num::SaturatingFrom;
-use mazbri_core::redis::RedisClient;
+use mazbri_core::redis::{RedisClient, RedisScript};
+use std::sync::LazyLock;
 
 /// 管理端令牌签发者。
 pub const ISSUER: &str = "mazbri-mgmt-api";
@@ -405,12 +406,16 @@ pub async fn ensure_not_revoked(
     }
 }
 
-const DELETE_IF_VALUE_MATCH: &str = r"
+static DELETE_IF_VALUE_MATCH: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r"
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return redis.call('DEL', KEYS[1])
 end
 return 0
-";
+",
+    )
+});
 
 /// 已原子消费的一次性临时令牌。
 ///
@@ -435,7 +440,10 @@ impl ConsumedTemporaryToken {
     pub async fn rollback_uncommitted(self, redis: &RedisClient) {
         let keys = [self.redis_key];
         let args = [self.marker];
-        match redis.eval_i64(DELETE_IF_VALUE_MATCH, &keys, &args).await {
+        match redis
+            .invoke_script_i64(&DELETE_IF_VALUE_MATCH, &keys, &args)
+            .await
+        {
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!("Failed to rollback temporary token jti in Redis: {error}");

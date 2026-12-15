@@ -5,8 +5,9 @@
 //! 避免窄竞争里删掉另一标签页刚写入的新记录。旧的全局窗口和一次性 fresh 键
 //! 只在关闭会话时打扫，不再授予。
 
-use mazbri_core::redis::RedisClient;
+use mazbri_core::redis::{RedisClient, RedisScript};
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -27,7 +28,9 @@ const LEGACY_FRESH_PURPOSES: [&str; 13] = [
     "certificate_full",
 ];
 
-const DELETE_IF_MATCH: &str = r"
+static DELETE_IF_MATCH: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r"
 local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
 local ok, obj = pcall(cjson.decode, raw)
@@ -38,7 +41,9 @@ if obj['uid'] == ARGV[1] and tostring(obj['epoch']) == ARGV[2] then
   end
 end
 return 0
-";
+",
+    )
+});
 
 /// 一类高危操作的提权窗口。字符串是 API 与 Redis key 的稳定值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,8 +321,8 @@ async fn delete_if_match(
     purpose: &str,
 ) -> Result<bool, String> {
     redis
-        .eval_bool(
-            DELETE_IF_MATCH,
+        .invoke_script_bool(
+            &DELETE_IF_MATCH,
             &[key.to_string()],
             &[uid.to_string(), epoch.to_string(), purpose.to_string()],
         )

@@ -15,7 +15,7 @@ use super::state::{GatewayHttpPath, GatewayRequestTiming};
 use super::validation::{GatewayRequest, GatewayRequestPayload};
 use crate::auth::ActualRequestBytes;
 use crate::auth::claims::MazbriClaims;
-use crate::crypto::TenantCryptoProfile;
+use crate::crypto::{CachedTenantCryptoProfile, CachedTenantKeyMaterial};
 use crate::router::AppState;
 use axum::{
     Json,
@@ -185,6 +185,7 @@ async fn dispatch_prepared_outcome(
             req,
             tenant_uuid,
             crypto_profile,
+            tenant_key,
             replayed,
         } => {
             let ctx = HandlerCtx {
@@ -198,6 +199,7 @@ async fn dispatch_prepared_outcome(
                 ReplayResponseArgs {
                     tenant_uuid,
                     crypto_profile: &crypto_profile,
+                    tenant_key: tenant_key.as_ref(),
                     replayed: &replayed,
                     http_path: args.http_path,
                     timing: args.timing,
@@ -214,6 +216,7 @@ async fn dispatch_prepared_outcome(
             req,
             tenant_uuid,
             crypto_profile,
+            tenant_key,
             tenant_product_detail,
             idem_guard,
             balance_guard,
@@ -230,6 +233,7 @@ async fn dispatch_prepared_outcome(
                     tenant_uuid,
                     tenant_product_detail: &tenant_product_detail,
                     crypto_profile: &crypto_profile,
+                    tenant_key: tenant_key.as_ref(),
                     http_path: args.http_path,
                     headers: args.headers,
                     source_ip: args.source_ip,
@@ -249,7 +253,8 @@ async fn dispatch_prepared_outcome(
 struct LivePipelineArgs<'a> {
     tenant_uuid: Uuid,
     tenant_product_detail: &'a TenantProductDetail,
-    crypto_profile: &'a TenantCryptoProfile,
+    crypto_profile: &'a CachedTenantCryptoProfile,
+    tenant_key: Option<&'a Arc<CachedTenantKeyMaterial>>,
     http_path: &'a str,
     headers: &'a HeaderMap,
     source_ip: &'a str,
@@ -267,7 +272,7 @@ async fn execute_live_gateway_pipeline(
 ) -> Result<Response, ProxyError> {
     let fallback_enabled =
         args.tenant_product_detail.cb_pro_enabled && args.tenant_product_detail.cb_pro_fallback;
-    let enc_mode = args.crypto_profile.encryption_mode.as_str();
+    let enc_mode = args.crypto_profile.encryption_mode();
     let (cache_allowed, cache_key) =
         run_route_match_stage(ctx, args.tenant_uuid, enc_mode != "none", args.timing);
 
@@ -315,6 +320,7 @@ async fn execute_live_gateway_pipeline(
         ctx,
         args.tenant_uuid,
         args.crypto_profile,
+        args.tenant_key,
         &serialized,
         args.http_path,
     )
@@ -349,7 +355,7 @@ async fn finalize_live_response(
 ) -> Result<Response, ProxyError> {
     let status = fetched.response.status;
     let http_status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let enc_mode = args.crypto_profile.encryption_mode.as_str();
+    let enc_mode = args.crypto_profile.encryption_mode();
     spawn_cache_populate(
         ctx,
         args.tenant_uuid,

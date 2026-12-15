@@ -1,7 +1,7 @@
 use super::idempotency_gate::idempotency_stage;
 use super::{HandlerCtx, IdempotencyStage, PRODUCT_ACCESS_DENIED};
 use crate::auth::claims::MazbriClaims;
-use crate::crypto::TenantCryptoProfile;
+use crate::crypto::{CachedTenantCryptoProfile, CachedTenantKeyMaterial, DecryptedRequestContext};
 use crate::gateway::balance::{
     BalanceReservationGuard, PrecheckedProductGate, enforce_product_and_balance_gate,
     map_product_lookup_error,
@@ -18,6 +18,7 @@ use mazbri_core::num::SaturatingFrom;
 use mazbri_core::validate_tenant_id;
 use mazbri_product::service::TenantProductDetail;
 use mazbri_product::{ProductLookupOutcome, ProductLookupSource};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{Instrument as _, warn};
 use uuid::Uuid;
@@ -42,13 +43,15 @@ pub(super) enum PreparedRequestOutcome {
     Replay {
         req: GatewayRequest,
         tenant_uuid: Uuid,
-        crypto_profile: TenantCryptoProfile,
+        crypto_profile: CachedTenantCryptoProfile,
+        tenant_key: Option<Arc<CachedTenantKeyMaterial>>,
         replayed: ReplayedIdempotencyResponse,
     },
     Proceed {
         req: GatewayRequest,
         tenant_uuid: Uuid,
-        crypto_profile: TenantCryptoProfile,
+        crypto_profile: CachedTenantCryptoProfile,
+        tenant_key: Option<Arc<CachedTenantKeyMaterial>>,
         tenant_product_detail: Box<TenantProductDetail>,
         idem_guard: Option<IdempotencyInFlightGuard>,
         balance_guard: BalanceReservationGuard,
@@ -60,7 +63,7 @@ pub(super) async fn run_request_prepare_stage(
 ) -> Result<Result<PreparedRequestOutcome, Response>, ProxyError> {
     let tenant_uuid = validate_claims_tenant(args.claims, args.request_id)?;
 
-    let (req, crypto_profile, request_was_encrypted) =
+    let (req, crypto_profile, tenant_key, request_was_encrypted) =
         decrypt_and_validate_payload(DecryptPayloadArgs {
             state: args.state,
             claims: args.claims,
@@ -121,6 +124,7 @@ pub(super) async fn run_request_prepare_stage(
                 req,
                 tenant_uuid,
                 crypto_profile,
+                tenant_key,
                 replayed,
             }))
         }
@@ -128,6 +132,7 @@ pub(super) async fn run_request_prepare_stage(
             req,
             tenant_uuid,
             crypto_profile,
+            tenant_key,
             tenant_product_detail: Box::new(tenant_product_detail),
             idem_guard: guard,
             balance_guard,
@@ -147,9 +152,23 @@ struct DecryptPayloadArgs<'a> {
 
 async fn decrypt_and_validate_payload(
     args: DecryptPayloadArgs<'_>,
-) -> Result<(GatewayRequest, TenantCryptoProfile, bool), ProxyError> {
+) -> Result<
+    (
+        GatewayRequest,
+        CachedTenantCryptoProfile,
+        Option<Arc<CachedTenantKeyMaterial>>,
+        bool,
+    ),
+    ProxyError,
+> {
     let is_encrypted_payload = matches!(args.body_payload, GatewayRequestPayload::Encrypted(_));
-    let (req, crypto_profile, request_was_encrypted, crypto_timing) = if is_encrypted_payload {
+    let DecryptedRequestContext {
+        req,
+        crypto_profile,
+        tenant_key,
+        request_was_encrypted,
+        timing: crypto_timing,
+    } = if is_encrypted_payload {
         let transport_span = tracing::info_span!("transport", product_id = tracing::field::Empty,);
         let decrypted = args
             .state
@@ -159,10 +178,10 @@ async fn decrypt_and_validate_payload(
             .instrument(transport_span.clone())
             .await;
         match decrypted {
-            Ok(tuple) => {
-                transport_span.record("product_id", tuple.0.product_id.as_ref());
+            Ok(ctx) => {
+                transport_span.record("product_id", ctx.req.product_id.as_ref());
                 drop(transport_span);
-                tuple
+                ctx
             }
             Err(err) => {
                 super::super::stage_log::mark_stage_span_failed(&transport_span, "transport");
@@ -177,7 +196,7 @@ async fn decrypt_and_validate_payload(
             .decrypt_request_value(args.tenant_uuid, args.body_payload, args.http_path)
             .await
         {
-            Ok(tuple) => tuple,
+            Ok(ctx) => ctx,
             Err(err) => {
                 let err_span = tracing::info_span!("transport");
                 let _entered = err_span.enter();
@@ -201,7 +220,7 @@ async fn decrypt_and_validate_payload(
             "权限不足：缺少所需的接口调用作用域".to_string(),
         ));
     }
-    Ok((req, crypto_profile, request_was_encrypted))
+    Ok((req, crypto_profile, tenant_key, request_was_encrypted))
 }
 
 fn check_post_decrypt_api_ratelimit(

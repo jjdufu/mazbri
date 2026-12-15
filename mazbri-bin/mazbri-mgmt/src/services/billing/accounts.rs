@@ -48,14 +48,7 @@ pub async fn invalidate_tenant_balance_cache(
             "failed to delete tenant L2 balance cache key"
         );
     }
-    match redis
-        .eval_i64(
-            "return redis.call('PUBLISH', ARGV[1], ARGV[2])",
-            &[],
-            &[channel.clone(), payload],
-        )
-        .await
-    {
+    match redis.publish(&channel, &payload).await {
         Ok(subscribers) => {
             debug!(
                 %tenant_id,

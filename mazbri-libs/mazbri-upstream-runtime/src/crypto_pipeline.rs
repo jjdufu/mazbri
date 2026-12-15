@@ -516,40 +516,52 @@ fn seal_named_fields(
     };
     let mut last_prefix_iv = Vec::new();
     let payload_enc = crypt.encoding.unwrap_or(profile.encodings.payload);
+    let mut estimated_out_len = body.len();
 
     for name in &crypt.fields {
-        let value = map.get(name).ok_or_else(|| PipelineError::JsonScope {
-            reason: format!("missing field {name}"),
-        })?;
-        let plain = match value {
-            Value::String(s) => s.as_bytes().to_vec(),
-            other => serde_json::to_vec(other).map_err(|e| PipelineError::JsonScope {
-                reason: e.to_string(),
-            })?,
+        let (cipher, field_iv, plain_len) = {
+            let value = map.get(name).ok_or_else(|| PipelineError::JsonScope {
+                reason: format!("missing field {name}"),
+            })?;
+            let owned_plain: Vec<u8>;
+            let plain: &[u8] = match value {
+                Value::String(s) => s.as_bytes(),
+                other => {
+                    owned_plain = serde_json::to_vec(other).map_err(|e| {
+                        PipelineError::JsonScope {
+                            reason: e.to_string(),
+                        }
+                    })?;
+                    &owned_plain
+                }
+            };
+            let field_iv = if matches!(profile.iv, IvSource::RandomPrefix) {
+                let generated = take_iv(profile, ctx, data_key, iv_len)?;
+                last_prefix_iv.clone_from(&generated);
+                generated
+            } else {
+                derive_named_field_iv(&base_iv, name, crypt.alg, multi_field)?
+            };
+            let field_aad = derive_named_field_aad(ctx.aad, name, multi_field);
+            let cipher = encrypt_alg(
+                ctx.registry,
+                crypt.alg,
+                data_key,
+                &field_iv,
+                &field_aad,
+                plain,
+                profile.allow_insecure,
+            )?;
+            (cipher, field_iv, plain.len())
         };
-        let field_iv = if matches!(profile.iv, IvSource::RandomPrefix) {
-            let generated = take_iv(profile, ctx, data_key, iv_len)?;
-            last_prefix_iv.clone_from(&generated);
-            generated
-        } else {
-            derive_named_field_iv(&base_iv, name, crypt.alg, multi_field)?
-        };
-        let field_aad = derive_named_field_aad(ctx.aad, name, multi_field);
-        let cipher = encrypt_alg(
-            ctx.registry,
-            crypt.alg,
-            data_key,
-            &field_iv,
-            &field_aad,
-            &plain,
-            profile.allow_insecure,
-        )?;
         let wire = prefix_iv_if_needed(profile.iv, &field_iv, &cipher);
         let encoded = encode_wire(payload_enc, &wire);
+        estimated_out_len = estimated_out_len.saturating_add(encoded.len().saturating_sub(plain_len));
         map.insert(name.clone(), Value::String(encoded));
     }
 
-    let out = serde_json::to_vec(&Value::Object(map)).map_err(|e| PipelineError::JsonScope {
+    let mut out = Vec::with_capacity(estimated_out_len.saturating_add(64));
+    serde_json::to_writer(&mut out, &Value::Object(map)).map_err(|e| PipelineError::JsonScope {
         reason: e.to_string(),
     })?;
     let slot_iv = if matches!(profile.iv, IvSource::RandomPrefix) {

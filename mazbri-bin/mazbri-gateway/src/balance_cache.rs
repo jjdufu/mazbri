@@ -4,15 +4,15 @@
 
 use dashmap::DashMap;
 use mazbri_core::num::SaturatingFrom;
-use mazbri_core::redis::RedisClient;
+use mazbri_core::redis::{RedisClient, RedisScript};
 use moka::sync::Cache;
 use parking_lot::{Mutex, RwLock};
 use rand::RngExt;
 use rust_decimal::Decimal;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, Semaphore, watch};
 use tracing::{debug, warn};
@@ -42,7 +42,9 @@ const BAL_INV_JITTER_MAX_MS: u64 = 60;
 /// When `current_l3_gen > slot_l3_gen`, real consumption (`delta < 0`) is still deducted from Redis's latest
 /// authoritative value and returns `{new_micros, current_l3_gen}` to advance the local slot generation;
 /// stale positive releases (`delta >= 0`) return `{cur_micros, current_l3_gen}` without over-crediting.
-const ADJUST_LUA: &str = r"
+static ADJUST_LUA: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r"
 if redis.call('EXISTS', KEYS[1]) == 0 then
     return false
 end
@@ -67,10 +69,14 @@ if cur_gen > slot_gen then
 end
 local new_micros = redis.call('HINCRBY', KEYS[1], 'micros', delta)
 return {new_micros, cur_gen}
-";
+",
+    )
+});
 
 /// Self-healing Hash read for L2 balance `(micros, l3_gen)`.
-const GET_BALANCE_LUA: &str = r"
+static GET_BALANCE_LUA: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r"
 if redis.call('EXISTS', KEYS[1]) == 0 then
     return false
 end
@@ -85,10 +91,14 @@ if not m or not g then
     return false
 end
 return {m, g}
-";
+",
+    )
+});
 
 /// Atomically writes authoritative L3 balance Hash (`micros`, monotonic `l3_gen`) with TTL.
-const SET_BALANCE_LUA: &str = r"
+static SET_BALANCE_LUA: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r"
 if redis.call('EXISTS', KEYS[1]) == 1 and redis.call('TYPE', KEYS[1]).ok ~= 'hash' then
     redis.call('DEL', KEYS[1])
 end
@@ -101,11 +111,15 @@ end
 redis.call('HSET', KEYS[1], 'micros', ARGV[1], 'l3_gen', new_gen)
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
 return new_gen
-";
+",
+    )
+});
 
 /// Idempotent L2 backfill for background idle keepalive: writes Hash ONLY if key does not exist.
 /// Returns `req_gen` on insert, or `0` when another replica already holds an active L2 key.
-const SET_BALANCE_NX_LUA: &str = r"
+static SET_BALANCE_NX_LUA: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r"
 if redis.call('EXISTS', KEYS[1]) == 1 then
     return 0
 end
@@ -113,7 +127,9 @@ local req_gen = tonumber(ARGV[2]) or 1
 redis.call('HSET', KEYS[1], 'micros', ARGV[1], 'l3_gen', req_gen)
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
 return req_gen
-";
+",
+    )
+});
 
 /// Outcome of an atomic L1 balance compare-and-reserve attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,7 +175,7 @@ impl L2BalanceBackend for RedisL2Backend {
         let redis = self.redis.clone();
         Box::pin(async move {
             redis
-                .eval_opt_i64_u64(GET_BALANCE_LUA, std::slice::from_ref(&key), &[])
+                .invoke_script_opt_i64_u64(&GET_BALANCE_LUA, std::slice::from_ref(&key), &[])
                 .await
                 .map_err(anyhow::Error::from)
         })
@@ -180,7 +196,7 @@ impl L2BalanceBackend for RedisL2Backend {
                 ttl_secs.to_string(),
             ];
             redis
-                .eval_u64(SET_BALANCE_LUA, std::slice::from_ref(&key), &args)
+                .invoke_script_u64(&SET_BALANCE_LUA, std::slice::from_ref(&key), &args)
                 .await
                 .map_err(anyhow::Error::from)
         })
@@ -201,7 +217,7 @@ impl L2BalanceBackend for RedisL2Backend {
                 ttl_secs.to_string(),
             ];
             redis
-                .eval_u64(SET_BALANCE_NX_LUA, std::slice::from_ref(&key), &args)
+                .invoke_script_u64(&SET_BALANCE_NX_LUA, std::slice::from_ref(&key), &args)
                 .await
                 .map_err(anyhow::Error::from)
         })
@@ -211,7 +227,7 @@ impl L2BalanceBackend for RedisL2Backend {
         let redis = self.redis.clone();
         Box::pin(async move {
             redis
-                .evalsha_batch_opt_i64_u64(ADJUST_LUA, &keys_and_args)
+                .invoke_script_batch_opt_i64_u64(&ADJUST_LUA, &keys_and_args)
                 .await
                 .map_err(anyhow::Error::from)
         })

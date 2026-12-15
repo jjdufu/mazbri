@@ -125,6 +125,8 @@ struct SlotControl {
     has_strikes_mirror: AtomicBool,
     /// `replacing`
     replacing_mirror: AtomicBool,
+    /// 当前在该槽位上执行中的业务命令数（后台 30s keepalive PING 不计入）。
+    in_flight: AtomicUsize,
     /// 单槽池断连重试等待唤醒器。
     replace_notify: Notify,
 }
@@ -142,6 +144,7 @@ impl SlotControl {
             healthy_mirror: AtomicBool::new(true),
             has_strikes_mirror: AtomicBool::new(false),
             replacing_mirror: AtomicBool::new(false),
+            in_flight: AtomicUsize::new(0),
             replace_notify: Notify::new(),
         }
     }
@@ -297,6 +300,42 @@ impl Drop for ReplaceSlotGuard {
     }
 }
 
+struct SlotInFlightGuard {
+    control: Option<Arc<SlotControl>>,
+}
+
+impl SlotInFlightGuard {
+    fn track(inner: &InnerClient, picked: Option<PickedSlot>) -> Self {
+        let control = picked.and_then(|slot_ref| match inner {
+            InnerClient::Standalone(standalone) => standalone
+                .slots
+                .get(slot_ref.idx)
+                .map(|slot| Arc::clone(&slot.control)),
+            InnerClient::Cluster { .. } => None,
+        });
+        Self::from_control(control)
+    }
+
+    fn from_control(control: Option<Arc<SlotControl>>) -> Self {
+        if let Some(ref ctrl) = control {
+            ctrl.in_flight.fetch_add(1, Ordering::Relaxed);
+        }
+        Self { control }
+    }
+}
+
+impl Drop for SlotInFlightGuard {
+    fn drop(&mut self) {
+        if let Some(ref ctrl) = self.control {
+            let _ = ctrl
+                .in_flight
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_sub(1))
+                });
+        }
+    }
+}
+
 struct StandaloneSlot {
     /// 持有 `(当前连接, 连接代数)`；读路径克隆，仅在后台新连接握手成功后短暂获取写锁。
     conn: RwLock<(MultiplexedConnection, u64)>,
@@ -411,11 +450,19 @@ where
     }
     let ticket = next_slot_index.fetch_add(1, Ordering::Relaxed);
     let start = ticket % len;
-    if exclude_slot != Some(start)
-        && control_of(&slots[start])
-            .healthy_mirror
-            .load(Ordering::Acquire)
-    {
+    let start_ctrl = control_of(&slots[start]);
+    if exclude_slot != Some(start) && start_ctrl.healthy_mirror.load(Ordering::Acquire) {
+        if len >= 2 {
+            let probe = (start + 1 + (ticket / len) % (len - 1)) % len;
+            let probe_ctrl = control_of(&slots[probe]);
+            if exclude_slot != Some(probe)
+                && probe_ctrl.healthy_mirror.load(Ordering::Acquire)
+                && probe_ctrl.in_flight.load(Ordering::Relaxed)
+                    < start_ctrl.in_flight.load(Ordering::Relaxed)
+            {
+                return Ok((start, probe));
+            }
+        }
         return Ok((start, start));
     }
 
@@ -1127,7 +1174,9 @@ impl RedisClient {
     {
         let started = Instant::now();
         let (picked_a, conn_a) = self.pick_connection(None)?;
+        let guard_a = SlotInFlightGuard::track(&self.inner, picked_a);
         let first = Self::execute_timed(op, self.command_timeout, f(conn_a)).await;
+        drop(guard_a);
         Self::record_slot_outcome(&self.inner, picked_a, &first);
         let result = match (first, picked_a) {
             (Ok(value), _) => Ok(value),
@@ -1135,7 +1184,9 @@ impl RedisClient {
                 if Self::should_retry_connection(&err) =>
             {
                 if let Some((picked_b, conn_b)) = self.acquire_retry_connection(slot_a).await {
+                    let guard_b = SlotInFlightGuard::track(&self.inner, Some(picked_b));
                     let second = Self::execute_timed(op, self.command_timeout, f(conn_b)).await;
+                    drop(guard_b);
                     Self::record_slot_outcome(&self.inner, Some(picked_b), &second);
                     second
                 } else {
@@ -1157,7 +1208,9 @@ impl RedisClient {
     {
         let started = Instant::now();
         let (picked, conn) = self.pick_connection(None)?;
+        let guard = SlotInFlightGuard::track(&self.inner, picked);
         let result = Self::execute_timed(op, self.command_timeout, f(conn)).await;
+        drop(guard);
         Self::record_slot_outcome(&self.inner, picked, &result);
         Self::record_command_telemetry(op, started, &result);
         result
@@ -1263,189 +1316,108 @@ impl RedisClient {
         .await
     }
 
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn eval_i64(&self, script: &str, keys: &[String], args: &[String]) -> Result<i64> {
-        self.run_once("EVAL", |mut conn| async move {
-            let mut command = redis::cmd("EVAL");
-            command.arg(script).arg(keys.len());
-            for key in keys {
-                command.arg(key);
-            }
-            for arg in args {
-                command.arg(arg);
-            }
-            command.query_async(&mut conn).await
-        })
-        .await
-    }
-
-    /// Evaluates a Lua script that returns either an integer (`Some(i64)`) or `nil`/`false` (`None`).
-    ///
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn eval_opt_i64(
+    async fn invoke_script<T>(
         &self,
-        script: &str,
+        script: &redis::Script,
         keys: &[String],
         args: &[String],
-    ) -> Result<Option<i64>> {
-        self.run_once("EVAL", |mut conn| async move {
-            let mut command = redis::cmd("EVAL");
-            command.arg(script).arg(keys.len());
+    ) -> Result<T>
+    where
+        T: redis::FromRedisValue,
+    {
+        self.run_once("EVALSHA", |mut conn| async move {
+            let mut inv = script.prepare_invoke();
             for key in keys {
-                command.arg(key);
+                inv.key(key);
             }
             for arg in args {
-                command.arg(arg);
+                inv.arg(arg);
             }
-            command.query_async(&mut conn).await
+            inv.invoke_async(&mut conn).await
         })
         .await
     }
 
-    /// Executes a single-key, single-integer-argument Lua script across `keys_and_args` using
-    /// a single Redis Pipeline + `EVALSHA` (falling back to `SCRIPT LOAD` + retry once on `NOSCRIPT`).
+    /// Invokes a pre-hashed [`redis::Script`] via `EVALSHA` (auto-loading via `SCRIPT LOAD`
+    /// on `NOSCRIPT`) and returns a signed 64-bit integer.
     ///
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn evalsha_batch_opt_i64(
+    pub async fn invoke_script_i64(
         &self,
-        script: &str,
-        keys_and_args: &[(String, i64)],
-    ) -> Result<Vec<Option<i64>>> {
-        if keys_and_args.is_empty() {
-            return Ok(Vec::new());
-        }
-        let script_obj = redis::Script::new(script);
-        let sha1 = script_obj.get_hash().to_owned();
-        self.run_once("EVALSHA PIPELINE", |mut conn| async move {
-            match &mut conn {
-                InnerConnection::Standalone(standalone) => {
-                    let mut pipe = redis::pipe();
-                    for (key, arg) in keys_and_args {
-                        pipe.cmd("EVALSHA")
-                            .arg(&sha1)
-                            .arg(1usize)
-                            .arg(key)
-                            .arg(*arg);
-                    }
-                    match pipe.query_async::<Vec<Option<i64>>>(standalone).await {
-                        Ok(values) => Ok(values),
-                        Err(err) if is_noscript_error(&err) => {
-                            let _: String = redis::cmd("SCRIPT")
-                                .arg("LOAD")
-                                .arg(script)
-                                .query_async(standalone)
-                                .await?;
-                            pipe.query_async::<Vec<Option<i64>>>(standalone).await
-                        }
-                        Err(err) => Err(err),
-                    }
-                }
-                InnerConnection::Cluster(cluster) => {
-                    let mut out = Vec::with_capacity(keys_and_args.len());
-                    for (key, arg) in keys_and_args {
-                        let res = redis::cmd("EVALSHA")
-                            .arg(&sha1)
-                            .arg(1usize)
-                            .arg(key)
-                            .arg(*arg)
-                            .query_async::<Option<i64>>(cluster)
-                            .await;
-                        let val = match res {
-                            Ok(v) => v,
-                            Err(err) if is_noscript_error(&err) => {
-                                redis::cmd("EVAL")
-                                    .arg(script)
-                                    .arg(1usize)
-                                    .arg(key)
-                                    .arg(*arg)
-                                    .query_async::<Option<i64>>(cluster)
-                                    .await?
-                            }
-                            Err(err) => return Err(err),
-                        };
-                        out.push(val);
-                    }
-                    Ok(out)
-                }
-            }
-        })
-        .await
+        script: &redis::Script,
+        keys: &[String],
+        args: &[String],
+    ) -> Result<i64> {
+        self.invoke_script(script, keys, args).await
     }
 
-    /// Evaluates a Lua script returning an unsigned 64-bit integer.
+    /// Invokes a pre-hashed [`redis::Script`] via `EVALSHA` and returns an unsigned 64-bit integer.
     ///
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn eval_u64(&self, script: &str, keys: &[String], args: &[String]) -> Result<u64> {
-        self.run_once("EVAL", |mut conn| async move {
-            let mut command = redis::cmd("EVAL");
-            command.arg(script).arg(keys.len());
-            for key in keys {
-                command.arg(key);
-            }
-            for arg in args {
-                command.arg(arg);
-            }
-            command.query_async(&mut conn).await
-        })
-        .await
-    }
-
-    /// Evaluates a Lua script returning either a `(i64, u64)` pair or `nil`/`false` (`None`).
-    ///
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn eval_opt_i64_u64(
+    pub async fn invoke_script_u64(
         &self,
-        script: &str,
+        script: &redis::Script,
+        keys: &[String],
+        args: &[String],
+    ) -> Result<u64> {
+        self.invoke_script(script, keys, args).await
+    }
+
+    /// Invokes a pre-hashed [`redis::Script`] via `EVALSHA` returning either `(i64, u64)` or `None`.
+    ///
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn invoke_script_opt_i64_u64(
+        &self,
+        script: &redis::Script,
         keys: &[String],
         args: &[String],
     ) -> Result<Option<(i64, u64)>> {
-        self.run_once("EVAL", |mut conn| async move {
-            let mut command = redis::cmd("EVAL");
-            command.arg(script).arg(keys.len());
-            for key in keys {
-                command.arg(key);
-            }
-            for arg in args {
-                command.arg(arg);
-            }
-            command.query_async(&mut conn).await
-        })
-        .await
+        self.invoke_script(script, keys, args).await
     }
 
-    /// Executes a single-key, two-argument (`i64`, `u64`) Lua script across `keys_and_args` using
-    /// a single Redis Pipeline + `EVALSHA` (falling back to `SCRIPT LOAD` + retry once on `NOSCRIPT`).
+    /// Invokes a pre-hashed [`redis::Script`] via `EVALSHA` and returns a boolean.
     ///
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn evalsha_batch_opt_i64_u64(
+    pub async fn invoke_script_bool(
         &self,
-        script: &str,
+        script: &redis::Script,
+        keys: &[String],
+        args: &[String],
+    ) -> Result<bool> {
+        self.invoke_script(script, keys, args).await
+    }
+
+    /// Executes a single-key, two-argument (`i64`, `u64`) pre-hashed [`redis::Script`] across
+    /// `keys_and_args` using a single Redis Pipeline + `EVALSHA` in Standalone mode (or per-item
+    /// `EVALSHA` + `SCRIPT LOAD` via `Script::invoke_async` in Cluster mode).
+    ///
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub async fn invoke_script_batch_opt_i64_u64(
+        &self,
+        script: &redis::Script,
         keys_and_args: &[(String, i64, u64)],
     ) -> Result<Vec<Option<(i64, u64)>>> {
         if keys_and_args.is_empty() {
             return Ok(Vec::new());
         }
-        let script_obj = redis::Script::new(script);
-        let sha1 = script_obj.get_hash().to_owned();
+        let sha1 = script.get_hash();
         self.run_once("EVALSHA PIPELINE", |mut conn| async move {
             match &mut conn {
                 InnerConnection::Standalone(standalone) => {
                     let mut pipe = redis::pipe();
                     for (key, arg1, arg2) in keys_and_args {
                         pipe.cmd("EVALSHA")
-                            .arg(&sha1)
+                            .arg(sha1)
                             .arg(1usize)
                             .arg(key)
                             .arg(*arg1)
@@ -1457,11 +1429,7 @@ impl RedisClient {
                     {
                         Ok(values) => Ok(values),
                         Err(err) if is_noscript_error(&err) => {
-                            let _: String = redis::cmd("SCRIPT")
-                                .arg("LOAD")
-                                .arg(script)
-                                .query_async(standalone)
-                                .await?;
+                            let _: String = script.prepare_invoke().load_async(standalone).await?;
                             pipe.query_async::<Vec<Option<(i64, u64)>>>(standalone)
                                 .await
                         }
@@ -1471,51 +1439,17 @@ impl RedisClient {
                 InnerConnection::Cluster(cluster) => {
                     let mut out = Vec::with_capacity(keys_and_args.len());
                     for (key, arg1, arg2) in keys_and_args {
-                        let res = redis::cmd("EVALSHA")
-                            .arg(&sha1)
-                            .arg(1usize)
-                            .arg(key)
+                        let val = script
+                            .key(key)
                             .arg(*arg1)
                             .arg(*arg2)
-                            .query_async::<Option<(i64, u64)>>(cluster)
-                            .await;
-                        let val = match res {
-                            Ok(v) => v,
-                            Err(err) if is_noscript_error(&err) => {
-                                redis::cmd("EVAL")
-                                    .arg(script)
-                                    .arg(1usize)
-                                    .arg(key)
-                                    .arg(*arg1)
-                                    .arg(*arg2)
-                                    .query_async::<Option<(i64, u64)>>(cluster)
-                                    .await?
-                            }
-                            Err(err) => return Err(err),
-                        };
+                            .invoke_async::<Option<(i64, u64)>>(cluster)
+                            .await?;
                         out.push(val);
                     }
                     Ok(out)
                 }
             }
-        })
-        .await
-    }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn eval_bool(&self, script: &str, keys: &[String], args: &[String]) -> Result<bool> {
-        self.run_once("EVAL", |mut conn| async move {
-            let mut command = redis::cmd("EVAL");
-            command.arg(script).arg(keys.len());
-            for key in keys {
-                command.arg(key);
-            }
-            for arg in args {
-                command.arg(arg);
-            }
-            command.query_async(&mut conn).await
         })
         .await
     }
@@ -1749,9 +1683,10 @@ mod tests {
     use super::{
         InnerClient, MAX_CONCURRENT_SLOT_REPLACES, MAX_POOL_SIZE, MIN_STRIKE_DECAY_IDLE_MS,
         NO_STRIKE_SENTINEL_MS, RedisClient, ReplaceReason, ReplaceSlotGuard, ReplaceStart,
-        SLOT_EVICT_STRIKES, SLOT_REPLACE_RETRY_BACKOFF_MS, SlotControl, build_pool_tcp_settings,
-        build_pubsub_tcp_settings, build_redis_url_from_config, compute_dedup_window_ms,
-        compute_strike_decay_idle_ms, pick_slot_index, standalone_connection_config,
+        SLOT_EVICT_STRIKES, SLOT_REPLACE_RETRY_BACKOFF_MS, SlotControl, SlotInFlightGuard,
+        build_pool_tcp_settings, build_pubsub_tcp_settings, build_redis_url_from_config,
+        compute_dedup_window_ms, compute_strike_decay_idle_ms, pick_slot_index,
+        standalone_connection_config,
     };
     use crate::redis::config::RedisConfig;
     use std::sync::Arc;
@@ -1976,6 +1911,68 @@ mod tests {
         let (_, picked) = pick_slot_index(&oversized, |c| c, &over_next, &over_fb, Some(0))
             .expect("fallback pick");
         assert_ne!(picked, 0);
+    }
+
+    #[test]
+    fn p2c_slot_selection_bypasses_congested_slot_respects_exclude_and_degrades_to_rr() {
+        let controls: Vec<SlotControl> = (0..4).map(|_| SlotControl::new()).collect();
+        let next = AtomicUsize::new(0);
+        let fallback = AtomicUsize::new(0);
+
+        // Equal in_flight across all healthy candidates degrades strictly to round-robin.
+        for ctrl in &controls {
+            ctrl.in_flight.store(3, Ordering::Relaxed);
+        }
+        let rr_picks: Vec<usize> = (0..8)
+            .map(|_| pick_slot_index(&controls, |c| c, &next, &fallback, None).expect("pick").1)
+            .collect();
+        assert_eq!(rr_picks, vec![0, 1, 2, 3, 0, 1, 2, 3]);
+
+        // Single congested slot (slot 0) is bypassed via P2C in favor of lighter probe slot.
+        for ctrl in &controls {
+            ctrl.in_flight.store(0, Ordering::Relaxed);
+        }
+        controls[0].in_flight.store(5, Ordering::Relaxed);
+        let next = AtomicUsize::new(0);
+        // ticket=0 -> start=0, probe=(0 + 1 + 0) % 4 = 1 (in_flight 0 < 5) -> picks 1.
+        assert_eq!(
+            pick_slot_index(&controls, |c| c, &next, &fallback, None).expect("pick"),
+            (0, 1)
+        );
+
+        // If probe slot is excluded, P2C must not pick the excluded slot and stays on healthy start.
+        let next = AtomicUsize::new(0);
+        assert_eq!(
+            pick_slot_index(&controls, |c| c, &next, &fallback, Some(1)).expect("pick"),
+            (0, 0)
+        );
+
+        // If probe slot is unhealthy, P2C stays on healthy start.
+        controls[1].healthy_mirror.store(false, Ordering::Release);
+        let next = AtomicUsize::new(0);
+        assert_eq!(
+            pick_slot_index(&controls, |c| c, &next, &fallback, None).expect("pick"),
+            (0, 0)
+        );
+        controls[1].healthy_mirror.store(true, Ordering::Release);
+
+        // If start itself is excluded, falls back to healthy scan and never returns start.
+        let next = AtomicUsize::new(0);
+        let (start, idx) =
+            pick_slot_index(&controls, |c| c, &next, &fallback, Some(0)).expect("pick");
+        assert_eq!(start, 0);
+        assert_ne!(idx, 0);
+
+        // SlotInFlightGuard increments on track, decrements on drop, and saturates at 0.
+        let ctrl = Arc::new(SlotControl::new());
+        {
+            let _g1 = SlotInFlightGuard::from_control(Some(Arc::clone(&ctrl)));
+            let _g2 = SlotInFlightGuard::from_control(Some(Arc::clone(&ctrl)));
+            assert_eq!(ctrl.in_flight.load(Ordering::Relaxed), 2);
+            // Force counter to 0 before drop to verify saturating_sub does not underflow.
+            ctrl.in_flight.store(0, Ordering::Relaxed);
+        }
+        assert_eq!(ctrl.in_flight.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

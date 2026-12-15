@@ -13,3 +13,4 @@ pub use keys::{
     cache_l1_invalidation_channel, fallback_key, nonce_bucket_key, permission_key, rate_limit_key,
     redis_key, sha256_hex, tenant_idempotency_key,
 };
+pub use redis::Script as RedisScript;
