@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.29](https://github.com/jjdufu/mazbri/compare/v0.7.28...v0.7.29) (2026-12-16)
+
+
+### Features
+
+* **storage:** 落地 ClickHouse C1-C5 与 PostgreSQL P1-P5 存储瘦身与保留期守卫 ([40ead11](https://github.com/jjdufu/mazbri/commit/40ead11f94ee095b35a36e0c4b181063c1a55ceb))
+* **web:** 精简调用列表请求IP、统一长标识中间省略并修复全站复制按钮位置偏移 ([cb498bb](https://github.com/jjdufu/mazbri/commit/cb498bba1a2b5346d6c479a786a250b6b471de6a))
+
+
+### Bug Fixes
+
+* **web:** 强制表格列宽不低于表头最小宽度，根治全站短表头省略截断 ([f43b3a7](https://github.com/jjdufu/mazbri/commit/f43b3a78aa6afeeb9445ce7a6e2a53437d923d80))
+* **web:** 恢复上游耗时与平台耗时独立可排序列并消除返回码列后空白 ([30a348a](https://github.com/jjdufu/mazbri/commit/30a348a77800fc7752bb43030a3c6566f75ee450))
+
 ## [0.7.28](https://github.com/jjdufu/mazbri/compare/v0.7.27...v0.7.28) (2026-12-15)
 
 
