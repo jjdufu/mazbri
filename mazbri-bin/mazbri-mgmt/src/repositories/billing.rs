@@ -1,7 +1,34 @@
 use chrono::{DateTime, Utc};
+use mazbri_billing::rollup::{
+    DEFAULT_USAGE_RECORDS_RETENTION_DAYS, ensure_usage_records_in_retention,
+};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::{PgPool, QueryBuilder, Row};
+
+/// 计费明细查询错误：区分保留期超界（400 校验错误）与底层数据库故障（500）。
+#[derive(Debug)]
+pub enum UsageQueryError {
+    RetentionExceeded(String),
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for UsageQueryError {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Database(value)
+    }
+}
+
+impl std::fmt::Display for UsageQueryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RetentionExceeded(msg) => f.write_str(msg),
+            Self::Database(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for UsageQueryError {}
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct BillRow {
     pub id: uuid::Uuid,
@@ -280,7 +307,18 @@ pub async fn update_bill_status(
 pub async fn list_bill_items(
     pool: &PgPool,
     bill: &BillRow,
-) -> Result<Vec<BillLineItemRow>, sqlx::Error> {
+) -> Result<Vec<BillLineItemRow>, UsageQueryError> {
+    list_bill_items_with_retention(pool, bill, DEFAULT_USAGE_RECORDS_RETENTION_DAYS).await
+}
+
+/// # Errors
+///
+/// 数据库失败或无快照账单需回读的 `usage_records` 残差早于保留期下界时返回错误。
+pub async fn list_bill_items_with_retention(
+    pool: &PgPool,
+    bill: &BillRow,
+    retention_days: i32,
+) -> Result<Vec<BillLineItemRow>, UsageQueryError> {
     let snapshot_rows = sqlx::query(
         "SELECT item_key, description, quantity, total_units, unit_price, total
          FROM bill_items
@@ -312,14 +350,61 @@ pub async fn list_bill_items(
     let Some(tenant_id) = bill.tenant_id else {
         return Ok(Vec::new());
     };
-    query_bill_items_from_usage_hybrid(pool, tenant_id, bill.period_start, bill.period_end).await
+    query_bill_items_from_usage_hybrid(
+        pool,
+        tenant_id,
+        bill.period_start,
+        bill.period_end,
+        retention_days,
+    )
+    .await
 }
+const BILL_ITEMS_ROLLUP_UNION_SQL: &str = "SELECT
+        api_endpoint,
+        COALESCE(SUM(billable_call_count), 0)::BIGINT as quantity,
+        COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
+        MIN(min_unit_price) as unit_price,
+        COALESCE(SUM(revenue), 0) as total
+     FROM (
+        SELECT api_endpoint, billable_call_count, billable_units, min_unit_price, revenue
+        FROM usage_hourly_rollup
+        WHERE tenant_id = $1
+          AND bucket_hour >= $2
+          AND bucket_hour < $3
+          AND billable_call_count > 0
+        UNION ALL
+        SELECT api_endpoint, billable_call_count, billable_units, min_unit_price, revenue
+        FROM usage_rollup_delta
+        WHERE tenant_id = $1
+          AND bucket_hour >= $2
+          AND bucket_hour < $3
+          AND billable_call_count > 0
+     ) combined
+     GROUP BY api_endpoint
+     ORDER BY total DESC, api_endpoint ASC";
+
+const BILL_ITEMS_RAW_RESIDUAL_SQL: &str = "SELECT
+        api_endpoint,
+        COUNT(*) as quantity,
+        COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
+        MIN(unit_price) as unit_price,
+        COALESCE(SUM(billable_amount), 0) as total
+     FROM usage_records
+     WHERE tenant_id = $1
+       AND recorded_at >= $2
+       AND recorded_at < $3
+       AND charge_status = 'charged'
+       AND billable_amount > 0
+     GROUP BY api_endpoint
+     ORDER BY total DESC, api_endpoint ASC";
+
 async fn query_bill_items_from_usage_hybrid(
     pool: &PgPool,
     tenant_id: uuid::Uuid,
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
-) -> Result<Vec<BillLineItemRow>, sqlx::Error> {
+    retention_days: i32,
+) -> Result<Vec<BillLineItemRow>, UsageQueryError> {
     let wm = mazbri_billing::rollup::load_rollup_watermark(
         pool,
         mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
@@ -341,50 +426,24 @@ async fn query_bill_items_from_usage_hybrid(
         }
     };
     if let Some((rs, re)) = split.rollup_range {
-        let rows = sqlx::query(
-            "SELECT
-                api_endpoint,
-                COALESCE(SUM(billable_call_count), 0)::BIGINT as quantity,
-                COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
-                MIN(min_unit_price) as unit_price,
-                COALESCE(SUM(revenue), 0) as total
-             FROM usage_hourly_rollup
-             WHERE tenant_id = $1
-               AND bucket_hour >= $2
-               AND bucket_hour < $3
-               AND billable_call_count > 0
-             GROUP BY api_endpoint
-             ORDER BY total DESC, api_endpoint ASC",
-        )
-        .bind(tenant_id)
-        .bind(rs)
-        .bind(re)
-        .fetch_all(pool)
-        .await?;
+        let rows = sqlx::query(BILL_ITEMS_ROLLUP_UNION_SQL)
+            .bind(tenant_id)
+            .bind(rs)
+            .bind(re)
+            .fetch_all(pool)
+            .await?;
         fold_rows(rows);
     }
+    let now = Utc::now();
     for (start, end) in split.residuals() {
-        let rows = sqlx::query(
-            "SELECT
-                api_endpoint,
-                COUNT(*) as quantity,
-                COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
-                MIN(unit_price) as unit_price,
-                COALESCE(SUM(billable_amount), 0) as total
-             FROM usage_records
-             WHERE tenant_id = $1
-               AND recorded_at >= $2
-               AND recorded_at < $3
-               AND charge_status = 'charged'
-               AND billable_amount > 0
-             GROUP BY api_endpoint
-             ORDER BY total DESC, api_endpoint ASC",
-        )
-        .bind(tenant_id)
-        .bind(start)
-        .bind(end)
-        .fetch_all(pool)
-        .await?;
+        ensure_usage_records_in_retention(start, now, retention_days, "账单明细残差查询")
+            .map_err(UsageQueryError::RetentionExceeded)?;
+        let rows = sqlx::query(BILL_ITEMS_RAW_RESIDUAL_SQL)
+            .bind(tenant_id)
+            .bind(start)
+            .bind(end)
+            .fetch_all(pool)
+            .await?;
         fold_rows(rows);
     }
     let mut ordered: Vec<(String, i64, i64, Option<Decimal>, Decimal)> = merged
@@ -690,39 +749,81 @@ pub async fn last_bill_generated_at(pool: &PgPool) -> Result<Option<DateTime<Utc
 pub async fn unbilled_usage_amount(
     pool: &PgPool,
     since: DateTime<Utc>,
-) -> Result<Decimal, sqlx::Error> {
+) -> Result<Decimal, UsageQueryError> {
+    unbilled_usage_amount_with_retention(pool, since, DEFAULT_USAGE_RECORDS_RETENTION_DAYS).await
+}
+
+/// 尚未被任何未取消账单账期覆盖的应计用量合计（显式传入 `usage_records` 保留天数执行超期守卫）。
+///
+const UNBILLED_ROLLUP_UNION_SQL: &str = "SELECT COALESCE(SUM(r.revenue), 0)::numeric
+     FROM (
+         SELECT tenant_id, bucket_hour, revenue
+         FROM usage_hourly_rollup
+         WHERE bucket_hour >= $1
+           AND billable_call_count > 0
+         UNION ALL
+         SELECT tenant_id, bucket_hour, revenue
+         FROM usage_rollup_delta
+         WHERE bucket_hour >= $1
+           AND billable_call_count > 0
+     ) r
+     WHERE NOT EXISTS (
+           SELECT 1 FROM bills b
+           WHERE b.tenant_id = r.tenant_id
+             AND b.bill_kind = 'customer'
+             AND b.status <> 'cancelled'
+             AND b.billing_period_end > r.bucket_hour
+             AND b.billing_period_start < r.bucket_hour + INTERVAL '1 hour'
+       )";
+
+const UNBILLED_BOUNDARY_REMAINDER_SQL: &str = "SELECT COALESCE(SUM(ur.billable_amount), 0)::numeric
+     FROM usage_records ur
+     WHERE ur.tenant_id = $1
+       AND ur.recorded_at >= $2
+       AND ur.recorded_at < $3
+       AND ur.charge_status = 'charged'
+       AND ur.billable_amount > 0
+       AND NOT EXISTS (
+           SELECT 1 FROM bills b
+           WHERE b.tenant_id = ur.tenant_id
+             AND b.bill_kind = 'customer'
+             AND b.status <> 'cancelled'
+             AND ur.recorded_at >= b.billing_period_start
+             AND ur.recorded_at < b.billing_period_end
+       )";
+
+/// # Errors
+///
+/// 数据库失败或需回读 `usage_records` 时早于保留期下界返回错误。
+pub async fn unbilled_usage_amount_with_retention(
+    pool: &PgPool,
+    since: DateTime<Utc>,
+    retention_days: i32,
+) -> Result<Decimal, UsageQueryError> {
+    let now = Utc::now();
     let wm = mazbri_billing::rollup::load_rollup_watermark(
         pool,
         mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
     )
     .await?;
     let Some(wm_ts) = wm else {
-        return unbilled_usage_raw_range(pool, since, None).await;
+        ensure_usage_records_in_retention(since, now, retention_days, "未出账用量回退扫描")
+            .map_err(UsageQueryError::RetentionExceeded)?;
+        return Ok(unbilled_usage_raw_range(pool, since, None).await?);
     };
 
     let cov_hour = since.max(mazbri_billing::rollup::ceil_utc_hour(wm_ts));
     let mut total = Decimal::ZERO;
     if since < cov_hour {
+        ensure_usage_records_in_retention(since, now, retention_days, "未出账用量水位前残差")
+            .map_err(UsageQueryError::RetentionExceeded)?;
         total += unbilled_usage_raw_range(pool, since, Some(cov_hour)).await?;
     }
 
-    let rollup_unbilled: Decimal = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(r.revenue), 0)::numeric
-         FROM usage_hourly_rollup r
-         WHERE r.bucket_hour >= $1
-           AND r.billable_call_count > 0
-           AND NOT EXISTS (
-               SELECT 1 FROM bills b
-               WHERE b.tenant_id = r.tenant_id
-                 AND b.bill_kind = 'customer'
-                 AND b.status <> 'cancelled'
-                 AND b.billing_period_end > r.bucket_hour
-                 AND b.billing_period_start < r.bucket_hour + INTERVAL '1 hour'
-           )",
-    )
-    .bind(cov_hour)
-    .fetch_one(pool)
-    .await?;
+    let rollup_unbilled: Decimal = sqlx::query_scalar(UNBILLED_ROLLUP_UNION_SQL)
+        .bind(cov_hour)
+        .fetch_one(pool)
+        .await?;
     total += rollup_unbilled;
 
     let sub_hour_bills: Vec<(uuid::Uuid, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
@@ -754,29 +855,15 @@ pub async fn unbilled_usage_amount(
     }
 
     for (tid, b_hour) in boundary_buckets {
+        ensure_usage_records_in_retention(b_hour, now, retention_days, "未出账非整点账单边界残差")
+            .map_err(UsageQueryError::RetentionExceeded)?;
         let b_end = b_hour + chrono::Duration::hours(1);
-        let remainder: Decimal = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(ur.billable_amount), 0)::numeric
-             FROM usage_records ur
-             WHERE ur.tenant_id = $1
-               AND ur.recorded_at >= $2
-               AND ur.recorded_at < $3
-               AND ur.charge_status = 'charged'
-               AND ur.billable_amount > 0
-               AND NOT EXISTS (
-                   SELECT 1 FROM bills b
-                   WHERE b.tenant_id = ur.tenant_id
-                     AND b.bill_kind = 'customer'
-                     AND b.status <> 'cancelled'
-                     AND ur.recorded_at >= b.billing_period_start
-                     AND ur.recorded_at < b.billing_period_end
-               )",
-        )
-        .bind(tid)
-        .bind(b_hour)
-        .bind(b_end)
-        .fetch_one(pool)
-        .await?;
+        let remainder: Decimal = sqlx::query_scalar(UNBILLED_BOUNDARY_REMAINDER_SQL)
+            .bind(tid)
+            .bind(b_hour)
+            .bind(b_end)
+            .fetch_one(pool)
+            .await?;
         total += remainder;
     }
 
@@ -840,7 +927,7 @@ pub async fn sum_usage_billable_amount(
     pool: &PgPool,
     day_start: DateTime<Utc>,
     day_end: DateTime<Utc>,
-) -> Result<Decimal, sqlx::Error> {
+) -> Result<Decimal, UsageQueryError> {
     sum_usage_billable_amount_scoped(pool, day_start, day_end, None, None).await
 }
 
@@ -855,7 +942,7 @@ pub async fn sum_usage_billable_amount_scoped(
     day_end: DateTime<Utc>,
     tenant_id: Option<uuid::Uuid>,
     product_id: Option<&str>,
-) -> Result<Decimal, sqlx::Error> {
+) -> Result<Decimal, UsageQueryError> {
     let mut conn = pool.acquire().await?;
     sum_usage_billable_amount_on_conn(&mut conn, day_start, day_end, tenant_id, product_id).await
 }
@@ -871,7 +958,67 @@ pub async fn sum_usage_billable_amount_on_conn(
     day_end: DateTime<Utc>,
     tenant_id: Option<uuid::Uuid>,
     product_id: Option<&str>,
-) -> Result<Decimal, sqlx::Error> {
+) -> Result<Decimal, UsageQueryError> {
+    sum_usage_billable_amount_on_conn_with_retention(
+        conn,
+        day_start,
+        day_end,
+        tenant_id,
+        product_id,
+        DEFAULT_USAGE_RECORDS_RETENTION_DAYS,
+    )
+    .await
+}
+
+/// Snapshot-consistent variant with explicit `usage_records` retention days guard.
+///
+const ROLLUP_REVENUE_ALL_SQL: &str = "SELECT COALESCE(SUM(revenue), 0)::numeric
+     FROM (
+         SELECT revenue FROM usage_hourly_rollup
+         WHERE bucket_hour >= $1 AND bucket_hour < $2 AND billable_call_count > 0
+         UNION ALL
+         SELECT revenue FROM usage_rollup_delta
+         WHERE bucket_hour >= $1 AND bucket_hour < $2 AND billable_call_count > 0
+     ) combined";
+
+const ROLLUP_REVENUE_BY_TENANT_SQL: &str = "SELECT COALESCE(SUM(revenue), 0)::numeric
+     FROM (
+         SELECT revenue FROM usage_hourly_rollup
+         WHERE tenant_id = $3 AND bucket_hour >= $1 AND bucket_hour < $2 AND billable_call_count > 0
+         UNION ALL
+         SELECT revenue FROM usage_rollup_delta
+         WHERE tenant_id = $3 AND bucket_hour >= $1 AND bucket_hour < $2 AND billable_call_count > 0
+     ) combined";
+
+const ROLLUP_REVENUE_BY_PRODUCT_SQL: &str = "SELECT COALESCE(SUM(revenue), 0)::numeric
+     FROM (
+         SELECT revenue FROM usage_hourly_rollup
+         WHERE bucket_hour >= $1 AND bucket_hour < $2 AND billable_call_count > 0 AND product_id = $3
+         UNION ALL
+         SELECT revenue FROM usage_rollup_delta
+         WHERE bucket_hour >= $1 AND bucket_hour < $2 AND billable_call_count > 0 AND product_id = $3
+     ) combined";
+
+const ROLLUP_REVENUE_BY_TENANT_PRODUCT_SQL: &str = "SELECT COALESCE(SUM(revenue), 0)::numeric
+     FROM (
+         SELECT revenue FROM usage_hourly_rollup
+         WHERE tenant_id = $3 AND bucket_hour >= $1 AND bucket_hour < $2 AND billable_call_count > 0 AND product_id = $4
+         UNION ALL
+         SELECT revenue FROM usage_rollup_delta
+         WHERE tenant_id = $3 AND bucket_hour >= $1 AND bucket_hour < $2 AND billable_call_count > 0 AND product_id = $4
+     ) combined";
+
+/// # Errors
+///
+/// 数据库失败或非整点残差早于保留期下界时返回错误。
+pub async fn sum_usage_billable_amount_on_conn_with_retention(
+    conn: &mut sqlx::PgConnection,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    tenant_id: Option<uuid::Uuid>,
+    product_id: Option<&str>,
+    retention_days: i32,
+) -> Result<Decimal, UsageQueryError> {
     let wm = mazbri_billing::rollup::load_rollup_watermark(
         &mut *conn,
         mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
@@ -883,70 +1030,45 @@ pub async fn sum_usage_billable_amount_on_conn(
     if let Some((rs, re)) = split.rollup_range {
         let rollup_sum: Decimal = match (tenant_id, product_id) {
             (None, None) => {
-                sqlx::query_scalar(
-                    "SELECT COALESCE(SUM(revenue), 0)::numeric
-                     FROM usage_hourly_rollup
-                     WHERE bucket_hour >= $1
-                       AND bucket_hour < $2
-                       AND billable_call_count > 0",
-                )
-                .bind(rs)
-                .bind(re)
-                .fetch_one(&mut *conn)
-                .await?
+                sqlx::query_scalar(ROLLUP_REVENUE_ALL_SQL)
+                    .bind(rs)
+                    .bind(re)
+                    .fetch_one(&mut *conn)
+                    .await?
             }
             (Some(tid), None) => {
-                sqlx::query_scalar(
-                    "SELECT COALESCE(SUM(revenue), 0)::numeric
-                     FROM usage_hourly_rollup
-                     WHERE tenant_id = $3
-                       AND bucket_hour >= $1
-                       AND bucket_hour < $2
-                       AND billable_call_count > 0",
-                )
-                .bind(rs)
-                .bind(re)
-                .bind(tid)
-                .fetch_one(&mut *conn)
-                .await?
+                sqlx::query_scalar(ROLLUP_REVENUE_BY_TENANT_SQL)
+                    .bind(rs)
+                    .bind(re)
+                    .bind(tid)
+                    .fetch_one(&mut *conn)
+                    .await?
             }
             (None, Some(pid)) => {
-                sqlx::query_scalar(
-                    "SELECT COALESCE(SUM(revenue), 0)::numeric
-                     FROM usage_hourly_rollup
-                     WHERE bucket_hour >= $1
-                       AND bucket_hour < $2
-                       AND billable_call_count > 0
-                       AND product_id = $3",
-                )
-                .bind(rs)
-                .bind(re)
-                .bind(pid)
-                .fetch_one(&mut *conn)
-                .await?
+                sqlx::query_scalar(ROLLUP_REVENUE_BY_PRODUCT_SQL)
+                    .bind(rs)
+                    .bind(re)
+                    .bind(pid)
+                    .fetch_one(&mut *conn)
+                    .await?
             }
             (Some(tid), Some(pid)) => {
-                sqlx::query_scalar(
-                    "SELECT COALESCE(SUM(revenue), 0)::numeric
-                     FROM usage_hourly_rollup
-                     WHERE tenant_id = $3
-                       AND bucket_hour >= $1
-                       AND bucket_hour < $2
-                       AND billable_call_count > 0
-                       AND product_id = $4",
-                )
-                .bind(rs)
-                .bind(re)
-                .bind(tid)
-                .bind(pid)
-                .fetch_one(&mut *conn)
-                .await?
+                sqlx::query_scalar(ROLLUP_REVENUE_BY_TENANT_PRODUCT_SQL)
+                    .bind(rs)
+                    .bind(re)
+                    .bind(tid)
+                    .bind(pid)
+                    .fetch_one(&mut *conn)
+                    .await?
             }
         };
         total += rollup_sum;
     }
 
+    let now = Utc::now();
     for (start, end) in split.residuals() {
+        ensure_usage_records_in_retention(start, now, retention_days, "计费金额残差汇总")
+            .map_err(UsageQueryError::RetentionExceeded)?;
         let raw_sum: Decimal = sqlx::query_scalar(
             "SELECT COALESCE(SUM(billable_amount), 0)::numeric
              FROM usage_records
@@ -1069,8 +1191,32 @@ pub async fn sum_raw_usage_billable_amount_by_product_on_conn(
     day_start: DateTime<Utc>,
     day_end: DateTime<Utc>,
     product_id: &str,
-) -> Result<Decimal, sqlx::Error> {
-    sqlx::query_scalar(
+) -> Result<Decimal, UsageQueryError> {
+    sum_raw_usage_billable_amount_by_product_on_conn_with_retention(
+        conn,
+        day_start,
+        day_end,
+        product_id,
+        DEFAULT_USAGE_RECORDS_RETENTION_DAYS,
+    )
+    .await
+}
+
+/// Direct partition-pruned sum of `usage_records.billable_amount` with explicit retention guard.
+///
+/// # Errors
+///
+/// 数据库失败或起点早于 `usage_records` 保留期下界时返回错误。
+pub async fn sum_raw_usage_billable_amount_by_product_on_conn_with_retention(
+    conn: &mut sqlx::PgConnection,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    product_id: &str,
+    retention_days: i32,
+) -> Result<Decimal, UsageQueryError> {
+    ensure_usage_records_in_retention(day_start, Utc::now(), retention_days, "按产品直扫计费明细")
+        .map_err(UsageQueryError::RetentionExceeded)?;
+    let sum: Decimal = sqlx::query_scalar(
         "SELECT COALESCE(SUM(billable_amount), 0)::numeric
          FROM usage_records
          WHERE recorded_at >= $1
@@ -1083,7 +1229,8 @@ pub async fn sum_raw_usage_billable_amount_by_product_on_conn(
     .bind(day_end)
     .bind(product_id)
     .fetch_one(&mut *conn)
-    .await
+    .await?;
+    Ok(sum)
 }
 
 /// Scoped sum of `bill_items.total` for active customer bills matching the exact complete billing

@@ -179,6 +179,7 @@ mod tests {
             user: None,
             password: None,
             timeout_secs: 1,
+            request_logs_ttl_days: 7,
         })
         .expect("ch client");
         AppState {

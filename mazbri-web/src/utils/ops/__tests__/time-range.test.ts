@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_TIME_RANGE_PRESET,
+  clampTimeRangeToRetention,
   defaultTimeRange,
   formatAxisTime,
   formatClockHm,
   resolveRange,
+  retentionMinDateYmd,
   PRESET_SECONDS,
   rangeFromQuery,
   sameRange,
@@ -66,5 +68,58 @@ test("resolveRange rolls presets to now and keeps custom ranges", () => {
   assert.deepEqual(mid, { preset: "30m", start: 100_000 - 1800, end: 100_000 });
   const custom = { preset: "custom" as const, start: 10, end: 500 };
   assert.deepEqual(resolveRange(custom, 100_000), custom);
+});
+
+test("clampTimeRangeToRetention keeps valid presets and clamps expired ranges", () => {
+  const now = 2_000_000_000;
+  const ok7d = { preset: "7d" as const, start: now - PRESET_SECONDS["7d"], end: now };
+  assert.deepEqual(clampTimeRangeToRetention(ok7d, 7, now), ok7d);
+
+  const clamped30d = clampTimeRangeToRetention(
+    { preset: "30d", start: now - PRESET_SECONDS["30d"], end: now },
+    7,
+    now,
+  );
+  assert.deepEqual(clamped30d, {
+    preset: "7d",
+    start: now - PRESET_SECONDS["7d"],
+    end: now,
+  });
+
+  const clampedForTraces = clampTimeRangeToRetention(ok7d, 3, now);
+  assert.deepEqual(clampedForTraces, {
+    preset: "3d",
+    start: now - PRESET_SECONDS["3d"],
+    end: now,
+  });
+
+  const partialCustom = clampTimeRangeToRetention(
+    { preset: "custom", start: now - 10 * 86400, end: now - 86400 },
+    7,
+    now,
+  );
+  assert.deepEqual(partialCustom, {
+    preset: "custom",
+    start: now - 7 * 86400,
+    end: now - 86400,
+  });
+
+  const expiredCustom = clampTimeRangeToRetention(
+    { preset: "custom", start: now - 20 * 86400, end: now - 10 * 86400 },
+    7,
+    now,
+  );
+  assert.deepEqual(expiredCustom, {
+    preset: "7d",
+    start: now - PRESET_SECONDS["7d"],
+    end: now,
+  });
+});
+
+test("retentionMinDateYmd returns Asia/Shanghai YYYY-MM-DD minus retention days", () => {
+  // 2026-04-15T04:00:00Z → 2026-04-15 12:00 Asia/Shanghai; minus 7d → 2026-04-08
+  const ms = Date.UTC(2026, 3, 15, 4, 0, 0);
+  assert.equal(retentionMinDateYmd(7, ms), "2026-04-08");
+  assert.equal(retentionMinDateYmd(3, ms), "2026-04-12");
 });
 

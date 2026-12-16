@@ -1,8 +1,8 @@
 use super::PgBillingRepository;
 use crate::metrics::DeductionRecorder;
 use crate::rollup::{
-    USAGE_HOURLY_ROLLUP_WATERMARK, floor_utc_hour, floor_utc_minute, load_rollup_watermark,
-    minute_stats_shard, split_hourly_window,
+    USAGE_HOURLY_ROLLUP_WATERMARK, ensure_usage_records_in_retention, floor_utc_hour,
+    floor_utc_minute, load_rollup_watermark, minute_stats_shard, split_hourly_window,
 };
 use crate::service::UsageRecord;
 use crate::types::{AdjustmentDirection, RecordUsageOutcome};
@@ -28,11 +28,21 @@ pub(crate) const BILL_USAGE_TOTALS_ROLLUP_SQL: &str = "SELECT
     COALESCE(SUM(billable_call_count), 0)::BIGINT as total_calls,
     COALESCE(SUM(request_bytes + response_bytes), 0)::BIGINT as total_data_bytes,
     COALESCE(SUM(revenue), 0) as base_amount
- FROM usage_hourly_rollup
- WHERE tenant_id = $1
-   AND bucket_hour >= $2
-   AND bucket_hour < $3
-   AND billable_call_count > 0";
+ FROM (
+    SELECT billable_call_count, request_bytes, response_bytes, revenue
+    FROM usage_hourly_rollup
+    WHERE tenant_id = $1
+      AND bucket_hour >= $2
+      AND bucket_hour < $3
+      AND billable_call_count > 0
+    UNION ALL
+    SELECT billable_call_count, request_bytes, response_bytes, revenue
+    FROM usage_rollup_delta
+    WHERE tenant_id = $1
+      AND bucket_hour >= $2
+      AND bucket_hour < $3
+      AND billable_call_count > 0
+ ) combined";
 
 pub(crate) const BILL_SNAPSHOT_ITEMS_SQL: &str = "SELECT
     api_endpoint,
@@ -55,11 +65,21 @@ pub(crate) const BILL_SNAPSHOT_ITEMS_ROLLUP_SQL: &str = "SELECT
     COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
     MIN(min_unit_price) as unit_price,
     COALESCE(SUM(revenue), 0) as total
- FROM usage_hourly_rollup
- WHERE tenant_id = $1
-   AND bucket_hour >= $2
-   AND bucket_hour < $3
-   AND billable_call_count > 0
+ FROM (
+    SELECT api_endpoint, billable_call_count, billable_units, min_unit_price, revenue
+    FROM usage_hourly_rollup
+    WHERE tenant_id = $1
+      AND bucket_hour >= $2
+      AND bucket_hour < $3
+      AND billable_call_count > 0
+    UNION ALL
+    SELECT api_endpoint, billable_call_count, billable_units, min_unit_price, revenue
+    FROM usage_rollup_delta
+    WHERE tenant_id = $1
+      AND bucket_hour >= $2
+      AND bucket_hour < $3
+      AND billable_call_count > 0
+ ) combined
  GROUP BY api_endpoint
  ORDER BY total DESC, api_endpoint ASC";
 
@@ -229,6 +249,7 @@ async fn usage_totals(
     tenant_id: Uuid,
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
+    retention_days: i32,
 ) -> Result<(i64, i64, Decimal), CoreError> {
     let wm = load_rollup_watermark(&mut **tx, USAGE_HOURLY_ROLLUP_WATERMARK)
         .await
@@ -252,7 +273,10 @@ async fn usage_totals(
         base_amount += row.get::<Decimal, _>("base_amount");
     }
 
+    let now = Utc::now();
     for (start, end) in split.residuals() {
+        ensure_usage_records_in_retention(start, now, retention_days, "generate_bill_totals")
+            .map_err(CoreError::Validation)?;
         let row = sqlx::query(BILL_USAGE_TOTALS_SQL)
             .bind(tenant_id)
             .bind(start)
@@ -274,6 +298,7 @@ async fn snapshot_bill_items_in_tx(
     tenant_id: Uuid,
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
+    retention_days: i32,
 ) -> Result<(), CoreError> {
     let wm = load_rollup_watermark(&mut **tx, USAGE_HOURLY_ROLLUP_WATERMARK)
         .await
@@ -295,7 +320,10 @@ async fn snapshot_bill_items_in_tx(
         }
     }
 
+    let now = Utc::now();
     for (start, end) in split.residuals() {
+        ensure_usage_records_in_retention(start, now, retention_days, "generate_bill_items")
+            .map_err(CoreError::Validation)?;
         let rows = sqlx::query(BILL_SNAPSHOT_ITEMS_SQL)
             .bind(tenant_id)
             .bind(start)
@@ -337,6 +365,71 @@ async fn snapshot_bill_items_in_tx(
         .map_err(PgBillingRepository::map_error)?;
     }
     Ok(())
+}
+
+struct BillHeaderUpsert {
+    existing_bill_id: Option<Uuid>,
+    tenant_id: Uuid,
+    account_id: Uuid,
+    period_start: DateTime<Utc>,
+    period_end: DateTime<Utc>,
+    total_calls: i64,
+    total_data_bytes: i64,
+    base_amount: Decimal,
+}
+
+async fn upsert_bill_header_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    params: &BillHeaderUpsert,
+) -> Result<Uuid, CoreError> {
+    if let Some(bill_id) = params.existing_bill_id {
+        sqlx::query(
+            "UPDATE bills
+             SET account_id = $2,
+                 total_calls = $3,
+                 total_data_bytes = $4,
+                 base_amount = $5,
+                 discount_amount = 0,
+                 tax_amount = 0,
+                 total_amount = $6,
+                 updated_at = NOW()
+             WHERE id = $1",
+        )
+        .bind(bill_id)
+        .bind(params.account_id)
+        .bind(params.total_calls)
+        .bind(params.total_data_bytes)
+        .bind(params.base_amount)
+        .bind(params.base_amount)
+        .execute(&mut **tx)
+        .await
+        .map_err(PgBillingRepository::map_error)?;
+        Ok(bill_id)
+    } else {
+        sqlx::query_scalar(
+            "INSERT INTO bills (
+                tenant_id, account_id, bill_kind,
+                billing_period_start, billing_period_end,
+                total_calls, total_data_bytes,
+                base_amount, discount_amount, tax_amount, total_amount,
+                status
+            ) VALUES ($1, $2, 'customer', $3, $4, $5, $6, $7, $8, $9, $10, 'pending')
+            RETURNING id",
+        )
+        .bind(params.tenant_id)
+        .bind(params.account_id)
+        .bind(params.period_start)
+        .bind(params.period_end)
+        .bind(params.total_calls)
+        .bind(params.total_data_bytes)
+        .bind(params.base_amount)
+        .bind(Decimal::ZERO)
+        .bind(Decimal::ZERO)
+        .bind(params.base_amount)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(PgBillingRepository::map_error)
+    }
 }
 
 pub(crate) async fn generate_bill(
@@ -388,57 +481,32 @@ pub(crate) async fn generate_bill(
                 resource: "tenant_account".to_string(),
                 id: tenant_id.to_string(),
             })?;
+    let retention_days = repo.usage_records_retention_days();
     let (total_calls, total_data_bytes, base_amount) =
-        usage_totals(&mut tx, tenant_id, period_start, period_end).await?;
-    let bill_id = if let Some((bill_id, _)) = existing_bill {
-        sqlx::query(
-            "UPDATE bills
-             SET account_id = $2,
-                 total_calls = $3,
-                 total_data_bytes = $4,
-                 base_amount = $5,
-                 discount_amount = 0,
-                 tax_amount = 0,
-                 total_amount = $6,
-                 updated_at = NOW()
-             WHERE id = $1",
-        )
-        .bind(bill_id)
-        .bind(account_id)
-        .bind(total_calls)
-        .bind(total_data_bytes)
-        .bind(base_amount)
-        .bind(base_amount)
-        .execute(&mut *tx)
-        .await
-        .map_err(PgBillingRepository::map_error)?;
-        bill_id
-    } else {
-        sqlx::query_scalar(
-            "INSERT INTO bills (
-                tenant_id, account_id, bill_kind,
-                billing_period_start, billing_period_end,
-                total_calls, total_data_bytes,
-                base_amount, discount_amount, tax_amount, total_amount,
-                status
-            ) VALUES ($1, $2, 'customer', $3, $4, $5, $6, $7, $8, $9, $10, 'pending')
-            RETURNING id",
-        )
-        .bind(tenant_id)
-        .bind(account_id)
-        .bind(period_start)
-        .bind(period_end)
-        .bind(total_calls)
-        .bind(total_data_bytes)
-        .bind(base_amount)
-        .bind(Decimal::ZERO)
-        .bind(Decimal::ZERO)
-        .bind(base_amount)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(PgBillingRepository::map_error)?
-    };
-    snapshot_bill_items_in_tx(&mut tx, bill_id, tenant_id, period_start, period_end).await?;
+        usage_totals(&mut tx, tenant_id, period_start, period_end, retention_days).await?;
+    let bill_id = upsert_bill_header_in_tx(
+        &mut tx,
+        &BillHeaderUpsert {
+            existing_bill_id: existing_bill.map(|(id, _)| id),
+            tenant_id,
+            account_id,
+            period_start,
+            period_end,
+            total_calls,
+            total_data_bytes,
+            base_amount,
+        },
+    )
+    .await?;
+    snapshot_bill_items_in_tx(
+        &mut tx,
+        bill_id,
+        tenant_id,
+        period_start,
+        period_end,
+        retention_days,
+    )
+    .await?;
     tx.commit().await.map_err(PgBillingRepository::map_error)?;
     Ok(bill_id)
 }
@@ -586,25 +654,25 @@ pub(crate) const DIRECT_CHARGE_PREQUERY_USAGE_SQL: &str = "SELECT id, event_id, 
        AND event_id IS NOT NULL";
 
 pub(crate) const DIRECT_CHARGE_INSERT_USAGE_SQL: &str = r"INSERT INTO usage_records (
-    tenant_id, account_id, api_endpoint, http_method, response_status,
+    tenant_id, api_endpoint, response_status,
     request_size, response_size, billing_service_duration_ms,
     unit_price, billable_amount, billable_units,
     product_id, billing_code, event_id, request_id,
     charge_status, charged_at, recorded_at
 )
-SELECT u.tenant_id, u.account_id, u.api_endpoint, u.http_method, u.response_status,
+SELECT u.tenant_id, u.api_endpoint, u.response_status,
        u.request_size, u.response_size, u.billing_service_duration_ms,
        u.unit_price, u.billable_amount, u.billable_units,
        u.product_id, u.billing_code, u.event_id, u.request_id,
        'charged', NOW(), u.recorded_at
 FROM UNNEST(
-    $1::uuid[], $2::uuid[], $3::varchar[], $4::varchar[], $5::int4[],
-    $6::bigint[], $7::bigint[], $8::int4[],
-    $9::numeric[], $10::numeric[], $11::bigint[],
-    $12::varchar[], $13::int2[], $14::uuid[], $15::varchar[],
-    $16::timestamptz[]
+    $1::uuid[], $2::varchar[], $3::int4[],
+    $4::bigint[], $5::bigint[], $6::int4[],
+    $7::numeric[], $8::numeric[], $9::bigint[],
+    $10::varchar[], $11::int2[], $12::uuid[], $13::varchar[],
+    $14::timestamptz[]
 ) AS u(
-    tenant_id, account_id, api_endpoint, http_method, response_status,
+    tenant_id, api_endpoint, response_status,
     request_size, response_size, billing_service_duration_ms,
     unit_price, billable_amount, billable_units,
     product_id, billing_code, event_id, request_id, recorded_at
@@ -1057,7 +1125,6 @@ async fn direct_charge_single_tenant_group_in_tx(
 
 async fn insert_direct_usage_rows_in_tx(
     tx: &mut Transaction<'_, Postgres>,
-    account_id: Uuid,
     to_insert: &[(DirectChargeItem, DateTime<Utc>)],
 ) -> Result<Vec<TransitionedUsageRow>, CoreError> {
     if to_insert.is_empty() {
@@ -1065,9 +1132,7 @@ async fn insert_direct_usage_rows_in_tx(
     }
     let n = to_insert.len();
     let mut tenant_ids = Vec::with_capacity(n);
-    let mut account_ids = Vec::with_capacity(n);
     let mut api_endpoints = Vec::with_capacity(n);
-    let mut http_methods = Vec::with_capacity(n);
     let mut response_statuses = Vec::with_capacity(n);
     let mut request_sizes = Vec::with_capacity(n);
     let mut response_sizes = Vec::with_capacity(n);
@@ -1083,9 +1148,7 @@ async fn insert_direct_usage_rows_in_tx(
 
     for (item, rec_at) in to_insert {
         tenant_ids.push(item.tenant_id);
-        account_ids.push(account_id);
         api_endpoints.push(item.api_endpoint.as_str());
-        http_methods.push(item.http_method.as_str());
         response_statuses.push(item.response_status);
         request_sizes.push(item.request_size);
         response_sizes.push(item.response_size);
@@ -1102,9 +1165,7 @@ async fn insert_direct_usage_rows_in_tx(
 
     sqlx::query_as(DIRECT_CHARGE_INSERT_USAGE_SQL)
         .bind(&tenant_ids)
-        .bind(&account_ids)
         .bind(&api_endpoints)
-        .bind(&http_methods)
         .bind(&response_statuses)
         .bind(&request_sizes)
         .bind(&response_sizes)
@@ -1213,14 +1274,14 @@ async fn upsert_usage_hourly_rollup_in_tx(
     }
 
     sqlx::query(
-        r"INSERT INTO mazbri_billing.usage_hourly_rollup (
+        r"INSERT INTO mazbri_billing.usage_rollup_delta (
             bucket_hour, tenant_id, product_id, api_endpoint,
             usage_total_count, charged_total_count, billable_call_count, billable_units,
-            request_bytes, response_bytes, duration_ms, revenue, min_unit_price, updated_at
+            request_bytes, response_bytes, duration_ms, revenue, min_unit_price
         )
         SELECT u.bucket_hour, $1, u.product_id, u.api_endpoint,
                u.usage_total, u.charged_total, u.billable_calls, u.units,
-               u.req_bytes, u.resp_bytes, u.dur_ms, u.rev, u.min_price, NOW()
+               u.req_bytes, u.resp_bytes, u.dur_ms, u.rev, u.min_price
         FROM UNNEST(
             $2::timestamptz[], $3::varchar[], $4::varchar[],
             $5::bigint[], $6::bigint[], $7::bigint[], $8::bigint[],
@@ -1229,22 +1290,7 @@ async fn upsert_usage_hourly_rollup_in_tx(
             bucket_hour, product_id, api_endpoint,
             usage_total, charged_total, billable_calls, units,
             req_bytes, resp_bytes, dur_ms, rev, min_price
-        )
-        ON CONFLICT (bucket_hour, tenant_id, product_id, api_endpoint) DO UPDATE SET
-            usage_total_count   = usage_hourly_rollup.usage_total_count   + EXCLUDED.usage_total_count,
-            charged_total_count = usage_hourly_rollup.charged_total_count + EXCLUDED.charged_total_count,
-            billable_call_count = usage_hourly_rollup.billable_call_count + EXCLUDED.billable_call_count,
-            billable_units      = usage_hourly_rollup.billable_units      + EXCLUDED.billable_units,
-            request_bytes       = usage_hourly_rollup.request_bytes       + EXCLUDED.request_bytes,
-            response_bytes      = usage_hourly_rollup.response_bytes      + EXCLUDED.response_bytes,
-            duration_ms         = usage_hourly_rollup.duration_ms         + EXCLUDED.duration_ms,
-            revenue             = usage_hourly_rollup.revenue             + EXCLUDED.revenue,
-            min_unit_price      = CASE
-                WHEN usage_hourly_rollup.min_unit_price IS NULL THEN EXCLUDED.min_unit_price
-                WHEN EXCLUDED.min_unit_price IS NULL THEN usage_hourly_rollup.min_unit_price
-                ELSE LEAST(usage_hourly_rollup.min_unit_price, EXCLUDED.min_unit_price)
-            END,
-            updated_at          = NOW()",
+        )",
     )
     .bind(tenant_id)
     .bind(&bucket_hours)
@@ -1291,13 +1337,10 @@ async fn upsert_daily_revenue_cost_in_tx(
     }
 
     sqlx::query(
-        r"INSERT INTO mazbri_billing.daily_revenue_cost
-            (day, tenant_id, product_id, supplier_code, revenue, cost, has_cost, updated_at)
-        SELECT u.day, $1, u.product_id, '', u.rev, 0::numeric(18, 6), false, NOW()
-        FROM UNNEST($2::date[], $3::varchar[], $4::numeric[]) AS u(day, product_id, rev)
-        ON CONFLICT (day, tenant_id, product_id, supplier_code) DO UPDATE SET
-            revenue = daily_revenue_cost.revenue + EXCLUDED.revenue,
-            updated_at = NOW()",
+        r"INSERT INTO mazbri_billing.daily_revenue_cost_delta
+            (day, tenant_id, product_id, revenue)
+        SELECT u.day, $1, u.product_id, u.rev
+        FROM UNNEST($2::date[], $3::varchar[], $4::numeric[]) AS u(day, product_id, rev)",
     )
     .bind(tenant_id)
     .bind(&days)
@@ -1484,8 +1527,7 @@ async fn execute_tenant_direct_charge_savepoint(
     tx: &mut Transaction<'_, Postgres>,
     plan: &TenantSavepointCharge,
 ) -> Result<SavepointChargeOutcome, CoreError> {
-    let newly_inserted_rows =
-        insert_direct_usage_rows_in_tx(tx, plan.account_id, &plan.to_insert).await?;
+    let newly_inserted_rows = insert_direct_usage_rows_in_tx(tx, &plan.to_insert).await?;
 
     let mut already_charged = Vec::new();
     let mut update_pairs: Vec<(i64, DateTime<Utc>)> = plan
@@ -1597,7 +1639,7 @@ pub(crate) async fn record_usage_and_charge(
         tenant_id: record.tenant_id,
         product_id: record.product_id.clone(),
         api_endpoint: record.api_endpoint.clone(),
-        http_method: record.http_method.clone(),
+        http_method: String::new(),
         response_status: i32::from(record.response_status),
         request_size: record.request_size,
         response_size: record.response_size,
@@ -1983,6 +2025,8 @@ mod batch_plan_tests {
         );
         assert!(DIRECT_CHARGE_PREQUERY_USAGE_SQL.contains("event_id IS NOT NULL"));
         assert!(DIRECT_CHARGE_INSERT_USAGE_SQL.contains("'charged', NOW()"));
+        assert!(!DIRECT_CHARGE_INSERT_USAGE_SQL.contains("account_id"));
+        assert!(!DIRECT_CHARGE_INSERT_USAGE_SQL.contains("http_method"));
         assert!(
             DIRECT_CHARGE_UPDATE_EXISTING_USAGE_SQL
                 .contains("r.charge_status IS DISTINCT FROM 'charged'")
@@ -1997,6 +2041,7 @@ mod batch_plan_tests {
         }
         for sql in [BILL_USAGE_TOTALS_ROLLUP_SQL, BILL_SNAPSHOT_ITEMS_ROLLUP_SQL] {
             assert!(sql.contains("FROM usage_hourly_rollup"));
+            assert!(sql.contains("FROM usage_rollup_delta"));
             assert!(sql.contains("bucket_hour >= $2"));
             assert!(sql.contains("bucket_hour < $3"));
             assert!(sql.contains("billable_call_count > 0"));
@@ -2191,29 +2236,34 @@ mod real_db_concurrency_tests {
         .expect("usage_charged");
         assert_eq!(usage_charged, 2);
 
-        for (tid, expected_rev) in [
-            (tenant_a, Decimal::new(125, 2)),
-            (tenant_b, Decimal::new(250, 2)),
-        ] {
-            let rollup_rev: Decimal = sqlx::query_scalar(
-                "SELECT COALESCE(SUM(revenue), 0) FROM usage_hourly_rollup WHERE tenant_id = $1",
-            )
-            .bind(tid)
-            .fetch_one(&pool)
+        let fold_stats = crate::rollup::fold_rollup_deltas_once(&pool)
             .await
-            .expect("rollup_rev");
-            assert_eq!(rollup_rev, expected_rev);
+            .expect("fold_rollup_deltas_once");
+        assert!(fold_stats.usage_rows_folded >= 2);
+        assert!(fold_stats.daily_rows_folded >= 2);
+        assert_folded_rollup_revenue(&pool, tenant_a, Decimal::new(125, 2)).await;
+        assert_folded_rollup_revenue(&pool, tenant_b, Decimal::new(250, 2)).await;
+    }
 
-            let daily_rev: Decimal = sqlx::query_scalar(
-                "SELECT COALESCE(SUM(revenue), 0) FROM daily_revenue_cost \
-                 WHERE tenant_id = $1 AND has_cost = false",
-            )
-            .bind(tid)
-            .fetch_one(&pool)
-            .await
-            .expect("daily_rev");
-            assert_eq!(daily_rev, expected_rev);
-        }
+    async fn assert_folded_rollup_revenue(pool: &sqlx::PgPool, tid: Uuid, expected_rev: Decimal) {
+        let rollup_rev: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(revenue), 0) FROM usage_hourly_rollup WHERE tenant_id = $1",
+        )
+        .bind(tid)
+        .fetch_one(pool)
+        .await
+        .expect("rollup_rev");
+        assert_eq!(rollup_rev, expected_rev);
+
+        let daily_rev: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(revenue), 0) FROM daily_revenue_cost \
+             WHERE tenant_id = $1 AND has_cost = false",
+        )
+        .bind(tid)
+        .fetch_one(pool)
+        .await
+        .expect("daily_rev");
+        assert_eq!(daily_rev, expected_rev);
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { PageHeaderActions, PageHeaderTabs } from "@/components/layout";
 import { Tabs, type TabOption } from "@/components/ui";
 import { useT } from "@/locales";
@@ -7,6 +7,7 @@ import {
   getMergedRouteTabs,
   type MergedTabId,
 } from "@/utils/ops/merged-route-tabs";
+import { clampTimeRangeToRetention, sameRange } from "@/utils/ops/time-range";
 import { useOpsAutoRefresh } from "@/utils/ops/useSilentPoll";
 import { OpsTimeBar } from "../shared/OpsTimeBar";
 import { useOpsTabUrl, useOpsTimeRangeUrl } from "../shared/opsHelpers";
@@ -24,12 +25,6 @@ const LABEL_MAP: Record<TrafficTabId, string> = {
 export function TrafficPage() {
   const { t } = useT();
   const { timeRange, setTimeRange } = useOpsTimeRangeUrl();
-  const {
-    autoRefresh,
-    setAutoRefresh,
-    autoRefreshPaused,
-    silentTick,
-  } = useOpsAutoRefresh(timeRange);
   const [reloadTick, setReloadTick] = useState(0);
 
   const tabDefs = useMemo(
@@ -45,6 +40,25 @@ export function TrafficPage() {
     tabDefs,
     MERGED_DEFAULT_TAB.traffic,
   );
+
+  const maxRetentionDays = activeTab === "traces" ? 3 : 7;
+  const effectiveTimeRange = useMemo(
+    () => clampTimeRangeToRetention(timeRange, maxRetentionDays),
+    [timeRange, maxRetentionDays],
+  );
+
+  useEffect(() => {
+    if (!sameRange(effectiveTimeRange, timeRange)) {
+      setTimeRange(effectiveTimeRange);
+    }
+  }, [effectiveTimeRange, timeRange, setTimeRange]);
+
+  const {
+    autoRefresh,
+    setAutoRefresh,
+    autoRefreshPaused,
+    silentTick,
+  } = useOpsAutoRefresh(effectiveTimeRange);
 
   const tabOptions = useMemo<TabOption<TrafficTabId>[]>(
     () =>
@@ -69,8 +83,9 @@ export function TrafficPage() {
       )}
       <PageHeaderActions>
         <OpsTimeBar
-          value={timeRange}
+          value={effectiveTimeRange}
           onChange={setTimeRange}
+          maxRetentionDays={maxRetentionDays}
           onRefresh={() => setReloadTick((v) => v + 1)}
           autoRefresh={autoRefresh}
           onAutoRefreshChange={setAutoRefresh}
@@ -81,7 +96,7 @@ export function TrafficPage() {
       {activeTab === "customer" && (
         <CallMonitorPanel
           mode="customer"
-          timeRange={timeRange}
+          timeRange={effectiveTimeRange}
           onTimeRangeChange={setTimeRange}
           reloadTick={reloadTick}
           silentTick={silentTick}
@@ -91,7 +106,7 @@ export function TrafficPage() {
       {activeTab === "upstream" && (
         <CallMonitorPanel
           mode="upstream"
-          timeRange={timeRange}
+          timeRange={effectiveTimeRange}
           onTimeRangeChange={setTimeRange}
           reloadTick={reloadTick}
           silentTick={silentTick}
@@ -100,7 +115,7 @@ export function TrafficPage() {
 
       {activeTab === "traces" && (
         <TrafficTracesPanel
-          timeRange={timeRange}
+          timeRange={effectiveTimeRange}
           reloadTick={reloadTick}
           silentTick={silentTick}
         />

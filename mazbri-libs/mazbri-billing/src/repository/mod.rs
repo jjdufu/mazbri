@@ -8,6 +8,7 @@ use mazbri_core::CoreError;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use uuid::Uuid;
 pub mod mapping;
 pub mod queries;
@@ -80,6 +81,8 @@ pub struct PgBillingRepository {
     pool: Arc<PgPool>,
     /// Read pool: balance precheck / reports. May alias write pool when dual-pool is disabled.
     read_pool: Arc<PgPool>,
+    /// `usage_records` 按日分区保留天数（可与配置中心缓存共享实时刷新）。
+    usage_records_retention_days: Arc<AtomicI32>,
 }
 impl PgBillingRepository {
     #[must_use]
@@ -87,6 +90,9 @@ impl PgBillingRepository {
         Self {
             pool: Arc::clone(&pool),
             read_pool: pool,
+            usage_records_retention_days: Arc::new(AtomicI32::new(
+                crate::rollup::DEFAULT_USAGE_RECORDS_RETENTION_DAYS,
+            )),
         }
     }
     /// Separate read/write pools so balance precheck cannot starve behind charge UPDATEs.
@@ -95,7 +101,28 @@ impl PgBillingRepository {
         Self {
             pool: write_pool,
             read_pool,
+            usage_records_retention_days: Arc::new(AtomicI32::new(
+                crate::rollup::DEFAULT_USAGE_RECORDS_RETENTION_DAYS,
+            )),
         }
+    }
+    /// 绑定共享的 `usage_records` 保留天数原子引用（便于配置中心变更即时同步）。
+    #[must_use]
+    pub fn with_shared_usage_records_retention_days(mut self, days: Arc<AtomicI32>) -> Self {
+        self.usage_records_retention_days = days;
+        self
+    }
+    /// 覆盖 `usage_records` 保留期守卫天数（默认 [`crate::rollup::DEFAULT_USAGE_RECORDS_RETENTION_DAYS`]）。
+    #[must_use]
+    pub fn with_usage_records_retention_days(mut self, retention_days: i32) -> Self {
+        self.usage_records_retention_days = Arc::new(AtomicI32::new(retention_days.max(1)));
+        self
+    }
+    #[must_use]
+    pub fn usage_records_retention_days(&self) -> i32 {
+        self.usage_records_retention_days
+            .load(Ordering::Relaxed)
+            .max(1)
     }
     #[must_use]
     pub fn pool(&self) -> &PgPool {

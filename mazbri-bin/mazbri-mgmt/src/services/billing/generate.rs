@@ -1,6 +1,7 @@
 use super::{BillingError, DateTime, Decimal, PgPool, Row, Serialize, Utc, error, repo};
 use mazbri_billing::rollup::{
-    USAGE_HOURLY_ROLLUP_WATERMARK, load_rollup_watermark, split_hourly_window,
+    DEFAULT_USAGE_RECORDS_RETENTION_DAYS, USAGE_HOURLY_ROLLUP_WATERMARK,
+    ensure_usage_records_in_retention, load_rollup_watermark, split_hourly_window,
 };
 use std::collections::HashMap;
 
@@ -25,11 +26,21 @@ const CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL: &str = "SELECT
     COALESCE(SUM(billable_units), 0)::BIGINT as total_units,
     MIN(min_unit_price) as unit_price,
     COALESCE(SUM(revenue), 0) as total
- FROM usage_hourly_rollup
- WHERE tenant_id = $1
-   AND bucket_hour >= $2
-   AND bucket_hour < $3
-   AND billable_call_count > 0
+ FROM (
+    SELECT api_endpoint, billable_call_count, billable_units, min_unit_price, revenue
+    FROM usage_hourly_rollup
+    WHERE tenant_id = $1
+      AND bucket_hour >= $2
+      AND bucket_hour < $3
+      AND billable_call_count > 0
+    UNION ALL
+    SELECT api_endpoint, billable_call_count, billable_units, min_unit_price, revenue
+    FROM usage_rollup_delta
+    WHERE tenant_id = $1
+      AND bucket_hour >= $2
+      AND bucket_hour < $3
+      AND billable_call_count > 0
+ ) combined
  GROUP BY api_endpoint
  ORDER BY total DESC, api_endpoint ASC";
 
@@ -73,6 +84,7 @@ async fn load_snapshot_items_hybrid_in_tx(
     tenant_id: uuid::Uuid,
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
+    retention_days: i32,
 ) -> Result<Vec<(String, i64, i64, Option<Decimal>, Decimal)>, BillingError> {
     let wm = load_rollup_watermark(&mut **tx, USAGE_HOURLY_ROLLUP_WATERMARK)
         .await
@@ -109,7 +121,10 @@ async fn load_snapshot_items_hybrid_in_tx(
             })?;
         fold_rows(rows);
     }
+    let now = Utc::now();
     for (start, end) in split.residuals() {
+        ensure_usage_records_in_retention(start, now, retention_days, "客户账单快照残差")
+            .map_err(BillingError::Validation)?;
         let rows = sqlx::query(CUSTOMER_BILL_SNAPSHOT_USAGE_SQL)
             .bind(tenant_id)
             .bind(start)
@@ -147,6 +162,30 @@ pub async fn snapshot_customer_bill_items(
     tenant_id: uuid::Uuid,
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
+) -> Result<(), BillingError> {
+    snapshot_customer_bill_items_with_retention(
+        pool,
+        bill_id,
+        tenant_id,
+        period_start,
+        period_end,
+        DEFAULT_USAGE_RECORDS_RETENTION_DAYS,
+    )
+    .await
+}
+
+/// 显式指定 `usage_records` 保留天数执行客户账单快照。
+///
+/// # Errors
+///
+/// 残差早于保留期下界返回 [`BillingError::Validation`]，底层依赖失败返回 [`BillingError::Database`]。
+pub async fn snapshot_customer_bill_items_with_retention(
+    pool: &PgPool,
+    bill_id: uuid::Uuid,
+    tenant_id: uuid::Uuid,
+    period_start: DateTime<Utc>,
+    period_end: DateTime<Utc>,
+    retention_days: i32,
 ) -> Result<(), BillingError> {
     if period_start >= period_end {
         return Err(BillingError::Validation(
@@ -195,8 +234,14 @@ pub async fn snapshot_customer_bill_items(
         return Ok(());
     }
 
-    let ordered =
-        load_snapshot_items_hybrid_in_tx(&mut tx, tenant_id, period_start, period_end).await?;
+    let ordered = load_snapshot_items_hybrid_in_tx(
+        &mut tx,
+        tenant_id,
+        period_start,
+        period_end,
+        retention_days,
+    )
+    .await?;
 
     for (index, (api_endpoint, quantity, total_units, unit_price, total)) in
         ordered.into_iter().enumerate()
@@ -293,6 +338,7 @@ mod tests {
         assert!(CUSTOMER_BILL_SNAPSHOT_USAGE_SQL.contains("recorded_at < $3"));
         assert!(!CUSTOMER_BILL_SNAPSHOT_USAGE_SQL.contains("recorded_at <="));
         assert!(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL.contains("FROM usage_hourly_rollup"));
+        assert!(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL.contains("FROM usage_rollup_delta"));
         assert!(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL.contains("GROUP BY api_endpoint"));
         assert!(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL.contains("bucket_hour >= $2"));
         assert!(CUSTOMER_BILL_SNAPSHOT_ROLLUP_SQL.contains("bucket_hour < $3"));

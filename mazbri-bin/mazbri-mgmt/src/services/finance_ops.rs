@@ -135,6 +135,26 @@ pub async fn sync_daily_revenue_cost_window(
     start_day: NaiveDate,
     end_day: NaiveDate,
 ) -> Result<(), BillingError> {
+    sync_daily_revenue_cost_window_with_retention(
+        pool,
+        start_day,
+        end_day,
+        mazbri_billing::rollup::DEFAULT_USAGE_RECORDS_RETENTION_DAYS,
+    )
+    .await
+}
+
+/// 显式指定 `usage_records` 保留期天数的 `daily_revenue_cost` 同步入口。
+///
+/// # Errors
+///
+/// 明细重算分支早于保留期下界返回 [`BillingError::Validation`]，数据库执行失败返回 [`BillingError::Database`]。
+pub async fn sync_daily_revenue_cost_window_with_retention(
+    pool: &PgPool,
+    start_day: NaiveDate,
+    end_day: NaiveDate,
+    retention_days: i32,
+) -> Result<(), BillingError> {
     if start_day > end_day {
         return Ok(());
     }
@@ -178,6 +198,13 @@ pub async fn sync_daily_revenue_cost_window(
     }
 
     if let Some(u_end) = uncovered_end {
+        mazbri_billing::rollup::ensure_usage_records_in_retention(
+            shanghai_day_start_utc(start_day),
+            Utc::now(),
+            retention_days,
+            "daily_revenue_cost 明细重算",
+        )
+        .map_err(BillingError::Validation)?;
         sync_daily_revenue_cost_raw_range(&mut tx, start_day, u_end).await?;
     }
     if let Some(c_start) = covered_start {
@@ -521,8 +548,15 @@ pub async fn finance_overview(pool: &PgPool, days: i64) -> Result<FinanceOvervie
                 COALESCE(SUM(revenue), 0)::numeric AS revenue, \
                 COALESCE(SUM(cost), 0)::numeric AS cost, \
                 COALESCE(BOOL_OR(has_cost), false) AS has_cost \
-         FROM daily_revenue_cost \
-         WHERE day >= $1 AND day <= $2 \
+         FROM ( \
+             SELECT day, revenue, cost, has_cost \
+             FROM daily_revenue_cost \
+             WHERE day >= $1 AND day <= $2 \
+             UNION ALL \
+             SELECT day, revenue, 0::numeric(18, 6) AS cost, false AS has_cost \
+             FROM daily_revenue_cost_delta \
+             WHERE day >= $1 AND day <= $2 \
+         ) combined \
          GROUP BY day ORDER BY day",
     )
     .bind(since)
@@ -587,13 +621,25 @@ async fn rank_query(
          COALESCE(SUM(revenue), 0)::numeric AS revenue, \
          COALESCE(SUM(cost), 0)::numeric AS cost, \
          COALESCE(BOOL_OR(has_cost), false) AS has_cost \
-         FROM daily_revenue_cost \
-         WHERE day >= ",
+         FROM ( \
+             SELECT day, tenant_id, product_id, supplier_code, revenue, cost, has_cost \
+             FROM daily_revenue_cost \
+             WHERE day >= ",
     );
     builder.push_bind(since);
     builder.push(" AND day <= ");
     builder.push_bind(end);
-    builder.push(" ");
+    builder.push(
+        " UNION ALL \
+             SELECT day, tenant_id, product_id, ''::varchar(100) AS supplier_code, \
+                    revenue, 0::numeric(18, 6) AS cost, false AS has_cost \
+             FROM daily_revenue_cost_delta \
+             WHERE day >= ",
+    );
+    builder.push_bind(since);
+    builder.push(" AND day <= ");
+    builder.push_bind(end);
+    builder.push(" ) combined WHERE 1=1 ");
     builder.push(filter_sql);
     builder.push(" GROUP BY 1 HAVING ");
     builder.push(dim_sql);
@@ -747,8 +793,15 @@ pub async fn finance_balances(
     let rows = sqlx::query(
         "WITH spend AS ( \
             SELECT tenant_id, COALESCE(SUM(revenue), 0)::numeric / 7 AS avg_daily \
-            FROM daily_revenue_cost \
-            WHERE day >= $1 AND tenant_id <> $3::uuid \
+            FROM ( \
+                SELECT tenant_id, revenue \
+                FROM daily_revenue_cost \
+                WHERE day >= $1 AND tenant_id <> $3::uuid \
+                UNION ALL \
+                SELECT tenant_id, revenue \
+                FROM daily_revenue_cost_delta \
+                WHERE day >= $1 AND tenant_id <> $3::uuid \
+            ) combined \
             GROUP BY tenant_id \
          ), recharge AS ( \
             SELECT tenant_id, COALESCE(SUM(amount), 0)::numeric AS recent \
@@ -835,8 +888,15 @@ pub async fn tenant_spend(
         "SELECT COALESCE(SUM(revenue), 0)::numeric AS revenue, \
                 COALESCE(SUM(cost), 0)::numeric AS cost, \
                 COALESCE(BOOL_OR(has_cost), false) AS has_cost \
-         FROM daily_revenue_cost \
-         WHERE tenant_id = $1 AND day >= $2 AND day <= $3",
+         FROM ( \
+             SELECT revenue, cost, has_cost \
+             FROM daily_revenue_cost \
+             WHERE tenant_id = $1 AND day >= $2 AND day <= $3 \
+             UNION ALL \
+             SELECT revenue, 0::numeric(18, 6) AS cost, false AS has_cost \
+             FROM daily_revenue_cost_delta \
+             WHERE tenant_id = $1 AND day >= $2 AND day <= $3 \
+         ) combined",
     )
     .bind(tenant_id)
     .bind(from)

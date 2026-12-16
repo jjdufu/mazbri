@@ -36,7 +36,10 @@ pub async fn olap_query(State(state): State<AppState>, body: Bytes) -> Response 
             return bad_request("invalid_olap_query", e.to_string());
         }
     };
-    if let Err(e) = query.validate() {
+    if let Err(e) = query.validate_at(
+        chrono::Utc::now().timestamp(),
+        state.clickhouse_client.request_logs_ttl_days,
+    ) {
         return bad_request("invalid_olap_params", e.to_string());
     }
     match state.clickhouse_client.olap_query(&query).await {

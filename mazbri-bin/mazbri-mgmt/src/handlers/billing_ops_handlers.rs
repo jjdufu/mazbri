@@ -25,7 +25,8 @@ pub async fn get_billing_funnel(
     State(state): State<AppState>,
     Query(query): Query<OpsRangeQuery>,
 ) -> Result<axum::response::Response, BillingError> {
-    let result = svc::billing_funnel_pg(&state.billing_db, query.range).await?;
+    let retention_days = state.billing_retention.get().await;
+    let result = svc::billing_funnel_pg(&state.billing_db, query.range, retention_days).await?;
     Ok(ApiResponse::ok(result).into_response())
 }
 

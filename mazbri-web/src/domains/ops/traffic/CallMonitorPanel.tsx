@@ -1535,6 +1535,10 @@ export function CallMonitorPanel({
                             value={currentDetail.upstream_request_id}
                             mono
                           />
+                        ) : currentDetail.serial_no ? (
+                          <span className="text-muted-foreground">
+                            {t("operations.monitoring.detail.sameAsRequestId")}
+                          </span>
                         ) : (
                           EMPTY_PLACEHOLDER
                         ),

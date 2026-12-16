@@ -29,23 +29,24 @@ const fn usage_records_cache_ttl(range: OpsRange) -> StdDuration {
 
 struct UsageFunnelExpiry;
 
-impl Expiry<OpsRange, (i64, i64)> for UsageFunnelExpiry {
+impl Expiry<(OpsRange, i32), repo::FunnelCounts> for UsageFunnelExpiry {
     fn expire_after_create(
         &self,
-        key: &OpsRange,
-        _value: &(i64, i64),
+        key: &(OpsRange, i32),
+        _value: &repo::FunnelCounts,
         _created_at: Instant,
     ) -> Option<StdDuration> {
-        Some(usage_records_cache_ttl(*key))
+        Some(usage_records_cache_ttl(key.0))
     }
 }
 
-static USAGE_FUNNEL_CACHE: LazyLock<Cache<OpsRange, (i64, i64)>> = LazyLock::new(|| {
-    Cache::builder()
-        .max_capacity(16)
-        .expire_after(UsageFunnelExpiry)
-        .build()
-});
+static USAGE_FUNNEL_CACHE: LazyLock<Cache<(OpsRange, i32), repo::FunnelCounts>> =
+    LazyLock::new(|| {
+        Cache::builder()
+            .max_capacity(32)
+            .expire_after(UsageFunnelExpiry)
+            .build()
+    });
 
 impl OpsRange {
     #[must_use]
@@ -125,6 +126,8 @@ pub struct BillingFunnelPg {
     pub mode: &'static str,
     pub outbox_by_status: Vec<repo::StatusCount>,
     pub charge_failures: i64,
+    /// 长窗首段不足 1 小时残差早于 `usage_records` 保留下界时置为 `true`（仅影响首小时残差，主体由 rollup 承接）。
+    pub residual_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -215,15 +218,17 @@ pub fn funnel_stages(
 
 /// # Errors
 ///
-/// 数据库查询失败时返回 [`BillingError::Database`]。
+/// 数据库查询失败或回退路径早于保留期下界时返回 [`BillingError`]。
 pub async fn billing_funnel_pg(
     pool: &PgPool,
     range: OpsRange,
+    retention_days: i32,
 ) -> Result<BillingFunnelPg, BillingError> {
     let end = Utc::now();
     let start = range.since(end);
     let is_short_medium = range.seconds() <= 86_400;
-    let (outbox, failures, (recorded_total, ledger), unrecorded_outbox) = tokio::try_join!(
+    let retention_days = retention_days.max(1);
+    let (outbox, failures, funnel_counts, unrecorded_outbox) = tokio::try_join!(
         async {
             repo::outbox_by_status(pool, start)
                 .await
@@ -235,18 +240,29 @@ pub async fn billing_funnel_pg(
                 .map_err(db_err("charge_failures"))
         },
         async {
-            Box::pin(USAGE_FUNNEL_CACHE.try_get_with(range, async {
-                Box::pin(repo::funnel_usage_and_ledger_counts(
-                    pool,
-                    is_short_medium,
-                    start,
-                    end,
-                ))
-                .await
-                .map_err(db_err("usage_funnel"))
-            }))
+            Box::pin(
+                USAGE_FUNNEL_CACHE.try_get_with((range, retention_days), async {
+                    Box::pin(repo::funnel_usage_and_ledger_counts(
+                        pool,
+                        is_short_medium,
+                        start,
+                        end,
+                        retention_days,
+                    ))
+                    .await
+                    .map_err(|e| match e {
+                        repo::FunnelQueryError::RetentionExceeded(msg) => {
+                            BillingError::Validation(msg)
+                        }
+                        repo::FunnelQueryError::Database(err) => db_err("usage_funnel")(err),
+                    })
+                }),
+            )
             .await
-            .map_err(|_| BillingError::Database)
+            .map_err(|arc_err| match arc_err.as_ref() {
+                BillingError::Validation(msg) => BillingError::Validation(msg.clone()),
+                _ => BillingError::Database,
+            })
         },
         async {
             repo::unrecorded_inflight_outbox_count(pool, start)
@@ -254,8 +270,13 @@ pub async fn billing_funnel_pg(
                 .map_err(db_err("usage_outbox_dedup"))
         },
     )?;
-    let outbox_total = recorded_total.saturating_add(unrecorded_outbox);
-    let stages = funnel_stages(outbox_total, ledger, failed_statuses(&outbox), failures);
+    let outbox_total = funnel_counts.usage_count.saturating_add(unrecorded_outbox);
+    let stages = funnel_stages(
+        outbox_total,
+        funnel_counts.ledger_count,
+        failed_statuses(&outbox),
+        failures,
+    );
     let mode = detect_funnel_mode(&stages, failures);
     Ok(BillingFunnelPg {
         window: FunnelWindow {
@@ -268,6 +289,7 @@ pub async fn billing_funnel_pg(
         mode,
         outbox_by_status: outbox,
         charge_failures: failures,
+        residual_unavailable: funnel_counts.residual_unavailable,
     })
 }
 

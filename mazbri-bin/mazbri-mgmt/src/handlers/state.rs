@@ -5,7 +5,10 @@ use crate::mfa::MfaServiceCache;
 use crate::middleware::auth::AdminAuthState;
 use crate::services::bypass_probe::BypassProbeClient;
 use crate::services::connector_rate_limit::SlidingWindowLimiter;
-use crate::services::{BillingReconciliationSettingsCache, MfaSettingsCache, PasswordPolicyCache};
+use crate::services::{
+    BillingReconciliationSettingsCache, BillingRetentionCache, MfaSettingsCache,
+    PasswordPolicyCache,
+};
 use mazbri_product::ProductService;
 use mazbri_upstream_runtime::RuntimeEngine;
 use std::sync::Arc;
@@ -41,6 +44,8 @@ pub struct AppState {
     pub mfa_settings_cache: Arc<MfaSettingsCache>,
     /// Hot-reloadable usage-reconciliation ops settings (admin DB).
     pub billing_reconciliation_settings: Arc<BillingReconciliationSettingsCache>,
+    /// Cached `cleanup.usage_records_retention_days` from config center (`mazbri-billing`).
+    pub billing_retention: Arc<BillingRetentionCache>,
     /// Global limiter for connector draft/live runs.
     pub connector_run_limiter: Arc<SlidingWindowLimiter>,
     /// 仅 SSRF 预检 / `auth_only` / `transform_preview` / microservice 本地探测。

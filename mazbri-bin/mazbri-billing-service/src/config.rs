@@ -67,7 +67,7 @@ pub struct CleanupConfig {
     /// 每批 `DELETE` 上限，默认 5000。
     #[serde(default = "default_cleanup_batch_size")]
     pub batch_size: i64,
-    /// `usage_records` 按日分区保留天数（默认 95 天，覆盖最长 90 日账期与经营看板）。
+    /// `usage_records` 按日分区保留天数（默认 7 天；历史整点与经营看板由 rollup 承接）。
     #[serde(default = "default_usage_records_retention_days")]
     pub usage_records_retention_days: i32,
 }
@@ -115,7 +115,7 @@ fn default_cleanup_batch_size() -> i64 {
     5000
 }
 fn default_usage_records_retention_days() -> i32 {
-    95
+    mazbri_billing::rollup::DEFAULT_USAGE_RECORDS_RETENTION_DAYS
 }
 
 #[derive(Debug, Clone, Deserialize)]

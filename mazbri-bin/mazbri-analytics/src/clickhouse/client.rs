@@ -42,6 +42,7 @@ impl ClickHouseCaches {
 pub struct ClickHouseClient {
     pub(super) inner: Client,
     pub query_timeout_secs: u64,
+    pub request_logs_ttl_days: u32,
     pub(super) caches: Arc<ClickHouseCaches>,
 }
 
@@ -49,6 +50,7 @@ impl std::fmt::Debug for ClickHouseClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClickHouseClient")
             .field("query_timeout_secs", &self.query_timeout_secs)
+            .field("request_logs_ttl_days", &self.request_logs_ttl_days)
             .finish_non_exhaustive()
     }
 }
@@ -99,6 +101,7 @@ impl ClickHouseClient {
         Ok(Self {
             inner: client,
             query_timeout_secs: timeout_secs,
+            request_logs_ttl_days: config.request_logs_ttl_days.max(1),
             caches: Arc::new(ClickHouseCaches::new()),
         })
     }
@@ -277,13 +280,17 @@ impl ClickHouseClient {
                 "start_time 必须小于 end_time".to_string(),
             ));
         }
-        let bound = super::queries::build_upstream_usage_summary_bound(
-            start,
-            end,
-            supplier_code,
-            channel_code,
-            supplier_id,
-            channel_id,
+        let bound = super::queries::build_upstream_usage_summary_bound_at(
+            &super::queries::UpstreamUsageSummaryParams {
+                start,
+                end,
+                supplier_code,
+                channel_code,
+                supplier_id,
+                channel_id,
+            },
+            Utc::now().timestamp(),
+            self.request_logs_ttl_days,
         )?;
         self.with_query_timeout(
             "upstream_usage_summary",
@@ -374,11 +381,13 @@ impl ClickHouseClient {
         supplier_id: Option<&str>,
         channel_id: Option<&str>,
     ) -> Result<Vec<super::types::UpstreamHourlyBucketEntry>> {
-        let bound = super::queries::build_upstream_hourly_usage_bound(
+        let bound = super::queries::build_upstream_hourly_usage_bound_at(
             start_unix,
             end_unix,
             supplier_id,
             channel_id,
+            Utc::now().timestamp(),
+            self.request_logs_ttl_days,
         )?;
         let rows = self
             .with_query_timeout(
@@ -494,6 +503,7 @@ mod tests {
             user: None,
             password: None,
             timeout_secs: 5,
+            request_logs_ttl_days: 7,
         })
         .expect("client");
 

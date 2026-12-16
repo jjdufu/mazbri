@@ -1,5 +1,9 @@
 /** Shared time-range helpers. URL `tr_start`/`tr_end` are Unix seconds. */
-import { formatWallClockHm, formatWallClockMdHm } from "@/utils/format";
+import {
+  formatDisplayDateYmd,
+  formatWallClockHm,
+  formatWallClockMdHm,
+} from "@/utils/format";
 
 export type TimeRangePreset =
   | "1m"
@@ -92,4 +96,60 @@ export function formatAxisTime(ms: number, spanSecs: number): string {
 export function resolveRange(value: TimeRangeValue, nowSec = Math.floor(Date.now() / 1000)): TimeRangeValue {
   if (value.preset === "custom") return { ...value };
   return { preset: value.preset, start: nowSec - PRESET_SECONDS[value.preset], end: nowSec };
+}
+
+const ORDERED_ROLLING_PRESETS: readonly Exclude<TimeRangePreset, "custom">[] = [
+  "1m",
+  "5m",
+  "15m",
+  "30m",
+  "1h",
+  "3h",
+  "6h",
+  "12h",
+  "24h",
+  "3d",
+  "7d",
+  "15d",
+  "30d",
+];
+
+function largestPresetWithin(maxSeconds: number): Exclude<TimeRangePreset, "custom"> {
+  let best: Exclude<TimeRangePreset, "custom"> = ORDERED_ROLLING_PRESETS[0];
+  for (const preset of ORDERED_ROLLING_PRESETS) {
+    if (PRESET_SECONDS[preset] <= maxSeconds) {
+      best = preset;
+    }
+  }
+  return best;
+}
+
+/** 将时间窗收口至明细保留期（天）内，避免越界预设或历史自定义区间触发后端 400。 */
+export function clampTimeRangeToRetention(
+  value: TimeRangeValue,
+  maxRetentionDays: number,
+  nowSec = Math.floor(Date.now() / 1000),
+): TimeRangeValue {
+  const maxSeconds = Math.max(1, Math.floor(maxRetentionDays)) * 86400;
+  if (value.preset !== "custom") {
+    if (PRESET_SECONDS[value.preset] <= maxSeconds) return value;
+    const preset = largestPresetWithin(maxSeconds);
+    return { preset, start: nowSec - PRESET_SECONDS[preset], end: nowSec };
+  }
+  const minStart = nowSec - maxSeconds;
+  if (value.start >= minStart) return value;
+  if (value.end <= minStart) {
+    const preset = largestPresetWithin(maxSeconds);
+    return { preset, start: nowSec - PRESET_SECONDS[preset], end: nowSec };
+  }
+  return { preset: "custom", start: minStart, end: value.end };
+}
+
+/** 计算给定保留天数对应的最早可选自然日（Asia/Shanghai，YYYY-MM-DD）。 */
+export function retentionMinDateYmd(
+  maxRetentionDays: number,
+  nowMs: number = Date.now(),
+): string {
+  const days = Math.max(1, Math.floor(maxRetentionDays));
+  return formatDisplayDateYmd(nowMs - days * 86_400_000);
 }

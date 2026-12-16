@@ -3,7 +3,7 @@
 //! 直方图与 `/api/v1/request/query` 共用请求参数与过滤条件，框选区间后明细总数与桶计数之和一致。
 use super::request::{
     RequestLogItem, RequestLogQueryRequest, bad_request, build_query_params, parse_optional_time,
-    parse_request_filters,
+    parse_request_filters, validate_request_log_retention,
 };
 use super::{AppState, HandlerError};
 use axum::{
@@ -18,8 +18,6 @@ use mazbri_analytics::greptimedb::validate_like_param;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-/// 直方图最大跨度：明细表保留期。
-const MAX_HISTOGRAM_SPAN: Duration = Duration::days(30);
 /// 目标桶数上限。
 const TARGET_BUCKETS: u64 = 120;
 /// 可选桶宽（秒）。
@@ -78,9 +76,11 @@ fn query_failed(context: &str, e: &impl std::fmt::Display) -> Response {
         .into_response()
 }
 
-/// 校验并归一化直方图时间窗：必须给出起止，且跨度不超过 30 天。
+/// 校验并归一化直方图时间窗：必须给出起止，且落在 `request_logs` 明细保留期内。
 fn histogram_window(
     req: &RequestLogQueryRequest,
+    now: DateTime<Utc>,
+    retention_days: u32,
 ) -> Result<(DateTime<Utc>, DateTime<Utc>), HandlerError> {
     let start = parse_optional_time(req.start_time.as_ref(), "start_time")?
         .ok_or_else(|| invalid("missing_start_time", "直方图需要 start_time"))?;
@@ -89,9 +89,7 @@ fn histogram_window(
     if end <= start {
         return Err(invalid("invalid_range", "end_time 必须晚于 start_time"));
     }
-    if end - start > MAX_HISTOGRAM_SPAN {
-        return Err(invalid("range_too_large", "直方图跨度最长 30 天"));
-    }
+    validate_request_log_retention(Some(start), Some(end), &[], now, retention_days)?;
     Ok((start, end))
 }
 
@@ -100,7 +98,8 @@ pub async fn request_histogram(
     State(state): State<AppState>,
     Query(req): Query<RequestLogQueryRequest>,
 ) -> Response {
-    let (start, end) = match histogram_window(&req) {
+    let retention_days = state.clickhouse_client.request_logs_ttl_days;
+    let (start, end) = match histogram_window(&req, Utc::now(), retention_days) {
         Ok(window) => window,
         Err(error) => return bad_request(error),
     };

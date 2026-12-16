@@ -91,6 +91,9 @@ impl AnalyticsAuthConfig {
         Ok(())
     }
 }
+/// `request_logs` 明细表默认保留天数（与 `init-dbs` `request_logs_ttl_days` 对齐）。
+pub const DEFAULT_REQUEST_LOGS_TTL_DAYS: u32 = 7;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClickHouseConfig {
@@ -103,12 +106,17 @@ pub struct ClickHouseConfig {
     pub password: Option<String>,
     #[serde(default = "default_clickhouse_timeout")]
     pub timeout_secs: u64,
+    #[serde(default = "default_request_logs_ttl_days")]
+    pub request_logs_ttl_days: u32,
 }
 fn default_clickhouse_database() -> String {
     "mazbri_logs".to_string()
 }
 fn default_clickhouse_timeout() -> u64 {
     30
+}
+fn default_request_logs_ttl_days() -> u32 {
+    DEFAULT_REQUEST_LOGS_TTL_DAYS
 }
 impl ClickHouseConfig {
     /// # Errors
@@ -129,6 +137,9 @@ impl ClickHouseConfig {
         }
         if self.timeout_secs == 0 {
             return Err("clickhouse.timeout_secs must be greater than 0".to_string());
+        }
+        if self.request_logs_ttl_days == 0 || self.request_logs_ttl_days > 365 {
+            return Err("clickhouse.request_logs_ttl_days must be within 1..=365".to_string());
         }
         Ok(())
     }

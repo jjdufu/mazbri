@@ -8,6 +8,7 @@ pub mod api_key;
 pub mod billing;
 pub mod billing_ops;
 pub mod billing_reconciliation_settings;
+pub mod billing_retention;
 pub mod bypass_probe;
 pub mod call_semantics;
 pub mod callback;
@@ -37,6 +38,7 @@ pub mod whitelist;
 pub use billing_reconciliation_settings::{
     BillingReconciliationRuntimeSettings, BillingReconciliationSettingsCache,
 };
+pub use billing_retention::BillingRetentionCache;
 pub use mfa_settings_cache::{MfaSettings, MfaSettingsCache};
 pub use password_policy::{PasswordPolicy, PasswordPolicyCache};
 pub mod ops_anomalies;

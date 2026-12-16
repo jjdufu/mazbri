@@ -38,6 +38,8 @@ export interface DateRangePickerProps {
   displayLabel?: string;
   /** Show HH:mm[:ss] time inputs and emit full wall-clock timestamps; when false, emits YYYY-MM-DD dates. */
   showTime?: boolean;
+  /** Optional inclusive lower bound (`YYYY-MM-DD`); earlier dates are disabled. */
+  minDate?: string;
   placeholder?: string;
   clearable?: boolean;
   disabled?: boolean;
@@ -227,6 +229,7 @@ interface CalendarMonthViewProps {
   viewYear: number;
   viewMonth: number;
   todayYmd: string;
+  minDate?: string;
   previewStart: string;
   previewEnd: string;
   pickingEnd?: boolean;
@@ -240,6 +243,7 @@ function CalendarMonthView({
   viewYear,
   viewMonth,
   todayYmd,
+  minDate,
   previewStart,
   previewEnd,
   pickingEnd = false,
@@ -254,15 +258,27 @@ function CalendarMonthView({
     () => buildMonthGrid(viewYear, viewMonth),
     [viewYear, viewMonth],
   );
+  const minDateParts = minDate ? parseYmdParts(minDate) : null;
+  const prevMonthDisabled = Boolean(
+    minDateParts &&
+      (viewYear < minDateParts.y ||
+        (viewYear === minDateParts.y && viewMonth <= minDateParts.m)),
+  );
 
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => onShiftMonth(-1)}
+          disabled={prevMonthDisabled}
+          onClick={() => {
+            if (!prevMonthDisabled) onShiftMonth(-1);
+          }}
           aria-label={tx("上个月", "Previous month")}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground transition-colors cursor-pointer"
+          className={cn(
+            "inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-hover-bg hover:text-foreground transition-colors cursor-pointer",
+            prevMonthDisabled && "opacity-35 cursor-not-allowed pointer-events-none",
+          )}
         >
           <ChevronLeft className="h-4 w-4" />
         </button>
@@ -289,6 +305,7 @@ function CalendarMonthView({
 
       <div className="grid grid-cols-7 gap-y-0.5" onMouseLeave={onGridMouseLeave}>
         {cells.map((cell) => {
+          const isDisabled = Boolean(minDate && cell.ymd < minDate);
           const isStart = Boolean(previewStart && cell.ymd === previewStart);
           const isEnd = Boolean(previewEnd && cell.ymd === previewEnd);
           const inRange = Boolean(
@@ -302,14 +319,19 @@ function CalendarMonthView({
             <button
               key={cell.ymd}
               type="button"
-              onClick={() => onDayClick(cell.ymd)}
+              disabled={isDisabled}
+              onClick={() => {
+                if (!isDisabled) onDayClick(cell.ymd);
+              }}
               onMouseEnter={() => {
-                if (pickingEnd && onDayHover) onDayHover(cell.ymd);
+                if (!isDisabled && pickingEnd && onDayHover) onDayHover(cell.ymd);
               }}
               className={cn(
                 "h-7 text-xs font-mono-tech tabular-nums transition-colors cursor-pointer flex items-center justify-center",
+                isDisabled && "opacity-35 cursor-not-allowed pointer-events-none",
                 !cell.inMonth && "text-muted-foreground/45",
                 cell.inMonth &&
+                  !isDisabled &&
                   !isStart &&
                   !isEnd &&
                   !inRange &&
@@ -344,6 +366,7 @@ export function DateRangePicker({
   onPresetSelect,
   displayLabel,
   showTime = true,
+  minDate,
   placeholder,
   clearable = true,
   disabled = false,
@@ -411,6 +434,7 @@ export function DateRangePicker({
   };
 
   const handleDayClick = (ymd: string) => {
+    if (minDate && ymd < minDate) return;
     if (!pickingEnd || !startYmd) {
       setStartYmd(ymd);
       setEndYmd(ymd);
@@ -437,8 +461,10 @@ export function DateRangePicker({
   };
 
   const handleApply = () => {
-    const effStartYmd = startYmd || todayYmd;
-    const effEndYmd = endYmd || effStartYmd;
+    let effStartYmd = startYmd || todayYmd;
+    let effEndYmd = endYmd || effStartYmd;
+    if (minDate && effStartYmd < minDate) effStartYmd = minDate;
+    if (minDate && effEndYmd < minDate) effEndYmd = minDate;
     if (!showTime) {
       if (effStartYmd > effEndYmd) {
         onChange({ start: effEndYmd, end: effStartYmd });
@@ -566,6 +592,7 @@ export function DateRangePicker({
         viewYear={viewYear}
         viewMonth={viewMonth}
         todayYmd={todayYmd}
+        minDate={minDate}
         previewStart={previewStart}
         previewEnd={previewEnd}
         pickingEnd={pickingEnd}

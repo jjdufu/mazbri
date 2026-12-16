@@ -16,8 +16,6 @@ const MAX_PAGE_SIZE: u32 = limits::MAX_PAGE_SIZE;
 const MAX_TOTAL_RESULTS: u64 = limits::MAX_TOTAL_RESULTS;
 /// Latest-universe size for open list/search (no time range, non-selective).
 const LATEST_UNIVERSE_SIZE: usize = limits::MAX_TOTAL_RESULTS_USIZE;
-/// Safety lookback when only an upper time bound is provided.
-const OPEN_END_LOOKBACK: Duration = Duration::days(7);
 fn default_page() -> u32 {
     1
 }
@@ -173,12 +171,17 @@ impl QueryMode {
     }
 }
 
-/// Normalize ranged mode bounds: fill missing side; only-upper gets 7d lookback.
+/// Clock-skew slack (seconds) for retention window validation.
+const RETENTION_SKEW_SECS: i64 = 60;
+
+/// Normalize ranged mode bounds: fill missing side; only-upper gets retention lookback.
 fn normalize_ranged_bounds(
     start_time: Option<DateTime<Utc>>,
     end_time: Option<DateTime<Utc>>,
+    retention_days: u32,
 ) -> (DateTime<Utc>, DateTime<Utc>) {
     let now = Utc::now();
+    let lookback = Duration::days(i64::from(retention_days.max(1)));
     match (start_time, end_time) {
         (Some(s), Some(e)) => {
             if s <= e {
@@ -188,9 +191,93 @@ fn normalize_ranged_bounds(
             }
         }
         (Some(s), None) => (s, now),
-        (None, Some(e)) => (e - OPEN_END_LOOKBACK, e),
-        (None, None) => (now - OPEN_END_LOOKBACK, now),
+        (None, Some(e)) => (e - lookback, e),
+        (None, None) => (now - lookback, now),
     }
+}
+
+fn parse_f64_timestamp(n: f64) -> Option<DateTime<Utc>> {
+    if !n.is_finite() {
+        return None;
+    }
+    let secs: i64 = format!("{:.0}", n.trunc()).parse().ok()?;
+    DateTime::from_timestamp(secs, 0)
+}
+
+fn parse_filter_timestamp_value(v: &mazbri_core::list_query::FilterValue) -> Option<DateTime<Utc>> {
+    match v {
+        mazbri_core::list_query::FilterValue::String(s) => parse_time_string(s),
+        mazbri_core::list_query::FilterValue::Number(n) => parse_f64_timestamp(*n),
+        _ => None,
+    }
+}
+
+/// 校验访问日志明细查询窗口不超出保留期（选择性精确 ID 查询不在此限）。
+pub(super) fn validate_request_log_retention(
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+    filters: &[mazbri_core::list_query::ListFilter],
+    now: DateTime<Utc>,
+    retention_days: u32,
+) -> Result<(), HandlerError> {
+    let days = retention_days.max(1);
+    let max_span = Duration::days(i64::from(days)) + Duration::seconds(RETENTION_SKEW_SECS);
+    let min_start = now - max_span;
+
+    if let (Some(s), Some(e)) = (start, end)
+        && e - s > max_span
+    {
+        return Err(HandlerError {
+            error: "time_range_exceeds_retention".to_string(),
+            message: format!("访问日志明细仅保留 {days} 天，查询时间跨度不能超过 {days} 天"),
+        });
+    }
+    if let Some(s) = start
+        && s < min_start
+    {
+        return Err(HandlerError {
+            error: "time_range_exceeds_retention".to_string(),
+            message: format!("访问日志明细仅保留 {days} 天，查询开始时间早于保留下界"),
+        });
+    }
+    for f in filters {
+        if f.field != "timestamp" {
+            continue;
+        }
+        let check_ts = |ts: DateTime<Utc>| -> Result<(), HandlerError> {
+            if ts < min_start {
+                return Err(HandlerError {
+                    error: "time_range_exceeds_retention".to_string(),
+                    message: format!("访问日志明细仅保留 {days} 天，筛选时间早于保留下界"),
+                });
+            }
+            Ok(())
+        };
+        if let Some(val) = f.value.as_ref() {
+            match val {
+                mazbri_core::list_query::FilterValue::StringArray(arr) => {
+                    for s in arr {
+                        if let Some(ts) = parse_time_string(s) {
+                            check_ts(ts)?;
+                        }
+                    }
+                }
+                mazbri_core::list_query::FilterValue::NumberArray(arr) => {
+                    for &n in arr {
+                        if let Some(ts) = parse_f64_timestamp(n) {
+                            check_ts(ts)?;
+                        }
+                    }
+                }
+                other => {
+                    if let Some(ts) = parse_filter_timestamp_value(other) {
+                        check_ts(ts)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct RequestLogItem {
@@ -380,8 +467,10 @@ fn resolve_time_window(
     parsed_start: Option<DateTime<Utc>>,
     parsed_end: Option<DateTime<Utc>>,
     filters: &[mazbri_core::list_query::ListFilter],
+    retention_days: u32,
 ) -> TimeWindow {
     use mazbri_core::list_query::FilterOp;
+    let lookback = Duration::days(i64::from(retention_days.max(1)));
     match query_mode {
         QueryMode::Selective => (None, None, None, None),
         QueryMode::Latest => (
@@ -392,7 +481,7 @@ fn resolve_time_window(
         ),
         // Explicit start/end params always normalize both sides.
         QueryMode::Ranged if parsed_start.is_some() || parsed_end.is_some() => {
-            let (s, e) = normalize_ranged_bounds(parsed_start, parsed_end);
+            let (s, e) = normalize_ranged_bounds(parsed_start, parsed_end, retention_days);
             (Some(s), Some(e), None, None)
         }
         QueryMode::Ranged => {
@@ -407,7 +496,7 @@ fn resolve_time_window(
                 has_ts(&[FilterOp::Lt, FilterOp::Lte, FilterOp::Between, FilterOp::Eq]);
             // Filter-only time range: inject safety floor when no lower bound exists.
             let now = Utc::now();
-            let start = (!has_ts_lower).then(|| now - OPEN_END_LOOKBACK);
+            let start = (!has_ts_lower).then(|| now - lookback);
             let end = (!has_ts_upper).then_some(now);
             (start, end, None, None)
         }
@@ -538,7 +627,20 @@ pub async fn query_request_logs(
     } else {
         QueryMode::Latest
     };
-    let window = resolve_time_window(query_mode, parsed_start, parsed_end, &filters);
+    let retention_days = state.clickhouse_client.request_logs_ttl_days;
+    let window = resolve_time_window(
+        query_mode,
+        parsed_start,
+        parsed_end,
+        &filters,
+        retention_days,
+    );
+    if matches!(query_mode, QueryMode::Ranged)
+        && let Err(error) =
+            validate_request_log_retention(window.0, window.1, &filters, Utc::now(), retention_days)
+    {
+        return bad_request(error);
+    }
     let universe_size = window.3;
     let params = build_query_params(&req, filters, window);
     match state.clickhouse_client.query_request_logs(&params).await {

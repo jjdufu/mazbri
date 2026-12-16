@@ -725,17 +725,33 @@ pub fn build_aggregation_by_time_sql(time_expr: &str, where_clause: &BoundCond) 
     }
 }
 
-/// 超过 7 天且起止对齐 UTC 整点时，上游历史用量读取 `upstream_agg_1h` 预聚合表。
-const UPSTREAM_HOURLY_ROLLUP_MIN_SECS: i64 = 7 * 86_400;
-
+/// 窗口跨度超过保留期或起点早于明细保留下界且起止对齐 UTC 整点时，上游历史用量读取 `upstream_agg_1h` 预聚合表。
 #[must_use]
-fn use_upstream_hourly_rollup(start_unix: i64, end_unix: i64) -> bool {
-    end_unix.saturating_sub(start_unix) > UPSTREAM_HOURLY_ROLLUP_MIN_SECS
-        && start_unix.rem_euclid(3_600) == 0
-        && end_unix.rem_euclid(3_600) == 0
+fn use_upstream_hourly_rollup(
+    start_unix: i64,
+    end_unix: i64,
+    now_unix: i64,
+    retention_days: u32,
+) -> bool {
+    let retention_secs = i64::from(retention_days.max(1)) * 86_400;
+    let exceeds_retention = end_unix.saturating_sub(start_unix) > retention_secs
+        || start_unix < now_unix.saturating_sub(retention_secs);
+    exceeds_retention && start_unix.rem_euclid(3_600) == 0 && end_unix.rem_euclid(3_600) == 0
+}
+
+/// 上游用量汇总查询参数（`[start, end)` UTC）。
+#[derive(Debug, Clone, Copy)]
+pub struct UpstreamUsageSummaryParams<'a> {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub supplier_code: Option<&'a str>,
+    pub channel_code: Option<&'a str>,
+    pub supplier_id: Option<&'a str>,
+    pub channel_id: Option<&'a str>,
 }
 
 /// Upstream (supplier-side) usage summary (`[start, end)` UTC, `.bind(...)`).
+#[cfg(test)]
 pub fn build_upstream_usage_summary_bound(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
@@ -744,9 +760,37 @@ pub fn build_upstream_usage_summary_bound(
     supplier_id: Option<&str>,
     channel_id: Option<&str>,
 ) -> Result<BoundCond> {
+    build_upstream_usage_summary_bound_at(
+        &UpstreamUsageSummaryParams {
+            start,
+            end,
+            supplier_code,
+            channel_code,
+            supplier_id,
+            channel_id,
+        },
+        end.timestamp(),
+        crate::config::DEFAULT_REQUEST_LOGS_TTL_DAYS,
+    )
+}
+
+/// Upstream (supplier-side) usage summary with explicit reference clock and `request_logs` retention days.
+pub fn build_upstream_usage_summary_bound_at(
+    params: &UpstreamUsageSummaryParams<'_>,
+    now_unix: i64,
+    retention_days: u32,
+) -> Result<BoundCond> {
+    let UpstreamUsageSummaryParams {
+        start,
+        end,
+        supplier_code,
+        channel_code,
+        supplier_id,
+        channel_id,
+    } = *params;
     let rollup = start.timestamp_subsec_nanos() == 0
         && end.timestamp_subsec_nanos() == 0
-        && use_upstream_hourly_rollup(start.timestamp(), end.timestamp());
+        && use_upstream_hourly_rollup(start.timestamp(), end.timestamp(), now_unix, retention_days);
     let mut conds = if rollup {
         vec![
             "ts_1h >= toDateTime(?, 'UTC')",
@@ -839,13 +883,33 @@ pub const fn build_active_products_sql_for_span(span_secs: i64) -> &'static str 
 }
 
 /// 按整点小时（UTC）分桶的上游用量聚合 SQL（左闭右开 `[start_unix, end_unix)` + 原生 `.bind(...)`）。
+#[cfg(test)]
 pub fn build_upstream_hourly_usage_bound(
     start_unix: i64,
     end_unix: i64,
     supplier_id: Option<&str>,
     channel_id: Option<&str>,
 ) -> Result<BoundCond> {
-    let rollup = use_upstream_hourly_rollup(start_unix, end_unix);
+    build_upstream_hourly_usage_bound_at(
+        start_unix,
+        end_unix,
+        supplier_id,
+        channel_id,
+        end_unix,
+        crate::config::DEFAULT_REQUEST_LOGS_TTL_DAYS,
+    )
+}
+
+/// 按整点小时（UTC）分桶的上游用量聚合 SQL（显式指定当前时钟与 `request_logs` 保留天数）。
+pub fn build_upstream_hourly_usage_bound_at(
+    start_unix: i64,
+    end_unix: i64,
+    supplier_id: Option<&str>,
+    channel_id: Option<&str>,
+    now_unix: i64,
+    retention_days: u32,
+) -> Result<BoundCond> {
+    let rollup = use_upstream_hourly_rollup(start_unix, end_unix, now_unix, retention_days);
     let mut conds = if rollup {
         vec![
             "ts_1h >= toDateTime(?, 'UTC')",
@@ -997,6 +1061,21 @@ mod upstream_usage_sql_tests {
         )
         .expect("summary");
         assert!(squash(&summary.sql).contains("FROM upstream_agg_1h"));
+
+        // Single historical aligned day older than retention window must also route to upstream_agg_1h
+        let old_day_start = start;
+        let old_day_end = start + 86_400;
+        let now_later = old_day_start + 20 * 86_400;
+        let old_hourly = super::build_upstream_hourly_usage_bound_at(
+            old_day_start,
+            old_day_end,
+            None,
+            None,
+            now_later,
+            7,
+        )
+        .expect("old hourly");
+        assert!(squash(&old_hourly.sql).contains("FROM upstream_agg_1h"));
     }
 }
 

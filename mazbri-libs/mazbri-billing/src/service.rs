@@ -30,9 +30,7 @@ impl BillingMiddlewareState {
 pub struct UsageRecord {
     pub event_id: Option<Uuid>,
     pub tenant_id: Uuid,
-    pub account_id: Uuid,
     pub api_endpoint: String,
-    pub http_method: String,
     pub response_status: u16,
     pub request_size: i64,
     pub response_size: i64,
@@ -117,6 +115,26 @@ impl BillingService {
     #[must_use]
     pub fn with_pgpool(pool: Arc<PgPool>, config: BillingServiceConfig) -> Self {
         Self::with_pgpools(Arc::clone(&pool), pool, config)
+    }
+    /// 绑定共享的 `usage_records` 保留天数原子引用构造服务（供 mgmt 与配置中心同步）。
+    #[must_use]
+    pub fn with_pgpool_and_retention(
+        pool: Arc<PgPool>,
+        config: BillingServiceConfig,
+        usage_records_retention_days: Arc<std::sync::atomic::AtomicI32>,
+    ) -> Self {
+        Self {
+            repo: Arc::new(
+                PgBillingRepository::with_pools(Arc::clone(&pool), Arc::clone(&pool))
+                    .with_shared_usage_records_retention_days(usage_records_retention_days),
+            ),
+            pool: Some(pool),
+            config,
+            account_id_cache: Cache::builder()
+                .max_capacity(10_000)
+                .time_to_live(Duration::from_secs(300))
+                .build(),
+        }
     }
     /// Dual-pool constructor: `read_pool` serves balance precheck; `write_pool` serves charges.
     #[must_use]
@@ -847,6 +865,7 @@ mod tests {
             .await
             .expect("ok")
             .expect("account");
+        assert!(!account_id.is_nil());
 
         // Positive-only cache: missing tenant is NOT cached
         let missing_tenant = Uuid::now_v7();
@@ -906,9 +925,7 @@ mod tests {
         let rec = UsageRecord {
             event_id: Some(ev),
             tenant_id,
-            account_id,
             api_endpoint: "/v1/check".to_string(),
-            http_method: "POST".to_string(),
             response_status: 200,
             request_size: 10,
             response_size: 20,

@@ -887,7 +887,6 @@ fn should_flush_after_ingest(
         .filter(|r| r.offset >= fetch_cur)
         .collect();
     let was_empty = state.buf.is_empty();
-    let got_empty = new_records.is_empty();
     state.buf.extend(new_records);
     if state.buf.is_empty() {
         state.batch_deadline = None;
@@ -897,7 +896,6 @@ fn should_flush_after_ingest(
         state.batch_deadline = Some(tokio::time::Instant::now() + linger);
     }
     state.buf.len() >= batch_max
-        || got_empty
         || state
             .batch_deadline
             .is_some_and(|d| tokio::time::Instant::now() >= d)
@@ -1302,6 +1300,29 @@ mod tests {
         let flushed = std::mem::take(&mut pending);
         assert_eq!(flushed.len(), USAGE_EVENT_BATCH_MAX);
         assert!(pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn should_flush_after_ingest_waits_for_linger_on_empty_fetch() {
+        let mut state = PartitionBufState::new(0);
+        let linger = Duration::from_secs(10);
+        let rec = rskafka::record::RecordAndOffset {
+            record: record_for_event(&sample_event()).expect("valid record"),
+            offset: 1,
+        };
+        assert!(
+            !should_flush_after_ingest(&mut state, vec![rec], 1, 100, linger),
+            "single record below batch_max must wait for linger"
+        );
+        assert!(
+            !should_flush_after_ingest(&mut state, Vec::new(), 2, 100, linger),
+            "empty fetch before batch_deadline must not prematurely flush batch"
+        );
+        state.batch_deadline = Some(tokio::time::Instant::now() - Duration::from_millis(1));
+        assert!(
+            should_flush_after_ingest(&mut state, Vec::new(), 2, 100, linger),
+            "passing batch_deadline must flush batch"
+        );
     }
 
     fn sample_event() -> UsageOutboxEvent {

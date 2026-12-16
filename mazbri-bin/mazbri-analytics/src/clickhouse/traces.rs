@@ -16,6 +16,8 @@ use std::sync::Arc;
 
 /// trace 主表名。
 const TRACE_TABLE: &str = "otel_traces";
+/// trace 入口检索索引表名（仅含 `request` 与 `billing.*` 入口 Span）。
+const TRACE_ENTRY_TABLE: &str = "otel_traces_entry";
 /// `trace_id` 时间定位索引表名。
 const TRACE_ID_TS_TABLE: &str = "otel_traces_trace_id_ts";
 /// 检索默认每页条数。
@@ -272,6 +274,8 @@ struct SpanDetailRow {
     end_ns: i64,
     #[allow(dead_code)]
     duration_ns: i64,
+    http_path: String,
+    supplier_code: String,
     span_attributes: Vec<(String, String)>,
     resource_attributes: Vec<(String, String)>,
     events_json: String,
@@ -319,7 +323,7 @@ fn push_ids(binds: &mut Vec<BoundValue>, ids: &[String]) {
     }
 }
 
-/// 快路径 Stage 1：命中 `(service_name, span_name, toUnixTimestamp(timestamp))` 主排序键前缀。
+/// 快路径 Stage 1：查 `otel_traces_entry` 命中 `(service_name, span_name, toUnixTimestamp(timestamp))` 主排序键前缀。
 #[must_use]
 pub fn build_fast_stage1_bound(f: &TraceSearchFilter, limit: u64, offset: u64) -> BoundCond {
     let mut binds = vec![BoundValue::I64(f.start), BoundValue::I64(f.end)];
@@ -337,7 +341,7 @@ pub fn build_fast_stage1_bound(f: &TraceSearchFilter, limit: u64, offset: u64) -
     binds.push(BoundValue::U64(offset));
     let sql = format!(
         "SELECT trace_id \
-         FROM {TRACE_TABLE} \
+         FROM {TRACE_ENTRY_TABLE} \
          WHERE timestamp >= toDateTime(?, 'UTC') AND timestamp < toDateTime(?, 'UTC') \
            {extra} \
          ORDER BY timestamp DESC, trace_id DESC \
@@ -550,7 +554,8 @@ pub fn build_detail_bound(trace_id: &str, min_s: i64, max_s: i64) -> BoundCond {
                  status_code, status_message, \
                  toUnixTimestamp64Nano(timestamp) AS start_ns, \
                  toUnixTimestamp64Nano(timestamp_end) AS end_ns, \
-                 duration_ns, span_attributes, resource_attributes, events_json, links_json \
+                 duration_ns, http_path, supplier_code, \
+                 span_attributes, resource_attributes, events_json, links_json \
              FROM {TRACE_TABLE} \
              WHERE trace_id = ? \
                AND timestamp >= toDateTime(?, 'UTC') AND timestamp <= toDateTime(?, 'UTC') \
@@ -818,6 +823,17 @@ fn spans_from_rows(rows: Vec<SpanDetailRow>) -> Vec<SpanNode> {
             let start_ns = row.start_ns;
             let end_ns = row.end_ns.max(start_ns);
             let error = row.status_code == STATUS_ERROR;
+            let mut attributes = attrs_to_map(row.span_attributes);
+            if !row.http_path.is_empty() {
+                attributes
+                    .entry("path".to_string())
+                    .or_insert_with(|| Value::String(row.http_path));
+            }
+            if !row.supplier_code.is_empty() {
+                attributes
+                    .entry("supplier_code".to_string())
+                    .or_insert_with(|| Value::String(row.supplier_code));
+            }
             SpanNode {
                 span_id: row.span_id,
                 parent_span_id: non_empty(row.parent_span_id),
@@ -836,7 +852,7 @@ fn spans_from_rows(rows: Vec<SpanDetailRow>) -> Vec<SpanNode> {
                 depth: 0,
                 child_count: 0,
                 critical: false,
-                attributes: attrs_to_map(row.span_attributes),
+                attributes,
                 resource: attrs_to_map(row.resource_attributes),
                 events: parse_json_array(&row.events_json),
                 links: parse_json_array(&row.links_json),
@@ -2049,9 +2065,11 @@ mod tests {
             start_ns: 1_000,
             end_ns: 3_000,
             duration_ns: 2_000,
-            span_attributes: vec![("supplier_code".into(), "upupt-rest".into())],
+            http_path: "/api/v1/test".into(),
+            supplier_code: "upupt-rest".into(),
+            span_attributes: vec![],
             resource_attributes: vec![("service.name".into(), "mazbri-gateway".into())],
-            events_json: "[]".into(),
+            events_json: String::new(),
             links_json: r#"[{"trace_id":"t","span_id":"x"}]"#.into(),
         }];
         let spans = spans_from_rows(rows);
@@ -2059,9 +2077,14 @@ mod tests {
         assert!(spans[0].error);
         assert_eq!(spans[0].parent_span_id, None);
         assert_eq!(
-            spans[0].attributes.keys().collect::<Vec<_>>(),
-            vec!["supplier_code"]
+            spans[0].attributes.get("path"),
+            Some(&Value::String("/api/v1/test".into()))
         );
+        assert_eq!(
+            spans[0].attributes.get("supplier_code"),
+            Some(&Value::String("upupt-rest".into()))
+        );
+        assert_eq!(spans[0].events, Value::Array(Vec::new()));
 
         let linked = linked_from_rows(
             &[LinkedSpanRow {
@@ -2159,7 +2182,7 @@ mod tests {
             ..TraceSearchFilter::default()
         };
         let q = build_fast_stage1_bound(&filter, 21, 0);
-        assert!(q.sql.contains("FROM otel_traces"));
+        assert!(q.sql.contains("FROM otel_traces_entry"));
         assert!(q.sql.contains("service_name = 'mazbri-gateway'"));
         assert!(q.sql.contains("NOT startsWith(http_path, '/api/v1/mgmt/')"));
         assert!(
@@ -2216,6 +2239,7 @@ mod tests {
         assert!(idx.sql.contains("FROM otel_traces_trace_id_ts"));
         let detail = build_detail_bound("abcd", 95, 105);
         assert!(detail.sql.contains("FROM otel_traces"));
+        assert!(detail.sql.contains("http_path, supplier_code"));
         let linked = build_linked_from_bound("abcd", 100);
         assert!(linked.sql.contains("has(linked_trace_ids, ?)"));
         let upstream = build_upstream_edges_bound(1, 2);

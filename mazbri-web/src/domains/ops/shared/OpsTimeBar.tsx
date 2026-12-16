@@ -12,6 +12,8 @@ import { formatDateTime, parseDisplayWallClockMs } from "@/utils/format";
 import {
   DEFAULT_TIME_RANGE_PRESET,
   PRESET_SECONDS,
+  clampTimeRangeToRetention,
+  retentionMinDateYmd,
   type TimeRangePreset,
   type TimeRangeValue,
 } from "@/utils/ops/time-range";
@@ -51,6 +53,8 @@ export interface OpsTimeBarProps {
   autoRefresh?: AutoRefreshInterval;
   onAutoRefreshChange?: (next: AutoRefreshInterval) => void;
   autoRefreshPaused?: boolean;
+  /** 可选明细保留天数上限；启用后隐藏超期预设并禁用早于保留期的自定义日期。 */
+  maxRetentionDays?: number;
   extra?: React.ReactNode;
   className?: string;
 }
@@ -63,27 +67,54 @@ export function OpsTimeBar({
   autoRefresh,
   onAutoRefreshChange,
   autoRefreshPaused = false,
+  maxRetentionDays,
   extra,
   className,
 }: OpsTimeBarProps) {
   const { t } = useT();
 
-  const isQuickPreset = (QUICK_PRESETS as readonly string[]).includes(
+  const maxRetentionSeconds =
+    maxRetentionDays !== undefined && maxRetentionDays > 0
+      ? Math.floor(maxRetentionDays) * 86400
+      : null;
+
+  const visibleQuickPresets = useMemo(
+    () =>
+      maxRetentionSeconds === null
+        ? QUICK_PRESETS
+        : QUICK_PRESETS.filter((p) => PRESET_SECONDS[p] <= maxRetentionSeconds),
+    [maxRetentionSeconds],
+  );
+
+  const visibleMorePresets = useMemo(
+    () =>
+      maxRetentionSeconds === null
+        ? MORE_PRESETS
+        : MORE_PRESETS.filter((p) => PRESET_SECONDS[p] <= maxRetentionSeconds),
+    [maxRetentionSeconds],
+  );
+
+  const isQuickPreset = (visibleQuickPresets as readonly string[]).includes(
     value.preset,
   );
-  const isExtendedPreset = (MORE_PRESETS as readonly string[]).includes(
+  const isExtendedPreset = (visibleMorePresets as readonly string[]).includes(
     value.preset,
   );
 
   const extendedPresetItems = useMemo<readonly DateRangePreset[]>(
     () =>
-      MORE_PRESETS.map((key) => ({
+      visibleMorePresets.map((key) => ({
         key,
         label: key,
         durationMs: PRESET_SECONDS[key] * 1000,
       })),
-    [],
+    [visibleMorePresets],
   );
+
+  const minDateYmd =
+    maxRetentionDays !== undefined && maxRetentionDays > 0
+      ? retentionMinDateYmd(maxRetentionDays)
+      : undefined;
 
   const pickerValue = useMemo<DateRangeValue>(
     () =>
@@ -116,11 +147,16 @@ export function OpsTimeBar({
     if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) {
       return;
     }
-    onChange({
+    const customRange: TimeRangeValue = {
       preset: "custom",
       start: Math.floor(sMs / 1000),
       end: Math.floor(eMs / 1000),
-    });
+    };
+    onChange(
+      maxRetentionDays !== undefined && maxRetentionDays > 0
+        ? clampTimeRangeToRetention(customRange, maxRetentionDays)
+        : customRange,
+    );
   };
 
   return (
@@ -137,7 +173,7 @@ export function OpsTimeBar({
         aria-label={t("ops.timeRange.start")}
         className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md border border-control-border bg-muted p-0.5"
       >
-        {QUICK_PRESETS.map((preset) => {
+        {visibleQuickPresets.map((preset) => {
           const active = value.preset === preset;
           return (
             <button
@@ -161,6 +197,7 @@ export function OpsTimeBar({
       <DateRangePicker
         value={pickerValue}
         onChange={handleCustomChange}
+        minDate={minDateYmd}
         presets={extendedPresetItems}
         presetTitle={t("ops.timeRange.moreRanges")}
         activePresetKey={isExtendedPreset ? value.preset : null}

@@ -2,9 +2,31 @@
 //! 不做全表扫描。
 
 use chrono::{DateTime, Utc};
+use mazbri_billing::rollup::ensure_usage_records_in_retention;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::PgPool;
+
+/// 漏斗分层计数查询结果（含长窗首残差因超期跳过标记）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FunnelCounts {
+    pub usage_count: i64,
+    pub ledger_count: i64,
+    pub residual_unavailable: bool,
+}
+
+/// 漏斗分层查询错误：区分保留期超界与底层数据库故障。
+#[derive(Debug)]
+pub enum FunnelQueryError {
+    RetentionExceeded(String),
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for FunnelQueryError {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Database(value)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct StatusCount {
@@ -60,7 +82,9 @@ pub async fn outbox_by_status(
 async fn funnel_short_medium_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     since: DateTime<Utc>,
-) -> Result<(i64, i64), sqlx::Error> {
+    now: DateTime<Utc>,
+    retention_days: i32,
+) -> Result<FunnelCounts, FunnelQueryError> {
     let full_min_start = mazbri_billing::rollup::ceil_utc_minute(since);
     let (mut usage_cnt, mut ledger_cnt): (i64, i64) = sqlx::query_as(
         "SELECT COALESCE(SUM(usage_count), 0)::bigint, \
@@ -71,14 +95,22 @@ async fn funnel_short_medium_in_tx(
     .bind(full_min_start)
     .fetch_one(&mut **tx)
     .await?;
+    let mut residual_unavailable = false;
     if since < full_min_start {
-        let head_usage: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM usage_records WHERE recorded_at >= $1 AND recorded_at < $2",
-        )
-        .bind(since)
-        .bind(full_min_start)
-        .fetch_one(&mut **tx)
-        .await?;
+        if ensure_usage_records_in_retention(since, now, retention_days, "计费漏斗首分钟残差")
+            .is_ok()
+        {
+            let head_usage: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM usage_records WHERE recorded_at >= $1 AND recorded_at < $2",
+            )
+            .bind(since)
+            .bind(full_min_start)
+            .fetch_one(&mut **tx)
+            .await?;
+            usage_cnt += head_usage;
+        } else {
+            residual_unavailable = true;
+        }
         let head_ledger: i64 = sqlx::query_scalar(
             "SELECT COALESCE(SUM(item_count), 0)::bigint \
              FROM ledger_entries \
@@ -88,10 +120,13 @@ async fn funnel_short_medium_in_tx(
         .bind(full_min_start)
         .fetch_one(&mut **tx)
         .await?;
-        usage_cnt += head_usage;
         ledger_cnt += head_ledger;
     }
-    Ok((usage_cnt, ledger_cnt))
+    Ok(FunnelCounts {
+        usage_count: usage_cnt,
+        ledger_count: ledger_cnt,
+        residual_unavailable,
+    })
 }
 
 async fn funnel_long_range_in_tx(
@@ -99,25 +134,38 @@ async fn funnel_long_range_in_tx(
     since: DateTime<Utc>,
     now: DateTime<Utc>,
     min_wm: Option<DateTime<Utc>>,
-) -> Result<(i64, i64), sqlx::Error> {
+    retention_days: i32,
+) -> Result<FunnelCounts, FunnelQueryError> {
     let mid_hour = mazbri_billing::rollup::floor_utc_hour(now - chrono::Duration::hours(24));
     let h_start = mazbri_billing::rollup::ceil_utc_hour(since);
     let mut usage_cnt = 0i64;
+    let mut residual_unavailable = false;
     if since < h_start {
-        let head_usage: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM usage_records WHERE recorded_at >= $1 AND recorded_at < $2",
-        )
-        .bind(since)
-        .bind(h_start)
-        .fetch_one(&mut **tx)
-        .await?;
-        usage_cnt += head_usage;
+        if ensure_usage_records_in_retention(since, now, retention_days, "计费漏斗长窗首残差")
+            .is_ok()
+        {
+            let head_usage: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM usage_records WHERE recorded_at >= $1 AND recorded_at < $2",
+            )
+            .bind(since)
+            .bind(h_start)
+            .fetch_one(&mut **tx)
+            .await?;
+            usage_cnt += head_usage;
+        } else {
+            residual_unavailable = true;
+        }
     }
     if h_start < mid_hour {
         let hourly_usage: i64 = sqlx::query_scalar(
             "SELECT COALESCE(SUM(usage_total_count), 0)::bigint \
-             FROM usage_hourly_rollup \
-             WHERE bucket_hour >= $1 AND bucket_hour < $2",
+             FROM ( \
+                 SELECT usage_total_count FROM usage_hourly_rollup \
+                 WHERE bucket_hour >= $1 AND bucket_hour < $2 \
+                 UNION ALL \
+                 SELECT usage_total_count FROM usage_rollup_delta \
+                 WHERE bucket_hour >= $1 AND bucket_hour < $2 \
+             ) combined",
         )
         .bind(h_start)
         .bind(mid_hour)
@@ -138,8 +186,13 @@ async fn funnel_long_range_in_tx(
     } else {
         sqlx::query_scalar(
             "SELECT COALESCE(SUM(usage_total_count), 0)::bigint \
-             FROM usage_hourly_rollup \
-             WHERE bucket_hour >= $1",
+             FROM ( \
+                 SELECT usage_total_count FROM usage_hourly_rollup \
+                 WHERE bucket_hour >= $1 \
+                 UNION ALL \
+                 SELECT usage_total_count FROM usage_rollup_delta \
+                 WHERE bucket_hour >= $1 \
+             ) combined",
         )
         .bind(recent_start)
         .fetch_one(&mut **tx)
@@ -154,13 +207,21 @@ async fn funnel_long_range_in_tx(
     .bind(since)
     .fetch_one(&mut **tx)
     .await?;
-    Ok((usage_cnt, ledger_cnt))
+    Ok(FunnelCounts {
+        usage_count: usage_cnt,
+        ledger_count: ledger_cnt,
+        residual_unavailable,
+    })
 }
 
 async fn funnel_raw_fallback_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     since: DateTime<Utc>,
-) -> Result<(i64, i64), sqlx::Error> {
+    now: DateTime<Utc>,
+    retention_days: i32,
+) -> Result<FunnelCounts, FunnelQueryError> {
+    ensure_usage_records_in_retention(since, now, retention_days, "计费漏斗全量明细回退")
+        .map_err(FunnelQueryError::RetentionExceeded)?;
     let usage_cnt: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM usage_records WHERE recorded_at >= $1")
             .bind(since)
@@ -174,24 +235,30 @@ async fn funnel_raw_fallback_in_tx(
     .bind(since)
     .fetch_one(&mut **tx)
     .await?;
-    Ok((usage_cnt, ledger_cnt))
+    Ok(FunnelCounts {
+        usage_count: usage_cnt,
+        ledger_count: ledger_cnt,
+        residual_unavailable: false,
+    })
 }
 
 /// 窗口内 `usage_records` 与 `ledger_entries` 漏斗计数分层加速查询（显式只读事务内 `SET LOCAL statement_timeout = '8s'`）。
 ///
 /// - 短中周期（`<= 24h`）：读 `billing_pipeline_minute_stats` + `<60s` 首分钟残差；
-/// - 长周期（`7d / 30d`）：`<1h` 首残差 + `usage_hourly_rollup` + 近 24h `billing_pipeline_minute_stats`，
-///   账本计数走 `idx_ledger_entries_type_created` 覆盖索引 `SUM(item_count)`。
+/// - 长周期（`7d / 30d`）：`<1h` 首残差（超保留期跳过并置 `residual_unavailable = true`）
+///   + `usage_hourly_rollup ∪ usage_rollup_delta` + 近 24h `billing_pipeline_minute_stats`；
+/// - 账本计数走 `idx_ledger_entries_type_created` 覆盖索引 `SUM(item_count)`。
 ///
 /// # Errors
 ///
-/// 数据库查询或超时失败时返回错误（调用方不得写入缓存）。
+/// 数据库查询超时、失败或回退路径早于保留期下界时返回错误（调用方不得写入缓存）。
 pub async fn funnel_usage_and_ledger_counts(
     pool: &PgPool,
     is_short_medium: bool,
     since: DateTime<Utc>,
     now: DateTime<Utc>,
-) -> Result<(i64, i64), sqlx::Error> {
+    retention_days: i32,
+) -> Result<FunnelCounts, FunnelQueryError> {
     let mut tx = pool.begin().await?;
     sqlx::raw_sql("SET LOCAL TRANSACTION READ ONLY; SET LOCAL statement_timeout = '8s';")
         .execute(&mut *tx)
@@ -209,11 +276,11 @@ pub async fn funnel_usage_and_ledger_counts(
     .await?;
 
     let counts = if is_short_medium && min_wm.is_some_and(|w| since >= w) {
-        funnel_short_medium_in_tx(&mut tx, since).await?
+        funnel_short_medium_in_tx(&mut tx, since, now, retention_days).await?
     } else if !is_short_medium && hour_wm.is_some_and(|w| since >= w) {
-        funnel_long_range_in_tx(&mut tx, since, now, min_wm).await?
+        funnel_long_range_in_tx(&mut tx, since, now, min_wm, retention_days).await?
     } else {
-        funnel_raw_fallback_in_tx(&mut tx, since).await?
+        funnel_raw_fallback_in_tx(&mut tx, since, now, retention_days).await?
     };
 
     tx.commit().await?;

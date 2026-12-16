@@ -158,6 +158,42 @@ fn spawn_terminal_queue_cleanup(cleanup_db: Arc<PgPool>, cleanup_cfg: &CleanupCo
     });
 }
 
+const ROLLUP_DELTA_FOLD_INTERVAL_SECS: u64 = 60;
+
+fn spawn_rollup_delta_folder(db: Arc<PgPool>, shutdown: mazbri_service::CancellationToken) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+            ROLLUP_DELTA_FOLD_INTERVAL_SECS,
+        ));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    match mazbri_billing::rollup::fold_rollup_deltas_once(&db).await {
+                        Ok(stats) if stats.usage_rows_folded > 0 || stats.daily_rows_folded > 0 => {
+                            tracing::debug!(
+                                usage_rows = stats.usage_rows_folded,
+                                daily_rows = stats.daily_rows_folded,
+                                "Folded billing rollup delta rows"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(error = %err, "billing rollup delta fold tick failed");
+                        }
+                    }
+                }
+                () = shutdown.cancelled() => {
+                    if let Err(err) = mazbri_billing::rollup::fold_rollup_deltas_once(&db).await {
+                        tracing::warn!(error = %err, "final billing rollup delta fold on shutdown failed");
+                    }
+                    break;
+                }
+            }
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     run_toml_config_service::<BillingServiceConfig, _, _>(|ctx| async move {
@@ -188,6 +224,7 @@ async fn main() -> Result<()> {
         }
         let admin_state = runtime.start_admin(&runtime.ctx.config.admin, Some(db.clone()))?;
         spawn_terminal_queue_cleanup(db.clone(), &runtime.ctx.config.cleanup);
+        spawn_rollup_delta_folder(db.clone(), runtime.shutdown_token());
         mazbri_billing::register_billing_metrics()
             .map_err(|e| anyhow::anyhow!("Failed to register billing metrics: {e}"))?;
         tracing::info!("计费指标已注册");

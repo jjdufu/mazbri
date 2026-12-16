@@ -186,6 +186,7 @@ pub async fn sync_upstream_cost_settlements(
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
     purge_non_hour_aligned: bool,
+    retention_days: i32,
 ) -> Result<usize, BillingError> {
     let from = floor_to_utc_hour(window_start);
     let to = ceil_to_utc_hour(window_end);
@@ -228,8 +229,13 @@ pub async fn sync_upstream_cost_settlements(
     let today_shanghai = shanghai_date(Utc::now());
     let start_day = shanghai_date(from).min(today_shanghai - chrono::Duration::days(1));
     let end_day = shanghai_date((to - chrono::Duration::seconds(1)).max(from)).max(today_shanghai);
-    crate::services::finance_ops::sync_daily_revenue_cost_window(billing_db, start_day, end_day)
-        .await?;
+    crate::services::finance_ops::sync_daily_revenue_cost_window_with_retention(
+        billing_db,
+        start_day,
+        end_day,
+        retention_days,
+    )
+    .await?;
     Ok(buckets.len())
 }
 
@@ -488,6 +494,7 @@ pub async fn generate_upstream_bill(
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
     scope: Option<UpstreamBillScope>,
+    retention_days: i32,
 ) -> Result<uuid::Uuid, BillingError> {
     if period_start >= period_end {
         return Err(BillingError::Validation(
@@ -555,8 +562,12 @@ pub async fn generate_upstream_bill(
         billing_db,
         platform_db,
         analytics_client,
-        (period_start, effective_end),
-        hour_aligned,
+        BillPeriodSettlementWindow {
+            period_start,
+            effective_end,
+            hour_aligned,
+            retention_days,
+        },
         &rows,
         &pricing_map,
     )
@@ -595,25 +606,33 @@ pub async fn generate_upstream_bill(
     .await
 }
 
+struct BillPeriodSettlementWindow {
+    period_start: DateTime<Utc>,
+    effective_end: DateTime<Utc>,
+    hour_aligned: bool,
+    retention_days: i32,
+}
+
 async fn sync_bill_period_settlements(
     billing_db: &PgPool,
     platform_db: &PgPool,
     analytics_client: &AnalyticsHttpClient,
-    (period_start, effective_end): (DateTime<Utc>, DateTime<Utc>),
-    hour_aligned: bool,
+    window: BillPeriodSettlementWindow,
     rows: &[serde_json::Value],
     pricing_map: &HashMap<String, ChannelPricingInfo>,
 ) -> Result<(), BillingError> {
-    if hour_aligned {
+    if window.hour_aligned {
         let buckets = aggregate_hourly_settlement_rows(rows, pricing_map);
         persist_hourly_settlement_buckets(billing_db, &buckets).await?;
-        let bill_start_day = shanghai_date(period_start);
-        let bill_end_day =
-            shanghai_date((effective_end - chrono::Duration::seconds(1)).max(period_start));
-        crate::services::finance_ops::sync_daily_revenue_cost_window(
+        let bill_start_day = shanghai_date(window.period_start);
+        let bill_end_day = shanghai_date(
+            (window.effective_end - chrono::Duration::seconds(1)).max(window.period_start),
+        );
+        crate::services::finance_ops::sync_daily_revenue_cost_window_with_retention(
             billing_db,
             bill_start_day,
             bill_end_day,
+            window.retention_days,
         )
         .await?;
     } else {
@@ -621,9 +640,10 @@ async fn sync_bill_period_settlements(
             billing_db,
             platform_db,
             analytics_client,
-            period_start,
-            effective_end,
+            window.period_start,
+            window.effective_end,
             false,
+            window.retention_days,
         )
         .await?;
     }

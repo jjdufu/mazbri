@@ -809,13 +809,120 @@ fn clamp_limit(limit: Option<u32>, default: u32) -> u32 {
     limit.unwrap_or(default).clamp(1, 1_000)
 }
 
+/// 计费漏斗与明细查询时钟偏斜容忍（秒），避免前端选定整 7 天窗口时因秒级偏移误拒。
+const RETENTION_CLOCK_SKEW_SECS: i64 = 60;
+
+fn validate_tenant_code(raw: &str) -> Result<()> {
+    let code = raw.trim();
+    if code.is_empty() {
+        return Err(invalid("tenant_code 必填".to_string()));
+    }
+    if code.len() > 128 {
+        return Err(invalid("tenant_code 过长".to_string()));
+    }
+    Ok(())
+}
+
+fn validate_exemplar_traces(p: &ExemplarParams, now_unix: i64, retention_days: u32) -> Result<()> {
+    p.filters.validate()?;
+    match p.window_secs {
+        Some(0) => return Err(invalid("window_secs 必须大于 0".to_string())),
+        Some(w) if w > EXEMPLAR_MAX_WINDOW_SECS => {
+            return Err(invalid(format!(
+                "window_secs 最大 {EXEMPLAR_MAX_WINDOW_SECS}"
+            )));
+        }
+        _ => {}
+    }
+    let half = p.window_secs.unwrap_or(60);
+    reject_before_detail_retention(
+        i64::from(p.ts.saturating_sub(half)),
+        now_unix,
+        retention_days,
+        "exemplar_traces",
+    )
+}
+
+fn reject_before_detail_retention(
+    start: i64,
+    now_unix: i64,
+    retention_days: u32,
+    name: &str,
+) -> Result<()> {
+    let days = retention_days.max(1);
+    let min_start = now_unix.saturating_sub(i64::from(days) * 86_400 + RETENTION_CLOCK_SKEW_SECS);
+    if start < min_start {
+        return Err(invalid(format!(
+            "访问日志明细仅保留 {days} 天，{name} 查询起点早于保留下界"
+        )));
+    }
+    Ok(())
+}
+
+fn reject_exceeds_detail_retention(
+    start: i64,
+    end: i64,
+    now_unix: i64,
+    retention_days: u32,
+    name: &str,
+) -> Result<()> {
+    let w = window_from_params(start, end)?;
+    let days = retention_days.max(1);
+    let max_span = i64::from(days) * 86_400 + RETENTION_CLOCK_SKEW_SECS;
+    if w.duration_secs() > max_span {
+        return Err(invalid(format!(
+            "访问日志明细仅保留 {days} 天，{name} 时间窗最长 {days} 天"
+        )));
+    }
+    reject_before_detail_retention(start, now_unix, days, name)
+}
+
 impl OlapQuery {
-    /// 校验参数（除 serde 结构校验外的取值约束）。
+    fn reference_end_unix(&self) -> i64 {
+        match self {
+            Self::TopByDim(p) => p.end,
+            Self::LatencyQuantiles(p)
+            | Self::LatencyHeatmap(p)
+            | Self::StatusHeatmap(p)
+            | Self::BytesTrend(p)
+            | Self::CostTrend(p) => p.end,
+            Self::LatencyBreakdown(p) => p.end,
+            Self::SlowRequests(p) => p.end,
+            Self::ErrorMatrix(p)
+            | Self::ErrorAttribution(p)
+            | Self::ResponseFlags(p)
+            | Self::NewErrorCodes(p)
+            | Self::CallHistogram(p)
+            | Self::SupplierSla(p)
+            | Self::BillingFunnelCh(p)
+            | Self::ResponseCacheHit(p) => p.end,
+            Self::ExemplarTraces(p) => i64::from(p.ts),
+            Self::QuotaTop(p) => p.end,
+            Self::SecurityTop(p) => p.end,
+            Self::SecurityEvents(p) => p.end,
+            Self::ProductRank(p) => p.end,
+            Self::TenantOverview(p) | Self::TenantErrors(p) => p.end,
+        }
+    }
+
+    /// 校验参数（以请求终点作为参考时钟、按默认保留期校验，供单测与静态规则校验使用）。
     ///
     /// # Errors
     ///
     /// 参数取值越界时返回错误。
     pub fn validate(&self) -> Result<()> {
+        self.validate_at(
+            self.reference_end_unix(),
+            crate::config::DEFAULT_REQUEST_LOGS_TTL_DAYS,
+        )
+    }
+
+    /// 按显式参考时刻与 `request_logs` 保留天数校验参数（含明细表保留下界守卫）。
+    ///
+    /// # Errors
+    ///
+    /// 参数取值越界或明细查询早于保留期下界时返回错误。
+    pub fn validate_at(&self, now_unix: i64, retention_days: u32) -> Result<()> {
         match self {
             Self::TopByDim(p) => {
                 window_from_params(p.start, p.end)?;
@@ -827,32 +934,71 @@ impl OlapQuery {
             | Self::CostTrend(p) => validate_trend(p),
             Self::LatencyHeatmap(p) => {
                 reject_over_day(p.start, p.end, "latency_heatmap")?;
+                reject_before_detail_retention(
+                    p.start,
+                    now_unix,
+                    retention_days,
+                    "latency_heatmap",
+                )?;
                 validate_trend(p)
             }
             Self::LatencyBreakdown(p) => {
                 reject_over_day(p.start, p.end, "latency_breakdown")?;
+                reject_before_detail_retention(
+                    p.start,
+                    now_unix,
+                    retention_days,
+                    "latency_breakdown",
+                )?;
                 p.filters.validate()
             }
             Self::SlowRequests(p) => {
                 reject_over_day(p.start, p.end, "slow_requests")?;
+                reject_before_detail_retention(p.start, now_unix, retention_days, "slow_requests")?;
                 p.filters.validate()
             }
-            Self::ErrorMatrix(p)
-            | Self::ErrorAttribution(p)
-            | Self::ResponseFlags(p)
-            | Self::NewErrorCodes(p) => {
+            Self::ErrorMatrix(p) | Self::ErrorAttribution(p) | Self::ResponseFlags(p) => {
+                reject_over_day(p.start, p.end, self.template_name())?;
+                reject_before_detail_retention(
+                    p.start,
+                    now_unix,
+                    retention_days,
+                    self.template_name(),
+                )?;
+                p.filters.validate()
+            }
+            Self::NewErrorCodes(p) => {
                 reject_over_day(p.start, p.end, self.template_name())?;
                 p.filters.validate()
             }
             Self::CallHistogram(p) => {
                 reject_over_day(p.start, p.end, "call_histogram")?;
+                reject_before_detail_retention(
+                    p.start,
+                    now_unix,
+                    retention_days,
+                    "call_histogram",
+                )?;
                 p.filters.validate()
             }
-            Self::SupplierSla(p) | Self::BillingFunnelCh(p) | Self::ResponseCacheHit(p) => {
+            Self::SupplierSla(p) | Self::ResponseCacheHit(p) => {
+                reject_exceeds_detail_retention(
+                    p.start,
+                    p.end,
+                    now_unix,
+                    retention_days,
+                    self.template_name(),
+                )?;
+                p.filters.validate()
+            }
+            Self::BillingFunnelCh(p) => {
                 window_from_params(p.start, p.end)?;
                 p.filters.validate()
             }
-            Self::QuotaTop(p) => reject_over_day(p.start, p.end, "quota_top"),
+            Self::QuotaTop(p) => {
+                reject_over_day(p.start, p.end, "quota_top")?;
+                reject_before_detail_retention(p.start, now_unix, retention_days, "quota_top")
+            }
             Self::SecurityTop(p) => reject_over_day(p.start, p.end, "security_top"),
             Self::SecurityEvents(p) => {
                 reject_over_day(p.start, p.end, "security_events")?;
@@ -870,25 +1016,9 @@ impl OlapQuery {
             }
             Self::TenantOverview(p) | Self::TenantErrors(p) => {
                 window_from_params(p.start, p.end)?;
-                let code = p.tenant_code.trim();
-                if code.is_empty() {
-                    return Err(invalid("tenant_code 必填".to_string()));
-                }
-                if code.len() > 128 {
-                    return Err(invalid("tenant_code 过长".to_string()));
-                }
-                Ok(())
+                validate_tenant_code(&p.tenant_code)
             }
-            Self::ExemplarTraces(p) => {
-                p.filters.validate()?;
-                match p.window_secs {
-                    Some(0) => Err(invalid("window_secs 必须大于 0".to_string())),
-                    Some(w) if w > EXEMPLAR_MAX_WINDOW_SECS => Err(invalid(format!(
-                        "window_secs 最大 {EXEMPLAR_MAX_WINDOW_SECS}"
-                    ))),
-                    _ => Ok(()),
-                }
-            }
+            Self::ExemplarTraces(p) => validate_exemplar_traces(p, now_unix, retention_days),
         }
     }
 
@@ -922,7 +1052,15 @@ impl OlapQuery {
         }
     }
 
+    #[cfg(test)]
     fn sql(&self) -> Sql {
+        self.sql_at(
+            self.reference_end_unix(),
+            crate::config::DEFAULT_REQUEST_LOGS_TTL_DAYS,
+        )
+    }
+
+    fn sql_at(&self, now_unix: i64, retention_days: u32) -> Sql {
         let mut binds = Vec::new();
         let text = match self {
             Self::TopByDim(p) => top_by_dim_sql(p, &mut binds),
@@ -956,7 +1094,9 @@ impl OlapQuery {
             Self::NewErrorCodes(p) => new_error_codes_sql(p, &mut binds),
             Self::CallHistogram(p) => call_histogram_sql(p, &mut binds),
             Self::SupplierSla(p) => supplier_sla_sql(p, &mut binds),
-            Self::BillingFunnelCh(p) => billing_funnel_ch_sql(p, &mut binds),
+            Self::BillingFunnelCh(p) => {
+                billing_funnel_ch_sql(p, &mut binds, now_unix, retention_days)
+            }
             Self::ExemplarTraces(p) => exemplar_traces_sql(p, &mut binds),
             Self::QuotaTop(p) => quota_top_sql(p, &mut binds),
             Self::SecurityTop(p) => security_top_sql(p, &mut binds),
@@ -1256,18 +1396,37 @@ fn supplier_sla_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
     )
 }
 
-/// 计费漏斗首段：网关可计费请求数（`FINAL` 去重，与 L3 对账口径一致）。
-fn billing_funnel_ch_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
+/// 计费漏斗首段：明细保留期内走 `request_logs FINAL`（与 L3 对账口径一致）；
+/// 超出明细保留期的长窗或历史单日改读 `req_agg_1h.billable_c`（保留 365 天）。
+fn billing_funnel_ch_sql(
+    p: &WindowParams,
+    binds: &mut Vec<String>,
+    now_unix: i64,
+    retention_days: u32,
+) -> String {
     let w = QueryWindow {
         start: p.start,
         end: p.end,
     };
-    let win = window_clause(w, "timestamp", binds);
-    let filters = filter_clause(&p.filters, binds);
-    format!(
-        "SELECT countIf(request_logs.billable = 1) AS billable FROM request_logs FINAL \
-         WHERE event_target = 'gateway' AND {win}{filters}"
-    )
+    let retention_secs = i64::from(retention_days.max(1)) * 86_400;
+    let retention_cutoff = now_unix.saturating_sub(retention_secs + RETENTION_CLOCK_SKEW_SECS);
+    let within_detail_retention =
+        w.start >= retention_cutoff && w.duration_secs() <= retention_secs;
+    if within_detail_retention {
+        let win = window_clause(w, "timestamp", binds);
+        let filters = filter_clause(&p.filters, binds);
+        format!(
+            "SELECT countIf(request_logs.billable = 1) AS billable FROM request_logs FINAL \
+             WHERE event_target = 'gateway' AND {win}{filters}"
+        )
+    } else {
+        let win = window_clause(w, "ts_1h", binds);
+        let filters = filter_clause(&p.filters, binds);
+        format!(
+            "SELECT toUInt64(countIfMerge(billable_c)) AS billable FROM req_agg_1h \
+             WHERE {win}{filters}"
+        )
+    }
 }
 
 fn security_top_sql(p: &SecurityTopParams, binds: &mut Vec<String>) -> String {
@@ -1496,8 +1655,9 @@ impl ClickHouseClient {
     ///
     /// 参数越界或 `ClickHouse` 查询失败时返回错误。
     pub async fn olap_query(&self, query: &OlapQuery) -> Result<OlapRows> {
-        query.validate()?;
-        let sql = query.sql();
+        let now_unix = chrono::Utc::now().timestamp();
+        query.validate_at(now_unix, self.request_logs_ttl_days)?;
+        let sql = query.sql_at(now_unix, self.request_logs_ttl_days);
         let _raw_final_permit = if sql.text.contains("FROM request_logs FINAL") {
             Some(RAW_FINAL_SEMAPHORE.try_acquire().map_err(|_| {
                 AnalyticsError::TooManyRequests(format!(
@@ -1767,36 +1927,67 @@ mod tests {
     }
 
     #[test]
-    fn supplier_sla_allows_month_and_groups_by_channel()
+    fn supplier_sla_caps_at_retention_and_groups_by_channel()
     -> std::result::Result<(), serde_json::Error> {
+        let d7 = 7 * 86_400;
         let q = parse(&format!(
             r#"{{"template":"supplier_sla","params":{{{},"supplier_code":"s"}}}}"#,
-            win(D30)
+            win(d7)
         ))?;
-        assert!(q.validate().is_ok());
+        assert!(q.validate_at(END, 7).is_ok());
         assert!(!q.is_money());
-        let sql = q.sql();
+        let sql = q.sql_at(END, 7);
         assert!(sql.text.contains("GROUP BY supplier_code, channel_code"));
         assert!(sql.text.contains("toDateTime(toInt64(?)"));
         assert!(sql.text.contains("supplier_code = ?"));
         assert_eq!(
             sql.binds,
-            vec![(END - D30).to_string(), END.to_string(), "s".to_string()]
+            vec![(END - d7).to_string(), END.to_string(), "s".to_string()]
+        );
+
+        let over = parse(&format!(
+            r#"{{"template":"supplier_sla","params":{{{},"supplier_code":"s"}}}}"#,
+            win(D30)
+        ))?;
+        assert!(
+            over.validate_at(END, 7).is_err(),
+            "supplier_sla 超出 7 天明细保留期须拒绝"
         );
         Ok(())
     }
 
     #[test]
-    fn billing_funnel_ch_counts_billable_with_final() -> std::result::Result<(), serde_json::Error>
-    {
-        let q = parse(&format!(
+    fn billing_funnel_ch_uses_final_in_retention_and_preagg_beyond_retention()
+    -> std::result::Result<(), serde_json::Error> {
+        let recent = parse(&format!(
             r#"{{"template":"billing_funnel_ch","params":{{{}}}}}"#,
             win(86_400)
         ))?;
-        let sql = q.sql();
-        assert!(sql.text.contains("FROM request_logs FINAL"));
-        assert!(sql.text.contains("billable = 1"));
-        assert_eq!(sql.binds.len(), 2);
+        let recent_sql = recent.sql_at(END, 7);
+        assert!(recent_sql.text.contains("FROM request_logs FINAL"));
+        assert!(recent_sql.text.contains("billable = 1"));
+        assert_eq!(recent_sql.binds.len(), 2);
+
+        let long_win = parse(&format!(
+            r#"{{"template":"billing_funnel_ch","params":{{{},"tenant_code":"acme"}}}}"#,
+            win(D30)
+        ))?;
+        assert!(long_win.validate_at(END, 7).is_ok());
+        let long_sql = long_win.sql_at(END, 7);
+        assert!(long_sql.text.contains("FROM req_agg_1h"));
+        assert!(long_sql.text.contains("countIfMerge(billable_c)"));
+        assert!(!long_sql.text.contains("FROM request_logs"));
+        assert_eq!(long_sql.binds.len(), 3);
+
+        let historical_day = parse(&format!(
+            r#"{{"template":"billing_funnel_ch","params":{{"start":{},"end":{}}}}}"#,
+            END - 15 * 86_400,
+            END - 14 * 86_400
+        ))?;
+        assert!(historical_day.validate_at(END, 7).is_ok());
+        let hist_sql = historical_day.sql_at(END, 7);
+        assert!(hist_sql.text.contains("FROM req_agg_1h"));
+        assert!(hist_sql.text.contains("countIfMerge(billable_c)"));
         Ok(())
     }
 

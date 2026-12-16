@@ -299,7 +299,7 @@ pub async fn create_config(
     request_id: &str,
     trace_id: &str,
 ) -> Result<serde_json::Value, ApiError> {
-    mutations::create_config(
+    let res = mutations::create_config(
         state.into(),
         claims,
         payload,
@@ -307,7 +307,11 @@ pub async fn create_config(
         request_id,
         trace_id,
     )
-    .await
+    .await?;
+    if payload.service_name == crate::services::billing_retention::BILLING_CONFIG_SERVICE_NAME {
+        state.billing_retention.invalidate().await;
+    }
+    Ok(res)
 }
 /// # Errors
 ///
@@ -342,7 +346,7 @@ pub async fn update_config(
     request_id: &str,
     trace_id: &str,
 ) -> Result<serde_json::Value, ApiError> {
-    mutations::update_config(
+    let res = mutations::update_config(
         state.into(),
         claims,
         service_name,
@@ -351,7 +355,11 @@ pub async fn update_config(
         request_id,
         trace_id,
     )
-    .await
+    .await?;
+    if service_name == crate::services::billing_retention::BILLING_CONFIG_SERVICE_NAME {
+        state.billing_retention.invalidate().await;
+    }
+    Ok(res)
 }
 /// # Errors
 ///
@@ -377,7 +385,7 @@ pub async fn delete_config(
     request_id: &str,
     trace_id: &str,
 ) -> Result<serde_json::Value, ApiError> {
-    mutations::delete_config(
+    let res = mutations::delete_config(
         state.into(),
         claims,
         service_name,
@@ -385,7 +393,11 @@ pub async fn delete_config(
         request_id,
         trace_id,
     )
-    .await
+    .await?;
+    if service_name == crate::services::billing_retention::BILLING_CONFIG_SERVICE_NAME {
+        state.billing_retention.invalidate().await;
+    }
+    Ok(res)
 }
 /// # Errors
 ///
@@ -441,7 +453,7 @@ pub async fn rollback(
     request_id: &str,
     trace_id: &str,
 ) -> Result<serde_json::Value, ApiError> {
-    history::rollback(
+    let res = history::rollback(
         state.into(),
         claims,
         service_name,
@@ -450,7 +462,11 @@ pub async fn rollback(
         request_id,
         trace_id,
     )
-    .await
+    .await?;
+    if service_name == crate::services::billing_retention::BILLING_CONFIG_SERVICE_NAME {
+        state.billing_retention.invalidate().await;
+    }
+    Ok(res)
 }
 /// # Errors
 ///
@@ -495,7 +511,7 @@ pub async fn import_configs(
     request_id: &str,
     trace_id: &str,
 ) -> Result<serde_json::Value, ApiError> {
-    import_export::import_configs(
+    let res = import_export::import_configs(
         state.into(),
         claims,
         client_ip,
@@ -504,7 +520,9 @@ pub async fn import_configs(
         request_id,
         trace_id,
     )
-    .await
+    .await?;
+    state.billing_retention.invalidate().await;
+    Ok(res)
 }
 /// # Errors
 ///
