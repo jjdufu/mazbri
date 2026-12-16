@@ -3,10 +3,8 @@ use anyhow::Result;
 use axum::{
     Router,
     body::Body,
-    extract::Request,
-    http::header::{CACHE_CONTROL, CONTENT_TYPE},
+    http::header::{ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE},
     http::{Method, StatusCode, Uri},
-    middleware::Next,
     response::{Html, IntoResponse, Response},
     routing::get,
 };
@@ -45,82 +43,200 @@ fn frontend_asset(path: &str) -> Option<Cow<'static, [u8]>> {
 fn frontend_asset(_path: &str) -> Option<Cow<'static, [u8]>> {
     None
 }
-async fn cache_control_middleware(request: Request, next: Next) -> Response {
-    let method = request.method();
-    let path = request.uri().path().to_string();
-    if method == Method::HEAD
-        && (path.ends_with('/')
-            || std::path::Path::new(&path)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
-            || path.starts_with("/assets/")
-            || path.contains('.'))
-    {
-        return Response::builder()
-            .status(200)
-            .header(CACHE_CONTROL, "no-cache, no-store, must-revalidate")
-            .body(Body::empty())
-            .unwrap_or_else(|_| Response::new(Body::empty()));
+const NO_STORE_CACHE_CONTROL: &str = "no-cache, no-store, must-revalidate";
+const NO_CACHE_CONTROL: &str = "no-cache";
+const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+
+fn is_static_asset_path(asset_path: &str) -> bool {
+    if asset_path.starts_with("assets/") {
+        return true;
     }
-    let mut response = next.run(request).await;
-    if path.ends_with('/')
-        || std::path::Path::new(&path)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
-        || path == "/"
-    {
-        let headers = response.headers_mut();
-        if let Ok(value) = "no-cache, no-store, must-revalidate".parse() {
-            headers.insert(CACHE_CONTROL, value);
-        }
-    }
-    response
+    Path::new(asset_path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            const STATIC_EXTS: &[&str] = &[
+                "js",
+                "mjs",
+                "cjs",
+                "css",
+                "map",
+                "html",
+                "htm",
+                "ico",
+                "png",
+                "jpg",
+                "jpeg",
+                "gif",
+                "webp",
+                "avif",
+                "svg",
+                "woff",
+                "woff2",
+                "ttf",
+                "otf",
+                "eot",
+                "webmanifest",
+                "json",
+                "xml",
+                "txt",
+                "wasm",
+                "gz",
+                "br",
+            ];
+            STATIC_EXTS
+                .iter()
+                .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+        })
 }
-async fn vue_spa_fallback(uri: Uri) -> Response {
-    let path = uri.path();
-    if path.starts_with("/api/") {
-        return Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .header(CONTENT_TYPE, "application/json")
-            .body(Body::from(r#"{"error":"Not Found"}"#))
-            .unwrap_or_else(|_| StatusCode::NOT_FOUND.into_response());
-    }
-    if path.contains('.')
-        && !std::path::Path::new(path)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
-    {
-        let asset_path = path.trim_start_matches('/');
-        if let Some(asset) = frontend_asset(asset_path) {
-            let mime_type = mime_guess::from_path(asset_path)
+
+fn asset_content_type(asset_path: &str) -> Cow<'static, str> {
+    match Path::new(asset_path).extension().and_then(|e| e.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => {
+            Cow::Borrowed("text/html; charset=utf-8")
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("js") || ext.eq_ignore_ascii_case("mjs") => {
+            Cow::Borrowed("text/javascript; charset=utf-8")
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("css") => Cow::Borrowed("text/css; charset=utf-8"),
+        Some(ext) if ext.eq_ignore_ascii_case("webmanifest") => {
+            Cow::Borrowed("application/manifest+json; charset=utf-8")
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("json") => {
+            Cow::Borrowed("application/json; charset=utf-8")
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("svg") => Cow::Borrowed("image/svg+xml"),
+        _ => Cow::Owned(
+            mime_guess::from_path(asset_path)
                 .first_or_octet_stream()
                 .as_ref()
-                .to_string();
-            return Response::builder()
-                .status(StatusCode::OK)
-                .header(CONTENT_TYPE, &mime_type)
-                .header(CACHE_CONTROL, "public, max-age=31536000, immutable")
-                .body(Body::from(asset.into_owned()))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-        }
+                .to_string(),
+        ),
     }
-    if let Some(index) = frontend_asset("index.html") {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(CONTENT_TYPE, "text/html; charset=utf-8")
-            .header(CACHE_CONTROL, "no-cache, no-store, must-revalidate")
-            .body(Body::from(index.into_owned()))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+}
+
+fn asset_cache_control(asset_path: &str) -> &'static str {
+    let is_sw = asset_path.eq_ignore_ascii_case("sw.js")
+        || asset_path
+            .rsplit_once('/')
+            .is_some_and(|(_, file)| file.eq_ignore_ascii_case("sw.js"));
+    let is_html = Path::new(asset_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"));
+    if is_sw || is_html {
+        NO_STORE_CACHE_CONTROL
+    } else if asset_path.starts_with("assets/") {
+        IMMUTABLE_CACHE_CONTROL
+    } else {
+        NO_CACHE_CONTROL
     }
+}
+
+fn build_static_response(
+    method: &Method,
+    status: StatusCode,
+    content_type: &str,
+    cache_control: &str,
+    bytes: Cow<'static, [u8]>,
+) -> Response {
+    let len = bytes.len();
+    let body = if *method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(bytes.into_owned())
+    };
     Response::builder()
-        .status(StatusCode::NOT_FOUND)
-        .header(CONTENT_TYPE, "text/html")
-        .body(
-            Body::from(
-                r"<!DOCTYPE html><html><head><title>404</title></head><body><h1>404 - Frontend not built</h1><p>Please build the frontend: cd mazbri-web && pnpm build</p></body></html>",
-            ),
-        )
-        .unwrap_or_else(|_| StatusCode::NOT_FOUND.into_response())
+        .status(status)
+        .header(CONTENT_TYPE, content_type)
+        .header(CACHE_CONTROL, cache_control)
+        .header(CONTENT_LENGTH, len)
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn serve_index_html<F>(method: &Method, lookup: &F) -> Response
+where
+    F: Fn(&str) -> Option<Cow<'static, [u8]>>,
+{
+    if let Some(index) = lookup("index.html") {
+        return build_static_response(
+            method,
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            NO_STORE_CACHE_CONTROL,
+            index,
+        );
+    }
+    build_static_response(
+        method,
+        StatusCode::NOT_FOUND,
+        "text/html; charset=utf-8",
+        NO_STORE_CACHE_CONTROL,
+        Cow::Borrowed(
+            br"<!DOCTYPE html><html><head><title>404</title></head><body><h1>404 - Frontend not built</h1><p>Please build the frontend: cd mazbri-web && pnpm build</p></body></html>",
+        ),
+    )
+}
+
+fn resolve_spa_fallback<F>(method: &Method, path: &str, lookup: F) -> Response
+where
+    F: Fn(&str) -> Option<Cow<'static, [u8]>>,
+{
+    if path == "/api" || path.starts_with("/api/") {
+        return build_static_response(
+            method,
+            StatusCode::NOT_FOUND,
+            "application/json",
+            NO_STORE_CACHE_CONTROL,
+            Cow::Borrowed(br#"{"error":"Not Found"}"#),
+        );
+    }
+    if *method != Method::GET && *method != Method::HEAD {
+        return Response::builder()
+            .status(StatusCode::METHOD_NOT_ALLOWED)
+            .header(ALLOW, "GET, HEAD")
+            .header(CACHE_CONTROL, NO_STORE_CACHE_CONTROL)
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::METHOD_NOT_ALLOWED.into_response());
+    }
+
+    let asset_path = path.trim_start_matches('/');
+    if asset_path.is_empty() || asset_path.eq_ignore_ascii_case("index.html") {
+        return serve_index_html(method, &lookup);
+    }
+
+    if asset_path.contains('\\') || asset_path.split('/').any(|seg| seg == "..") {
+        return build_static_response(
+            method,
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            NO_STORE_CACHE_CONTROL,
+            Cow::Borrowed(b"Not Found"),
+        );
+    }
+
+    if let Some(asset) = lookup(asset_path) {
+        let content_type = asset_content_type(asset_path);
+        let cache_control = asset_cache_control(asset_path);
+        return build_static_response(method, StatusCode::OK, &content_type, cache_control, asset);
+    }
+
+    if is_static_asset_path(asset_path) {
+        return build_static_response(
+            method,
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            NO_STORE_CACHE_CONTROL,
+            Cow::Borrowed(b"Not Found"),
+        );
+    }
+
+    serve_index_html(method, &lookup)
+}
+
+async fn spa_fallback(method: Method, uri: Uri) -> Response {
+    resolve_spa_fallback(&method, uri.path(), frontend_asset)
 }
 type PgArc = Arc<sqlx::PgPool>;
 
@@ -911,7 +1027,6 @@ fn create_router(
             mazbri_service::request_id_middleware,
         ))
         .layer(axum::middleware::from_fn(security_headers_middleware))
-        .layer(axum::middleware::from_fn(cache_control_middleware))
         .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024))
         .layer(build_mgmt_cors_layer())
         .layer(CompressionLayer::new());
@@ -930,7 +1045,7 @@ fn create_router(
     let routes = Router::new()
         .nest("/api/v1/mgmt", protected_api_routes)
         .route("/health", get(health_check))
-        .fallback(vue_spa_fallback);
+        .fallback(spa_fallback);
     // 审计层在 request_id 之内、鉴权之外：可拿到请求流水号，也能记录 401/403。
     audit::apply_audit_layers(routes, audit_service)
         .layer(base_middleware)
@@ -955,4 +1070,243 @@ fn validate_security_config() {
         );
     }
     info!("安全配置已验证");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::to_bytes, http::Request as HttpRequest};
+    use tower::ServiceExt;
+
+    fn mock_lookup(path: &str) -> Option<Cow<'static, [u8]>> {
+        match path {
+            "index.html" => Some(Cow::Borrowed(b"<!doctype html><div id=root></div>")),
+            "assets/app-1234abcd.js" => Some(Cow::Borrowed(b"console.log('ok');")),
+            "assets/app-1234abcd.css" => Some(Cow::Borrowed(b"body{margin:0}")),
+            "favicon.ico" => Some(Cow::Borrowed(b"\x00\x00\x01\x00")),
+            "manifest.webmanifest" => Some(Cow::Borrowed(br#"{"name":"mazbri"}"#)),
+            "sw.js" => Some(Cow::Borrowed(b"self.skipWaiting();")),
+            "icon-192.png" => Some(Cow::Borrowed(b"\x89PNG")),
+            _ => None,
+        }
+    }
+
+    async fn body_bytes(resp: Response) -> Vec<u8> {
+        to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .expect("read body")
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn root_and_index_serve_html_with_no_store_and_consistent_head() {
+        for path in ["/", "/index.html"] {
+            let get_resp = resolve_spa_fallback(&Method::GET, path, mock_lookup);
+            assert_eq!(get_resp.status(), StatusCode::OK);
+            assert_eq!(
+                get_resp.headers().get(CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8"
+            );
+            assert_eq!(
+                get_resp.headers().get(CACHE_CONTROL).unwrap(),
+                NO_STORE_CACHE_CONTROL
+            );
+            let get_len = get_resp
+                .headers()
+                .get(CONTENT_LENGTH)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            let get_body = body_bytes(get_resp).await;
+            assert_eq!(get_body, b"<!doctype html><div id=root></div>");
+
+            let head_resp = resolve_spa_fallback(&Method::HEAD, path, mock_lookup);
+            assert_eq!(head_resp.status(), StatusCode::OK);
+            assert_eq!(
+                head_resp.headers().get(CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8"
+            );
+            assert_eq!(
+                head_resp.headers().get(CACHE_CONTROL).unwrap(),
+                NO_STORE_CACHE_CONTROL
+            );
+            assert_eq!(
+                head_resp.headers().get(CONTENT_LENGTH).unwrap().to_str().unwrap(),
+                get_len
+            );
+            assert_eq!(body_bytes(head_resp).await, b"");
+        }
+    }
+
+    #[tokio::test]
+    async fn cache_control_tiers_match_asset_types() {
+        let hashed_js = resolve_spa_fallback(&Method::GET, "/assets/app-1234abcd.js", mock_lookup);
+        assert_eq!(hashed_js.status(), StatusCode::OK);
+        assert_eq!(
+            hashed_js.headers().get(CONTENT_TYPE).unwrap(),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            hashed_js.headers().get(CACHE_CONTROL).unwrap(),
+            IMMUTABLE_CACHE_CONTROL
+        );
+
+        let hashed_head =
+            resolve_spa_fallback(&Method::HEAD, "/assets/app-1234abcd.css", mock_lookup);
+        assert_eq!(hashed_head.status(), StatusCode::OK);
+        assert_eq!(
+            hashed_head.headers().get(CONTENT_TYPE).unwrap(),
+            "text/css; charset=utf-8"
+        );
+        assert_eq!(
+            hashed_head.headers().get(CACHE_CONTROL).unwrap(),
+            IMMUTABLE_CACHE_CONTROL
+        );
+        assert_eq!(body_bytes(hashed_head).await, b"");
+
+        let sw = resolve_spa_fallback(&Method::GET, "/sw.js", mock_lookup);
+        assert_eq!(sw.status(), StatusCode::OK);
+        assert_eq!(
+            sw.headers().get(CONTENT_TYPE).unwrap(),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(sw.headers().get(CACHE_CONTROL).unwrap(), NO_STORE_CACHE_CONTROL);
+
+        let manifest = resolve_spa_fallback(&Method::GET, "/manifest.webmanifest", mock_lookup);
+        assert_eq!(manifest.status(), StatusCode::OK);
+        assert_eq!(
+            manifest.headers().get(CONTENT_TYPE).unwrap(),
+            "application/manifest+json; charset=utf-8"
+        );
+        assert_eq!(
+            manifest.headers().get(CACHE_CONTROL).unwrap(),
+            NO_CACHE_CONTROL
+        );
+
+        for unhashed in ["/favicon.ico", "/icon-192.png"] {
+            let resp = resolve_spa_fallback(&Method::GET, unhashed, mock_lookup);
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(resp.headers().get(CACHE_CONTROL).unwrap(), NO_CACHE_CONTROL);
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_static_assets_return_404_instead_of_index_html() {
+        for missing in [
+            "/assets/stale-chunk-9999.js",
+            "/assets/does-not-exist",
+            "/missing-sw.js",
+            "/missing-icon.png",
+            "/unknown.webmanifest",
+            "/missing.html",
+            "/../etc/passwd",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                let resp = resolve_spa_fallback(&method, missing, mock_lookup);
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::NOT_FOUND,
+                    "{method} {missing} must return 404"
+                );
+                assert_eq!(
+                    resp.headers().get(CACHE_CONTROL).unwrap(),
+                    NO_STORE_CACHE_CONTROL
+                );
+                if method == Method::HEAD {
+                    assert_eq!(body_bytes(resp).await, b"");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn spa_routes_including_dotted_identifiers_fallback_to_index_html() {
+        for route in [
+            "/dashboard",
+            "/operations/tenants",
+            "/operations/tenants/acme.corp",
+            "/operations/upstream-supply/suppliers/v1.2",
+        ] {
+            let resp = resolve_spa_fallback(&Method::GET, route, mock_lookup);
+            assert_eq!(resp.status(), StatusCode::OK, "route {route}");
+            assert_eq!(
+                resp.headers().get(CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8"
+            );
+            assert_eq!(
+                resp.headers().get(CACHE_CONTROL).unwrap(),
+                NO_STORE_CACHE_CONTROL
+            );
+            assert_eq!(body_bytes(resp).await, b"<!doctype html><div id=root></div>");
+        }
+    }
+
+    #[tokio::test]
+    async fn api_fallback_returns_404_json_and_non_get_head_returns_405() {
+        let api_get = resolve_spa_fallback(&Method::GET, "/api/unknown", mock_lookup);
+        assert_eq!(api_get.status(), StatusCode::NOT_FOUND);
+        assert_eq!(api_get.headers().get(CONTENT_TYPE).unwrap(), "application/json");
+        assert_eq!(body_bytes(api_get).await, br#"{"error":"Not Found"}"#);
+
+        let api_head = resolve_spa_fallback(&Method::HEAD, "/api/unknown.json", mock_lookup);
+        assert_eq!(api_head.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_bytes(api_head).await, b"");
+
+        let post_page = resolve_spa_fallback(&Method::POST, "/dashboard", mock_lookup);
+        assert_eq!(post_page.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(post_page.headers().get(ALLOW).unwrap(), "GET, HEAD");
+    }
+
+    #[tokio::test]
+    async fn head_requests_do_not_bypass_protected_api_routes() {
+        async fn deny_unauth() -> StatusCode {
+            StatusCode::UNAUTHORIZED
+        }
+
+        let app = Router::new()
+            .nest(
+                "/api/v1/mgmt",
+                Router::new().fallback(deny_unauth),
+            )
+            .fallback(|method: Method, uri: Uri| async move {
+                resolve_spa_fallback(&method, uri.path(), mock_lookup)
+            })
+            .layer(CompressionLayer::new());
+
+        for api_path in [
+            "/api/v1/mgmt/config-center/mazbri-gateway.toml",
+            "/api/v1/mgmt/tenants/",
+        ] {
+            let req = HttpRequest::builder()
+                .method(Method::HEAD)
+                .uri(api_path)
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "HEAD {api_path} must reach protected API router"
+            );
+        }
+
+        let head_asset = HttpRequest::builder()
+            .method(Method::HEAD)
+            .uri("/assets/app-1234abcd.js")
+            .header(axum::http::header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(head_asset).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(CACHE_CONTROL).unwrap(),
+            IMMUTABLE_CACHE_CONTROL
+        );
+        assert_eq!(
+            resp.headers().get(CONTENT_TYPE).unwrap(),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(body_bytes(resp).await, b"");
+    }
 }
