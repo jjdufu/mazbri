@@ -12,12 +12,12 @@ export interface CanonicalOriginOptions {
 }
 
 /**
- * 判断凭据值是否处于后端回显的掩码态（如 `••••••••` 或 `********`）。
+ * 判断凭据值是否处于后端回显的掩码态（如 `••••••••`）。
  */
 export function isMaskedSecretValue(value: string | null | undefined): boolean {
   const trimmed = (value ?? "").trim();
   if (!trimmed) return false;
-  if (trimmed === "••••••••" || trimmed === "********") return true;
+  if (trimmed === "••••••••") return true;
   return /^•+$/.test(trimmed) && trimmed.length >= 4;
 }
 

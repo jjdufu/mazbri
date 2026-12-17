@@ -671,38 +671,6 @@ pub fn validate_transport_algorithms(
     Ok(())
 }
 
-/// [`seal_envelope`] 入参。
-#[derive(Debug, Clone, Copy)]
-pub struct SealEnvelopeParams<'a> {
-    /// 租户传输 Profile。
-    pub profile: &'a TenantTransportProfile,
-    /// 算法注册表。
-    pub registry: &'a AlgorithmRegistry,
-    /// 32 字节租户传输主密钥（内部按 `tenant_id` + `direction` 派生独立加密/MAC 子密钥）。
-    pub master_key: &'a [u8],
-    /// 传输方向（`c2g` 或 `g2c`）。
-    pub direction: EnvelopeDirection,
-    /// 租户 id。
-    pub tenant_id: &'a str,
-    /// HTTP 路径。
-    pub http_path: &'a str,
-    /// 明文载荷。
-    pub plaintext: &'a [u8],
-    /// Unix 秒时间戳。
-    pub timestamp: i64,
-}
-
-/// 按 Profile 密封传输信封。
-///
-/// # Errors
-///
-/// Profile 非法、算法/密钥不合要求或加密失败时返回错误。
-pub fn seal_envelope(
-    params: SealEnvelopeParams<'_>,
-) -> Result<TransportEnvelope, TransportCryptoError> {
-    seal_envelope_deterministic(params, random_bytes, generate_nonce_base64url())
-}
-
 /// [`seal_envelope_with_keys`] 入参（调用方已完成 `profile.validate(registry)` 与子密钥预派生）。
 #[derive(Debug, Clone, Copy)]
 pub struct SealEnvelopeWithKeysParams<'a> {
@@ -766,7 +734,12 @@ pub fn seal_envelope_with_keys(
     seal_envelope_with_keys_deterministic(params, random_bytes, generate_nonce_base64url())
 }
 
-fn seal_envelope_with_keys_deterministic(
+/// 指定 IV 生成器与固定 `nonce` 的预派生密钥密封实现（供协议测试向量复现使用）。
+///
+/// # Errors
+///
+/// 模式不允许、密钥长度不匹配或加密/签名失败时返回错误。
+pub fn seal_envelope_with_keys_deterministic(
     params: SealEnvelopeWithKeysParams<'_>,
     make_iv: impl FnOnce(usize) -> Vec<u8>,
     nonce: String,
@@ -824,70 +797,6 @@ fn seal_envelope_with_keys_deterministic(
         envelope.signature = sign_payload(cipher, mac_id, mac_key, &payload)?;
     }
     Ok(envelope)
-}
-
-/// 指定 IV 生成器与固定 `nonce` 的密封实现（供协议测试向量复现使用）。
-///
-/// # Errors
-///
-/// 同 [`seal_envelope`]。
-pub fn seal_envelope_deterministic(
-    params: SealEnvelopeParams<'_>,
-    make_iv: impl FnOnce(usize) -> Vec<u8>,
-    nonce: String,
-) -> Result<TransportEnvelope, TransportCryptoError> {
-    let SealEnvelopeParams {
-        profile,
-        registry,
-        master_key,
-        direction,
-        tenant_id,
-        http_path,
-        plaintext,
-        timestamp,
-    } = params;
-    if matches!(profile.mode, TransportMode::None) {
-        return Err(TransportCryptoError::InvalidProfile(
-            "mode=none cannot seal".to_owned(),
-        ));
-    }
-    profile.validate(registry)?;
-    let (data_alg, mac_alg) = profile.effective_algs()?;
-    let data_alg = data_alg
-        .ok_or_else(|| TransportCryptoError::InvalidProfile("missing data_alg".to_owned()))?;
-    assert_not_legacy_or_allowed(data_alg, profile.allow_insecure)?;
-    if let Some(mac) = mac_alg {
-        assert_not_legacy_or_allowed(mac, profile.allow_insecure)?;
-    }
-    if mac_alg.is_none() && profile.require_signature {
-        return Err(TransportCryptoError::InvalidProfile(
-            "require_signature needs mac_alg".to_owned(),
-        ));
-    }
-
-    let enc_key = derive_transport_enc_key(master_key, tenant_id, direction, data_alg)?;
-    let mac_key = if mac_alg.is_some() {
-        Some(derive_transport_mac_key(master_key, tenant_id, direction)?)
-    } else {
-        None
-    };
-    seal_envelope_with_keys_deterministic(
-        SealEnvelopeWithKeysParams {
-            profile,
-            data_alg,
-            mac_alg,
-            registry,
-            enc_key: enc_key.as_slice(),
-            mac_key: mac_key.as_ref().map(|k| k.as_slice()),
-            direction,
-            tenant_id,
-            http_path,
-            plaintext,
-            timestamp,
-        },
-        make_iv,
-        nonce,
-    )
 }
 
 /// 使用已校验 Profile 与预派生子密钥打开传输信封（热路径零重复 Profile 校验与 HKDF）。
@@ -967,50 +876,6 @@ pub fn open_envelope_with_keys(
         &envelope.tag,
         aad.as_bytes(),
     )
-}
-
-/// 按 Profile 与期望方向打开传输信封。
-///
-/// # Errors
-///
-/// 算法不一致、方向不匹配、签名失败或解密失败时返回错误。
-pub fn open_envelope(
-    profile: &TenantTransportProfile,
-    registry: &AlgorithmRegistry,
-    master_key: &[u8],
-    direction: EnvelopeDirection,
-    tenant_id: &str,
-    http_path: &str,
-    envelope: &TransportEnvelope,
-) -> Result<Vec<u8>, TransportCryptoError> {
-    validate_transport_algorithms(envelope, profile, registry)?;
-    let (data_alg, mac_alg) = profile.effective_algs()?;
-    let data_alg = data_alg.ok_or_else(|| {
-        TransportCryptoError::InvalidProfile("profile has no data_alg".to_owned())
-    })?;
-    if mac_alg.is_none() && !envelope.signature.is_empty() {
-        return Err(TransportCryptoError::InvalidProfile(
-            "signature present without mac_alg".to_owned(),
-        ));
-    }
-    let mac_key = if mac_alg.is_some() {
-        Some(derive_transport_mac_key(master_key, tenant_id, direction)?)
-    } else {
-        None
-    };
-    let enc_key = derive_transport_enc_key(master_key, tenant_id, direction, data_alg)?;
-    open_envelope_with_keys(OpenEnvelopeWithKeysParams {
-        profile,
-        data_alg,
-        mac_alg,
-        registry,
-        enc_key: enc_key.as_slice(),
-        mac_key: mac_key.as_ref().map(|k| k.as_slice()),
-        direction,
-        tenant_id,
-        http_path,
-        envelope,
-    })
 }
 
 /// 解析默认套件的数据算法 id。
@@ -1115,6 +980,64 @@ mod tests {
         profile
     }
 
+    const TEST_HTTP_PATH: &str = "/api/v1/gateway";
+    const TEST_TIMESTAMP: i64 = 1_710_000_000;
+
+    fn seal_for_test(
+        profile: &TenantTransportProfile,
+        registry: &AlgorithmRegistry,
+        master_key: &[u8],
+        direction: EnvelopeDirection,
+        tenant_id: &str,
+        plaintext: &[u8],
+    ) -> Result<TransportEnvelope, TransportCryptoError> {
+        profile.validate(registry)?;
+        let (data_alg, mac_alg) = profile.effective_algs()?;
+        let data_alg = data_alg
+            .ok_or_else(|| TransportCryptoError::InvalidProfile("missing data_alg".to_owned()))?;
+        let material = TransportKeyMaterial::derive(master_key, tenant_id)?;
+        seal_envelope_with_keys(SealEnvelopeWithKeysParams {
+            profile,
+            data_alg,
+            mac_alg,
+            registry,
+            enc_key: material.enc_key(direction, data_alg)?,
+            mac_key: mac_alg.map(|_| material.mac_key(direction)),
+            direction,
+            tenant_id,
+            http_path: TEST_HTTP_PATH,
+            plaintext,
+            timestamp: TEST_TIMESTAMP,
+        })
+    }
+
+    fn open_for_test(
+        profile: &TenantTransportProfile,
+        registry: &AlgorithmRegistry,
+        master_key: &[u8],
+        direction: EnvelopeDirection,
+        tenant_id: &str,
+        envelope: &TransportEnvelope,
+    ) -> Result<Vec<u8>, TransportCryptoError> {
+        validate_transport_algorithms(envelope, profile, registry)?;
+        let (data_alg, mac_alg) = profile.effective_algs()?;
+        let data_alg = data_alg
+            .ok_or_else(|| TransportCryptoError::InvalidProfile("missing data_alg".to_owned()))?;
+        let material = TransportKeyMaterial::derive(master_key, tenant_id)?;
+        open_envelope_with_keys(OpenEnvelopeWithKeysParams {
+            profile,
+            data_alg,
+            mac_alg,
+            registry,
+            enc_key: material.enc_key(direction, data_alg)?,
+            mac_key: mac_alg.map(|_| material.mac_key(direction)),
+            direction,
+            tenant_id,
+            http_path: TEST_HTTP_PATH,
+            envelope,
+        })
+    }
+
     fn roundtrip(suite: &str, master_key: &[u8]) {
         let registry = registry();
         let profile = profile_for_suite(suite);
@@ -1124,27 +1047,14 @@ mod tests {
             EnvelopeDirection::ClientToGateway,
             EnvelopeDirection::GatewayToClient,
         ] {
-            let sealed = seal_envelope(SealEnvelopeParams {
-                profile: &profile,
-                registry: &registry,
-                master_key,
-                direction,
-                tenant_id: "tenant-1",
-                http_path: "/api/v1/gateway",
-                plaintext,
-                timestamp: 1_710_000_000,
-            })
+            let sealed = seal_for_test(
+                &profile, &registry, master_key, direction, "tenant-1", plaintext,
+            )
             .unwrap();
             assert!(sealed.encrypted);
             assert!(!sealed.data_alg.contains('A'));
-            let opened = open_envelope(
-                &profile,
-                &registry,
-                master_key,
-                direction,
-                "tenant-1",
-                "/api/v1/gateway",
-                &sealed,
+            let opened = open_for_test(
+                &profile, &registry, master_key, direction, "tenant-1", &sealed,
             )
             .unwrap();
             assert_eq!(opened, plaintext);
@@ -1172,25 +1082,22 @@ mod tests {
         let secret = [0x5au8; 32];
         for suite in [SUITE_AES_256_GCM, SUITE_GM_SM4_HMAC_SM3] {
             let profile = profile_for_suite(suite);
-            let c2g = seal_envelope(SealEnvelopeParams {
-                profile: &profile,
-                registry: &registry,
-                master_key: &secret,
-                direction: EnvelopeDirection::ClientToGateway,
-                tenant_id: "tenant-reflect",
-                http_path: "/api/v1/gateway",
-                plaintext: b"request-body",
-                timestamp: 1_710_000_000,
-            })
+            let c2g = seal_for_test(
+                &profile,
+                &registry,
+                &secret,
+                EnvelopeDirection::ClientToGateway,
+                "tenant-reflect",
+                b"request-body",
+            )
             .expect("seal c2g");
             assert!(
-                open_envelope(
+                open_for_test(
                     &profile,
                     &registry,
                     &secret,
                     EnvelopeDirection::GatewayToClient,
                     "tenant-reflect",
-                    "/api/v1/gateway",
                     &c2g,
                 )
                 .is_err()
@@ -1203,28 +1110,25 @@ mod tests {
         let registry = registry();
         let profile = profile_for_suite(SUITE_AES_256_GCM);
         let key = [0x42u8; 32];
-        let sealed = seal_envelope(SealEnvelopeParams {
-            profile: &profile,
-            registry: &registry,
-            master_key: &key,
-            direction: EnvelopeDirection::ClientToGateway,
-            tenant_id: "tenant-1",
-            http_path: "/api/v1/gateway",
-            plaintext: b"secret-payload",
-            timestamp: 1_710_000_000,
-        })
+        let sealed = seal_for_test(
+            &profile,
+            &registry,
+            &key,
+            EnvelopeDirection::ClientToGateway,
+            "tenant-1",
+            b"secret-payload",
+        )
         .expect("seal");
 
         let mut bad_ts = sealed.clone();
         bad_ts.timestamp += 1;
         assert!(matches!(
-            open_envelope(
+            open_for_test(
                 &profile,
                 &registry,
                 &key,
                 EnvelopeDirection::ClientToGateway,
                 "tenant-1",
-                "/api/v1/gateway",
                 &bad_ts,
             ),
             Err(TransportCryptoError::DecryptFailed)
@@ -1233,26 +1137,24 @@ mod tests {
         let mut bad_nonce = sealed.clone();
         bad_nonce.nonce = generate_nonce_base64url();
         assert!(matches!(
-            open_envelope(
+            open_for_test(
                 &profile,
                 &registry,
                 &key,
                 EnvelopeDirection::ClientToGateway,
                 "tenant-1",
-                "/api/v1/gateway",
                 &bad_nonce,
             ),
             Err(TransportCryptoError::DecryptFailed)
         ));
 
         assert!(matches!(
-            open_envelope(
+            open_for_test(
                 &profile,
                 &registry,
                 &key,
                 EnvelopeDirection::ClientToGateway,
                 "tenant-other",
-                "/api/v1/gateway",
                 &sealed,
             ),
             Err(TransportCryptoError::DecryptFailed)
@@ -1265,41 +1167,36 @@ mod tests {
         let mut profile = profile_for_suite(SUITE_AES_256_GCM);
         profile.require_signature = false;
         let key = [0x77u8; 32];
-        let valid_aead = seal_envelope(SealEnvelopeParams {
-            profile: &profile,
-            registry: &registry,
-            master_key: &key,
-            direction: EnvelopeDirection::ClientToGateway,
-            tenant_id: "tenant-1",
-            http_path: "/api/v1/gateway",
-            plaintext: b"hello",
-            timestamp: 1_710_000_000,
-        })
+        let valid_aead = seal_for_test(
+            &profile,
+            &registry,
+            &key,
+            EnvelopeDirection::ClientToGateway,
+            "tenant-1",
+            b"hello",
+        )
         .expect("seal aead");
 
         profile.require_signature = true;
         assert!(profile.validate(&registry).is_err());
         assert!(
-            seal_envelope(SealEnvelopeParams {
-                profile: &profile,
-                registry: &registry,
-                master_key: &key,
-                direction: EnvelopeDirection::ClientToGateway,
-                tenant_id: "tenant-1",
-                http_path: "/api/v1/gateway",
-                plaintext: b"hello",
-                timestamp: 1_710_000_000,
-            })
-            .is_err()
-        );
-        assert!(
-            open_envelope(
+            seal_for_test(
                 &profile,
                 &registry,
                 &key,
                 EnvelopeDirection::ClientToGateway,
                 "tenant-1",
-                "/api/v1/gateway",
+                b"hello",
+            )
+            .is_err()
+        );
+        assert!(
+            open_for_test(
+                &profile,
+                &registry,
+                &key,
+                EnvelopeDirection::ClientToGateway,
+                "tenant-1",
                 &valid_aead,
             )
             .is_err()
@@ -1325,16 +1222,14 @@ mod tests {
         secret: &[u8],
     ) -> Result<TransportEnvelope, TransportCryptoError> {
         let registry = registry();
-        seal_envelope(SealEnvelopeParams {
+        seal_for_test(
             profile,
-            registry: &registry,
-            master_key: secret,
-            direction: EnvelopeDirection::ClientToGateway,
-            tenant_id: "tenant-legacy",
-            http_path: "/api/v1/gateway",
-            plaintext: b"legacy-roundtrip-payload-over-one-block",
-            timestamp: 1_710_000_000,
-        })
+            &registry,
+            secret,
+            EnvelopeDirection::ClientToGateway,
+            "tenant-legacy",
+            b"legacy-roundtrip-payload-over-one-block",
+        )
     }
 
     #[test]
@@ -1360,13 +1255,12 @@ mod tests {
                 STANDARD.decode(&sealed.iv).unwrap().len(),
                 iv_len_for(data_alg).unwrap()
             );
-            let opened = open_envelope(
+            let opened = open_for_test(
                 &profile,
                 &registry,
                 &secret,
                 EnvelopeDirection::ClientToGateway,
                 "tenant-legacy",
-                "/api/v1/gateway",
                 &sealed,
             )
             .unwrap();
@@ -1375,13 +1269,12 @@ mod tests {
             let mut tampered = sealed.clone();
             tampered.timestamp += 1;
             assert!(matches!(
-                open_envelope(
+                open_for_test(
                     &profile,
                     &registry,
                     &secret,
                     EnvelopeDirection::ClientToGateway,
                     "tenant-legacy",
-                    "/api/v1/gateway",
                     &tampered
                 ),
                 Err(TransportCryptoError::SignatureMismatch)
@@ -1436,7 +1329,7 @@ mod tests {
     }
 
     #[test]
-    fn transport_key_material_matches_hkdf_for_all_algorithms_and_roundtrips_with_legacy_api() {
+    fn transport_key_material_matches_hkdf_for_all_algorithms_and_roundtrips() {
         let master_key = [0x6du8; 32];
         let tenant_id = "11111111-1111-1111-1111-111111111111";
         let material = TransportKeyMaterial::derive(&master_key, tenant_id).expect("derive");
@@ -1476,65 +1369,42 @@ mod tests {
             }
         }
 
-        // Cross-check seal_envelope_with_keys <-> open_envelope and seal_envelope <-> open_envelope_with_keys.
         let reg = registry();
         let profile = custom_profile(AlgorithmId::Aes256Cbc, AlgorithmId::HmacSha256, false);
         profile.validate(&reg).expect("valid profile");
         let plaintext = br#"{"fast":"path"}"#;
-        let sealed_fast = seal_envelope_with_keys(SealEnvelopeWithKeysParams {
-            profile: &profile,
-            data_alg: AlgorithmId::Aes256Cbc,
-            mac_alg: Some(AlgorithmId::HmacSha256),
-            registry: &reg,
-            enc_key: material
-                .enc_key(EnvelopeDirection::GatewayToClient, AlgorithmId::Aes256Cbc)
-                .unwrap(),
-            mac_key: Some(material.mac_key(EnvelopeDirection::GatewayToClient)),
-            direction: EnvelopeDirection::GatewayToClient,
-            tenant_id,
-            http_path: "/api/v1/gateway",
-            plaintext,
-            timestamp: 1_710_000_001,
-        })
-        .expect("seal fast");
-        let opened_std = open_envelope(
-            &profile,
-            &reg,
-            &master_key,
+        for dir in [
             EnvelopeDirection::GatewayToClient,
-            tenant_id,
-            "/api/v1/gateway",
-            &sealed_fast,
-        )
-        .expect("open std");
-        assert_eq!(opened_std, plaintext);
-
-        let sealed_std = seal_envelope(SealEnvelopeParams {
-            profile: &profile,
-            registry: &reg,
-            master_key: &master_key,
-            direction: EnvelopeDirection::ClientToGateway,
-            tenant_id,
-            http_path: "/api/v1/gateway",
-            plaintext,
-            timestamp: 1_710_000_002,
-        })
-        .expect("seal std");
-        let opened_fast = open_envelope_with_keys(OpenEnvelopeWithKeysParams {
-            profile: &profile,
-            data_alg: AlgorithmId::Aes256Cbc,
-            mac_alg: Some(AlgorithmId::HmacSha256),
-            registry: &reg,
-            enc_key: material
-                .enc_key(EnvelopeDirection::ClientToGateway, AlgorithmId::Aes256Cbc)
-                .unwrap(),
-            mac_key: Some(material.mac_key(EnvelopeDirection::ClientToGateway)),
-            direction: EnvelopeDirection::ClientToGateway,
-            tenant_id,
-            http_path: "/api/v1/gateway",
-            envelope: &sealed_std,
-        })
-        .expect("open fast");
-        assert_eq!(opened_fast, plaintext);
+            EnvelopeDirection::ClientToGateway,
+        ] {
+            let sealed = seal_envelope_with_keys(SealEnvelopeWithKeysParams {
+                profile: &profile,
+                data_alg: AlgorithmId::Aes256Cbc,
+                mac_alg: Some(AlgorithmId::HmacSha256),
+                registry: &reg,
+                enc_key: material.enc_key(dir, AlgorithmId::Aes256Cbc).unwrap(),
+                mac_key: Some(material.mac_key(dir)),
+                direction: dir,
+                tenant_id,
+                http_path: "/api/v1/gateway",
+                plaintext,
+                timestamp: 1_710_000_001,
+            })
+            .expect("seal");
+            let opened = open_envelope_with_keys(OpenEnvelopeWithKeysParams {
+                profile: &profile,
+                data_alg: AlgorithmId::Aes256Cbc,
+                mac_alg: Some(AlgorithmId::HmacSha256),
+                registry: &reg,
+                enc_key: material.enc_key(dir, AlgorithmId::Aes256Cbc).unwrap(),
+                mac_key: Some(material.mac_key(dir)),
+                direction: dir,
+                tenant_id,
+                http_path: "/api/v1/gateway",
+                envelope: &sealed,
+            })
+            .expect("open");
+            assert_eq!(opened, plaintext);
+        }
     }
 }

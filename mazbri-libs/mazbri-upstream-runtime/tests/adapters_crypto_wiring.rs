@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use mazbri_core::channel_egress::{ADAPTER_HTTP_ENVELOPE, ADAPTER_SIGN_FORM};
+use mazbri_core::net::ssrf::SsrfChecker;
 use mazbri_core::{
     BodyEncoding, ChannelEgressSpec, EgressRequestSpec, EgressResponseSpec, WRAP_METHOD_BIZ_CONTENT,
 };
@@ -17,7 +18,7 @@ use mazbri_crypto::{
 use mazbri_upstream_runtime::slots::role;
 use mazbri_upstream_runtime::{
     ExecuteMode, ExecuteOptions, InvokeInput, PipelineContext, PipelineKeys, RuntimeEngine,
-    SsrfChecker, default_slots_json_cipher_sign_iv, pipeline_keys_from_credentials, seal_request,
+    default_slots_json_cipher_sign_iv, pipeline_keys_from_credentials, seal_request,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

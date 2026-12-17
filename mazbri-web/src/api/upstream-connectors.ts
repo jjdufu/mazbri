@@ -123,9 +123,6 @@ export interface WorkbenchMultiEnvDoc {
   environments: WorkbenchNamedEnv[];
 }
 
-/** Legacy array of KV rows (incl. disabled) or multi-environment document. */
-export type WorkbenchEnvValue = WorkbenchEnvEntry[] | WorkbenchMultiEnvDoc;
-
 export interface ConnectorDraft {
   id: string;
   draft_code: string;
@@ -135,7 +132,7 @@ export interface ConnectorDraft {
   upstream_url: string;
   config: Record<string, unknown>;
   endpoints: ConnectorEndpoint[];
-  workbench_env?: WorkbenchEnvValue;
+  workbench_env?: WorkbenchMultiEnvDoc;
   status: string;
   source: string;
   linked_supplier_id?: string | null;
@@ -281,7 +278,7 @@ export interface DraftSnapshotPayload {
   upstream_url: string;
   config?: Record<string, unknown>;
   endpoints?: ConnectorEndpoint[];
-  workbench_env?: WorkbenchEnvValue;
+  workbench_env?: WorkbenchMultiEnvDoc;
 }
 
 export function createDraft(
@@ -293,7 +290,7 @@ export function createDraft(
     upstream_url?: string;
     config?: Record<string, unknown>;
     endpoints?: ConnectorEndpoint[];
-    workbench_env?: WorkbenchEnvValue;
+    workbench_env?: WorkbenchMultiEnvDoc;
     source?: string;
     claim_run_ids?: string[];
   },
@@ -339,7 +336,7 @@ export function updateDraft(
     upstream_url: string;
     config: Record<string, unknown>;
     endpoints: ConnectorEndpoint[];
-    workbench_env: WorkbenchEnvValue;
+    workbench_env: WorkbenchMultiEnvDoc;
     status: string;
   }>,
   opts?: ConnectorRequestOpts,
@@ -450,7 +447,6 @@ export function draftFromSupplier(
 ) {
   return request.post<ConnectorDraft>({
     url: `${BASE}/drafts/from-supplier/${supplierId}`,
-    params: opts?.force_resync ? { force_resync: true } : undefined,
     data: opts?.force_resync ? { force_resync: true } : undefined,
     signal: opts?.signal,
   });

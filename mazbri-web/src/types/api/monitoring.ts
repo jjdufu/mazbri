@@ -161,8 +161,7 @@ export interface ServiceMetricTarget {
   key: string;
   name: string;
   port: number;
-  endpoint: string;
-  endpoints?: string[];
+  endpoints: string[];
 }
 
 export interface MetricsCatalog {

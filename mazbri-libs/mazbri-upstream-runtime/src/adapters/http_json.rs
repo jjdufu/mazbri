@@ -384,7 +384,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let ssrf = crate::ssrf::SsrfChecker::with_allow_private_and_loopback(true, true);
+        let ssrf = mazbri_core::net::ssrf::SsrfChecker::with_allow_private_and_loopback(true, true);
         let client = Arc::new(reqwest::Client::builder().no_proxy().build().unwrap());
         let engine = crate::engine::RuntimeEngine::new(client, ssrf);
         let result = engine
@@ -460,7 +460,7 @@ mod tests {
             &crate::types::ExecuteOptions::default()
         ));
 
-        let ssrf = crate::ssrf::SsrfChecker::with_allow_private_and_loopback(true, true);
+        let ssrf = mazbri_core::net::ssrf::SsrfChecker::with_allow_private_and_loopback(true, true);
         let client = Arc::new(reqwest::Client::builder().no_proxy().build().unwrap());
         let engine = crate::engine::RuntimeEngine::new(client, ssrf);
 

@@ -168,7 +168,6 @@ fn parse_search(
                 tenant_code,
                 product_id,
                 duration_us_gte: q.min_duration_ms.map(|ms| ms.saturating_mul(1_000)),
-                duration_us_lte: q.max_duration_ms.map(|ms| ms.saturating_mul(1_000)),
                 event_target: Some(EventTarget::Gateway),
                 start_time: DateTime::<Utc>::from_timestamp(start, 0).map(|t| t.to_rfc3339()),
                 end_time: DateTime::<Utc>::from_timestamp(end, 0).map(|t| t.to_rfc3339()),
@@ -207,10 +206,19 @@ pub async fn search_traces(
     };
     let mut resolved_from_logs = None;
     if let Some(req) = lookup {
-        let req_filters = match parse_request_filters(&req) {
+        let mut req_filters = match parse_request_filters(&req) {
             Ok(f) => f,
             Err(e) => return bad_request(e),
         };
+        if let Some(max_ms) = filter.max_duration_ms {
+            req_filters.push(mazbri_core::list_query::ListFilter {
+                field: "duration_us".to_string(),
+                op: mazbri_core::list_query::FilterOp::Lte,
+                value: Some(mazbri_core::list_query::FilterValue::Number(
+                    mazbri_core::num::u64_to_f64(max_ms.saturating_mul(1_000)),
+                )),
+            });
+        }
         let start = DateTime::<Utc>::from_timestamp(filter.start, 0);
         let end = DateTime::<Utc>::from_timestamp(filter.end, 0);
         let mut params = build_query_params(&req, req_filters, (start, end, None, None));
@@ -249,17 +257,6 @@ pub async fn search_traces(
     }
 }
 
-/// `GET /api/v1/traces/{trace_id}` 参数：可选的时间提示（由索引表自动定位精确分区）。
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-pub struct TraceDetailQuery {
-    #[serde(default)]
-    pub start: Option<i64>,
-    #[serde(default)]
-    pub end: Option<i64>,
-}
-
 #[derive(Debug, Serialize)]
 pub struct TraceNotFound {
     pub error: &'static str,
@@ -268,11 +265,7 @@ pub struct TraceNotFound {
 }
 
 /// `GET /api/v1/traces/{trace_id}`
-pub async fn get_trace(
-    State(state): State<AppState>,
-    Path(trace_id): Path<String>,
-    Query(_q): Query<TraceDetailQuery>,
-) -> Response {
+pub async fn get_trace(State(state): State<AppState>, Path(trace_id): Path<String>) -> Response {
     let trace_id = match validate_trace_id(&trace_id) {
         Ok(id) => id,
         Err(e) => return bad_request(invalid("invalid_trace_id", e)),

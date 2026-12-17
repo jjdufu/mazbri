@@ -8,14 +8,6 @@ pub struct RedisConfig {
     #[serde(default)]
     pub url: String,
     #[serde(default)]
-    pub host: Option<String>,
-    #[serde(default)]
-    pub port: Option<u16>,
-    #[serde(default)]
-    pub password: Option<String>,
-    #[serde(default)]
-    pub db: Option<i64>,
-    #[serde(default)]
     pub is_cluster: bool,
     #[serde(default)]
     pub use_tls: bool,
@@ -48,16 +40,8 @@ fn redact_redis_url(raw: &str) -> String {
 impl std::fmt::Debug for RedisConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let masked_url = redact_redis_url(&self.url);
-        let masked_password = self
-            .password
-            .as_deref()
-            .map(|p| if p.is_empty() { "" } else { "[REDACTED]" });
         f.debug_struct("RedisConfig")
             .field("url", &masked_url)
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("password", &masked_password)
-            .field("db", &self.db)
             .field("is_cluster", &self.is_cluster)
             .field("use_tls", &self.use_tls)
             .field("key_prefix", &self.key_prefix)
@@ -88,10 +72,6 @@ impl Default for RedisConfig {
     fn default() -> Self {
         Self {
             url: String::new(),
-            host: None,
-            port: None,
-            password: None,
-            db: None,
             is_cluster: false,
             use_tls: false,
             key_prefix: default_key_prefix(),
@@ -104,8 +84,8 @@ impl Default for RedisConfig {
 
 impl ValidateConfig for RedisConfig {
     fn validate(&self) -> Result<()> {
-        if self.url.trim().is_empty() && self.host.is_none() {
-            anyhow::bail!("Either redis.url or redis.host must not be empty");
+        if self.url.trim().is_empty() {
+            anyhow::bail!("redis.url must not be empty");
         }
         if self.pool_max_size == 0 {
             anyhow::bail!("redis.pool_max_size must be greater than zero");
@@ -123,17 +103,18 @@ impl ValidateConfig for RedisConfig {
 #[cfg(test)]
 mod tests {
     use super::RedisConfig;
+    use crate::config::ValidateConfig;
 
     #[test]
-    fn debug_redacts_redis_password_and_url_userinfo() {
+    fn debug_redacts_redis_url_userinfo_and_validate_requires_url() {
         let cfg = RedisConfig {
             url: "redis://default:top-secret-url@127.0.0.1:6379/0".into(),
-            password: Some("top-secret-field".into()),
             ..RedisConfig::default()
         };
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("top-secret-url"));
-        assert!(!dbg.contains("top-secret-field"));
         assert!(dbg.contains("redis://default:[REDACTED]@127.0.0.1:6379/0"));
+        assert!(cfg.validate().is_ok());
+        assert!(RedisConfig::default().validate().is_err());
     }
 }

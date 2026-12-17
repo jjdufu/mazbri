@@ -165,40 +165,6 @@ impl TlsTarpcConnector {
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub fn tls_listen<Item, SinkItem, Codec, F>(
-    addr: SocketAddr,
-    acceptor: TlsAcceptor,
-    codec_factory: F,
-) -> TlsResult<impl Stream<Item = Result<ServerTarpcTransport<Item, SinkItem, Codec>, TlsError>>>
-where
-    Item: for<'de> serde::Deserialize<'de>,
-    SinkItem: serde::Serialize,
-    Codec: tarpc::tokio_serde::Serializer<SinkItem> + tarpc::tokio_serde::Deserializer<Item>,
-    F: Fn() -> Codec,
-{
-    let listener = TlsTarpcListener::bind(addr, acceptor)?;
-    Ok(listener.listen(codec_factory))
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn tls_connect<Item, SinkItem, Codec>(
-    addr: SocketAddr,
-    connector: TlsConnector,
-    codec: Codec,
-) -> TlsResult<tarpc::serde_transport::Transport<ClientTlsStream<TcpStream>, Item, SinkItem, Codec>>
-where
-    Item: for<'de> serde::Deserialize<'de>,
-    SinkItem: serde::Serialize,
-    Codec: tarpc::tokio_serde::Serializer<SinkItem> + tarpc::tokio_serde::Deserializer<Item>,
-{
-    TlsTarpcConnector::connect(addr, connector, None, codec).await
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn tls_connect_with_server_name<Item, SinkItem, Codec>(
     addr: SocketAddr,
     connector: TlsConnector,

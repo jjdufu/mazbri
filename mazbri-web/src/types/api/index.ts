@@ -1,7 +1,6 @@
 export * from "./common";
 export * from "./admin";
 export {
-  type LoginRequest,
   type LoginResponse,
   type FirstLoginChangePasswordRequest,
   type ChangePasswordRequest,

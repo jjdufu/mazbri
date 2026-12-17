@@ -52,9 +52,6 @@ pub fn build_workbench_spec_with_captures(
     if let Some(base) = expanded_ep_env.get("base_url").and_then(Value::as_str) {
         reject_captures_in_url_origin(base, "endpoint.base_url")?;
     }
-    if let Some(up) = expanded_ep_env.get("upstream_url").and_then(Value::as_str) {
-        reject_captures_in_url_origin(up, "endpoint.upstream_url")?;
-    }
     if let Some(tok) = expanded_ep_env
         .get("auth")
         .and_then(|a| a.get("token_url"))
@@ -151,33 +148,16 @@ fn append_kv_rows(items: &[Value], out: &mut HashMap<String, String>) {
     }
 }
 
-fn is_multi_env_obj(v: &Value) -> bool {
-    v.as_object()
-        .is_some_and(|o| o.contains_key("global") || o.contains_key("environments"))
+/// 默认空白多环境 `workbench_env` 纯 JSON 对象（v2 契约）。
+pub(crate) fn default_workbench_env() -> Value {
+    serde_json::json!({
+        "global": [],
+        "environments": [],
+        "active_env_id": null,
+    })
 }
 
-/// 满足 `upstream_connector_drafts_workbench_env_check` (`jsonb_typeof(workbench_env) = 'array'`)：
-/// 多环境对象在入库前包装为单元素 JSON 数组，读取与解析时透明解包。
-pub(crate) fn encode_workbench_env_for_db(value: &Value) -> Value {
-    if value.is_object() {
-        serde_json::json!([value])
-    } else {
-        value.clone()
-    }
-}
-
-pub(crate) fn decode_workbench_env_from_db(value: Value) -> Value {
-    if let Value::Array(mut arr) = value {
-        if arr.len() == 1 && is_multi_env_obj(&arr[0]) {
-            return arr.swap_remove(0);
-        }
-        return Value::Array(arr);
-    }
-    value
-}
-
-/// Parses either legacy `KvRow[]`, structured multi-environment JSON (`{ global, environments, active_env_id }`),
-/// or its DB array-wrapped form `[{ global, environments, active_env_id }]`.
+/// Parses structured multi-environment JSON (`{ global, environments, active_env_id }`).
 pub(crate) fn parse_workbench_env(value: &Value) -> HashMap<String, String> {
     parse_workbench_env_with_id(value, None)
 }
@@ -187,18 +167,7 @@ pub(crate) fn parse_workbench_env_with_id(
     env_id: Option<&str>,
 ) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let effective = if let Some([sole]) = value.as_array().map(Vec::as_slice)
-        && is_multi_env_obj(sole)
-    {
-        sole
-    } else {
-        value
-    };
-    if let Some(items) = effective.as_array() {
-        append_kv_rows(items, &mut out);
-        return out;
-    }
-    let Some(obj) = effective.as_object() else {
+    let Some(obj) = value.as_object() else {
         return out;
     };
     if !obj.contains_key("global") && !obj.contains_key("environments") {
@@ -228,19 +197,7 @@ pub(crate) fn parse_workbench_env_with_id(
 
 /// 枚举工作台 `workbench_env` 下的全部有效环境变量表：`"global"` 与每个命名环境（合并 `global` + `variables`）。
 pub(crate) fn all_workbench_env_maps(value: &Value) -> Vec<(String, HashMap<String, String>)> {
-    let effective = if let Some([sole]) = value.as_array().map(Vec::as_slice)
-        && is_multi_env_obj(sole)
-    {
-        sole
-    } else {
-        value
-    };
-    if let Some(items) = effective.as_array() {
-        let mut map = HashMap::new();
-        append_kv_rows(items, &mut map);
-        return vec![("global".to_string(), map)];
-    }
-    let Some(obj) = effective.as_object() else {
+    let Some(obj) = value.as_object() else {
         return vec![("global".to_string(), HashMap::new())];
     };
     if !obj.contains_key("global") && !obj.contains_key("environments") {
@@ -336,15 +293,12 @@ pub(crate) fn reject_captures_in_url_origin(
     Ok(())
 }
 
-/// `workbench_env` 写入校验：支持旧版 `KvRow` 数组或新版多命名环境对象。
+/// `workbench_env` 写入校验：仅接受纯 v2 多环境对象 `{ global, environments, active_env_id }`。
 pub(crate) fn validate_workbench_env(value: &Value) -> Result<(), ApiError> {
     const ALLOWED_KEYS: [&str; 4] = ["version", "active_env_id", "global", "environments"];
-    if value.is_array() {
-        return Ok(());
-    }
     let Some(obj) = value.as_object() else {
         return Err(ApiError::validation(
-            "workbench_env 必须是 [{key,value,desc,enabled}] 数组或多环境对象",
+            "workbench_env 必须是多环境对象 {global, environments, active_env_id}",
         ));
     };
     if (!obj.contains_key("global") && !obj.contains_key("environments"))
@@ -1300,13 +1254,22 @@ fn is_ident_byte(b: u8) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn workbench_env_object_form_is_rejected() {
+    fn workbench_env_rejects_flat_object_and_legacy_array() {
         let obj = serde_json::json!({"k": "v"});
         assert!(super::validate_workbench_env(&obj).is_err());
         assert!(super::parse_workbench_env(&obj).is_empty());
-        let arr = serde_json::json!([{"key": "k", "value": "v"}, {"key": "x", "enabled": false}]);
-        assert!(super::validate_workbench_env(&arr).is_ok());
-        let env = super::parse_workbench_env(&arr);
+        let legacy_arr =
+            serde_json::json!([{"key": "k", "value": "v"}, {"key": "x", "enabled": false}]);
+        assert!(super::validate_workbench_env(&legacy_arr).is_err());
+        assert!(super::parse_workbench_env(&legacy_arr).is_empty());
+
+        let v2 = serde_json::json!({
+            "global": [{"key": "k", "value": "v"}, {"key": "x", "enabled": false}],
+            "environments": [],
+            "active_env_id": null
+        });
+        assert!(super::validate_workbench_env(&v2).is_ok());
+        let env = super::parse_workbench_env(&v2);
         assert_eq!(env.len(), 1);
         assert_eq!(env.get("k").map(String::as_str), Some("v"));
     }
@@ -2031,12 +1994,18 @@ mod tests {
             "id": "ep-1",
             "tls": { "insecure_skip_verify": true }
         }]);
-        assert!(super::super::sanitize_and_encrypt_endpoints_tls(&eps, None, false).is_err());
-        assert!(super::super::sanitize_and_encrypt_endpoints_tls(&eps, None, true).is_ok());
+        assert!(
+            super::super::sanitize_and_encrypt_endpoints_tls(&eps, None, false, "draft-test")
+                .is_err()
+        );
+        assert!(
+            super::super::sanitize_and_encrypt_endpoints_tls(&eps, None, true, "draft-test")
+                .is_ok()
+        );
     }
 
     #[test]
-    fn db_array_wrapper_roundtrips_multi_env_and_preserves_legacy_array() {
+    fn v2_multi_env_parses_global_and_active_environment() {
         let multi = serde_json::json!({
             "version": 2,
             "active_env_id": "staging",
@@ -2047,25 +2016,14 @@ mod tests {
                 "variables": [{ "key": "SEARCH_KW", "value": "alpha", "enabled": true }]
             }]
         });
-        let encoded = encode_workbench_env_for_db(&multi);
-        assert!(encoded.is_array());
-        let parsed_from_wrapped = parse_workbench_env(&encoded);
-        assert_eq!(
-            parsed_from_wrapped.get("SEARCH_KW").map(String::as_str),
-            Some("alpha")
-        );
-        assert_eq!(
-            parsed_from_wrapped.get("REGION").map(String::as_str),
-            Some("cn")
-        );
-        let decoded = decode_workbench_env_from_db(encoded);
-        assert_eq!(decoded, multi);
+        assert!(validate_workbench_env(&multi).is_ok());
+        let parsed = parse_workbench_env(&multi);
+        assert_eq!(parsed.get("SEARCH_KW").map(String::as_str), Some("alpha"));
+        assert_eq!(parsed.get("REGION").map(String::as_str), Some("cn"));
 
-        let legacy = serde_json::json!([{ "key": "K", "value": "V", "enabled": true }]);
-        assert_eq!(
-            decode_workbench_env_from_db(encode_workbench_env_for_db(&legacy)),
-            legacy
-        );
+        let wrapped = serde_json::json!([multi]);
+        assert!(validate_workbench_env(&wrapped).is_err());
+        assert!(parse_workbench_env(&wrapped).is_empty());
     }
 
     #[test]

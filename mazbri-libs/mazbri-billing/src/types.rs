@@ -1,4 +1,4 @@
-use crate::error::{BillingError, BillingResult};
+use crate::error::BillingError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,43 +34,6 @@ impl std::str::FromStr for AdjustmentDirection {
                 "Invalid adjustment direction '{other}': must be CREDIT or DEBIT"
             ))),
         }
-    }
-}
-
-pub trait IntoAdjustmentDirection {
-    /// # Errors
-    ///
-    /// 当方向字符串不是合法的 `CREDIT` 或 `DEBIT` 时返回校验错误。
-    fn into_adjustment_direction(self) -> BillingResult<AdjustmentDirection>;
-}
-
-impl IntoAdjustmentDirection for AdjustmentDirection {
-    fn into_adjustment_direction(self) -> BillingResult<AdjustmentDirection> {
-        Ok(self)
-    }
-}
-
-impl IntoAdjustmentDirection for &AdjustmentDirection {
-    fn into_adjustment_direction(self) -> BillingResult<AdjustmentDirection> {
-        Ok(*self)
-    }
-}
-
-impl IntoAdjustmentDirection for &str {
-    fn into_adjustment_direction(self) -> BillingResult<AdjustmentDirection> {
-        self.parse()
-    }
-}
-
-impl IntoAdjustmentDirection for &String {
-    fn into_adjustment_direction(self) -> BillingResult<AdjustmentDirection> {
-        self.as_str().parse()
-    }
-}
-
-impl IntoAdjustmentDirection for String {
-    fn into_adjustment_direction(self) -> BillingResult<AdjustmentDirection> {
-        self.as_str().parse()
     }
 }
 
@@ -145,27 +108,27 @@ impl QueueConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{AdjustmentDirection, IntoAdjustmentDirection};
+    use super::AdjustmentDirection;
 
     #[test]
     fn adjustment_direction_parses_strictly() {
         assert_eq!(
-            "CREDIT".into_adjustment_direction().expect("CREDIT"),
+            "CREDIT".parse::<AdjustmentDirection>().expect("CREDIT"),
             AdjustmentDirection::Credit
         );
         assert_eq!(
-            "credit".into_adjustment_direction().expect("credit"),
+            "credit".parse::<AdjustmentDirection>().expect("credit"),
             AdjustmentDirection::Credit
         );
         assert_eq!(
-            "DEBIT".into_adjustment_direction().expect("DEBIT"),
+            "DEBIT".parse::<AdjustmentDirection>().expect("DEBIT"),
             AdjustmentDirection::Debit
         );
         assert_eq!(
-            "debit".into_adjustment_direction().expect("debit"),
+            "debit".parse::<AdjustmentDirection>().expect("debit"),
             AdjustmentDirection::Debit
         );
-        assert!("UNKNOWN".into_adjustment_direction().is_err());
-        assert!("".into_adjustment_direction().is_err());
+        assert!("UNKNOWN".parse::<AdjustmentDirection>().is_err());
+        assert!("".parse::<AdjustmentDirection>().is_err());
     }
 }

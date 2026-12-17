@@ -105,12 +105,6 @@ pub fn deployment_env_var(caller: &str) -> Option<&'static str> {
     }
 }
 
-/// k8s Secret `mazbri-tokens` 的 key 就是调用方规范名。
-#[must_use]
-pub fn secret_key(caller: &str) -> Option<&'static str> {
-    resolve_derived_caller(caller).filter(|name| DERIVED_CALLERS.contains(name))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +242,5 @@ mod tests {
             deployment_env_var(WAIT_DEPS_CALLER),
             Some("MAZBRI_CERT_TOKEN_WAIT_DEPS")
         );
-        assert_eq!(secret_key("gateway"), Some("mazbri-gateway"));
     }
 }

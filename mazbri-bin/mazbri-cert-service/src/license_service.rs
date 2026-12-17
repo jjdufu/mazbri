@@ -2,13 +2,13 @@ use crate::base_authorization_service::BaseAuthorizationState;
 use crate::ca::CaManager;
 use crate::config::CertConfig;
 use crate::error::{CertError, CertResult};
-use crate::root_package::{
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use chrono::{DateTime, Utc};
+use mazbri_cert::root_package::{
     COMMERCIAL_ROOT_PROTECTION_INTEGRITY_MATERIAL_TYPE,
     COMMERCIAL_ROOT_PROTECTION_MASTER_MATERIAL_TYPE, COMMERCIAL_ROOT_PROTECTION_STORAGE_KEY_ID,
     material_digest, unwrap_root_material, wrap_root_material,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use chrono::{DateTime, Utc};
 
 use mazbri_cert::license::{
     self, InstallationKeyFile, LICENSE_ASSET_DIGEST_MISMATCH, LICENSE_INSTALLATION_KEY_MISSING,
@@ -65,7 +65,6 @@ pub async fn has_v3_state(pool: &PgPool) -> CertResult<bool> {
 pub fn decision_json(decision: &LicenseDecision) -> serde_json::Value {
     serde_json::json!({
         "status": decision.status,
-        "active": decision.issuance_allowed(),
         "issuanceAllowed": decision.issuance_allowed(),
         "decryptionAllowed": decision.decryption_allowed,
         "sequence": decision.sequence,

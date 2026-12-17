@@ -90,15 +90,10 @@ export const ACTION_LABELS: Record<string, string> = {
     "auditLogs.explicitActions.tenantCryptoProfileUpdate",
   "tenant.crypto_key_create": "auditLogs.explicitActions.tenantCryptoKeyCreate",
   "tenant.crypto_key_rotate": "auditLogs.explicitActions.tenantCryptoKeyRotate",
-  "tenant.crypto_export": "auditLogs.explicitActions.tenantCryptoExport",
-  "tenant.crypto_verify": "auditLogs.explicitActions.tenantCryptoVerify",
   "password.first_login_change":
     "auditLogs.explicitActions.passwordFirstLoginChange",
   "password.change": "auditLogs.explicitActions.passwordChange",
-  // /settings/user 显式资料；个人 UI 偏好不再产生此动作
-  "user.settings_update": "auditLogs.explicitActions.userSettingsUpdate",
   "tenant.ratelimit_update": "auditLogs.explicitActions.tenantRateLimitUpdate",
-  "tenant.ratelimit_delete": "auditLogs.explicitActions.tenantRateLimitDelete",
   "tenant.cache_update": "auditLogs.explicitActions.tenantCacheUpdate",
   "callback.delivery_retry": "auditLogs.explicitActions.callbackDeliveryRetry",
   "route.emergency_switch": "auditLogs.explicitActions.routeEmergencySwitch",
@@ -120,29 +115,18 @@ export const ACTION_LABELS: Record<string, string> = {
     "auditLogs.explicitActions.routeChannelBindingDelete",
   "callback.subscription_create":
     "auditLogs.explicitActions.callbackSubscriptionCreate",
-  "callback.subscription_update":
-    "auditLogs.explicitActions.callbackSubscriptionUpdate",
   "callback.subscription_delete":
     "auditLogs.explicitActions.callbackSubscriptionDelete",
   "authorization.import": "auditLogs.explicitActions.authorizationImport",
-  "authorization.export": "auditLogs.explicitActions.authorizationExport",
-  "authorization.renew": "auditLogs.explicitActions.authorizationRenew",
-  "authorization.activate": "auditLogs.explicitActions.authorizationActivate",
-  "authorization.revoke": "auditLogs.explicitActions.authorizationRevoke",
-  "authorization.rotate": "auditLogs.explicitActions.authorizationRotate",
-  "authorization.disable": "auditLogs.explicitActions.authorizationDisable",
   "tenant.ratelimit_command_create":
     "auditLogs.explicitActions.tenantRatelimitCommandCreate",
   "tenant.ratelimit_command_cancel":
     "auditLogs.explicitActions.tenantRatelimitCommandCancel",
   "tenant.crypto_key_delete": "auditLogs.explicitActions.tenantCryptoKeyDelete",
   "upstream.onboarding": "auditLogs.explicitActions.upstreamOnboarding",
-  "supplier.validate_config":
-    "auditLogs.explicitActions.supplierValidateConfig",
   "connector.run": "auditLogs.explicitActions.connectorRun",
   "connector.publish": "auditLogs.explicitActions.connectorPublish",
   "connector.force_publish": "auditLogs.explicitActions.connectorForcePublish",
-  "connector.rollback": "auditLogs.explicitActions.connectorRollback",
   "connector.import": "auditLogs.explicitActions.connectorImport",
   "admin.force_password_reset":
     "auditLogs.explicitActions.adminForcePasswordReset",

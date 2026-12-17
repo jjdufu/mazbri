@@ -4,7 +4,6 @@ pub mod clickhouse;
 pub mod config;
 pub mod error;
 pub mod greptimedb;
-pub mod log_writer_metrics;
 pub mod metrics;
 pub mod models;
 pub mod pipeline_freshness;

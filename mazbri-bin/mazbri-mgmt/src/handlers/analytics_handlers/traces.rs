@@ -31,7 +31,6 @@ pub async fn get_trace_billing(
 pub async fn get_trace(
     State(state): State<AppState>,
     Path(trace_id): Path<String>,
-    Query(params): Query<TraceWindowParams>,
 ) -> axum::response::Response {
-    traces::detail(&state.analytics_client, &trace_id, &params).await
+    traces::detail(&state.analytics_client, &trace_id).await
 }

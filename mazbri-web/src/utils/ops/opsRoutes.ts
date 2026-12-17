@@ -17,14 +17,8 @@ export type {
   AlertsTabId,
 } from "./alerts-link";
 
-export { BILLING_PATH, buildBillingRoute } from "./billing-link";
-export type { BillingLinkOptions, BillingTabId } from "./billing-link";
-
 export { TRAFFIC_PATH, buildCallsRoute } from "./calls-link";
 export type { CallsFilterKey, CallsLinkOptions, CallsTab } from "./calls-link";
-
-export { NODES_PATH, buildNodesRoute } from "./nodes-link";
-export type { NodesLinkOptions } from "./nodes-link";
 
 export { INFRA_PATH, buildInfraRoute } from "./infra-link";
 export type { InfraLinkOptions, InfraTabId } from "./infra-link";
@@ -42,11 +36,3 @@ export {
   timestampMsOf,
   unixSecondsOf,
 } from "./trace-link";
-
-/** 运维总览（Dashboard）。 */
-export const DASHBOARD_PATH = "/dashboard";
-
-/** 打开运维总览（新窗口 hash 路由）。 */
-export function buildDashboardHref(origin: string, pathname: string): string {
-  return `${origin}${pathname}#${DASHBOARD_PATH}`;
-}

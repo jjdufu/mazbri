@@ -7,31 +7,20 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 const MAX_BUFFER_SIZE: usize = 10_000;
-/// Cap validation-cache entries so RSS cannot grow unbounded with unique keys.
+/// Cap credential-cache entries so RSS cannot grow unbounded with unique prefixes.
 const DEFAULT_MAX_VALIDATION_CACHE_ENTRIES: usize = 10_000;
-/// Max wait time to acquire an Argon2 verification concurrency slot before returning 503.
-const ARGON2_ACQUIRE_TIMEOUT: Duration = Duration::from_millis(1000);
 /// Cap distinct in-flight API keys in single-flight map to prevent memory `DoS`.
 const MAX_INFLIGHT_VALIDATIONS: usize = 2048;
-/// Cap concurrent waiters queued on the Argon2 semaphore before fast-failing with 503.
-const MAX_ARGON2_WAITERS: usize = 128;
 
-fn default_argon2_concurrency() -> usize {
-    std::thread::available_parallelism()
-        .map_or(4, std::num::NonZeroUsize::get)
-        .saturating_mul(2)
-        .max(2)
-}
-
-/// Build a cache key that does **not** store the raw API key secret.
+/// Build a single-flight key that does **not** store the raw API key secret.
 /// Format: `{prefix}:{sha256_hex(full_key)}` — stable, fixed-size secret material.
-fn validation_cache_key(api_key: &str, prefix: &str) -> String {
+fn single_flight_key(api_key: &str, prefix: &str) -> String {
     let digest = Sha256::digest(api_key.as_bytes());
     format!("{prefix}:{}", hex::encode(digest))
 }
@@ -130,16 +119,6 @@ impl Drop for InflightLeaderGuard {
 enum InflightSlot {
     Leader(InflightLeaderGuard),
     Follower(watch::Receiver<Option<SharedValidateResult>>),
-}
-
-struct AtomicSlotGuard {
-    counter: Arc<AtomicUsize>,
-}
-
-impl Drop for AtomicSlotGuard {
-    fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 pub struct LastUsedBatchWriter {
@@ -257,8 +236,6 @@ pub struct ApiKeyValidator {
     db: Arc<PgPool>,
     config: Arc<AuthServiceConfig>,
     last_used_writer: LastUsedBatchWriter,
-    /// Keys are `prefix:sha256(full_key)` — never the raw secret (legacy Argon2 path only).
-    validation_cache: moka::sync::Cache<String, CachedApiKeyAuth>,
     /// Bounded prefix-indexed cache of active pre-parsed `$hmac-sha256$` credential summaries.
     credential_cache: moka::sync::Cache<String, CachedCredentialBucket>,
     credential_cache_max_entries: usize,
@@ -270,17 +247,6 @@ pub struct ApiKeyValidator {
     inflight: Arc<DashMap<String, watch::Sender<Option<SharedValidateResult>>>>,
     inflight_count: Arc<AtomicUsize>,
     max_inflight_validations: usize,
-    /// Bounded concurrency gate for CPU/memory-intensive Argon2 verification tasks.
-    argon2_semaphore: Arc<Semaphore>,
-    argon2_waiters: Arc<AtomicUsize>,
-    max_argon2_waiters: usize,
-    argon2_acquire_timeout: Duration,
-}
-
-#[derive(Debug, Clone)]
-struct CachedApiKeyAuth {
-    auth: ApiKeyAuth,
-    expires_at: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -331,21 +297,10 @@ impl ApiKeyValidator {
         } else {
             config.validation_cache_max_entries
         };
-        let ttl = Duration::from_secs(config.validation_cache_ttl_secs.max(1));
-        let validation_cache = moka::sync::Cache::builder()
-            .max_capacity(max_entries as u64)
-            .time_to_live(ttl)
-            .build();
         let credential_cache = moka::sync::Cache::builder()
             .max_capacity(max_entries as u64)
             .build();
-        let argon2_concurrency = if config.argon2_max_concurrency > 0 {
-            config.argon2_max_concurrency
-        } else {
-            default_argon2_concurrency()
-        };
         info!(
-            argon2_concurrency,
             validation_cache_ttl_secs = config.validation_cache_ttl_secs,
             validation_cache_max_entries = max_entries,
             "API key validator initialized"
@@ -354,7 +309,6 @@ impl ApiKeyValidator {
             db,
             config,
             last_used_writer,
-            validation_cache,
             credential_cache,
             credential_cache_max_entries: max_entries,
             cred_epoch_seq: Arc::new(AtomicU64::new(1)),
@@ -364,10 +318,6 @@ impl ApiKeyValidator {
             inflight: Arc::new(DashMap::new()),
             inflight_count: Arc::new(AtomicUsize::new(0)),
             max_inflight_validations: MAX_INFLIGHT_VALIDATIONS,
-            argon2_semaphore: Arc::new(Semaphore::new(argon2_concurrency)),
-            argon2_waiters: Arc::new(AtomicUsize::new(0)),
-            max_argon2_waiters: MAX_ARGON2_WAITERS,
-            argon2_acquire_timeout: ARGON2_ACQUIRE_TIMEOUT,
         }
     }
 
@@ -546,58 +496,8 @@ impl ApiKeyValidator {
         Ok(loaded_count)
     }
 
-    async fn verify_argon2_bounded(
-        &self,
-        hash_bytes: Vec<u8>,
-        phc_hash: String,
-    ) -> AuthResult<Result<(), AuthError>> {
-        if !try_reserve_slot(&self.argon2_waiters, self.max_argon2_waiters) {
-            warn!(
-                waiters = self.argon2_waiters.load(Ordering::Relaxed),
-                limit = self.max_argon2_waiters,
-                "API key Argon2 waiter queue limit reached"
-            );
-            return Err(AuthError::Core(
-                mazbri_core::CoreError::service_unavailable("auth-argon2-verifier"),
-            ));
-        }
-        let waiter_guard = AtomicSlotGuard {
-            counter: Arc::clone(&self.argon2_waiters),
-        };
-
-        let permit = tokio::time::timeout(
-            self.argon2_acquire_timeout,
-            Arc::clone(&self.argon2_semaphore).acquire_owned(),
-        )
-        .await
-        .map_err(|_| {
-            warn!("API key Argon2 verification backpressure limit reached");
-            AuthError::Core(mazbri_core::CoreError::service_unavailable(
-                "auth-argon2-verifier",
-            ))
-        })?
-        .map_err(|_| {
-            AuthError::Core(mazbri_core::CoreError::service_unavailable(
-                "auth-argon2-verifier",
-            ))
-        })?;
-        drop(waiter_guard);
-
-        let verify_result = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            crate::constant_time_argon2_verify(&hash_bytes, &phc_hash)
-        })
-        .await
-        .map_err(|e| {
-            AuthError::Core(mazbri_core::CoreError::Internal(format!(
-                "API key verify task failed: {e}"
-            )))
-        })?;
-        Ok(verify_result)
-    }
-
-    fn acquire_inflight_slot(&self, cache_key: &str) -> AuthResult<InflightSlot> {
-        match self.inflight.entry(cache_key.to_string()) {
+    fn acquire_inflight_slot(&self, inflight_key: &str) -> AuthResult<InflightSlot> {
+        match self.inflight.entry(inflight_key.to_string()) {
             dashmap::mapref::entry::Entry::Occupied(entry) => {
                 Ok(InflightSlot::Follower(entry.get().subscribe()))
             }
@@ -609,7 +509,7 @@ impl ApiKeyValidator {
                         "API key single-flight inflight capacity reached"
                     );
                     return Err(AuthError::Core(
-                        mazbri_core::CoreError::service_unavailable("auth-argon2-inflight"),
+                        mazbri_core::CoreError::service_unavailable("auth-key-inflight"),
                     ));
                 }
                 let (tx, _rx) = watch::channel(None);
@@ -617,7 +517,7 @@ impl ApiKeyValidator {
                 Ok(InflightSlot::Leader(InflightLeaderGuard {
                     inflight: Arc::clone(&self.inflight),
                     inflight_count: Arc::clone(&self.inflight_count),
-                    key: cache_key.to_string(),
+                    key: inflight_key.to_string(),
                     tx,
                 }))
             }
@@ -628,9 +528,8 @@ impl ApiKeyValidator {
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn validate(&self, api_key: &str) -> AuthResult<ApiKeyAuth> {
-        self.validate_with_loader(api_key, |prefix, hash, cache_key, started_at| async move {
-            self.validate_from_db(&prefix, &hash, cache_key, started_at)
-                .await
+        self.validate_with_loader(api_key, |prefix, hash, started_at| async move {
+            self.validate_from_db(&prefix, &hash, started_at).await
         })
         .await
     }
@@ -686,7 +585,7 @@ impl ApiKeyValidator {
 
     async fn validate_with_loader<F, Fut>(&self, api_key: &str, loader: F) -> AuthResult<ApiKeyAuth>
     where
-        F: Fn(String, String, String, Instant) -> Fut,
+        F: Fn(String, String, Instant) -> Fut,
         Fut: Future<Output = AuthResult<ApiKeyAuth>>,
     {
         let started_at = std::time::Instant::now();
@@ -699,19 +598,14 @@ impl ApiKeyValidator {
             ));
         };
 
-        // Step 1: HMAC in-memory fast path (zero DB, zero validation_cache write).
         if let Some(res) = self.try_verify_cached_hmac(prefix, hash, started_at) {
             return res;
         }
 
-        let cache_key = validation_cache_key(api_key, prefix);
+        let inflight_key = single_flight_key(api_key, prefix);
 
         loop {
-            // Step 2: legacy Argon2 validation_cache lookup.
-            if let Some(auth) = self.cached_validation(&cache_key, prefix, started_at) {
-                return Ok(auth);
-            }
-            match self.acquire_inflight_slot(&cache_key)? {
+            match self.acquire_inflight_slot(&inflight_key)? {
                 InflightSlot::Leader(guard) => {
                     if let Some(res) = self.try_verify_cached_hmac(prefix, hash, started_at) {
                         let shared: SharedValidateResult = match &res {
@@ -721,17 +615,7 @@ impl ApiKeyValidator {
                         guard.tx.send_replace(Some(shared));
                         return res;
                     }
-                    if let Some(auth) = self.cached_validation(&cache_key, prefix, started_at) {
-                        guard.tx.send_replace(Some(Ok(auth.clone())));
-                        return Ok(auth);
-                    }
-                    let res = loader(
-                        prefix.to_string(),
-                        hash.to_string(),
-                        cache_key.clone(),
-                        started_at,
-                    )
-                    .await;
+                    let res = loader(prefix.to_string(), hash.to_string(), started_at).await;
                     let shared: SharedValidateResult = match &res {
                         Ok(auth) => Ok(auth.clone()),
                         Err(err) => Err(SharedValidateError::from(err)),
@@ -758,7 +642,6 @@ impl ApiKeyValidator {
         &self,
         prefix: &str,
         hash: &str,
-        cache_key: String,
         started_at: Instant,
     ) -> AuthResult<ApiKeyAuth> {
         let captured_epoch = self.cred_epoch_seq.load(Ordering::Acquire);
@@ -805,41 +688,10 @@ impl ApiKeyValidator {
             });
         }
 
-        self.authenticate_db_rows(
-            &db_rows,
-            prefix,
-            hash,
-            cache_key,
-            captured_epoch,
-            started_at,
-        )
-        .await
+        self.authenticate_db_rows(&db_rows, prefix, hash, captured_epoch, started_at)
     }
 
-    fn cached_validation(
-        &self,
-        cache_key: &str,
-        prefix: &str,
-        started_at: std::time::Instant,
-    ) -> Option<ApiKeyAuth> {
-        if let Some(entry) = self.validation_cache.get(cache_key) {
-            if entry.expires_at > Instant::now() {
-                let auth = entry.auth;
-                self.last_used_writer.record(auth.credential_id);
-                debug!(
-                    prefix = % prefix, tenant_id = % auth.tenant_id, total_elapsed_ms =
-                    started_at.elapsed().as_millis(), "API key validation cache hit"
-                );
-                return Some(auth);
-            }
-            self.validation_cache.invalidate(cache_key);
-        }
-
-        None
-    }
-
-    async fn verify_stored_api_key_secret(
-        &self,
+    fn verify_stored_api_key_secret(
         secret: &str,
         credential_secret_hash: &str,
     ) -> AuthResult<bool> {
@@ -857,67 +709,15 @@ impl ApiKeyValidator {
                 }
             };
         }
-        if credential_secret_hash.starts_with("$argon2") {
-            let verified = self
-                .verify_argon2_bounded(
-                    secret.as_bytes().to_vec(),
-                    credential_secret_hash.to_string(),
-                )
-                .await?;
-            return Ok(verified.is_ok());
-        }
         mazbri_core::dummy_hmac_api_key_verify(secret.as_bytes());
         Ok(false)
     }
 
-    fn spawn_lazy_upgrade_to_hmac(
-        &self,
-        credential_id: Uuid,
-        old_argon2_hash: String,
-        secret: &str,
-    ) {
-        let Ok(keyring) = mazbri_core::supplier_secrets_key() else {
-            return;
-        };
-        let Ok(new_hmac_hash) = keyring.hash_api_key_secret(secret.as_bytes()) else {
-            // Grace period or issuance disallowed: skip lazy upgrade cleanly.
-            return;
-        };
-        let db = Arc::clone(&self.db);
-        tokio::spawn(async move {
-            match sqlx::query(
-                "UPDATE auth_credentials SET credential_secret_hash = $1 WHERE id = $2 AND credential_secret_hash = $3",
-            )
-            .bind(&new_hmac_hash)
-            .bind(credential_id)
-            .bind(&old_argon2_hash)
-            .execute(db.as_ref())
-            .await
-            {
-                Ok(res) if res.rows_affected() > 0 => {
-                    info!(
-                        %credential_id,
-                        "Upgraded legacy Argon2 API key credential hash to HMAC-SHA256"
-                    );
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    warn!(
-                        %credential_id,
-                        error = %err,
-                        "Failed to upgrade legacy Argon2 API key hash to HMAC-SHA256"
-                    );
-                }
-            }
-        });
-    }
-
-    async fn authenticate_db_rows(
+    fn authenticate_db_rows(
         &self,
         rows: &[DbApiKeyRow],
         prefix: &str,
         hash: &str,
-        cache_key: String,
         captured_epoch: u64,
         started_at: std::time::Instant,
     ) -> AuthResult<ApiKeyAuth> {
@@ -930,14 +730,10 @@ impl ApiKeyValidator {
         // 先逐行做常量时间密钥校验，找到密码学匹配行后再检查活性/吊销/过期状态，
         // 避免通过耗时或状态码枚举禁用/过期前缀。
         for row in rows {
-            let is_legacy_argon2 = row.credential_secret_hash.starts_with("$argon2");
             let verify_started_at = std::time::Instant::now();
-            let matched = self
-                .verify_stored_api_key_secret(hash, &row.credential_secret_hash)
-                .await?;
+            let matched = Self::verify_stored_api_key_secret(hash, &row.credential_secret_hash)?;
             debug!(
                 prefix = %prefix,
-                legacy_argon2 = is_legacy_argon2,
                 verify_elapsed_ms = verify_started_at.elapsed().as_millis(),
                 total_elapsed_ms = started_at.elapsed().as_millis(),
                 "API key secret verification completed"
@@ -962,16 +758,7 @@ impl ApiKeyValidator {
                 api_key_prefix: prefix.to_string(),
                 scopes: row.scopes.clone(),
             };
-            if is_legacy_argon2 {
-                self.spawn_lazy_upgrade_to_hmac(
-                    row.credential_id,
-                    row.credential_secret_hash.clone(),
-                    hash,
-                );
-                self.insert_cached_validation(cache_key, &auth);
-            } else {
-                self.maybe_cache_hmac_bucket(prefix, rows, captured_epoch);
-            }
+            self.maybe_cache_hmac_bucket(prefix, rows, captured_epoch);
             debug!(
                 prefix = %prefix,
                 tenant_id = %auth.tenant_id,
@@ -1037,39 +824,10 @@ impl ApiKeyValidator {
         }
     }
 
-    fn insert_cached_validation(&self, cache_key: String, auth: &ApiKeyAuth) {
-        if self.config.validation_cache_ttl_secs > 0 {
-            self.validation_cache.insert(
-                cache_key,
-                CachedApiKeyAuth {
-                    auth: auth.clone(),
-                    expires_at: Instant::now()
-                        + Duration::from_secs(self.config.validation_cache_ttl_secs),
-                },
-            );
-        }
-    }
-
     fn reject_unknown_prefix(prefix: &str, hash: &str) -> AuthError {
-        // 未知前缀走等价哑 HMAC，避免随机未知前缀触发 Argon2 DoS 放大。
+        // 未知前缀走等价哑 HMAC，保持与有效前缀近似的常数时间开销。
         mazbri_core::dummy_hmac_api_key_verify(hash.as_bytes());
         AuthError::ApiKeyNotFound(prefix.to_string())
-    }
-
-    pub fn cache_validation(&self, api_key: &str, auth: ApiKeyAuth, ttl: Duration) {
-        let prefix = auth.api_key_prefix.clone();
-        let cache_key = validation_cache_key(api_key, &prefix);
-        self.validation_cache.insert(
-            cache_key,
-            CachedApiKeyAuth {
-                auth,
-                expires_at: Instant::now() + ttl,
-            },
-        );
-    }
-
-    pub fn invalidate_all_validation_cache(&self) {
-        self.validation_cache.invalidate_all();
     }
 
     /// 推进代际围栏并清空全部预解析 HMAC 凭证缓存（用于刷新失败时的 fail-closed 降级）。
@@ -1109,8 +867,7 @@ fn group_warm_hmac_rows(
                 }
             }
         } else {
-            // Prefix contains a non-HMAC (e.g. legacy Argon2) or malformed active row;
-            // exclude from credential_cache so it falls back to read-through / validation_cache.
+            // Prefix contains a non-HMAC or malformed active row; exclude from credential_cache.
             grouped.insert(row.prefix, None);
         }
     }
@@ -1129,157 +886,61 @@ pub struct ApiKeyAuth {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use argon2::password_hash::PasswordHasher;
     use tokio::sync::{Barrier, Notify};
 
-    fn test_validator_with_permits(permits: usize) -> ApiKeyValidator {
+    fn test_validator() -> ApiKeyValidator {
         let db =
             PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool");
-        let mut validator =
-            ApiKeyValidator::new(Arc::new(db), Arc::new(AuthServiceConfig::default()));
-        validator.argon2_semaphore = Arc::new(Semaphore::new(permits));
-        validator.argon2_acquire_timeout = Duration::from_millis(80);
-        validator
-    }
-
-    fn hash_secret_for_test(secret: &str) -> String {
-        argon2::Argon2::default()
-            .hash_password(secret.as_bytes())
-            .expect("hash password")
-            .to_string()
-    }
-
-    #[tokio::test]
-    async fn argon2_semaphore_backpressure_returns_service_unavailable() {
-        let validator = test_validator_with_permits(1);
-        let _held_permit = validator
-            .argon2_semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("acquire single permit");
-
-        let err = validator
-            .verify_argon2_bounded(b"secret".to_vec(), crate::DUMMY_API_KEY_HASH.to_string())
-            .await
-            .expect_err("exhausted semaphore must fail with backpressure");
-        assert!(
-            matches!(
-                err,
-                AuthError::Core(mazbri_core::CoreError::ServiceUnavailable { .. })
-            ),
-            "expected ServiceUnavailable backpressure error, got {err:?}"
-        );
-        assert_eq!(validator.argon2_waiters.load(Ordering::Acquire), 0);
-        validator.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn argon2_waiter_limit_fast_fails_with_service_unavailable() {
-        let mut validator = test_validator_with_permits(1);
-        validator.max_argon2_waiters = 1;
-        validator.argon2_acquire_timeout = Duration::from_secs(5);
-        let held_permit = validator
-            .argon2_semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("hold permit");
-
-        let v1 = validator.clone();
-        let queued = tokio::spawn(async move {
-            v1.verify_argon2_bounded(b"s1".to_vec(), crate::DUMMY_API_KEY_HASH.to_string())
-                .await
-        });
-        while validator.argon2_waiters.load(Ordering::Acquire) < 1 {
-            tokio::task::yield_now().await;
-        }
-
-        let err = validator
-            .verify_argon2_bounded(b"s2".to_vec(), crate::DUMMY_API_KEY_HASH.to_string())
-            .await
-            .expect_err("waiter cap overflow must immediately return 503");
-        assert!(matches!(
-            err,
-            AuthError::Core(mazbri_core::CoreError::ServiceUnavailable { ref service })
-                if service == "auth-argon2-verifier"
-        ));
-
-        drop(held_permit);
-        let _ = queued.await;
-        assert_eq!(validator.argon2_waiters.load(Ordering::Acquire), 0);
-        validator.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn validation_cache_hit_and_invalidation_work_without_db() {
-        let validator = test_validator_with_permits(2);
-        let api_key = "mazbri_pref01_secretvalue";
-        let tenant_id = Uuid::new_v4();
-        let auth = ApiKeyAuth {
-            credential_id: Uuid::new_v4(),
-            tenant_id,
-            api_key_prefix: "pref01".to_string(),
-            scopes: vec!["api:read".to_string()],
-        };
-        validator.cache_validation(api_key, auth, Duration::from_secs(60));
-        let hit = validator.validate(api_key).await.expect("cache hit");
-        assert_eq!(hit.tenant_id, tenant_id);
-
-        validator.invalidate_all_validation_cache();
-        // After invalidation, cache lookup misses cleanly.
-        assert!(
-            validator
-                .cached_validation(
-                    &validation_cache_key(api_key, "pref01"),
-                    "pref01",
-                    Instant::now()
-                )
-                .is_none()
-        );
-        validator.shutdown().await;
+        ApiKeyValidator::new(Arc::new(db), Arc::new(AuthServiceConfig::default()))
     }
 
     #[tokio::test]
     async fn single_flight_coalesces_concurrent_valid_key_validations() {
-        let mut validator = test_validator_with_permits(2);
-        validator.argon2_acquire_timeout = Duration::from_secs(5);
+        let keyring = install_test_hmac_keyring();
+        let hmac_hash = keyring
+            .hash_api_key_secret(b"supersecret")
+            .expect("hmac hash");
+        let validator = test_validator();
         let api_key = "mazbri_sfvalid1_supersecret";
-        let phc = hash_secret_for_test("supersecret");
         let tenant_id = Uuid::new_v4();
         let cred_id = Uuid::new_v4();
-        let argon2_calls = Arc::new(AtomicUsize::new(0));
+        let loader_calls = Arc::new(AtomicUsize::new(0));
         let barrier = Arc::new(Barrier::new(10));
 
         let mut handles = Vec::with_capacity(10);
         for _ in 0..10 {
             let v = validator.clone();
             let v_inner = validator.clone();
-            let phc = phc.clone();
-            let calls = Arc::clone(&argon2_calls);
+            let hmac_hash = hmac_hash.clone();
+            let calls = Arc::clone(&loader_calls);
             let barrier = Arc::clone(&barrier);
             handles.push(tokio::spawn(async move {
                 barrier.wait().await;
-                v.validate_with_loader(api_key, move |prefix, hash, cache_key, _| {
+                v.validate_with_loader(api_key, move |prefix, hash, started_at| {
                     let v = v_inner.clone();
-                    let phc = phc.clone();
+                    let hmac_hash = hmac_hash.clone();
                     let calls = Arc::clone(&calls);
                     async move {
                         calls.fetch_add(1, Ordering::SeqCst);
-                        // Hold briefly so all concurrent tasks attach as followers.
                         tokio::time::sleep(Duration::from_millis(25)).await;
-                        let verified = v.verify_argon2_bounded(hash.into_bytes(), phc).await?;
-                        if verified.is_err() {
-                            return Err(AuthError::InvalidApiKeyFormat("Invalid API key".into()));
-                        }
-                        let auth = ApiKeyAuth {
-                            credential_id: cred_id,
-                            tenant_id,
-                            api_key_prefix: prefix,
-                            scopes: vec!["api:read".into()],
-                        };
-                        v.insert_cached_validation(cache_key, &auth);
-                        Ok(auth)
+                        let epoch = v.cred_epoch_seq.load(Ordering::Acquire);
+                        v.authenticate_db_rows(
+                            &[DbApiKeyRow {
+                                credential_id: cred_id,
+                                tenant_id,
+                                credential_secret_hash: hmac_hash,
+                                is_active: true,
+                                expires_at: None,
+                                api_key_active: true,
+                                is_revoked: false,
+                                api_key_expires_at: None,
+                                scopes: vec!["api:read".into()],
+                            }],
+                            &prefix,
+                            &hash,
+                            epoch,
+                            started_at,
+                        )
                     }
                 })
                 .await
@@ -1290,7 +951,7 @@ mod tests {
             let auth = h.await.expect("join").expect("all 10 succeed");
             assert_eq!(auth.tenant_id, tenant_id);
         }
-        assert_eq!(argon2_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(loader_calls.load(Ordering::SeqCst), 1);
         assert!(validator.inflight.is_empty());
         assert_eq!(validator.inflight_count.load(Ordering::Acquire), 0);
         validator.shutdown().await;
@@ -1298,20 +959,19 @@ mod tests {
 
     #[tokio::test]
     async fn single_flight_coalesces_concurrent_invalid_key_without_negative_cache() {
-        let mut validator = test_validator_with_permits(2);
-        validator.argon2_acquire_timeout = Duration::from_secs(5);
+        let validator = test_validator();
         let api_key = "mazbri_sfinval1_wrongsecret";
-        let argon2_calls = Arc::new(AtomicUsize::new(0));
+        let loader_calls = Arc::new(AtomicUsize::new(0));
         let barrier = Arc::new(Barrier::new(10));
 
         let mut handles = Vec::with_capacity(10);
         for _ in 0..10 {
             let v = validator.clone();
-            let calls = Arc::clone(&argon2_calls);
+            let calls = Arc::clone(&loader_calls);
             let barrier = Arc::clone(&barrier);
             handles.push(tokio::spawn(async move {
                 barrier.wait().await;
-                v.validate_with_loader(api_key, move |prefix, hash, _, _| {
+                v.validate_with_loader(api_key, move |prefix, hash, _| {
                     let calls = Arc::clone(&calls);
                     async move {
                         calls.fetch_add(1, Ordering::SeqCst);
@@ -1327,25 +987,16 @@ mod tests {
             let err = h.await.expect("join").expect_err("all 10 fail");
             assert!(matches!(err, AuthError::ApiKeyNotFound(ref p) if p == "sfinval1"));
         }
-        assert_eq!(argon2_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(loader_calls.load(Ordering::SeqCst), 1);
         assert!(validator.inflight.is_empty());
         assert_eq!(validator.inflight_count.load(Ordering::Acquire), 0);
-        // Must NOT be negatively cached.
-        assert!(
-            validator
-                .cached_validation(
-                    &validation_cache_key(api_key, "sfinval1"),
-                    "sfinval1",
-                    Instant::now()
-                )
-                .is_none()
-        );
+        assert!(validator.credential_cache.get("sfinval1").is_none());
         validator.shutdown().await;
     }
 
     #[tokio::test]
     async fn single_flight_follower_reelects_when_leader_is_cancelled() {
-        let validator = test_validator_with_permits(2);
+        let validator = test_validator();
         let api_key = "mazbri_sfcancl1_secret";
         let tenant_id = Uuid::new_v4();
         let cred_id = Uuid::new_v4();
@@ -1356,7 +1007,7 @@ mod tests {
         let started1 = Arc::clone(&leader_started);
         let calls1 = Arc::clone(&calls);
         let leader = tokio::spawn(async move {
-            v1.validate_with_loader(api_key, move |_, _, _, _| {
+            v1.validate_with_loader(api_key, move |_, _, _| {
                 let started = Arc::clone(&started1);
                 let calls = Arc::clone(&calls1);
                 async move {
@@ -1372,22 +1023,18 @@ mod tests {
         leader_started.notified().await;
 
         let v2 = validator.clone();
-        let v2_inner = validator.clone();
         let calls2 = Arc::clone(&calls);
         let follower = tokio::spawn(async move {
-            v2.validate_with_loader(api_key, move |prefix, _, cache_key, _| {
-                let v = v2_inner.clone();
+            v2.validate_with_loader(api_key, move |prefix, _, _| {
                 let calls = Arc::clone(&calls2);
                 async move {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    let auth = ApiKeyAuth {
+                    Ok(ApiKeyAuth {
                         credential_id: cred_id,
                         tenant_id,
                         api_key_prefix: prefix,
                         scopes: vec!["api:read".into()],
-                    };
-                    v.insert_cached_validation(cache_key, &auth);
-                    Ok(auth)
+                    })
                 }
             })
             .await
@@ -1411,7 +1058,7 @@ mod tests {
 
     #[tokio::test]
     async fn single_flight_capacity_limit_returns_service_unavailable() {
-        let mut validator = test_validator_with_permits(2);
+        let mut validator = test_validator();
         validator.max_inflight_validations = 1;
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -1420,7 +1067,7 @@ mod tests {
         let s1 = Arc::clone(&started);
         let r1 = Arc::clone(&release);
         let occupant = tokio::spawn(async move {
-            v1.validate_with_loader("mazbri_cap00001_sec", move |prefix, _, _, _| {
+            v1.validate_with_loader("mazbri_cap00001_sec", move |prefix, _, _| {
                 let s = Arc::clone(&s1);
                 let r = Arc::clone(&r1);
                 async move {
@@ -1439,7 +1086,7 @@ mod tests {
         started.notified().await;
 
         let err = validator
-            .validate_with_loader("mazbri_cap00002_sec", |_, _, _, _| async {
+            .validate_with_loader("mazbri_cap00002_sec", |_, _, _| async {
                 unreachable!("must fail before running loader")
             })
             .await
@@ -1447,7 +1094,7 @@ mod tests {
         assert!(matches!(
             err,
             AuthError::Core(mazbri_core::CoreError::ServiceUnavailable { ref service })
-                if service == "auth-argon2-inflight"
+                if service == "auth-key-inflight"
         ));
 
         release.notify_one();
@@ -1456,57 +1103,33 @@ mod tests {
         validator.shutdown().await;
     }
 
-    #[tokio::test]
-    async fn verify_stored_secret_dispatches_hmac_and_legacy_argon2() {
-        let keyring = mazbri_core::RootMaterialKeyring::from_raw_keys(
-            Some("v1".to_string()),
-            true,
-            [("v1".to_string(), [0x42u8; 32])],
-        )
-        .expect("keyring");
+    #[test]
+    fn verify_stored_secret_accepts_hmac_and_rejects_legacy_argon2_and_malformed() {
+        let keyring = install_test_hmac_keyring();
         let hmac_hash = keyring
             .hash_api_key_secret(b"supersecret")
             .expect("hmac hash");
-        mazbri_core::install_root_material_keyring(keyring);
 
-        let validator = test_validator_with_permits(1);
-        // Even if the Argon2 semaphore is completely exhausted, HMAC path succeeds immediately.
-        let held_permit = validator
-            .argon2_semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("hold permit");
         assert!(
-            validator
-                .verify_stored_api_key_secret("supersecret", &hmac_hash)
-                .await
+            ApiKeyValidator::verify_stored_api_key_secret("supersecret", &hmac_hash)
                 .expect("hmac verify ok")
         );
         assert!(
-            !validator
-                .verify_stored_api_key_secret("wrongsecret", &hmac_hash)
-                .await
+            !ApiKeyValidator::verify_stored_api_key_secret("wrongsecret", &hmac_hash)
                 .expect("hmac reject wrong")
         );
-        // Malformed prefix returns Ok(false) without falling back to Argon2.
         assert!(
-            !validator
-                .verify_stored_api_key_secret("supersecret", "plain-invalid-format")
-                .await
+            !ApiKeyValidator::verify_stored_api_key_secret("supersecret", "plain-invalid-format")
                 .expect("malformed rejected")
         );
-        drop(held_permit);
-
-        // Legacy Argon2id still verifies cleanly.
-        let legacy_phc = hash_secret_for_test("supersecret");
+        // Legacy Argon2id hashes are no longer accepted for API keys.
         assert!(
-            validator
-                .verify_stored_api_key_secret("supersecret", &legacy_phc)
-                .await
-                .expect("legacy argon2 verify")
+            !ApiKeyValidator::verify_stored_api_key_secret(
+                "supersecret",
+                "$argon2id$v=19$m=19456,t=2,p=1$dXBnMy1nb2xkZW4tc2FsdA$KimnAyS/e91roaggNYSQ+w2GytdjpDbz3nnmqCM3cR4"
+            )
+            .expect("legacy argon2 rejected")
         );
-        validator.shutdown().await;
     }
 
     #[test]
@@ -1515,7 +1138,7 @@ mod tests {
             .enable_time()
             .build()
             .expect("rt");
-        let validator = rt.block_on(async { test_validator_with_permits(1) });
+        let validator = rt.block_on(async { test_validator() });
         let mut distinct = HashSet::new();
         for i in 0..64 {
             let prefix = format!("pref{i:04}");
@@ -1556,13 +1179,13 @@ mod tests {
         let hmac_a = keyring.hash_api_key_secret(b"secretA").expect("hmac A");
         let hmac_b = keyring.hash_api_key_secret(b"secretB").expect("hmac B");
 
-        let validator = test_validator_with_permits(2);
+        let validator = test_validator();
         let cred_a = Uuid::new_v4();
         let tenant_a = Uuid::new_v4();
         let cred_b = Uuid::new_v4();
         let tenant_b = Uuid::new_v4();
 
-        // Warm A & B; verify A hits fast path with zero DB calls and does NOT populate validation_cache.
+        // Warm A & B; verify A hits fast path with zero DB calls.
         let loaded = validator
             .warm_credentials_with_fetcher(|_| async {
                 Ok(vec![
@@ -1591,23 +1214,13 @@ mod tests {
         assert_eq!(loaded, 2);
 
         let auth = validator
-            .validate_with_loader("mazbri_prefA001_secretA", |_, _, _, _| async {
+            .validate_with_loader("mazbri_prefA001_secretA", |_, _, _| async {
                 panic!("HMAC fast path must not hit DB loader");
             })
             .await
             .expect("fast path hit");
         assert_eq!(auth.tenant_id, tenant_a);
         assert_eq!(auth.credential_id, cred_a);
-        assert!(
-            validator
-                .cached_validation(
-                    &validation_cache_key("mazbri_prefA001_secretA", "prefA001"),
-                    "prefA001",
-                    Instant::now()
-                )
-                .is_none(),
-            "HMAC hit must not double-cache in validation_cache"
-        );
 
         // Capture stale epoch BEFORE re-warm that evicts B; stale read-through must be fenced out.
         let stale_epoch = validator.cred_epoch_seq.load(Ordering::Acquire);
@@ -1654,7 +1267,7 @@ mod tests {
     async fn credential_cache_concurrent_invalidation_aborts_warm_writeback() {
         let keyring = install_test_hmac_keyring();
         let hmac_c = keyring.hash_api_key_secret(b"secretC").expect("hmac C");
-        let validator = test_validator_with_permits(2);
+        let validator = test_validator();
 
         let started = Arc::new(Notify::new());
         let gate = Arc::new(Notify::new());
@@ -1692,7 +1305,7 @@ mod tests {
         let keyring = install_test_hmac_keyring();
         let hmac_a = keyring.hash_api_key_secret(b"secretA").expect("hmac A");
         let hmac_b = keyring.hash_api_key_secret(b"secretB").expect("hmac B");
-        let validator = test_validator_with_permits(2);
+        let validator = test_validator();
         let cred_a = Uuid::new_v4();
         let tenant_a = Uuid::new_v4();
         let cred_b = Uuid::new_v4();
@@ -1714,11 +1327,9 @@ mod tests {
                 }],
                 "prefB001",
                 "secretB",
-                "ck".into(),
                 fresh_epoch,
                 Instant::now(),
             )
-            .await
             .expect_err("revoked key must fail");
         assert!(matches!(revoked_err, AuthError::ApiKeyDisabled(_)));
         assert!(validator.credential_cache.get("prefB001").is_none());
@@ -1738,11 +1349,9 @@ mod tests {
                 }],
                 "prefB001",
                 "secretB",
-                "ck".into(),
                 fresh_epoch,
                 Instant::now(),
             )
-            .await
             .expect_err("expired api_keys.expires_at must fail");
         assert!(matches!(expired_ak_err, AuthError::ApiKeyExpired(_)));
         assert!(validator.credential_cache.get("prefB001").is_none());
@@ -1775,11 +1384,9 @@ mod tests {
                 ],
                 "shared01",
                 "secretB",
-                "ck".into(),
                 fresh_epoch,
                 Instant::now(),
             )
-            .await
             .expect("second row matches");
         assert_eq!(matched_second.tenant_id, tenant_b);
         assert_eq!(

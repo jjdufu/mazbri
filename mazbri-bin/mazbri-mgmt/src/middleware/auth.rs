@@ -336,18 +336,13 @@ pub enum AuthSource {
 
 /// 跨站防护自定义请求头名（小写）。
 pub const CSRF_HEADER_NAME: &str = "x-mazbri-requested-with";
-/// 兼容标准 AJAX 请求头名（小写）。
-pub const LEGACY_CSRF_HEADER_NAME: &str = "x-requested-with";
 
 #[must_use]
 pub fn has_valid_csrf_header(headers: &HeaderMap) -> bool {
-    let has_non_empty = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| !s.trim().is_empty())
-    };
-    has_non_empty(CSRF_HEADER_NAME) || has_non_empty(LEGACY_CSRF_HEADER_NAME)
+    headers
+        .get(CSRF_HEADER_NAME)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| !s.trim().is_empty())
 }
 
 fn is_state_changing_method(method: &axum::http::Method) -> bool {
@@ -1171,6 +1166,12 @@ mod role_helper_tests {
         assert!(is_state_changing_method(&axum::http::Method::POST));
         assert!(is_state_changing_method(&axum::http::Method::DELETE));
         assert!(!is_state_changing_method(&axum::http::Method::GET));
+
+        headers.insert(
+            "x-requested-with",
+            "XMLHttpRequest".parse().expect("legacy csrf"),
+        );
+        assert!(!has_valid_csrf_header(&headers));
 
         headers.insert(
             "x-mazbri-requested-with",

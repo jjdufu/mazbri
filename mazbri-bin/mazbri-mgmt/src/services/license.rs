@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct LicenseStatus {
     pub status: String,
-    #[serde(default)]
-    pub active: bool,
     pub issuance_allowed: bool,
     #[serde(default)]
     pub decryption_allowed: bool,
@@ -92,7 +90,6 @@ mod tests {
     fn status(status: &str, issuance_allowed: bool) -> LicenseStatus {
         LicenseStatus {
             status: status.to_string(),
-            active: issuance_allowed,
             issuance_allowed,
             decryption_allowed: false,
             sequence: None,
@@ -117,7 +114,6 @@ mod tests {
     fn status_field_is_stable_for_ui() {
         let raw = serde_json::json!({
             "status": "unconfigured",
-            "active": false,
             "issuanceAllowed": false,
             "decryptionAllowed": false,
             "sequence": null,

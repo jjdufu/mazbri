@@ -60,7 +60,6 @@ pub struct ServiceInitOutput {
     pub admin_state: Option<Arc<AdminState>>,
     pub log_guard: mazbri_core::LogGuard,
     pub server_future: BoxFutureService,
-    pub graceful_shutdown: bool,
 }
 type BoxFutureService = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
 
@@ -123,22 +122,6 @@ where
         self.ctx.shutdown_token.clone()
     }
 
-    pub fn into_output<F>(
-        self,
-        admin_state: Option<Arc<AdminState>>,
-        server_future: F,
-    ) -> ServiceInitOutput
-    where
-        F: Future<Output = Result<()>> + Send + 'static,
-    {
-        ServiceInitOutput {
-            admin_state,
-            log_guard: self.log_guard,
-            server_future: Box::pin(server_future),
-            graceful_shutdown: false,
-        }
-    }
-
     pub fn into_graceful_output<F>(
         self,
         admin_state: Option<Arc<AdminState>>,
@@ -151,7 +134,6 @@ where
             admin_state,
             log_guard: self.log_guard,
             server_future: Box::pin(server_future),
-            graceful_shutdown: true,
         }
     }
 }
@@ -232,15 +214,13 @@ where
                 }
                 set_rpc_ready(service_name.as_str(), false);
                 shutdown_token.cancel();
-                if output.graceful_shutdown {
-                    match tokio::time::timeout(graceful_timeout, &mut server_future).await {
-                        Ok(Ok(())) => tracing::info!("服务优雅停机排空完成"),
-                        Ok(Err(e)) => tracing::error!("服务停机排空返回错误: {}", e),
-                        Err(_) => tracing::warn!(
-                            timeout_secs = graceful_timeout.as_secs(),
-                            "服务优雅停机排空超时"
-                        ),
-                    }
+                match tokio::time::timeout(graceful_timeout, &mut server_future).await {
+                    Ok(Ok(())) => tracing::info!("服务优雅停机排空完成"),
+                    Ok(Err(e)) => tracing::error!("服务停机排空返回错误: {}", e),
+                    Err(_) => tracing::warn!(
+                        timeout_secs = graceful_timeout.as_secs(),
+                        "服务优雅停机排空超时"
+                    ),
                 }
             }
         }

@@ -1,4 +1,4 @@
-use crate::base_authorization::BaseAuthorizationState;
+use crate::base_authorization_service::BaseAuthorizationState;
 use crate::db::{CertificateRepository, RevocationCache};
 use crate::error::CertError;
 use axum::http::HeaderMap;

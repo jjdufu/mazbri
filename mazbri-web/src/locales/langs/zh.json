@@ -1,54 +1,4 @@
 {
-  "dashboard": {
-    "topTenantsChart": {
-      "title": "请求数最多的租户",
-      "noData": "暂无数据",
-      "requestCount": "请求数"
-    }
-  },
-  "api": {
-    "mfa": {
-      "notSetup": "MFA 未设置，请先完成绑定。",
-      "alreadyEnabled": "MFA 已启用，请输入验证码。",
-      "notRequired": "该用户无需 MFA。",
-      "requiredSetupNeeded": "需要先完成 MFA 设置。",
-      "alreadyEnabledDisable": "MFA 已启用。请先禁用以重新配置。",
-      "serverNotConfigured": "服务器未正确配置 MFA",
-      "failedSetup": "设置 MFA 失败",
-      "failedStore": "存储 MFA 配置失败",
-      "alreadyEnabledSimple": "MFA 已启用",
-      "failedVerify": "验证 MFA 代码失败",
-      "invalidTotp": "无效的 TOTP 代码",
-      "failedEnable": "启用 MFA 失败",
-      "enabledSuccess": "MFA 启用成功",
-      "notEnabled": "MFA 未启用",
-      "requiredCannotDisable": "管理员要求启用 MFA，无法禁用。",
-      "invalidTotpOrPassword": "无效的 TOTP 代码或密码",
-      "failedDisable": "禁用 MFA 失败",
-      "disabledSuccess": "MFA 禁用成功",
-      "invalidTempToken": "无效或过期的临时 Token",
-      "userNotFound": "用户不存在",
-      "notEnabledForUser": "此用户未启用 MFA",
-      "locked": "由于失败次数过多，MFA 已锁定。请稍后再试。",
-      "invalidCode": "无效的 MFA 代码",
-      "failedGenerateToken": "生成认证令牌失败",
-      "failedBackupCodes": "生成备用代码失败",
-      "failedUpdateBackup": "更新备用代码失败",
-      "databaseError": "数据库错误",
-      "internalError": "内部服务器错误"
-    },
-    "auth": {
-      "missingHeader": "缺少 authorization 请求头",
-      "invalidKey": "无效的 API 密钥",
-      "serviceError": "认证服务错误",
-      "serviceUnavailable": "认证服务不可用",
-      "tenantNotFound": "未找到租户上下文"
-    },
-    "rateLimit": {
-      "denied": "请求被限流拒绝",
-      "exceeded": "请求频率超限，{seconds} 秒后重试。"
-    }
-  },
   "httpMsg": {
     "unauthorized": "未授权访问，请重新登录",
     "forbidden": "禁止访问该资源",
@@ -106,11 +56,6 @@
     "error": "错误",
     "errors": {
       "componentNotFound": "组件未找到：{componentPath}"
-    },
-    "chunkHardRefresh": {
-      "title": "管理端已更新",
-      "message": "检测到管理端静态资源已更新（旧页面脚本失效）。请硬刷新以加载最新版本，否则可能白屏或功能异常。",
-      "confirm": "硬刷新"
     },
     "languages": {
       "zh": "简体中文",
@@ -377,24 +322,6 @@
     "info": "说明",
     "all": "全部"
   },
-  "config": {
-    "globalComponents": {
-      "screenLock": "锁屏",
-      "fireworksEffect": "礼花效果",
-      "watermarkEffect": "水印效果",
-      "mfaStepUpDialog": "MFA 提权",
-      "personalSecurityDrawer": "个人账号与安全"
-    },
-    "headerBar": {
-      "menuButton": "控制左侧菜单的展开/收起按钮",
-      "refreshButton": "页面刷新按钮",
-      "fastEnter": "快速入口功能，提供常用应用和链接的快速访问",
-      "breadcrumb": "面包屑导航，显示当前页面路径",
-      "fullscreen": "全屏切换功能",
-      "language": "多语言切换功能",
-      "themeToggle": "主题切换功能（明暗主题）"
-    }
-  },
   "operations": {
     "monitoring": {
       "ranges": {
@@ -516,147 +443,19 @@
       }
     }
   },
-  "setting": {
-    "menuType": {
-      "title": "菜单布局",
-      "list": [
-        "垂直",
-        "水平",
-        "混合",
-        "双列"
-      ]
-    },
-    "theme": {
-      "title": "主题风格",
-      "list": [
-        "浅色",
-        "深色",
-        "系统"
-      ]
-    },
-    "menu": {
-      "title": "菜单风格"
-    },
-    "color": {
-      "title": "系统主题色"
-    },
-    "box": {
-      "title": "盒子样式",
-      "list": [
-        "边框",
-        "阴影"
-      ]
-    },
-    "basics": {
-      "title": "基础配置",
-      "list": {
-        "multiTab": "开启多标签栏",
-        "accordion": "侧边栏开启手风琴模式",
-        "collapseSidebar": "显示折叠侧边栏按钮",
-        "fastEnter": "显示快速入口",
-        "reloadPage": "显示重载页面按钮",
-        "breadcrumb": "显示全局面包屑导航",
-        "language": "显示多语言选择",
-        "progressBar": "显示顶部进度条",
-        "weakMode": "色弱模式",
-        "watermark": "全局水印",
-        "menuWidth": "菜单宽度（像素）",
-        "tabStyle": "标签页风格",
-        "pageTransition": "页面切换动画",
-        "borderRadius": "自定义圆角（rem）"
-      }
-    },
-    "tabStyle": {
-      "default": "默认",
-      "card": "卡片",
-      "google": "谷歌"
-    },
-    "transition": {
-      "list": {
-        "none": "无动画",
-        "fade": "淡入淡出",
-        "slideLeft": "左侧滑入",
-        "slideBottom": "下方滑入",
-        "slideTop": "上方滑入"
-      }
-    },
-    "actions": {
-      "resetConfig": "重置配置",
-      "resetFailed": "重置失败，请刷新页面后重试"
-    }
-  },
-  "notice": {
-    "title": "通知",
-    "btnRead": "标为已读",
-    "bar": [
-      "通知",
-      "消息",
-      "代办"
-    ],
-    "text": [
-      "暂无"
-    ],
-    "viewAll": "查看全部"
-  },
-  "chat": {
-    "botName": "AI 助手",
-    "online": "在线",
-    "offline": "离线",
-    "inputPlaceholder": "输入消息",
-    "send": "发送"
-  },
   "watermark": {
     "title": "水印"
   },
-  "analytics": {
-    "metrics": {
-      "todayRequests": "今日请求",
-      "weekRequests": "本周请求",
-      "totalRequests": "总请求",
-      "activeTenants": "活跃租户"
-    },
-    "requestTrendTitle": "请求趋势",
-    "topEndpointsTitle": "端点排行",
-    "requestCountAxis": "请求数",
-    "noData": "暂无数据"
-  },
-  "worktab": {
-    "btn": {
-      "refresh": "刷新",
-      "fixed": "固定",
-      "unfixed": "取消固定",
-      "closeLeft": "关闭左侧",
-      "closeRight": "关闭右侧",
-      "closeOther": "关闭其他",
-      "closeAll": "关闭全部"
-    }
-  },
   "login": {
     "leftView": {
-      "title": "Mazbri API 网关管理平台",
-      "subTitle": "安全、高效、可靠的 API 管理解决方案"
-    },
-    "title": "欢迎回来",
-    "subTitle": "输入您的账号和密码登录",
-    "roles": {
-      "admin": "超级管理员",
-      "finance": "管理员",
-      "viewer": "只读用户"
+      "title": "Mazbri API 网关管理平台"
     },
     "placeholder": {
       "username": "请输入账号",
-      "password": "请输入密码",
-      "slider": "请拖动滑块完成验证"
+      "password": "请输入密码"
     },
-    "sliderText": "按住滑块拖动",
-    "sliderSuccessText": "验证成功",
-    "rememberPwd": "记住密码",
-    "forgetPwd": "忘记密码",
     "btnText": "登录",
-    "noAccount": "还没有账号？",
-    "register": "注册",
     "success": {
-      "title": "登录成功",
       "message": "欢迎回来",
       "messageWithUser": "欢迎回来，{username}！"
     },
@@ -665,7 +464,6 @@
     },
     "mfa": {
       "title": "两步验证",
-      "subTitle": "请输入验证器中的验证码，或 8 位备用码",
       "placeholder": "验证码或备用码",
       "invalidCode": "请输入正确位数的数字验证码，或 8 位备用码",
       "btnText": "验证",
@@ -684,7 +482,6 @@
       "confirmPassword": "请再次输入新密码",
       "confirmPasswordRequired": "请再次输入新密码",
       "passwordMismatch": "两次输入的密码不一致",
-      "passwordTooShort": "密码长度不能少于 8 位",
       "passwordMinLength": "密码长度不能少于 8 位",
       "btnText": "确认修改",
       "success": "密码修改成功",
@@ -694,14 +491,10 @@
     },
     "mfaSetup": {
       "title": "设置两步验证",
-      "subTitle": "请用验证器扫描二维码完成 MFA 设置",
       "qrPlaceholder": "使用验证器应用扫描二维码",
       "secretLabel": "您的密钥（仅显示一次）：",
-      "secretPlaceholder": "您的密钥（仅显示一次)",
       "codePlaceholder": "请输入验证码",
-      "codeHint": "输入 {digits} 位验证码",
       "backupCodesLabel": "备用码（请妥善保存）：",
-      "backupCodesPlaceholder": "备用码(设置后显示)",
       "copy": "复制",
       "copyAll": "全部复制",
       "copied": "已复制",
@@ -710,13 +503,6 @@
       "btnText": "启用 MFA",
       "backToLogin": "返回登录"
     }
-  },
-  "forgetPassword": {
-    "title": "忘记密码？",
-    "subTitle": "输入您的电子邮件来重置您的密码",
-    "placeholder": "请输入您的电子邮件",
-    "submitBtnText": "提交",
-    "backBtnText": "返回"
   },
   "lockScreen": {
     "pwdError": "密码错误",
@@ -734,12 +520,6 @@
       "passwordLabel": "登录密码"
     }
   },
-  "greeting": {
-    "dawn": "凌晨了！",
-    "morning": "上午好！",
-    "afternoon": "下午好！",
-    "evening": "晚上好！"
-  },
   "exceptionPage": {
     "403": "抱歉，您无权访问该页面",
     "404": "抱歉，您访问的页面不存在",
@@ -748,73 +528,6 @@
     "switchAccount": "切换账号"
   },
   "menus": {
-    "login": {
-      "title": "登录"
-    },
-    "forgetPassword": {
-      "title": "忘记密码"
-    },
-    "outside": {
-      "title": "内嵌页面"
-    },
-    "dashboard": {
-      "title": "仪表盘",
-      "console": "工作台",
-      "analysis": "分析页"
-    },
-    "widgets": {
-      "title": "组件中心",
-      "icon": "图标",
-      "imageCrop": "图像裁剪",
-      "excel": "Excel 导入导出",
-      "video": "视频播放器",
-      "countTo": "数字滚动",
-      "wangEditor": "富文本编辑器",
-      "watermark": "水印",
-      "contextMenu": "右键菜单",
-      "qrcode": "二维码",
-      "drag": "拖拽",
-      "textScroll": "文字滚动",
-      "fireworks": "礼花",
-      "elementUI": "组件总览"
-    },
-    "template": {
-      "title": "模板中心",
-      "chat": "聊天",
-      "cards": "卡片",
-      "banners": "横幅",
-      "charts": "图表",
-      "map": "地图",
-      "calendar": "日历",
-      "pricing": "定价"
-    },
-    "article": {
-      "title": "文章管理",
-      "articleList": "文章列表",
-      "articleDetail": "文章详情",
-      "comment": "留言管理",
-      "articlePublish": "文章发布"
-    },
-    "exception": {
-      "title": "异常页面",
-      "forbidden": "403",
-      "notFound": "404",
-      "serverError": "500"
-    },
-    "safeguard": {
-      "title": "运维管理",
-      "server": "服务器管理"
-    },
-    "plan": {
-      "title": "版本计划",
-      "log": "更新日志"
-    },
-    "help": {
-      "title": "帮助中心",
-      "document": "官方文档",
-      "liteVersion": "精简版本",
-      "oldVersion": "v2.6.1 版本"
-    },
     "mazbri": {
       "title": "Mazbri 管理",
       "users": "用户管理",
@@ -823,63 +536,33 @@
       "opsManagement": "运营中心",
       "opsMonitoring": "运维监控",
       "tenantList": "租户列表",
-      "tenantDetail": "租户详情",
       "authorizationList": "授权/订阅",
       "productAuthorization": "产品治理",
-      "productGovernanceDescription": "产品、授权与路由",
       "products": "产品管理",
-      "productManagement": "产品管理",
       "productList": "产品目录",
-      "productDetail": "产品详情",
-      "supplierManagement": "供应商管理",
       "upstreamSupply": "上游供给",
       "supplierList": "供应商列表",
       "upstreamChannelList": "通道列表",
       "certificates": "证书管理",
-      "certificateList": "证书列表",
       "billsAndReconciliation": "账单结算",
-      "usageReconciliation": "用量对账",
-      "analytics": "分析统计",
-      "analyticsOverview": "统计概览",
       "operations": "运营管理",
-      "routeConfig": "路由规则",
       "advancedRouteConfig": "路由策略",
-      "userRouteGovernance": "路由策略",
       "callbackList": "回调订阅",
       "auditLogs": "审计日志",
-      "settings": "系统设置",
       "platformSettings": "平台设置",
       "controlPanel": "控制面板",
       "configCenter": "配置中心",
-      "connectorWorkbench": "免代码接入",
       "opsOverview": "全局总览",
-      "serviceHealth": "服务健康",
-      "serviceDetail": "服务详情",
-      "trafficRed": "网关 RED",
-      "trafficLatency": "时延分解",
-      "trafficErrors": "错误分析",
-      "upstreamSla": "供应商 SLA",
-      "upstreamBreaker": "熔断与重试",
-      "opsCalls": "调用日志",
       "alertEvents": "告警事件",
       "alertRules": "告警规则",
-      "opsTraces": "链路追踪",
-      "opsTraceDetail": "链路详情",
       "infraMiddleware": "中间件",
       "infraHosts": "主机与容器",
-      "flowRatelimit": "限流配额",
-      "flowCache": "缓存",
-      "securityEvents": "鉴权与安全事件",
       "alertSilences": "告警静默",
       "opsInfra": "节点设施",
       "opsAlerts": "告警中心",
       "opsTraffic": "调用链路",
-      "opsUpstream": "上游健康",
-      "opsFlow": "流量治理",
-      "opsServices": "服务概览",
       "opsNodes": "应用节点",
-      "opsPipeline": "数据管道",
-      "pipelineBilling": "计费管道"
+      "opsPipeline": "数据管道"
     }
   },
   "systemSettings": {
@@ -1421,7 +1104,6 @@
       "userLogout": "登出",
       "userUpdate": "更新用户",
       "userDelete": "删除用户",
-      "userSettingsUpdate": "更新用户资料",
       "quotaUpdate": "更新授权配置",
       "planChange": "变更套餐",
       "productGrant": "授权产品",
@@ -1462,12 +1144,9 @@
       "tenantCryptoProfileUpdate": "更新租户加密配置",
       "tenantCryptoKeyCreate": "创建租户加密密钥",
       "tenantCryptoKeyRotate": "轮换租户加密密钥",
-      "tenantCryptoExport": "导出租户加密数据",
-      "tenantCryptoVerify": "校验租户加密密钥",
       "passwordFirstLoginChange": "首次登录修改密码",
       "passwordChange": "修改密码",
       "tenantRateLimitUpdate": "更新限流配置",
-      "tenantRateLimitDelete": "删除限流配置",
       "tenantCacheUpdate": "更新缓存配置",
       "callbackDeliveryRetry": "重试回调投递",
       "supplierCreate": "创建供应商",
@@ -1483,28 +1162,19 @@
       "routeChannelBindingUpdate": "更新路由通道绑定",
       "routeChannelBindingDelete": "删除路由通道绑定",
       "callbackSubscriptionCreate": "创建回调订阅",
-      "callbackSubscriptionUpdate": "更新回调订阅",
       "callbackSubscriptionDelete": "删除回调订阅",
       "routeEmergencySwitch": "紧急切流",
       "routeEmergencyRecover": "恢复常规路由",
       "authorizationImport": "导入授权包",
-      "authorizationExport": "导出当前授权包",
-      "authorizationRenew": "续期授权包",
-      "authorizationActivate": "激活授权包",
-      "authorizationRevoke": "撤销授权包",
-      "authorizationRotate": "轮换授权包",
-      "authorizationDisable": "禁用授权包",
       "billStatusUpdate": "更新账单状态",
       "billingReconciliationDiscrepancyDelete": "对账差异删除",
       "tenantRatelimitCommandCreate": "创建限流指令",
       "tenantRatelimitCommandCancel": "取消限流指令",
       "tenantCryptoKeyDelete": "删除租户加密密钥",
       "upstreamOnboarding": "上游接入",
-      "supplierValidateConfig": "校验供应商配置",
       "connectorRun": "运行连接器",
       "connectorPublish": "发布连接器",
       "connectorForcePublish": "强制发布连接器",
-      "connectorRollback": "回滚连接器",
       "connectorImport": "导入连接器",
       "adminForcePasswordReset": "强制管理员改密",
       "adminMfaReset": "重置管理员 MFA",
@@ -2114,209 +1784,6 @@
         "selected": "已选择",
         "choose": "选择文件",
         "change": "重新选择"
-      }
-    },
-    "baseAuthorization": {
-      "page": {
-        "title": "商业授权校验",
-        "subtitle": "导入、激活和撤销平台基础授权文件"
-      },
-      "status": {
-        "unconfigured": {
-          "title": "尚未导入基础授权",
-          "description": "未配置，商业证书能力未启用。"
-        },
-        "imported": {
-          "title": "已导入，待激活",
-          "description": "已落库，尚未进入运行态。"
-        },
-        "active": {
-          "title": "基础授权已激活"
-        },
-        "revoked": {
-          "title": "已撤销",
-          "description": "已失效，不再使用。"
-        },
-        "expired": {
-          "title": "已过期",
-          "description": "已过期，需续期后恢复 CA 能力。"
-        }
-      },
-      "sections": {
-        "status": "当前状态",
-        "page": "基础授权页面",
-        "import": "导入授权文件",
-        "actions": "授权操作",
-        "metadata": "文件元数据"
-      },
-      "labels": {
-        "expiresInDays": "剩余 {count} 天过期",
-        "expiredByDays": "已过期 {count} 天"
-      },
-      "fields": {
-        "packageId": "文件 ID",
-        "packageVersion": "文件版本",
-        "packageFormat": "文件格式",
-        "purpose": "用途",
-        "packageSha256": "SHA-256",
-        "status": "状态",
-        "active": "是否生效",
-        "createdBy": "创建者",
-        "importedBy": "导入者",
-        "createdAt": "创建时间",
-        "importedAt": "导入时间",
-        "activatedAt": "激活时间",
-        "expiresAt": "过期时间",
-        "expiredAt": "失效时间",
-        "secondsToExpiry": "剩余天数",
-        "remainingDays": "剩余天数",
-        "renewable": "可续期",
-        "renewedFromPackageId": "续期来源文件 ID",
-        "supersededByPackageId": "被替换文件 ID",
-        "metadata": "元数据"
-      },
-      "actions": {
-        "refresh": "刷新",
-        "import": "导入",
-        "activate": "激活",
-        "revoke": "撤销",
-        "exportCurrent": "导出",
-        "renew": "续期"
-      },
-      "form": {
-        "packageFile": "授权文件",
-        "noFileSelected": "未选择文件",
-        "passphrase": "授权口令",
-        "passphrasePlaceholder": "请输入与授权文件配套的口令"
-      },
-      "messages": {
-        "selectPackageFile": "请选择授权文件",
-        "enterPassphrase": "请输入授权口令",
-        "noRevocablePackage": "当前没有可撤销的授权文件",
-        "noRenewablePackage": "当前没有可续期的授权",
-        "confirmImportAndActivate": "确定导入并激活基础授权吗？",
-        "confirmRevoke": "确定撤销基础授权吗？依赖 CA 的接口将暂停访问。",
-        "importSuccess": "授权文件导入成功",
-        "activateSuccess": "基础授权已激活",
-        "revokeSuccess": "基础授权已撤销",
-        "confirmRenew": "确定续期基础授权并自动激活吗？",
-        "renewSuccess": "基础授权已续期"
-      },
-      "hints": {
-        "activateWarning": "激活会初始化 CA 运行态并立即影响证书能力。",
-        "revokeWarning": "撤销后依赖 CA 的接口将恢复访问限制。"
-      },
-      "disabledReasons": {
-        "unconfigured": "商业基础授权包未导入，请联系管理员添加授权",
-        "expired": "商业基础授权包已过期，请联系管理员续期",
-        "revoked": "商业基础授权包已撤销，请联系管理员重新导入",
-        "imported": "商业基础授权包已导入但尚未激活",
-        "activeNotRestored": "商业基础授权包已激活但运行态未恢复，请重新激活"
-      }
-    },
-    "rootPackage": {
-      "page": {
-        "title": "高级授权",
-        "subtitle": "导入、激活、撤销和续期租户加密高级授权"
-      },
-      "status": {
-        "unconfigured": {
-          "title": "尚未导入高级授权",
-          "description": "尚未配置高级授权。"
-        },
-        "pending": {
-          "title": "待激活",
-          "description": "已上传，待激活。"
-        },
-        "imported": {
-          "title": "已导入",
-          "description": "已落库，尚未进入运行态。"
-        },
-        "active": {
-          "title": "已激活",
-          "description": "高级授权已生效。"
-        },
-        "expired": {
-          "title": "已过期",
-          "description": "已过期，租户加密已暂停。"
-        },
-        "revoked": {
-          "title": "已撤销",
-          "description": "已失效。"
-        },
-        "deleted": {
-          "title": "已删除",
-          "description": "已删除。"
-        }
-      },
-      "sections": {
-        "status": "当前状态",
-        "page": "高级授权页面",
-        "import": "导入高级授权",
-        "actions": "高级授权操作",
-        "metadata": "文件元数据",
-        "renew": "续期高级授权"
-      },
-      "fields": {
-        "packageId": "授权 ID",
-        "packageVersion": "授权版本",
-        "packageFormat": "授权格式",
-        "purpose": "用途",
-        "packageSha256": "SHA-256",
-        "kdfName": "KDF 算法",
-        "kdfParams": "KDF 参数",
-        "status": "状态",
-        "available": "是否可用",
-        "createdBy": "创建者",
-        "importedBy": "导入者",
-        "revokedBy": "撤销者",
-        "createdAt": "创建时间",
-        "importedAt": "导入时间",
-        "revokedAt": "撤销时间",
-        "expiresAt": "过期时间",
-        "expiredAt": "失效时间",
-        "secondsToExpiry": "剩余天数",
-        "remainingDays": "剩余天数",
-        "renewable": "可续期",
-        "renewedFromPackageId": "续期来源文件 ID",
-        "supersededByPackageId": "被替换文件 ID",
-        "currentKeyVersion": "当前密钥版本",
-        "wrappingKeyId": "主密钥标识",
-        "activeMaterialCount": "有效密钥数",
-        "deprecatedMaterialCount": "已废弃密钥数",
-        "disabledMaterialCount": "已禁用密钥数",
-        "latestEventType": "最近事件类型",
-        "latestEventAt": "最近事件时间"
-      },
-      "actions": {
-        "refresh": "刷新",
-        "exportCurrent": "导出",
-        "disable": "撤销",
-        "import": "导入",
-        "activate": "激活",
-        "renew": "续期"
-      },
-      "form": {
-        "packageFile": "授权文件",
-        "noFileSelected": "未选择文件",
-        "passphrase": "授权口令",
-        "passphrasePlaceholder": "请输入与授权文件配套的口令"
-      },
-      "messages": {
-        "selectPackageFile": "请选择授权文件",
-        "enterPassphrase": "请输入授权口令",
-        "noRenewablePackage": "当前没有可续期的高级授权",
-        "noDisableablePackage": "当前没有可撤销的高级授权",
-        "activateSuccess": "高级授权已激活",
-        "disableSuccess": "高级授权已撤销",
-        "renewSuccess": "高级授权续期成功",
-        "exportSuccess": "高级授权导出成功",
-        "confirmRenew": "确定续期高级授权并自动激活吗？",
-        "confirmDisable": "确定撤销高级授权吗？租户加密密钥将清除。"
-      },
-      "labels": {
-        "expiresInDays": "剩余 {count} 天过期",
-        "expiredByDays": "已过期 {count} 天"
       }
     },
     "list": {
@@ -3754,34 +3221,6 @@
       "enableProductConfirm": "确定启用产品「{name}」吗？",
       "disableProductConfirm": "确定停用产品「{name}」吗？停用后已授权租户将无法调用该产品接口。"
     }
-  },
-  "table": {
-    "form": {
-      "reset": "重置",
-      "submit": "提交"
-    },
-    "searchBar": {
-      "reset": "重置",
-      "search": "查询",
-      "expand": "展开",
-      "collapse": "收起",
-      "searchInputPlaceholder": "请输入",
-      "searchSelectPlaceholder": "请选择"
-    },
-    "selection": "选择",
-    "sizeOptions": {
-      "small": "紧凑",
-      "default": "默认",
-      "large": "宽松"
-    },
-    "column": {
-      "selection": "勾选",
-      "expand": "展开",
-      "index": "序号"
-    },
-    "zebra": "斑马纹",
-    "border": "边框",
-    "headerBackground": "表头背景"
   },
   "upstreamOnboarding": {
     "title": "快速接入",

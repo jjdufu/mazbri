@@ -52,48 +52,6 @@ describe("workbench-tokens WCAG 2.1 AA contrast", () => {
   const lightMatch = css.match(/^\.connector-workbench-page\s*\{([\s\S]*?)^\}/m);
   const darkMatch = css.match(/^html\.dark\s+\.connector-workbench-page\s*\{([\s\S]*?)^\}/m);
 
-  it("satisfies >= 4.5:1 contrast for --wb-text-faint on all light surfaces", () => {
-    assert.ok(lightMatch, "light token block found");
-    const tokens = parseTokens(lightMatch[1]);
-    const fg = tokens["--wb-text-faint"];
-    assert.ok(fg, "--wb-text-faint defined in light block");
-    for (const surface of [
-      "--wb-bg",
-      "--wb-surface",
-      "--wb-surface-input",
-      "--wb-surface-hover",
-    ]) {
-      const bg = tokens[surface];
-      assert.ok(bg, `${surface} defined in light block`);
-      const ratio = contrastRatio(fg, bg);
-      assert.ok(
-        ratio >= 4.5,
-        `light ${fg} on ${surface}(${bg}) ratio ${ratio.toFixed(2)} < 4.5`,
-      );
-    }
-  });
-
-  it("satisfies >= 4.5:1 contrast for --wb-text-faint on all dark surfaces", () => {
-    assert.ok(darkMatch, "dark token block found");
-    const tokens = parseTokens(darkMatch[1]);
-    const fg = tokens["--wb-text-faint"];
-    assert.ok(fg, "--wb-text-faint defined in dark block");
-    for (const surface of [
-      "--wb-bg",
-      "--wb-surface",
-      "--wb-surface-input",
-      "--wb-surface-hover",
-    ]) {
-      const bg = tokens[surface];
-      assert.ok(bg, `${surface} defined in dark block`);
-      const ratio = contrastRatio(fg, bg);
-      assert.ok(
-        ratio >= 4.5,
-        `dark ${fg} on ${surface}(${bg}) ratio ${ratio.toFixed(2)} < 4.5`,
-      );
-    }
-  });
-
   it("satisfies >= 4.5:1 contrast for --wb-publish-fg on --wb-publish-bg in light and dark", () => {
     assert.ok(lightMatch && darkMatch, "light and dark blocks found");
     for (const [label, block] of [

@@ -3,14 +3,10 @@ import { create } from "zustand";
 export type ThemeMode = "auto" | "light" | "dark";
 
 const THEME_STORAGE_KEY = "mazbri-theme";
-const LEGACY_THEME_STORAGE_KEY = "sys-theme";
 
 function normalizeThemeMode(value: unknown): ThemeMode | null {
   if (value === "light" || value === "dark" || value === "auto") {
     return value;
-  }
-  if (value === "system") {
-    return "auto";
   }
   return null;
 }
@@ -43,12 +39,6 @@ function readInitialTheme(): ThemeMode {
     const primary = normalizeThemeMode(localStorage.getItem(THEME_STORAGE_KEY));
     if (primary) {
       return primary;
-    }
-    const legacy = normalizeThemeMode(
-      localStorage.getItem(LEGACY_THEME_STORAGE_KEY),
-    );
-    if (legacy) {
-      return legacy;
     }
   } catch {
     // Fallback to auto theme when storage is restricted.

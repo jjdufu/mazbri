@@ -85,7 +85,6 @@ pub async fn enable(params: EnableParams<'_>) -> axum::response::Response {
     };
     crate::middleware::auth::invalidate_admin_subject_state(redis, user_id).await;
     finish_enabled_session(FinishEnable {
-        pool,
         redis,
         audit,
         claims,
@@ -104,7 +103,6 @@ pub async fn enable(params: EnableParams<'_>) -> axum::response::Response {
 }
 
 struct FinishEnable<'a> {
-    pool: &'a PgPool,
     redis: &'a mazbri_core::redis::RedisClient,
     audit: &'a AuditService,
     claims: &'a crate::middleware::auth::AdminClaims,
@@ -122,16 +120,13 @@ struct FinishEnable<'a> {
 
 async fn finish_enabled_session(params: FinishEnable<'_>) -> axum::response::Response {
     let resigned = match resign_bound_session(
-        params.pool,
         params.claims,
         params.epochs,
         params.jwt_secret,
         params.access_ttl_fallback,
         params.sxp,
         params.issued_at,
-    )
-    .await
-    {
+    ) {
         Ok(resigned) => resigned,
         Err(response) => return *response,
     };

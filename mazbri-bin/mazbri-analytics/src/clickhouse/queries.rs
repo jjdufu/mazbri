@@ -1,8 +1,7 @@
 use crate::error::Result;
 use crate::greptimedb::SanitizationError;
 use crate::greptimedb::{
-    EventTarget, RequestLogAggregationParams, RequestLogQueryParams, validate_numeric_param,
-    validate_uuid_param,
+    EventTarget, RequestLogQueryParams, validate_numeric_param, validate_uuid_param,
 };
 use chrono::{DateTime, Utc};
 use mazbri_core::call_semantics::{SQL_COUNT_FAILURES, SQL_COUNT_SUCCESSES, SQL_IS_FAILURE};
@@ -10,64 +9,6 @@ use mazbri_core::list_query::{BoundCond, BoundValue, escape_like};
 use mazbri_core::num::SaturatingFrom;
 
 const MAX_PARAM_BYTES: usize = 512;
-
-/// Unix 秒 → `ClickHouse` 字面量，时区显式 UTC。
-#[cfg(test)]
-#[must_use]
-pub fn ch_datetime_utc(unix_secs: i64) -> String {
-    format!("toDateTime({unix_secs}, 'UTC')")
-}
-
-/// 解析时间字符串（支持整数/小数秒 Unix 时间戳、RFC3339 及无时区 UTC 字符串）。
-#[must_use]
-pub fn parse_utc_timestamp(s: &str) -> Option<DateTime<Utc>> {
-    let s = s.trim();
-    if s.is_empty() {
-        return None;
-    }
-    if let Ok(ts) = s.parse::<i64>() {
-        return DateTime::from_timestamp(ts, 0);
-    }
-    if let Some((secs_part, frac_part)) = s.split_once('.')
-        && !secs_part.is_empty()
-        && !frac_part.is_empty()
-        && frac_part.len() <= 9
-        && secs_part.bytes().all(|b| b.is_ascii_digit())
-        && frac_part.bytes().all(|b| b.is_ascii_digit())
-        && let Ok(secs) = secs_part.parse::<i64>()
-    {
-        let mut padded = String::with_capacity(9);
-        padded.push_str(frac_part);
-        while padded.len() < 9 {
-            padded.push('0');
-        }
-        if let Ok(nanos) = padded.parse::<u32>() {
-            return DateTime::from_timestamp(secs, nanos);
-        }
-    }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Some(dt.with_timezone(&Utc));
-    }
-    if let Ok(dt) = s.parse::<DateTime<Utc>>() {
-        return Some(dt);
-    }
-    for fmt in [
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%dT%H:%M:%S",
-    ] {
-        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
-            return Some(naive.and_utc());
-        }
-    }
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
-        && let Some(naive) = date.and_hms_opt(0, 0, 0)
-    {
-        return Some(naive.and_utc());
-    }
-    None
-}
 
 fn format_utc_ns(dt: &DateTime<Utc>) -> String {
     dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
@@ -630,101 +571,6 @@ pub fn build_request_stages_sql(trace_ids: &[String], min_s: i64, max_s: i64) ->
 /// 单次阶段查询返回的最大行数。
 pub const MAX_STAGE_ROWS: usize = 2_000;
 
-pub fn build_aggregation_conditions(
-    params: &RequestLogAggregationParams,
-) -> Result<Vec<BoundCond>> {
-    let mut conditions: Vec<BoundCond> = vec![
-        BoundCond::with_binds(
-            "timestamp >= toDateTime64(?, 9, 'UTC')",
-            vec![BoundValue::Str(format_utc_ns(&params.start_time))],
-        ),
-        BoundCond::with_binds(
-            "timestamp < toDateTime64(?, 9, 'UTC')",
-            vec![BoundValue::Str(format_utc_ns(&params.end_time))],
-        ),
-    ];
-    if let Some(ref tenant_id) = params.tenant_id
-        && !tenant_id.trim().is_empty()
-    {
-        let validated = validate_uuid_param(tenant_id.trim())?;
-        conditions.push(BoundCond::with_binds(
-            "tenant_id = ?",
-            vec![BoundValue::Str(validated.to_string())],
-        ));
-    }
-    if let Some(target) = params.event_target {
-        conditions.push(BoundCond::with_binds(
-            "event_target = ?",
-            vec![BoundValue::Str(target.as_str().to_string())],
-        ));
-    }
-    Ok(conditions)
-}
-
-#[must_use]
-pub fn build_aggregation_summary_sql(where_clause: &BoundCond) -> BoundCond {
-    BoundCond {
-        sql: format!(
-            "SELECT toUInt64(count()) AS total, \
-            ifNotFinite(AVG(duration_us), 0) AS avg_duration_us, \
-            ifNotFinite(AVG(upstream_service_time_us), 0) AS avg_upstream_service_time_us, \
-            ifNotFinite(AVG(dependency_wait_us), 0) AS avg_dependency_wait_us, \
-            ifNotFinite(AVG(internal_us), 0) AS avg_internal_us, \
-            ifNotFinite(AVG(post_response_us), 0) AS avg_post_response_us \
-            FROM request_logs FINAL{}",
-            where_clause.sql
-        ),
-        binds: where_clause.binds.clone(),
-    }
-}
-
-#[must_use]
-pub fn build_aggregation_by_route_sql(where_clause: &BoundCond) -> BoundCond {
-    BoundCond {
-        sql: format!(
-            "SELECT route_template AS key, toUInt64(count()) AS cnt \
-            FROM request_logs FINAL{} \
-            GROUP BY route_template ORDER BY cnt DESC LIMIT 50",
-            where_clause.sql
-        ),
-        binds: where_clause.binds.clone(),
-    }
-}
-
-#[must_use]
-pub fn build_aggregation_by_status_sql(where_clause: &BoundCond) -> BoundCond {
-    BoundCond {
-        sql: format!(
-            "SELECT toString(status_code) AS key, toUInt64(count()) AS cnt \
-            FROM request_logs FINAL{} \
-            GROUP BY status_code",
-            where_clause.sql
-        ),
-        binds: where_clause.binds.clone(),
-    }
-}
-
-#[must_use]
-pub fn get_time_bucket_expression(group_by: &str) -> String {
-    match group_by {
-        "hour" => "toStartOfHour(timestamp, 'UTC')".to_string(),
-        _ => "toStartOfDay(timestamp, 'UTC')".to_string(),
-    }
-}
-
-#[must_use]
-pub fn build_aggregation_by_time_sql(time_expr: &str, where_clause: &BoundCond) -> BoundCond {
-    BoundCond {
-        sql: format!(
-            "SELECT toDateTime({time_expr}, 'UTC') AS time, toUInt64(count()) AS count \
-            FROM request_logs FINAL{} \
-            GROUP BY time ORDER BY time",
-            where_clause.sql
-        ),
-        binds: where_clause.binds.clone(),
-    }
-}
-
 /// 窗口跨度超过保留期或起点早于明细保留下界且起止对齐 UTC 整点时，上游历史用量读取 `upstream_agg_1h` 预聚合表。
 #[must_use]
 fn use_upstream_hourly_rollup(
@@ -1137,26 +983,5 @@ mod call_search_sql_tests {
         );
         assert!(build_request_stages_sql(&[], 0, 1).is_err());
         assert!(build_request_stages_sql(&["bad_trace".to_string()], 0, 1).is_err());
-    }
-}
-
-#[cfg(test)]
-mod time_bucket_tests {
-    use super::{ch_datetime_utc, get_time_bucket_expression};
-
-    #[test]
-    fn time_bucket_expression_is_explicit_utc() {
-        assert_eq!(
-            get_time_bucket_expression("hour"),
-            "toStartOfHour(timestamp, 'UTC')"
-        );
-        assert_eq!(
-            get_time_bucket_expression("day"),
-            "toStartOfDay(timestamp, 'UTC')"
-        );
-        assert_eq!(
-            ch_datetime_utc(1_700_000_000),
-            "toDateTime(1700000000, 'UTC')"
-        );
     }
 }

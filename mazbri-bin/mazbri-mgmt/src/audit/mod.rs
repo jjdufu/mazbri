@@ -3,8 +3,7 @@
 //! ## 范围
 //!
 //! 安全审计收录：登录失败、RBAC 拒绝、资金调整、密钥轮换、管理员 CRUD、
-//! 全局外观/平台配置等。**个人 UI 偏好**（`/admin/preferences`，如 `last_path`）
-//! 不入库安全审计，默认 `/audit-logs` 查询也不返回其历史噪音。
+//! 全局外观/平台配置等。个人 UI 偏好（`/admin/preferences`）不入库安全审计。
 
 pub mod actor_header;
 mod config;
@@ -16,12 +15,11 @@ mod service;
 mod settings;
 mod types;
 
-// 记录模型、脱敏与异步写入已抽到公共 crate `mazbri-audit`，保留原模块路径以减少改动面。
 use mazbri_audit::redact;
-pub use mazbri_audit::sink;
 
 pub use config::AuditConfig;
 pub use ip::{TrustedProxies, extract_client_ip, init_trusted_proxies, resolve_client_ip};
+pub use mazbri_audit::sink::{AuditWriterHandle, register_audit_metrics};
 pub use middleware::{apply_audit_layers, audit_middleware};
 pub use redact::mask_unknown_username;
 pub use scope::{
@@ -33,7 +31,6 @@ pub use service::{
     config_center_audit, create_audit_log, tenant_audit, user_audit,
 };
 pub use settings::AuditSettingsCache;
-pub use sink::{AuditWriterHandle, register_audit_metrics};
 pub use types::{
     ActorType, AuditAction, AuditLogQuery, AuditLogRequest, AuditRecord, AuditResourceType,
     AuditStatus,

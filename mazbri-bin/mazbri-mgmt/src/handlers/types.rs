@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 pub const MAX_PAGE_SIZE: u32 = limits::MAX_PAGE_SIZE;
 #[derive(Debug, Deserialize, Clone, TS)]
-#[ts(export_to = "test_common.ts")]
+#[ts(export_to = "list_params.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ListParams {
     #[serde(default = "default_page")]
@@ -96,8 +96,6 @@ impl ApiScope {
 pub struct CreateApiKeyRequest {
     #[ts(as = "Vec<ApiScope>")]
     pub scopes: BoundedVec<ApiScope, { limits::MAX_API_KEY_SCOPES }>,
-    #[ts(type = "number | null")]
-    pub expires_at: Option<i64>,
     #[serde(default)]
     #[ts(type = "number | null")]
     pub expires_days: Option<i64>,
@@ -145,7 +143,7 @@ pub struct RevokeAccessRequest {
 pub struct GrantAccessRequest {
     pub tenant_code: String,
     #[serde(default)]
-    pub config: Option<mazbri_product::service::TenantProductConfig>,
+    pub config: Option<mazbri_product::model::TenantProductConfig>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -389,8 +387,6 @@ pub struct OpsFailuresQuery {
     pub range: OpsRange,
     #[serde(default)]
     pub limit: Option<u32>,
-    #[serde(default)]
-    pub offset: Option<u32>,
     #[serde(default)]
     pub failed_offset: Option<u32>,
     #[serde(default)]

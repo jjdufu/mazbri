@@ -36,12 +36,11 @@ pub async fn get_billing_failures(
     State(state): State<AppState>,
     Query(query): Query<OpsFailuresQuery>,
 ) -> Result<axum::response::Response, BillingError> {
-    let fallback_offset = query.offset.unwrap_or(0);
     let params = BillingFailuresParams {
         range: query.range,
         limit: query.limit.unwrap_or(50),
-        failed_offset: query.failed_offset.unwrap_or(fallback_offset),
-        dlq_offset: query.dlq_offset.unwrap_or(fallback_offset),
+        failed_offset: query.failed_offset.unwrap_or(0),
+        dlq_offset: query.dlq_offset.unwrap_or(0),
         queue: query.queue,
     };
     let result = svc::billing_failures(&state.billing_db, params).await?;
@@ -83,5 +82,11 @@ mod tests {
             "unexpected": 1
         }));
         assert!(unknown.is_err());
+
+        let legacy_offset = serde_json::from_value::<OpsFailuresQuery>(serde_json::json!({
+            "range": "6h",
+            "offset": 10
+        }));
+        assert!(legacy_offset.is_err());
     }
 }

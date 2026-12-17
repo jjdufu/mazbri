@@ -2,7 +2,6 @@ mod billing;
 mod callback;
 mod channel_rate_limit;
 mod cors;
-mod redis;
 mod route_reload;
 mod tarpc;
 mod types;
@@ -13,7 +12,6 @@ pub use channel_rate_limit::{ChannelRateLimitConfig, ChannelRateLimitMode};
 pub use cors::CorsConfig;
 use mazbri_core::TrustedProxyIpExtractor;
 use mazbri_core::config::{ServiceConfig, ValidateConfig};
-pub use redis::RedisConfig;
 pub use route_reload::RouteReloadConfig;
 use serde::Deserialize;
 pub use tarpc::{CircuitBreakerCacheConfig, TarpcConfig};
@@ -126,7 +124,7 @@ pub struct GatewayConfig {
     pub server: GatewayServerConfig,
     pub database: mazbri_core::DatabaseConfig,
     pub services: ServicesConfig,
-    pub redis: RedisConfig,
+    pub redis: mazbri_core::redis::RedisConfig,
     pub auth: AuthConfig,
     #[serde(default)]
     pub cors: CorsConfig,

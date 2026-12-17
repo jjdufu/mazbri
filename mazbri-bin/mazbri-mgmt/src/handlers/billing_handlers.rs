@@ -954,7 +954,7 @@ pub async fn generate_bill_async(
     let period_start = payload.period_start;
     let period_end = payload.period_end;
 
-    if bill_kind == "supplier" || bill_kind == "upstream" {
+    if bill_kind == "upstream" {
         let scope_type = payload
             .upstream_scope_type
             .as_deref()

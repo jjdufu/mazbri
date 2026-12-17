@@ -1,9 +1,9 @@
 //! 认证失效判定：规则命中矩阵与适配器端到端行为。
 
 use super::*;
-use crate::ssrf::SsrfChecker;
 use crate::types::{ExecuteMode, ExecuteOptions, InvokeInput};
 use mazbri_core::channel_egress::ADAPTER_JSONRPC;
+use mazbri_core::net::ssrf::SsrfChecker;
 use mazbri_core::{
     ADAPTER_HTTP_JSON, AuthInvalidationSpec, BodyMatchRule, ChannelEgressSpec, SupplierConfig,
 };

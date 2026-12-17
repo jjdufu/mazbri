@@ -231,10 +231,6 @@ impl HealthMetricsUpdater {
         );
     }
     #[must_use]
-    pub fn spawn_with_token(self, token: CancellationToken) -> tokio::task::JoinHandle<()> {
-        self.with_cancellation_token(token).spawn()
-    }
-    #[must_use]
     pub fn spawn(self) -> tokio::task::JoinHandle<()> {
         let cancel_token = self.cancel_token.clone();
         tokio::spawn(async move {
@@ -479,7 +475,8 @@ mod tests {
     async fn cancellation_token_stops_updater_task_cleanly() {
         let token = CancellationToken::new();
         let handle = HealthMetricsUpdater::new("health-test-cancel-token", None, None, None)
-            .spawn_with_token(token.clone());
+            .with_cancellation_token(token.clone())
+            .spawn();
         tokio::task::yield_now().await;
         token.cancel();
         tokio::time::timeout(Duration::from_secs(2), handle)

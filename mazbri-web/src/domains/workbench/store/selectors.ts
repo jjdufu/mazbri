@@ -229,8 +229,7 @@ export function selectCanWriteWorkbench(_state?: WorkbenchState): boolean {
 }
 
 export function selectIsSuperAdmin(_state?: WorkbenchState): boolean {
-  const info = useAuthStore.getState().info;
-  return Boolean(info.isSuperAdmin || isAdminRole(info.role));
+  return isAdminRole(useAuthStore.getState().info.role);
 }
 
 export function selectActiveEpIdx(

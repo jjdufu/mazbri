@@ -36,37 +36,7 @@ pub struct RequestLogQueryRequest {
     #[serde(default)]
     pub filters: Option<String>,
     #[serde(default)]
-    pub duration_us_gt: Option<u64>,
-    #[serde(default)]
     pub duration_us_gte: Option<u64>,
-    #[serde(default)]
-    pub duration_us_lt: Option<u64>,
-    #[serde(default)]
-    pub duration_us_lte: Option<u64>,
-    #[serde(default)]
-    pub duration_us_eq: Option<u64>,
-    #[serde(default)]
-    pub status_code_gt: Option<u16>,
-    #[serde(default)]
-    pub status_code_gte: Option<u16>,
-    #[serde(default)]
-    pub status_code_lt: Option<u16>,
-    #[serde(default)]
-    pub status_code_lte: Option<u16>,
-    #[serde(default)]
-    pub status_code_neq: Option<u16>,
-    #[serde(default)]
-    pub upstream_service_time_us_gt: Option<u64>,
-    #[serde(default)]
-    pub upstream_service_time_us_gte: Option<u64>,
-    #[serde(default)]
-    pub internal_us_gt: Option<u64>,
-    #[serde(default)]
-    pub internal_us_gte: Option<u64>,
-    #[serde(default)]
-    pub internal_us_lt: Option<u64>,
-    #[serde(default)]
-    pub internal_us_lte: Option<u64>,
     #[serde(default)]
     pub request_id: Option<String>,
     #[serde(default)]
@@ -411,32 +381,21 @@ fn list_query_error(e: mazbri_core::list_query::ListQueryError) -> HandlerError 
     }
 }
 
-/// 解析 `filters` JSON 与扁平数值过滤参数，并校验。
+/// 解析 `filters` JSON 与 `duration_us_gte` 扁平过滤参数，并校验。
 pub(super) fn parse_request_filters(
     req: &RequestLogQueryRequest,
 ) -> Result<Vec<mazbri_core::list_query::ListFilter>, HandlerError> {
     let mut filters = mazbri_core::list_query::parse_filters_json(req.filters.as_deref())
         .map_err(list_query_error)?;
-    filters.extend(mazbri_core::list_query::collect_flat_numeric_filters(
-        &mazbri_core::list_query::FlatNumericFilters {
-            duration_us_gt: req.duration_us_gt,
-            duration_us_gte: req.duration_us_gte,
-            duration_us_lt: req.duration_us_lt,
-            duration_us_lte: req.duration_us_lte,
-            duration_us_eq: req.duration_us_eq,
-            status_code_gt: req.status_code_gt,
-            status_code_gte: req.status_code_gte,
-            status_code_lt: req.status_code_lt,
-            status_code_lte: req.status_code_lte,
-            status_code_neq: req.status_code_neq,
-            upstream_service_time_us_gt: req.upstream_service_time_us_gt,
-            upstream_service_time_us_gte: req.upstream_service_time_us_gte,
-            internal_us_gt: req.internal_us_gt,
-            internal_us_gte: req.internal_us_gte,
-            internal_us_lt: req.internal_us_lt,
-            internal_us_lte: req.internal_us_lte,
-        },
-    ));
+    if let Some(duration_us_gte) = req.duration_us_gte {
+        filters.push(mazbri_core::list_query::ListFilter {
+            field: "duration_us".to_string(),
+            op: mazbri_core::list_query::FilterOp::Gte,
+            value: Some(mazbri_core::list_query::FilterValue::Number(
+                mazbri_core::num::u64_to_f64(duration_us_gte),
+            )),
+        });
+    }
     mazbri_core::list_query::validate_call_monitor_filters(&filters).map_err(list_query_error)?;
     Ok(filters)
 }
@@ -668,5 +627,49 @@ pub async fn query_request_logs(
             )
                 .into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RequestLogQueryRequest, parse_request_filters};
+    use mazbri_core::list_query::{FilterOp, FilterValue};
+
+    #[test]
+    fn parses_filters_json_and_duration_us_gte_only() {
+        let req = RequestLogQueryRequest {
+            filters: Some(r#"[{"field":"status_code","op":"gte","value":500}]"#.to_string()),
+            duration_us_gte: Some(250_000),
+            ..RequestLogQueryRequest::default()
+        };
+        let filters = parse_request_filters(&req).expect("filters should parse");
+        assert_eq!(filters.len(), 2);
+        assert_eq!(filters[0].field, "status_code");
+        assert_eq!(filters[0].op, FilterOp::Gte);
+        assert_eq!(filters[1].field, "duration_us");
+        assert_eq!(filters[1].op, FilterOp::Gte);
+        assert!(matches!(
+            filters[1].value,
+            Some(FilterValue::Number(v)) if (v - 250_000.0).abs() < f64::EPSILON
+        ));
+    }
+
+    #[test]
+    fn rejects_pruned_flat_numeric_query_params() {
+        for raw in [
+            r#"{"duration_us_gt":100}"#,
+            r#"{"duration_us_lte":100}"#,
+            r#"{"status_code_gte":500}"#,
+            r#"{"upstream_service_time_us_gte":100}"#,
+            r#"{"internal_us_gt":100}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<RequestLogQueryRequest>(raw).is_err(),
+                "expected pruned flat param to be rejected: {raw}"
+            );
+        }
+        let ok: RequestLogQueryRequest =
+            serde_json::from_str(r#"{"duration_us_gte":100}"#).expect("duration_us_gte allowed");
+        assert_eq!(ok.duration_us_gte, Some(100));
     }
 }

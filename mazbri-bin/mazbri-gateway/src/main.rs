@@ -2,7 +2,6 @@ mod auth;
 mod balance_cache;
 mod cbpro_client;
 mod cbpro_ext_client;
-mod circuit_breaker;
 mod config;
 mod crypto;
 mod gateway;
@@ -10,13 +9,11 @@ mod health;
 mod http2_upstream_client;
 mod openapi;
 mod ratelimit;
-mod redis_client;
 mod registry_handler;
 mod route_reload;
 mod route_source;
 mod router;
 mod service_health_cache;
-mod startup_metrics;
 mod tarpc_client;
 mod upstream_contract;
 mod warmup;
@@ -25,7 +22,6 @@ use crate::config::GatewayConfig;
 use crate::crypto::register_crypto_metrics;
 use crate::gateway::register_proxy_metrics;
 use crate::ratelimit::register_local_ratelimit_metrics;
-use crate::startup_metrics::{register_gateway_startup_metrics, set_gateway_startup_ready};
 use anyhow::Result;
 use mazbri_core::metrics::set_rpc_ready;
 use mazbri_core::{
@@ -162,7 +158,6 @@ async fn serve_with_graceful_drain(
         state.set_ready(true);
         info!("Service marked as ready");
     }
-    set_gateway_startup_ready(true);
     set_rpc_ready(&service_name, true);
     info!("Server listening on {}", addr);
     let shutdown_timeout = server_config.graceful_shutdown_timeout();
@@ -189,7 +184,6 @@ async fn serve_with_graceful_drain(
                 if let Some(ref state) = admin_state {
                     state.set_ready(false);
                 }
-                set_gateway_startup_ready(false);
                 set_rpc_ready(&service_name, false);
                 info!("Gateway marked not ready; stopping listener accept and draining connections");
                 break;
@@ -329,11 +323,9 @@ fn register_all_metrics() -> Result<()> {
     register_crypto_metrics()?;
     register_proxy_metrics()?;
     register_local_ratelimit_metrics()?;
-    register_gateway_startup_metrics()?;
     crate::route_reload::register_route_reload_metrics()?;
     mazbri_auth::register_auth_metrics()?;
     register_log_writer_metrics()?;
-    set_gateway_startup_ready(false);
     set_rpc_ready("mazbri-gateway", false);
     Ok(())
 }

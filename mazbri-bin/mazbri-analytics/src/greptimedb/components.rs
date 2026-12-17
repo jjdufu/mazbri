@@ -541,7 +541,6 @@ mod tests {
             key: key.into(),
             name: name.into(),
             port: 9000,
-            endpoint: ep.clone(),
             endpoints: vec![ep],
         }
     }

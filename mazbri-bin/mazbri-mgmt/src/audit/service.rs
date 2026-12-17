@@ -1,76 +1,20 @@
 use super::config::AuditConfig;
 use super::scope;
 use super::settings::AuditSettingsCache;
-use super::sink::{
-    AuditSink, AuditStore, AuditWriterHandle, FallbackWriter, PgAuditStore, SinkOptions,
-};
 use super::types::{
     ActorType, AuditAction, AuditLogChanges, AuditLogDetailResponse, AuditLogListResponse,
     AuditLogQuery, AuditLogRequest, AuditLogResponse, AuditRecord, AuditResourceType, AuditStatus,
 };
+use mazbri_audit::sink::{
+    AuditSink, AuditStore, AuditWriterHandle, FallbackWriter, PgAuditStore, SinkOptions,
+};
 use sqlx::{Postgres, QueryBuilder, Row};
 use std::fmt::Write as _;
-use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-/// 读取历史记录时规整 IP（旧数据可能带端口或 `for=` 前缀）。
-fn normalize_client_ip(raw: &str) -> Option<String> {
-    let candidate = raw
-        .split(',')
-        .next()
-        .map_or_default(str::trim)
-        .trim_matches('"');
-    if candidate.is_empty() || candidate.eq_ignore_ascii_case("unknown") {
-        return None;
-    }
-    let candidate = candidate.strip_prefix("for=").map_or(candidate, |rest| {
-        rest.split(';')
-            .next()
-            .map_or_default(str::trim)
-            .trim_matches('"')
-    });
-    let candidate = if candidate.starts_with('[') {
-        candidate
-            .trim_start_matches('[')
-            .split(']')
-            .next()
-            .unwrap_or_default()
-    } else {
-        candidate
-    };
-    if let Ok(ip) = candidate.parse::<IpAddr>() {
-        return Some(ip.to_string());
-    }
-    if let Ok(socket_addr) = candidate.parse::<SocketAddr>() {
-        return Some(socket_addr.ip().to_string());
-    }
-    if let Some((host, port)) = candidate.rsplit_once(':')
-        && !host.contains(':')
-        && port.chars().all(|ch| ch.is_ascii_digit())
-        && let Ok(ip) = host.parse::<IpAddr>()
-    {
-        return Some(ip.to_string());
-    }
-    Some(candidate.to_string())
-}
-fn fallback_ip_from_details(details: &serde_json::Value) -> Option<String> {
-    ["ip_address", "client_ip", "actor_ip"]
-        .iter()
-        .find_map(|key| details.get(key).and_then(serde_json::Value::as_str))
-        .and_then(normalize_client_ip)
-}
-fn resolve_ip_address(ip_address: Option<&str>, details: &serde_json::Value) -> Option<String> {
-    ip_address
-        .and_then(normalize_client_ip)
-        .or_else(|| fallback_ip_from_details(details))
-}
-
 /// 动作 → 中文标签（SQL 搜索与导出共用；前端标签见 `audit-logs/labels.ts`，由测试保证同步）。
-///
-/// 契约：个人 UI 偏好（`PUT /admin/preferences`）不入库安全审计，亦不出现在本表默认动作噪声中；
-/// `user.settings_update` 仅对应 `/settings/user` 显式资料变更。
 pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("admin.login", "管理员登录"),
     ("admin.logout", "管理员登出"),
@@ -147,14 +91,9 @@ pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("tenant.crypto_profile_update", "更新租户加密配置"),
     ("tenant.crypto_key_create", "创建租户加密密钥"),
     ("tenant.crypto_key_rotate", "轮换租户加密密钥"),
-    ("tenant.crypto_export", "导出租户加密数据"),
-    ("tenant.crypto_verify", "校验租户加密密钥"),
     ("password.first_login_change", "首次登录修改密码"),
     ("password.change", "修改密码"),
-    // 仅 /settings/user（语言/邮箱等显式资料）；个人 UI 偏好不再使用此动作。
-    ("user.settings_update", "更新用户资料"),
     ("tenant.ratelimit_update", "更新限流配置"),
-    ("tenant.ratelimit_delete", "删除限流配置"),
     ("tenant.cache_update", "更新缓存配置"),
     ("callback.delivery_retry", "重试回调投递"),
     ("route.emergency_switch", "紧急切流"),
@@ -172,24 +111,15 @@ pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("route_channel_binding.update", "更新路由通道绑定"),
     ("route_channel_binding.delete", "删除路由通道绑定"),
     ("callback.subscription_create", "创建回调订阅"),
-    ("callback.subscription_update", "更新回调订阅"),
     ("callback.subscription_delete", "删除回调订阅"),
     ("authorization.import", "导入授权包"),
-    ("authorization.export", "导出当前授权包"),
-    ("authorization.renew", "续期授权包"),
-    ("authorization.activate", "激活授权包"),
-    ("authorization.revoke", "撤销授权包"),
-    ("authorization.rotate", "轮换授权包"),
-    ("authorization.disable", "禁用授权包"),
     ("tenant.ratelimit_command_create", "创建限流指令"),
     ("tenant.ratelimit_command_cancel", "取消限流指令"),
     ("tenant.crypto_key_delete", "删除租户加密密钥"),
     ("upstream.onboarding", "上游接入"),
-    ("supplier.validate_config", "校验供应商配置"),
     ("connector.run", "运行连接器"),
     ("connector.publish", "发布连接器"),
     ("connector.force_publish", "强制发布连接器"),
-    ("connector.rollback", "回滚连接器"),
     ("connector.import", "导入连接器"),
     ("admin.force_password_reset", "强制管理员改密"),
     ("admin.mfa_reset", "重置管理员 MFA"),
@@ -336,10 +266,7 @@ fn push_audit_keyword_filter(builder: &mut QueryBuilder<Postgres>, keyword: &str
     builder.push(RESOURCE_TYPE_LABEL_SQL.as_str());
     builder.push(" ILIKE ");
     builder.push_bind(pattern.clone());
-    builder
-        .push(
-            " ESCAPE '\\' OR COALESCE(ip_address, details->>'ip_address', details->>'client_ip', details->>'actor_ip') ILIKE ",
-        );
+    builder.push(" ESCAPE '\\' OR ip_address ILIKE ");
     builder.push_bind(pattern.clone());
     builder.push(" ESCAPE '\\' OR ");
     builder.push(CREATED_AT_SEARCH_SQL);
@@ -780,21 +707,12 @@ fn push_audit_where(
         .map_err(|e| sqlx::Error::Protocol(e.message))
 }
 
-/// 从安全审计列表/导出中剔除个人 UI 偏好路径（含历史「更新用户设置」刷屏记录）。
-fn push_exclude_personal_preferences(builder: &mut sqlx::QueryBuilder<sqlx::Postgres>) {
-    builder.push(" AND COALESCE(path, '') NOT LIKE '%/admin/preferences'");
-}
-
 /// 追加显式字段过滤条件。
 fn push_audit_conditions(
     builder: &mut sqlx::QueryBuilder<sqlx::Postgres>,
     query: &AuditLogQuery,
     keyword: Option<&str>,
 ) {
-    // 个人 UI 偏好不属安全审计范围：默认查询/导出排除 path 含 /admin/preferences 的历史噪音。
-    // 治本已在 route_map 将 PUT preferences 改为 Read（成功不落库）；此处清理存量。
-    // 无 include 兼容别名；禁止「先记再前端过滤」当长期方案。
-    push_exclude_personal_preferences(builder);
     if let Some(tid) = query.tenant_id.map(|id| id.to_string()) {
         builder.push(" AND (details->>'tenant_id' = ");
         builder.push_bind(tid.clone());
@@ -860,7 +778,7 @@ fn audit_row_to_response(row: &sqlx::postgres::PgRow) -> AuditLogResponse {
         action: row.get("action"),
         resource_type: row.get("resource_type"),
         resource_id: row.get("resource_id"),
-        ip_address: resolve_ip_address(ip_address.as_deref(), &details),
+        ip_address,
         details,
         user_agent: row.get("user_agent"),
         status: status.unwrap_or_else(|| "success".to_string()),
@@ -900,19 +818,11 @@ mod where_tests {
         assert_eq!(count, export);
         assert!(count.contains("ILIKE"));
         assert!(count.contains("action"));
-        assert!(
-            count.contains("/admin/preferences"),
-            "默认查询须排除个人偏好路径噪音: {count}"
-        );
     }
 
     #[test]
-    fn default_query_excludes_personal_preferences_path() {
+    fn default_query_excludes_self_audit_actions() {
         let sql = where_sql(&AuditLogQuery::default(), "SELECT 1 WHERE 1=1");
-        assert!(
-            sql.contains("NOT LIKE") && sql.contains("/admin/preferences"),
-            "缺少偏好路径排除: {sql}"
-        );
         assert!(
             sql.contains("AND action NOT IN ('audit.list', 'audit.view')"),
             "默认查询应排除审计自查阅记录避免翻页偏移: {sql}"
@@ -1109,8 +1019,8 @@ mod label_tests {
 mod pg_tests {
     use super::AuditService;
     use crate::audit::settings::AuditSettingsCache;
-    use crate::audit::sink::{AuditSink, FallbackWriter, PgAuditStore, SinkOptions};
     use crate::audit::types::{AuditAction, AuditLogQuery, AuditLogRequest, AuditStatus};
+    use mazbri_audit::sink::{AuditSink, FallbackWriter, PgAuditStore, SinkOptions};
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;

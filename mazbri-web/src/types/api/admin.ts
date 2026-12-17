@@ -23,18 +23,10 @@ export interface AdminUser {
   last_login_at?: ISODateString | null;
   password_expiry_warning?: boolean;
   password_expires_in_days?: number;
-  userName?: string;
-  roles?: AdminRole[];
-  buttons?: string[];
-  isSuperAdmin?: boolean;
-  avatar?: string;
 }
 
-export type Admin = AdminUser;
-export type UserInfo = AdminUser;
-
 export interface AdminListResponse {
-  items: Admin[];
+  items: AdminUser[];
   total: number;
   page: number;
   page_size: number;

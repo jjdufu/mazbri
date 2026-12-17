@@ -34,5 +34,5 @@ pub(crate) use common::*;
 pub(crate) use authorization::*;
 pub(crate) use certificates::*;
 
-pub use common::{CertProxyConfig, encode_cert_path_segment};
+pub use common::CertProxyConfig;
 pub use routes::create_cert_proxy_routes;

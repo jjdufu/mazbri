@@ -1,13 +1,15 @@
 use super::{
     ApiError, Arc, CreateDraftRequest, CurlImportRequest, Decimal, DraftDto, Duration, ExecuteMode,
-    ExecuteOptions, HashMap, InvokeInput, OpenApiImportRequest, PgPool, PostmanImportRequest, Row,
-    RunRequest, RuntimeEngine, SupplierConfig, Uuid, build_workbench_spec_with_captures,
-    config_json_for_draft, create_draft, endpoint_by_id, get_draft, mask_config_credentials,
-    mask_endpoints_secrets, parse_workbench_env_with_id, repo, with_gate, workbench_endpoint_key,
+    ExecuteOptions, HashMap, InvokeInput, OpenApiImportRequest, PgPool, PostmanImportRequest,
+    RootMaterialKeyring, Row, RunRequest, RuntimeEngine, SECRET_OWNER_KIND_CHANNEL,
+    SECRET_OWNER_KIND_DRAFT, SECRET_OWNER_KIND_SUPPLIER, SupplierConfig, Uuid,
+    build_workbench_spec_with_captures, create_draft, default_workbench_env, endpoint_by_id,
+    get_draft, mask_config_credentials, mask_endpoints_secrets, parse_workbench_env_with_id, repo,
+    with_gate, workbench_endpoint_key,
 };
 use mazbri_core::{
-    ADAPTER_HTTP_JSON, BodyEncoding, ChannelEgressSpec, parse_channel_config_egress,
-    profile_is_undeclared,
+    ADAPTER_HTTP_JSON, BodyEncoding, ChannelEgressSpec, UpstreamTlsSpec,
+    parse_channel_config_egress,
 };
 
 // ---------- Import ----------
@@ -765,6 +767,7 @@ pub async fn import_openapi(
 /// 供反开工作台使用的渠道行快照。
 #[derive(Debug, Clone)]
 pub(crate) struct LiveChannelRow {
+    pub id: Uuid,
     pub channel_code: String,
     pub name: String,
     pub path_prefix: String,
@@ -785,37 +788,6 @@ pub(crate) fn format_cost_price_decimal(value: Decimal) -> String {
     } else {
         format!("{raw}.00")
     }
-}
-
-/// 规范化供应商线上 `config` 以供工作台反开：
-/// 原样保留加密密钥，且将“仅存有业务密钥仓、未声明任何 HTTP 换票/鉴权类型”的旧配置归一为 `enabled = false, profile = "none"`。
-pub(crate) fn normalize_supplier_config_for_workbench(
-    mut config: serde_json::Value,
-) -> serde_json::Value {
-    if let Some(auth_obj) = config
-        .as_object_mut()
-        .and_then(|o| o.get_mut("auth_flow"))
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        let profile_raw = auth_obj.get("profile").and_then(serde_json::Value::as_str);
-        let token_url = auth_obj
-            .get("token_url")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .trim();
-        let has_creds = auth_obj
-            .get("credentials")
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|m| !m.is_empty());
-        if profile_is_undeclared(profile_raw) && token_url.is_empty() && has_creds {
-            auth_obj.insert("enabled".to_string(), serde_json::Value::Bool(false));
-            auth_obj.insert(
-                "profile".to_string(),
-                serde_json::Value::String("none".to_string()),
-            );
-        }
-    }
-    config
 }
 
 fn sorted_kv_entries_and_map(
@@ -1126,7 +1098,7 @@ async fn load_supplier_channels(
 ) -> Result<Vec<LiveChannelRow>, ApiError> {
     let rows = sqlx::query(
         r"
-        SELECT channel_code, name, path_prefix, cost_price, qps_limit, config
+        SELECT id, channel_code, name, path_prefix, cost_price, qps_limit, config
         FROM channels
         WHERE supplier_id = $1
         ORDER BY channel_code
@@ -1140,6 +1112,7 @@ async fn load_supplier_channels(
     Ok(rows
         .into_iter()
         .map(|r| LiveChannelRow {
+            id: r.get("id"),
             channel_code: r.get("channel_code"),
             name: r.get("name"),
             path_prefix: r.get("path_prefix"),
@@ -1150,12 +1123,24 @@ async fn load_supplier_channels(
         .collect())
 }
 
-async fn build_supplier_endpoints_value(
+fn strip_snapshot_tls_client_keys(endpoints: &mut [serde_json::Value]) {
+    for ep in endpoints {
+        if let Some(tls_obj) = ep
+            .as_object_mut()
+            .and_then(|o| o.get_mut("tls"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            tls_obj.remove("client_key");
+        }
+    }
+}
+
+async fn build_supplier_endpoints_value_from_channels(
     pool: &PgPool,
     supplier_id: Uuid,
     supplier_upstream_url: &str,
+    channels: &[LiveChannelRow],
 ) -> Result<serde_json::Value, ApiError> {
-    let channels = load_supplier_channels(pool, supplier_id).await?;
     let latest_ver = repo::get_latest_version_for_supplier(pool, supplier_id)
         .await
         .map_err(|e| ApiError::internal(format!("latest version: {e}")))?;
@@ -1186,6 +1171,7 @@ async fn build_supplier_endpoints_value(
             .filter(|a| !a.is_empty())
         {
             endpoints.clone_from(snap_arr);
+            strip_snapshot_tls_client_keys(&mut endpoints);
         } else {
             endpoints.push(serde_json::json!({
                 "id": "ep-1",
@@ -1201,6 +1187,21 @@ async fn build_supplier_endpoints_value(
         }
     }
     Ok(serde_json::Value::Array(endpoints))
+}
+
+async fn build_supplier_endpoints_value(
+    pool: &PgPool,
+    supplier_id: Uuid,
+    supplier_upstream_url: &str,
+) -> Result<serde_json::Value, ApiError> {
+    let channels = load_supplier_channels(pool, supplier_id).await?;
+    build_supplier_endpoints_value_from_channels(
+        pool,
+        supplier_id,
+        supplier_upstream_url,
+        &channels,
+    )
+    .await
 }
 
 fn backfill_multipart_default_bodies(endpoints: &mut [serde_json::Value]) {
@@ -1289,13 +1290,12 @@ pub async fn preview_draft_from_supplier(
     let raw_config: serde_json::Value = row.get("config");
     let created_at: chrono::DateTime<chrono::Utc> = row.get("created_at");
     let updated_at: chrono::DateTime<chrono::Utc> = row.get("updated_at");
-    let normalized = normalize_supplier_config_for_workbench(raw_config);
-    let upstream_type = normalized
+    let upstream_type = raw_config
         .get("upstream_type")
         .and_then(|v| v.as_str())
         .unwrap_or("transparent")
         .to_string();
-    let config = mask_config_credentials(normalized);
+    let config = mask_config_credentials(raw_config);
     let endpoints = mask_endpoints_secrets(
         build_supplier_endpoints_value(pool, supplier_id, &upstream_url).await?,
     );
@@ -1309,7 +1309,7 @@ pub async fn preview_draft_from_supplier(
         upstream_url,
         config,
         endpoints,
-        workbench_env: serde_json::json!([]),
+        workbench_env: default_workbench_env(),
         status: "readonly".into(),
         source: "supplier".into(),
         linked_supplier_id: Some(supplier_id),
@@ -1318,6 +1318,22 @@ pub async fn preview_draft_from_supplier(
         updated_at,
         gate: Vec::new(),
     })
+}
+
+fn resolve_write_keyring<'a>(
+    slot: &mut Option<Result<Arc<RootMaterialKeyring>, ApiError>>,
+    cached: &'a mut Option<Arc<RootMaterialKeyring>>,
+) -> Result<&'a RootMaterialKeyring, ApiError> {
+    if cached.is_none() {
+        let kr = slot
+            .take()
+            .transpose()?
+            .ok_or_else(|| ApiError::internal("root material keyring unavailable"))?;
+        *cached = Some(kr);
+    }
+    cached
+        .as_deref()
+        .ok_or_else(|| ApiError::internal("root material keyring unavailable"))
 }
 
 /// # Errors
@@ -1329,33 +1345,22 @@ pub async fn draft_from_supplier(
     force_resync: bool,
     actor: &str,
     is_super_admin: bool,
+    keyring: Result<Arc<RootMaterialKeyring>, ApiError>,
 ) -> Result<DraftDto, ApiError> {
-    let row = sqlx::query(
-        r"
-        SELECT supplier_code, name, upstream_url, config, status
-        FROM suppliers WHERE id = $1
-        ",
-    )
-    .bind(supplier_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| ApiError::internal(format!("get supplier: {e}")))?
-    .ok_or_else(|| ApiError::not_found("supplier".into(), supplier_id.to_string()))?;
-
-    let code: String = row.get("supplier_code");
-    let name: String = row.get("name");
-    let upstream_url: String = row.get("upstream_url");
-    let raw_config: serde_json::Value = row.get("config");
-    let config = normalize_supplier_config_for_workbench(raw_config);
-    let upstream_type = config
+    let row = load_supplier_for_draft(pool, supplier_id).await?;
+    let (code, name, upstream_url, raw_config) = row;
+    let upstream_type = raw_config
         .get("upstream_type")
         .and_then(|v| v.as_str())
         .unwrap_or("transparent")
         .to_string();
-    let endpoints_value = build_supplier_endpoints_value(pool, supplier_id, &upstream_url).await?;
+    let mut channels = load_supplier_channels(pool, supplier_id).await?;
+    let raw_endpoints =
+        build_supplier_endpoints_value_from_channels(pool, supplier_id, &upstream_url, &channels)
+            .await?;
 
     // 真实超管权限守卫：非超管禁止反开含 mTLS 私钥或 insecure_skip_verify 的高特权供应商为可写草稿！
-    if !is_super_admin && super::has_privileged_tls_material(&config, &endpoints_value) {
+    if !is_super_admin && super::has_privileged_tls_material(&raw_config, &raw_endpoints) {
         return Err(ApiError::Forbidden);
     }
 
@@ -1371,58 +1376,136 @@ pub async fn draft_from_supplier(
         return with_gate(pool, existing).await;
     }
 
-    if let Some(existing) = existing_draft {
-        let config_value = config_json_for_draft(&config, Some(&existing.config))?;
-        let endpoints_enc = super::sanitize_and_encrypt_endpoints_tls(
-            &endpoints_value,
-            Some(&existing.endpoints),
-            is_super_admin,
-        )?;
-        let updated = repo::update_draft(
+    let target_draft_id = existing_draft.as_ref().map_or_else(Uuid::now_v7, |d| d.id);
+    let config_for_draft = reseal_live_secrets_for_draft(
+        &raw_config,
+        supplier_id,
+        target_draft_id,
+        &mut channels,
+        keyring,
+    )?;
+    let endpoints_for_draft =
+        build_supplier_endpoints_value_from_channels(pool, supplier_id, &upstream_url, &channels)
+            .await?;
+
+    let description = format!("反开自供应商 {code}");
+    let row = if let Some(existing) = existing_draft {
+        repo::update_draft(
             pool,
             repo::DraftUpdate {
                 id: existing.id,
                 name: Some(&name),
-                description: Some(&format!("反开自供应商 {code}")),
+                description: Some(&description),
                 upstream_type: Some(&upstream_type),
                 upstream_url: Some(&upstream_url),
-                config: Some(&config_value),
-                endpoints: Some(&endpoints_enc),
+                config: Some(&config_for_draft),
+                endpoints: Some(&endpoints_for_draft),
                 workbench_env: None,
                 status: Some("draft"),
             },
         )
         .await
         .map_err(|e| ApiError::internal(format!("resync draft: {e}")))?
-        .ok_or_else(|| ApiError::not_found("draft".into(), existing.id.to_string()))?;
-        return with_gate(pool, updated).await;
-    }
-
-    let draft_code = format!("from-{code}-{}", &Uuid::new_v4().to_string()[..6]);
-    let mut dto = super::draft::create_draft_from_internal_supplier(
-        pool,
-        CreateDraftRequest {
-            draft_code,
-            name,
-            description: Some(format!("反开自供应商 {code}")),
-            upstream_type,
-            upstream_url,
-            config: Some(config),
-            endpoints: Some(endpoints_value),
-            workbench_env: None,
-            source: Some("supplier".into()),
-            claim_run_ids: Vec::new(),
-        },
-        actor,
-        is_super_admin,
-    )
-    .await?;
-
-    repo::set_draft_linked_supplier(pool, dto.id, supplier_id, "draft")
+        .ok_or_else(|| ApiError::not_found("draft".into(), existing.id.to_string()))?
+    } else {
+        let draft_code = format!("from-{code}-{}", &Uuid::new_v4().to_string()[..6]);
+        let workbench_env = default_workbench_env();
+        repo::insert_draft(
+            pool,
+            repo::NewDraft {
+                id: target_draft_id,
+                draft_code: &draft_code,
+                name: &name,
+                description: Some(&description),
+                upstream_type: &upstream_type,
+                upstream_url: &upstream_url,
+                config: &config_for_draft,
+                endpoints: &endpoints_for_draft,
+                workbench_env: &workbench_env,
+                source: "supplier",
+                linked_supplier_id: Some(supplier_id),
+                created_by: Some(actor),
+            },
+        )
         .await
-        .map_err(|e| ApiError::internal(format!("link supplier: {e}")))?;
-    dto.linked_supplier_id = Some(supplier_id);
-    Ok(dto)
+        .map_err(|e| ApiError::internal(format!("create draft from supplier: {e}")))?
+    };
+
+    with_gate(pool, row).await
+}
+
+async fn load_supplier_for_draft(
+    pool: &PgPool,
+    supplier_id: Uuid,
+) -> Result<(String, String, String, serde_json::Value), ApiError> {
+    let row = sqlx::query(
+        r"
+        SELECT supplier_code, name, upstream_url, config
+        FROM suppliers WHERE id = $1
+        ",
+    )
+    .bind(supplier_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::internal(format!("get supplier: {e}")))?
+    .ok_or_else(|| ApiError::not_found("supplier".into(), supplier_id.to_string()))?;
+    Ok((
+        row.get("supplier_code"),
+        row.get("name"),
+        row.get("upstream_url"),
+        row.get("config"),
+    ))
+}
+
+fn reseal_live_secrets_for_draft(
+    raw_config: &serde_json::Value,
+    supplier_id: Uuid,
+    target_draft_id: Uuid,
+    channels: &mut [LiveChannelRow],
+    keyring: Result<Arc<RootMaterialKeyring>, ApiError>,
+) -> Result<serde_json::Value, ApiError> {
+    let draft_owner_id = target_draft_id.to_string();
+    let supplier_owner_id = supplier_id.to_string();
+    let mut keyring_slot = Some(keyring);
+    let mut resolved_keyring: Option<Arc<RootMaterialKeyring>> = None;
+
+    let mut sup_cfg = SupplierConfig::parse_for_draft_write(raw_config)
+        .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?
+        .normalize_disabled_sections();
+    if sup_cfg.has_non_empty_secrets() {
+        let kr = resolve_write_keyring(&mut keyring_slot, &mut resolved_keyring)?;
+        sup_cfg = sup_cfg
+            .decrypt_credentials_for_runtime(kr, SECRET_OWNER_KIND_SUPPLIER, &supplier_owner_id)
+            .map_err(|e| ApiError::internal(format!("decrypt supplier credentials: {e}")))?
+            .encrypt_credentials_for_storage(kr, SECRET_OWNER_KIND_DRAFT, &draft_owner_id)
+            .map_err(|e| ApiError::internal(format!("encrypt draft credentials: {e}")))?;
+    }
+    let config_for_draft = sup_cfg
+        .to_json_value()
+        .map_err(|e| ApiError::validation(e.to_string()))?;
+
+    for ch in channels {
+        if let Ok(mut spec) = parse_channel_config_egress(&ch.config) {
+            spec.tls = spec.tls.take().and_then(UpstreamTlsSpec::normalized);
+            if spec
+                .tls
+                .as_ref()
+                .and_then(|t| t.client_key.as_deref())
+                .is_some_and(|k| !k.trim().is_empty())
+            {
+                let kr = resolve_write_keyring(&mut keyring_slot, &mut resolved_keyring)?;
+                spec = spec
+                    .decrypt_secrets_for_runtime(kr, SECRET_OWNER_KIND_CHANNEL, &ch.id.to_string())
+                    .map_err(|e| ApiError::internal(format!("decrypt channel tls key: {e}")))?
+                    .encrypt_secrets_for_storage(kr, SECRET_OWNER_KIND_DRAFT, &draft_owner_id)
+                    .map_err(|e| {
+                        ApiError::internal(format!("encrypt draft endpoint tls key: {e}"))
+                    })?;
+                ch.config = super::channel_config_with_egress(&ch.config, &spec)?;
+            }
+        }
+    }
+    Ok(config_for_draft)
 }
 
 fn extract_enabled_kv_items(
@@ -1695,7 +1778,7 @@ pub async fn transform_preview(
     let resolved = super::resolve_run_row(pool, id, &req, is_super_admin).await?;
     let row = &resolved.row;
 
-    let mut cfg = SupplierConfig::parse_and_validate(&row.config)
+    let cfg = SupplierConfig::parse_and_validate(&row.config)
         .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?;
 
     let env = parse_workbench_env_with_id(&row.workbench_env, req.env_id.as_deref());
@@ -1747,15 +1830,9 @@ pub async fn transform_preview(
         final_token_urls: &final_token_urls,
     })?;
 
-    cfg = cfg
-        .decrypt_credentials_for_runtime()
-        .map_err(|e| ApiError::internal(format!("decrypt: {e}")))?;
     let payload = built.payload.clone();
     let endpoint_key = ep.and_then(|e| workbench_endpoint_key(e, req.endpoint_id.as_deref()));
-    let spec = built
-        .spec
-        .decrypt_secrets_for_runtime()
-        .map_err(|e| ApiError::internal(format!("decrypt egress: {e}")))?;
+    let (cfg, spec) = super::common::decrypt_draft_runtime_secrets(cfg, built.spec, row.id)?;
 
     let mut credentials = HashMap::new();
     if let Some(ref auth) = cfg.auth_flow {
@@ -1801,6 +1878,7 @@ mod tests {
 
     fn sample_sm4_live_channel() -> LiveChannelRow {
         LiveChannelRow {
+            id: Uuid::now_v7(),
             channel_code: "UPUPT-ENV-SC-SM4-DEFAULT".to_string(),
             name: "国密SM4信封通道".to_string(),
             path_prefix: "/".to_string(),
@@ -1874,22 +1952,16 @@ mod tests {
         let raw_supplier_cfg = serde_json::json!({
             "upstream_type": "transparent",
             "auth_flow": {
-                "enabled": true,
+                "enabled": false,
+                "profile": "none",
                 "credentials": {
-                    "crypto_data_key": "enc:v2:aes-256-gcm:demo1",
-                    "crypto_mac_key": "enc:v2:aes-256-gcm:demo2"
+                    "crypto_data_key": "enc:v3:1:aes-256-gcm:demo1",
+                    "crypto_mac_key": "enc:v3:1:aes-256-gcm:demo2"
                 }
             }
         });
-        let normalized_cfg = normalize_supplier_config_for_workbench(raw_supplier_cfg);
-        assert_eq!(normalized_cfg["auth_flow"]["enabled"], false);
-        assert_eq!(normalized_cfg["auth_flow"]["profile"], "none");
-        assert_eq!(
-            normalized_cfg["auth_flow"]["credentials"]["crypto_data_key"],
-            "enc:v2:aes-256-gcm:demo1"
-        );
-
-        let parsed_cfg = SupplierConfig::parse_and_validate(&normalized_cfg).expect("valid config");
+        let parsed_cfg =
+            SupplierConfig::parse_and_validate(&raw_supplier_cfg).expect("valid config");
         let rebuilt = super::super::build_workbench_spec(
             ep,
             &HashMap::new(),
@@ -2009,6 +2081,7 @@ mod tests {
     #[test]
     fn reverse_opened_multipart_preserves_snapshot_or_builds_skeleton() {
         let row = LiveChannelRow {
+            id: Uuid::now_v7(),
             channel_code: "XT-IMAGE-COMPARE".into(),
             name: "星图图像相似度比对".into(),
             path_prefix: "/v1/xt/image/compare".into(),

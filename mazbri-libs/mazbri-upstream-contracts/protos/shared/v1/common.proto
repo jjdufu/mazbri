@@ -2,15 +2,6 @@ syntax = "proto3";
 
 package mazbri.upstream.shared.v1;
 
-message HttpHeader {
-  string name = 1;
-  string value = 2;
-}
-
-message HttpHeaders {
-  repeated HttpHeader items = 1;
-}
-
 message TraceContext {
   string request_id = 1;
   string trace_id = 2;

@@ -1,7 +1,6 @@
 use crate::gateway::ProxyError;
 use crate::gateway::validation::GatewayRequest;
 use crate::gateway::validation::GatewayRequestPayload;
-use crate::redis_client::RedisClient;
 use chrono::Utc;
 use mazbri_core::crypto::supplier_secrets::{RootMaterialKeyring, install_root_material_keyring};
 use mazbri_core::crypto::tenant_key::{
@@ -17,6 +16,7 @@ use mazbri_core::crypto::{
     parse_algorithm_id,
 };
 use mazbri_core::metrics::{MetricsBuilder, REGISTRY, register_collector_once};
+use mazbri_core::redis::RedisClient;
 use prometheus::{CounterVec, HistogramOpts, HistogramVec};
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -471,7 +471,7 @@ impl TenantCryptoState {
 
     /// 解密回调订阅密钥（`enc:v3:` 绑定 AAD `("callback_subscription", subscription_id, "secret_key")`）。
     ///
-    /// - 过渡期兼容未带 `enc:` 前缀的存量明文行；
+    /// - 仅接受 `enc:v3:` 密文格式；未加密明文或旧格式均返回 [`mazbri_callback::SecretResolveError::Permanent`]；
     /// - 遇冷启动根密钥环为空或未知 `key_version` 自动触发 `refresh_root_material_cache()` 拉取；
     /// - 证书中心暂不可达等瞬态拉取报错返回 [`mazbri_callback::SecretResolveError::Transient`]，
     ///   由 `CallbackWorker` 转入指数退避重试，严禁 0 次重试永久判死。
@@ -492,16 +492,9 @@ impl TenantCryptoState {
         };
 
         if !is_encrypted_secret(stored_secret) {
-            if stored_secret
-                .as_bytes()
-                .get(..4)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"enc:"))
-            {
-                return Err(SecretResolveError::Permanent(
-                    "unsupported legacy callback secret format".to_string(),
-                ));
-            }
-            return Ok(stored_secret.to_string());
+            return Err(SecretResolveError::Permanent(
+                "callback secret must be encrypted with enc:v3 format".to_string(),
+            ));
         }
 
         let rest = &stored_secret[ENCRYPTED_PREFIX.len()..];
@@ -1535,7 +1528,9 @@ mod transport_profile_tests {
     };
     use crate::gateway::ProxyError;
     use mazbri_core::crypto::transport::{
-        EnvelopeDirection, SealEnvelopeParams, TransportCryptoError, open_envelope, seal_envelope,
+        EnvelopeDirection, OpenEnvelopeWithKeysParams, SealEnvelopeWithKeysParams,
+        TransportCryptoError, TransportKeyMaterial, open_envelope_with_keys,
+        seal_envelope_with_keys,
     };
     use mazbri_core::crypto::{
         AlgorithmId, AlgorithmRegistry, CryptoError, SUITE_AES_256_GCM, TransportMode,
@@ -1585,40 +1580,57 @@ mod transport_profile_tests {
         let transport = db_profile.transport_profile().expect("transport");
         transport.validate(registry).expect("validate");
         let key = [11u8; 32];
+        let tenant_id = "11111111-1111-1111-1111-111111111111";
+        let keys = TransportKeyMaterial::derive(&key, tenant_id).expect("derive keys");
+        let c2g_enc = keys
+            .enc_key(EnvelopeDirection::ClientToGateway, AlgorithmId::Aes256Gcm)
+            .expect("c2g enc key");
+        let g2c_enc = keys
+            .enc_key(EnvelopeDirection::GatewayToClient, AlgorithmId::Aes256Gcm)
+            .expect("g2c enc key");
         let plaintext = br#"{"ok":true}"#;
-        let sealed = seal_envelope(SealEnvelopeParams {
+        let sealed = seal_envelope_with_keys(SealEnvelopeWithKeysParams {
             profile: &transport,
+            data_alg: AlgorithmId::Aes256Gcm,
+            mac_alg: None,
             registry,
-            master_key: &key,
+            enc_key: c2g_enc,
+            mac_key: None,
             direction: EnvelopeDirection::ClientToGateway,
-            tenant_id: "11111111-1111-1111-1111-111111111111",
+            tenant_id,
             http_path: "/api/v1/gateway",
             plaintext,
             timestamp: 1_710_000_000,
         })
         .expect("seal");
         assert_eq!(sealed.data_alg, "aes-256-gcm");
-        let opened = open_envelope(
-            &transport,
+        let opened = open_envelope_with_keys(OpenEnvelopeWithKeysParams {
+            profile: &transport,
+            data_alg: AlgorithmId::Aes256Gcm,
+            mac_alg: None,
             registry,
-            &key,
-            EnvelopeDirection::ClientToGateway,
-            "11111111-1111-1111-1111-111111111111",
-            "/api/v1/gateway",
-            &sealed,
-        )
+            enc_key: c2g_enc,
+            mac_key: None,
+            direction: EnvelopeDirection::ClientToGateway,
+            tenant_id,
+            http_path: "/api/v1/gateway",
+            envelope: &sealed,
+        })
         .expect("open");
         assert_eq!(opened, plaintext);
         assert!(
-            open_envelope(
-                &transport,
+            open_envelope_with_keys(OpenEnvelopeWithKeysParams {
+                profile: &transport,
+                data_alg: AlgorithmId::Aes256Gcm,
+                mac_alg: None,
                 registry,
-                &key,
-                EnvelopeDirection::GatewayToClient,
-                "11111111-1111-1111-1111-111111111111",
-                "/api/v1/gateway",
-                &sealed,
-            )
+                enc_key: g2c_enc,
+                mac_key: None,
+                direction: EnvelopeDirection::GatewayToClient,
+                tenant_id,
+                http_path: "/api/v1/gateway",
+                envelope: &sealed,
+            })
             .is_err()
         );
     }
@@ -1685,7 +1697,7 @@ mod transport_profile_tests {
 
     #[tokio::test]
     async fn evict_stale_crypto_caches_evicts_absent_plaintext_and_encrypted_tenants() {
-        let redis = crate::redis_client::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let redis = mazbri_core::redis::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
         let kr = mazbri_core::crypto::supplier_secrets::RootMaterialKeyring::from_raw_keys(
             Some("v1".into()),
             true,
@@ -1762,7 +1774,7 @@ mod transport_profile_tests {
 
     #[tokio::test]
     async fn key_inflight_coalesces_waiters_and_cleans_up_on_drop() {
-        let redis = crate::redis_client::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let redis = mazbri_core::redis::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
         let kr = mazbri_core::crypto::supplier_secrets::RootMaterialKeyring::from_raw_keys(
             Some("v1".into()),
             true,
@@ -1814,7 +1826,7 @@ mod transport_profile_tests {
             RootMaterialKeyring, encrypt_secret_with_alg_and_aad,
         };
 
-        let redis = crate::redis_client::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let redis = mazbri_core::redis::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
         let kr_v1 = RootMaterialKeyring::from_raw_keys(
             Some("v1".into()),
             true,
@@ -1858,12 +1870,12 @@ mod transport_profile_tests {
             .expect_err("wrong subscription_id must fail AAD");
         assert!(matches!(wrong_aad, SecretResolveError::Permanent(_)));
 
-        // Plaintext transitional row passes through.
-        let plain = state
+        // Unencrypted plaintext secret is rejected cleanly (enc:v3 mandatory).
+        let plain_err = state
             .decrypt_callback_secret(sub_id, "legacy-plain-secret")
             .await
-            .expect("plaintext pass-through");
-        assert_eq!(plain, "legacy-plain-secret");
+            .expect_err("plaintext callback secret must be rejected");
+        assert!(matches!(plain_err, SecretResolveError::Permanent(_)));
 
         // Unknown key_version triggers refresh; unreachable cert-service yields Transient (retriable), NOT Permanent.
         let encrypted_v2 = encrypt_secret_with_alg_and_aad(
@@ -1918,7 +1930,7 @@ mod transport_profile_tests {
         ));
 
         // Verify encrypt_response_bytes reuses passed CachedTenantKeyMaterial without touching key_cache/DB.
-        let redis = crate::redis_client::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let redis = mazbri_core::redis::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
         let kr = mazbri_core::crypto::supplier_secrets::RootMaterialKeyring::from_raw_keys(
             Some("v1".into()),
             true,
@@ -1945,15 +1957,23 @@ mod transport_profile_tests {
             .await
             .expect("encrypt reusing in-request key material");
         let transport = cached_profile.raw.transport_profile().unwrap();
-        let opened = open_envelope(
-            &transport,
-            AlgorithmRegistry::global(),
-            &raw_key,
-            EnvelopeDirection::GatewayToClient,
-            &cached_profile.tenant_id_str,
-            "/api/v1/gateway",
-            &sealed,
-        )
+        let keys = TransportKeyMaterial::derive(&raw_key, &cached_profile.tenant_id_str)
+            .expect("derive keys");
+        let g2c_enc = keys
+            .enc_key(EnvelopeDirection::GatewayToClient, AlgorithmId::Aes256Gcm)
+            .expect("g2c enc key");
+        let opened = open_envelope_with_keys(OpenEnvelopeWithKeysParams {
+            profile: &transport,
+            data_alg: AlgorithmId::Aes256Gcm,
+            mac_alg: None,
+            registry: AlgorithmRegistry::global(),
+            enc_key: g2c_enc,
+            mac_key: None,
+            direction: EnvelopeDirection::GatewayToClient,
+            tenant_id: &cached_profile.tenant_id_str,
+            http_path: "/api/v1/gateway",
+            envelope: &sealed,
+        })
         .expect("decrypt sealed response");
         assert_eq!(opened, br#"{"reused":true}"#);
     }

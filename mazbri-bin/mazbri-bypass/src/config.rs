@@ -14,7 +14,7 @@ pub struct BypassServiceConfig {
     pub admin: mazbri_admin::AdminConfig,
     /// `[ssrf]` 出站 SSRF 策略；缺省即 `allow_private_network = false`。
     #[serde(default)]
-    pub ssrf: mazbri_upstream_runtime::SsrfConfig,
+    pub ssrf: mazbri_core::net::ssrf::SsrfConfig,
     /// `[mgmt_probe]`：mgmt 工作台试调隔离 HTTP 口（与 8888 mTLS 数据面分离）。
     #[serde(default)]
     pub mgmt_probe: MgmtProbeConfig,

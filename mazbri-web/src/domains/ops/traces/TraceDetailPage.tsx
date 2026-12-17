@@ -231,7 +231,6 @@ export function TraceDetailPage() {
 
     const tracePromise: Promise<TraceDetail | null> = fetchTrace(
       traceId,
-      startHint,
       ctrl.signal,
     )
       .then((res) => {

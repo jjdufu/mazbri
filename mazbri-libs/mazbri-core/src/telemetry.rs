@@ -496,15 +496,6 @@ impl LogRoute {
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub fn init_tracing_with_service(
-    config: &crate::config::TracingConfig,
-    service_name: &str,
-) -> Result<LogGuard> {
-    init_tracing_with_routes(config, service_name, &[])
-}
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub fn init_tracing_with_routes(
     config: &crate::config::TracingConfig,
     service_name: &str,
@@ -571,12 +562,9 @@ pub fn init_tracing_with_routes(
     })
 }
 fn resolve_log_instance_id() -> Option<String> {
-    resolve_log_instance_id_with(|key| std::env::var(key).ok(), Some(std::process::id()))
+    resolve_log_instance_id_with(|key| std::env::var(key).ok())
 }
-fn resolve_log_instance_id_with(
-    env_lookup: impl Fn(&str) -> Option<String>,
-    _pid: Option<u32>,
-) -> Option<String> {
+fn resolve_log_instance_id_with(env_lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
     [
         env_lookup(LOG_INSTANCE_ENV),
         env_lookup(POD_NAME_ENV),

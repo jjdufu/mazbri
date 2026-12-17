@@ -69,7 +69,7 @@ async fn main() -> Result<()> {
         let serve = server::serve_with_config(
             addr,
             db,
-            Some(runtime.ctx.tls_acceptor.clone()),
+            runtime.ctx.tls_acceptor.clone(),
             audit_enabled,
             audit_sink,
             runtime.ctx.config.server.max_connections,

@@ -12,7 +12,6 @@ import type {
   StageResult,
   UpstreamTlsSpec,
   WorkbenchEnvEntry,
-  WorkbenchEnvValue,
   WorkbenchMultiEnvDoc,
 } from "@/api/upstream-connectors";
 
@@ -179,13 +178,6 @@ export function kvToEntries(rows: KvRow[]): KvRow[] {
   return rows.map(normalizeKvRow);
 }
 
-/** Load workbench_env: array of KvRow (incl. []) or v2 multi-env global rows. */
-export function workbenchEnvToKv(value?: WorkbenchEnvValue | null): KvRow[] {
-  if (!value) return [];
-  if (Array.isArray(value)) return entriesToKv(value);
-  return entriesToKv(value.global || []);
-}
-
 export type WorkbenchNamedEnvState = {
   id: string;
   name: string;
@@ -217,17 +209,10 @@ export function createNamedEnv(
 }
 
 export function normalizeWorkbenchEnvDoc(
-  raw?: WorkbenchEnvValue | Record<string, unknown> | null,
+  raw?: WorkbenchMultiEnvDoc | Record<string, unknown> | null,
 ): WorkbenchEnvState {
-  if (!raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { activeEnvId: null, globalRows: [], environments: [] };
-  }
-  if (Array.isArray(raw)) {
-    return {
-      activeEnvId: null,
-      globalRows: entriesToKv(raw),
-      environments: [],
-    };
   }
   const obj = raw as Record<string, unknown>;
   const globalRows = Array.isArray(obj.global)
@@ -321,11 +306,8 @@ export function importWorkbenchEnvJson(
   prev?: WorkbenchEnvState,
 ): WorkbenchEnvState {
   const parsed: unknown = JSON.parse(rawText);
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Invalid environment JSON");
-  }
-  if (Array.isArray(parsed)) {
-    return normalizeWorkbenchEnvDoc(parsed as WorkbenchEnvEntry[]);
   }
   const obj = parsed as Record<string, unknown>;
   if (Array.isArray(obj.environments) || Array.isArray(obj.global)) {

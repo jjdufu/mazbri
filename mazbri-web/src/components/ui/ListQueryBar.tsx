@@ -50,7 +50,7 @@ import { DataTableLiveContext } from "./tableSort";
 
 const LIVE_COMMIT_MS = 380;
 
-export interface StructuredFilterBarProps {
+export interface ListQueryBarProps {
   q: string;
   onQChange: (next: string) => void;
   filters: readonly ListFilter[];
@@ -86,7 +86,7 @@ function SuggestKindIcon({ kind }: { kind: SuggestKind }) {
   }
 }
 
-export function StructuredFilterBar({
+export function ListQueryBar({
   q,
   onQChange,
   filters,
@@ -98,7 +98,7 @@ export function StructuredFilterBar({
   className,
   liveCommit = true,
   onDropdownOpenChange,
-}: StructuredFilterBarProps) {
+}: ListQueryBarProps) {
   const { t } = useT();
   const liveTable = useContext(DataTableLiveContext);
   const effectiveRows = data ?? liveTable?.data;
@@ -913,5 +913,3 @@ export function StructuredFilterBar({
     </div>
   );
 }
-
-export const ListQueryBar = StructuredFilterBar;

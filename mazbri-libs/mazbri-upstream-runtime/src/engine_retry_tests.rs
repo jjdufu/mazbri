@@ -12,9 +12,10 @@ use mazbri_core::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use mazbri_core::net::ssrf::SsrfChecker;
+
 use crate::{
     ExecuteMode, ExecuteOptions, InvokeInput, InvokeResult, RuntimeEngine, RuntimeOptions,
-    SsrfChecker,
 };
 
 /// 模拟上游：换票接口第 n 次签发 `T{n}`；业务接口只接受编号 ≥ `valid_from` 的令牌。

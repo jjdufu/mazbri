@@ -16,7 +16,6 @@ pub use charge_publisher::{
     ChargeReceiptSource, DirectChargeReceiptInput,
 };
 pub use error::{BillingError, BillingResult as Result};
-use mazbri_auth as _;
 use mazbri_core::CoreError;
 pub use metrics::{DeductionRecorder, register_billing_metrics};
 pub use pipeline_health::{PipelineHealthConfig, PipelineHealthJob};
@@ -30,7 +29,7 @@ pub use service::{
     AccountBalance, BillInfo, BillingMiddlewareState, BillingService, BillingServiceConfig,
     UsageOutboxEvent,
 };
-pub use types::{AdjustmentDirection, IntoAdjustmentDirection, QueueConfig};
+pub use types::{AdjustmentDirection, QueueConfig};
 pub use usage_events::{
     UsageEventConsumer, UsageEventProducer, UsageEventProducerHandles, UsageEventsConfig,
 };

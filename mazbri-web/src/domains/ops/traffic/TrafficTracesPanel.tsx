@@ -17,6 +17,7 @@ import {
   Button,
   CopyableText,
   DataTablePage,
+  ListQueryBar,
   type DataTableColumn,
 } from "@/components/ui";
 import { fetchTraceServices, searchTraces } from "@/api/traces";
@@ -29,7 +30,6 @@ import { HttpError } from "@/utils/http/error";
 import { resolveRange, type TimeRangeValue } from "@/utils/ops/time-range";
 import { buildTraceRoute } from "@/utils/ops/trace-link";
 import { showErrorToast } from "@/utils/ui/message-guard";
-import { StructuredFilterBar } from "../shared/StructuredFilterBar";
 import { toLocationHref } from "../shared/opsHelpers";
 
 const MAX_SEARCH_SECONDS = 3 * 86400;
@@ -606,7 +606,7 @@ export function TrafficTracesPanel({
         }}
         filters={
           <div className="flex flex-wrap items-center gap-2">
-            <StructuredFilterBar
+            <ListQueryBar
               q={keyword}
               onQChange={setKeyword}
               filters={listFilters}

@@ -204,6 +204,10 @@ mod tests {
             attempt_order: 1,
             tenant_code: String::new(),
             channel_code: String::new(),
+            supplier_secret_owner_kind: mazbri_core::SECRET_OWNER_KIND_SUPPLIER.into(),
+            supplier_secret_owner_id: "s".into(),
+            egress_secret_owner_kind: mazbri_core::SECRET_OWNER_KIND_CHANNEL.into(),
+            egress_secret_owner_id: "CH-1".into(),
         }
     }
 

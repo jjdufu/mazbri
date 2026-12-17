@@ -6,59 +6,32 @@ macro_rules! run_tarpc_server {
     ) => {{
         let addr: std::net::SocketAddr = $addr;
         let service = $service;
-        let tls_acceptor: Option<mazbri_tls::TlsAcceptor> = $tls_acceptor;
+        let tls_acceptor: mazbri_tls::TlsAcceptor = $tls_acceptor;
         let max_connections: u32 = $max_connections;
         let shutdown_token: $crate::CancellationToken = $shutdown_token;
         async move {
             use futures::prelude::*;
             let semaphore =
                 std::sync::Arc::new(tokio::sync::Semaphore::new(max_connections as usize));
-            if let Some(acceptor) = tls_acceptor {
-                tracing::info!(
-                    "tarpc server listening on {} (TLS, max connections: {})",
-                    addr,
-                    max_connections
-                );
-                let serve_fn = $serve_closure;
-                let listener = mazbri_tls::TlsTarpcListener::bind(addr, acceptor).map_err(|e| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        format!("Failed to bind tarpc TLS server on {}: {}", addr, e),
-                    )
-                })?;
-                $crate::_serve_tarpc_listener!(
-                    listener.listen(tarpc::tokio_serde::formats::Bincode::default),
-                    service,
-                    semaphore,
-                    serve_fn,
-                    shutdown_token
-                );
-            } else {
-                tracing::info!(
-                    "tarpc server listening on {} (plain TCP, max connections: {})",
-                    addr,
-                    max_connections
-                );
-                let serve_fn = $serve_closure;
-                let stream = tarpc::serde_transport::tcp::listen(
-                    addr,
-                    tarpc::tokio_serde::formats::Bincode::default,
+            tracing::info!(
+                "tarpc server listening on {} (TLS, max connections: {})",
+                addr,
+                max_connections
+            );
+            let serve_fn = $serve_closure;
+            let listener = mazbri_tls::TlsTarpcListener::bind(addr, tls_acceptor).map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::AddrInUse,
+                    format!("Failed to bind tarpc TLS server on {}: {}", addr, e),
                 )
-                .await
-                .map_err(|e| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        format!("Failed to bind tarpc TCP server on {}: {}", addr, e),
-                    )
-                })?;
-                $crate::_serve_tarpc_listener!(
-                    stream,
-                    service,
-                    semaphore,
-                    serve_fn,
-                    shutdown_token
-                );
-            }
+            })?;
+            $crate::_serve_tarpc_listener!(
+                listener.listen(tarpc::tokio_serde::formats::Bincode::default),
+                service,
+                semaphore,
+                serve_fn,
+                shutdown_token
+            );
             Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
         }
     }};

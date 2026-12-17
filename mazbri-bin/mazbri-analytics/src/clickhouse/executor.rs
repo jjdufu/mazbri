@@ -1,47 +1,16 @@
 use super::client::ClickHouseClient;
 use super::queries::{
-    build_aggregation_by_route_sql, build_aggregation_by_status_sql, build_aggregation_by_time_sql,
-    build_aggregation_conditions, build_aggregation_summary_sql, build_request_log_conditions,
-    build_request_logs_agg_count_sql, build_request_logs_by_keys_sql, build_request_logs_count_sql,
-    build_request_logs_data_sql, build_request_logs_keys_sql, build_where_clause,
-    get_time_bucket_expression,
+    build_request_log_conditions, build_request_logs_agg_count_sql, build_request_logs_by_keys_sql,
+    build_request_logs_count_sql, build_request_logs_data_sql, build_request_logs_keys_sql,
+    build_where_clause,
 };
 use super::types::{
-    CallHistogramRow, GroupedCountRow, RequestLogKeyRow, RequestLogRow, StageLogEntry, SummaryRow,
-    TimeBucketRow, TraceStageSpanRow, datetime64_ns_to_utc,
+    CallHistogramRow, RequestLogKeyRow, RequestLogRow, StageLogEntry, TraceStageSpanRow,
+    datetime64_ns_to_utc,
 };
 use crate::error::Result;
-use crate::greptimedb::{
-    RequestLogAggregation, RequestLogAggregationParams, RequestLogEntry, RequestLogQueryParams,
-    RequestLogQueryResult,
-};
-use mazbri_core::list_query::BoundCond;
+use crate::greptimedb::{RequestLogEntry, RequestLogQueryParams, RequestLogQueryResult};
 use std::collections::{HashMap, HashSet};
-
-const MAX_RAW_FALLBACK_QUERIES: usize = 4;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RawRequestAggregationPlan {
-    include_path_breakdown: bool,
-    include_status_breakdown: bool,
-    include_time_breakdown: bool,
-}
-
-impl RawRequestAggregationPlan {
-    fn from_params(params: &RequestLogAggregationParams) -> Self {
-        Self {
-            include_path_breakdown: params.group_by_route,
-            include_status_breakdown: true,
-            include_time_breakdown: params.group_by_time.is_some(),
-        }
-    }
-
-    fn query_budget(self) -> usize {
-        1 + usize::from(self.include_path_breakdown)
-            + usize::from(self.include_status_breakdown)
-            + usize::from(self.include_time_breakdown)
-    }
-}
 
 impl ClickHouseClient {
     /// # Errors
@@ -280,122 +249,6 @@ impl ClickHouseClient {
             }
         }
     }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn aggregate_request_logs(
-        &self,
-        params: &RequestLogAggregationParams,
-    ) -> Result<RequestLogAggregation> {
-        self.with_query_timeout(
-            "request_log_aggregation",
-            self.aggregate_request_logs_inner(params),
-        )
-        .await
-    }
-
-    async fn aggregate_request_logs_inner(
-        &self,
-        params: &RequestLogAggregationParams,
-    ) -> Result<RequestLogAggregation> {
-        self.aggregate_request_logs_from_raw(params).await
-    }
-
-    async fn aggregate_request_logs_from_raw(
-        &self,
-        params: &RequestLogAggregationParams,
-    ) -> Result<RequestLogAggregation> {
-        let conditions = build_aggregation_conditions(params)?;
-        let where_clause = build_where_clause(&conditions);
-        let raw_query_plan = RawRequestAggregationPlan::from_params(params);
-        debug_assert!(raw_query_plan.query_budget() <= MAX_RAW_FALLBACK_QUERIES);
-        tracing::info!(
-            query_budget = raw_query_plan.query_budget(),
-            include_path_breakdown = raw_query_plan.include_path_breakdown,
-            include_status_breakdown = raw_query_plan.include_status_breakdown,
-            include_time_breakdown = raw_query_plan.include_time_breakdown,
-            "Executing request aggregation on request_logs FINAL"
-        );
-        let summary_sql = build_aggregation_summary_sql(&where_clause);
-        let summary_results = self
-            .execute_bound_query::<SummaryRow>(&summary_sql.sql, &summary_sql.binds)
-            .await?;
-        let summary = summary_results.into_iter().next().unwrap_or_default();
-
-        if summary.total == 0 {
-            tracing::info!(
-                "Raw request aggregation summary returned zero rows; skipping breakdown queries"
-            );
-            return Ok(assemble_aggregation(
-                params,
-                &SummaryRow::default(),
-                (HashMap::new(), HashMap::new(), Vec::new()),
-            ));
-        }
-
-        let by_route = if raw_query_plan.include_path_breakdown {
-            let route_sql = build_aggregation_by_route_sql(&where_clause);
-            self.query_grouped_counts(&route_sql).await?
-        } else {
-            HashMap::new()
-        };
-
-        let by_status_raw: HashMap<String, u64> = if raw_query_plan.include_status_breakdown {
-            let status_sql = build_aggregation_by_status_sql(&where_clause);
-            self.query_grouped_counts(&status_sql).await?
-        } else {
-            HashMap::new()
-        };
-
-        let by_status = parse_status_counts(by_status_raw, "");
-
-        let by_time = if raw_query_plan.include_time_breakdown {
-            let group_by = params
-                .group_by_time
-                .as_deref()
-                .expect("time breakdown requires group_by_time");
-            let time_expr = get_time_bucket_expression(group_by);
-            let time_sql = build_aggregation_by_time_sql(&time_expr, &where_clause);
-            let time_rows = self
-                .execute_bound_query::<TimeBucketRow>(&time_sql.sql, &time_sql.binds)
-                .await?;
-            time_rows
-                .into_iter()
-                .map(TimeBucketRow::into_time_bucket)
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        tracing::debug!(
-            "Aggregated request logs: total={}, avg_duration={:.2}us, avg_upstream_service_time={:.2}us, avg_dependency_wait={:.2}us, routes={}, statuses={}, time_buckets={}",
-            summary.total,
-            summary.avg_duration_us,
-            summary.avg_upstream_service_time_us,
-            summary.avg_dependency_wait_us,
-            by_route.len(),
-            by_status.len(),
-            by_time.len()
-        );
-
-        Ok(assemble_aggregation(
-            params,
-            &summary,
-            (by_route, by_status, by_time),
-        ))
-    }
-
-    async fn query_grouped_counts(&self, bound: &BoundCond) -> Result<HashMap<String, u64>> {
-        let results = self
-            .execute_bound_query::<GroupedCountRow>(&bound.sql, &bound.binds)
-            .await?;
-        let mut result = HashMap::new();
-        for row in results {
-            result.insert(row.key, row.cnt);
-        }
-        Ok(result)
-    }
 }
 
 fn dedup_request_log_rows(rows: Vec<RequestLogRow>, limit: usize) -> Vec<RequestLogEntry> {
@@ -416,53 +269,6 @@ fn dedup_request_log_rows(rows: Vec<RequestLogRow>, limit: usize) -> Vec<Request
         }
     }
     logs
-}
-
-fn assemble_aggregation(
-    params: &RequestLogAggregationParams,
-    summary: &SummaryRow,
-    (by_route, by_status, by_time): (
-        HashMap<String, u64>,
-        HashMap<u16, u64>,
-        Vec<crate::greptimedb::TimeBucket>,
-    ),
-) -> RequestLogAggregation {
-    RequestLogAggregation {
-        period_start: params.start_time,
-        period_end: params.end_time,
-        total_requests: summary.total,
-        avg_duration_us: summary.avg_duration_us,
-        avg_upstream_service_time_us: summary.avg_upstream_service_time_us,
-        avg_dependency_wait_us: summary.avg_dependency_wait_us,
-        avg_internal_us: summary.avg_internal_us,
-        avg_post_response_us: summary.avg_post_response_us,
-        by_route,
-        by_status,
-        by_time,
-    }
-}
-
-/// 解析状态码分组；非法键最多告警 2 条后汇总。
-fn parse_status_counts(raw: HashMap<String, u64>, source: &str) -> HashMap<u16, u64> {
-    let mut by_status = HashMap::new();
-    let mut invalid_count = 0;
-    for (k, v) in raw {
-        if let Ok(code) = k.parse::<u16>() {
-            by_status.insert(code, v);
-        } else {
-            invalid_count += 1;
-            if invalid_count <= 2 {
-                tracing::warn!(key = % k, "Failed to parse status code as u16{source}, skipping");
-            }
-        }
-    }
-    if invalid_count > 2 {
-        tracing::warn!(
-            "... and {} more invalid status codes{source}",
-            invalid_count - 2
-        );
-    }
-    by_status
 }
 
 fn span_attr<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -592,7 +398,6 @@ fn stage_entry_from_span(span: &TraceStageSpanRow, calls: &[RequestLogEntry]) ->
     );
     let upstream_mode = span_attr(&span.span_attributes, "upstream_mode")
         .or_else(|| span_attr(&span.span_attributes, "adapter"))
-        .or_else(|| span_attr(&span.span_attributes, "mode"))
         .unwrap_or_default()
         .to_string();
     let stage_us = u64::try_from(span.duration_ns.max(0) / 1_000).unwrap_or(0);

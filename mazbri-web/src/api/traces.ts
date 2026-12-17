@@ -18,14 +18,9 @@ export function searchTraces(params: TraceSearchQuery) {
   });
 }
 
-export function fetchTrace(
-  traceId: string,
-  params: { start?: number; end?: number } = {},
-  signal?: AbortSignal,
-) {
+export function fetchTrace(traceId: string, signal?: AbortSignal) {
   return request.get<TraceDetail>({
     url: `${BASE_PATH}/${traceId}`,
-    params,
     signal,
     showErrorMessage: false,
   });

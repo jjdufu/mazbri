@@ -147,14 +147,6 @@ impl CachedUpstreamResponse {
                 }
                 CachedBody::JsonRaw(raw.to_string())
             }
-            ProxyBody::JsonRaw(bytes) => {
-                if bytes.len() > MAX_CACHEABLE_BODY_BYTES {
-                    return None;
-                }
-                let s = std::str::from_utf8(bytes).ok()?;
-                serde_json::from_str::<&RawValue>(s).ok()?;
-                CachedBody::JsonRaw(s.to_string())
-            }
             ProxyBody::Text(s) => {
                 if s.len() > MAX_CACHEABLE_BODY_BYTES {
                     return None;
@@ -550,7 +542,7 @@ mod skip_disabled_cache_tests {
 
     #[tokio::test]
     async fn encrypted_tenant_response_cache_seals_payload_and_rejects_plaintext() {
-        let redis = crate::redis_client::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let redis = mazbri_core::redis::RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
         let kr = mazbri_core::crypto::supplier_secrets::RootMaterialKeyring::from_raw_keys(
             Some("v1".into()),
             true,

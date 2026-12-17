@@ -12,7 +12,6 @@ import {
   createSafeHttpError,
   handleError,
   showError,
-  showSuccess,
 } from "./error";
 import {
   ensureCategory,
@@ -27,12 +26,11 @@ import {
 } from "./mfa-error";
 import { getMfaNotEnabledSetupPath } from "./mfa-setup-path";
 import {
-  isBaseResponse,
   isMgmtApiResponse,
   unwrapResponsePayload,
+  type MgmtApiResponse,
 } from "./response";
 import { $t } from "@/locales";
-import type { BaseResponse } from "@/types";
 import {
   isGenericUnauthorizedMessage,
   shouldAttemptSessionRefreshOn401,
@@ -113,56 +111,30 @@ function processQueue(error: unknown, ok = false): void {
   failedQueue = [];
 }
 
-export async function refreshAccessToken(): Promise<string | null> {
+export async function refreshAccessToken(): Promise<boolean> {
   const authStore = useAuthStore.getState();
   try {
-    const res = await refreshClient.post<
-      | BaseResponse<{
-          token?: string;
-          expires_in?: number;
-          refresh_expires_in?: number;
-          cookie_auth?: boolean;
-        }>
-      | unknown
-    >("/api/v1/mgmt/auth/refresh", {});
-    const payload = unwrapResponsePayload<{
-      token?: string;
+    interface RefreshSessionPayload {
       expires_in?: number;
       refresh_expires_in?: number;
       cookie_auth?: boolean;
-    }>(
-      res.data as
-        | BaseResponse<{
-            token?: string;
-            expires_in?: number;
-            refresh_expires_in?: number;
-            cookie_auth?: boolean;
-          }>
-        | {
-            token?: string;
-            expires_in?: number;
-            refresh_expires_in?: number;
-            cookie_auth?: boolean;
-          },
-    );
+    }
+    const res = await refreshClient.post<
+      MgmtApiResponse<RefreshSessionPayload> | RefreshSessionPayload
+    >("/api/v1/mgmt/auth/refresh", {});
+    const payload = unwrapResponsePayload<RefreshSessionPayload>(res.data);
 
-    if (
-      payload.cookie_auth ||
-      payload.token ||
-      typeof payload.expires_in === "number"
-    ) {
-      authStore.setToken(
-        payload.token,
+    if (payload.cookie_auth || typeof payload.expires_in === "number") {
+      authStore.setSessionExpiry(
         payload.expires_in,
-        undefined,
         payload.refresh_expires_in,
       );
       authStore.setLoginStatus(true);
-      return payload.token || "cookie";
+      return true;
     }
-    return null;
+    return false;
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -299,28 +271,8 @@ axiosInstance.interceptors.request.use(
 );
 
 axiosInstance.interceptors.response.use(
-  (response: AxiosResponse<BaseResponse | unknown>) => {
+  (response: AxiosResponse<unknown>) => {
     const payload = response.data;
-    if (isBaseResponse(payload)) {
-      const { code, msg } = payload;
-      if (code === ApiStatus.success) return response;
-      if (code === ApiStatus.unauthorized) {
-        const authStore = useAuthStore.getState();
-        if (
-          authStore.isLogin &&
-          !authStore.isLoggingOut &&
-          shouldAttemptSessionRefreshOn401(response.config.url)
-        ) {
-          handleUnauthorizedError(msg);
-        }
-        throw createBackendHttpError(msg, code, {
-          data: payload,
-        });
-      }
-      throw createBackendHttpError(msg, code, {
-        data: payload,
-      });
-    }
     if (isMgmtApiResponse(payload)) {
       if (payload.success) {
         return response;
@@ -360,7 +312,7 @@ axiosInstance.interceptors.response.use(
         }).then(() => axiosInstance(originalRequest));
       }
       isRefreshing = true;
-      let refreshed: string | null = null;
+      let refreshed = false;
       try {
         refreshed = await refreshAccessToken();
       } finally {
@@ -458,14 +410,8 @@ async function request<T = unknown>(
     config.params = undefined;
   }
   try {
-    const res = await axiosInstance.request<BaseResponse<T> | unknown>(config);
-    if (isBaseResponse(res.data)) {
-      if (config.showSuccessMessage && (res.data.msg || res.data.message)) {
-        showSuccess((res.data.msg || res.data.message)!);
-      }
-      return res.data.data as T;
-    }
-    return unwrapResponsePayload<T>(res.data as BaseResponse<T> | T);
+    const res = await axiosInstance.request<MgmtApiResponse<T> | T>(config);
+    return unwrapResponsePayload<T>(res.data);
   } catch (error) {
     const mfaSetupPath = getMfaNotEnabledSetupPath(error);
     if (mfaSetupPath !== null) {

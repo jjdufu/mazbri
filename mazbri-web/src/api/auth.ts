@@ -59,10 +59,7 @@ export function changePassword(
     signal,
   });
 }
-export function logout(
-  _data?: { refresh_token?: string },
-  signal?: AbortSignal,
-) {
+export function logout(signal?: AbortSignal) {
   return request.post<void>({
     url: `${AUTH_PATH}/logout`,
     data: {},

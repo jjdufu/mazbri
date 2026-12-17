@@ -170,6 +170,10 @@ impl BypassProbeClient {
             attempt_order: 1,
             tenant_code: String::new(),
             channel_code: String::new(),
+            supplier_secret_owner_kind: params.supplier_secret_owner_kind.to_owned(),
+            supplier_secret_owner_id: params.supplier_secret_owner_id.to_owned(),
+            egress_secret_owner_kind: params.egress_secret_owner_kind.to_owned(),
+            egress_secret_owner_id: params.egress_secret_owner_id.to_owned(),
         };
         let url = format!("{}{MGMT_PROBE_INVOKE_PATH}", self.base_url);
         let response = self
@@ -202,6 +206,10 @@ pub struct ProbeInvokeParams<'a> {
     pub supplier_id: &'a str,
     pub supplier_code: &'a str,
     pub supplier_config_json: &'a str,
+    pub supplier_secret_owner_kind: &'a str,
+    pub supplier_secret_owner_id: &'a str,
+    pub egress_secret_owner_kind: &'a str,
+    pub egress_secret_owner_id: &'a str,
 }
 
 /// 从 bypass 响应提炼门控/UI 用字段。
@@ -415,6 +423,10 @@ mod tests {
             supplier_id: "sid",
             supplier_code: "S",
             supplier_config_json: "{}",
+            supplier_secret_owner_kind: mazbri_core::SECRET_OWNER_KIND_DRAFT,
+            supplier_secret_owner_id: "draft-1",
+            egress_secret_owner_kind: mazbri_core::SECRET_OWNER_KIND_DRAFT,
+            egress_secret_owner_id: "draft-1",
         }
     }
 
@@ -424,6 +436,16 @@ mod tests {
             post(
                 move |axum::Json(req): axum::Json<ProbeInvokeRequest>| async move {
                     assert_eq!(req.tenant_id, PROBE_TENANT_ID);
+                    assert_eq!(
+                        req.supplier_secret_owner_kind,
+                        mazbri_core::SECRET_OWNER_KIND_DRAFT
+                    );
+                    assert_eq!(req.supplier_secret_owner_id, "draft-1");
+                    assert_eq!(
+                        req.egress_secret_owner_kind,
+                        mazbri_core::SECRET_OWNER_KIND_DRAFT
+                    );
+                    assert_eq!(req.egress_secret_owner_id, "draft-1");
                     (status, body)
                 },
             ),

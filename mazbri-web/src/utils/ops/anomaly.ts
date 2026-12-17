@@ -1,5 +1,4 @@
 import type { AnomalyEvent } from "@/api/opsReliability";
-import type { ColumnOption } from "@/types/component";
 import { formatDateTime } from "@/utils/format";
 
 /** 异常表列定义（prop + i18n key + 宽度）——列表与抽屉共用一处。 */
@@ -25,19 +24,6 @@ export const ANOMALY_COLUMN_DEFS: readonly AnomalyColumnDef[] = [
 ];
 
 export type AnomalyTranslate = (key: string) => string;
-
-/** ArtTable 列表列（不含 drawerOnly）。 */
-export function buildAnomalyTableColumns(
-  t: AnomalyTranslate,
-): ColumnOption<AnomalyEvent>[] {
-  return ANOMALY_COLUMN_DEFS.filter((d) => !d.drawerOnly).map((d) => ({
-    prop: d.prop,
-    label: t(d.labelKey),
-    width: d.width,
-    // 时间统一按 Asia/Shanghai 显示；空值显示「—」。
-    formatter: (row: AnomalyEvent) => anomalyFieldDisplay(row, d.prop),
-  }));
-}
 
 /** 抽屉字段顺序（含 detail）。 */
 export function buildAnomalyDrawerFields(

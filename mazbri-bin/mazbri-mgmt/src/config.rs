@@ -270,7 +270,7 @@ pub struct MgmtApiConfig {
     /// `[ssrf]` 上游 URL 预检与 connector 试跑出站策略（与 bypass 同语义）；
     /// 缺省即 `allow_private_network = false`。
     #[serde(default)]
-    pub ssrf: mazbri_upstream_runtime::SsrfConfig,
+    pub ssrf: mazbri_core::net::ssrf::SsrfConfig,
     /// `[audit]` 统一审计中间件：可信代理、异步写入队列与兜底文件；缺省即不信任任何转发头。
     #[serde(default)]
     pub audit: crate::audit::AuditConfig,

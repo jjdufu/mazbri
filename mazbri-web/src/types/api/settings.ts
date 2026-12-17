@@ -11,7 +11,6 @@ export interface SystemSettings {
 export interface UpdateSystemSettingsRequest {
   site_name?: string;
   tenant_gateway_url?: string;
-  session_timeout_minutes?: number;
   session_timeout?: number;
   enable_audit_log?: boolean;
   watermark_visible?: boolean;
@@ -19,14 +18,6 @@ export interface UpdateSystemSettingsRequest {
   token_rate_limit_burst?: number;
 }
 
-export interface UserSettings {
-  language: string;
-  email?: string;
-}
-export interface UpdateUserSettingsRequest {
-  language?: string;
-  email?: string;
-}
 export interface PasswordPolicy {
   min_length: number;
   max_length: number;

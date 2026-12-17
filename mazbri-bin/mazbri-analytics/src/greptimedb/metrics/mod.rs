@@ -29,22 +29,11 @@ pub struct ServiceMetricTarget {
     pub name: String,
     /// 指标抓取端口（取自抓取地址）
     pub port: u16,
-    /// 主指标抓取地址（兼容单地址调用方）
-    pub endpoint: String,
     /// 全部指标抓取地址列表（支持单服务多实例部署）
     pub endpoints: Vec<String>,
 }
 
 impl ServiceMetricTarget {
-    /// 由单个抓取地址构造，端口从地址解析（缺省按协议取 80/443）。
-    ///
-    /// # Errors
-    ///
-    /// 地址不是 `http(s)://host[:port]/...` 形式时返回错误。
-    pub fn new(key: String, name: String, endpoint: String) -> Result<Self> {
-        Self::with_endpoints(key, name, vec![endpoint])
-    }
-
     /// 由一个或多个抓取地址构造多节点服务目标。
     ///
     /// # Errors
@@ -53,9 +42,8 @@ impl ServiceMetricTarget {
     pub fn with_endpoints(key: String, name: String, endpoints: Vec<String>) -> Result<Self> {
         let first = endpoints
             .first()
-            .ok_or_else(|| AnalyticsError::Config(format!("服务 {key} 未配置指标抓取地址")))?
-            .clone();
-        let port = endpoint_port(&first)?;
+            .ok_or_else(|| AnalyticsError::Config(format!("服务 {key} 未配置指标抓取地址")))?;
+        let port = endpoint_port(first)?;
         for ep in &endpoints[1..] {
             let _ = endpoint_port(ep)?;
         }
@@ -63,7 +51,6 @@ impl ServiceMetricTarget {
             key,
             name,
             port,
-            endpoint: first,
             endpoints,
         })
     }
@@ -390,7 +377,6 @@ pub fn default_service_targets() -> Vec<ServiceMetricTarget> {
             key: svc.as_str().to_owned(),
             name: name.to_owned(),
             port: DEFAULT_SCRAPE_PORT,
-            endpoint: endpoint.clone(),
             endpoints: vec![endpoint],
         }
     })
@@ -903,19 +889,25 @@ mod tests {
     }
 
     #[test]
-    fn targets_carry_port_and_endpoint() -> Result<()> {
+    fn targets_carry_port_and_endpoints() -> Result<()> {
         let t = default_service_targets();
-        assert!(
-            t.iter()
-                .all(|x| x.port == 9000 && x.endpoint.ends_with(":9000/metrics"))
-        );
-        let custom = ServiceMetricTarget::new(
+        assert!(t.iter().all(|x| {
+            x.port == 9000
+                && x.endpoints
+                    .first()
+                    .is_some_and(|ep| ep.ends_with(":9000/metrics"))
+        }));
+        let custom = ServiceMetricTarget::with_endpoints(
             "mazbri-auth".into(),
             "认证".into(),
-            "https://auth.example/metrics".into(),
+            vec!["https://auth.example/metrics".into()],
         )?;
         assert_eq!(custom.port, 443);
-        assert!(ServiceMetricTarget::new("x".into(), "x".into(), "auth:9000".into()).is_err());
+        assert!(
+            ServiceMetricTarget::with_endpoints("x".into(), "x".into(), vec!["auth:9000".into()])
+                .is_err()
+        );
+        assert!(ServiceMetricTarget::with_endpoints("x".into(), "x".into(), Vec::new()).is_err());
         Ok(())
     }
 

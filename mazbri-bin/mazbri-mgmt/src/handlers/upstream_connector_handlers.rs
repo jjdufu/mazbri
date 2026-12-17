@@ -149,15 +149,21 @@ pub async fn validate_draft(
     Ok(ApiResponse::ok(data))
 }
 
-async fn ensure_run_keyring(state: &AppState, payload: &svc::RunRequest) -> Result<(), ApiError> {
+async fn ensure_run_keyring(
+    state: &AppState,
+    payload: &svc::RunRequest,
+    needs_local_decrypt: bool,
+) -> Result<(), ApiError> {
     if let Some(ref snap) = payload.draft_snapshot {
         ensure_write_keyring_if_needed(state, snap.config.as_ref(), snap.endpoints.as_ref())
             .await?;
     }
-    if matches!(
-        payload.mode.as_str(),
-        "auth_only" | "transform_preview" | ""
-    ) {
+    if needs_local_decrypt
+        || matches!(
+            payload.mode.as_str(),
+            "auth_only" | "transform_preview" | ""
+        )
+    {
         // 本地试跑或预览解密存量 enc:v3 凭据时按需装配读取密钥环（若尚未装配）。
         if mazbri_core::supplier_secrets_key().is_err() {
             let _ = crate::services::root_package::ensure_root_material_keyring_for_read_raw(
@@ -181,7 +187,7 @@ pub async fn transform_preview(
     Json(payload): Json<svc::RunRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_connector_writer(&claims)?;
-    ensure_run_keyring(&state, &payload).await?;
+    ensure_run_keyring(&state, &payload, true).await?;
     let data = Box::pin(svc::transform_preview(
         &state.db,
         &state.connector_runtime,
@@ -202,7 +208,7 @@ pub async fn ephemeral_transform_preview(
     Json(payload): Json<svc::RunRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_connector_writer(&claims)?;
-    ensure_run_keyring(&state, &payload).await?;
+    ensure_run_keyring(&state, &payload, true).await?;
     let data = Box::pin(svc::transform_preview(
         &state.db,
         &state.connector_runtime,
@@ -226,7 +232,7 @@ pub async fn create_run(
     Json(payload): Json<svc::RunRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_connector_writer(&claims)?;
-    ensure_run_keyring(&state, &payload).await?;
+    ensure_run_keyring(&state, &payload, false).await?;
     if let Err(wait) = state.connector_run_limiter.try_acquire() {
         return Err(ApiError::validation(format!(
             "RATE_LIMITED: connector probe 过于频繁，请 {} 秒后重试",
@@ -264,7 +270,7 @@ pub async fn create_ephemeral_run(
     Json(payload): Json<svc::RunRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_connector_writer(&claims)?;
-    ensure_run_keyring(&state, &payload).await?;
+    ensure_run_keyring(&state, &payload, false).await?;
     if let Err(wait) = state.connector_run_limiter.try_acquire() {
         return Err(ApiError::validation(format!(
             "RATE_LIMITED: connector probe 过于频繁，请 {} 秒后重试",
@@ -325,7 +331,7 @@ pub async fn publish_draft(
     {
         return Ok(*response);
     }
-    crate::services::root_package::ensure_root_material_keyring_for_write_raw(
+    let keyring = crate::services::root_package::ensure_root_material_keyring_for_write_raw(
         &state.cert_http_client,
         &state.cert_service.url,
         &state.cert_service.token,
@@ -337,6 +343,7 @@ pub async fn publish_draft(
             admin_db: &state.admin_db,
             audit: &state.audit,
             ssrf: state.connector_runtime.ssrf(),
+            keyring: &keyring,
             id,
             req: payload,
             actor: &claims.sub,
@@ -391,7 +398,7 @@ pub async fn import_openapi(
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DraftFromSupplierQuery {
+pub struct DraftFromSupplierRequest {
     #[serde(default)]
     pub force_resync: bool,
 }
@@ -421,30 +428,29 @@ pub async fn draft_from_supplier(
     State(state): State<AppState>,
     Extension(claims): Extension<AdminClaims>,
     Path(supplier_id): Path<Uuid>,
-    Query(query): Query<DraftFromSupplierQuery>,
     body: axum::body::Bytes,
 ) -> Result<Response, ApiError> {
     require_connector_writer(&claims)?;
-    if mazbri_core::supplier_secrets_key().is_err() {
-        let _ = crate::services::root_package::ensure_root_material_keyring_for_read_raw(
-            &state.cert_http_client,
-            &state.cert_service.url,
-            &state.cert_service.token,
-        )
-        .await;
-    }
-    let mut force_resync = query.force_resync;
-    if !force_resync && !body.is_empty() {
-        let parsed: DraftFromSupplierQuery = serde_json::from_slice(&body)
+    let force_resync = if body.is_empty() {
+        false
+    } else {
+        let parsed: DraftFromSupplierRequest = serde_json::from_slice(&body)
             .map_err(|e| ApiError::validation(format!("请求参数格式错误: {e}")))?;
-        force_resync = parsed.force_resync;
-    }
+        parsed.force_resync
+    };
+    let keyring = crate::services::root_package::ensure_root_material_keyring_for_write_raw(
+        &state.cert_http_client,
+        &state.cert_service.url,
+        &state.cert_service.token,
+    )
+    .await;
     let data = svc::draft_from_supplier(
         &state.db,
         supplier_id,
         force_resync,
         &claims.sub,
         is_admin(&claims),
+        keyring,
     )
     .await?;
     Ok(crate::response::created(data))

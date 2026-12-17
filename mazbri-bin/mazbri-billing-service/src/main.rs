@@ -217,11 +217,6 @@ async fn main() -> Result<()> {
         );
         precreate_dedup_partitions_on_startup(&db, runtime.ctx.config.cleanup.dedup_retention_days)
             .await?;
-        if runtime.ctx.config.database_read.is_some() {
-            tracing::debug!(
-                "database_read configured (ignored; billing tarpc only exposes health)"
-            );
-        }
         let admin_state = runtime.start_admin(&runtime.ctx.config.admin, Some(db.clone()))?;
         spawn_terminal_queue_cleanup(db.clone(), &runtime.ctx.config.cleanup);
         spawn_rollup_delta_folder(db.clone(), runtime.shutdown_token());
@@ -235,7 +230,7 @@ async fn main() -> Result<()> {
         let server_future = server::serve(
             addr,
             db,
-            Some(runtime.ctx.tls_acceptor.clone()),
+            runtime.ctx.tls_acceptor.clone(),
             server::Durability {
                 worker: worker_config,
                 usage_events: runtime.ctx.config.usage_events.clone(),

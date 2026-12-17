@@ -148,7 +148,8 @@ async fn run_warmup_cycle(
 mod tests {
     use super::*;
     use crate::config::UpstreamWarmupTarget;
-    use mazbri_upstream_runtime::{HttpClientDefaults, SsrfChecker};
+    use mazbri_core::net::ssrf::SsrfChecker;
+    use mazbri_upstream_runtime::HttpClientDefaults;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

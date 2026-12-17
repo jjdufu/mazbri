@@ -176,25 +176,11 @@ pub async fn sync_upstream_cost_settlements(
     analytics_client: &AnalyticsHttpClient,
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
-    purge_non_hour_aligned: bool,
 ) -> Result<usize, BillingError> {
     let from = floor_to_utc_hour(window_start);
     let to = ceil_to_utc_hour(window_end);
     if from >= to {
         return Ok(0);
-    }
-
-    if purge_non_hour_aligned {
-        sqlx::query(
-            "DELETE FROM upstream_hourly_settlements \
-             WHERE date_trunc('hour', window_start AT TIME ZONE 'UTC') <> (window_start AT TIME ZONE 'UTC')",
-        )
-        .execute(billing_db)
-        .await
-        .map_err(|e| {
-            error!("Failed cleaning non-hour-aligned settlements: {}", e);
-            BillingError::Database
-        })?;
     }
 
     let val = analytics_client
@@ -321,7 +307,7 @@ async fn upsert_upstream_bill_header(
            AND billing_period_end = $2
            AND status != 'cancelled'
            AND (
-                ($3::uuid IS NOT NULL AND (party_id = $3 OR (party_id IS NULL AND party_code = $4)))
+                ($3::uuid IS NOT NULL AND party_id = $3)
                 OR ($3::uuid IS NULL AND party_id IS NULL AND party_code = $4)
            )
          LIMIT 1

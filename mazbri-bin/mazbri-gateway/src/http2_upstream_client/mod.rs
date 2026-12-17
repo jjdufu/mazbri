@@ -24,8 +24,7 @@ use crate::gateway::metrics::{
 use crate::upstream_contract::grpc_path_for_contract;
 use mazbri_upstream_contracts::BYPASS_WARMUP_PATH;
 use mazbri_upstream_contracts::shared::{
-    HttpUpstreamRequest, HttpUpstreamResponse, InvokeRequest, InvokeResponse, WarmupRequest,
-    WarmupResponse,
+    InvokeRequest, InvokeResponse, WarmupRequest, WarmupResponse,
 };
 use moka::sync::Cache;
 use parking_lot::RwLock;
@@ -398,27 +397,6 @@ impl UpstreamHttp2ClientPool {
     pub async fn warmup_endpoint(&self, endpoint: &str) -> Result<(), CoreError> {
         let _ = self.pick_slot("warmup", endpoint).await?;
         Ok(())
-    }
-
-    /// 按契约 ID 调用上游 Execute。
-    ///
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn execute_request(
-        &self,
-        contract_id: &str,
-        endpoint: &str,
-        request: HttpUpstreamRequest,
-    ) -> Result<HttpUpstreamResponse, CoreError> {
-        let slot = self.pick_slot(contract_id, endpoint).await?;
-        self.call_on_slot::<HttpUpstreamRequest, HttpUpstreamResponse>(
-            &slot,
-            contract_id,
-            endpoint,
-            request,
-        )
-        .await
     }
 
     /// 获取指定 endpoint 当前连接池内的全部 H2 槽位（供全槽位预热与配置提示同步使用）。

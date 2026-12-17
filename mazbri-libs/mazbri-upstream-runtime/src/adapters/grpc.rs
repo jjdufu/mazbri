@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::{AdapterCtx, AdapterOutcome, require_artifact, require_object};
-use crate::ssrf::extract_ssrf_error;
 use crate::types::{BizError, ExecuteError, InvokeInput};
+use mazbri_core::net::ssrf::extract_ssrf_error;
 
 /// 预编译 `FileDescriptorSet` 二进制为共享 [`DescriptorPool`]。
 ///
@@ -48,7 +48,7 @@ pub async fn invoke(ctx: &AdapterCtx<'_>) -> Result<AdapterOutcome, ExecuteError
         operation.trim_start_matches('/')
     );
     if let Err(e) = ctx.ssrf.validate_url_syntax_and_literal(&url) {
-        return Err(ExecuteError::SsrfBlocked(e));
+        return Err(ExecuteError::SsrfBlocked(e.to_string()));
     }
 
     let header_map = build_grpc_headers(ctx);
@@ -409,7 +409,7 @@ mod tests {
             ..Default::default()
         };
 
-        let ssrf = crate::ssrf::SsrfChecker::new();
+        let ssrf = mazbri_core::net::ssrf::SsrfChecker::new();
         let client = Arc::new(reqwest::Client::builder().no_proxy().build().unwrap());
         let engine = crate::engine::RuntimeEngine::new(client, ssrf);
         let res = engine

@@ -12,18 +12,6 @@ use axum::{
 use serde_json::json;
 use tracing::info;
 
-fn wants_json_response(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|accept| {
-            accept
-                .split(',')
-                .map(|part| part.split(';').next().unwrap_or_default().trim())
-                .any(|mime| mime.eq_ignore_ascii_case("application/json"))
-        })
-}
-
 pub async fn get_config(
     State(state): State<ConfigState>,
     Path(service): Path<String>,
@@ -97,34 +85,16 @@ pub async fn get_config(
         content_length = entry.content.len(),
         "配置已获取"
     );
-    if wants_json_response(&headers) {
-        (
-            StatusCode::OK,
-            [
-                ("x-config-version", version_header.as_str()),
-                ("x-content-hash", content_hash.as_str()),
-            ],
-            Json(json!({
-                "service_name": entry.service_name,
-                "content": entry.content,
-                "content_hash": content_hash,
-                "version": version,
-                "is_sensitive": entry.is_sensitive,
-            })),
-        )
-            .into_response()
-    } else {
-        (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE.as_str(), "text/plain; charset=utf-8"),
-                ("x-config-version", version_header.as_str()),
-                ("x-content-hash", content_hash.as_str()),
-            ],
-            entry.content,
-        )
-            .into_response()
-    }
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE.as_str(), "text/plain; charset=utf-8"),
+            ("x-config-version", version_header.as_str()),
+            ("x-content-hash", content_hash.as_str()),
+        ],
+        entry.content,
+    )
+        .into_response()
 }
 
 pub async fn list_configs(

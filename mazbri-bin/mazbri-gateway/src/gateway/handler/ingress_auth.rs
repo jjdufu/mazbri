@@ -16,7 +16,7 @@ use crate::router::AppState;
 use axum::{extract::Extension, response::IntoResponse as _, response::Response};
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::validate_tenant_id;
-use mazbri_product::service::TenantProductDetail;
+use mazbri_product::model::TenantProductDetail;
 use mazbri_product::{ProductLookupOutcome, ProductLookupSource};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

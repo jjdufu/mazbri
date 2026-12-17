@@ -10,7 +10,7 @@ use tracing::info;
 pub async fn serve_with_config(
     addr: SocketAddr,
     db: Arc<PgPool>,
-    tls_acceptor: Option<TlsAcceptor>,
+    tls_acceptor: TlsAcceptor,
     audit_enabled: bool,
     audit_sink: Option<mazbri_audit::sink::AuditSink>,
     max_connections: u32,

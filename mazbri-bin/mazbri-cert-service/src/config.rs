@@ -35,7 +35,7 @@ pub struct CertConfig {
     pub ca_validity_days: i64,
     #[serde(default = "default_cert_validity_days")]
     pub cert_validity_days: i64,
-    #[serde(default)]
+    #[serde(skip)]
     pub key_password: Option<String>,
 }
 impl CertConfig {
@@ -47,28 +47,9 @@ impl CertConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CertAuthConfig {
-    /// 已废弃。启动时若非空只告警并忽略，令牌只从环境变量读取。
-    #[serde(default, deserialize_with = "deserialize_static_tokens")]
-    pub static_tokens: Vec<String>,
     /// audit：越权只告警放行；enforce：越权返回 403 `insufficient_scope`。
     #[serde(default)]
     pub scope_mode: ScopeMode,
-}
-fn deserialize_static_tokens<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum StringOrVec {
-        String(String),
-        Vec(Vec<String>),
-    }
-    match StringOrVec::deserialize(deserializer)? {
-        StringOrVec::String(s) if s.is_empty() => Ok(Vec::new()),
-        StringOrVec::String(s) => Ok(s.split(',').map(|t| t.trim().to_string()).collect()),
-        StringOrVec::Vec(v) => Ok(v),
-    }
 }
 fn default_ca_validity_days() -> i64 {
     3650
@@ -80,16 +61,9 @@ impl ValidateConfig for CertAppConfig {
     fn validate(&self) -> Result<()> {
         self.cert_service.validate()?;
         self.audit.validate()?;
-        if self
-            .cert
-            .key_password
-            .as_ref()
-            .is_none_or(std::string::String::is_empty)
-        {
-            tracing::info!(
-                "KEY_PASSWORD will be provided by the commercial base authorization package"
-            );
-        }
+        tracing::info!(
+            "KEY_PASSWORD will be provided by the commercial base authorization package"
+        );
         if self.server.port == 0 {
             anyhow::bail!("服务器端口不能为 0");
         }
@@ -128,18 +102,17 @@ mod tests {
     use crate::token::ScopeMode;
 
     #[test]
-    fn parses_scope_mode_and_deprecated_static_tokens() {
-        let config: CertAuthConfig =
-            toml::from_str("scope_mode = \"audit\"\nstatic_tokens = \"alpha, beta\"")
-                .expect("auth");
+    fn parses_scope_mode_and_rejects_removed_fields() {
+        let config: CertAuthConfig = toml::from_str("scope_mode = \"audit\"").expect("auth");
         assert_eq!(config.scope_mode, ScopeMode::Audit);
-        assert_eq!(
-            config.static_tokens,
-            vec!["alpha".to_string(), "beta".to_string()]
-        );
         let config: CertAuthConfig = toml::from_str("").expect("default");
         assert_eq!(config.scope_mode, ScopeMode::Enforce);
-        assert_eq!(config.static_tokens, Vec::<String>::new());
+        assert!(toml::from_str::<CertAuthConfig>("static_tokens = \"alpha\"").is_err());
         assert!(toml::from_str::<CertAuthConfig>("unknown = 1").is_err());
+
+        let cert: CertConfig =
+            toml::from_str("ca_validity_days = 3650\ncert_validity_days = 365").expect("cert");
+        assert!(cert.key_password.is_none());
+        assert!(toml::from_str::<CertConfig>("key_password = \"secret\"").is_err());
     }
 }

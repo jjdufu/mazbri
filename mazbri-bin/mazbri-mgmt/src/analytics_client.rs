@@ -183,25 +183,6 @@ impl AnalyticsHttpClient {
     /// # Errors
     ///
     /// 见 [`AnalyticsError`]。
-    pub async fn aggregate_requests(
-        &self,
-        start_time: &str,
-        end_time: &str,
-        event_target: &str,
-    ) -> AnalyticsResult<serde_json::Value> {
-        self.get_json(
-            "/api/v1/analytics/requests",
-            &[
-                ("start_time", start_time.to_string()),
-                ("end_time", end_time.to_string()),
-                ("event_target", event_target.to_string()),
-            ],
-        )
-        .await
-    }
-    /// # Errors
-    ///
-    /// 见 [`AnalyticsError`]。
     pub async fn metrics_overview(
         &self,
         params: &[(&str, String)],

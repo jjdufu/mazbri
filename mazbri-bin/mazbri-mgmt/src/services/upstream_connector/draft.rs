@@ -1,9 +1,9 @@
 use super::{
     ApiError, CreateDraftRequest, DraftDto, DraftGateItem, DraftOriginPinningInput, DraftSnapshot,
-    GATE_TTL_HOURS, PgPool, RecentGateRun, SupplierConfig, UpdateDraftRequest, Uuid, draft_to_dto,
-    encode_workbench_env_for_db, evaluate_endpoint_gates, guard_draft_origin_pinning,
-    guard_endpoints_tls_mutation, guard_privileged_tls_mutation, parse_workbench_env,
-    reject_client_enc_in_endpoints, reject_client_enc_in_supplier_config,
+    GATE_TTL_HOURS, PgPool, RecentGateRun, SECRET_OWNER_KIND_DRAFT, SupplierConfig,
+    UpdateDraftRequest, Uuid, default_workbench_env, draft_to_dto, evaluate_endpoint_gates,
+    guard_draft_origin_pinning, guard_endpoints_tls_mutation, guard_privileged_tls_mutation,
+    parse_workbench_env, reject_client_enc_in_endpoints, reject_client_enc_in_supplier_config,
     reject_client_enc_in_workbench_env, repo, sanitize_and_encrypt_endpoints_tls,
     strip_workbench_env_from_config, validate_workbench_env,
 };
@@ -19,25 +19,6 @@ pub async fn create_draft(
     actor: &str,
     is_super_admin: bool,
 ) -> Result<DraftDto, ApiError> {
-    create_draft_inner(pool, req, actor, is_super_admin, false).await
-}
-
-pub(super) async fn create_draft_from_internal_supplier(
-    pool: &PgPool,
-    req: CreateDraftRequest,
-    actor: &str,
-    is_super_admin: bool,
-) -> Result<DraftDto, ApiError> {
-    create_draft_inner(pool, req, actor, is_super_admin, true).await
-}
-
-async fn create_draft_inner(
-    pool: &PgPool,
-    req: CreateDraftRequest,
-    actor: &str,
-    is_super_admin: bool,
-    allow_internal_enc: bool,
-) -> Result<DraftDto, ApiError> {
     let code = req.draft_code.trim();
     if code.is_empty() || code.len() > 100 {
         return Err(ApiError::validation("draft_code 长度必须在 1..=100"));
@@ -47,23 +28,20 @@ async fn create_draft_inner(
         return Err(ApiError::validation("name 不能为空"));
     }
 
+    let draft_id = Uuid::now_v7();
+    let draft_owner_id = draft_id.to_string();
+
     let mut config = req.config.unwrap_or_else(|| serde_json::json!({}));
     strip_workbench_env_from_config(&mut config);
-    if !allow_internal_enc {
-        reject_client_enc_in_supplier_config(&config)?;
-    }
+    reject_client_enc_in_supplier_config(&config)?;
     guard_privileged_tls_mutation(Some(&config), None, is_super_admin)?;
     let raw_endpoints = req.endpoints.unwrap_or_else(|| serde_json::json!([]));
-    if !allow_internal_enc {
-        reject_client_enc_in_endpoints(&raw_endpoints)?;
-    }
-    let endpoints = sanitize_and_encrypt_endpoints_tls(&raw_endpoints, None, is_super_admin)?;
-    let workbench_env = req.workbench_env.unwrap_or_else(|| serde_json::json!([]));
-    if !allow_internal_enc {
-        reject_client_enc_in_workbench_env(&workbench_env)?;
-    }
+    reject_client_enc_in_endpoints(&raw_endpoints)?;
+    let endpoints =
+        sanitize_and_encrypt_endpoints_tls(&raw_endpoints, None, is_super_admin, &draft_owner_id)?;
+    let workbench_env = req.workbench_env.unwrap_or_else(default_workbench_env);
+    reject_client_enc_in_workbench_env(&workbench_env)?;
     validate_workbench_env(&workbench_env)?;
-    let db_workbench_env = encode_workbench_env_for_db(&workbench_env);
     let upstream_url = req.upstream_url.clone();
     let upstream_type = req.upstream_type.clone();
     let source = req.source.unwrap_or_else(|| "manual".into());
@@ -73,11 +51,12 @@ async fn create_draft_inner(
             .or_insert_with(|| serde_json::Value::String(upstream_type.clone()));
     }
 
-    let config_value = config_json_for_draft(&config, None)?;
+    let config_value = config_json_for_draft(&config, None, &draft_owner_id)?;
 
     let row = repo::insert_draft(
         pool,
         repo::NewDraft {
+            id: draft_id,
             draft_code: code,
             name,
             description: req.description.as_deref(),
@@ -85,7 +64,7 @@ async fn create_draft_inner(
             upstream_url: &upstream_url,
             config: &config_value,
             endpoints: &endpoints,
-            workbench_env: &db_workbench_env,
+            workbench_env: &workbench_env,
             source: &source,
             linked_supplier_id: None,
             created_by: Some(actor),
@@ -205,9 +184,10 @@ pub async fn update_draft(
         old_workbench_env: &existing.workbench_env,
     })?;
 
-    let db_workbench_env = if let Some(env) = req.workbench_env.as_ref() {
+    let draft_owner_id = id.to_string();
+    let workbench_env = if let Some(env) = req.workbench_env.as_ref() {
         validate_workbench_env(env)?;
-        Some(encode_workbench_env_for_db(env))
+        Some(env.clone())
     } else {
         None
     };
@@ -216,13 +196,18 @@ pub async fn update_draft(
         let mut raw = raw.clone();
         strip_workbench_env_from_config(&mut raw);
         guard_privileged_tls_mutation(Some(&raw), Some(&existing.config), is_super_admin)?;
-        config_opt = Some(config_json_for_draft(&raw, Some(&existing.config))?);
+        config_opt = Some(config_json_for_draft(
+            &raw,
+            Some(&existing.config),
+            &draft_owner_id,
+        )?);
     }
     let endpoints_opt = match req.endpoints.as_ref() {
         Some(raw_eps) => Some(sanitize_and_encrypt_endpoints_tls(
             raw_eps,
             Some(&existing.endpoints),
             is_super_admin,
+            &draft_owner_id,
         )?),
         None => None,
     };
@@ -237,7 +222,7 @@ pub async fn update_draft(
             upstream_url: req.upstream_url.as_deref(),
             config: config_opt.as_ref(),
             endpoints: endpoints_opt.as_ref(),
-            workbench_env: db_workbench_env.as_ref(),
+            workbench_env: workbench_env.as_ref(),
             status: req.status.as_deref(),
         },
     )
@@ -249,9 +234,10 @@ pub async fn update_draft(
 }
 
 /// Persist workbench JSON without publish-time semantic checks (`token_url`, SSRF, …).
-pub(super) fn config_json_for_draft(
+fn config_json_for_draft(
     raw: &serde_json::Value,
     existing: Option<&serde_json::Value>,
+    draft_owner_id: &str,
 ) -> Result<serde_json::Value, ApiError> {
     let mut raw_merged = raw.clone();
     if let Some(old) = existing {
@@ -274,9 +260,14 @@ pub(super) fn config_json_for_draft(
             }
         }
     }
-    cfg.encrypt_credentials_for_storage()
-        .map_err(|e| ApiError::internal(format!("encrypt credentials: {e}")))?
-        .to_json_value()
+    if cfg.has_non_empty_secrets() {
+        let keyring = mazbri_core::supplier_secrets_key()
+            .map_err(|e| ApiError::internal(format!("load supplier secrets key: {e}")))?;
+        cfg = cfg
+            .encrypt_credentials_for_storage(&keyring, SECRET_OWNER_KIND_DRAFT, draft_owner_id)
+            .map_err(|e| ApiError::internal(format!("encrypt credentials: {e}")))?;
+    }
+    cfg.to_json_value()
         .map_err(|e| ApiError::validation(e.to_string()))
 }
 
@@ -317,6 +308,8 @@ pub(super) fn materialize_snapshot_row(
             old_workbench_env: &old_row.workbench_env,
         })?;
     }
+    let draft_id = existing.map_or_else(Uuid::now_v7, |r| r.id);
+    let draft_owner_id = draft_id.to_string();
     let upstream_type = snap.upstream_type.clone();
     let mut config = snap
         .config
@@ -329,28 +322,30 @@ pub(super) fn materialize_snapshot_row(
         obj.entry("upstream_type")
             .or_insert_with(|| serde_json::Value::String(upstream_type.clone()));
     }
-    let config_value = config_json_for_draft(&config, existing.map(|r| &r.config))?;
+    let config_value =
+        config_json_for_draft(&config, existing.map(|r| &r.config), &draft_owner_id)?;
 
     let endpoints = match snap.endpoints.as_ref() {
         Some(raw_eps) => sanitize_and_encrypt_endpoints_tls(
             raw_eps,
             existing.map(|r| &r.endpoints),
             is_super_admin,
+            &draft_owner_id,
         )?,
         None => existing.map_or_else(|| serde_json::json!([]), |r| r.endpoints.clone()),
     };
 
-    let db_workbench_env = match snap.workbench_env.as_ref() {
+    let workbench_env = match snap.workbench_env.as_ref() {
         Some(env) => {
             validate_workbench_env(env)?;
-            encode_workbench_env_for_db(env)
+            env.clone()
         }
-        None => existing.map_or_else(|| serde_json::json!([]), |r| r.workbench_env.clone()),
+        None => existing.map_or_else(default_workbench_env, |r| r.workbench_env.clone()),
     };
 
     let now = chrono::Utc::now();
     Ok(repo::DraftRow {
-        id: existing.map_or_else(Uuid::new_v4, |r| r.id),
+        id: draft_id,
         draft_code: existing.map_or_else(|| "ephemeral".to_string(), |r| r.draft_code.clone()),
         name: snap
             .name
@@ -365,7 +360,7 @@ pub(super) fn materialize_snapshot_row(
         upstream_url: snap.upstream_url.clone(),
         config: config_value,
         endpoints,
-        workbench_env: db_workbench_env,
+        workbench_env,
         status: existing.map_or_else(|| "draft".to_string(), |r| r.status.clone()),
         source: existing.map_or_else(|| "manual".to_string(), |r| r.source.clone()),
         linked_supplier_id: existing.and_then(|r| r.linked_supplier_id),
@@ -443,7 +438,7 @@ mod tests {
             endpoints: Some(serde_json::json!([{
                 "key": "ep_ping",
                 "name": "ping",
-                "upstream_url": "https://api.example.com/v1/ping",
+                "base_url": "https://api.example.com/v1/ping",
                 "http_method": "GET"
             }])),
             workbench_env: Some(serde_json::json!({

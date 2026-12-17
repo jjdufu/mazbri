@@ -4,7 +4,6 @@ import {
   ANOMALY_COLUMN_DEFS,
   anomalyFieldDisplay,
   buildAnomalyDrawerFields,
-  buildAnomalyTableColumns,
   formatAnomalyDetail,
   normalizeAnomalyEvents,
   takeAnomalyTop,
@@ -51,16 +50,11 @@ describe("anomaly helpers", () => {
     assert.equal(takeAnomalyTop(rows, 99).length, 3);
   });
 
-  it("column builders share defs", () => {
+  it("drawer builder shares defs", () => {
     const t = (k: string) => k;
-    const table = buildAnomalyTableColumns(t);
     const drawer = buildAnomalyDrawerFields(t);
-    assert.equal(
-      table.length,
-      ANOMALY_COLUMN_DEFS.filter((d) => !d.drawerOnly).length,
-    );
     assert.equal(drawer.length, ANOMALY_COLUMN_DEFS.length);
-    assert.equal(table[0]?.prop, "detected_at");
+    assert.equal(drawer[0]?.prop, "detected_at");
     assert.equal(drawer.at(-1)?.prop, "detail");
   });
 

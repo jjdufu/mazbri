@@ -1,7 +1,6 @@
 mod config;
 mod db;
 mod manager;
-mod observations;
 mod runtime;
 mod server;
 mod tarpc_service;
@@ -67,14 +66,11 @@ async fn main() -> Result<()> {
         );
         mazbri_core::register_metrics()
             .map_err(|e| anyhow::anyhow!("Failed to register metrics: {e}"))?;
-        let platform_db = if let Some(ref platform_config) = runtime.ctx.config.platform_database {
-            tracing::info!("Connecting to platform database...");
-            Some(create_pool(platform_config, None).await?)
-        } else {
-            None
-        };
-        let admin_state = runtime.start_admin(&runtime.ctx.config.admin, platform_db.clone())?;
-        let repo = Arc::new(CbProExtRepository::new(platform_db.clone()));
+        tracing::info!("Connecting to platform database...");
+        let platform_db = create_pool(&runtime.ctx.config.platform_database, None).await?;
+        let admin_state =
+            runtime.start_admin(&runtime.ctx.config.admin, Some(platform_db.clone()))?;
+        let repo = Arc::new(CbProExtRepository::new(Some(platform_db)));
         let manager = Arc::new(CbProExtManager::new(runtime.ctx.config.clone(), repo));
         if let Err(error) = manager.refresh_runtime_decisions_from_db().await {
             if crate::db::CbProExtRepository::is_missing_cbpro_schema_error(&error) {
@@ -99,7 +95,7 @@ async fn main() -> Result<()> {
         let serve = server::serve(
             addr,
             service,
-            Some(runtime.ctx.tls_acceptor.clone()),
+            runtime.ctx.tls_acceptor.clone(),
             runtime.ctx.config.server.max_connections,
             shutdown_token,
         );

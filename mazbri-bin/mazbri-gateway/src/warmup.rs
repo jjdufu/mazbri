@@ -231,7 +231,6 @@ pub fn spawn_warmups(
     tarpc_pool: &TarpcClientPool,
     upstream_pool: &UpstreamHttp2ClientPool,
     services: &ServicesConfig,
-    direct_upstream_urls: Vec<String>,
 ) {
     let backoff = Backoff::default();
     // Connect + cheap `health` RPC so instrumented client edges appear without
@@ -239,20 +238,10 @@ pub fn spawn_warmups(
     // in-process billing library; this exercises the tarpc client pool.
     spawn_tarpc_warmups(tarpc_pool, services, backoff);
 
-    let mut http2_targets: Vec<(String, String)> = direct_upstream_urls
-        .into_iter()
-        .map(|url| ("route-upstream".to_owned(), url))
-        .collect();
     if let Some(bypass) = services.bypass.as_ref() {
         // transparent 出站走 bypass：预热与 execute 相同的 endpoint 形式，避免首包冷握手。
-        http2_targets.push((
-            ServiceName::Bypass.as_str().to_owned(),
-            format!("https://{}", bypass.url()),
-        ));
-    } else {
-        tracing::info!("No bypass_url configured; skip bypass HTTP/2 warmup");
-    }
-    for (label, endpoint) in http2_targets {
+        let label = ServiceName::Bypass.as_str().to_owned();
+        let endpoint = format!("https://{}", bypass.url());
         let pool = upstream_pool.clone();
         tokio::spawn(async move {
             warmup_until_ready(&label, &endpoint, backoff, || {
@@ -260,6 +249,8 @@ pub fn spawn_warmups(
             })
             .await;
         });
+    } else {
+        tracing::info!("No bypass_url configured; skip bypass HTTP/2 warmup");
     }
 }
 

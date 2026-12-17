@@ -1,14 +1,11 @@
 use crate::error::ApiError;
 use crate::repositories::tenant_crypto as repo;
 use crate::services::license::{ensure_license_issuance_allowed, fetch_license_status};
-use crate::services::root_package::{
-    fetch_root_material_bundle, fetch_root_protection_keyring_cached,
-};
+use crate::services::root_package::fetch_root_material_bundle;
 use crate::services::tenant::resolve_tenant_id;
-use mazbri_core::crypto::supplier_secrets::{RootMaterialKeyring, install_root_material_keyring};
 use mazbri_core::crypto::tenant_key::{
     COMMERCIAL_ROOT_PROTECTION_WRAPPING_KEY_ID, decode_configured_key, default_key_metadata,
-    unwrap_and_verify_tenant_key_with_keyring, wrap_new_tenant_key,
+    wrap_new_tenant_key,
 };
 use mazbri_core::crypto::{
     AlgorithmId, AlgorithmRegistry, SUITE_AES_256_GCM, TenantTransportProfile, TransportMode,
@@ -18,13 +15,6 @@ use serde::Deserialize;
 use sqlx::PgPool;
 
 const DEFAULT_COMPANION_MAC: &str = "hmac-sha256";
-
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TenantCryptoPurgeResult {
-    pub deleted_keys: u64,
-    pub reset_profiles: u64,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,23 +35,6 @@ pub struct UpdateCryptoProfileRequest {
     pub nonce_ttl_seconds: i32,
     #[serde(default = "default_clock_skew_seconds")]
     pub clock_skew_seconds: i32,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CryptoExportQuery {
-    #[serde(default = "default_export_mode")]
-    pub mode: String,
-}
-
-fn default_export_mode() -> String {
-    "regular".to_string()
-}
-
-/// 迁移模式导出包含加密后的私钥材料与密钥事件，仅限超级管理员并要求 MFA。
-#[must_use]
-pub fn is_migration_export(mode: &str) -> bool {
-    mode == "migration"
 }
 
 fn default_require_signature() -> bool {
@@ -497,228 +470,6 @@ pub async fn create_key(
         "createdAt": key.created_at,
         "updatedAt": key.updated_at
     }))
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn export_crypto_data(
-    pool: &PgPool,
-    query: &CryptoExportQuery,
-    actor_id: uuid::Uuid,
-) -> Result<serde_json::Value, ApiError> {
-    let include_encrypted_secret_key = match query.mode.as_str() {
-        "regular" => false,
-        "migration" => true,
-        _ => return Err(ApiError::validation("mode must be regular or migration")),
-    };
-    let profiles = repo::list_all_profiles(pool).await.map_err(|error| {
-        ApiError::internal(format!("Failed to export crypto profiles: {error}"))
-    })?;
-    let keys = repo::list_all_keys(pool)
-        .await
-        .map_err(|error| ApiError::internal(format!("Failed to export crypto keys: {error}")))?;
-    let events = if include_encrypted_secret_key {
-        repo::list_all_key_events(pool).await.map_err(|error| {
-            ApiError::internal(format!("Failed to export crypto key events: {error}"))
-        })?
-    } else {
-        Vec::new()
-    };
-    let exported_keys = keys
-        .iter()
-        .map(|key| {
-            let mut value = serde_json::to_value(key).unwrap_or_default();
-            if let Some(object) = value.as_object_mut() {
-                if include_encrypted_secret_key {
-                    object.insert(
-                        "encrypted_secret_key".to_string(),
-                        serde_json::Value::String(key.encrypted_secret_key.clone()),
-                    );
-                } else {
-                    object.remove("encrypted_secret_key");
-                }
-            }
-            value
-        })
-        .collect::<Vec<_>>();
-    let export_tenant_ids: Vec<uuid::Uuid> =
-        profiles.iter().map(|profile| profile.tenant_id).collect();
-    let export_key_ids: Vec<Option<uuid::Uuid>> = vec![None; export_tenant_ids.len()];
-    let _ = repo::log_key_events_batch(
-        pool,
-        &export_tenant_ids,
-        &export_key_ids,
-        "export",
-        actor_id,
-        &serde_json::json!({ "mode": query.mode }),
-    )
-    .await;
-    let wrapping_key_ids = keys
-        .iter()
-        .map(|key| key.wrapping_key_id.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    Ok(serde_json::json!({
-        "manifest": {
-            "format": "mazbri-tenant-export-v1",
-            "exportedAt": chrono::Utc::now(),
-            "mode": query.mode,
-            "tenantCount": profiles.len(),
-            "cryptoKeyCount": keys.len(),
-            "wrappingKeyIds": wrapping_key_ids,
-            "tables": {
-                "tenant_crypto_profiles": { "rowCount": profiles.len() },
-                "tenant_crypto_keys": { "rowCount": keys.len() },
-                "tenant_crypto_key_events": { "rowCount": events.len() }
-            }
-        },
-        "tables": {
-            "tenant_crypto_profiles": profiles,
-            "tenant_crypto_keys": exported_keys,
-            "tenant_crypto_key_events": events
-        }
-    }))
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn verify_crypto_keys(
-    pool: &PgPool,
-    cert_client: &reqwest::Client,
-    cert_service_url: &str,
-    cert_service_token: &str,
-    actor_id: uuid::Uuid,
-) -> Result<serde_json::Value, ApiError> {
-    const VERIFY_BATCH_SIZE: i64 = 100;
-    let protection =
-        fetch_root_protection_keyring_cached(cert_client, cert_service_url, cert_service_token)
-            .await?;
-    let keyring_val = RootMaterialKeyring::from_protection_keyring(&protection)
-        .map_err(|error| ApiError::internal(format!("Root material keyring error: {error}")))?;
-    let keyring = install_root_material_keyring(keyring_val);
-    let mut after_id: Option<uuid::Uuid> = None;
-    let mut checked = 0usize;
-    let mut verified = 0usize;
-    let mut failed = Vec::new();
-    loop {
-        let batch = repo::list_keys_batch(pool, after_id, VERIFY_BATCH_SIZE)
-            .await
-            .map_err(|error| ApiError::internal(format!("Failed to list crypto keys: {error}")))?;
-        if batch.is_empty() {
-            break;
-        }
-        let batch_len = batch.len();
-        let next_cursor = batch.last().map(|row| row.id);
-        let keyring_for_batch = std::sync::Arc::clone(&keyring);
-        let (verified_pairs, batch_failed) =
-            mazbri_core::panic_policy::spawn_blocking_recoverable(move || {
-                let mut ok_pairs = Vec::with_capacity(batch.len());
-                let mut fail_rows = Vec::new();
-                for key in &batch {
-                    let tenant_id = key.tenant_id.to_string();
-                    match unwrap_and_verify_tenant_key_with_keyring(
-                        &key.encrypted_secret_key,
-                        &tenant_id,
-                        &key.secret_key_digest,
-                        &keyring_for_batch,
-                    ) {
-                        Ok(_) => ok_pairs.push((key.tenant_id, Some(key.id))),
-                        Err(_) => fail_rows.push(serde_json::json!({
-                            "tenant_id": key.tenant_id,
-                            "key_id": key.id,
-                        })),
-                    }
-                }
-                (ok_pairs, fail_rows)
-            })
-            .await
-            .map_err(|error| {
-                ApiError::internal(format!("Crypto verify worker join error: {error}"))
-            })?
-            .map_err(|panic| {
-                ApiError::internal(format!("Crypto verify worker panicked: {panic}"))
-            })?;
-
-        checked += batch_len;
-        verified += verified_pairs.len();
-        failed.extend(batch_failed);
-        if !verified_pairs.is_empty() {
-            let (tenant_ids, key_ids): (Vec<uuid::Uuid>, Vec<Option<uuid::Uuid>>) =
-                verified_pairs.into_iter().unzip();
-            let _ = repo::log_key_events_batch(
-                pool,
-                &tenant_ids,
-                &key_ids,
-                "verify",
-                actor_id,
-                &serde_json::json!({ "result": "ok" }),
-            )
-            .await;
-        }
-        after_id = next_cursor;
-        if i64::try_from(batch_len).unwrap_or(i64::MAX) < VERIFY_BATCH_SIZE {
-            break;
-        }
-    }
-    Ok(serde_json::json!({
-        "checked": checked,
-        "verified": verified,
-        "failed": failed
-    }))
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn purge_all_crypto_materials(
-    pool: &PgPool,
-    actor_id: uuid::Uuid,
-) -> Result<TenantCryptoPurgeResult, ApiError> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| ApiError::internal(format!("Failed to start crypto purge: {error}")))?;
-    let deleted_keys = sqlx::query("DELETE FROM tenant_crypto_keys")
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| ApiError::internal(format!("Failed to delete crypto keys: {error}")))?
-        .rows_affected();
-    let reset_profiles = sqlx::query(
-        r"
-        UPDATE tenant_crypto_profiles
-        SET encryption_mode = 'none',
-            suite = NULL,
-            data_alg = NULL,
-            mac_alg = NULL,
-            allow_insecure = false,
-            require_signature = false,
-            updated_by = $1,
-            updated_at = NOW()
-        WHERE encryption_mode <> 'none'
-           OR suite IS NOT NULL
-           OR data_alg IS NOT NULL
-           OR mac_alg IS NOT NULL
-           OR allow_insecure
-           OR require_signature
-        ",
-    )
-    .bind(actor_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| {
-        ApiError::internal(format!("Failed to reset tenant crypto profiles: {error}"))
-    })?
-    .rows_affected();
-    tx.commit()
-        .await
-        .map_err(|error| ApiError::internal(format!("Failed to commit crypto purge: {error}")))?;
-    Ok(TenantCryptoPurgeResult {
-        deleted_keys,
-        reset_profiles,
-    })
 }
 
 /// # Errors

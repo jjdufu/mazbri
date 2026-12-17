@@ -122,16 +122,18 @@ pub async fn find_by_id(pool: &PgPool, id: uuid::Uuid) -> Result<Option<Supplier
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn insert_supplier(
     pool: &PgPool,
+    id: uuid::Uuid,
     supplier_code: &str,
     name: &str,
     upstream_url: &str,
     config: serde_json::Value,
 ) -> Result<SupplierRow, sqlx::Error> {
     sqlx::query_as::<_, SupplierRow>(
-        "INSERT INTO suppliers (supplier_code, name, upstream_url, status, config)
-         VALUES ($1, $2, $3, 'active', $4)
+        "INSERT INTO suppliers (id, supplier_code, name, upstream_url, status, config)
+         VALUES ($1, $2, $3, $4, 'active', $5)
          RETURNING id, supplier_code, name, upstream_url, status, config, created_at, updated_at",
     )
+    .bind(id)
     .bind(supplier_code)
     .bind(name)
     .bind(upstream_url)

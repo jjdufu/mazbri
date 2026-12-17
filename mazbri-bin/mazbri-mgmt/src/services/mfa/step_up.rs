@@ -2,31 +2,13 @@
 //!
 //! 六类窗口各自存在 Redis，键为 `admin:mfa_step_up:{sid}:{category}`。
 //! JWT 只带 `sid` / `sxp`。失效删除用 Lua 按读到的 `uid` + `epoch` 条件删除，
-//! 避免窄竞争里删掉另一标签页刚写入的新记录。旧的全局窗口和一次性 fresh 键
-//! 只在关闭会话时打扫，不再授予。
+//! 避免窄竞争里删掉另一标签页刚写入的新记录。
 
 use mazbri_core::redis::{RedisClient, RedisScript};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 use tracing::warn;
 use uuid::Uuid;
-
-/// 只用于删除升级前留下的键，不是授权。
-const LEGACY_FRESH_PURPOSES: [&str; 13] = [
-    "crypto_migration_export",
-    "api_key_create",
-    "crypto_key_reveal",
-    "request_key_create",
-    "mfa_disable",
-    "mfa_regenerate_codes",
-    "admin_reset_mfa",
-    "admin_reset_password",
-    "mfa_requirement_lift",
-    "mfa_settings_update",
-    "certificate_issue",
-    "certificate_renew",
-    "certificate_full",
-];
 
 static DELETE_IF_MATCH: LazyLock<RedisScript> = LazyLock::new(|| {
     RedisScript::new(
@@ -135,8 +117,7 @@ pub struct StepUpWindow {
 struct StepUpRecord {
     uid: String,
     epoch: i64,
-    #[serde(default)]
-    issued_at: Option<i64>,
+    issued_at: i64,
     opened_at: i64,
     until: i64,
     method: String,
@@ -179,22 +160,13 @@ fn step_up_key(sid: &str) -> String {
     format!("admin:mfa_step_up:{sid}")
 }
 
-fn legacy_fresh_key(sid: &str, purpose: &str) -> String {
-    format!("admin:mfa_fresh:{sid}:{purpose}")
-}
-
 fn session_keys(sid: &str) -> Vec<String> {
-    let mut keys = Vec::with_capacity(1 + Category::ALL.len() + LEGACY_FRESH_PURPOSES.len());
+    let mut keys = Vec::with_capacity(1 + Category::ALL.len());
     keys.push(step_up_key(sid));
     keys.extend(
         Category::ALL
             .into_iter()
             .map(|category| category_step_up_key(sid, category)),
-    );
-    keys.extend(
-        LEGACY_FRESH_PURPOSES
-            .iter()
-            .map(|purpose| legacy_fresh_key(sid, purpose)),
     );
     keys
 }
@@ -207,7 +179,7 @@ fn encode_window(window: &StepUpWindow) -> Result<Vec<u8>, String> {
     let record = StepUpRecord {
         uid: window.uid.clone(),
         epoch: window.epoch,
-        issued_at: Some(window.issued_at),
+        issued_at: window.issued_at,
         opened_at: window.opened_at,
         until: window.until,
         method: window.method.as_str().to_string(),
@@ -223,7 +195,7 @@ fn decode_window(bytes: &[u8]) -> Result<StepUpWindow, String> {
     Ok(StepUpWindow {
         uid: record.uid,
         epoch: record.epoch,
-        issued_at: record.issued_at.unwrap_or(record.opened_at),
+        issued_at: record.issued_at,
         opened_at: record.opened_at,
         until: record.until,
         method,
@@ -364,7 +336,7 @@ pub async fn close_category(
         .map(|_| ())
 }
 
-/// 结束全部六类，并删除升级前留下的全局窗口和 fresh 键。
+/// 结束全部六类窗口。
 ///
 /// # Errors
 ///
@@ -378,7 +350,7 @@ pub async fn close_all_categories(redis: &RedisClient, sid: &str) -> Result<(), 
         .map_err(|error| error.to_string())
 }
 
-/// 退出、提前锁定、刷新被拒时关闭本会话的六类窗口和旧键。失败只记日志。
+/// 退出、提前锁定、刷新被拒时关闭本会话的六类窗口。失败只记日志。
 pub async fn close_session(redis: &RedisClient, sid: &str) {
     if require_sid(sid).is_err() {
         warn!("refusing to close step-up session with a non-UUID sid");
@@ -529,16 +501,11 @@ mod tests {
     }
 
     #[test]
-    fn close_session_sweeps_legacy_keys_without_granting_them() {
+    fn close_session_sweeps_category_keys() {
         let sid = "00000000-0000-4000-8000-000000000001";
         let keys = session_keys(sid);
-        assert_eq!(
-            keys.len(),
-            1 + Category::ALL.len() + LEGACY_FRESH_PURPOSES.len()
-        );
+        assert_eq!(keys.len(), 1 + Category::ALL.len());
         assert!(keys.contains(&format!("admin:mfa_step_up:{sid}")));
-        assert!(keys.contains(&format!("admin:mfa_fresh:{sid}:certificate_issue")));
-        assert!(keys.contains(&format!("admin:mfa_fresh:{sid}:api_key_create")));
         assert!(keys.contains(&format!("admin:mfa_step_up:{sid}:certificate")));
         assert_eq!(
             keys.iter()

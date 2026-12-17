@@ -34,7 +34,6 @@ tokio-tungstenite = { version = "0.28", default-features = false, features = ["c
 tracing = "0.1"
 url = "2.5"
 urlencoding = "2"
-ipnetwork = { workspace = true }
 hkdf = { workspace = true }
 tokio-util = { workspace = true }
 http-body-util = { workspace = true }

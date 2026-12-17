@@ -285,12 +285,6 @@ pub(super) const INFRA_CATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("container_oom_events", "容器 OOM 事件", "events", "line"),
     (
-        "container_fs_usage_mb",
-        "容器文件系统用量（containerd snapshotter 下常无 per-container 序列，页面已隐藏）",
-        "MB",
-        "line",
-    ),
-    (
         "container_network_rx_bytes",
         "容器网络收吞吐",
         "B/s",
@@ -461,10 +455,6 @@ fn infra_query_container(metric: &str, window: u64, scope: &ContainerScope) -> O
         "container_oom_events" => format!(
             "sum by ({by}) ({})",
             container_increase_or("container_oom_events_total", window, scope, "")
-        ),
-        "container_fs_usage_mb" => format!(
-            "sum by ({by}) ({}) / 1048576",
-            container_or("container_fs_usage_bytes", scope, "")
         ),
         "container_network_rx_bytes" => format!(
             "sum by ({by}) ({})",

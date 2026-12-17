@@ -16,27 +16,6 @@ pub(crate) async fn require_license_issuance(state: &AppState) -> Result<(), Api
     .await
 }
 
-/// 校验按 `service` 或 `subject` 查询/操作的单段名称（规范微服务名、`global` 或合法扩展标识）并做百分号编码。
-///
-/// # Errors
-///
-/// 当名称为空、包含路径分隔符/查询符、命中非规范保留前缀或字符非法时返回 `ApiError::Validation`（`400 Bad Request`）。
-pub fn encode_cert_path_segment(segment: &str) -> Result<String, ApiError> {
-    let trimmed = segment.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains('?')
-        || trimmed.contains('#')
-        || trimmed.contains("..")
-    {
-        return Err(ApiError::validation("非法的服务或证书主体名称"));
-    }
-    mazbri_core::validate_config_entry_name(trimmed)
-        .map_err(|error| ApiError::validation(error.to_string()))?;
-    Ok(urlencoding::encode(trimmed).into_owned())
-}
-
 macro_rules! proxy_handler {
     (
         name = $name:ident, method = $method:expr, path = $path:literal, forbidden =

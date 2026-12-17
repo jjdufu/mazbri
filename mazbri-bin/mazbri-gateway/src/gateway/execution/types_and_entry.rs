@@ -65,7 +65,6 @@ impl ValidatedJsonStr {
 pub(crate) enum ProxyBody {
     Empty,
     JsonValue(serde_json::Value),
-    JsonRaw(Arc<[u8]>),
     JsonRawStr(Arc<str>),
     ValidatedJsonRawStr(ValidatedJsonStr),
     Text(String),
@@ -90,7 +89,7 @@ pub(crate) struct UpstreamRouteMetadata {
     pub(crate) upstream_url: Arc<str>,
     pub(crate) route_template: Arc<str>,
     pub(crate) attempt_order: u32,
-    /// adapter name (transparent) | microservice
+    /// adapter name (transparent)
     pub(crate) upstream_mode: Arc<str>,
     /// gRPC 契约 ID（见 `upstream_contract::known_contract_ids`）
     pub(crate) contract_id: Arc<str>,
@@ -156,7 +155,7 @@ pub(crate) struct ProductBreakerThresholds {
 
 impl ProductBreakerThresholds {
     #[must_use]
-    pub(crate) const fn from_detail(detail: &mazbri_product::service::TenantProductDetail) -> Self {
+    pub(crate) const fn from_detail(detail: &mazbri_product::model::TenantProductDetail) -> Self {
         Self {
             failure_threshold: detail.cb_failure_threshold,
             success_threshold: detail.cb_success_threshold,

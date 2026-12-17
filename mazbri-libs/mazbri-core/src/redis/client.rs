@@ -521,32 +521,12 @@ fn is_noscript_error(error: &redis::RedisError) -> bool {
     error.code() == Some("NOSCRIPT") || error.to_string().to_ascii_uppercase().contains("NOSCRIPT")
 }
 
-pub(crate) fn build_redis_url_from_config(config: &RedisConfig) -> anyhow::Result<String> {
-    if !config.url.trim().is_empty() {
-        return Ok(config.url.clone());
+pub(crate) fn require_redis_url_from_config(config: &RedisConfig) -> anyhow::Result<&str> {
+    let url = config.url.trim();
+    if url.is_empty() {
+        anyhow::bail!("redis.url must not be empty");
     }
-    let Some(ref host) = config.host else {
-        anyhow::bail!("Redis configuration must specify either 'url' or 'host'");
-    };
-    let port = config.port.unwrap_or(6379);
-    let db = config.db.unwrap_or(0);
-    let scheme = if config.is_cluster {
-        if config.use_tls {
-            "rediss+cluster"
-        } else {
-            "redis+cluster"
-        }
-    } else if config.use_tls {
-        "rediss"
-    } else {
-        "redis"
-    };
-    if let Some(ref password) = config.password {
-        let encoded_pw = urlencoding::encode(password);
-        Ok(format!("{scheme}://:{encoded_pw}@{host}:{port}/{db}"))
-    } else {
-        Ok(format!("{scheme}://{host}:{port}/{db}"))
-    }
+    Ok(url)
 }
 
 impl RedisClient {
@@ -604,7 +584,7 @@ impl RedisClient {
     pub async fn connect_with_config(config: &RedisConfig) -> anyhow::Result<Self> {
         let connect_timeout = Duration::from_millis(config.connect_timeout_ms.max(1));
         let command_timeout = Duration::from_millis(config.command_timeout_ms.max(1));
-        let url_str = build_redis_url_from_config(config)?;
+        let url_str = require_redis_url_from_config(config)?;
 
         let is_cluster =
             url_str.starts_with("redis+cluster://") || url_str.starts_with("rediss+cluster://");
@@ -625,7 +605,7 @@ impl RedisClient {
                 .map_err(|_| anyhow::anyhow!("redis cluster connection timed out"))??;
             InnerClient::Cluster { connection }
         } else {
-            let base_info = url_str.as_str().into_connection_info()?;
+            let base_info = url_str.into_connection_info()?;
             let pool_client = Arc::new(redis::Client::open(
                 base_info
                     .clone()
@@ -1679,8 +1659,8 @@ mod tests {
         InnerClient, MAX_CONCURRENT_SLOT_REPLACES, MAX_POOL_SIZE, MIN_STRIKE_DECAY_IDLE_MS,
         NO_STRIKE_SENTINEL_MS, RedisClient, ReplaceReason, ReplaceSlotGuard, ReplaceStart,
         SLOT_EVICT_STRIKES, SLOT_REPLACE_RETRY_BACKOFF_MS, SlotControl, SlotInFlightGuard,
-        build_pool_tcp_settings, build_pubsub_tcp_settings, build_redis_url_from_config,
-        compute_dedup_window_ms, compute_strike_decay_idle_ms, pick_slot_index,
+        build_pool_tcp_settings, build_pubsub_tcp_settings, compute_dedup_window_ms,
+        compute_strike_decay_idle_ms, pick_slot_index, require_redis_url_from_config,
         standalone_connection_config,
     };
     use crate::redis::config::RedisConfig;
@@ -2042,19 +2022,14 @@ mod tests {
     }
 
     #[test]
-    fn password_with_special_chars_is_percent_encoded_into_valid_redis_url() {
+    fn require_redis_url_rejects_empty_and_accepts_non_empty() {
+        assert!(require_redis_url_from_config(&RedisConfig::default()).is_err());
         let cfg = RedisConfig {
-            url: String::new(),
-            host: Some("redis.internal".to_string()),
-            port: Some(6379),
-            db: Some(2),
-            password: Some("p@ss:w/rd?#1%".to_string()),
+            url: "redis://:p%40ss%3Aw%2Frd%3F%231%25@redis.internal:6379/2".to_string(),
             ..RedisConfig::default()
         };
-        let url = build_redis_url_from_config(&cfg).expect("build url");
-        assert!(url.contains("p%40ss%3Aw%2Frd%3F%231%25@redis.internal:6379/2"));
-        redis::Client::open(url.as_str())
-            .expect("redis::Client::open must accept encoded password");
+        let url = require_redis_url_from_config(&cfg).expect("url");
+        redis::Client::open(url).expect("redis::Client::open must accept encoded password");
     }
 
     #[tokio::test]

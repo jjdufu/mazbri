@@ -22,7 +22,7 @@ pub struct Durability {
 pub async fn serve(
     addr: SocketAddr,
     db: Arc<PgPool>,
-    tls_acceptor: Option<TlsAcceptor>,
+    tls_acceptor: TlsAcceptor,
     durability: Durability,
     max_connections: u32,
     shutdown_token: mazbri_service::CancellationToken,

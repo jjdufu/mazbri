@@ -9,8 +9,8 @@ pub mod error;
 pub mod ratelimit;
 pub mod serde_json_value_as_text;
 pub use auth::{
-    AuthService, AuthServiceClient, AuthServiceRequest, AuthServiceResponse, TenantContext,
-    ValidateApiKeyRequest, ValidateApiKeyResponse,
+    AuthService, AuthServiceClient, AuthServiceRequest, AuthServiceResponse, ValidateApiKeyRequest,
+    ValidateApiKeyResponse,
 };
 pub use billing::{
     BillingService, BillingServiceClient, BillingServiceRequest, BillingServiceResponse,
@@ -26,8 +26,8 @@ pub use cbpro::{
 };
 pub use cbpro_ext::{
     CBProExtService, CBProExtServiceClient, CBProExtServiceRequest, CBProExtServiceResponse,
-    HealthResponse as CBProExtHealthResponse, ObservationRequest, ObservationResponse,
-    RuntimeDecision, RuntimeDecisionRequest, RuntimeDecisionResponse,
+    ObservationRequest, ObservationResponse, RuntimeDecision, RuntimeDecisionRequest,
+    RuntimeDecisionResponse,
 };
 pub use code::BillingCode;
 pub use common::HealthResponse;

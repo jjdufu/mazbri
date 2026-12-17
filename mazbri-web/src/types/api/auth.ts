@@ -1,14 +1,7 @@
-export type { AdminUser, Admin, UserInfo } from "./admin";
-export interface LoginRequest {
-  username: string;
-  password: string;
-}
+export type { AdminUser } from "./admin";
 export interface LoginResponse {
-  token?: string;
   expires_in?: number;
   refresh_expires_in?: number;
-  refresh_token?: string;
-
   cookie_auth?: boolean;
   user?: import("./admin").AdminUser;
   mfa_required?: boolean;
@@ -66,7 +59,6 @@ export interface MfaSessionRefresh {
   remaining_secs?: number;
   expires_in?: number;
   refresh_expires_in?: number;
-  token?: string;
   cookie_auth?: boolean;
 }
 export type MfaCategory =

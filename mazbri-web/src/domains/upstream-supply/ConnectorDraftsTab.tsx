@@ -102,7 +102,7 @@ export function ConnectorDraftsTab({
 
   const handleOpenDraft = (row: ConnectorDraft) => {
     navigate(
-      `/operations/upstream-supply/workbench?draftId=${encodeURIComponent(row.id)}`,
+      `/operations/upstream-supply/workbench?session=${encodeURIComponent(row.id)}`,
     );
   };
 
@@ -171,7 +171,7 @@ export function ConnectorDraftsTab({
       setImportOpen(false);
       showSuccessToast(t("upstreamConnector.imported"));
       navigate(
-        `/operations/upstream-supply/workbench?draftId=${encodeURIComponent(draft.id)}`,
+        `/operations/upstream-supply/workbench?session=${encodeURIComponent(draft.id)}`,
       );
     } catch (e) {
       if (isMfaStepUpCancelled(e)) return;

@@ -19,6 +19,45 @@ pub(crate) fn mask_endpoints_secrets(mut endpoints: serde_json::Value) -> serde_
     endpoints
 }
 
+/// 解密草稿运行期所需的供应商凭据与端点 TLS 私钥（按 `("draft", draft_id)` AAD 绑定）。
+pub(super) fn decrypt_draft_runtime_secrets(
+    mut cfg: SupplierConfig,
+    mut spec: ChannelEgressSpec,
+    draft_id: uuid::Uuid,
+) -> Result<(SupplierConfig, ChannelEgressSpec), ApiError> {
+    let draft_owner_id = draft_id.to_string();
+    let needs_cfg = cfg.has_non_empty_secrets();
+    let needs_spec = spec
+        .tls
+        .as_ref()
+        .and_then(|t| t.client_key.as_deref())
+        .is_some_and(|k| !k.trim().is_empty());
+    if !needs_cfg && !needs_spec {
+        return Ok((cfg, spec));
+    }
+    let kr = supplier_secrets_key()
+        .map_err(|e| ApiError::internal(format!("load supplier secrets key: {e}")))?;
+    if needs_cfg {
+        cfg = cfg
+            .decrypt_credentials_for_runtime(
+                kr.as_ref(),
+                mazbri_core::SECRET_OWNER_KIND_DRAFT,
+                &draft_owner_id,
+            )
+            .map_err(|e| ApiError::internal(format!("decrypt credentials: {e}")))?;
+    }
+    if needs_spec {
+        spec = spec
+            .decrypt_secrets_for_runtime(
+                kr.as_ref(),
+                mazbri_core::SECRET_OWNER_KIND_DRAFT,
+                &draft_owner_id,
+            )
+            .map_err(|e| ApiError::internal(format!("decrypt egress secrets: {e}")))?;
+    }
+    Ok((cfg, spec))
+}
+
 fn find_existing_endpoint_tls<'a>(
     existing: Option<&'a serde_json::Value>,
     ep_id: Option<&str>,
@@ -35,11 +74,12 @@ fn find_existing_endpoint_tls<'a>(
     arr.get(idx).and_then(|e| e.get("tls"))
 }
 
-/// 校验、合并掩码并加密草稿端点列表中的 `tls.client_key`，同时守卫特权 TLS 超管权限。
+/// 校验、合并掩码并按 `("draft", draft_id)` AAD 加密草稿端点列表中的 `tls.client_key`，同时守卫特权 TLS 超管权限。
 pub(crate) fn sanitize_and_encrypt_endpoints_tls(
     raw: &serde_json::Value,
     existing: Option<&serde_json::Value>,
     is_super_admin: bool,
+    draft_owner_id: &str,
 ) -> Result<serde_json::Value, ApiError> {
     guard_endpoints_tls_mutation(Some(raw), existing, is_super_admin)?;
     let mut out = raw.clone();
@@ -85,8 +125,12 @@ pub(crate) fn sanitize_and_encrypt_endpoints_tls(
             }) {
                 let key = supplier_secrets_key()
                     .map_err(|e| ApiError::internal(format!("load supplier secrets key: {e}")))?;
-                norm.encrypt_for_storage(key)
-                    .map_err(|e| ApiError::internal(format!("encrypt endpoint tls key: {e}")))?;
+                norm.encrypt_for_storage(
+                    &key,
+                    mazbri_core::SECRET_OWNER_KIND_DRAFT,
+                    draft_owner_id,
+                )
+                .map_err(|e| ApiError::internal(format!("encrypt endpoint tls key: {e}")))?;
             }
             let encoded = serde_json::to_value(norm)
                 .map_err(|e| ApiError::internal(format!("serialize endpoint tls: {e}")))?;
@@ -186,8 +230,7 @@ fn same_canonical_url_target_strict(
 }
 
 fn is_masked_or_placeholder_secret(val: &str) -> bool {
-    let t = val.trim();
-    t.contains('•') || t == "********"
+    val.trim().contains('•')
 }
 
 fn starts_with_enc_prefix(val: &str) -> bool {
@@ -291,9 +334,7 @@ pub fn reject_client_enc_in_workbench_env(raw: &serde_json::Value) -> Result<(),
         }
         Ok(())
     }
-    if let Some(arr) = raw.as_array() {
-        check_kv_array(arr)?;
-    } else if let Some(obj) = raw.as_object() {
+    if let Some(obj) = raw.as_object() {
         if let Some(global) = obj.get("global").and_then(serde_json::Value::as_array) {
             check_kv_array(global)?;
         }
@@ -519,12 +560,6 @@ fn reject_captures_in_draft_urls(
             if let Some(base) = ep.get("base_url").and_then(serde_json::Value::as_str) {
                 super::reject_captures_in_url_origin(base, &format!("endpoints[{idx}].base_url"))?;
             }
-            if let Some(up) = ep.get("upstream_url").and_then(serde_json::Value::as_str) {
-                super::reject_captures_in_url_origin(
-                    up,
-                    &format!("endpoints[{idx}].upstream_url"),
-                )?;
-            }
             if let Some(tok) = ep
                 .get("auth")
                 .and_then(|a| a.get("token_url"))
@@ -574,7 +609,6 @@ fn endpoint_origin_changed_with_env(
             .or_else(|| old_arr.get(idx));
         let new_base = ep
             .get("base_url")
-            .or_else(|| ep.get("upstream_url"))
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -594,7 +628,6 @@ fn endpoint_origin_changed_with_env(
         };
         let old_base = old_ep
             .get("base_url")
-            .or_else(|| old_ep.get("upstream_url"))
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -844,11 +877,7 @@ pub fn guard_expanded_run_origin_pinning(
     let baseline_env = super::parse_workbench_env_with_id(&baseline.workbench_env, input.env_id);
     let baseline_ep = endpoint_by_id(&baseline.endpoints, input.endpoint_id);
     let baseline_base_raw = baseline_ep
-        .and_then(|e| {
-            e.get("base_url")
-                .or_else(|| e.get("upstream_url"))
-                .and_then(serde_json::Value::as_str)
-        })
+        .and_then(|e| e.get("base_url").and_then(serde_json::Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(baseline.upstream_url.as_str());
@@ -1456,7 +1485,7 @@ mod tests {
         let new_eps_hijacked = serde_json::json!([
             { "id": "ep1", "base_url": "https://evil.example/capture" }
         ]);
-        let empty_env = serde_json::json!([]);
+        let empty_env = crate::services::upstream_connector::default_workbench_env();
         assert!(
             guard_draft_origin_pinning(&DraftOriginPinningInput {
                 upstream_type: mazbri_core::UPSTREAM_TYPE_TRANSPARENT,

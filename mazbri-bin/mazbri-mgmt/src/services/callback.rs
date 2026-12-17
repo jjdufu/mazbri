@@ -137,77 +137,6 @@ fn encrypt_callback_secret(
     .map_err(|e| ApiError::internal(format!("Failed to encrypt callback secret_key: {e}")))
 }
 
-/// 幂等回填存量明文 `callback_subscriptions.secret_key` 为绑定记录级 AAD 的 `enc:v3:` 密文。
-///
-/// # Errors
-///
-/// 数据库读写或密钥加密失败时返回错误。
-pub async fn backfill_plaintext_subscription_secrets(
-    pool: &PgPool,
-    keyring: &mazbri_core::crypto::supplier_secrets::RootMaterialKeyring,
-) -> Result<u64, ApiError> {
-    let mut migrated = 0_u64;
-    loop {
-        let rows: Vec<(Uuid, String)> = sqlx::query_as(
-            r"
-            SELECT id, secret_key
-            FROM mazbri_platform.callback_subscriptions
-            WHERE secret_key NOT LIKE 'enc:v3:%'
-            ORDER BY id ASC
-            LIMIT 500
-            ",
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(|e| {
-            ApiError::internal(format!("Failed to scan plaintext callback secrets: {e}"))
-        })?;
-
-        if rows.is_empty() {
-            break;
-        }
-        let batch_len = rows.len();
-        let mut updated_in_batch = 0_u64;
-        for (id, raw_secret) in rows {
-            if raw_secret
-                .as_bytes()
-                .get(..4)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"enc:"))
-            {
-                tracing::warn!(
-                    subscription_id = %id,
-                    "Skipping callback_subscriptions row with unknown legacy enc: prefix during backfill"
-                );
-                continue;
-            }
-            let encrypted = encrypt_callback_secret(id, &raw_secret, keyring)?;
-            let res = sqlx::query(
-                r"
-                UPDATE mazbri_platform.callback_subscriptions
-                SET secret_key = $2, updated_at = NOW()
-                WHERE id = $1 AND secret_key = $3
-                ",
-            )
-            .bind(id)
-            .bind(&encrypted)
-            .bind(&raw_secret)
-            .execute(pool)
-            .await
-            .map_err(|e| {
-                ApiError::internal(format!(
-                    "Failed to backfill encrypted secret for subscription {id}: {e}"
-                ))
-            })?;
-            updated_in_batch += res.rows_affected();
-        }
-        migrated += updated_in_batch;
-        if batch_len < 500 || updated_in_batch == 0 {
-            break;
-        }
-    }
-    Ok(migrated)
-}
-
 pub(crate) fn validate_retry_policy(
     raw: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, ApiError> {
@@ -353,7 +282,7 @@ pub async fn list_subscriptions(
 pub async fn create_subscription(
     pool: &PgPool,
     audit: &AuditService,
-    ssrf: &mazbri_upstream_runtime::SsrfChecker,
+    ssrf: &mazbri_core::net::ssrf::SsrfChecker,
     keyring: &mazbri_core::crypto::supplier_secrets::RootMaterialKeyring,
     req: CreateSubscriptionRequest,
     user_id: Uuid,
