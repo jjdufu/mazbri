@@ -246,7 +246,7 @@ impl ClickHouseClient {
                 "start_time 必须小于 end_time".to_string(),
             ));
         }
-        let bound = super::queries::build_upstream_usage_summary_bound_at(
+        let bound = super::queries::build_upstream_usage_summary_bound(
             &super::queries::UpstreamUsageSummaryParams {
                 start,
                 end,
@@ -255,8 +255,6 @@ impl ClickHouseClient {
                 supplier_id,
                 channel_id,
             },
-            Utc::now().timestamp(),
-            self.request_logs_ttl_days,
         )?;
         self.with_query_timeout(
             "upstream_usage_summary",
@@ -320,13 +318,11 @@ impl ClickHouseClient {
         supplier_id: Option<&str>,
         channel_id: Option<&str>,
     ) -> Result<Vec<super::types::UpstreamHourlyBucketEntry>> {
-        let bound = super::queries::build_upstream_hourly_usage_bound_at(
+        let bound = super::queries::build_upstream_hourly_usage_bound(
             start_unix,
             end_unix,
             supplier_id,
             channel_id,
-            Utc::now().timestamp(),
-            self.request_logs_ttl_days,
         )?;
         let rows = self
             .with_query_timeout(
@@ -480,6 +476,10 @@ mod tests {
         assert!(queries.len() >= 3);
         let upstream_q = &queries[0];
         assert!(
+            upstream_q.contains("service = 'mazbri-bypass' AND event_target = 'bypass'"),
+            "upstream fallback must include bypass service prefix: {upstream_q}"
+        );
+        assert!(
             upstream_q.contains("supplier_code = 'test\\\\'"),
             "backslash must be escaped in SQL literal: {upstream_q}"
         );
@@ -492,6 +492,10 @@ mod tests {
             "upstream summary must use half-open UTC fractional window: {upstream_q}"
         );
         let search_q = &queries[1];
+        assert!(
+            search_q.contains("service = 'mazbri-gateway' AND event_target = 'gateway'"),
+            "gateway request_logs query must include gateway service prefix: {search_q}"
+        );
         assert!(
             search_q.contains("?a=1&b=2"),
             "question mark in bound LIKE value must be preserved without splitting: {search_q}"

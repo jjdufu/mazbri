@@ -1166,7 +1166,7 @@ fn latency_breakdown_sql(p: &BreakdownParams, binds: &mut Vec<String>) -> String
          toFloat64(quantileTDigest(0.99)(dependency_wait_us)) / 1000.0 AS dependency_wait_p99, \
          toFloat64(quantileTDigest(0.99)(upstream_service_time_us)) / 1000.0 AS upstream_p99, \
          toFloat64(quantileTDigest(0.99)(post_response_us)) / 1000.0 AS post_response_p99 \
-         FROM request_logs FINAL WHERE event_target = 'gateway' AND {win}{filters} \
+         FROM request_logs FINAL WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win}{filters} \
          GROUP BY product_id ORDER BY count DESC LIMIT {limit}",
         limit = clamp_limit(p.limit, 20),
     )
@@ -1196,7 +1196,7 @@ fn latency_heatmap_sql(p: &TrendParams, binds: &mut Vec<String>) -> String {
            arrayElement([{ms_labels}, 18446744073709551615], \
              arrayFirstIndex(e -> duration_us <= e, [{us_thresholds}, 18446744073709551615])) AS le_ms \
            FROM request_logs FINAL \
-           WHERE event_target = 'gateway' AND {win}{filters} \
+           WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win}{filters} \
          ) GROUP BY ts, le_ms ORDER BY ts, le_ms",
         bucket = bucket_expr("timestamp", bucket),
     )
@@ -1222,7 +1222,7 @@ fn exemplar_traces_sql(p: &ExemplarParams, binds: &mut Vec<String>) -> String {
            WHERE {agg_win}{filters_inner}) AS p99 \
          SELECT toUInt32(toUnixTimestamp(timestamp)) AS ts, trace_id, request_id, \
          toUInt64({column}) AS value_us, toFloat64(ifNull(p99, 0)) AS p99_us FROM request_logs \
-         WHERE event_target = 'gateway' AND {win}{filters_outer} \
+         WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win}{filters_outer} \
            AND trace_id != '' AND {column} >= ifNull(p99, 0) \
          ORDER BY {column} DESC LIMIT {limit}"
     )
@@ -1241,7 +1241,7 @@ fn slow_requests_sql(p: &SlowRequestsParams, binds: &mut Vec<String>) -> String 
             "SELECT toUInt32(toUnixTimestamp(timestamp)) AS ts, request_id, trace_id, \
              tenant_code, product_id, channel_code, status_code, duration_us, \
              upstream_service_time_us, error_code FROM request_logs FINAL \
-             WHERE event_target = 'gateway' AND {win} AND duration_us >= {min}{filters} \
+             WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win} AND duration_us >= {min}{filters} \
              ORDER BY duration_us DESC LIMIT {limit}"
         );
     }
@@ -1265,7 +1265,7 @@ fn slow_requests_sql(p: &SlowRequestsParams, binds: &mut Vec<String>) -> String 
            SELECT timestamp, request_id, trace_id, tenant_code, product_id, channel_code, \
                   status_code, duration_us, upstream_service_time_us, error_code \
            FROM request_logs FINAL \
-           WHERE event_target = 'gateway' AND {win_r}{filters_outer} \
+           WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win_r}{filters_outer} \
          ) AS r INNER JOIN thr ON r.product_id = thr.product_id \
          WHERE r.duration_us >= thr.min_us \
          ORDER BY r.duration_us DESC LIMIT {limit}",
@@ -1282,7 +1282,7 @@ fn error_matrix_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
     let filters = filter_clause(&p.filters, binds);
     format!(
         "SELECT {SQL_NORM_ERROR_CODE} AS error_code, error_stage, count() AS count FROM request_logs FINAL \
-         WHERE event_target = 'gateway' AND {win} \
+         WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win} \
          AND {SQL_IS_FAILURE}{filters} \
          GROUP BY error_code, error_stage ORDER BY count DESC LIMIT 500"
     )
@@ -1297,7 +1297,7 @@ fn error_attribution_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
     let filters = filter_clause(&p.filters, binds);
     format!(
         "SELECT if(request_logs.error_class = '', 'unknown', request_logs.error_class) AS error_class, count() AS count \
-         FROM request_logs FINAL WHERE event_target = 'gateway' AND {win} \
+         FROM request_logs FINAL WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win} \
          AND request_logs.error_class NOT IN ('', 'ok'){filters} \
          GROUP BY error_class ORDER BY count DESC LIMIT 50"
     )
@@ -1312,7 +1312,7 @@ fn response_flags_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
     let filters = filter_clause(&p.filters, binds);
     format!(
         "SELECT if(response_flags = '', '-', response_flags) AS response_flags, count() AS count \
-         FROM request_logs FINAL WHERE event_target = 'gateway' AND {win}{filters} \
+         FROM request_logs FINAL WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win}{filters} \
          GROUP BY response_flags ORDER BY count DESC LIMIT 100"
     )
 }
@@ -1366,7 +1366,7 @@ fn call_histogram_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
         "SELECT arrayElement([{ms_labels}, 18446744073709551615], \
          arrayFirstIndex(e -> duration_us <= e, [{us_thresholds}, 18446744073709551615])) AS le_ms, \
          count() AS count FROM request_logs FINAL \
-         WHERE event_target = 'gateway' AND {win}{filters} \
+         WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win}{filters} \
          GROUP BY le_ms ORDER BY le_ms"
     )
 }
@@ -1390,7 +1390,7 @@ fn supplier_sla_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
          countIf(error_class = 'timeout') AS timeouts, \
          countIf(retry_count > 0) AS retried, countIf(fallback_used = 1) AS fallbacks, \
          toFloat64(quantileTDigest(0.95)(upstream_service_time_us)) / 1000.0 AS upstream_p95_ms \
-         FROM request_logs FINAL WHERE event_target = 'gateway' AND {win} \
+         FROM request_logs FINAL WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win} \
          AND supplier_code != ''{filters} \
          GROUP BY supplier_code, channel_code ORDER BY supplier_code, channel_code LIMIT 1000"
     )
@@ -1417,7 +1417,7 @@ fn billing_funnel_ch_sql(
         let filters = filter_clause(&p.filters, binds);
         format!(
             "SELECT countIf(request_logs.billable = 1) AS billable FROM request_logs FINAL \
-             WHERE event_target = 'gateway' AND {win}{filters}"
+             WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win}{filters}"
         )
     } else {
         let win = window_clause(w, "ts_1h", binds);
@@ -1538,7 +1538,7 @@ fn quota_top_sql(p: &QuotaTopParams, binds: &mut Vec<String>) -> String {
     let limit = clamp_limit(p.limit, 20);
     format!(
         "SELECT tenant_code, count() AS rejects FROM request_logs FINAL \
-         WHERE event_target = 'gateway' AND status_code = 429 AND {win} \
+         WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND status_code = 429 AND {win} \
          AND tenant_code != '' GROUP BY tenant_code ORDER BY rejects DESC LIMIT {limit}"
     )
 }
@@ -1593,7 +1593,7 @@ fn response_cache_hit_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
     format!(
         "SELECT countIf(cache_hit = 1) AS hits, count() AS total, \
          100 * toFloat64(countIf(cache_hit = 1)) / greatest(toFloat64(count()), 1) AS hit_ratio \
-         FROM request_logs FINAL WHERE event_target = 'gateway' AND {win}{filters}"
+         FROM request_logs FINAL WHERE service = 'mazbri-gateway' AND event_target = 'gateway' AND {win}{filters}"
     )
 }
 
@@ -1757,6 +1757,10 @@ mod tests {
                 .contains("quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_q)[3]")
         );
         assert!(sql.text.contains("FROM req_agg_1m"));
+        assert!(
+            sql.text
+                .contains("WHERE service = 'mazbri-gateway' AND event_target = 'gateway'")
+        );
         assert!(sql.text.contains("toDateTime(1699999940, 'UTC')"));
         assert!(sql.text.contains("duration_us >= ifNull(p99, 0)"));
         assert_eq!(sql.binds, vec!["p1".to_string(), "p1".to_string()]);
@@ -2112,6 +2116,10 @@ mod tests {
             assert_eq!(
                 total_refs, final_refs,
                 "every FROM request_logs must carry FINAL in {raw}: {text}"
+            );
+            assert!(
+                text.contains("WHERE service = 'mazbri-gateway' AND event_target = 'gateway'"),
+                "every request_logs OLAP template must carry gateway service prefix in {raw}: {text}"
             );
         }
     }

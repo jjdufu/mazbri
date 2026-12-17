@@ -122,6 +122,12 @@ struct KeyCountRow {
 }
 
 #[derive(Debug, clickhouse::Row, serde::Deserialize)]
+struct NewIpCandidateRow {
+    tenant: String,
+    ip: String,
+}
+
+#[derive(Debug, clickhouse::Row, serde::Deserialize)]
 struct NewIpRow {
     tenant: String,
     key_id: String,
@@ -208,8 +214,9 @@ SELECT
     tenant_code AS tenant,
     countIf(timestamp >= now() - INTERVAL 1 MINUTE) AS recent,
     toUInt64(greatest(countIf(timestamp >= now() - INTERVAL 11 MINUTE AND timestamp < now() - INTERVAL 1 MINUTE) / 10, 1)) AS baseline
-FROM request_logs FINAL
-WHERE event_target = 'gateway'
+FROM request_logs
+WHERE service = 'mazbri-gateway'
+  AND event_target = 'gateway'
   AND tenant_code != ''
   AND api_key_id != ''
   AND timestamp >= now() - INTERVAL 11 MINUTE
@@ -218,42 +225,57 @@ HAVING recent >= ? AND toFloat64(recent) >= toFloat64(baseline) * ?
 LIMIT 50
 ";
 
-const NEW_IP_SQL: &str = r"
-WITH recent AS (
-    SELECT tenant_code AS tenant, api_key_id AS key_id, client_ip AS ip,
-           any(geo_country) AS geo_country, any(geo_city) AS geo_city, any(asn) AS asn
-    FROM request_logs FINAL
-    WHERE event_target = 'gateway'
+const NEW_IP_CANDIDATES_SQL: &str = r"
+WITH cur_hour_new AS (
+    SELECT
+        tenant_code AS tenant,
+        client_ip AS ip
+    FROM request_logs
+    WHERE service = 'mazbri-gateway'
+      AND event_target = 'gateway'
       AND tenant_code != ''
       AND client_ip != ''
-      AND timestamp >= now() - INTERVAL 2 MINUTE
-    GROUP BY tenant, key_id, ip
+      AND timestamp >= toStartOfHour(now(), 'UTC')
+    GROUP BY tenant, ip
+    HAVING min(timestamp) >= now() - INTERVAL 2 MINUTE
 ),
-history AS (
+hist AS (
     SELECT DISTINCT tenant, ip
-    FROM (
-        SELECT tenant, ip
-        FROM security_agg_1h
-        WHERE tenant != ''
-          AND ip != ''
-          AND window_start >= toStartOfHour(now(), 'UTC') - INTERVAL 7 DAY
-          AND window_start < toStartOfHour(now(), 'UTC')
-        UNION ALL
-        SELECT tenant_code AS tenant, client_ip AS ip
-        FROM request_logs FINAL
-        WHERE event_target = 'gateway'
-          AND tenant_code != ''
-          AND client_ip != ''
-          AND timestamp >= toStartOfHour(now(), 'UTC')
-          AND timestamp < now() - INTERVAL 2 MINUTE
-    )
+    FROM security_agg_1h
+    WHERE tenant != ''
+      AND ip != ''
+      AND window_start >= toStartOfHour(now(), 'UTC') - INTERVAL 7 DAY
+      AND window_start < toStartOfHour(now(), 'UTC')
 )
-SELECT r.tenant, r.key_id, r.ip, r.geo_country, r.geo_city, r.asn
-FROM recent r
-LEFT JOIN history h ON r.tenant = h.tenant AND r.ip = h.ip
-WHERE h.ip = ''
+SELECT c.tenant AS tenant, c.ip AS ip
+FROM cur_hour_new c
+LEFT ANTI JOIN hist h ON c.tenant = h.tenant AND c.ip = h.ip
 LIMIT 50
 ";
+
+fn new_ip_details_sql(candidate_count: usize) -> String {
+    let pair_preds = vec!["(tenant_code = ? AND client_ip = ?)"; candidate_count].join(" OR ");
+    format!(
+        r"
+SELECT
+    tenant_code AS tenant,
+    api_key_id AS key_id,
+    client_ip AS ip,
+    any(geo_country) AS geo_country,
+    any(geo_city) AS geo_city,
+    any(asn) AS asn
+FROM request_logs
+WHERE service = 'mazbri-gateway'
+  AND event_target = 'gateway'
+  AND tenant_code != ''
+  AND client_ip != ''
+  AND timestamp >= now() - INTERVAL 3 MINUTE
+  AND ({pair_preds})
+GROUP BY tenant, key_id, ip
+LIMIT 50
+"
+    )
+}
 
 fn ip_fail_spike_sql() -> String {
     format!(
@@ -265,8 +287,9 @@ SELECT
     any(geo_country) AS geo_country,
     any(geo_city) AS geo_city,
     any(asn) AS asn
-FROM request_logs FINAL
-WHERE event_target = 'gateway'
+FROM request_logs
+WHERE service = 'mazbri-gateway'
+  AND event_target = 'gateway'
   AND tenant_code != ''
   AND client_ip != ''
   AND timestamp >= now() - INTERVAL 5 MINUTE
@@ -422,9 +445,23 @@ impl Runner {
     }
 
     async fn detect_new_ips(&self) -> Result<Vec<EventDraft>, String> {
+        let candidates: Vec<NewIpCandidateRow> = self
+            .clickhouse
+            .execute_query(NEW_IP_CANDIDATES_SQL)
+            .await
+            .map_err(|e| e.to_string())?;
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let detail_sql = new_ip_details_sql(candidates.len());
+        let mut binds = Vec::with_capacity(candidates.len() * 2);
+        for c in candidates {
+            binds.push(BoundValue::Str(c.tenant));
+            binds.push(BoundValue::Str(c.ip));
+        }
         let rows: Vec<NewIpRow> = self
             .clickhouse
-            .execute_query(NEW_IP_SQL)
+            .execute_bound_query(&detail_sql, &binds)
             .await
             .map_err(|e| e.to_string())?;
         Ok(rows
@@ -552,21 +589,46 @@ mod tests {
     }
 
     #[test]
-    fn security_queries_enforce_tenant_filter_final_and_hourly_agg_baseline() {
+    fn security_queries_enforce_tenant_filter_service_prefix_and_hourly_agg_baseline() {
         assert_eq!(KEY_SPIKE_MIN_RECENT, 60);
-        assert!(KEY_SPIKE_SQL.contains("FROM request_logs FINAL"));
+        assert!(KEY_SPIKE_SQL.contains("FROM request_logs\n"));
+        assert!(!KEY_SPIKE_SQL.contains("FINAL"));
+        assert!(KEY_SPIKE_SQL.contains("service = 'mazbri-gateway'"));
+        assert!(KEY_SPIKE_SQL.contains("event_target = 'gateway'"));
         assert!(KEY_SPIKE_SQL.contains("tenant_code != ''"));
         assert!(KEY_SPIKE_SQL.contains("HAVING recent >= ?"));
 
-        assert!(NEW_IP_SQL.contains("FROM security_agg_1h"));
-        assert!(
-            NEW_IP_SQL.contains("window_start >= toStartOfHour(now(), 'UTC') - INTERVAL 7 DAY")
+        assert_eq!(
+            NEW_IP_CANDIDATES_SQL.matches("FROM request_logs").count(),
+            1
         );
-        assert!(NEW_IP_SQL.contains("tenant_code != ''"));
-        assert!(NEW_IP_SQL.contains("FROM request_logs FINAL"));
+        assert!(!NEW_IP_CANDIDATES_SQL.contains("FINAL"));
+        assert!(NEW_IP_CANDIDATES_SQL.contains("service = 'mazbri-gateway'"));
+        assert!(NEW_IP_CANDIDATES_SQL.contains("event_target = 'gateway'"));
+        assert!(
+            NEW_IP_CANDIDATES_SQL.contains("HAVING min(timestamp) >= now() - INTERVAL 2 MINUTE")
+        );
+        assert!(NEW_IP_CANDIDATES_SQL.contains("FROM security_agg_1h"));
+        assert!(
+            NEW_IP_CANDIDATES_SQL
+                .contains("window_start >= toStartOfHour(now(), 'UTC') - INTERVAL 7 DAY")
+        );
+        assert!(NEW_IP_CANDIDATES_SQL.contains("LEFT ANTI JOIN hist"));
+        assert!(NEW_IP_CANDIDATES_SQL.contains("tenant_code != ''"));
+
+        let detail_sql = new_ip_details_sql(2);
+        assert!(!detail_sql.contains("FINAL"));
+        assert!(detail_sql.contains("service = 'mazbri-gateway'"));
+        assert!(detail_sql.contains("event_target = 'gateway'"));
+        assert!(detail_sql.contains(
+            "(tenant_code = ? AND client_ip = ?) OR (tenant_code = ? AND client_ip = ?)"
+        ));
 
         let ip_fail_sql = ip_fail_spike_sql();
-        assert!(ip_fail_sql.contains("FROM request_logs FINAL"));
+        assert!(ip_fail_sql.contains("FROM request_logs\n"));
+        assert!(!ip_fail_sql.contains("FINAL"));
+        assert!(ip_fail_sql.contains("service = 'mazbri-gateway'"));
+        assert!(ip_fail_sql.contains("event_target = 'gateway'"));
         assert!(ip_fail_sql.contains("tenant_code != ''"));
         assert!(ip_fail_sql.contains(SQL_IS_FAILURE));
         assert!(ip_fail_sql.contains("HAVING fails >= ?"));

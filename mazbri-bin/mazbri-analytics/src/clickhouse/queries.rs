@@ -52,17 +52,21 @@ pub fn build_where_clause(conditions: &[BoundCond]) -> BoundCond {
     }
 }
 
+fn event_target_scope_cond(target: EventTarget) -> BoundCond {
+    let sql = match target {
+        EventTarget::Gateway => "service = 'mazbri-gateway' AND event_target = ?",
+        EventTarget::Bypass => "service = 'mazbri-bypass' AND event_target = ?",
+        EventTarget::Billing => "event_target = ?",
+    };
+    BoundCond::with_binds(sql, vec![BoundValue::Str(target.as_str().to_string())])
+}
+
 /// Event-target scope only — used as the inner scope for "latest N" universe queries.
 #[must_use]
 pub fn build_request_log_scope_conditions(params: &RequestLogQueryParams) -> Vec<BoundCond> {
     params
         .event_target
-        .map(|target| {
-            BoundCond::with_binds(
-                "event_target = ?",
-                vec![BoundValue::Str(target.as_str().to_string())],
-            )
-        })
+        .map(event_target_scope_cond)
         .into_iter()
         .collect()
 }
@@ -387,10 +391,7 @@ pub fn build_request_logs_by_keys_sql(
         ),
     ];
     if let Some(target) = event_target {
-        conds.push(BoundCond::with_binds(
-            "event_target = ?",
-            vec![BoundValue::Str(target.as_str().to_string())],
-        ));
+        conds.push(event_target_scope_cond(target));
     }
     let placeholders = vec!["?"; request_ids.len()].join(", ");
     let mut id_binds = Vec::with_capacity(request_ids.len());
@@ -571,18 +572,10 @@ pub fn build_request_stages_sql(trace_ids: &[String], min_s: i64, max_s: i64) ->
 /// 单次阶段查询返回的最大行数。
 pub const MAX_STAGE_ROWS: usize = 2_000;
 
-/// 窗口跨度超过保留期或起点早于明细保留下界且起止对齐 UTC 整点时，上游历史用量读取 `upstream_agg_1h` 预聚合表。
+/// 起止对齐 UTC 整点时，上游用量统一读取 `upstream_agg_1h` 预聚合表（与历史结算及回填口径保持一致）。
 #[must_use]
-fn use_upstream_hourly_rollup(
-    start_unix: i64,
-    end_unix: i64,
-    now_unix: i64,
-    retention_days: u32,
-) -> bool {
-    let retention_secs = i64::from(retention_days.max(1)) * 86_400;
-    let exceeds_retention = end_unix.saturating_sub(start_unix) > retention_secs
-        || start_unix < now_unix.saturating_sub(retention_secs);
-    exceeds_retention && start_unix.rem_euclid(3_600) == 0 && end_unix.rem_euclid(3_600) == 0
+const fn use_upstream_hourly_rollup(start_unix: i64, end_unix: i64) -> bool {
+    start_unix.rem_euclid(3_600) == 0 && end_unix.rem_euclid(3_600) == 0
 }
 
 /// 上游用量汇总查询参数（`[start, end)` UTC）。
@@ -597,34 +590,8 @@ pub struct UpstreamUsageSummaryParams<'a> {
 }
 
 /// Upstream (supplier-side) usage summary (`[start, end)` UTC, `.bind(...)`).
-#[cfg(test)]
 pub fn build_upstream_usage_summary_bound(
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    supplier_code: Option<&str>,
-    channel_code: Option<&str>,
-    supplier_id: Option<&str>,
-    channel_id: Option<&str>,
-) -> Result<BoundCond> {
-    build_upstream_usage_summary_bound_at(
-        &UpstreamUsageSummaryParams {
-            start,
-            end,
-            supplier_code,
-            channel_code,
-            supplier_id,
-            channel_id,
-        },
-        end.timestamp(),
-        crate::config::DEFAULT_REQUEST_LOGS_TTL_DAYS,
-    )
-}
-
-/// Upstream (supplier-side) usage summary with explicit reference clock and `request_logs` retention days.
-pub fn build_upstream_usage_summary_bound_at(
     params: &UpstreamUsageSummaryParams<'_>,
-    now_unix: i64,
-    retention_days: u32,
 ) -> Result<BoundCond> {
     let UpstreamUsageSummaryParams {
         start,
@@ -636,7 +603,7 @@ pub fn build_upstream_usage_summary_bound_at(
     } = *params;
     let rollup = start.timestamp_subsec_nanos() == 0
         && end.timestamp_subsec_nanos() == 0
-        && use_upstream_hourly_rollup(start.timestamp(), end.timestamp(), now_unix, retention_days);
+        && use_upstream_hourly_rollup(start.timestamp(), end.timestamp());
     let mut conds = if rollup {
         vec![
             "ts_1h >= toDateTime(?, 'UTC')",
@@ -644,6 +611,7 @@ pub fn build_upstream_usage_summary_bound_at(
         ]
     } else {
         vec![
+            "service = 'mazbri-bypass'",
             "event_target = 'bypass'",
             "timestamp >= toDateTime64(?, 9, 'UTC')",
             "timestamp < toDateTime64(?, 9, 'UTC')",
@@ -729,33 +697,13 @@ pub const fn build_active_products_sql_for_span(span_secs: i64) -> &'static str 
 }
 
 /// 按整点小时（UTC）分桶的上游用量聚合 SQL（左闭右开 `[start_unix, end_unix)` + 原生 `.bind(...)`）。
-#[cfg(test)]
 pub fn build_upstream_hourly_usage_bound(
     start_unix: i64,
     end_unix: i64,
     supplier_id: Option<&str>,
     channel_id: Option<&str>,
 ) -> Result<BoundCond> {
-    build_upstream_hourly_usage_bound_at(
-        start_unix,
-        end_unix,
-        supplier_id,
-        channel_id,
-        end_unix,
-        crate::config::DEFAULT_REQUEST_LOGS_TTL_DAYS,
-    )
-}
-
-/// 按整点小时（UTC）分桶的上游用量聚合 SQL（显式指定当前时钟与 `request_logs` 保留天数）。
-pub fn build_upstream_hourly_usage_bound_at(
-    start_unix: i64,
-    end_unix: i64,
-    supplier_id: Option<&str>,
-    channel_id: Option<&str>,
-    now_unix: i64,
-    retention_days: u32,
-) -> Result<BoundCond> {
-    let rollup = use_upstream_hourly_rollup(start_unix, end_unix, now_unix, retention_days);
+    let rollup = use_upstream_hourly_rollup(start_unix, end_unix);
     let mut conds = if rollup {
         vec![
             "ts_1h >= toDateTime(?, 'UTC')",
@@ -763,6 +711,7 @@ pub fn build_upstream_hourly_usage_bound_at(
         ]
     } else {
         vec![
+            "service = 'mazbri-bypass'",
             "event_target = 'bypass'",
             "timestamp >= toDateTime(?, 'UTC')",
             "timestamp < toDateTime(?, 'UTC')",
@@ -818,7 +767,8 @@ pub fn build_upstream_hourly_usage_bound_at(
 #[cfg(test)]
 mod upstream_usage_sql_tests {
     use super::{
-        BoundValue, build_upstream_hourly_usage_bound, build_upstream_usage_summary_bound,
+        BoundValue, UpstreamUsageSummaryParams, build_upstream_hourly_usage_bound,
+        build_upstream_usage_summary_bound,
     };
     use chrono::DateTime;
 
@@ -830,17 +780,19 @@ mod upstream_usage_sql_tests {
     fn reads_deduplicated_bypass_rows_and_binds_backslash_safely() {
         let start = DateTime::from_timestamp(1_700_000_000, 0).expect("start");
         let end = DateTime::from_timestamp(1_700_003_600, 0).expect("end");
-        let bound = build_upstream_usage_summary_bound(
+        let bound = build_upstream_usage_summary_bound(&UpstreamUsageSummaryParams {
             start,
             end,
-            Some("test\\"),
-            Some("ch?x=1"),
-            Some("s1"),
-            None,
-        )
+            supplier_code: Some("test\\"),
+            channel_code: Some("ch?x=1"),
+            supplier_id: Some("s1"),
+            channel_id: None,
+        })
         .expect("bound");
         let sql = squash(&bound.sql);
-        assert!(sql.contains("FROM request_logs FINAL WHERE event_target = 'bypass'"));
+        assert!(sql.contains(
+            "FROM request_logs FINAL WHERE service = 'mazbri-bypass' AND event_target = 'bypass'"
+        ));
         assert!(sql.contains("timestamp >= toDateTime64(?, 9, 'UTC')"));
         assert!(sql.contains("timestamp < toDateTime64(?, 9, 'UTC')"));
         assert!(sql.contains("supplier_code = ? AND channel_code = ? AND supplier_id = ?"));
@@ -864,7 +816,7 @@ mod upstream_usage_sql_tests {
             sql.contains("toUnixTimestamp(toStartOfHour(timestamp, 'UTC')) AS window_start_unix")
         );
         assert!(sql.contains(
-            "FROM request_logs FINAL WHERE event_target = 'bypass' \
+            "FROM request_logs FINAL WHERE service = 'mazbri-bypass' AND event_target = 'bypass' \
              AND timestamp >= toDateTime(?, 'UTC') \
              AND timestamp < toDateTime(?, 'UTC') \
              AND supplier_id = ? \
@@ -892,45 +844,148 @@ mod upstream_usage_sql_tests {
     }
 
     #[test]
-    fn long_aligned_upstream_usage_routes_to_hourly_rollup() {
+    fn aligned_upstream_usage_routes_to_hourly_rollup_within_and_beyond_retention() {
         let start = 1_700_006_400_i64;
+        // Recent 3-hour UTC-aligned window (within 7d retention) must route to upstream_agg_1h.
+        let recent_end = start + 3 * 3_600;
+        let recent_hourly =
+            build_upstream_hourly_usage_bound(start, recent_end, None, None).expect("recent");
+        assert!(squash(&recent_hourly.sql).contains("FROM upstream_agg_1h"));
+        let recent_summary = build_upstream_usage_summary_bound(&UpstreamUsageSummaryParams {
+            start: DateTime::from_timestamp(start, 0).expect("s"),
+            end: DateTime::from_timestamp(recent_end, 0).expect("e"),
+            supplier_code: Some("sup1"),
+            channel_code: None,
+            supplier_id: None,
+            channel_id: None,
+        })
+        .expect("recent summary");
+        assert!(squash(&recent_summary.sql).contains("FROM upstream_agg_1h"));
+
+        // Long 30-day aligned window also routes to upstream_agg_1h.
         let end = start + 30 * 86_400;
         let hourly = build_upstream_hourly_usage_bound(start, end, None, None).expect("hourly");
         assert!(squash(&hourly.sql).contains("FROM upstream_agg_1h"));
-        let summary = build_upstream_usage_summary_bound(
-            DateTime::from_timestamp(start, 0).expect("s"),
-            DateTime::from_timestamp(end, 0).expect("e"),
-            Some("sup1"),
-            None,
-            None,
-            None,
-        )
+        let summary = build_upstream_usage_summary_bound(&UpstreamUsageSummaryParams {
+            start: DateTime::from_timestamp(start, 0).expect("s"),
+            end: DateTime::from_timestamp(end, 0).expect("e"),
+            supplier_code: Some("sup1"),
+            channel_code: None,
+            supplier_id: None,
+            channel_id: None,
+        })
         .expect("summary");
         assert!(squash(&summary.sql).contains("FROM upstream_agg_1h"));
 
-        // Single historical aligned day older than retention window must also route to upstream_agg_1h
-        let old_day_start = start;
-        let old_day_end = start + 86_400;
-        let now_later = old_day_start + 20 * 86_400;
-        let old_hourly = super::build_upstream_hourly_usage_bound_at(
-            old_day_start,
-            old_day_end,
-            None,
-            None,
-            now_later,
-            7,
-        )
-        .expect("old hourly");
-        assert!(squash(&old_hourly.sql).contains("FROM upstream_agg_1h"));
+        // Sub-second timestamp falls back to request_logs FINAL with bypass service prefix.
+        let fractional = build_upstream_usage_summary_bound(&UpstreamUsageSummaryParams {
+            start: DateTime::from_timestamp(start, 1).expect("s"),
+            end: DateTime::from_timestamp(recent_end, 0).expect("e"),
+            supplier_code: None,
+            channel_code: None,
+            supplier_id: None,
+            channel_id: None,
+        })
+        .expect("fractional");
+        assert!(squash(&fractional.sql).contains(
+            "FROM request_logs FINAL WHERE service = 'mazbri-bypass' AND event_target = 'bypass'"
+        ));
     }
 }
 
 #[cfg(test)]
 mod call_search_sql_tests {
     use super::{
-        BoundCond, BoundValue, MAX_STAGE_ROWS, build_request_logs_histogram_sql,
-        build_request_stages_sql, build_trace_stage_bounds_sql,
+        BoundCond, BoundValue, EventTarget, MAX_STAGE_ROWS, RequestLogQueryParams,
+        build_request_log_scope_conditions, build_request_logs_by_keys_sql,
+        build_request_logs_histogram_sql, build_request_stages_sql, build_trace_stage_bounds_sql,
+        build_where_clause,
     };
+    use chrono::DateTime;
+
+    #[test]
+    fn scope_and_by_keys_sql_include_service_pk_prefix_for_gateway_and_bypass() {
+        let make_params = |event_target| RequestLogQueryParams {
+            start_time: None,
+            end_time: None,
+            q: None,
+            request_id: None,
+            trace_id: None,
+            tenant_id: None,
+            tenant_code: None,
+            product_id: None,
+            supplier_id: None,
+            supplier_code: None,
+            channel_id: None,
+            channel_code: None,
+            path: None,
+            route_template: None,
+            client_ip: None,
+            upstream_host: None,
+            upstream_status_code: None,
+            error_code: None,
+            error_stage: None,
+            response_flags: None,
+            status_code: None,
+            event_target,
+            filters: Vec::new(),
+            latest_universe_limit: None,
+            errors_only: false,
+            limit: 20,
+            offset: 0,
+        };
+        let min_ts = DateTime::from_timestamp(1_700_000_000, 0).expect("min");
+        let max_ts = DateTime::from_timestamp(1_700_000_060, 0).expect("max");
+        let ids = vec!["req-1".to_string()];
+
+        let gw_scope = build_where_clause(&build_request_log_scope_conditions(&make_params(Some(
+            EventTarget::Gateway,
+        ))));
+        assert_eq!(
+            gw_scope.sql,
+            " WHERE service = 'mazbri-gateway' AND event_target = ?"
+        );
+        assert_eq!(gw_scope.binds, vec![BoundValue::Str("gateway".to_string())]);
+        let gw_keys =
+            build_request_logs_by_keys_sql(&min_ts, &max_ts, Some(EventTarget::Gateway), &ids)
+                .expect("gw keys");
+        assert!(
+            gw_keys
+                .sql
+                .contains("service = 'mazbri-gateway' AND event_target = ?")
+        );
+
+        let bp_scope = build_where_clause(&build_request_log_scope_conditions(&make_params(Some(
+            EventTarget::Bypass,
+        ))));
+        assert_eq!(
+            bp_scope.sql,
+            " WHERE service = 'mazbri-bypass' AND event_target = ?"
+        );
+        assert_eq!(bp_scope.binds, vec![BoundValue::Str("bypass".to_string())]);
+        let bp_keys =
+            build_request_logs_by_keys_sql(&min_ts, &max_ts, Some(EventTarget::Bypass), &ids)
+                .expect("bp keys");
+        assert!(
+            bp_keys
+                .sql
+                .contains("service = 'mazbri-bypass' AND event_target = ?")
+        );
+
+        let bill_scope = build_where_clause(&build_request_log_scope_conditions(&make_params(
+            Some(EventTarget::Billing),
+        )));
+        assert_eq!(bill_scope.sql, " WHERE event_target = ?");
+        assert!(!bill_scope.sql.contains("service ="));
+
+        let none_scope =
+            build_where_clause(&build_request_log_scope_conditions(&make_params(None)));
+        assert_eq!(none_scope.sql, "");
+        let none_keys =
+            build_request_logs_by_keys_sql(&min_ts, &max_ts, None, &ids).expect("none keys");
+        assert!(!none_keys.sql.contains("service ="));
+        assert!(!none_keys.sql.contains("event_target ="));
+    }
 
     #[test]
     fn histogram_counts_calls_and_errors_per_bucket() {

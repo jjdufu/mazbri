@@ -4,22 +4,26 @@
 //!
 //! For a closed window `[start, end)` (`end <= now - close_lag_secs`,
 //! `start - skew_secs >= dedup_lower_bound`), after verifying receipt completeness against
-//! `billing_pipeline_minute_stats` + `system.kafka_consumers`, processed in `chunk_secs` slices:
+//! `billing_pipeline_minute_stats` + `system.kafka_consumers`, processed in up to 1-hour spans
+//! partitioned into 4 `cityHash64(event_id)` buckets via a single-pass bitmask `GROUP BY`:
+//! * bit 0 (`1`): gateway `request_logs` in `[s, e)` with `billable = 1`
+//! * bit 1 (`2`): gateway `request_logs` in `[s - skew, e + skew)` (all rows, ignoring `billable`)
+//! * bit 2 (`4`): `billing_charges` in `[s, e)`
+//! * bit 3 (`8`): `billing_charges` in `[s - skew, e + skew)`
+//!
+//! Each bucket emits `C\t<billable_count>`, forward diffs `F\t<event_id>` (`bit0 & !bit3`), and
+//! reverse diffs `R\t<event_id>` (`bit2 & !bit1`) in one scan without redundant `FINAL`:
 //! * forward:
-//!   1. `uniqExact(event_id)` on `request_logs FINAL` accumulates `stats.billable`.
-//!   2. `LEFT ANTI JOIN` (`request_logs FINAL` vs `billing_charges FINAL` over `±skew_secs`) yields
-//!      only missing candidates (0 rows in steady state -> zero PG load).
-//!   3. Exact CH recheck over `[min(recorded_at), max(recorded_at)]` drops slow requests (> skew).
-//!   4. PG `billing_event_dedup` PK lookup: rows present in PG are already charged and only
+//!   1. Exact CH recheck over `[min(recorded_at), max(recorded_at)]` drops slow requests (> skew).
+//!   2. PG `billing_event_dedup` PK lookup: rows present in PG are already charged and only
 //!      missing CH receipts -> backfilled to `mazbri-billing-charges` (`source = 'heal'`,
 //!      `version = (1 << 48) | recorded_at_ms`), NEVER re-debited.
-//!   5. PG `usage_outbox` lookup: `pending`/`processing`/`failed` skipped; `dead_letter` recorded
+//!   3. PG `usage_outbox` lookup: `pending`/`processing`/`failed` skipped; `dead_letter` recorded
 //!      as `outbox_dead_letter`; `processed` without dedup row recorded as `outbox_orphan_processed`
 //!      and reset to `pending` (after event-level `recorded_at >= lower_bound` check).
-//!   6. Remaining missing events checked against `recorded_at >= lower_bound`, rebuilt from
+//!   4. Remaining missing events checked against `recorded_at >= lower_bound`, rebuilt from
 //!      `request_logs FINAL`, and idempotently inserted into `usage_outbox`.
-//! * reverse: `LEFT ANTI JOIN` (`billing_charges FINAL` vs `request_logs FINAL` without `billable`
-//!   filter over `±skew_secs`), followed by 72h wide CH recheck; remaining anomalies recorded in
+//! * reverse: 72h wide CH recheck without `billable` filter; remaining anomalies recorded in
 //!   `billing_reconcile_anomalies(run_id, kind, event_id)`.
 
 use crate::calculator::CalculationResult;
@@ -70,6 +74,10 @@ const ALLOWED_BILLING_CHARGES_TABLE: &str = "billing_charges";
 const FORBIDDEN_CH_SCHEMAS: &[&str] = &["system", "information_schema", "INFORMATION_SCHEMA"];
 
 const CH_RECONCILE_SETTINGS: &str = "SETTINGS max_memory_usage = 2147483648, max_threads = 4";
+const CH_RECONCILE_BUCKET_SETTINGS: &str = "SETTINGS max_memory_usage = 536870912, max_bytes_before_external_group_by = 157286400, max_threads = 4";
+const RECONCILE_HASH_BUCKETS: u8 = 4;
+const RECONCILE_HASH_BUCKET_MASK: u8 = RECONCILE_HASH_BUCKETS - 1;
+const MAX_BUCKET_WINDOW_SECS: i64 = 3_600;
 const MAX_CH_LINE_BYTES: usize = 4096;
 const YIELD_EVERY_LINES: usize = 4096;
 const MIN_CHUNK_SECS: i64 = 10;
@@ -659,38 +667,23 @@ impl ReconcileStore for PgReconcileStore {
     }
 }
 
-struct EventIdStreamParser {
+struct LineStreamBuffer {
     buf: Vec<u8>,
-    ids: HashSet<Uuid>,
     since_yield: usize,
 }
 
-impl EventIdStreamParser {
+impl LineStreamBuffer {
     fn new() -> Self {
         Self {
             buf: Vec::with_capacity(128),
-            ids: HashSet::new(),
             since_yield: 0,
         }
     }
 
-    fn parse_line(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let text = std::str::from_utf8(bytes)
-            .map_err(|e| format!("clickhouse stream invalid utf-8: {e}"))?;
-        let trimmed = text.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            return Ok(());
-        }
-        let id = Uuid::parse_str(trimmed).map_err(|e| {
-            let preview: String = trimmed.chars().take(120).collect();
-            format!("clickhouse stream invalid event_id '{preview}': {e}")
-        })?;
-        self.ids.insert(id);
-        self.since_yield += 1;
-        Ok(())
-    }
-
-    async fn feed_chunk(&mut self, mut rest: &[u8]) -> Result<(), String> {
+    async fn feed_chunk<F>(&mut self, mut rest: &[u8], mut on_line: F) -> Result<(), String>
+    where
+        F: FnMut(&[u8]) -> Result<(), String>,
+    {
         while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
             let piece = &rest[..pos];
             if self.buf.len().saturating_add(piece.len()) > MAX_CH_LINE_BYTES {
@@ -699,15 +692,16 @@ impl EventIdStreamParser {
                 ));
             }
             if self.buf.is_empty() {
-                self.parse_line(piece)?;
+                on_line(piece)?;
             } else {
                 self.buf.extend_from_slice(piece);
                 let line = std::mem::take(&mut self.buf);
-                let res = self.parse_line(&line);
+                let res = on_line(&line);
                 self.buf = line;
                 self.buf.clear();
                 res?;
             }
+            self.since_yield += 1;
             rest = &rest[pos + 1..];
             if self.since_yield >= YIELD_EVERY_LINES {
                 self.since_yield = 0;
@@ -725,12 +719,153 @@ impl EventIdStreamParser {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<HashSet<Uuid>, String> {
+    fn finish<F>(&mut self, mut on_line: F) -> Result<(), String>
+    where
+        F: FnMut(&[u8]) -> Result<(), String>,
+    {
         if !self.buf.is_empty() {
             let tail = std::mem::take(&mut self.buf);
-            self.parse_line(&tail)?;
+            on_line(&tail)?;
         }
+        Ok(())
+    }
+}
+
+struct EventIdStreamParser {
+    lines: LineStreamBuffer,
+    ids: HashSet<Uuid>,
+}
+
+impl EventIdStreamParser {
+    fn new() -> Self {
+        Self {
+            lines: LineStreamBuffer::new(),
+            ids: HashSet::new(),
+        }
+    }
+
+    fn parse_line(ids: &mut HashSet<Uuid>, bytes: &[u8]) -> Result<(), String> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| format!("clickhouse stream invalid utf-8: {e}"))?;
+        let trimmed = text.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let id = Uuid::parse_str(trimmed).map_err(|e| {
+            let preview: String = trimmed.chars().take(120).collect();
+            format!("clickhouse stream invalid event_id '{preview}': {e}")
+        })?;
+        ids.insert(id);
+        Ok(())
+    }
+
+    async fn feed_chunk(&mut self, rest: &[u8]) -> Result<(), String> {
+        let ids = &mut self.ids;
+        self.lines
+            .feed_chunk(rest, |line| Self::parse_line(ids, line))
+            .await
+    }
+
+    fn finish(mut self) -> Result<HashSet<Uuid>, String> {
+        let ids = &mut self.ids;
+        self.lines.finish(|line| Self::parse_line(ids, line))?;
         Ok(self.ids)
+    }
+}
+
+#[derive(Debug, Default)]
+struct BucketReconcileDiff {
+    billable: i64,
+    forward_diff: HashSet<Uuid>,
+    reverse_diff: HashSet<Uuid>,
+}
+
+struct BucketDiffStreamParser {
+    lines: LineStreamBuffer,
+    diff: BucketReconcileDiff,
+    saw_count: bool,
+}
+
+impl BucketDiffStreamParser {
+    fn new() -> Self {
+        Self {
+            lines: LineStreamBuffer::new(),
+            diff: BucketReconcileDiff::default(),
+            saw_count: false,
+        }
+    }
+
+    fn parse_line(
+        diff: &mut BucketReconcileDiff,
+        saw_count: &mut bool,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| format!("clickhouse stream invalid utf-8: {e}"))?;
+        let trimmed = text.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let (kind, payload) = trimmed.split_once('\t').ok_or_else(|| {
+            let preview: String = trimmed.chars().take(120).collect();
+            format!("clickhouse reconcile stream malformed row '{preview}'")
+        })?;
+        match kind {
+            "C" => {
+                if *saw_count {
+                    return Err("clickhouse reconcile stream duplicate count row".to_string());
+                }
+                let cnt = payload.parse::<i64>().map_err(|e| {
+                    let preview: String = payload.chars().take(120).collect();
+                    format!("clickhouse reconcile stream invalid count '{preview}': {e}")
+                })?;
+                if cnt < 0 {
+                    return Err(format!("clickhouse reconcile stream negative count {cnt}"));
+                }
+                diff.billable = cnt;
+                *saw_count = true;
+            }
+            "F" => {
+                let id = Uuid::parse_str(payload).map_err(|e| {
+                    let preview: String = payload.chars().take(120).collect();
+                    format!("clickhouse stream invalid forward event_id '{preview}': {e}")
+                })?;
+                diff.forward_diff.insert(id);
+            }
+            "R" => {
+                let id = Uuid::parse_str(payload).map_err(|e| {
+                    let preview: String = payload.chars().take(120).collect();
+                    format!("clickhouse stream invalid reverse event_id '{preview}': {e}")
+                })?;
+                diff.reverse_diff.insert(id);
+            }
+            other => {
+                let preview: String = other.chars().take(32).collect();
+                return Err(format!(
+                    "clickhouse reconcile stream unexpected kind '{preview}'"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn feed_chunk(&mut self, rest: &[u8]) -> Result<(), String> {
+        let diff = &mut self.diff;
+        let saw_count = &mut self.saw_count;
+        self.lines
+            .feed_chunk(rest, |line| Self::parse_line(diff, saw_count, line))
+            .await
+    }
+
+    fn finish(mut self) -> Result<BucketReconcileDiff, String> {
+        let diff = &mut self.diff;
+        let saw_count = &mut self.saw_count;
+        self.lines
+            .finish(|line| Self::parse_line(diff, saw_count, line))?;
+        if !self.saw_count {
+            return Err("clickhouse reconcile stream missing count row".to_string());
+        }
+        Ok(self.diff)
     }
 }
 
@@ -852,7 +987,7 @@ impl ReconcileJob {
                 chunk_pause_ms = self.cfg.chunk_pause_ms,
                 pg_batch_size = self.cfg.pg_batch_size,
                 dedup_retention_days = self.dedup_retention_days,
-                "billing reconcile job started (ClickHouse ANTI JOIN + PG dedup heal)"
+                "billing reconcile job started (ClickHouse 4-bucket bitmask + PG dedup heal)"
             );
             loop {
                 if *shutdown.borrow_and_update() {
@@ -1100,40 +1235,40 @@ impl ReconcileJob {
         }
 
         let mut stats = RunStats::default();
-        let chunk = ChronoDuration::seconds(self.cfg.chunk_secs.max(MIN_CHUNK_SECS));
+        let span = ChronoDuration::seconds(
+            self.cfg
+                .window_secs
+                .clamp(MIN_CHUNK_SECS, MAX_BUCKET_WINDOW_SECS),
+        );
         let mut s = start;
 
         while s < end {
-            if *shutdown.borrow_and_update() {
-                return Ok(RunOutcome::Interrupted);
-            }
-            let e = (s + chunk).min(end);
+            let e = (s + span).min(end);
+            for bucket_idx in 0..RECONCILE_HASH_BUCKETS {
+                if *shutdown.borrow_and_update() {
+                    return Ok(RunOutcome::Interrupted);
+                }
 
-            if run_cancellable(
-                shutdown,
-                self.forward_slice(run_id, s, e, lower_bound, &mut stats),
-            )
-            .await?
-            .is_none()
-            {
-                return Ok(RunOutcome::Interrupted);
-            }
-
-            if run_cancellable(shutdown, self.reverse_slice(run_id, s, e, &mut stats))
+                if run_cancellable(
+                    shutdown,
+                    self.reconcile_bucket(run_id, (s, e), bucket_idx, lower_bound, &mut stats),
+                )
                 .await?
                 .is_none()
-            {
-                return Ok(RunOutcome::Interrupted);
-            }
+                {
+                    return Ok(RunOutcome::Interrupted);
+                }
 
-            s = e;
-            if s < end && self.cfg.chunk_pause_ms > 0 {
-                tokio::select! {
-                    biased;
-                    () = wait_shutdown(shutdown) => return Ok(RunOutcome::Interrupted),
-                    () = tokio::time::sleep(Duration::from_millis(self.cfg.chunk_pause_ms)) => {}
+                let more_work = bucket_idx + 1 < RECONCILE_HASH_BUCKETS || e < end;
+                if more_work && self.cfg.chunk_pause_ms > 0 {
+                    tokio::select! {
+                        biased;
+                        () = wait_shutdown(shutdown) => return Ok(RunOutcome::Interrupted),
+                        () = tokio::time::sleep(Duration::from_millis(self.cfg.chunk_pause_ms)) => {}
+                    }
                 }
             }
+            s = e;
         }
         Ok(RunOutcome::Completed(stats))
     }
@@ -1190,6 +1325,37 @@ impl ReconcileJob {
             ));
         }
         let mut parser = EventIdStreamParser::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("clickhouse stream: {e}"))?
+        {
+            parser.feed_chunk(&chunk).await?;
+        }
+        parser.finish()
+    }
+
+    async fn ch_query_reconcile_bucket(&self, sql: String) -> Result<BucketReconcileDiff, String> {
+        let mut resp = self
+            .http
+            .post(&self.cfg.clickhouse_url)
+            .basic_auth(
+                &self.cfg.clickhouse_user,
+                Some(&self.cfg.clickhouse_password),
+            )
+            .body(sql)
+            .send()
+            .await
+            .map_err(|e| format!("clickhouse: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "clickhouse {status}: {}",
+                text.chars().take(300).collect::<String>()
+            ));
+        }
+        let mut parser = BucketDiffStreamParser::new();
         while let Some(chunk) = resp
             .chunk()
             .await
@@ -1258,92 +1424,48 @@ impl ReconcileJob {
         }))
     }
 
-    async fn fetch_slice_billable_count(
+    async fn fetch_reconcile_bucket(
         &self,
         s: DateTime<Utc>,
         e: DateTime<Utc>,
-    ) -> Result<i64, String> {
-        let req_tbl = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
-        let sql = format!(
-            "SELECT uniqExact(event_id) \
-             FROM {req_tbl} FINAL \
-             WHERE service = 'mazbri-gateway' \
-               AND timestamp >= toDateTime64('{s}', 9, 'UTC') \
-               AND timestamp < toDateTime64('{e}', 9, 'UTC') \
-               AND billable = 1 \
-               AND event_id != '' \
-             {CH_RECONCILE_SETTINGS} \
-             FORMAT TabSeparated",
-            s = ch_ts(s),
-            e = ch_ts(e)
-        );
-        let text = self.ch_query_text(sql).await?;
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Ok(0);
-        }
-        trimmed
-            .parse::<i64>()
-            .map_err(|err| format!("invalid uniqExact(event_id) '{trimmed}': {err}"))
-    }
-
-    async fn fetch_forward_diff_ids(
-        &self,
-        s: DateTime<Utc>,
-        e: DateTime<Utc>,
-    ) -> Result<HashSet<Uuid>, String> {
+        bucket_idx: u8,
+    ) -> Result<BucketReconcileDiff, String> {
         let req_tbl = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
         let chg_tbl = validate_clickhouse_charges_table_ident(&self.cfg.clickhouse_charges_table)?;
         let skew = ChronoDuration::seconds(self.cfg.skew_secs.max(0));
-        let sql = format!(
-            "WITH \
-                billable_reqs AS ( \
-                    SELECT DISTINCT event_id \
-                    FROM {req_tbl} FINAL \
-                    WHERE service = 'mazbri-gateway' \
-                      AND timestamp >= toDateTime64('{s}', 9, 'UTC') \
-                      AND timestamp < toDateTime64('{e}', 9, 'UTC') \
-                      AND billable = 1 \
-                      AND event_id != '' \
-                ), \
-                charged AS ( \
-                    SELECT DISTINCT event_id \
-                    FROM {chg_tbl} FINAL \
-                    WHERE recorded_at >= toDateTime64('{s_skew}', 3, 'UTC') \
-                      AND recorded_at < toDateTime64('{e_skew}', 3, 'UTC') \
-                ) \
-             SELECT r.event_id \
-             FROM billable_reqs r \
-             LEFT ANTI JOIN charged c USING (event_id) \
-             {CH_RECONCILE_SETTINGS} \
-             FORMAT TabSeparated",
-            s = ch_ts(s),
-            e = ch_ts(e),
-            s_skew = ch_ts_ms(s - skew),
-            e_skew = ch_ts_ms(e + skew),
-        );
-        self.ch_query_event_ids(sql).await
+        let sql = build_reconcile_bucket_sql(req_tbl, chg_tbl, s, e, skew, bucket_idx);
+        self.ch_query_reconcile_bucket(sql).await
     }
 
-    async fn forward_slice(
+    async fn reconcile_bucket(
         &self,
         run_id: i64,
-        s: DateTime<Utc>,
-        e: DateTime<Utc>,
+        (s, e): (DateTime<Utc>, DateTime<Utc>),
+        bucket_idx: u8,
         lower_bound: DateTime<Utc>,
         stats: &mut RunStats,
     ) -> Result<(), String> {
-        let billable_cnt = self.fetch_slice_billable_count(s, e).await?;
-        stats.billable = stats.billable.saturating_add(billable_cnt);
-        if billable_cnt == 0 {
-            return Ok(());
+        let diff = self.fetch_reconcile_bucket(s, e, bucket_idx).await?;
+        stats.billable = stats.billable.saturating_add(diff.billable);
+        if !diff.forward_diff.is_empty() {
+            self.process_forward_diff(run_id, (s, e), lower_bound, diff.forward_diff, stats)
+                .await?;
         }
-
-        let diff_ids = self.fetch_forward_diff_ids(s, e).await?;
-        if diff_ids.is_empty() {
-            return Ok(());
+        if !diff.reverse_diff.is_empty() {
+            self.process_reverse_diff(run_id, (s, e), diff.reverse_diff, stats)
+                .await?;
         }
+        Ok(())
+    }
 
+    async fn process_forward_diff(
+        &self,
+        run_id: i64,
+        (s, e): (DateTime<Utc>, DateTime<Utc>),
+        lower_bound: DateTime<Utc>,
+        diff_ids: HashSet<Uuid>,
+        stats: &mut RunStats,
+    ) -> Result<(), String> {
         // Partition diff IDs into valid UUIDv7 `(event_id, recorded_at)` vs invalid non-UUIDv7.
         let mut valid_candidates: Vec<(Uuid, DateTime<Utc>)> = Vec::with_capacity(diff_ids.len());
         for id in diff_ids {
@@ -1511,7 +1633,7 @@ impl ReconcileJob {
             let id_list = format_uuid_in_list(&ids);
             let sql = format!(
                 "SELECT event_id \
-                 FROM {chg_tbl} FINAL \
+                 FROM {chg_tbl} \
                  WHERE recorded_at >= toDateTime64('{min_s}', 3, 'UTC') \
                    AND recorded_at <= toDateTime64('{max_s}', 3, 'UTC') \
                    AND event_id IN ({id_list}) \
@@ -1659,48 +1781,15 @@ impl ReconcileJob {
         Ok(())
     }
 
-    async fn reverse_slice(
+    async fn process_reverse_diff(
         &self,
         run_id: i64,
-        s: DateTime<Utc>,
-        e: DateTime<Utc>,
+        (s, e): (DateTime<Utc>, DateTime<Utc>),
+        candidates: HashSet<Uuid>,
         stats: &mut RunStats,
     ) -> Result<(), String> {
         let req_tbl = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
-        let chg_tbl = validate_clickhouse_charges_table_ident(&self.cfg.clickhouse_charges_table)?;
         let skew = ChronoDuration::seconds(self.cfg.skew_secs.max(0));
-
-        let anti_sql = format!(
-            "WITH \
-                charged AS ( \
-                    SELECT DISTINCT event_id \
-                    FROM {chg_tbl} FINAL \
-                    WHERE recorded_at >= toDateTime64('{s}', 3, 'UTC') \
-                      AND recorded_at < toDateTime64('{e}', 3, 'UTC') \
-                ), \
-                access_events AS ( \
-                    SELECT DISTINCT event_id \
-                    FROM {req_tbl} FINAL \
-                    WHERE service = 'mazbri-gateway' \
-                      AND timestamp >= toDateTime64('{s_skew}', 9, 'UTC') \
-                      AND timestamp < toDateTime64('{e_skew}', 9, 'UTC') \
-                      AND event_id != '' \
-                ) \
-             SELECT c.event_id \
-             FROM charged c \
-             LEFT ANTI JOIN access_events a USING (event_id) \
-             {CH_RECONCILE_SETTINGS} \
-             FORMAT TabSeparated",
-            s = ch_ts_ms(s),
-            e = ch_ts_ms(e),
-            s_skew = ch_ts(s - skew),
-            e_skew = ch_ts(e + skew),
-        );
-        let candidates = self.ch_query_event_ids(anti_sql).await?;
-        if candidates.is_empty() {
-            return Ok(());
-        }
-
         let mut unmatched: Vec<Uuid> = candidates.into_iter().collect();
         unmatched.sort_unstable();
 
@@ -1712,7 +1801,7 @@ impl ReconcileJob {
             let id_list = format_uuid_in_list(chunk);
             let wide_sql = format!(
                 "SELECT event_id \
-                 FROM {req_tbl} FINAL \
+                 FROM {req_tbl} \
                  WHERE service = 'mazbri-gateway' \
                    AND event_id != '' \
                    AND timestamp >= toDateTime64('{wide_start}', 9, 'UTC') \
@@ -1735,6 +1824,79 @@ impl ReconcileJob {
         }
         Ok(())
     }
+}
+
+fn build_reconcile_bucket_sql(
+    req_tbl: &str,
+    chg_tbl: &str,
+    s: DateTime<Utc>,
+    e: DateTime<Utc>,
+    skew: ChronoDuration,
+    bucket_idx: u8,
+) -> String {
+    let s_str = ch_ts(s);
+    let e_str = ch_ts(e);
+    let s_skew = ch_ts(s - skew);
+    let e_skew = ch_ts(e + skew);
+    let s_ms = ch_ts_ms(s);
+    let e_ms = ch_ts_ms(e);
+    let s_skew_ms = ch_ts_ms(s - skew);
+    let e_skew_ms = ch_ts_ms(e + skew);
+    format!(
+        "SELECT \
+             item.1 AS kind, \
+             item.2 AS payload \
+         FROM ( \
+             SELECT arrayJoin(arrayConcat( \
+                 [('C', toString(countIf(bitAnd(m, 1) != 0)))], \
+                 groupArrayIf( \
+                     ('F', if(isNotNull(u), toString(u), bad_id)), \
+                     bitAnd(m, 1) != 0 AND bitAnd(m, 8) = 0 \
+                 ), \
+                 groupArrayIf( \
+                     ('R', if(isNotNull(u), toString(u), bad_id)), \
+                     bitAnd(m, 4) != 0 AND bitAnd(m, 2) = 0 \
+                 ) \
+             )) AS item \
+             FROM ( \
+                 SELECT \
+                     toUUIDOrNull(event_id) AS u, \
+                     if(isNull(u), event_id, '') AS bad_id, \
+                     groupBitOr(mask) AS m \
+                 FROM ( \
+                     SELECT \
+                         event_id, \
+                         toUInt8(if( \
+                             timestamp >= toDateTime64('{s_str}', 9, 'UTC') \
+                             AND timestamp < toDateTime64('{e_str}', 9, 'UTC') \
+                             AND billable = 1, \
+                             3, 2 \
+                         )) AS mask \
+                     FROM {req_tbl} \
+                     WHERE service = 'mazbri-gateway' \
+                       AND timestamp >= toDateTime64('{s_skew}', 9, 'UTC') \
+                       AND timestamp < toDateTime64('{e_skew}', 9, 'UTC') \
+                       AND event_id != '' \
+                       AND bitAnd(cityHash64(event_id), {RECONCILE_HASH_BUCKET_MASK}) = {bucket_idx} \
+                     UNION ALL \
+                     SELECT \
+                         event_id, \
+                         toUInt8(if( \
+                             recorded_at >= toDateTime64('{s_ms}', 3, 'UTC') \
+                             AND recorded_at < toDateTime64('{e_ms}', 3, 'UTC'), \
+                             12, 8 \
+                         )) AS mask \
+                     FROM {chg_tbl} \
+                     WHERE recorded_at >= toDateTime64('{s_skew_ms}', 3, 'UTC') \
+                       AND recorded_at < toDateTime64('{e_skew_ms}', 3, 'UTC') \
+                       AND bitAnd(cityHash64(event_id), {RECONCILE_HASH_BUCKET_MASK}) = {bucket_idx} \
+                 ) \
+                 GROUP BY u, bad_id \
+             ) \
+         ) \
+         {CH_RECONCILE_BUCKET_SETTINGS} \
+         FORMAT TabSeparated"
+    )
 }
 
 fn pair_recorded_at_bounds(pairs: &[(Uuid, DateTime<Utc>)]) -> (DateTime<Utc>, DateTime<Utc>) {
@@ -2154,6 +2316,7 @@ mod tests {
         let missing_receipt_in_pg = uuid_v7_at(s + ChronoDuration::seconds(30));
         let orphan_processed = uuid_v7_at(s + ChronoDuration::seconds(60));
         let truly_missing = uuid_v7_at(s + ChronoDuration::seconds(90));
+        let non_v7_uuid = Uuid::new_v4();
 
         let store = Arc::new(InMemoryStore::default());
         {
@@ -2171,21 +2334,22 @@ mod tests {
 
         let heal_pub = Arc::new(MockHealPublisher::default());
         let (ch_url, srv) = spawn_mock_ch(move |sql| async move {
-            if sql.contains("SELECT uniqExact(event_id)") {
-                (StatusCode::OK, Body::from("10\n"))
-            } else if sql.contains("LEFT ANTI JOIN charged") {
+            if sql.contains("groupBitOr(mask)") {
+                assert!(!sql.contains(" FINAL "));
+                assert!(sql.contains("max_bytes_before_external_group_by = 157286400"));
                 (
                     StatusCode::OK,
                     Body::from(format!(
-                        "{slow_in_ch}\n{missing_receipt_in_pg}\n{orphan_processed}\n{truly_missing}\n"
+                        "C\t10\nF\t{slow_in_ch}\nF\t{missing_receipt_in_pg}\nF\t{orphan_processed}\nF\t{truly_missing}\nF\t{non_v7_uuid}\n"
                     )),
                 )
-            } else if sql.contains("FROM mazbri_logs.billing_charges FINAL")
+            } else if sql.contains("FROM mazbri_logs.billing_charges WHERE")
                 && sql.contains("event_id IN")
             {
-                // Exact CH recheck finds `slow_in_ch`.
+                // Exact CH recheck (without FINAL) finds `slow_in_ch`.
                 (StatusCode::OK, Body::from(format!("{slow_in_ch}\n")))
             } else if sql.contains("argMax(request_id, attempt_order)") {
+                assert!(sql.contains("FROM mazbri_logs.request_logs FINAL"));
                 let meta = serde_json::json!({
                     "event_id": missing_receipt_in_pg.to_string(),
                     "request_id": "req-heal-1",
@@ -2194,6 +2358,7 @@ mod tests {
                 .to_string();
                 (StatusCode::OK, Body::from(format!("{meta}\n")))
             } else if sql.contains("intDiv(duration_us, 1000)") {
+                assert!(sql.contains("FROM mazbri_logs.request_logs FINAL"));
                 let row = access_row_json(truly_missing, tenant_id);
                 (StatusCode::OK, Body::from(format!("{row}\n")))
             } else {
@@ -2213,9 +2378,9 @@ mod tests {
             .with_heal_publisher(heal_pub.clone());
 
         let mut stats = RunStats::default();
-        job.forward_slice(1, s, e, lower_bound, &mut stats)
+        job.reconcile_bucket(1, (s, e), 0, lower_bound, &mut stats)
             .await
-            .expect("forward_slice ok");
+            .expect("reconcile_bucket ok");
 
         assert_eq!(stats.billable, 10);
         assert_eq!(stats.healed, 1);
@@ -2236,6 +2401,10 @@ mod tests {
         assert_eq!(
             st.outbox.get(&orphan_processed).map(|(s, _)| s.as_str()),
             Some("pending")
+        );
+        assert!(
+            st.anomalies
+                .contains(&("invalid_event_id".into(), non_v7_uuid))
         );
         srv.abort();
     }
@@ -2341,21 +2510,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reverse_slice_checks_anti_join_and_wide_window() {
+    async fn reverse_diff_runs_even_when_bucket_billable_count_is_zero_and_skips_final_in_wide_recheck()
+     {
         let now = Utc::now();
         let s = now - ChronoDuration::minutes(10);
         let e = now - ChronoDuration::minutes(5);
+        let lower_bound = crate::rollup::dedup_retention_lower_bound(now, 3);
         let in_wide = Uuid::now_v7();
         let truly_missing = Uuid::now_v7();
 
         let store = Arc::new(InMemoryStore::default());
         let (ch_url, srv) = spawn_mock_ch(move |sql| async move {
-            if sql.contains("LEFT ANTI JOIN access_events") {
+            if sql.contains("groupBitOr(mask)") {
                 (
                     StatusCode::OK,
-                    Body::from(format!("{in_wide}\n{truly_missing}\n")),
+                    Body::from(format!("C\t0\nR\t{in_wide}\nR\t{truly_missing}\n")),
                 )
             } else if sql.contains("event_id IN") {
+                assert!(!sql.contains(" FINAL "));
                 (StatusCode::OK, Body::from(format!("{in_wide}\n")))
             } else {
                 (StatusCode::OK, Body::empty())
@@ -2371,9 +2543,10 @@ mod tests {
         let job = ReconcileJob::with_store(cfg, store.clone()).expect("job");
 
         let mut stats = RunStats::default();
-        job.reverse_slice(1, s, e, &mut stats)
+        job.reconcile_bucket(1, (s, e), 0, lower_bound, &mut stats)
             .await
-            .expect("reverse_slice ok");
+            .expect("reconcile_bucket ok");
+        assert_eq!(stats.billable, 0);
         assert_eq!(stats.reverse, 1);
         let st = store.state.lock().expect("lock");
         assert!(
@@ -2385,5 +2558,77 @@ mod tests {
                 .contains(&("missing_in_access_log".into(), in_wide))
         );
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn run_window_aggregates_four_buckets_and_fails_closed_on_non_uuid_bad_id() {
+        let now = Utc::now();
+        let s = floor_utc_minute(now - ChronoDuration::hours(2));
+        let e = s + ChronoDuration::hours(1);
+        let lower_bound = crate::rollup::dedup_retention_lower_bound(now, 3);
+
+        let seen_buckets = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let seen_buckets_srv = Arc::clone(&seen_buckets);
+        let (ch_url, srv) = spawn_mock_ch(move |sql| {
+            let seen_buckets_srv = Arc::clone(&seen_buckets_srv);
+            async move {
+                if sql.contains("groupBitOr(mask)") {
+                    for idx in 0..RECONCILE_HASH_BUCKETS {
+                        if sql.contains(&format!(
+                            "bitAnd(cityHash64(event_id), {RECONCILE_HASH_BUCKET_MASK}) = {idx}"
+                        )) {
+                            seen_buckets_srv.lock().expect("lock").push(idx);
+                            let cnt = i64::from(idx) + 1;
+                            return (StatusCode::OK, Body::from(format!("C\t{cnt}\n")));
+                        }
+                    }
+                    return (StatusCode::BAD_REQUEST, Body::from("missing bucket filter"));
+                }
+                (StatusCode::OK, Body::empty())
+            }
+        })
+        .await;
+
+        let store = Arc::new(InMemoryStore::default());
+        store.state.lock().expect("lock").lower_bound_override = Some(lower_bound);
+        let cfg = ReconcileConfig {
+            enabled: true,
+            clickhouse_url: ch_url,
+            chunk_pause_ms: 0,
+            ..ReconcileConfig::default()
+        };
+        let job = ReconcileJob::with_store(cfg, store.clone()).expect("job");
+        let (_tx, mut rx) = watch::channel(false);
+        let outcome = job.run_window(7, s, e, &mut rx).await.expect("run_window");
+        match outcome {
+            RunOutcome::Completed(stats) => assert_eq!(stats.billable, 1 + 2 + 3 + 4),
+            other => panic!("expected Completed, got {other:?}"),
+        }
+        assert_eq!(*seen_buckets.lock().expect("lock"), vec![0, 1, 2, 3]);
+        srv.abort();
+
+        // Non-UUID bad_id returned from CH must fail closed.
+        let (bad_url, bad_srv) = spawn_mock_ch(|sql| async move {
+            if sql.contains("groupBitOr(mask)") {
+                (StatusCode::OK, Body::from("C\t1\nF\tnot-a-valid-uuid\n"))
+            } else {
+                (StatusCode::OK, Body::empty())
+            }
+        })
+        .await;
+        let bad_cfg = ReconcileConfig {
+            enabled: true,
+            clickhouse_url: bad_url,
+            chunk_pause_ms: 0,
+            ..ReconcileConfig::default()
+        };
+        let bad_job = ReconcileJob::with_store(bad_cfg, store).expect("job");
+        let mut stats = RunStats::default();
+        let err = bad_job
+            .reconcile_bucket(8, (s, e), 0, lower_bound, &mut stats)
+            .await
+            .expect_err("dirty event_id must fail closed");
+        assert!(err.contains("invalid forward event_id"));
+        bad_srv.abort();
     }
 }
