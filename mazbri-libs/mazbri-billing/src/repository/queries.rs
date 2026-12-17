@@ -227,6 +227,12 @@ pub(crate) fn outbox_insert_query(
             event.billing_result.amount
         )));
     }
+    if event.saved_upstream_cost < Decimal::ZERO {
+        return Err(CoreError::Validation(format!(
+            "Outbox saved_upstream_cost must be non-negative, got {}",
+            event.saved_upstream_cost
+        )));
+    }
     let units = i64::try_from(event.billing_result.units).map_err(|e| {
         CoreError::Validation(format!(
             "Billing units {} exceeds maximum representable value: {}",
@@ -238,12 +244,14 @@ pub(crate) fn outbox_insert_query(
             event_id, request_id, tenant_id, account_id, product_id,
             api_endpoint, http_method, response_status, request_size,
             response_size, billing_service_duration_ms, unit_price,
-            billable_units, billable_amount, billing_code, trace_parent
+            billable_units, billable_amount, billing_code, trace_parent,
+            served_by, saved_upstream_cost
         ) VALUES (
             $1, $2, $3, $4, $5,
             $6, $7, $8, $9,
             $10, $11, $12,
-            $13, $14, $15, $16
+            $13, $14, $15, $16,
+            $17, $18
         )
         ON CONFLICT (event_id) DO NOTHING",
     )
@@ -262,12 +270,18 @@ pub(crate) fn outbox_insert_query(
     .bind(units)
     .bind(event.billing_result.amount)
     .bind(event.billing_code)
-    .bind(&event.trace_parent))
+    .bind(&event.trace_parent)
+    .bind(event.served_by.as_str())
+    .bind(event.saved_upstream_cost))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::deterministic_recorded_at;
+    use super::{deterministic_recorded_at, outbox_insert_query};
+    use crate::calculator::CalculationResult;
+    use crate::service::{ServedBy, UsageOutboxEvent};
+    use rust_decimal::Decimal;
+    use sqlx::Execute;
     use uuid::Uuid;
 
     #[test]
@@ -276,5 +290,42 @@ mod tests {
         assert!(deterministic_recorded_at(v7).is_some());
         assert!(deterministic_recorded_at(Uuid::new_v4()).is_none());
         assert!(deterministic_recorded_at(Uuid::nil()).is_none());
+    }
+
+    #[test]
+    fn outbox_insert_query_validates_saved_upstream_cost_and_binds_served_by() {
+        let mut ev = UsageOutboxEvent {
+            event_id: Uuid::now_v7(),
+            request_id: "req-1".to_string(),
+            tenant_id: Uuid::now_v7(),
+            account_id: None,
+            product_id: Some("8000000001".to_string()),
+            api_endpoint: "/v1/verify".to_string(),
+            http_method: "POST".to_string(),
+            response_status: 200,
+            request_size: 10,
+            response_size: 20,
+            billing_service_duration_ms: 5,
+            billing_result: CalculationResult {
+                amount: Decimal::new(1, 2),
+                units: 1,
+                unit_price: Decimal::new(1, 2),
+                description: "ok".to_string(),
+            },
+            billing_code: Some(1),
+            trace_parent: None,
+            served_by: ServedBy::CbproVault,
+            saved_upstream_cost: Decimal::new(5, 3),
+        };
+        let query = outbox_insert_query(&ev).expect("valid outbox query");
+        assert!(
+            query
+                .sql()
+                .as_str()
+                .contains("served_by, saved_upstream_cost")
+        );
+
+        ev.saved_upstream_cost = Decimal::new(-1, 3);
+        assert!(outbox_insert_query(&ev).is_err());
     }
 }

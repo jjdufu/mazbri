@@ -5,18 +5,28 @@ use crate::handlers::types::{
     AdminListParams, CreateAdminRequest, ResetPasswordRequest, SetAdminStatusRequest,
     UpdateAdminRequest,
 };
-use crate::middleware::auth::{AdminClaims, can_manage_admins};
+use crate::middleware::auth::{AdminClaims, ROLE_SUPER_ADMIN, can_manage_admins};
 use crate::repositories::admin_management as repo;
 use crate::services::PasswordPolicyCache;
 use sqlx::PgPool;
 use tracing::{info, warn};
-fn admin_row_to_json(row: &repo::AdminRow) -> serde_json::Value {
+fn admin_row_to_public_json(row: &repo::AdminRow) -> serde_json::Value {
     serde_json::json!(
         { "id" : row.id, "username" : row.username, "display_name" : row.display_name,
         "email" : row.email, "role" : row.role, "is_active" : row.is_active,
         "password_changed_at" : row.password_changed_at, "force_password_reset" : row
         .force_password_reset, "mfa_enabled" : row.mfa.mfa_enabled, "mfa_required" : row.mfa.mfa_required, "created_at" : row.created_at, "updated_at" : row.updated_at,
         "last_login_at" : row.last_login_at, }
+    )
+}
+fn admin_row_to_detail_json(row: &repo::AdminRow) -> serde_json::Value {
+    serde_json::json!(
+        { "id" : row.id, "username" : row.username, "display_name" : row.display_name,
+        "email" : row.email, "role" : row.role, "is_active" : row.is_active,
+        "password_changed_at" : row.password_changed_at, "force_password_reset" : row
+        .force_password_reset, "mfa_enabled" : row.mfa.mfa_enabled, "mfa_required" : row.mfa.mfa_required,
+        "payload_access_enabled" : row.payload_access_enabled, "created_at" : row.created_at,
+        "updated_at" : row.updated_at, "last_login_at" : row.last_login_at, }
     )
 }
 /// # Errors
@@ -71,7 +81,7 @@ pub async fn list_admins(
         tracing::error!("Failed to list admins: {}", e);
         ApiError::internal("获取管理员列表失败".to_string())
     })?;
-    let items: Vec<serde_json::Value> = rows.iter().map(admin_row_to_json).collect();
+    let items: Vec<serde_json::Value> = rows.iter().map(admin_row_to_public_json).collect();
     let total_pages = mazbri_core::num::f64_to_u64(
         (mazbri_core::num::i64_to_f64(total) / f64::from(page_size)).ceil(),
     );
@@ -125,6 +135,8 @@ pub async fn create_admin(
             tracing::error!("Failed to hash password: {}", e);
             ApiError::internal("处理密码失败".to_string())
         })?;
+    let effective_payload_access =
+        claims.role == ROLE_SUPER_ADMIN && req.mfa_required && req.payload_access_enabled;
     let row = repo::insert_admin(
         pool,
         repo::InsertAdminParams {
@@ -135,6 +147,7 @@ pub async fn create_admin(
             role: &req.role,
             force_password_reset: req.force_password_reset,
             mfa_required: req.mfa_required,
+            payload_access_enabled: effective_payload_access,
         },
     )
     .await
@@ -167,7 +180,7 @@ pub async fn create_admin(
         ip_address: client_ip,
         ..Default::default()
     });
-    Ok(admin_row_to_json(&row))
+    Ok(admin_row_to_public_json(&row))
 }
 /// # Errors
 ///
@@ -187,7 +200,7 @@ pub async fn get_admin(
             ApiError::internal("获取管理员失败".to_string())
         })?
         .ok_or_else(|| ApiError::not_found("admin".to_string(), id.to_string()))?;
-    Ok(admin_row_to_json(&row))
+    Ok(admin_row_to_detail_json(&row))
 }
 /// # Errors
 ///
@@ -210,7 +223,8 @@ pub async fn admin_update_lifts_mfa_requirement(
         || req.email.is_some()
         || req.role.is_some()
         || req.mfa_required.is_some()
-        || req.force_password_reset.is_some();
+        || req.force_password_reset.is_some()
+        || req.payload_access_enabled.is_some();
     if !has_updates {
         return Err(ApiError::validation("没有要更新的字段".to_string()));
     }
@@ -224,6 +238,7 @@ pub async fn admin_update_lifts_mfa_requirement(
     if req.role.as_ref().is_some_and(|role| role != &current.role)
         || req.force_password_reset.is_some()
         || req.mfa_required.is_some()
+        || req.payload_access_enabled.is_some()
     {
         helpers::ensure_not_super_admin_target(&current.role)?;
     }
@@ -237,20 +252,71 @@ pub async fn admin_update_lifts_mfa_requirement(
 
 /// 这次编辑是否会递增 `auth_epoch`。未变化的标记和已经为 true 的强制改密不加。
 #[must_use]
-pub fn auth_epoch_should_bump(
-    current_role: &str,
-    current_mfa_required: bool,
-    current_force_password_reset: bool,
-    requested_role: Option<&str>,
-    requested_mfa_required: Option<bool>,
-    requested_force_password_reset: Option<bool>,
-) -> bool {
-    let role_changed = requested_role.is_some_and(|role| role != current_role);
-    let mfa_required_changed =
-        requested_mfa_required.is_some_and(|value| value != current_mfa_required);
+pub fn auth_epoch_should_bump(current: &repo::AdminEditState, req: &UpdateAdminRequest) -> bool {
+    let role_changed = req.role.as_deref().is_some_and(|role| role != current.role);
+    let mfa_required_changed = req
+        .mfa_required
+        .is_some_and(|value| value != current.mfa_required);
     let force_reset_raised =
-        requested_force_password_reset == Some(true) && !current_force_password_reset;
-    role_changed || mfa_required_changed || force_reset_raised
+        req.force_password_reset == Some(true) && !current.force_password_reset;
+    let effective_mfa_required = req.mfa_required.unwrap_or(current.mfa_required);
+    let next_payload_access = if effective_mfa_required {
+        req.payload_access_enabled
+            .unwrap_or(current.payload_access_enabled)
+    } else {
+        false
+    };
+    let payload_access_changed = next_payload_access != current.payload_access_enabled;
+    role_changed || mfa_required_changed || force_reset_raised || payload_access_changed
+}
+
+/// 收敛 `payload_access_enabled` 更新值：若有效 `mfa_required` 为 `false`，同步清零。
+#[must_use]
+pub fn resolve_update_payload_access(
+    current: &repo::AdminEditState,
+    req: &UpdateAdminRequest,
+) -> Option<bool> {
+    let effective_mfa_required = req.mfa_required.unwrap_or(current.mfa_required);
+    if effective_mfa_required {
+        req.payload_access_enabled
+    } else if current.payload_access_enabled || req.payload_access_enabled == Some(true) {
+        Some(false)
+    } else {
+        req.payload_access_enabled
+    }
+}
+
+/// 构造 `update_admin` 审计 `details`：严禁泄露 `payload_access_enabled` 或仅因隐藏权限翻转导致的 `auth_epoch_bumped`。
+#[must_use]
+pub fn build_update_audit_details(
+    username: &str,
+    req: &UpdateAdminRequest,
+    bump_epoch: bool,
+) -> serde_json::Value {
+    let non_hidden_requested = req.display_name.is_some()
+        || req.email.is_some()
+        || req.role.is_some()
+        || req.mfa_required.is_some()
+        || req.force_password_reset.is_some();
+    let mut details = serde_json::Map::new();
+    details.insert("username".to_string(), serde_json::json!(username));
+    if non_hidden_requested {
+        details.insert(
+            "auth_epoch_bumped".to_string(),
+            serde_json::json!(bump_epoch),
+        );
+    }
+    details.insert(
+        "updated_fields".to_string(),
+        serde_json::json!({
+            "display_name": req.display_name.is_some(),
+            "email": req.email.is_some(),
+            "role": req.role.is_some(),
+            "mfa_required": req.mfa_required.is_some(),
+            "force_password_reset": req.force_password_reset.is_some(),
+        }),
+    );
+    serde_json::Value::Object(details)
 }
 
 /// 这次编辑是否会递增安全吊销代 `revoked_epoch`（仅强制改密抬升为 true 时吊销刷新令牌；仅改角色或 `mfa_required` 不递增）。
@@ -288,6 +354,7 @@ pub async fn update_admin(
     if req.role.as_ref().is_some_and(|role| role != &current.role)
         || req.force_password_reset.is_some()
         || req.mfa_required.is_some()
+        || req.payload_access_enabled.is_some()
     {
         helpers::ensure_not_super_admin_target(&current.role)?;
     }
@@ -300,7 +367,8 @@ pub async fn update_admin(
         || req.email.is_some()
         || req.role.is_some()
         || req.mfa_required.is_some()
-        || req.force_password_reset.is_some();
+        || req.force_password_reset.is_some()
+        || req.payload_access_enabled.is_some();
     if !has_updates {
         return Err(ApiError::validation("没有要更新的字段".to_string()));
     }
@@ -311,14 +379,7 @@ pub async fn update_admin(
             ApiError::internal("检查管理员失败".to_string())
         })?
         .ok_or_else(|| ApiError::not_found("admin".to_string(), id.to_string()))?;
-    let bump_epoch = auth_epoch_should_bump(
-        &current_flags.role,
-        current_flags.mfa_required,
-        current_flags.force_password_reset,
-        req.role.as_deref(),
-        req.mfa_required,
-        req.force_password_reset,
-    );
+    let bump_epoch = auth_epoch_should_bump(&current_flags, req);
     let bump_revoked_epoch =
         revoked_epoch_should_bump(current_flags.force_password_reset, req.force_password_reset);
     let lifts_mfa_requirement = current_flags.mfa_required && req.mfa_required == Some(false);
@@ -327,6 +388,7 @@ pub async fn update_admin(
             "解除强制 MFA 需要重新验证".to_string(),
         ));
     }
+    let payload_access_enabled = resolve_update_payload_access(&current_flags, req);
     let row = repo::update_admin(
         pool,
         repo::AdminUpdate {
@@ -336,6 +398,7 @@ pub async fn update_admin(
             role: req.role.as_deref(),
             mfa_required: req.mfa_required,
             force_password_reset: req.force_password_reset,
+            payload_access_enabled,
             bump_epoch,
             bump_revoked_epoch,
         },
@@ -352,15 +415,15 @@ pub async fn update_admin(
         action: AuditAction::AdminUpdate,
         resource_type: AuditResourceType::Admin,
         resource_id: Some(id.to_string()),
-        details: Some(serde_json::json!(
-            { "username" : current.username, "auth_epoch_bumped" : bump_epoch, "updated_fields" : { "display_name"
-            : req.display_name.is_some(), "email" : req.email.is_some(), "role" :
-            req.role.is_some(), "mfa_required" : req.mfa_required.is_some(), "force_password_reset" : req.force_password_reset.is_some() } }
+        details: Some(build_update_audit_details(
+            &current.username,
+            req,
+            bump_epoch,
         )),
         ip_address: client_ip,
         ..Default::default()
     });
-    Ok(admin_row_to_json(&row))
+    Ok(admin_row_to_detail_json(&row))
 }
 /// # Errors
 ///
@@ -682,61 +745,153 @@ pub async fn reset_mfa(
 
 #[cfg(test)]
 mod epoch_bump_tests {
-    use super::auth_epoch_should_bump;
+    use super::{
+        admin_row_to_detail_json, admin_row_to_public_json, auth_epoch_should_bump,
+        build_update_audit_details, resolve_update_payload_access,
+    };
+    use crate::handlers::types::UpdateAdminRequest;
+    use crate::repositories::admin::AdminMfaFlags;
+    use crate::repositories::admin_management::{AdminEditState, AdminRow};
+    use chrono::Utc;
+
+    fn edit_state(
+        role: &str,
+        mfa_required: bool,
+        force_password_reset: bool,
+        payload_access_enabled: bool,
+    ) -> AdminEditState {
+        AdminEditState {
+            id: uuid::Uuid::nil(),
+            username: "alice".to_string(),
+            role: role.to_string(),
+            mfa_required,
+            force_password_reset,
+            payload_access_enabled,
+        }
+    }
+
+    fn update_req() -> UpdateAdminRequest {
+        UpdateAdminRequest {
+            display_name: None,
+            email: None,
+            role: None,
+            mfa_required: None,
+            force_password_reset: None,
+            payload_access_enabled: None,
+        }
+    }
 
     #[test]
     fn unchanged_mfa_required_does_not_bump() {
+        let mut req = update_req();
+        req.mfa_required = Some(true);
         assert!(!auth_epoch_should_bump(
-            "R_FINANCE",
-            true,
-            false,
-            None,
-            Some(true),
-            None,
+            &edit_state("R_FINANCE", true, false, false),
+            &req
         ));
     }
 
     #[test]
     fn force_reset_already_true_does_not_bump() {
+        let mut req = update_req();
+        req.force_password_reset = Some(true);
         assert!(!auth_epoch_should_bump(
-            "R_FINANCE",
-            false,
-            true,
-            None,
-            None,
-            Some(true),
+            &edit_state("R_FINANCE", false, true, false),
+            &req
         ));
     }
 
     #[test]
     fn email_only_does_not_bump() {
         assert!(!auth_epoch_should_bump(
-            "R_FINANCE",
-            false,
-            false,
-            None,
-            None,
-            None,
+            &edit_state("R_FINANCE", false, false, false),
+            &update_req()
         ));
     }
 
     #[test]
     fn raising_force_reset_or_changing_role_bumps() {
+        let mut force_req = update_req();
+        force_req.force_password_reset = Some(true);
         assert!(auth_epoch_should_bump(
-            "R_FINANCE",
-            false,
-            false,
-            None,
-            None,
-            Some(true),
+            &edit_state("R_FINANCE", false, false, false),
+            &force_req
         ));
+        let mut role_req = update_req();
+        role_req.role = Some("R_VIEWER".to_string());
         assert!(auth_epoch_should_bump(
-            "R_FINANCE",
-            false,
-            false,
-            Some("R_VIEWER"),
-            None,
-            None,
+            &edit_state("R_FINANCE", false, false, false),
+            &role_req
         ));
+    }
+
+    #[test]
+    fn payload_access_flip_bumps_epoch_and_lifting_mfa_clears_payload_access() {
+        let mut grant_req = update_req();
+        grant_req.payload_access_enabled = Some(true);
+        let state = edit_state("R_FINANCE", true, false, false);
+        assert!(auth_epoch_should_bump(&state, &grant_req));
+
+        let same_state = edit_state("R_FINANCE", true, false, true);
+        assert!(!auth_epoch_should_bump(&same_state, &grant_req));
+
+        let mut lift_mfa_req = update_req();
+        lift_mfa_req.mfa_required = Some(false);
+        assert!(auth_epoch_should_bump(&same_state, &lift_mfa_req));
+        assert_eq!(
+            resolve_update_payload_access(&same_state, &lift_mfa_req),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn public_view_and_audit_details_never_leak_payload_access() {
+        let now = Utc::now();
+        let row = AdminRow {
+            id: uuid::Uuid::nil(),
+            username: "alice".to_string(),
+            display_name: "Alice".to_string(),
+            email: None,
+            role: "R_FINANCE".to_string(),
+            is_active: true,
+            password_changed_at: now,
+            force_password_reset: false,
+            mfa: AdminMfaFlags {
+                mfa_enabled: true,
+                mfa_required: true,
+            },
+            payload_access_enabled: true,
+            created_at: now,
+            updated_at: now,
+            last_login_at: None,
+        };
+        let pub_json = admin_row_to_public_json(&row);
+        assert!(pub_json.get("payload_access_enabled").is_none());
+        let detail_json = admin_row_to_detail_json(&row);
+        assert_eq!(
+            detail_json["payload_access_enabled"],
+            serde_json::json!(true)
+        );
+
+        let mut hidden_only = update_req();
+        hidden_only.payload_access_enabled = Some(true);
+        let hidden_details = build_update_audit_details("alice", &hidden_only, true);
+        let text = hidden_details.to_string();
+        assert!(!text.contains("payload_access_enabled"));
+        assert!(hidden_details.get("auth_epoch_bumped").is_none());
+
+        let mut visible = update_req();
+        visible.display_name = Some("Alice 2".to_string());
+        visible.payload_access_enabled = Some(true);
+        let visible_details = build_update_audit_details("alice", &visible, true);
+        assert_eq!(
+            visible_details["auth_epoch_bumped"],
+            serde_json::json!(true)
+        );
+        assert!(
+            !visible_details
+                .to_string()
+                .contains("payload_access_enabled")
+        );
     }
 }

@@ -1,12 +1,11 @@
 import type { ServiceHealthRow } from "@/types/api/monitoring";
 
 /**
- * 静态架构拓扑能力表：仅此 2 个微服务不直连主业务 PostgreSQL 连接池。
- * 其余 9 个微服务（gateway / mgmt / cert / auth / billing / ratelimit / cache / cbpro-ext / bypass）
+ * 静态架构拓扑能力表：仅此 1 个微服务不直连主业务 PostgreSQL 连接池。
+ * 其余 10 个微服务（gateway / mgmt / cert / auth / billing / ratelimit / cache / cbpro / cbpro-ext / bypass）
  * 均直连 PostgreSQL，严禁根据运行时指标是否为空动态隐藏其 DB 连接池卡片。
  */
 export const SERVICES_WITHOUT_PG: ReadonlySet<string> = new Set([
-  "mazbri-cbpro",
   "mazbri-analytics",
 ]);
 

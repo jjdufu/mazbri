@@ -20,6 +20,7 @@ import {
 import {
   createDefaultCBProPolicyConfig,
   fetchTenantProductConfig,
+  mergeTenantProductConfig,
   revokeProduct,
 } from "@/api/tenant";
 import {
@@ -374,16 +375,20 @@ export function ProductDetailPage() {
       setConfigProduct(latest);
       setConfigOpen(true);
     } catch {
+      const defaultCbpro = createDefaultCBProPolicyConfig();
       setConfigProduct({
         product_id: productCode,
         name: product?.name ?? productCode,
         cb_pro_enabled: product?.cb_pro_enabled,
-        config: {
+        config: mergeTenantProductConfig({
           unit_price: "0.001",
           currency: "CNY",
           cb_pro_fallback: false,
-          cbpro: createDefaultCBProPolicyConfig(),
-        },
+          cbpro: {
+            ...defaultCbpro,
+            mode: "disabled",
+          },
+        }),
         granted_at: row.created_at,
       });
       setConfigOpen(true);

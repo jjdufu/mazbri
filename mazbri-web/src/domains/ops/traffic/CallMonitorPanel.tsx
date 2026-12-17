@@ -51,6 +51,7 @@ import type {
   CallMonitorMode,
   CallMonitorQuery,
   CallMonitorResponse,
+  PayloadVaultLookupRequest,
 } from "@/types/api/call-monitor";
 import type { ListFilter, QuickFilterDef } from "@/types/list-query";
 import { downloadBinary, packageTarArchive } from "@/utils/archive";
@@ -86,8 +87,10 @@ import {
 } from "@/utils/table/paginationLimits";
 import { showErrorToast, showWarningToast } from "@/utils/ui/message-guard";
 import { toLocationHref, useOpsRole } from "../shared/opsHelpers";
+import { PayloadVaultSection } from "./PayloadVaultSection";
 import { StageBreakdown } from "./StageBreakdown";
 import { formatStageShare, formatUsAsMs } from "./stage-breakdown";
+import { buildPayloadVaultLookupRequest } from "./payload-vault-helpers";
 
 const NUMERIC_QUERY_KEYS = new Set(["status_code", "duration_us_gte"]);
 const TIME_ZONE = "Asia/Shanghai";
@@ -117,6 +120,7 @@ const DETAIL_EXPORT_EXCLUDED_KEYS = new Set([
   "upstream_status_code",
   "level",
   "cache_hit",
+  "timestamp_ns",
 ]);
 
 const TIMESTAMP_PARTS_FORMATTER = new Intl.DateTimeFormat("sv-SE", {
@@ -222,6 +226,11 @@ export interface CallMonitorPanelProps {
   onTimeRangeChange: (next: TimeRangeValue) => void;
   reloadTick: number;
   silentTick?: number;
+  vaultActive?: boolean;
+  vaultEpoch?: number;
+  exportingVaultTicket?: boolean;
+  onVaultExpired?: () => void;
+  onStartEncryptedExport?: (lookup: PayloadVaultLookupRequest) => void;
 }
 
 export function CallMonitorPanel({
@@ -230,6 +239,11 @@ export function CallMonitorPanel({
   onTimeRangeChange,
   reloadTick,
   silentTick = 0,
+  vaultActive = false,
+  vaultEpoch = 0,
+  exportingVaultTicket = false,
+  onVaultExpired,
+  onStartEncryptedExport,
 }: CallMonitorPanelProps) {
   const { t, locale } = useT();
   const navigate = useNavigate();
@@ -911,6 +925,16 @@ export function CallMonitorPanel({
     });
   }, [currentDetail]);
 
+  const vaultLookupRequest = useMemo(
+    () =>
+      mode === "customer"
+        ? buildPayloadVaultLookupRequest(currentDetail)
+        : null,
+    [mode, currentDetail],
+  );
+  const canUseVaultOnCurrent =
+    mode === "customer" && vaultActive && vaultLookupRequest !== null;
+
   const getCallRowId = useCallback(
     (row: CallMonitorItem, index: number) =>
       row.serial_no
@@ -1326,15 +1350,30 @@ export function CallMonitorPanel({
         footer={
           currentDetail ? (
             <>
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                onClick={downloadDetailJson}
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>{t("operations.monitoring.actions.downloadJson")}</span>
-              </Button>
+              {canUseVaultOnCurrent && vaultLookupRequest ? (
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="md"
+                  loading={exportingVaultTicket}
+                  disabled={exportingVaultTicket}
+                  onClick={() => onStartEncryptedExport?.(vaultLookupRequest)}
+                  data-testid="payload-vault-export-btn"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t("ops.calls.payloadVault.encryptedExport")}</span>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="md"
+                  onClick={downloadDetailJson}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t("operations.monitoring.actions.downloadJson")}</span>
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="primary"
@@ -1545,6 +1584,15 @@ export function CallMonitorPanel({
                 />
               </div>
             </DetailSection>
+
+            {mode === "customer" && (
+              <PayloadVaultSection
+                lookupRequest={vaultLookupRequest}
+                vaultActive={vaultActive}
+                vaultEpoch={vaultEpoch}
+                onVaultExpired={() => onVaultExpired?.()}
+              />
+            )}
 
             <DetailSection
               title={t("operations.monitoring.detail.rawTitle")}

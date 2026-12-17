@@ -401,8 +401,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn bound_queries_escape_backslashes_and_question_marks_without_placeholder_errors() {
+    async fn spawn_mock_ch_server() -> (
+        ClickHouseClient,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let captured_queries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let captured_for_route = Arc::clone(&captured_queries);
 
@@ -431,7 +434,6 @@ mod tests {
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-
         let client = ClickHouseClient::new(&ClickHouseConfig {
             database: "mazbri_logs".to_string(),
             http_url: format!("http://{addr}"),
@@ -442,6 +444,12 @@ mod tests {
             billing_charges_ttl_days: 7,
         })
         .expect("client");
+        (client, captured_queries, server)
+    }
+
+    #[tokio::test]
+    async fn bound_queries_escape_backslashes_and_question_marks_without_placeholder_errors() {
+        let (client, captured_queries, server) = spawn_mock_ch_server().await;
 
         // 1. Upstream summary with trailing backslash + single quote + question mark
         let start = DateTime::parse_from_rfc3339("2026-11-01T00:00:00.125Z")
@@ -500,6 +508,32 @@ mod tests {
             search_q.contains("?a=1&b=2"),
             "question mark in bound LIKE value must be preserved without splitting: {search_q}"
         );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn payload_index_lookup_binds_i64_ns_and_queries_final() {
+        let (client, captured_queries, server) = spawn_mock_ch_server().await;
+        let lookup_res = client
+            .lookup_payload_index(&crate::clickhouse::types::PayloadIndexLookupRequest {
+                tenant_id: "00000000-0000-0000-0000-000000000001".to_string(),
+                product_id: "prod-1".to_string(),
+                timestamp_ns: "1797123456789012345".to_string(),
+                request_id: "req-1".to_string(),
+                event_id: "evt-1".to_string(),
+                attempt_order: 1,
+            })
+            .await
+            .expect("payload index lookup must succeed with found=false on empty rows");
+        assert!(!lookup_res.found);
+        assert_eq!(lookup_res.payload_key, "");
+
+        let queries = captured_queries.lock().expect("lock").clone();
+        let lookup_q = queries.last().expect("lookup query");
+        assert!(lookup_q.contains("FROM request_logs FINAL"));
+        assert!(lookup_q.contains("fromUnixTimestamp64Nano(toInt64(1797123456789012345), 'UTC')"));
+        assert!(lookup_q.contains("attempt_order = 1"));
 
         server.abort();
     }

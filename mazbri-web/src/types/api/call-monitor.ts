@@ -66,6 +66,13 @@ export interface CallMonitorItem {
   api_key_id?: string;
   /** 上游返回的流水号 */
   upstream_request_id?: string;
+  timestamp_ns?: string;
+  event_id?: string;
+  biz_fingerprint?: string;
+  request_body_sha256?: string;
+  response_body_sha256?: string;
+  payload_stored?: boolean;
+  served_by?: string;
   detail: Record<string, unknown>;
 }
 export interface CallMonitorResponse {
@@ -126,6 +133,13 @@ export interface CallStageAccessRow {
   internal_us: number;
   dependency_wait_us?: number;
   error_code: string;
+  timestamp_ns?: string;
+  event_id?: string;
+  biz_fingerprint?: string;
+  request_body_sha256?: string;
+  response_body_sha256?: string;
+  payload_stored?: boolean;
+  served_by?: string;
 }
 
 export interface CallStageEntry {
@@ -146,4 +160,45 @@ export interface CallStageEntry {
 export interface CallStageResponse {
   calls: CallStageAccessRow[];
   stages: CallStageEntry[];
+}
+
+export interface PayloadVaultStepUpRequest {
+  code: string;
+}
+
+export interface PayloadVaultStepUpResponse {
+  active: boolean;
+  expires_at: number;
+  remaining_secs: number;
+}
+
+export interface PayloadVaultLookupRequest {
+  tenant_id: string;
+  product_id: string;
+  timestamp_ns: string;
+  request_id: string;
+  event_id: string;
+  attempt_order: number;
+}
+
+export interface PayloadVaultPreviewResponse {
+  request_body: string;
+  response_body: string;
+  request_body_sha256?: string;
+  response_body_sha256?: string;
+  biz_fingerprint?: string;
+  served_by?: string;
+  truncated: boolean;
+  original_bytes: number;
+  omitted_base64_paths: string[];
+}
+
+export interface PayloadExportTicketResponse {
+  export_ticket: string;
+  expires_in_secs: number;
+}
+
+export interface PayloadExportRequest {
+  export_ticket: string;
+  password: string;
 }

@@ -284,4 +284,73 @@ mod tests {
         assert_eq!(body["start"], 1_793_503_500);
         assert_eq!(body["end"], 1_793_505_000);
     }
+
+    #[test]
+    fn stage_lookup_response_exposes_timestamp_ns_and_omits_payload_key() {
+        let resp = StageLookupResponse {
+            calls: vec![RequestLogItem {
+                timestamp: Utc::now(),
+                timestamp_ns: "1797123456789012345".to_string(),
+                service: "mazbri-gateway".to_string(),
+                host: "h1".to_string(),
+                instance_id: "i1".to_string(),
+                event_target: "gateway".to_string(),
+                message: "ok".to_string(),
+                request_id: "req-1".to_string(),
+                trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+                span_id: "s1".to_string(),
+                parent_span_id: String::new(),
+                tenant_id: "00000000-0000-0000-0000-000000000001".to_string(),
+                tenant_code: "tc1".to_string(),
+                product_id: "p1".to_string(),
+                supplier_id: String::new(),
+                supplier_code: String::new(),
+                channel_id: String::new(),
+                channel_code: String::new(),
+                attempt_order: 1,
+                method: "POST".to_string(),
+                protocol: "HTTP/1.1".to_string(),
+                host_header: "gw".to_string(),
+                path: "/v1/test".to_string(),
+                route_template: "/v1/test".to_string(),
+                status_code: 200,
+                duration_us: 1000,
+                upstream_host: String::new(),
+                upstream_status_code: 0,
+                upstream_service_time_us: 0,
+                dependency_wait_us: 0,
+                internal_us: 1000,
+                post_response_us: 0,
+                request_bytes: 10,
+                response_bytes: 20,
+                client_ip: "127.0.0.1".to_string(),
+                xff: String::new(),
+                user_agent: String::new(),
+                cache_hit: false,
+                fallback_used: false,
+                retry_count: 0,
+                error_code: String::new(),
+                error_stage: String::new(),
+                response_flags: "-".to_string(),
+                error_source: String::new(),
+                retry_reasons: Vec::new(),
+                api_key_id: "k1".to_string(),
+                client_request_id: String::new(),
+                upstream_request_id: String::new(),
+                log_file: "/logs/gw.log".to_string(),
+                event_id: "evt-1".to_string(),
+                biz_fingerprint: "fp-1".to_string(),
+                request_body_sha256: "req-sha".to_string(),
+                response_body_sha256: "resp-sha".to_string(),
+                payload_stored: true,
+                served_by: "upstream".to_string(),
+            }],
+            stages: Vec::new(),
+        };
+        let raw = serde_json::to_string(&resp).expect("serialize");
+        assert!(!raw.contains("payload_key"));
+        let val = serde_json::to_value(&resp).expect("value");
+        assert_eq!(val["calls"][0]["timestamp_ns"], "1797123456789012345");
+        assert_eq!(val["calls"][0]["served_by"], "upstream");
+    }
 }

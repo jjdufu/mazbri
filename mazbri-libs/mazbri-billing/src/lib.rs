@@ -27,7 +27,7 @@ pub use repository::queries::deterministic_recorded_at;
 pub use repository::{AccountBalanceRow, BillingRepository, PgBillingRepository};
 pub use service::{
     AccountBalance, BillInfo, BillingMiddlewareState, BillingService, BillingServiceConfig,
-    UsageOutboxEvent,
+    ServedBy, UsageOutboxEvent,
 };
 pub use types::{AdjustmentDirection, QueueConfig};
 pub use usage_events::{

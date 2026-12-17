@@ -180,6 +180,7 @@ pub fn status_error_code(status: StatusCode) -> (&'static str, &'static str) {
         402 => ("E4020", "Insufficient balance"),
         403 => ("E4030", "Forbidden"),
         404 => ("E4040", "Not Found"),
+        410 => ("E4100", "Gone"),
         422 => ("E4221", "Unprocessable Entity"),
         429 => ("E4290", "Too Many Requests"),
         400..=499 => ("E4000", "Bad Request"),

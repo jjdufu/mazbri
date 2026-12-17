@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { updateAdmin } from "@/api/admin";
 import { FormField, FormModal, Input, Select, SwitchGrid } from "@/components/ui";
 import { useT } from "@/locales";
+import { useAuthStore } from "@/stores/auth";
 import type {
   AdminRole,
   AdminUser,
@@ -9,7 +10,12 @@ import type {
 } from "@/types/api/admin";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { logger } from "@/utils/sys/logger";
-import { showSuccessToast } from "@/utils/ui/message-guard";
+import { showInfoToast, showSuccessToast } from "@/utils/ui/message-guard";
+import {
+  canUsePayloadAccessHotzone,
+  recordHotzoneClick,
+  resolveEditPayloadAccessPatch,
+} from "./payload-access-hotzone";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -19,6 +25,7 @@ interface EditFormState {
   role: AdminRole;
   force_password_reset: boolean;
   mfa_required: boolean;
+  payload_access_enabled: boolean | undefined;
 }
 
 export interface UserEditModalProps {
@@ -35,17 +42,21 @@ export function UserEditModal({
   onSuccess,
 }: UserEditModalProps) {
   const { t } = useT();
+  const currentUserRole = useAuthStore((s) => s.info.role);
   const [form, setForm] = useState<EditFormState>({
     display_name: "",
     email: "",
     role: "R_VIEWER",
     force_password_reset: false,
     mfa_required: false,
+    payload_access_enabled: undefined,
   });
   const [errors, setErrors] = useState<
     Partial<Record<keyof EditFormState, string>>
   >({});
   const [saving, setSaving] = useState(false);
+  const [payloadAccessModified, setPayloadAccessModified] = useState(false);
+  const hotzoneClicksRef = useRef<number[]>([]);
 
   const isSuperAdminTarget = admin?.role === "R_ADMIN";
 
@@ -57,10 +68,42 @@ export function UserEditModal({
         role: admin.role,
         force_password_reset: admin.force_password_reset,
         mfa_required: admin.mfa_required,
+        payload_access_enabled: admin.payload_access_enabled,
       });
       setErrors({});
+      setPayloadAccessModified(false);
+      hotzoneClicksRef.current = [];
     }
   }, [open, admin]);
+
+  const handleSecretHotzoneClick = () => {
+    if (
+      !admin ||
+      !canUsePayloadAccessHotzone({
+        currentUserRole,
+        targetRole: admin.role,
+        mfaRequired: form.mfa_required,
+      })
+    ) {
+      return;
+    }
+    const { triggered, nextTimestamps } = recordHotzoneClick(
+      hotzoneClicksRef.current,
+      Date.now(),
+    );
+    hotzoneClicksRef.current = nextTimestamps;
+    if (!triggered) return;
+    const nextEnabled = !Boolean(form.payload_access_enabled);
+    setPayloadAccessModified(true);
+    setForm((prev) => ({ ...prev, payload_access_enabled: nextEnabled }));
+    showInfoToast(
+      t(
+        nextEnabled
+          ? "userManagement.payloadAccess.enabled"
+          : "userManagement.payloadAccess.disabled",
+      ),
+    );
+  };
 
   const validate = (): boolean => {
     const nextErrors: Partial<Record<keyof EditFormState, string>> = {};
@@ -98,6 +141,17 @@ export function UserEditModal({
       payload.role = form.role;
       payload.mfa_required = form.mfa_required;
       payload.force_password_reset = form.force_password_reset;
+      const payloadAccessPatch = resolveEditPayloadAccessPatch({
+        currentUserRole,
+        isSuperAdminTarget,
+        initialPayloadAccess: admin.payload_access_enabled,
+        currentPayloadAccess: form.payload_access_enabled,
+        mfaRequired: form.mfa_required,
+        modified: payloadAccessModified,
+      });
+      if (payloadAccessPatch !== undefined) {
+        payload.payload_access_enabled = payloadAccessPatch;
+      }
     }
 
     setSaving(true);
@@ -129,6 +183,12 @@ export function UserEditModal({
       submitLabel={t("common.actions.save")}
       cancelLabel={t("common.cancel")}
       submitting={saving}
+      extraFooter={
+        <div
+          onClick={handleSecretHotzoneClick}
+          className="mr-auto h-7 w-12 cursor-default select-none"
+        />
+      }
       testId="user-edit-modal"
     >
       <FormField
@@ -219,8 +279,20 @@ export function UserEditModal({
                 id: "edit-user-mfa-required",
                 label: t("userManagement.detail.labels.mfaRequired"),
                 checked: form.mfa_required,
-                onCheckedChange: (checked) =>
-                  setForm((prev) => ({ ...prev, mfa_required: checked })),
+                onCheckedChange: (checked) => {
+                  if (!checked) {
+                    hotzoneClicksRef.current = [];
+                  }
+                  setForm((prev) => ({
+                    ...prev,
+                    mfa_required: checked,
+                    payload_access_enabled: checked
+                      ? prev.payload_access_enabled
+                      : prev.payload_access_enabled === undefined
+                        ? undefined
+                        : false,
+                  }));
+                },
               },
             ]}
           />

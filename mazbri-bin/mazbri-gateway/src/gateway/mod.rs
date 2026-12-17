@@ -1,12 +1,15 @@
 pub mod access_log;
 pub mod disconnect;
 pub mod execution;
+pub mod files_download;
 pub mod idempotency;
 pub mod metrics;
+pub mod payload_archive;
 pub mod response;
 pub mod response_cache;
 pub mod retry_ledger;
 pub mod serializer;
+pub mod singleflight;
 pub mod stage_log;
 pub mod validation;
 

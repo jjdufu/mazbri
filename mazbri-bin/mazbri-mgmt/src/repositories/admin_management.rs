@@ -14,6 +14,8 @@ pub struct AdminRow {
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub mfa: super::admin::AdminMfaFlags,
+    #[serde(skip_serializing)]
+    pub payload_access_enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub last_login_at: Option<DateTime<Utc>>,
@@ -50,7 +52,7 @@ macro_rules! admin_columns {
     () => {
         "id, username, display_name, email, role, is_active, \
          password_changed_at, force_password_reset, mfa_enabled, mfa_required, \
-         created_at, updated_at, last_login_at"
+         payload_access_enabled, created_at, updated_at, last_login_at"
     };
 }
 fn push_admin_scope(
@@ -148,6 +150,7 @@ pub struct InsertAdminParams<'a> {
     pub role: &'a str,
     pub force_password_reset: bool,
     pub mfa_required: bool,
+    pub payload_access_enabled: bool,
 }
 
 /// # Errors
@@ -158,8 +161,8 @@ pub async fn insert_admin(
     params: InsertAdminParams<'_>,
 ) -> Result<AdminRow, sqlx::Error> {
     sqlx::query_as::<_, AdminRow>(concat!(
-        "INSERT INTO admin_users (username, display_name, email, password_hash, role, is_active, password_changed_at, force_password_reset, mfa_required) \
-         VALUES ($1, $2, $3, $4, $5, true, NOW(), $6, $7) \
+        "INSERT INTO admin_users (username, display_name, email, password_hash, role, is_active, password_changed_at, force_password_reset, mfa_required, payload_access_enabled) \
+         VALUES ($1, $2, $3, $4, $5, true, NOW(), $6, $7, $8) \
          RETURNING ",
         admin_columns!()
     ))
@@ -170,6 +173,7 @@ pub async fn insert_admin(
         .bind(params.role)
         .bind(params.force_password_reset)
         .bind(params.mfa_required)
+        .bind(params.payload_access_enabled)
         .fetch_one(pool)
         .await
 }
@@ -236,6 +240,7 @@ pub struct AdminEditState {
     pub role: String,
     pub mfa_required: bool,
     pub force_password_reset: bool,
+    pub payload_access_enabled: bool,
 }
 
 /// # Errors
@@ -246,7 +251,7 @@ pub async fn find_edit_state(
     id: uuid::Uuid,
 ) -> Result<Option<AdminEditState>, sqlx::Error> {
     sqlx::query_as::<_, AdminEditState>(
-        "SELECT id, username, role, mfa_required, force_password_reset FROM admin_users WHERE id = $1",
+        "SELECT id, username, role, mfa_required, force_password_reset, payload_access_enabled FROM admin_users WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -277,6 +282,7 @@ pub struct AdminUpdate<'a> {
     pub role: Option<&'a str>,
     pub mfa_required: Option<bool>,
     pub force_password_reset: Option<bool>,
+    pub payload_access_enabled: Option<bool>,
     pub bump_epoch: bool,
     pub bump_revoked_epoch: bool,
 }
@@ -292,6 +298,7 @@ pub async fn update_admin(pool: &PgPool, update: AdminUpdate<'_>) -> Result<Admi
         role,
         mfa_required,
         force_password_reset,
+        payload_access_enabled,
         bump_epoch,
         bump_revoked_epoch,
     } = update;
@@ -322,6 +329,10 @@ pub async fn update_admin(pool: &PgPool, update: AdminUpdate<'_>) -> Result<Admi
     if let Some(force_reset) = force_password_reset {
         builder.push(", force_password_reset = ");
         builder.push_bind(force_reset);
+    }
+    if let Some(payload_access) = payload_access_enabled {
+        builder.push(", payload_access_enabled = ");
+        builder.push_bind(payload_access);
     }
     builder.push(" WHERE id = ");
     builder.push_bind(id);

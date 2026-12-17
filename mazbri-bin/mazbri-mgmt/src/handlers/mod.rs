@@ -16,6 +16,7 @@ pub mod mfa_guard;
 pub mod mfa_settings_handlers;
 pub mod ops_changes_handlers;
 pub mod password_policy_handlers;
+pub mod payload_vault;
 pub mod product;
 pub mod ratelimit_command_handlers;
 pub mod route_management_handlers;

@@ -58,7 +58,7 @@ function tenantPath(code: unknown, ...segments: string[]): string {
 
 
 
-const DEFAULT_CBPRO_POLICY_CONFIG: CBProPolicyConfig = {
+export const DEFAULT_CBPRO_POLICY_CONFIG: CBProPolicyConfig = {
   mode: "fallback_only",
   base_ttl_secs: 300,
   min_ttl_secs: 60,
@@ -69,18 +69,25 @@ const DEFAULT_CBPRO_POLICY_CONFIG: CBProPolicyConfig = {
   max_validate_interval_secs: 300,
   prevalidate_before_expiry_secs: 30,
   latency: {
-    latency_simulation_enabled: false,
+    latency_simulation_enabled: true,
     default_simulated_latency_ms: 120,
     latency_jitter_min_ms: 0,
     latency_jitter_max_ms: 20,
     max_simulated_delay_ms: 1000,
   },
-  cacheable_methods: ["GET", "POST"],
-  allow_body_cache: true,
-  ignore_query_keys: [],
+  cacheable_methods: ["GET"],
+  allow_body_cache: false,
+  ignore_query_keys: ["seq"],
   ignore_json_paths: [],
-  shadow_validate_enabled: false,
-  background_analysis_enabled: false,
+  shadow_validate_enabled: true,
+  background_analysis_enabled: true,
+  vault_capture_mode: "off",
+  vault_encryption: "tenant_sealed",
+  tenant_isolated: true,
+  fingerprint_fields: [],
+  cacheable_biz_rule: null,
+  pdf_cache_url_jsonpath: null,
+  sim_delay_mode: "auto_quantile",
 };
 const DEFAULT_TENANT_PRODUCT_CONFIG: TenantProductConfig = {
   unit_price: "0.001",
@@ -95,6 +102,13 @@ export function createDefaultCBProPolicyConfig(): CBProPolicyConfig {
     cacheable_methods: [...DEFAULT_CBPRO_POLICY_CONFIG.cacheable_methods],
     ignore_query_keys: [...DEFAULT_CBPRO_POLICY_CONFIG.ignore_query_keys],
     ignore_json_paths: [...DEFAULT_CBPRO_POLICY_CONFIG.ignore_json_paths],
+    fingerprint_fields: [...DEFAULT_CBPRO_POLICY_CONFIG.fingerprint_fields],
+    cacheable_biz_rule: DEFAULT_CBPRO_POLICY_CONFIG.cacheable_biz_rule
+      ? {
+          path: DEFAULT_CBPRO_POLICY_CONFIG.cacheable_biz_rule.path,
+          equals: [...DEFAULT_CBPRO_POLICY_CONFIG.cacheable_biz_rule.equals],
+        }
+      : null,
   };
 }
 function createDefaultTenantProductConfig(): TenantProductConfig {
@@ -103,7 +117,7 @@ function createDefaultTenantProductConfig(): TenantProductConfig {
     cbpro: createDefaultCBProPolicyConfig(),
   };
 }
-function mergeCBProPolicyConfig(
+export function mergeCBProPolicyConfig(
   config?: Partial<CBProPolicyConfig>,
 ): CBProPolicyConfig {
   return {
@@ -118,6 +132,16 @@ function mergeCBProPolicyConfig(
     ignore_json_paths: config?.ignore_json_paths
       ? [...config.ignore_json_paths]
       : [...DEFAULT_CBPRO_POLICY_CONFIG.ignore_json_paths],
+    fingerprint_fields: config?.fingerprint_fields
+      ? [...config.fingerprint_fields]
+      : [...DEFAULT_CBPRO_POLICY_CONFIG.fingerprint_fields],
+    cacheable_biz_rule: config?.cacheable_biz_rule
+      ? {
+          path: config.cacheable_biz_rule.path,
+          equals: [...config.cacheable_biz_rule.equals],
+        }
+      : null,
+    pdf_cache_url_jsonpath: config?.pdf_cache_url_jsonpath ?? null,
     latency: { ...DEFAULT_CBPRO_POLICY_CONFIG.latency, ...config?.latency },
   };
 }

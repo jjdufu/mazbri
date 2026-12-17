@@ -10,6 +10,35 @@ use std::sync::Arc;
 use std::time::Instant;
 use tracing::{Instrument, debug, error, info_span, warn};
 
+/// 受控 PDF 短链下载的脱敏路径占位符（保护 HMAC 令牌不进入日志、Span 与指标）。
+pub const REDACTED_FILE_PATH: &str = "/v1/files/[REDACTED].pdf";
+/// 管理台静默报文库路由前缀。
+const SILENT_PAYLOAD_PREFIX: &str = "/api/v1/mgmt/stats/calls/payload";
+/// 管理台静默报文库路由在 `request_id_middleware` Span 中的折叠路径。
+const FOLDED_CALLS_PATH: &str = "/api/v1/mgmt/stats/calls";
+
+/// 是否为 `/v1/files/*` 受控文件下载路径。
+#[must_use]
+pub fn is_redacted_file_path(path: &str) -> bool {
+    path.starts_with("/v1/files/")
+}
+
+/// 是否为管理台敏感报文库静默路径（`/api/v1/mgmt/stats/calls/payload*`）。
+#[must_use]
+pub fn is_silent_payload_path(path: &str) -> bool {
+    path == SILENT_PAYLOAD_PREFIX || path.starts_with("/api/v1/mgmt/stats/calls/payload/")
+}
+
+fn sanitize_span_path(path: &str) -> &str {
+    if is_silent_payload_path(path) {
+        FOLDED_CALLS_PATH
+    } else if is_redacted_file_path(path) {
+        REDACTED_FILE_PATH
+    } else {
+        path
+    }
+}
+
 /// 是否为高频探针或节点心跳路径：保留本地 `INFO` 日志诊断上下文，但由 OTLP 导出层前置拦截。
 fn is_probe_or_heartbeat_path(path: &str) -> bool {
     matches!(path, "/health" | "/ready" | "/metrics" | "/nodes/heartbeat")
@@ -28,8 +57,10 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
         || Arc::from(""),
         |parent| parent.span_id().to_string().into(),
     );
-    let path = req.uri().path();
-    let span = if is_probe_or_heartbeat_path(path) {
+    let raw_path = req.uri().path();
+    let silent = is_silent_payload_path(raw_path);
+    let path = sanitize_span_path(raw_path);
+    let span = if is_probe_or_heartbeat_path(raw_path) {
         info_span!(
             "probe_request",
             otel.kind = "server",
@@ -57,7 +88,7 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     }
     let trace_context = TraceContext::for_span(request_id, &span, parent_span_id)
         .with_client_request_id(inbound.client_request_id);
-    if !trace_context.client_request_id.is_empty() {
+    if !silent && !trace_context.client_request_id.is_empty() {
         debug!(
             request_id = %trace_context.request_id,
             client_request_id = %trace_context.client_request_id,
@@ -73,7 +104,9 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     let mut response = scope_request_trace(
         trace_context.clone(),
         async move {
-            debug!("Handling request");
+            if !silent {
+                debug!("Handling request");
+            }
             next.run(req).await
         }
         .instrument(span),
@@ -111,6 +144,9 @@ fn set_header(headers: &mut axum::http::HeaderMap, name: &'static str, value: &s
     }
 }
 fn normalize_metric_path(path: &str) -> String {
+    if is_redacted_file_path(path) {
+        return REDACTED_FILE_PATH.to_string();
+    }
     path.split('/')
         .map(|segment| {
             if segment.len() == 36 && uuid::Uuid::parse_str(segment).is_ok() {
@@ -138,8 +174,12 @@ pub async fn metrics_middleware(req: Request, next: Next) -> Response {
         }
     }
     let _active_request = ActiveRequestGuard::new();
+    let raw_path = req.uri().path();
+    if is_silent_payload_path(raw_path) {
+        return next.run(req).await;
+    }
     let method = req.method().to_string();
-    let path = normalize_metric_path(req.uri().path());
+    let path = normalize_metric_path(raw_path);
     let start = Instant::now();
     let response = next.run(req).await;
     let status = response.status().as_u16().to_string();
@@ -155,12 +195,25 @@ pub async fn metrics_middleware(req: Request, next: Next) -> Response {
 pub async fn error_handler_middleware(req: Request, next: Next) -> Response {
     let uri = req.uri().clone();
     let response = next.run(req).await;
-    if is_probe_unavailable(uri.path(), response.status()) {
-        warn!(uri = % uri, status = % response.status(), "Health probe reported unavailable");
+    let raw_path = uri.path();
+    if is_silent_payload_path(raw_path) {
+        return response;
+    }
+    let redacted = is_redacted_file_path(raw_path);
+    if is_probe_unavailable(raw_path, response.status()) {
+        warn!(uri = %uri, status = %response.status(), "Health probe reported unavailable");
     } else if response.status().is_server_error() {
-        error!(uri = % uri, status = % response.status(), "Server error occurred");
+        if redacted {
+            error!(uri = REDACTED_FILE_PATH, status = %response.status(), "Server error occurred");
+        } else {
+            error!(uri = %uri, status = %response.status(), "Server error occurred");
+        }
     } else if response.status().is_client_error() {
-        debug!(uri = % uri, status = % response.status(), "Client error occurred");
+        if redacted {
+            debug!(uri = REDACTED_FILE_PATH, status = %response.status(), "Client error occurred");
+        } else {
+            debug!(uri = %uri, status = %response.status(), "Client error occurred");
+        }
     }
     response
 }
@@ -368,5 +421,203 @@ mod request_id_middleware_tests {
             .await
             .expect("response");
         assert_eq!(ok_resp.status(), StatusCode::OK);
+    }
+}
+
+#[cfg(test)]
+mod path_redaction_and_silent_tests {
+    use super::{
+        REDACTED_FILE_PATH, error_handler_middleware, is_redacted_file_path,
+        is_silent_payload_path, metrics_middleware, normalize_metric_path, request_id_middleware,
+    };
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use axum::routing::{get, post};
+    use mazbri_core::HTTP_REQUESTS_TOTAL;
+    use std::fmt;
+    use std::sync::{Arc, Mutex};
+    use tower::ServiceExt;
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Metadata, Subscriber};
+
+    #[derive(Default)]
+    struct FieldCollector(Vec<(String, String)>);
+
+    impl Visit for FieldCollector {
+        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+            self.0
+                .push((field.name().to_string(), format!("{value:?}")));
+        }
+
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.push((field.name().to_string(), value.to_string()));
+        }
+    }
+
+    #[derive(Default)]
+    struct CapturedLogs {
+        spans: Vec<Vec<(String, String)>>,
+        events: Vec<Vec<(String, String)>>,
+    }
+
+    struct CaptureSubscriber {
+        logs: Arc<Mutex<CapturedLogs>>,
+    }
+
+    impl Subscriber for CaptureSubscriber {
+        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, span: &Attributes<'_>) -> Id {
+            let mut collector = FieldCollector::default();
+            span.record(&mut collector);
+            self.logs.lock().expect("lock").spans.push(collector.0);
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &Id, _values: &Record<'_>) {}
+        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            let mut collector = FieldCollector::default();
+            event.record(&mut collector);
+            self.logs.lock().expect("lock").events.push(collector.0);
+        }
+
+        fn enter(&self, _span: &Id) {}
+        fn exit(&self, _span: &Id) {}
+    }
+
+    #[test]
+    fn metric_path_redacts_files_and_silent_predicate_matches_payload_routes() {
+        assert_eq!(
+            normalize_metric_path("/v1/files/secret_hmac_token.pdf"),
+            REDACTED_FILE_PATH
+        );
+        assert!(is_redacted_file_path("/v1/files/abc.pdf"));
+        assert!(!is_redacted_file_path("/v1/chat"));
+
+        assert!(is_silent_payload_path("/api/v1/mgmt/stats/calls/payload"));
+        assert!(is_silent_payload_path(
+            "/api/v1/mgmt/stats/calls/payload/step-up"
+        ));
+        assert!(is_silent_payload_path(
+            "/api/v1/mgmt/stats/calls/payload/export-ticket"
+        ));
+        assert!(is_silent_payload_path(
+            "/api/v1/mgmt/stats/calls/payload/export"
+        ));
+        assert!(!is_silent_payload_path("/api/v1/mgmt/stats/calls"));
+        assert!(!is_silent_payload_path(
+            "/api/v1/mgmt/stats/calls/payload_other"
+        ));
+    }
+
+    #[tokio::test]
+    async fn files_path_is_redacted_in_span_error_logs_and_metrics() {
+        let logs = Arc::new(Mutex::new(CapturedLogs::default()));
+        let subscriber = CaptureSubscriber {
+            logs: Arc::clone(&logs),
+        };
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let before = HTTP_REQUESTS_TOTAL
+            .with_label_values(&["GET", REDACTED_FILE_PATH, "403"])
+            .get();
+
+        let app = Router::new()
+            .route("/v1/files/{token}", get(|| async { StatusCode::FORBIDDEN }))
+            .layer(axum::middleware::from_fn(request_id_middleware))
+            .layer(axum::middleware::from_fn(metrics_middleware))
+            .layer(axum::middleware::from_fn(error_handler_middleware));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/files/very-secret-token-123.pdf?sig=deadbeef")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        let after = HTTP_REQUESTS_TOTAL
+            .with_label_values(&["GET", REDACTED_FILE_PATH, "403"])
+            .get();
+        assert!((after - (before + 1.0)).abs() < f64::EPSILON);
+        assert!(
+            HTTP_REQUESTS_TOTAL
+                .with_label_values(&["GET", "/v1/files/very-secret-token-123.pdf", "403"])
+                .get()
+                .abs()
+                < f64::EPSILON
+        );
+
+        let captured = logs.lock().expect("lock");
+        let serialized = format!("{:?} {:?}", captured.spans, captured.events);
+        assert!(
+            !serialized.contains("very-secret-token-123"),
+            "secret token leaked: {serialized}"
+        );
+        assert!(
+            !serialized.contains("deadbeef"),
+            "query leaked: {serialized}"
+        );
+        assert!(serialized.contains(REDACTED_FILE_PATH));
+    }
+
+    #[tokio::test]
+    async fn silent_payload_paths_fold_span_and_suppress_error_logs_and_metrics() {
+        let logs = Arc::new(Mutex::new(CapturedLogs::default()));
+        let subscriber = CaptureSubscriber {
+            logs: Arc::clone(&logs),
+        };
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let app = Router::new()
+            .route(
+                "/api/v1/mgmt/stats/calls/payload/export",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .layer(axum::middleware::from_fn(request_id_middleware))
+            .layer(axum::middleware::from_fn(metrics_middleware))
+            .layer(axum::middleware::from_fn(error_handler_middleware));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/mgmt/stats/calls/payload/export")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        assert!(
+            HTTP_REQUESTS_TOTAL
+                .with_label_values(&["POST", "/api/v1/mgmt/stats/calls/payload/export", "500"])
+                .get()
+                .abs()
+                < f64::EPSILON
+        );
+
+        let captured = logs.lock().expect("lock");
+        assert!(
+            captured.events.is_empty(),
+            "silent path must emit zero error/debug events: {:?}",
+            captured.events
+        );
+        let spans_dbg = format!("{:?}", captured.spans);
+        assert!(
+            !spans_dbg.contains("payload"),
+            "span path must fold to /api/v1/mgmt/stats/calls: {spans_dbg}"
+        );
+        assert!(spans_dbg.contains("/api/v1/mgmt/stats/calls"));
     }
 }

@@ -2,6 +2,7 @@ use super::PgBillingRepository;
 use crate::charge_publisher::{ChargeReceipt, DirectChargeReceiptInput};
 use crate::metrics::{BILLING_DEDUP_GUARD_REJECTED_TOTAL, DeductionRecorder};
 use crate::rollup::{floor_utc_hour, floor_utc_minute, is_utc_hour_aligned, minute_stats_shard};
+use crate::service::ServedBy;
 use crate::types::AdjustmentDirection;
 use chrono::{DateTime, NaiveDate, Utc};
 use mazbri_core::CoreError;
@@ -486,6 +487,8 @@ pub(crate) struct DirectChargeItem {
     pub billing_code: Option<i16>,
     pub trace_parent: Option<String>,
     pub fallback_enqueued_at: DateTime<Utc>,
+    pub served_by: ServedBy,
+    pub saved_upstream_cost: Decimal,
 }
 
 #[derive(Debug, Clone)]
@@ -1060,41 +1063,76 @@ async fn upsert_usage_hourly_rollup_in_tx(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct DailyRevenueCostDelta {
+    revenue: Decimal,
+    cbpro_revenue: Decimal,
+    cache_revenue: Decimal,
+    saved_upstream_cost: Decimal,
+}
+
+fn aggregate_daily_revenue_cost_deltas<'a>(
+    rows: &[&SettledChargeRow<'a>],
+) -> BTreeMap<(NaiveDate, &'a str), DailyRevenueCostDelta> {
+    let mut by_key: BTreeMap<(NaiveDate, &'a str), DailyRevenueCostDelta> = BTreeMap::new();
+    for row in rows {
+        let day = (row.recorded_at + chrono::Duration::hours(8)).date_naive();
+        let product_id = row.item.product_id.as_deref().unwrap_or("");
+        let entry = by_key.entry((day, product_id)).or_default();
+        entry.revenue += row.billable_amount;
+        if row.item.served_by.is_cbpro_direct() {
+            entry.cbpro_revenue += row.billable_amount;
+        }
+        if row.item.served_by.is_response_cache() {
+            entry.cache_revenue += row.billable_amount;
+        }
+        if row.item.saved_upstream_cost > Decimal::ZERO {
+            entry.saved_upstream_cost += row.item.saved_upstream_cost;
+        }
+    }
+    by_key
+}
+
 async fn upsert_daily_revenue_cost_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
-    positive_rows: &[&SettledChargeRow<'_>],
+    daily_rows: &[&SettledChargeRow<'_>],
 ) -> Result<(), CoreError> {
-    if positive_rows.is_empty() {
+    if daily_rows.is_empty() {
         return Ok(());
     }
-    let mut by_key: BTreeMap<(NaiveDate, &str), Decimal> = BTreeMap::new();
-    for row in positive_rows {
-        let day = (row.recorded_at + chrono::Duration::hours(8)).date_naive();
-        let product_id = row.item.product_id.as_deref().unwrap_or("");
-        *by_key.entry((day, product_id)).or_insert(Decimal::ZERO) += row.billable_amount;
-    }
+    let by_key = aggregate_daily_revenue_cost_deltas(daily_rows);
 
     let n = by_key.len();
     let mut days = Vec::with_capacity(n);
     let mut product_ids = Vec::with_capacity(n);
     let mut revenues = Vec::with_capacity(n);
-    for ((day, product_id), rev) in by_key {
+    let mut cbpro_revenues = Vec::with_capacity(n);
+    let mut cache_revenues = Vec::with_capacity(n);
+    let mut saved_upstream_costs = Vec::with_capacity(n);
+    for ((day, product_id), agg) in by_key {
         days.push(day);
         product_ids.push(product_id);
-        revenues.push(rev);
+        revenues.push(agg.revenue);
+        cbpro_revenues.push(agg.cbpro_revenue);
+        cache_revenues.push(agg.cache_revenue);
+        saved_upstream_costs.push(agg.saved_upstream_cost);
     }
 
     sqlx::query(
         r"INSERT INTO mazbri_billing.daily_revenue_cost_delta
-            (day, tenant_id, product_id, revenue)
-        SELECT u.day, $1, u.product_id, u.rev
-        FROM UNNEST($2::date[], $3::varchar[], $4::numeric[]) AS u(day, product_id, rev)",
+            (day, tenant_id, product_id, revenue, cbpro_revenue, cache_revenue, saved_upstream_cost)
+        SELECT u.day, $1, u.product_id, u.rev, u.cbpro_rev, u.cache_rev, u.saved_cost
+        FROM UNNEST($2::date[], $3::varchar[], $4::numeric[], $5::numeric[], $6::numeric[], $7::numeric[])
+            AS u(day, product_id, rev, cbpro_rev, cache_rev, saved_cost)",
     )
     .bind(tenant_id)
     .bind(&days)
     .bind(&product_ids)
     .bind(&revenues)
+    .bind(&cbpro_revenues)
+    .bind(&cache_revenues)
+    .bind(&saved_upstream_costs)
     .execute(&mut **tx)
     .await
     .map_err(PgBillingRepository::map_error)?;
@@ -1247,8 +1285,12 @@ async fn execute_tenant_direct_charge_savepoint(
     let (_batch_tx_id, _final_balance) =
         debit_and_record_batch_in_tx(tx, plan, actual_total, &positive_rows).await?;
 
+    let daily_rows: Vec<&SettledChargeRow<'_>> = settled_rows
+        .iter()
+        .filter(|r| r.billable_amount > Decimal::ZERO || r.item.saved_upstream_cost > Decimal::ZERO)
+        .collect();
     upsert_usage_hourly_rollup_in_tx(tx, plan.tenant_id, &settled_rows).await?;
-    upsert_daily_revenue_cost_in_tx(tx, plan.tenant_id, &positive_rows).await?;
+    upsert_daily_revenue_cost_in_tx(tx, plan.tenant_id, &daily_rows).await?;
 
     let mut usage_by_min: BTreeMap<DateTime<Utc>, i64> = BTreeMap::new();
     let mut receipts = Vec::with_capacity(settled_rows.len());
@@ -1504,6 +1546,8 @@ mod batch_plan_tests {
             billing_code: Some(1),
             trace_parent: None,
             fallback_enqueued_at: Utc::now(),
+            served_by: ServedBy::Upstream,
+            saved_upstream_cost: Decimal::ZERO,
         }
     }
 
@@ -1726,6 +1770,91 @@ mod batch_plan_tests {
         assert_eq!(batch.ledger_by_shard[&7], 6);
         assert_eq!(batch.ledger_by_shard[&2], 4);
     }
+
+    #[test]
+    fn aggregate_daily_revenue_cost_deltas_tracks_served_by_and_zero_price_savings() {
+        let tenant = Uuid::now_v7();
+        let ts = DateTime::parse_from_rfc3339("2026-12-17T02:00:00Z")
+            .expect("ts")
+            .to_utc();
+        let expected_day = (ts + chrono::Duration::hours(8)).date_naive();
+
+        let mut i_upstream = make_item(tenant, Uuid::now_v7(), d("0.100000"));
+        i_upstream.served_by = ServedBy::Upstream;
+
+        let mut i_cache = make_item(tenant, Uuid::now_v7(), d("0.200000"));
+        i_cache.served_by = ServedBy::ResponseCache;
+
+        let mut i_inline = make_item(tenant, Uuid::now_v7(), d("0.300000"));
+        i_inline.served_by = ServedBy::CbproInline;
+        i_inline.saved_upstream_cost = d("0.050000");
+
+        let mut i_zero_price_vault = make_item(tenant, Uuid::now_v7(), Decimal::ZERO);
+        i_zero_price_vault.product_id = Some("8000000002".to_string());
+        i_zero_price_vault.served_by = ServedBy::CbproVault;
+        i_zero_price_vault.saved_upstream_cost = d("0.120000");
+
+        let mut i_fallback = make_item(tenant, Uuid::now_v7(), Decimal::ZERO);
+        i_fallback.served_by = ServedBy::CbproFallback;
+
+        let settled = [
+            SettledChargeRow {
+                event_id: i_upstream.event_id,
+                recorded_at: ts,
+                charged_at: ts,
+                billable_amount: i_upstream.billable_amount,
+                item: &i_upstream,
+            },
+            SettledChargeRow {
+                event_id: i_cache.event_id,
+                recorded_at: ts,
+                charged_at: ts,
+                billable_amount: i_cache.billable_amount,
+                item: &i_cache,
+            },
+            SettledChargeRow {
+                event_id: i_inline.event_id,
+                recorded_at: ts,
+                charged_at: ts,
+                billable_amount: i_inline.billable_amount,
+                item: &i_inline,
+            },
+            SettledChargeRow {
+                event_id: i_zero_price_vault.event_id,
+                recorded_at: ts,
+                charged_at: ts,
+                billable_amount: i_zero_price_vault.billable_amount,
+                item: &i_zero_price_vault,
+            },
+            SettledChargeRow {
+                event_id: i_fallback.event_id,
+                recorded_at: ts,
+                charged_at: ts,
+                billable_amount: i_fallback.billable_amount,
+                item: &i_fallback,
+            },
+        ];
+
+        let daily_rows: Vec<&SettledChargeRow<'_>> = settled
+            .iter()
+            .filter(|r| {
+                r.billable_amount > Decimal::ZERO || r.item.saved_upstream_cost > Decimal::ZERO
+            })
+            .collect();
+        let agg = aggregate_daily_revenue_cost_deltas(&daily_rows);
+
+        let p1 = agg[&(expected_day, "8000000001")];
+        assert_eq!(p1.revenue, d("0.600000"));
+        assert_eq!(p1.cbpro_revenue, d("0.300000"));
+        assert_eq!(p1.cache_revenue, d("0.200000"));
+        assert_eq!(p1.saved_upstream_cost, d("0.050000"));
+
+        let p2 = agg[&(expected_day, "8000000002")];
+        assert_eq!(p2.revenue, Decimal::ZERO);
+        assert_eq!(p2.cbpro_revenue, Decimal::ZERO);
+        assert_eq!(p2.cache_revenue, Decimal::ZERO);
+        assert_eq!(p2.saved_upstream_cost, d("0.120000"));
+    }
 }
 
 #[cfg(test)]
@@ -1776,6 +1905,8 @@ mod real_db_concurrency_tests {
             billing_code: Some(1),
             trace_parent: None,
             fallback_enqueued_at: Utc::now(),
+            served_by: ServedBy::Upstream,
+            saved_upstream_cost: Decimal::ZERO,
         }
     }
 

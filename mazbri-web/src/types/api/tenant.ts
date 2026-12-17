@@ -202,6 +202,18 @@ export interface CBProLatencySimulation {
   latency_jitter_max_ms: number;
   max_simulated_delay_ms: number;
 }
+export type VaultCaptureMode = "off" | "audit_only" | "audit_and_cbpro";
+export type VaultEncryptionMode =
+  | "plain"
+  | "tenant_sealed"
+  | "platform_sealed";
+export type SimDelayMode = "off" | "auto_quantile" | "manual_range";
+
+export interface BodyMatchRule {
+  path: string;
+  equals: Array<string | number | boolean | null>;
+}
+
 export interface CBProPolicyConfig {
   mode: "disabled" | "fallback_only" | "cost_saving";
   base_ttl_secs: number;
@@ -219,6 +231,13 @@ export interface CBProPolicyConfig {
   ignore_json_paths: string[];
   shadow_validate_enabled: boolean;
   background_analysis_enabled: boolean;
+  vault_capture_mode: VaultCaptureMode;
+  vault_encryption: VaultEncryptionMode;
+  tenant_isolated: boolean;
+  fingerprint_fields: string[];
+  cacheable_biz_rule: BodyMatchRule | null;
+  pdf_cache_url_jsonpath: string | null;
+  sim_delay_mode: SimDelayMode;
 }
 export interface TenantProductConfig {
   unit_price: DecimalString;

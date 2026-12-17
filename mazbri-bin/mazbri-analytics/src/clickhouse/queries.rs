@@ -1,4 +1,5 @@
-use crate::error::Result;
+use super::types::PayloadIndexLookupRequest;
+use crate::error::{AnalyticsError, Result};
 use crate::greptimedb::SanitizationError;
 use crate::greptimedb::{
     EventTarget, RequestLogQueryParams, validate_numeric_param, validate_uuid_param,
@@ -9,23 +10,34 @@ use mazbri_core::list_query::{BoundCond, BoundValue, escape_like};
 use mazbri_core::num::SaturatingFrom;
 
 const MAX_PARAM_BYTES: usize = 512;
+const MAX_PAYLOAD_INDEX_ID_BYTES: usize = 128;
 
 fn format_utc_ns(dt: &DateTime<Utc>) -> String {
     dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
 }
 
-fn validate_bound_scalar<'a>(field: &str, value: &'a str) -> Result<&'a str> {
+fn validate_scalar_with_max<'a>(
+    field: &str,
+    value: &'a str,
+    max_bytes: usize,
+) -> std::result::Result<&'a str, SanitizationError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(SanitizationError(format!("{field} cannot be empty")).into());
+        return Err(SanitizationError(format!("{field} cannot be empty")));
     }
-    if trimmed.len() > MAX_PARAM_BYTES {
-        return Err(SanitizationError(format!("{field} exceeds max length")).into());
+    if trimmed.len() > max_bytes {
+        return Err(SanitizationError(format!("{field} exceeds max length")));
     }
     if trimmed.chars().any(char::is_control) {
-        return Err(SanitizationError(format!("{field} contains control character")).into());
+        return Err(SanitizationError(format!(
+            "{field} contains control character"
+        )));
     }
     Ok(trimmed)
+}
+
+fn validate_bound_scalar<'a>(field: &str, value: &'a str) -> Result<&'a str> {
+    Ok(validate_scalar_with_max(field, value, MAX_PARAM_BYTES)?)
 }
 
 /// Escape `\` and `_` for explicit `LIKE` parameters (where caller may pass `%` wildcards),
@@ -235,7 +247,58 @@ pub fn build_request_log_conditions(params: &RequestLogQueryParams) -> Result<Ve
 const REQUEST_LOG_SELECT_COLS: &str = "timestamp, `service`, host, instance_id, event_target, message, request_id, trace_id, span_id, parent_span_id, \
          tenant_id, tenant_code, product_id, supplier_id, supplier_code, channel_id, channel_code, attempt_order, method, protocol, host_header, path, route_template, \
          status_code, duration_us, upstream_host, upstream_status_code, upstream_service_time_us, dependency_wait_us, internal_us, post_response_us, request_bytes, response_bytes, client_ip, xff, user_agent, cache_hit, fallback_used, retry_count, error_code, error_stage, response_flags, \
-         error_source, retry_reasons, api_key_id, client_request_id, upstream_request_id, log_file";
+         error_source, retry_reasons, api_key_id, client_request_id, upstream_request_id, log_file, \
+         event_id, biz_fingerprint, request_body_sha256, response_body_sha256, payload_stored, served_by";
+
+/// 构建命中 `request_logs` 完整 7 列排序键的 `FINAL` 精确点查参数化 SQL。
+///
+/// # Errors
+///
+/// 输入字段校验失败时返回 `AnalyticsError::Config`（供 HTTP 层映射为 400）。
+pub fn build_payload_index_lookup_sql(req: &PayloadIndexLookupRequest) -> Result<BoundCond> {
+    let tenant_id =
+        validate_uuid_param(req.tenant_id.trim()).map_err(|e| AnalyticsError::Config(e.0))?;
+    let product_id =
+        validate_scalar_with_max("product_id", &req.product_id, MAX_PAYLOAD_INDEX_ID_BYTES)
+            .map_err(|e| AnalyticsError::Config(e.0))?;
+    let request_id =
+        validate_scalar_with_max("request_id", &req.request_id, MAX_PAYLOAD_INDEX_ID_BYTES)
+            .map_err(|e| AnalyticsError::Config(e.0))?;
+    let event_id = validate_scalar_with_max("event_id", &req.event_id, MAX_PAYLOAD_INDEX_ID_BYTES)
+        .map_err(|e| AnalyticsError::Config(e.0))?;
+    let ts_ns =
+        req.timestamp_ns.trim().parse::<i64>().map_err(|_| {
+            AnalyticsError::Config("timestamp_ns 必须为正整数纳秒时间戳".to_string())
+        })?;
+    if ts_ns <= 0 {
+        return Err(AnalyticsError::Config(
+            "timestamp_ns 必须为正整数".to_string(),
+        ));
+    }
+    Ok(BoundCond {
+        sql: "SELECT payload_key, payload_stored, biz_fingerprint, \
+              request_body_sha256, response_body_sha256, served_by, status_code \
+              FROM request_logs FINAL \
+              WHERE service = 'mazbri-gateway' \
+                AND event_target = 'gateway' \
+                AND tenant_id = ? \
+                AND product_id = ? \
+                AND timestamp = fromUnixTimestamp64Nano(toInt64(?), 'UTC') \
+                AND request_id = ? \
+                AND event_id = ? \
+                AND attempt_order = ? \
+              LIMIT 1"
+            .to_string(),
+        binds: vec![
+            BoundValue::Str(tenant_id.to_string()),
+            BoundValue::Str(product_id.to_string()),
+            BoundValue::I64(ts_ns),
+            BoundValue::Str(request_id.to_string()),
+            BoundValue::Str(event_id.to_string()),
+            BoundValue::U64(u64::from(req.attempt_order)),
+        ],
+    })
+}
 
 /// 是否可安全复用 `req_agg_1m` 预聚合表（网关视角、仅含预聚合维度、3 天保留期内且窗长 ≥ 5 分钟）。
 fn can_use_req_agg_1m(params: &RequestLogQueryParams) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
@@ -1038,5 +1101,70 @@ mod call_search_sql_tests {
         );
         assert!(build_request_stages_sql(&[], 0, 1).is_err());
         assert!(build_request_stages_sql(&["bad_trace".to_string()], 0, 1).is_err());
+    }
+
+    #[test]
+    fn regular_request_log_select_cols_exclude_payload_key_and_include_vault_summary() {
+        assert!(!super::REQUEST_LOG_SELECT_COLS.contains("payload_key"));
+        assert!(super::REQUEST_LOG_SELECT_COLS.ends_with(
+            "event_id, biz_fingerprint, request_body_sha256, response_body_sha256, payload_stored, served_by"
+        ));
+    }
+
+    #[test]
+    fn payload_index_lookup_sql_hits_all_seven_sort_keys_with_final_and_int64_ns() {
+        let req = super::PayloadIndexLookupRequest {
+            tenant_id: "00000000-0000-0000-0000-000000000001".to_string(),
+            product_id: "prod-1".to_string(),
+            timestamp_ns: "1797123456789012345".to_string(),
+            request_id: "req-1".to_string(),
+            event_id: "evt-1".to_string(),
+            attempt_order: 2,
+        };
+        let bound = super::build_payload_index_lookup_sql(&req).expect("valid lookup");
+        assert!(bound.sql.contains("FROM request_logs FINAL"));
+        assert!(bound.sql.contains("service = 'mazbri-gateway'"));
+        assert!(bound.sql.contains("event_target = 'gateway'"));
+        assert!(
+            bound
+                .sql
+                .contains("timestamp = fromUnixTimestamp64Nano(toInt64(?), 'UTC')")
+        );
+        assert!(bound.sql.contains("tenant_id = ?"));
+        assert!(bound.sql.contains("product_id = ?"));
+        assert!(bound.sql.contains("request_id = ?"));
+        assert!(bound.sql.contains("event_id = ?"));
+        assert!(bound.sql.contains("attempt_order = ?"));
+        assert!(bound.sql.contains("LIMIT 1"));
+        assert_eq!(
+            bound.binds,
+            vec![
+                BoundValue::Str("00000000-0000-0000-0000-000000000001".to_string()),
+                BoundValue::Str("prod-1".to_string()),
+                BoundValue::I64(1_797_123_456_789_012_345),
+                BoundValue::Str("req-1".to_string()),
+                BoundValue::Str("evt-1".to_string()),
+                BoundValue::U64(2),
+            ]
+        );
+
+        let mut bad_uuid = req.clone();
+        bad_uuid.tenant_id = "not-a-uuid".to_string();
+        assert!(super::build_payload_index_lookup_sql(&bad_uuid).is_err());
+
+        for bad_ts in ["", "0", "-100", "abc"] {
+            let mut bad = req.clone();
+            bad.timestamp_ns = bad_ts.to_string();
+            assert!(
+                super::build_payload_index_lookup_sql(&bad).is_err(),
+                "expected {bad_ts} to fail"
+            );
+        }
+
+        for bad_evt in ["", "a\nb", &"x".repeat(129)] {
+            let mut bad = req.clone();
+            bad.event_id = bad_evt.to_string();
+            assert!(super::build_payload_index_lookup_sql(&bad).is_err());
+        }
     }
 }

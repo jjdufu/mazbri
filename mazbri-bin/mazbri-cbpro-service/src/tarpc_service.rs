@@ -1,8 +1,8 @@
 use crate::manager::FallbackManager;
 use mazbri_core::metrics::CbProMetricsRecorder;
 use mazbri_rpc::{
-    CBProService, FallbackRequest, FallbackResponse, HealthResponse, RpcError, StoreRequest,
-    StoreResponse,
+    CBProService, FallbackRequest, FallbackResponse, HealthResponse, RpcError,
+    SnapshotLookupRequest, SnapshotLookupResponse, SnapshotPayload, StoreRequest, StoreResponse,
 };
 use std::sync::Arc;
 use tarpc::context::Context;
@@ -54,6 +54,31 @@ impl CBProService for CBProServiceImpl {
             };
         }
         self.manager.store_response(request).await
+    }
+    async fn get_snapshot(
+        self,
+        _context: Context,
+        request: SnapshotLookupRequest,
+    ) -> SnapshotLookupResponse {
+        if request.scope_key.trim().is_empty()
+            || request.product_id.trim().is_empty()
+            || request.biz_fingerprint.trim().is_empty()
+        {
+            return SnapshotLookupResponse {
+                hit: false,
+                is_expired: false,
+                payload: SnapshotPayload::None,
+                response_ct: String::new(),
+                response_sha256: String::new(),
+                upstream_at_unix_ms: 0,
+                expires_at_unix_ms: 0,
+                error: Some(RpcError::Validation {
+                    field: Some("scope_key/product_id/biz_fingerprint".into()),
+                    message: "snapshot lookup key fields must not be empty".into(),
+                }),
+            };
+        }
+        self.manager.get_snapshot(request).await
     }
     fn health(self, _context: Context) -> impl std::future::Future<Output = HealthResponse> {
         std::future::ready(HealthResponse {

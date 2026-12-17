@@ -101,6 +101,54 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "429":
           $ref: "#/components/responses/Error"
+  /v1/files/{token_with_ext}:
+    get:
+      summary: 受控 PDF 报告流式下载
+      operationId: downloadControlledPdf
+      security: []
+      parameters:
+        - name: token_with_ext
+          in: path
+          required: true
+          description: HMAC-SHA256 签发短链令牌（须以 `.pdf` 结尾且不含路径分隔符）
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: PDF 二进制流（`Cache-Control: private, no-store`）
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: private, no-store
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        "403":
+          description: 令牌无效、租户停用或来源 IP 不在白名单（E4030）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "410":
+          description: 短链令牌已过期（E4100）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: 触发并发下载信号量或外层限流（E4290）
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
 components:
   securitySchemes:
     bearerAuth:

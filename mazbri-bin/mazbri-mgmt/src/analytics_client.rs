@@ -421,6 +421,28 @@ impl AnalyticsHttpClient {
             .await
     }
 
+    /// 精确点查 `request_logs FINAL` 载荷索引（含 `payload_key` 与双 SHA-256，仅供静默报文库使用）。
+    ///
+    /// # Errors
+    ///
+    /// 见 [`AnalyticsError`]。
+    pub async fn lookup_payload_index(
+        &self,
+        req: &PayloadIndexLookupRequest,
+    ) -> AnalyticsResult<PayloadIndexLookupResponse> {
+        let builder = self
+            .client
+            .post(format!(
+                "{}/api/v1/internal/request/payload-index",
+                self.base_url
+            ))
+            .json(req);
+        let value = self.execute(builder).await?;
+        serde_json::from_value(value).map_err(|_| AnalyticsError::BadResponse {
+            status: StatusCode::OK,
+        })
+    }
+
     fn url_with_query(&self, path: &str, params: &[(&str, String)]) -> String {
         let query = params
             .iter()
@@ -516,6 +538,29 @@ pub struct AnalyticsBillingChargeProductSummaryRow {
 #[derive(Debug, Clone, Default, serde::Deserialize, PartialEq, Eq)]
 pub struct AnalyticsBillingChargesProductSummaryResponse {
     pub rows: Vec<AnalyticsBillingChargeProductSummaryRow>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PayloadIndexLookupRequest {
+    pub tenant_id: String,
+    pub product_id: String,
+    pub timestamp_ns: String,
+    pub request_id: String,
+    pub event_id: String,
+    pub attempt_order: u32,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, PartialEq, Eq)]
+pub struct PayloadIndexLookupResponse {
+    pub found: bool,
+    pub payload_stored: bool,
+    pub payload_key: String,
+    pub biz_fingerprint: String,
+    pub request_body_sha256: String,
+    pub response_body_sha256: String,
+    pub served_by: String,
+    pub status_code: u16,
 }
 
 fn classify_response(status: StatusCode, bytes: &[u8]) -> AnalyticsResult<serde_json::Value> {

@@ -85,12 +85,19 @@ pub struct RequestLogRow {
     pub client_request_id: String,
     pub upstream_request_id: String,
     pub log_file: String,
+    pub event_id: String,
+    pub biz_fingerprint: String,
+    pub request_body_sha256: String,
+    pub response_body_sha256: String,
+    pub payload_stored: bool,
+    pub served_by: String,
 }
 
 impl From<RequestLogRow> for RequestLogEntry {
     fn from(row: RequestLogRow) -> Self {
         Self {
             timestamp: datetime64_ns_to_utc(row.timestamp),
+            timestamp_ns: row.timestamp.to_string(),
             service: row.service,
             host: row.host,
             instance_id: row.instance_id,
@@ -138,8 +145,52 @@ impl From<RequestLogRow> for RequestLogEntry {
             client_request_id: row.client_request_id,
             upstream_request_id: row.upstream_request_id,
             log_file: row.log_file,
+            event_id: row.event_id,
+            biz_fingerprint: row.biz_fingerprint,
+            request_body_sha256: row.request_body_sha256,
+            response_body_sha256: row.response_body_sha256,
+            payload_stored: row.payload_stored,
+            served_by: row.served_by,
         }
     }
+}
+
+/// 内部 7 列排序键 `FINAL` 精确点查请求参数。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayloadIndexLookupRequest {
+    pub tenant_id: String,
+    pub product_id: String,
+    /// 十进制 Unix 纳秒整数字符串，后端解析为正 `i64`
+    pub timestamp_ns: String,
+    pub request_id: String,
+    pub event_id: String,
+    pub attempt_order: u32,
+}
+
+/// 内部 7 列排序键 `FINAL` 精确点查响应。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct PayloadIndexLookupResponse {
+    pub found: bool,
+    pub payload_stored: bool,
+    pub payload_key: String,
+    pub biz_fingerprint: String,
+    pub request_body_sha256: String,
+    pub response_body_sha256: String,
+    pub served_by: String,
+    pub status_code: u16,
+}
+
+/// `request_logs FINAL` 载荷索引点查 `RowBinary` 行。
+#[derive(Debug, Clone, clickhouse::Row, Deserialize)]
+pub struct PayloadIndexLookupRow {
+    pub payload_key: String,
+    pub payload_stored: bool,
+    pub biz_fingerprint: String,
+    pub request_body_sha256: String,
+    pub response_body_sha256: String,
+    pub served_by: String,
+    pub status_code: u16,
 }
 
 #[derive(clickhouse::Row, Deserialize)]

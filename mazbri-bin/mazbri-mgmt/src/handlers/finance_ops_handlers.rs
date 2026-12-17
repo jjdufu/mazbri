@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, Query, State},
     response::IntoResponse,
 };
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{Duration, NaiveDate};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -58,7 +58,7 @@ pub struct SpendQuery {
 fn resolve_spend_range(query: &SpendQuery) -> Result<(NaiveDate, NaiveDate), BillingError> {
     match (query.from, query.to) {
         (None, None) => {
-            let to = Utc::now().date_naive();
+            let to = svc::shanghai_today();
             let from = to - Duration::days(29);
             Ok((from, to))
         }
@@ -138,4 +138,40 @@ pub async fn get_reconcile_calendar(
 ) -> Result<axum::response::Response, BillingError> {
     let result = svc::reconcile_calendar(&state.billing_db, query.days).await?;
     Ok(ApiResponse::ok(result).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_spend_range_defaults_to_30_shanghai_days() {
+        let before = svc::shanghai_today();
+        let (from, to) = resolve_spend_range(&SpendQuery {
+            from: None,
+            to: None,
+        })
+        .expect("default range");
+        let after = svc::shanghai_today();
+        assert!(to >= before && to <= after);
+        assert_eq!((to - from).num_days(), 29);
+
+        let d1 = NaiveDate::from_ymd_opt(2026, 12, 1).expect("valid date");
+        let d2 = NaiveDate::from_ymd_opt(2026, 12, 15).expect("valid date");
+        assert_eq!(
+            resolve_spend_range(&SpendQuery {
+                from: Some(d1),
+                to: Some(d2),
+            })
+            .expect("explicit range"),
+            (d1, d2)
+        );
+        assert!(
+            resolve_spend_range(&SpendQuery {
+                from: Some(d1),
+                to: None,
+            })
+            .is_err()
+        );
+    }
 }

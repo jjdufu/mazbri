@@ -102,7 +102,12 @@ pub fn check(caller: Caller, method: &str, route: &str, params: &[(&str, &str)])
         ("GET", "/authorizations/root/materials/keyring") => {
             if matches!(
                 caller,
-                Caller::Service(ServiceName::Gateway | ServiceName::Bypass | ServiceName::Auth)
+                Caller::Service(
+                    ServiceName::Gateway
+                        | ServiceName::Bypass
+                        | ServiceName::Auth
+                        | ServiceName::CbproExt
+                )
             ) {
                 ScopeDecision::Allow
             } else {
@@ -319,61 +324,92 @@ mod tests {
         let gateway = Caller::Service(ServiceName::Gateway);
         let bypass = Caller::Service(ServiceName::Bypass);
         let auth = Caller::Service(ServiceName::Auth);
-        assert_eq!(check(gateway, "GET", "/nodes", &[]), ScopeDecision::Allow);
-        assert_eq!(
-            check(Caller::WaitDeps, "GET", "/nodes", &[]),
-            ScopeDecision::Allow
-        );
-        assert_eq!(
-            check(auth, "GET", "/nodes", &[]),
-            ScopeDecision::Deny("route_forbidden")
-        );
-        assert_eq!(
-            check(
+        let cbpro_ext = Caller::Service(ServiceName::CbproExt);
+        let cbpro = Caller::Service(ServiceName::Cbpro);
+        let billing = Caller::Service(ServiceName::Billing);
+        let deny = ScopeDecision::Deny("route_forbidden");
+
+        let cases = [
+            (gateway, "GET", "/nodes", ScopeDecision::Allow),
+            (Caller::WaitDeps, "GET", "/nodes", ScopeDecision::Allow),
+            (auth, "GET", "/nodes", deny),
+            (
                 gateway,
                 "GET",
                 "/authorizations/root/current/materials",
-                &[]
+                ScopeDecision::Allow,
             ),
-            ScopeDecision::Allow
-        );
-        assert_eq!(
-            check(bypass, "GET", "/authorizations/root/current/materials", &[]),
-            ScopeDecision::Allow
-        );
-        assert_eq!(
-            check(auth, "GET", "/authorizations/root/current/materials", &[]),
-            ScopeDecision::Deny("route_forbidden")
-        );
-        assert_eq!(
-            check(auth, "GET", "/authorizations/root/materials/keyring", &[]),
-            ScopeDecision::Allow
-        );
-        assert_eq!(
-            check(
-                Caller::Service(ServiceName::Billing),
+            (
+                bypass,
                 "GET",
-                "/authorizations/root/materials/keyring",
-                &[]
+                "/authorizations/root/current/materials",
+                ScopeDecision::Allow,
             ),
-            ScopeDecision::Deny("route_forbidden")
-        );
-        assert_eq!(
-            check(
+            (auth, "GET", "/authorizations/root/current/materials", deny),
+            (
+                cbpro_ext,
+                "GET",
+                "/authorizations/root/current/materials",
+                deny,
+            ),
+            (cbpro, "GET", "/authorizations/root/current/materials", deny),
+            (
                 Caller::WaitDeps,
                 "GET",
                 "/authorizations/root/current/materials",
-                &[]
+                deny,
             ),
-            ScopeDecision::Deny("route_forbidden")
-        );
-        assert_eq!(
-            check(Caller::WaitDeps, "POST", "/nodes/register", &[]),
-            ScopeDecision::Deny("route_forbidden")
-        );
-        assert_eq!(
-            check(auth, "POST", "/renew/{id}", &[]),
-            ScopeDecision::NeedsHandlerCheck
-        );
+            (
+                gateway,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                ScopeDecision::Allow,
+            ),
+            (
+                bypass,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                ScopeDecision::Allow,
+            ),
+            (
+                auth,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                ScopeDecision::Allow,
+            ),
+            (
+                cbpro_ext,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                ScopeDecision::Allow,
+            ),
+            (cbpro, "GET", "/authorizations/root/materials/keyring", deny),
+            (
+                billing,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                deny,
+            ),
+            (
+                Caller::WaitDeps,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                deny,
+            ),
+            (Caller::WaitDeps, "POST", "/nodes/register", deny),
+            (
+                auth,
+                "POST",
+                "/renew/{id}",
+                ScopeDecision::NeedsHandlerCheck,
+            ),
+        ];
+        for (caller, method, route, expected) in cases {
+            assert_eq!(
+                check(caller, method, route, &[]),
+                expected,
+                "{caller:?} {method} {route}"
+            );
+        }
     }
 }

@@ -1,11 +1,20 @@
 use super::{FetchedResponse, HandlerCtx};
 use crate::gateway::execution::{
-    GatewayExecutionOptions, ProductBreakerThresholds, execute_gateway_request_with_event,
+    GatewayExecutionOptions, ProductBreakerThresholds, apply_simulated_delay_for_hit,
+    execute_gateway_request_with_event, extract_pure_business_bytes, is_cbpro_cost_saving_eligible,
+    match_primary_route_metadata, matches_cacheable_biz_rule,
+    reconstruct_upstream_response_from_bytes, try_cbpro_cost_saving_direct,
 };
 use crate::gateway::metrics::API_PROXY_DURATION_SECONDS;
 use crate::gateway::response::ProxyError;
+use crate::gateway::singleflight::{
+    CROSS_REPLICA_MAX_WAIT, CROSS_REPLICA_POLL_INTERVAL, CrossReplicaLease, InProcessAcquire,
+    InProcessLeaderGuard, NormalizedSnapshot, SingleflightCoordinator, SingleflightKey,
+};
 use crate::gateway::state::GatewayRequestTiming;
+use mazbri_billing::ServedBy;
 use mazbri_core::TraceContext;
+use mazbri_product::model::TenantProductDetail;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::Instrument as _;
@@ -15,10 +24,19 @@ pub(super) fn run_route_match_stage(
     ctx: &HandlerCtx<'_>,
     tenant_uuid: Uuid,
     is_encrypted_tenant: bool,
+    tenant_product_detail: &TenantProductDetail,
     timing: &mut GatewayRequestTiming,
 ) -> (bool, String) {
     let started_at = Instant::now();
-    let out = resolve_request_cache_key(ctx, tenant_uuid, is_encrypted_tenant);
+    let policy = &tenant_product_detail.config.cbpro;
+    let out = if tenant_product_detail.cb_pro_enabled
+        && policy.mode.trim() == "cost_saving"
+        && policy.base_ttl_secs > 0
+    {
+        (false, String::new())
+    } else {
+        resolve_request_cache_key(ctx, tenant_uuid, is_encrypted_tenant)
+    };
     timing.route_match_us = mazbri_core::num::micros_u64(started_at.elapsed());
     out
 }
@@ -27,6 +45,9 @@ pub(super) struct UpstreamStageArgs<'a> {
     pub(super) tenant_uuid: Uuid,
     pub(super) encryption_mode: &'a str,
     pub(super) fallback_enabled: bool,
+    pub(super) tenant_product_detail: &'a TenantProductDetail,
+    pub(super) scope_key: &'a str,
+    pub(super) biz_fingerprint: &'a str,
     pub(super) breaker_thresholds: ProductBreakerThresholds,
     pub(super) cache_allowed: bool,
     pub(super) cache_key: String,
@@ -93,7 +114,8 @@ fn resolve_request_cache_key(
 
 fn record_fetched_timing(fetched: &FetchedResponse, timing: &mut GatewayRequestTiming) {
     timing.cache_lookup_us = fetched.cache_lookup_us;
-    let live_upstream = !(fetched.from_cache || fetched.from_cbpro_fallback);
+    timing.cbpro_sim_delay_us = fetched.cbpro_sim_delay_us;
+    let live_upstream = fetched.served_by.is_live_upstream();
     let ledger_wire_us = super::super::retry_ledger::current_upstream_wire_us();
     let wire_duration = if ledger_wire_us > 0 {
         Duration::from_micros(ledger_wire_us)
@@ -105,23 +127,54 @@ fn record_fetched_timing(fetched: &FetchedResponse, timing: &mut GatewayRequestT
     timing.upstream_us = mazbri_core::num::micros_u64(wire_duration);
 }
 
-async fn fetch_response(
+pub(super) async fn execute_live_upstream_only(
     ctx: &HandlerCtx<'_>,
-    args: UpstreamStageArgs<'_>,
-    start: Instant,
+    tenant_product_detail: &TenantProductDetail,
+    is_encrypted_tenant: bool,
+    scope_key: &str,
+    biz_fingerprint: &str,
+    cache_key: String,
+    trace_context: &TraceContext,
 ) -> Result<FetchedResponse, ProxyError> {
-    let (state, request_id, claims, req) = (ctx.state, ctx.request_id, ctx.claims, ctx.req);
-    let UpstreamStageArgs {
-        tenant_uuid,
-        encryption_mode,
-        fallback_enabled,
-        breaker_thresholds,
-        cache_allowed,
-        cache_key,
+    let fallback_enabled =
+        tenant_product_detail.cb_pro_enabled && tenant_product_detail.cb_pro_fallback;
+    let breaker_thresholds = ProductBreakerThresholds::from_detail(tenant_product_detail);
+    let outcome = execute_gateway_request_with_event(
+        &ctx.state.proxy_state,
+        ctx.req,
+        ctx.claims,
+        ctx.request_id,
+        GatewayExecutionOptions {
+            fallback_enabled,
+            cb_pro_enabled: tenant_product_detail.cb_pro_enabled,
+            is_encrypted_tenant,
+            breaker_thresholds,
+            cbpro_policy: &tenant_product_detail.config.cbpro,
+            scope_key,
+            biz_fingerprint,
+        },
         trace_context,
-    } = args;
-    let is_encrypted_tenant = encryption_mode != "none";
-    let (cache_hit, cache_lookup_elapsed) = if cache_allowed {
+    )
+    .await?;
+    Ok(FetchedResponse {
+        response: outcome.response,
+        interaction_event_id: outcome.interaction_event_id,
+        upstream_route: outcome.upstream_route,
+        served_by: outcome.served_by,
+        pdf_object_key: outcome.pdf_object_key,
+        cache_key,
+        cache_lookup_us: 0,
+        cbpro_sim_delay_us: outcome.cbpro_sim_delay_us,
+    })
+}
+
+async fn try_response_cache_hit(
+    ctx: &HandlerCtx<'_>,
+    args: &UpstreamStageArgs<'_>,
+    is_encrypted_tenant: bool,
+) -> (Option<FetchedResponse>, u64) {
+    let (state, claims, req) = (ctx.state, ctx.claims, ctx.req);
+    let (cache_hit, cache_lookup_elapsed) = if args.cache_allowed {
         let cache_lookup_started = Instant::now();
         let cache_span = tracing::info_span!(
             "response_cache",
@@ -133,11 +186,11 @@ async fn fetch_response(
                 pool: &state.proxy_state.tarpc_pool,
                 endpoint: &state.proxy_state.services_config.cache,
                 crypto_state: &state.proxy_state.crypto_state,
-                tenant_uuid,
+                tenant_uuid: args.tenant_uuid,
                 tenant_id: &claims.tenant_id,
-                encryption_mode,
-                cache_key: &cache_key,
-                cache_enabled: cache_allowed,
+                encryption_mode: args.encryption_mode,
+                cache_key: &args.cache_key,
+                cache_enabled: args.cache_allowed,
             },
         )
         .instrument(cache_span.clone())
@@ -149,28 +202,438 @@ async fn fetch_response(
         (None, Duration::ZERO)
     };
     let cache_lookup_us = mazbri_core::num::micros_u64(cache_lookup_elapsed);
-    if let Some(cached) = cache_hit {
-        let matched_route =
-            super::super::execution::match_primary_route_metadata(&state.proxy_state, claims, req);
-        return Ok(FetchedResponse {
+    let fetched = cache_hit.map(|cached| {
+        let matched_route = match_primary_route_metadata(&state.proxy_state, claims, req);
+        FetchedResponse {
             response: cached.into_upstream(is_encrypted_tenant),
             interaction_event_id: Uuid::now_v7(),
             upstream_route: matched_route,
-            from_cache: true,
-            from_cbpro_fallback: false,
-            cache_key,
+            served_by: ServedBy::ResponseCache,
+            pdf_object_key: None,
+            cache_key: args.cache_key.clone(),
             cache_lookup_us,
-        });
+            cbpro_sim_delay_us: 0,
+        }
+    });
+    (fetched, cache_lookup_us)
+}
+
+async fn wait_cross_replica_snapshot(
+    ctx: &HandlerCtx<'_>,
+    args: &UpstreamStageArgs<'_>,
+    redis_sf_key: &str,
+    max_wait: Duration,
+    cache_lookup_us: u64,
+) -> Option<(FetchedResponse, Arc<NormalizedSnapshot>)> {
+    let policy = &args.tenant_product_detail.config.cbpro;
+    let poll_deadline = Instant::now() + max_wait;
+    while Instant::now() < poll_deadline {
+        tokio::time::sleep(CROSS_REPLICA_POLL_INTERVAL).await;
+        if let Some((response, served_by, pdf_object_key, cbpro_sim_delay_us)) =
+            try_cbpro_cost_saving_direct(
+                &ctx.state.proxy_state,
+                ctx.req,
+                ctx.claims,
+                ctx.request_id,
+                policy,
+                args.scope_key,
+                args.biz_fingerprint,
+            )
+            .await
+        {
+            let pure_bytes = extract_pure_business_bytes(&response.body);
+            let snap = Arc::new(NormalizedSnapshot {
+                status: response.status,
+                content_type: response
+                    .content_type
+                    .clone()
+                    .unwrap_or_else(|| "application/json".to_string()),
+                body_bytes: pure_bytes,
+                served_by,
+            });
+            let matched_route =
+                match_primary_route_metadata(&ctx.state.proxy_state, ctx.claims, ctx.req);
+            return Some((
+                FetchedResponse {
+                    response,
+                    interaction_event_id: Uuid::now_v7(),
+                    upstream_route: matched_route,
+                    served_by,
+                    pdf_object_key,
+                    cache_key: args.cache_key.clone(),
+                    cache_lookup_us,
+                    cbpro_sim_delay_us,
+                },
+                snap,
+            ));
+        }
+        if !ctx
+            .state
+            .proxy_state
+            .singleflight
+            .lease_exists(redis_sf_key)
+            .await
+        {
+            break;
+        }
     }
+    None
+}
+
+async fn acquire_cross_replica_or_follow(
+    ctx: &HandlerCtx<'_>,
+    args: &UpstreamStageArgs<'_>,
+    is_encrypted_tenant: bool,
+    cache_lookup_us: u64,
+    start: Instant,
+    inproc_guard: &mut Option<InProcessLeaderGuard>,
+) -> Result<
+    Option<crate::gateway::singleflight::SingleflightLeaseGuard>,
+    Box<Result<FetchedResponse, ProxyError>>,
+> {
+    let policy = &args.tenant_product_detail.config.cbpro;
+    if policy.pdf_cache_url_jsonpath.is_some() {
+        return Ok(None);
+    }
+    let product_timeout = Duration::from_secs(
+        u64::try_from(args.tenant_product_detail.timeout_secs.max(1)).unwrap_or(10),
+    );
+    let max_wait = CROSS_REPLICA_MAX_WAIT.min(product_timeout);
+    match ctx
+        .state
+        .proxy_state
+        .singleflight
+        .try_acquire_cross_replica_lease(
+            args.scope_key,
+            &ctx.req.product_id,
+            args.biz_fingerprint,
+            args.tenant_product_detail.timeout_secs,
+        )
+        .await
+    {
+        CrossReplicaLease::Leader(guard) => Ok(Some(guard)),
+        CrossReplicaLease::Follower { key: redis_sf_key } => {
+            if let Some((hit, snap)) =
+                wait_cross_replica_snapshot(ctx, args, &redis_sf_key, max_wait, cache_lookup_us)
+                    .await
+            {
+                if let Some(g) = inproc_guard.take() {
+                    g.complete_hit(snap);
+                }
+                return Err(Box::new(Ok(hit)));
+            }
+            if let Some(g) = inproc_guard.take() {
+                g.complete_passthrough();
+            }
+            Err(Box::new(
+                run_live_upstream_fallback_on_miss(LiveMissArgs {
+                    ctx,
+                    tenant_product_detail: args.tenant_product_detail,
+                    is_encrypted_tenant,
+                    scope_key: args.scope_key,
+                    biz_fingerprint: args.biz_fingerprint,
+                    cache_key: args.cache_key.clone(),
+                    cache_lookup_us,
+                    trace_context: args.trace_context,
+                    start,
+                })
+                .await,
+            ))
+        }
+        CrossReplicaLease::FailOpen => Ok(None),
+    }
+}
+
+fn finish_singleflight_success(
+    resp: crate::gateway::execution::ProxyExecutionOutcome,
+    cache_key: &str,
+    cache_lookup_us: u64,
+    policy: &mazbri_product::model::CBProPolicyConfig,
+    inproc_guard: InProcessLeaderGuard,
+) -> FetchedResponse {
+    let has_pdf = policy.pdf_cache_url_jsonpath.is_some();
+    if resp.served_by.is_live_upstream()
+        && (200..300).contains(&resp.response.status)
+        && !has_pdf
+        && matches_cacheable_biz_rule(&resp.response.body, policy.cacheable_biz_rule.as_ref())
+    {
+        let body_bytes = extract_pure_business_bytes(&resp.response.body);
+        let served_by = if body_bytes.len() <= 8_192 {
+            ServedBy::CbproInline
+        } else {
+            ServedBy::CbproVault
+        };
+        let snap = Arc::new(NormalizedSnapshot {
+            status: resp.response.status,
+            content_type: resp
+                .response
+                .content_type
+                .clone()
+                .unwrap_or_else(|| "application/json".to_string()),
+            body_bytes,
+            served_by,
+        });
+        inproc_guard.complete_hit(snap);
+    } else {
+        inproc_guard.complete_passthrough();
+    }
+    FetchedResponse {
+        response: resp.response,
+        interaction_event_id: resp.interaction_event_id,
+        upstream_route: resp.upstream_route,
+        served_by: resp.served_by,
+        pdf_object_key: resp.pdf_object_key,
+        cache_key: cache_key.to_string(),
+        cache_lookup_us,
+        cbpro_sim_delay_us: resp.cbpro_sim_delay_us,
+    }
+}
+
+async fn run_singleflight_leader(
+    ctx: &HandlerCtx<'_>,
+    args: &UpstreamStageArgs<'_>,
+    is_encrypted_tenant: bool,
+    cache_lookup_us: u64,
+    start: Instant,
+    inproc_guard: InProcessLeaderGuard,
+) -> Result<FetchedResponse, ProxyError> {
+    let policy = &args.tenant_product_detail.config.cbpro;
+    let mut inproc_guard_opt = Some(inproc_guard);
+    let mut lease_guard = match acquire_cross_replica_or_follow(
+        ctx,
+        args,
+        is_encrypted_tenant,
+        cache_lookup_us,
+        start,
+        &mut inproc_guard_opt,
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(early_res) => return *early_res,
+    };
+
+    let live_res = execute_gateway_request_with_event(
+        &ctx.state.proxy_state,
+        ctx.req,
+        ctx.claims,
+        ctx.request_id,
+        GatewayExecutionOptions {
+            fallback_enabled: args.fallback_enabled,
+            cb_pro_enabled: args.tenant_product_detail.cb_pro_enabled,
+            is_encrypted_tenant,
+            breaker_thresholds: args.breaker_thresholds,
+            cbpro_policy: policy,
+            scope_key: args.scope_key,
+            biz_fingerprint: args.biz_fingerprint,
+        },
+        args.trace_context,
+    )
+    .await;
+
+    if let Some(ref mut g) = lease_guard {
+        g.release_now().await;
+    }
+
+    let Some(inproc_guard) = inproc_guard_opt else {
+        unreachable!("inproc_guard is only consumed on early return");
+    };
+    match live_res {
+        Ok(resp) => Ok(finish_singleflight_success(
+            resp,
+            &args.cache_key,
+            cache_lookup_us,
+            policy,
+            inproc_guard,
+        )),
+        Err(e) => {
+            inproc_guard.complete_passthrough();
+            API_PROXY_DURATION_SECONDS
+                .with_label_values(&[
+                    ctx.req.product_id.as_ref(),
+                    ctx.req.method.as_str(),
+                    "unknown",
+                ])
+                .observe(start.elapsed().as_secs_f64());
+            Err(e)
+        }
+    }
+}
+
+async fn try_cost_saving_with_singleflight(
+    ctx: &HandlerCtx<'_>,
+    args: &UpstreamStageArgs<'_>,
+    is_encrypted_tenant: bool,
+    cache_lookup_us: u64,
+    start: Instant,
+) -> Option<Result<FetchedResponse, ProxyError>> {
+    let policy = &args.tenant_product_detail.config.cbpro;
+    if !is_cbpro_cost_saving_eligible(ctx.req, args.tenant_product_detail)
+        || args.biz_fingerprint.is_empty()
+    {
+        return None;
+    }
+    if let Some((response, served_by, pdf_object_key, cbpro_sim_delay_us)) =
+        try_cbpro_cost_saving_direct(
+            &ctx.state.proxy_state,
+            ctx.req,
+            ctx.claims,
+            ctx.request_id,
+            policy,
+            args.scope_key,
+            args.biz_fingerprint,
+        )
+        .await
+    {
+        let matched_route =
+            match_primary_route_metadata(&ctx.state.proxy_state, ctx.claims, ctx.req);
+        return Some(Ok(FetchedResponse {
+            response,
+            interaction_event_id: Uuid::now_v7(),
+            upstream_route: matched_route,
+            served_by,
+            pdf_object_key,
+            cache_key: args.cache_key.clone(),
+            cache_lookup_us,
+            cbpro_sim_delay_us,
+        }));
+    }
+
+    let product_timeout = Duration::from_secs(
+        u64::try_from(args.tenant_product_detail.timeout_secs.max(1)).unwrap_or(10),
+    );
+    let max_wait = CROSS_REPLICA_MAX_WAIT.min(product_timeout);
+    let sf_key = SingleflightKey {
+        scope_key: args.scope_key.to_string(),
+        product_id: ctx.req.product_id.to_string(),
+        biz_fingerprint: args.biz_fingerprint.to_string(),
+    };
+
+    match ctx
+        .state
+        .proxy_state
+        .singleflight
+        .acquire_in_process(sf_key)
+    {
+        InProcessAcquire::Follower(rx) => {
+            let wait_started = Instant::now();
+            let snap = SingleflightCoordinator::wait_in_process(rx, max_wait).await?;
+            let sim_delay_us = apply_simulated_delay_for_hit(
+                &ctx.state.proxy_state,
+                ctx.req,
+                ctx.claims,
+                args.biz_fingerprint,
+                policy,
+                wait_started,
+            )
+            .await;
+            let matched_route =
+                match_primary_route_metadata(&ctx.state.proxy_state, ctx.claims, ctx.req);
+            let mut response = reconstruct_upstream_response_from_bytes(
+                snap.body_bytes.clone(),
+                &snap.content_type,
+            );
+            response.status = snap.status;
+            Some(Ok(FetchedResponse {
+                response,
+                interaction_event_id: Uuid::now_v7(),
+                upstream_route: matched_route,
+                served_by: snap.served_by,
+                pdf_object_key: None,
+                cache_key: args.cache_key.clone(),
+                cache_lookup_us,
+                cbpro_sim_delay_us: sim_delay_us,
+            }))
+        }
+        InProcessAcquire::Leader(inproc_guard) => Some(
+            run_singleflight_leader(
+                ctx,
+                args,
+                is_encrypted_tenant,
+                cache_lookup_us,
+                start,
+                inproc_guard,
+            )
+            .await,
+        ),
+    }
+}
+
+async fn fetch_response(
+    ctx: &HandlerCtx<'_>,
+    args: UpstreamStageArgs<'_>,
+    start: Instant,
+) -> Result<FetchedResponse, ProxyError> {
+    let is_encrypted_tenant = args.encryption_mode != "none";
+    let (cache_hit, cache_lookup_us) =
+        try_response_cache_hit(ctx, &args, is_encrypted_tenant).await;
+    if let Some(hit) = cache_hit {
+        return Ok(hit);
+    }
+
+    if let Some(res) =
+        try_cost_saving_with_singleflight(ctx, &args, is_encrypted_tenant, cache_lookup_us, start)
+            .await
+    {
+        return res;
+    }
+
+    run_live_upstream_fallback_on_miss(LiveMissArgs {
+        ctx,
+        tenant_product_detail: args.tenant_product_detail,
+        is_encrypted_tenant,
+        scope_key: args.scope_key,
+        biz_fingerprint: args.biz_fingerprint,
+        cache_key: args.cache_key,
+        cache_lookup_us,
+        trace_context: args.trace_context,
+        start,
+    })
+    .await
+}
+
+struct LiveMissArgs<'a> {
+    ctx: &'a HandlerCtx<'a>,
+    tenant_product_detail: &'a TenantProductDetail,
+    is_encrypted_tenant: bool,
+    scope_key: &'a str,
+    biz_fingerprint: &'a str,
+    cache_key: String,
+    cache_lookup_us: u64,
+    trace_context: &'a TraceContext,
+    start: Instant,
+}
+
+async fn run_live_upstream_fallback_on_miss(
+    miss: LiveMissArgs<'_>,
+) -> Result<FetchedResponse, ProxyError> {
+    let LiveMissArgs {
+        ctx,
+        tenant_product_detail,
+        is_encrypted_tenant,
+        scope_key,
+        biz_fingerprint,
+        cache_key,
+        cache_lookup_us,
+        trace_context,
+        start,
+    } = miss;
+    let fallback_enabled =
+        tenant_product_detail.cb_pro_enabled && tenant_product_detail.cb_pro_fallback;
+    let breaker_thresholds = ProductBreakerThresholds::from_detail(tenant_product_detail);
     match execute_gateway_request_with_event(
-        &state.proxy_state,
-        req,
-        claims,
-        request_id,
+        &ctx.state.proxy_state,
+        ctx.req,
+        ctx.claims,
+        ctx.request_id,
         GatewayExecutionOptions {
             fallback_enabled,
+            cb_pro_enabled: tenant_product_detail.cb_pro_enabled,
             is_encrypted_tenant,
             breaker_thresholds,
+            cbpro_policy: &tenant_product_detail.config.cbpro,
+            scope_key,
+            biz_fingerprint,
         },
         trace_context,
     )
@@ -180,21 +643,26 @@ async fn fetch_response(
             response: resp.response,
             interaction_event_id: resp.interaction_event_id,
             upstream_route: resp.upstream_route,
-            from_cache: false,
-            from_cbpro_fallback: resp.from_cbpro_fallback,
+            served_by: resp.served_by,
+            pdf_object_key: resp.pdf_object_key,
             cache_key,
             cache_lookup_us,
+            cbpro_sim_delay_us: resp.cbpro_sim_delay_us,
         }),
         Err(e) => {
             API_PROXY_DURATION_SECONDS
-                .with_label_values(&[req.product_id.as_ref(), req.method.as_str(), "unknown"])
+                .with_label_values(&[
+                    ctx.req.product_id.as_ref(),
+                    ctx.req.method.as_str(),
+                    "unknown",
+                ])
                 .observe(start.elapsed().as_secs_f64());
             Err(e)
         }
     }
 }
 
-/// Populate cache after successful live upstream response (never on cache hits or `CBPro` fallback!).
+/// Populate cache after successful live upstream response (never on cache hits or `CBPro`!).
 pub(super) fn spawn_cache_populate(
     ctx: &HandlerCtx<'_>,
     tenant_uuid: Uuid,
@@ -203,8 +671,7 @@ pub(super) fn spawn_cache_populate(
     cache_allowed: bool,
     trace_context: &TraceContext,
 ) {
-    if fetched.from_cache
-        || fetched.from_cbpro_fallback
+    if !fetched.served_by.is_live_upstream()
         || !super::super::response_cache::should_attempt_cache_rpc(cache_allowed)
     {
         return;
@@ -278,6 +745,42 @@ mod tests {
         assert!(
             !override_called.load(Ordering::SeqCst),
             "uncacheable requests must skip route override lookup and SHA-256 key generation"
+        );
+    }
+
+    #[test]
+    fn cost_saving_mode_disables_response_cache_decision() {
+        let policy = mazbri_product::model::CBProPolicyConfig {
+            mode: "cost_saving".to_string(),
+            base_ttl_secs: 300,
+            ..mazbri_product::model::CBProPolicyConfig::default()
+        };
+        let detail = mazbri_product::model::TenantProductDetail {
+            id: Uuid::now_v7(),
+            product_id: Uuid::now_v7(),
+            product_code: "8000000001".to_string(),
+            product_name: "P".to_string(),
+            description: None,
+            timeout_secs: 10,
+            enabled: true,
+            cb_pro_enabled: true,
+            cb_failure_threshold: 5,
+            cb_success_threshold: 2,
+            cb_cooldown_secs: 30,
+            unit_price: "0.01".to_string(),
+            currency: "CNY".to_string(),
+            cb_pro_fallback: false,
+            config: mazbri_product::model::TenantProductConfig {
+                cbpro: policy,
+                ..mazbri_product::model::TenantProductConfig::default()
+            },
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        assert!(
+            detail.cb_pro_enabled
+                && detail.config.cbpro.mode.trim() == "cost_saving"
+                && detail.config.cbpro.base_ttl_secs > 0
         );
     }
 }

@@ -6,7 +6,7 @@ use mazbri_core::crypto::supplier_secrets::{
 use mazbri_core::crypto::tenant_key::{RootProtectionKeyring, RootProtectionMaterialBundle};
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 
@@ -87,12 +87,33 @@ static ROOT_MATERIAL_CACHE: LazyLock<RootMaterialCache> =
     LazyLock::new(|| RootMaterialCache::new(ROOT_MATERIAL_CACHE_TTL));
 static ROOT_KEYRING_CACHE: LazyLock<RootKeyringCache> =
     LazyLock::new(|| RootKeyringCache::new(ROOT_MATERIAL_CACHE_TTL));
+static PAYLOAD_KEYRINGS: LazyLock<StdMutex<Vec<Weak<mazbri_payload_vault::KeyringProvider>>>> =
+    LazyLock::new(|| StdMutex::new(Vec::new()));
+
+/// 注册进程级报文库密钥环提供者，供根授权材料失效时联动清理。
+pub fn register_payload_keyring(provider: &Arc<mazbri_payload_vault::KeyringProvider>) {
+    let mut guard = PAYLOAD_KEYRINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.retain(|weak| weak.strong_count() > 0);
+    guard.push(Arc::downgrade(provider));
+}
 
 /// 主动清空根授权保护材料短缓存与进程级密钥环（导入/更新/Rekey 根许可证后调用）。
 pub async fn invalidate_root_material_cache() {
     ROOT_MATERIAL_CACHE.invalidate().await;
     ROOT_KEYRING_CACHE.invalidate().await;
     clear_root_material_keyring();
+    let providers: Vec<Arc<mazbri_payload_vault::KeyringProvider>> = {
+        let mut guard = PAYLOAD_KEYRINGS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|weak| weak.strong_count() > 0);
+        guard.iter().filter_map(Weak::upgrade).collect()
+    };
+    for provider in providers {
+        provider.invalidate();
+    }
 }
 
 /// 获取根授权保护材料包（进程内 60s 短缓存，消除租户与 API Key 批量初始化重复内网连读）。
@@ -155,7 +176,18 @@ pub async fn refresh_root_material_keyring(
     let protection = fetch_root_protection_keyring_cached(client, base_url, token).await?;
     let keyring = RootMaterialKeyring::from_protection_keyring(&protection)
         .map_err(|e| ApiError::internal(format!("Invalid root material keyring: {e}")))?;
-    Ok(install_root_material_keyring(keyring))
+    let installed = install_root_material_keyring(keyring);
+    let providers: Vec<Arc<mazbri_payload_vault::KeyringProvider>> = {
+        let mut guard = PAYLOAD_KEYRINGS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|weak| weak.strong_count() > 0);
+        guard.iter().filter_map(Weak::upgrade).collect()
+    };
+    for provider in providers {
+        provider.store(Arc::clone(&installed));
+    }
+    Ok(installed)
 }
 
 /// 按显式 `(base_url, token)` 懒加载写入态 `RootMaterialKeyring`。
@@ -253,5 +285,22 @@ mod tests {
             .expect("post-invalidate fetch");
         assert_eq!(b3.current_key_version, "v2");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn invalidate_root_material_cache_clears_registered_payload_keyring() {
+        let kr = RootMaterialKeyring::from_raw_keys(
+            Some("v1".to_string()),
+            true,
+            [("v1".to_string(), [0x11u8; 32])],
+        )
+        .expect("keyring");
+        let provider = Arc::new(mazbri_payload_vault::KeyringProvider::from_static_keyring(
+            kr,
+        ));
+        assert!(provider.current().is_some());
+        register_payload_keyring(&provider);
+        invalidate_root_material_cache().await;
+        assert!(provider.current().is_none());
     }
 }

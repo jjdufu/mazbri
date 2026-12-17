@@ -23,6 +23,7 @@ export interface AdminUser {
   last_login_at?: ISODateString | null;
   password_expiry_warning?: boolean;
   password_expires_in_days?: number;
+  payload_access_enabled?: boolean;
 }
 
 export interface AdminListResponse {
@@ -50,6 +51,7 @@ export interface CreateAdminRequest {
   role: AdminRole;
   mfa_required?: boolean;
   force_password_reset?: boolean;
+  payload_access_enabled?: boolean;
 }
 
 export interface UpdateAdminRequest extends GeneratedUpdateAdminRequest {
@@ -58,6 +60,7 @@ export interface UpdateAdminRequest extends GeneratedUpdateAdminRequest {
   role?: AdminRole;
   mfa_required?: boolean;
   force_password_reset?: boolean;
+  payload_access_enabled?: boolean;
 }
 
 export type ResetPasswordRequest = GeneratedResetPasswordRequest;

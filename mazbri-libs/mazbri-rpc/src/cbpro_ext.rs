@@ -23,6 +23,8 @@ pub struct ObservationRequest {
     #[serde(default)]
     pub response_size_bytes: Option<u64>,
     pub occurred_at_unix_ms: i64,
+    #[serde(default)]
+    pub upstream_wire_us: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -86,4 +88,36 @@ pub trait CBProExtService {
     async fn record_observation(request: ObservationRequest) -> ObservationResponse;
     async fn get_runtime_decision(request: RuntimeDecisionRequest) -> RuntimeDecisionResponse;
     async fn health() -> HealthResponse;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bincode::Options;
+
+    #[test]
+    fn observation_request_roundtrips_through_bincode() {
+        let opts = bincode::DefaultOptions::new();
+        for wire_us in [Some(12_345), None] {
+            let req = ObservationRequest {
+                event_type: "upstream_success".into(),
+                request_id: "req-1".into(),
+                tenant_id: "t-1".into(),
+                product_id: "8000000001".into(),
+                method: "POST".into(),
+                path: "/v1/verify".into(),
+                cache_key: Some("ck".into()),
+                status: Some(200),
+                service_total_ms: Some(15),
+                response_hash: Some("sha".into()),
+                response_size_bytes: Some(512),
+                occurred_at_unix_ms: 1_767_225_600_000,
+                upstream_wire_us: wire_us,
+            };
+            let bytes = opts.serialize(&req).expect("serialize");
+            let dec: ObservationRequest = opts.deserialize(&bytes).expect("deserialize");
+            assert_eq!(dec.event_type, "upstream_success");
+            assert_eq!(dec.upstream_wire_us, wire_us);
+        }
+    }
 }

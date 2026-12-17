@@ -25,6 +25,57 @@ impl BillingMiddlewareState {
     }
 }
 
+/// How a request was fulfilled for billing revenue/cost-saving attribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServedBy {
+    #[default]
+    Upstream,
+    ResponseCache,
+    CbproInline,
+    CbproVault,
+    CbproFallback,
+}
+
+impl ServedBy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Upstream => "upstream",
+            Self::ResponseCache => "response_cache",
+            Self::CbproInline => "cbpro_inline",
+            Self::CbproVault => "cbpro_vault",
+            Self::CbproFallback => "cbpro_fallback",
+        }
+    }
+
+    #[must_use]
+    pub fn parse_lossy(s: &str) -> Self {
+        match s.trim() {
+            "response_cache" => Self::ResponseCache,
+            "cbpro_inline" => Self::CbproInline,
+            "cbpro_vault" => Self::CbproVault,
+            "cbpro_fallback" => Self::CbproFallback,
+            _ => Self::Upstream,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_live_upstream(self) -> bool {
+        matches!(self, Self::Upstream)
+    }
+
+    #[must_use]
+    pub const fn is_cbpro_direct(self) -> bool {
+        matches!(self, Self::CbproInline | Self::CbproVault)
+    }
+
+    #[must_use]
+    pub const fn is_response_cache(self) -> bool {
+        matches!(self, Self::ResponseCache)
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UsageOutboxEvent {
     pub event_id: Uuid,
@@ -42,6 +93,10 @@ pub struct UsageOutboxEvent {
     pub billing_code: Option<i16>,
     /// 网关 billing.enqueue span 的 W3C traceparent，计费 worker 据此挂 span link。
     pub trace_parent: Option<String>,
+    #[serde(default)]
+    pub served_by: ServedBy,
+    #[serde(default)]
+    pub saved_upstream_cost: Decimal,
 }
 #[derive(Debug, Clone)]
 pub struct BillingServiceConfig {

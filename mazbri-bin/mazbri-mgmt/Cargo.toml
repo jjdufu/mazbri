@@ -27,6 +27,7 @@ mazbri-upstream-runtime = { workspace = true }
 mazbri-upstream-contracts = { workspace = true }
 mazbri-audit = { workspace = true }
 mazbri-crypto = { workspace = true }
+mazbri-payload-vault = { workspace = true }
 
 time = { workspace = true, features = ["formatting", "parsing"] }
 axum = { workspace = true, features = ["multipart", "tower-log", "ws"] }

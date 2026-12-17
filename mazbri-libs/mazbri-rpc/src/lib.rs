@@ -21,8 +21,9 @@ pub use cache::{
     SetResponse as CacheSetResponse,
 };
 pub use cbpro::{
-    CBProService, CBProServiceClient, CBProServiceRequest, CBProServiceResponse, FallbackRequest,
-    FallbackResponse, FallbackSource, StoreRequest, StoreResponse,
+    CBProService, CBProServiceClient, CBProServiceRequest, CBProServiceResponse,
+    CachedSnapshotRecord, FallbackRequest, FallbackResponse, FallbackSource, SnapshotLookupRequest,
+    SnapshotLookupResponse, SnapshotPayload, StoreRequest, StoreResponse,
 };
 pub use cbpro_ext::{
     CBProExtService, CBProExtServiceClient, CBProExtServiceRequest, CBProExtServiceResponse,

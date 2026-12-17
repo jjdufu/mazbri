@@ -30,7 +30,7 @@ use crate::calculator::CalculationResult;
 use crate::charge_publisher::{ChargeHealPublisher, ChargeReceipt};
 use crate::repository::queries::deterministic_recorded_at;
 use crate::rollup::{DEFAULT_DEDUP_RETENTION_DAYS, ceil_utc_minute, floor_utc_minute};
-use crate::service::UsageOutboxEvent;
+use crate::service::{ServedBy, UsageOutboxEvent};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use rust_decimal::Decimal;
@@ -370,6 +370,8 @@ struct AccessRow {
     duration_ms: u64,
     price: String,
     billing_code: i16,
+    #[serde(default)]
+    served_by: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1733,7 +1735,7 @@ impl ReconcileJob {
             let sql = format!(
                 "SELECT event_id, request_id, tenant_id, product_id, method, path, status_code, \
                         request_bytes, response_bytes, intDiv(duration_us, 1000) AS duration_ms, \
-                        price, billing_code \
+                        price, billing_code, served_by \
                  FROM {table} FINAL \
                  WHERE service = 'mazbri-gateway' \
                    AND billable = 1 \
@@ -1954,6 +1956,8 @@ fn rebuild_event(r: &AccessRow) -> Option<UsageOutboxEvent> {
         },
         billing_code: Some(r.billing_code),
         trace_parent: None,
+        served_by: ServedBy::parse_lossy(&r.served_by),
+        saved_upstream_cost: Decimal::ZERO,
     })
 }
 
@@ -2244,7 +2248,8 @@ mod tests {
             "response_bytes": 256,
             "duration_ms": 12,
             "price": "0.015",
-            "billing_code": 1
+            "billing_code": 1,
+            "served_by": "cbpro_vault"
         })
         .to_string()
     }
@@ -2398,6 +2403,8 @@ mod tests {
         let st = store.state.lock().expect("lock");
         assert_eq!(st.enqueued_events.len(), 1);
         assert_eq!(st.enqueued_events[0].event_id, truly_missing);
+        assert_eq!(st.enqueued_events[0].served_by, ServedBy::CbproVault);
+        assert_eq!(st.enqueued_events[0].saved_upstream_cost, Decimal::ZERO);
         assert_eq!(
             st.outbox.get(&orphan_processed).map(|(s, _)| s.as_str()),
             Some("pending")

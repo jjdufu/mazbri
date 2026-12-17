@@ -1,21 +1,51 @@
-use crate::cache::{HybridFallbackCache, SetCacheEntryParams};
+use crate::cache::{HybridFallbackCache, SetCacheEntryParams, TieredSnapshotCache};
 use crate::config::CBProServiceConfig;
-use crate::db::RedisFallbackRepository;
+use crate::db::{RedisFallbackRepository, SnapshotColdPgRepository, SnapshotRedisCache};
 use mazbri_core::metrics::CbProMetricsRecorder;
 use mazbri_rpc::{
-    FallbackRequest, FallbackResponse, FallbackSource, RpcError, StoreRequest, StoreResponse,
+    FallbackRequest, FallbackResponse, FallbackSource, RpcError, SnapshotLookupRequest,
+    SnapshotLookupResponse, StoreRequest, StoreResponse,
 };
+use sqlx::PgPool;
 use std::sync::Arc;
 use tracing::{debug, info, warn};
 pub struct FallbackManager {
     cache: Arc<HybridFallbackCache>,
+    snapshot_cache: Arc<TieredSnapshotCache<SnapshotRedisCache, SnapshotColdPgRepository>>,
 }
 impl FallbackManager {
-    pub fn new(config: &CBProServiceConfig, redis: Option<Arc<RedisFallbackRepository>>) -> Self {
+    pub fn new(
+        config: &CBProServiceConfig,
+        redis: Option<Arc<RedisFallbackRepository>>,
+        platform_db: Option<Arc<PgPool>>,
+    ) -> Self {
+        let redis_client = redis.as_ref().map(|r| r.redis_client().clone());
         let cache = Arc::new(HybridFallbackCache::new(&config.cache, redis));
+        let snapshot_cache = Arc::new(TieredSnapshotCache::new(
+            &config.cache,
+            Arc::new(SnapshotRedisCache::new(redis_client)),
+            Arc::new(SnapshotColdPgRepository::new(platform_db)),
+        ));
         CbProMetricsRecorder::record_state_transition("init", "closed");
         CbProMetricsRecorder::set_current_state(0);
-        Self { cache }
+        Self {
+            cache,
+            snapshot_cache,
+        }
+    }
+
+    pub async fn get_snapshot(&self, request: SnapshotLookupRequest) -> SnapshotLookupResponse {
+        let now_unix_ms = chrono::Utc::now().timestamp_millis();
+        let resp = self
+            .snapshot_cache
+            .get_snapshot(&request, now_unix_ms)
+            .await;
+        if resp.hit {
+            CbProMetricsRecorder::record_protection_trigger("snapshot_hit");
+        } else {
+            CbProMetricsRecorder::record_protection_trigger("snapshot_miss");
+        }
+        resp
     }
     pub async fn get_fallback(&self, request: FallbackRequest) -> FallbackResponse {
         let cache_key =

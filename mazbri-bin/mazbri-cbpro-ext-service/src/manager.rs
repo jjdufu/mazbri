@@ -5,23 +5,29 @@ use crate::runtime::{
     now_unix_ms,
 };
 use anyhow::Result;
+use dashmap::DashMap;
 use mazbri_rpc::{
     ObservationRequest, ObservationResponse, RuntimeDecisionRequest, RuntimeDecisionResponse,
 };
 use moka::sync::Cache;
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 const RUNTIME_STATE_IDLE_SECS: u64 = 600;
 const BATCH_UPSERT_CHUNK_SIZE: usize = 500;
+const PRODUCT_WIRE_SAMPLE_CAP: usize = 256;
+const MIN_QUANTILE_SAMPLES: usize = 8;
+
+type ProductPathKey = (String, String, String);
 
 pub struct CbProExtManager {
     config: CBProExtServiceConfig,
     repo: Arc<CbProExtRepository>,
     runtime_state: Cache<String, Arc<Mutex<RuntimeDecisionState>>>,
     dirty_keys: Mutex<HashSet<String>>,
+    product_wire_samples: DashMap<ProductPathKey, VecDeque<u64>>,
 }
 
 fn state_from_restored(restored: RestoredRuntimeDecision) -> RuntimeDecisionState {
@@ -34,9 +40,21 @@ fn state_from_restored(restored: RestoredRuntimeDecision) -> RuntimeDecisionStat
         validate_every_hits: restored.validate_every_hits,
         max_validate_interval_secs: restored.max_validate_interval_secs,
         baseline_ema_ms,
+        has_restored_quantiles: true,
         last_hit_at_unix_ms: restored.last_hit_at_unix_ms,
         last_validated_at_unix_ms: restored.last_validated_at_unix_ms,
     }
+}
+
+fn compute_quantiles_from_deque(samples: &VecDeque<u64>) -> Option<(u64, u64, u64)> {
+    let n = samples.len();
+    if n < MIN_QUANTILE_SAMPLES {
+        return None;
+    }
+    let mut sorted: Vec<u64> = samples.iter().copied().collect();
+    sorted.sort_unstable();
+    let idx = |pct: usize| -> usize { (n * pct).div_ceil(100).saturating_sub(1).min(n - 1) };
+    Some((sorted[idx(50)], sorted[idx(75)], sorted[idx(95)]))
 }
 
 fn snapshot_flush_item(
@@ -72,6 +90,7 @@ impl CbProExtManager {
             repo,
             runtime_state,
             dirty_keys: Mutex::new(HashSet::new()),
+            product_wire_samples: DashMap::new(),
         }
     }
 
@@ -79,7 +98,60 @@ impl CbProExtManager {
         self.dirty_keys.lock().insert(key.to_string());
     }
 
+    fn push_product_wire_sample(
+        &self,
+        product_id: &str,
+        method: &str,
+        path: &str,
+        observed_ms: u64,
+    ) -> Option<(u64, u64, u64)> {
+        let key = (
+            product_id.to_string(),
+            method.trim().to_ascii_uppercase(),
+            path.to_string(),
+        );
+        let mut entry = self.product_wire_samples.entry(key).or_default();
+        if entry.len() >= PRODUCT_WIRE_SAMPLE_CAP {
+            entry.pop_front();
+        }
+        entry.push_back(observed_ms.max(1));
+        compute_quantiles_from_deque(&entry)
+    }
+
+    fn current_product_quantiles(
+        &self,
+        product_id: &str,
+        method: &str,
+        path: &str,
+    ) -> Option<(u64, u64, u64)> {
+        let key = (
+            product_id.to_string(),
+            method.trim().to_ascii_uppercase(),
+            path.to_string(),
+        );
+        self.product_wire_samples
+            .get(&key)
+            .and_then(|entry| compute_quantiles_from_deque(&entry))
+    }
+
     pub fn record_observation(&self, request: &ObservationRequest) -> ObservationResponse {
+        let (observed_ms, quantiles) = if request.event_type == "upstream_success" {
+            let ms = request
+                .upstream_wire_us
+                .map(|us| (us / 1_000).max(1))
+                .or_else(|| request.service_total_ms.map(|ms| ms.max(1)));
+            let q = ms.and_then(|sample| {
+                self.push_product_wire_sample(
+                    &request.product_id,
+                    &request.method,
+                    &request.path,
+                    sample,
+                )
+            });
+            (ms, q)
+        } else {
+            (None, None)
+        };
         let Some(raw_cache_key) = request.cache_key.clone() else {
             return ObservationResponse {
                 success: true,
@@ -111,7 +183,8 @@ impl CbProExtManager {
             let mut state = cell.lock();
             state.observe(
                 &request.event_type,
-                request.service_total_ms,
+                observed_ms,
+                quantiles,
                 &self.config.runtime,
                 now_unix_ms(),
             );
@@ -191,12 +264,18 @@ impl CbProExtManager {
                 }
             }
             Ok(None) => {
+                let quantiles = self.current_product_quantiles(
+                    &request.product_id,
+                    &request.method,
+                    &request.path,
+                );
                 let cell = self.runtime_state.get_with_by_ref(&key, || {
-                    Arc::new(Mutex::new(RuntimeDecisionState::new(
-                        &request,
-                        &self.config.runtime,
-                        now_unix_ms(),
-                    )))
+                    let mut state =
+                        RuntimeDecisionState::new(&request, &self.config.runtime, now_unix_ms());
+                    if let Some((p50, p75, p95)) = quantiles {
+                        state.apply_quantiles(p50, p75, p95);
+                    }
+                    Arc::new(Mutex::new(state))
                 });
                 let decision = cell.lock().decision.clone();
                 self.mark_dirty(&key);
@@ -271,6 +350,10 @@ mod tests {
                 default_latency_baseline_ms: 120,
             },
             admin: mazbri_admin::AdminConfig::default(),
+            redis: None,
+            payload_vault: None,
+            payload_archive: None,
+            ssrf: mazbri_core::net::SsrfConfig::default(),
         }
     }
 
@@ -292,6 +375,7 @@ mod tests {
                 response_hash: None,
                 response_size_bytes: None,
                 occurred_at_unix_ms: now_unix_ms(),
+                upstream_wire_us: None,
             });
             assert!(resp.success);
         }
@@ -318,6 +402,7 @@ mod tests {
             response_hash: None,
             response_size_bytes: None,
             occurred_at_unix_ms: now_unix_ms(),
+            upstream_wire_us: None,
         });
         assert!(resp.success);
         {
@@ -334,5 +419,97 @@ mod tests {
         let state = cell.lock();
         assert_eq!(state.hit_count, 6);
         assert_eq!(state.pending_hit_delta, 0);
+    }
+
+    #[tokio::test]
+    async fn product_wire_sliding_window_computes_real_quantiles_across_cache_keys_and_caps_at_256()
+    {
+        let repo = Arc::new(CbProExtRepository::new(None));
+        let manager = CbProExtManager::new(test_config(), repo);
+
+        // Push 10 samples across distinct cache_keys under the same (product_id, method, path):
+        // [10, 20, 30, 40, 50, 60, 70, 80, 90, 100] ms (encoded as microseconds).
+        for i in 1_u64..=10 {
+            let resp = manager.record_observation(&ObservationRequest {
+                event_type: "upstream_success".into(),
+                request_id: format!("req-{i}"),
+                tenant_id: if i % 2 == 0 { "t1" } else { "t2" }.into(),
+                product_id: "8000000001".into(),
+                method: "post".into(),
+                path: "/v1/credit".into(),
+                cache_key: Some(format!("fp-{i}")),
+                status: Some(200),
+                service_total_ms: Some(9_999),
+                response_hash: None,
+                response_size_bytes: None,
+                occurred_at_unix_ms: now_unix_ms(),
+                upstream_wire_us: Some(i * 10_000),
+            });
+            assert!(resp.success);
+        }
+
+        // 10th sample triggered exact quantiles on fp-10.
+        let key10 =
+            canonical_runtime_decision_key("t1", "8000000001", "POST", "/v1/credit", "fp-10");
+        {
+            let cell = manager.runtime_state.get(&key10).expect("fp-10 state");
+            let state = cell.lock();
+            assert_eq!(state.decision.latency_p50_ms, 50);
+            assert_eq!(state.decision.latency_p75_ms, 80);
+            assert_eq!(state.decision.latency_p95_ms, 100);
+        }
+
+        // A brand-new cache_key immediately inherits product-level quantiles on get_runtime_decision.
+        let new_resp = manager
+            .get_runtime_decision(RuntimeDecisionRequest {
+                tenant_id: "t3".into(),
+                product_id: "8000000001".into(),
+                method: "POST".into(),
+                path: "/v1/credit".into(),
+                cache_key: "fp-brand-new".into(),
+                policy_version: None,
+            })
+            .await;
+        assert!(new_resp.available);
+        let decision = new_resp.decision.expect("decision");
+        assert_eq!(decision.latency_p50_ms, 50);
+        assert_eq!(decision.latency_p75_ms, 80);
+        assert_eq!(decision.latency_p95_ms, 100);
+
+        // Push 300 more samples of 200ms -> window evicts the initial 10..100ms samples and caps at 256.
+        for i in 11_u64..=310 {
+            let _ = manager.record_observation(&ObservationRequest {
+                event_type: "upstream_success".into(),
+                request_id: format!("req-{i}"),
+                tenant_id: "t1".into(),
+                product_id: "8000000001".into(),
+                method: "POST".into(),
+                path: "/v1/credit".into(),
+                cache_key: Some("fp-hot".into()),
+                status: Some(200),
+                service_total_ms: None,
+                response_hash: None,
+                response_size_bytes: None,
+                occurred_at_unix_ms: now_unix_ms(),
+                upstream_wire_us: Some(200_000),
+            });
+        }
+        let sample_len = manager
+            .product_wire_samples
+            .get(&(
+                "8000000001".to_string(),
+                "POST".to_string(),
+                "/v1/credit".to_string(),
+            ))
+            .expect("window exists")
+            .len();
+        assert_eq!(sample_len, PRODUCT_WIRE_SAMPLE_CAP);
+        let key_hot =
+            canonical_runtime_decision_key("t1", "8000000001", "POST", "/v1/credit", "fp-hot");
+        let hot_state = manager.runtime_state.get(&key_hot).expect("fp-hot state");
+        let d = &hot_state.lock().decision;
+        assert_eq!(d.latency_p50_ms, 200);
+        assert_eq!(d.latency_p75_ms, 200);
+        assert_eq!(d.latency_p95_ms, 200);
     }
 }

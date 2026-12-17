@@ -42,6 +42,34 @@ pub fn fallback_key(prefix: &str, cache_key: &str) -> String {
 }
 
 #[must_use]
+pub fn cbpro_snapshot_key(
+    prefix: &str,
+    scope_key: &str,
+    product_id: &str,
+    biz_fingerprint: &str,
+) -> String {
+    redis_key(
+        prefix,
+        "cbpro:snap:v1",
+        &[scope_key, product_id, biz_fingerprint],
+    )
+}
+
+#[must_use]
+pub fn cbpro_singleflight_key(
+    prefix: &str,
+    scope_key: &str,
+    product_id: &str,
+    biz_fingerprint: &str,
+) -> String {
+    redis_key(
+        prefix,
+        "cbpro:sf:v1",
+        &[scope_key, product_id, biz_fingerprint],
+    )
+}
+
+#[must_use]
 pub fn tenant_idempotency_key(
     prefix: &str,
     tenant_id: Uuid,
@@ -121,6 +149,18 @@ mod tests {
         assert_eq!(
             nonce_bucket_key("mazbri", t1, 29_945_000),
             format!("mazbri:crypto:nonce_b:{t1}:29945000")
+        );
+    }
+
+    #[test]
+    fn cbpro_snapshot_and_singleflight_keys_use_prefix_and_segments() {
+        assert_eq!(
+            cbpro_snapshot_key("mazbri", "__shared__", "8000000001", "deadbeef"),
+            "mazbri:cbpro:snap:v1:__shared__:8000000001:deadbeef"
+        );
+        assert_eq!(
+            cbpro_singleflight_key("mazbri", "tenant-1", "8000000001", "deadbeef"),
+            "mazbri:cbpro:sf:v1:tenant-1:8000000001:deadbeef"
         );
     }
 }

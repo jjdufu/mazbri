@@ -1,12 +1,14 @@
 use super::{
     Arc, ChannelAttempt, ChannelRateLimitDecision, ChannelRateLimitRequest, CircuitBreaker,
-    CircuitBreakerConfig, Deserialize, Duration, GATEWAY_UPSTREAM_ATTEMPTS_TOTAL,
+    CircuitBreakerConfig, Deserialize, Duration, FallbackCallArgs, GATEWAY_UPSTREAM_ATTEMPTS_TOTAL,
     GatewayCandidateChannel, GatewayRequest, MazbriClaims, ProxyError, ProxyState, RetryReason,
     RouteMatchContext, Serialize, TraceContext, Uuid, classify_proxy_result, debug,
-    execute_channel_attempt, record_retry, should_switch, should_switch_status,
-    spawn_store_fallback_snapshot, try_cbpro_fallback, warn,
+    emit_upstream_success_observation, execute_channel_attempt, record_retry, should_switch,
+    should_switch_status, spawn_store_fallback_snapshot, try_cbpro_fallback, warn,
 };
+use mazbri_billing::ServedBy;
 use mazbri_core::num::SaturatingFrom;
+use mazbri_product::model::CBProPolicyConfig;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct FallbackSnapshot {
@@ -76,8 +78,9 @@ pub(crate) struct ProxyExecutionOutcome {
     pub(crate) response: UpstreamResponse,
     pub(crate) interaction_event_id: Uuid,
     pub(crate) upstream_route: Option<UpstreamRouteMetadata>,
-    /// True when body was served from `CBPro` fallback snapshot (not live upstream).
-    pub(crate) from_cbpro_fallback: bool,
+    pub(crate) served_by: ServedBy,
+    pub(crate) pdf_object_key: Option<String>,
+    pub(crate) cbpro_sim_delay_us: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -378,38 +381,95 @@ async fn check_channel_rate_limit(
 
 /// Execution options derived from the resolved tenant product and encryption profile.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GatewayExecutionOptions {
+pub(crate) struct GatewayExecutionOptions<'a> {
     pub(crate) fallback_enabled: bool,
+    pub(crate) cb_pro_enabled: bool,
     pub(crate) is_encrypted_tenant: bool,
     pub(crate) breaker_thresholds: ProductBreakerThresholds,
+    pub(crate) cbpro_policy: &'a CBProPolicyConfig,
+    pub(crate) scope_key: &'a str,
+    pub(crate) biz_fingerprint: &'a str,
 }
 
-pub(crate) async fn execute_gateway_request_with_event(
-    state: &ProxyState,
-    req: &GatewayRequest,
-    claims: &MazbriClaims,
-    request_id: &str,
-    options: GatewayExecutionOptions,
-    trace_context: &TraceContext,
-) -> Result<ProxyExecutionOutcome, ProxyError> {
-    let GatewayExecutionOptions {
-        fallback_enabled,
-        is_encrypted_tenant,
-        breaker_thresholds,
-    } = options;
-    let interaction_event_id = Uuid::now_v7();
+struct CandidateLoopOutcome {
+    outcome: Option<ProxyExecutionOutcome>,
+    last_attempted_route: Option<UpstreamRouteMetadata>,
+    last_channel_rate_limit: Option<ChannelDenied>,
+    saw_non_rate_limit_failure: bool,
+}
 
-    let match_ctx = build_route_match_ctx(claims, req);
-    let current_engine = state.route_engine.load_full();
-    let Some(candidates) = current_engine.match_route(&match_ctx) else {
-        return Err(ProxyError::NotFound(format!(
-            "No route found for product: {}",
-            req.product_id
-        )));
-    };
-    let primary_route = candidates
-        .first()
-        .map(|channel| upstream_route_from_channel(channel, 0));
+struct CandidateLoopArgs<'a> {
+    state: &'a ProxyState,
+    req: &'a GatewayRequest,
+    claims: &'a MazbriClaims,
+    request_id: &'a str,
+    options: GatewayExecutionOptions<'a>,
+    interaction_event_id: Uuid,
+    trace_context: &'a TraceContext,
+}
+
+fn handle_live_channel_success(
+    ctx: &CandidateLoopArgs<'_>,
+    channel: &GatewayCandidateChannel,
+    mode_hint: &str,
+    response: UpstreamResponse,
+    last_attempted_route: Option<UpstreamRouteMetadata>,
+) -> CandidateLoopOutcome {
+    if ctx.options.cb_pro_enabled && (200..300).contains(&response.status) {
+        emit_upstream_success_observation(
+            ctx.state,
+            ctx.req,
+            ctx.claims,
+            ctx.request_id,
+            &response,
+            ctx.options.biz_fingerprint,
+        );
+    }
+    if ctx.options.fallback_enabled
+        && ctx.options.cbpro_policy.vault_capture_mode.trim() != "audit_and_cbpro"
+    {
+        spawn_store_fallback_snapshot(
+            ctx.state,
+            ctx.req,
+            ctx.claims,
+            ctx.request_id,
+            &response,
+            ctx.options.is_encrypted_tenant,
+        );
+    }
+    let result = classify_proxy_result(response.status, None);
+    GATEWAY_UPSTREAM_ATTEMPTS_TOTAL
+        .with_label_values(&[mode_hint, result])
+        .inc();
+    let _ = channel;
+    CandidateLoopOutcome {
+        outcome: Some(ProxyExecutionOutcome {
+            response,
+            interaction_event_id: ctx.interaction_event_id,
+            upstream_route: last_attempted_route,
+            served_by: ServedBy::Upstream,
+            pdf_object_key: None,
+            cbpro_sim_delay_us: 0,
+        }),
+        last_attempted_route: None,
+        last_channel_rate_limit: None,
+        saw_non_rate_limit_failure: false,
+    }
+}
+
+async fn run_candidate_channels(
+    ctx: CandidateLoopArgs<'_>,
+    candidates: &[Arc<GatewayCandidateChannel>],
+) -> Result<CandidateLoopOutcome, ProxyError> {
+    let CandidateLoopArgs {
+        state,
+        req,
+        claims,
+        request_id,
+        options,
+        interaction_event_id: _,
+        trace_context,
+    } = ctx;
     let mut saw_non_rate_limit_failure = false;
     let mut last_channel_rate_limit: Option<ChannelDenied> = None;
     let mut last_attempted_route: Option<UpstreamRouteMetadata> = None;
@@ -423,7 +483,7 @@ pub(crate) async fn execute_gateway_request_with_event(
 
         let has_next_candidate = index + 1 < candidates.len();
         let mark_error_on_deny =
-            !has_next_candidate && !saw_non_rate_limit_failure && !fallback_enabled;
+            !has_next_candidate && !saw_non_rate_limit_failure && !options.fallback_enabled;
         if state.channel_ratelimiter.is_enabled()
             && channel.qps_limit > 0
             && let Some(denied) =
@@ -436,7 +496,7 @@ pub(crate) async fn execute_gateway_request_with_event(
             continue;
         }
 
-        let attempt = ChannelAttempt::new(channel, index + 1, breaker_thresholds);
+        let attempt = ChannelAttempt::new(channel, index + 1, options.breaker_thresholds);
         match execute_channel_attempt(state, req, attempt, claims, request_id, trace_context).await
         {
             Ok(response) => {
@@ -444,26 +504,13 @@ pub(crate) async fn execute_gateway_request_with_event(
                     saw_non_rate_limit_failure = true;
                     continue;
                 }
-                if fallback_enabled {
-                    spawn_store_fallback_snapshot(
-                        state,
-                        req,
-                        claims,
-                        request_id,
-                        &response,
-                        is_encrypted_tenant,
-                    );
-                }
-                let result = classify_proxy_result(response.status, None);
-                GATEWAY_UPSTREAM_ATTEMPTS_TOTAL
-                    .with_label_values(&[mode_hint, result])
-                    .inc();
-                return Ok(ProxyExecutionOutcome {
+                return Ok(handle_live_channel_success(
+                    &ctx,
+                    channel,
+                    mode_hint,
                     response,
-                    interaction_event_id,
-                    upstream_route: last_attempted_route,
-                    from_cbpro_fallback: false,
-                });
+                    last_attempted_route,
+                ));
             }
             Err(e) => {
                 if !record_attempt_error(&e, mode_hint, channel) {
@@ -477,17 +524,64 @@ pub(crate) async fn execute_gateway_request_with_event(
             }
         }
     }
+    Ok(CandidateLoopOutcome {
+        outcome: None,
+        last_attempted_route,
+        last_channel_rate_limit,
+        saw_non_rate_limit_failure,
+    })
+}
+
+pub(crate) async fn execute_gateway_request_with_event(
+    state: &ProxyState,
+    req: &GatewayRequest,
+    claims: &MazbriClaims,
+    request_id: &str,
+    options: GatewayExecutionOptions<'_>,
+    trace_context: &TraceContext,
+) -> Result<ProxyExecutionOutcome, ProxyError> {
+    let interaction_event_id = Uuid::now_v7();
+    let match_ctx = build_route_match_ctx(claims, req);
+    let current_engine = state.route_engine.load_full();
+    let Some(candidates) = current_engine.match_route(&match_ctx) else {
+        return Err(ProxyError::NotFound(format!(
+            "No route found for product: {}",
+            req.product_id
+        )));
+    };
+    let primary_route = candidates
+        .first()
+        .map(|channel| upstream_route_from_channel(channel, 0));
+    let loop_out = run_candidate_channels(
+        CandidateLoopArgs {
+            state,
+            req,
+            claims,
+            request_id,
+            options,
+            interaction_event_id,
+            trace_context,
+        },
+        &candidates,
+    )
+    .await?;
+    if let Some(outcome) = loop_out.outcome {
+        return Ok(outcome);
+    }
     finalize_exhausted(ExhaustedContext {
         state,
         req,
         claims,
         request_id,
-        fallback_enabled,
-        is_encrypted_tenant,
+        fallback_enabled: options.fallback_enabled,
+        is_encrypted_tenant: options.is_encrypted_tenant,
+        cbpro_policy: options.cbpro_policy,
+        scope_key: options.scope_key,
+        biz_fingerprint: options.biz_fingerprint,
         interaction_event_id,
-        fallback_route: last_attempted_route.or(primary_route),
-        last_channel_rate_limit,
-        saw_non_rate_limit_failure,
+        fallback_route: loop_out.last_attempted_route.or(primary_route),
+        last_channel_rate_limit: loop_out.last_channel_rate_limit,
+        saw_non_rate_limit_failure: loop_out.saw_non_rate_limit_failure,
     })
     .await
 }
@@ -499,6 +593,9 @@ struct ExhaustedContext<'a> {
     request_id: &'a str,
     fallback_enabled: bool,
     is_encrypted_tenant: bool,
+    cbpro_policy: &'a CBProPolicyConfig,
+    scope_key: &'a str,
+    biz_fingerprint: &'a str,
     interaction_event_id: Uuid,
     fallback_route: Option<UpstreamRouteMetadata>,
     last_channel_rate_limit: Option<ChannelDenied>,
@@ -510,21 +607,27 @@ async fn finalize_exhausted(
 ) -> Result<ProxyExecutionOutcome, ProxyError> {
     let interaction_event_id = ctx.interaction_event_id;
     if ctx.fallback_enabled
-        && let Some(snapshot) = try_cbpro_fallback(
-            ctx.state,
-            ctx.req,
-            ctx.claims,
-            ctx.request_id,
-            "exhausted",
-            ctx.is_encrypted_tenant,
-        )
-        .await
+        && let Some((snapshot, pdf_object_key, cbpro_sim_delay_us)) =
+            try_cbpro_fallback(FallbackCallArgs {
+                state: ctx.state,
+                req: ctx.req,
+                claims: ctx.claims,
+                request_id: ctx.request_id,
+                failure_kind: "exhausted",
+                is_encrypted_tenant: ctx.is_encrypted_tenant,
+                policy: ctx.cbpro_policy,
+                scope_key: ctx.scope_key,
+                biz_fingerprint: ctx.biz_fingerprint,
+            })
+            .await
     {
         return Ok(ProxyExecutionOutcome {
             response: snapshot,
             interaction_event_id,
             upstream_route: ctx.fallback_route,
-            from_cbpro_fallback: true,
+            served_by: ServedBy::CbproFallback,
+            pdf_object_key,
+            cbpro_sim_delay_us,
         });
     }
     if let Some(denied) = ctx.last_channel_rate_limit

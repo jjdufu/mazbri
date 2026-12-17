@@ -224,8 +224,10 @@ fn only_three_roles_exist() {
     for rule in RULES {
         if let Access::Roles(roles) = rule.access {
             assert!(
-                roles == ADMIN || roles == BIZ,
-                "{} {} 只能使用 ADMIN 或 BIZ 角色集合",
+                roles == ADMIN
+                    || roles == BIZ
+                    || (roles == ALL_ROLES && rule.path.starts_with("/stats/calls/payload")),
+                "{} {} 只能使用 ADMIN 或 BIZ 角色集合（除静默报文库入口使用 ALL_ROLES）",
                 rule.method,
                 rule.path
             );

@@ -2,6 +2,7 @@ use super::super::analytics_handlers;
 use super::super::ops_anomalies_handlers;
 use super::super::ops_changes_handlers;
 use super::super::ops_slo_handlers;
+use super::super::payload_vault;
 use super::super::state::AppState;
 use axum::{
     Router,
@@ -77,6 +78,22 @@ fn calls_and_traces_routes() -> Router<AppState> {
         .route(
             "/stats/calls/upstream/histogram",
             get(analytics_handlers::get_upstream_call_histogram),
+        )
+        .route(
+            "/stats/calls/payload/step-up",
+            post(payload_vault::step_up_payload_vault),
+        )
+        .route(
+            "/stats/calls/payload",
+            post(payload_vault::preview_payload_vault),
+        )
+        .route(
+            "/stats/calls/payload/export-ticket",
+            post(payload_vault::create_payload_export_ticket),
+        )
+        .route(
+            "/stats/calls/payload/export",
+            post(payload_vault::export_payload_vault_zip),
         )
         .route(
             "/stats/calls/stages",

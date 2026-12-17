@@ -14,6 +14,7 @@ use mazbri_core::TrustedProxyIpExtractor;
 use mazbri_core::config::{ServiceConfig, ValidateConfig};
 pub use route_reload::RouteReloadConfig;
 use serde::Deserialize;
+use std::fmt;
 pub use tarpc::{CircuitBreakerCacheConfig, TarpcConfig};
 pub use types::{BypassWarmupConfig, ServiceEndpoint, ServicesConfig};
 
@@ -163,6 +164,179 @@ pub struct GatewayConfig {
     /// 启动期与周期性 bypass 渠道预热配置（`[bypass_warmup]`）。
     #[serde(default)]
     pub bypass_warmup: BypassWarmupConfig,
+    /// Controlled PDF download shortlink signing and concurrency configuration (`[payload_files]`).
+    #[serde(default)]
+    pub payload_files: Option<PayloadFilesConfig>,
+    /// `RustFS` S3-compatible object storage configuration (`[payload_vault]`).
+    #[serde(default)]
+    pub payload_vault: Option<mazbri_payload_vault::VaultConfig>,
+    /// Bounded Redpanda payload archive producer configuration (`[payload_archive]`).
+    #[serde(default)]
+    pub payload_archive: Option<GatewayArchiveConfig>,
+}
+
+const fn default_max_pdf_concurrency() -> usize {
+    8
+}
+const fn default_pdf_token_ttl_secs() -> u64 {
+    1_800
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayloadFilesConfig {
+    pub public_base_url: String,
+    pub file_token_secret: String,
+    #[serde(default)]
+    pub previous_file_token_secret: Option<String>,
+    #[serde(default = "default_max_pdf_concurrency")]
+    pub max_concurrent_pdf_downloads: usize,
+    #[serde(default = "default_pdf_token_ttl_secs")]
+    pub token_ttl_secs: u64,
+}
+
+impl fmt::Debug for PayloadFilesConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PayloadFilesConfig")
+            .field("public_base_url", &self.public_base_url)
+            .field("file_token_secret", &"***")
+            .field(
+                "previous_file_token_secret",
+                &self.previous_file_token_secret.as_ref().map(|_| "***"),
+            )
+            .field(
+                "max_concurrent_pdf_downloads",
+                &self.max_concurrent_pdf_downloads,
+            )
+            .field("token_ttl_secs", &self.token_ttl_secs)
+            .finish()
+    }
+}
+
+impl PayloadFilesConfig {
+    /// # Errors
+    ///
+    /// Returns an error if `public_base_url`, `file_token_secret`, concurrency, or TTL constraints fail.
+    pub fn validate(&self) -> Result<()> {
+        let parsed = reqwest::Url::parse(self.public_base_url.trim())
+            .map_err(|e| anyhow::anyhow!("payload_files.public_base_url invalid URL: {e}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            anyhow::bail!("payload_files.public_base_url must use http or https scheme");
+        }
+        if parsed.host_str().is_none_or(str::is_empty) {
+            anyhow::bail!("payload_files.public_base_url must contain a host");
+        }
+        if self.file_token_secret.len() < 32 {
+            anyhow::bail!("payload_files.file_token_secret must be at least 32 bytes");
+        }
+        if self.max_concurrent_pdf_downloads < 1 {
+            anyhow::bail!("payload_files.max_concurrent_pdf_downloads must be >= 1");
+        }
+        if !(60..=3_600).contains(&self.token_ttl_secs) {
+            anyhow::bail!("payload_files.token_ttl_secs must be between 60 and 3600");
+        }
+        Ok(())
+    }
+}
+
+fn default_archive_topic() -> String {
+    "mazbri-payload-archive".to_string()
+}
+const fn default_archive_partitions() -> i32 {
+    6
+}
+const fn default_archive_max_queue_items() -> usize {
+    4_096
+}
+const fn default_archive_max_queue_bytes() -> usize {
+    128 * 1024 * 1024
+}
+const fn default_archive_batch_max_items() -> usize {
+    64
+}
+const fn default_archive_batch_max_bytes() -> usize {
+    2 * 1024 * 1024
+}
+const fn default_archive_linger_ms() -> u64 {
+    50
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayArchiveConfig {
+    #[serde(default)]
+    pub brokers: Vec<String>,
+    #[serde(default = "default_archive_topic")]
+    pub topic: String,
+    #[serde(default = "default_archive_partitions")]
+    pub partitions: i32,
+    #[serde(default)]
+    pub sasl_mechanism: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_archive_max_queue_items")]
+    pub max_queue_items: usize,
+    #[serde(default = "default_archive_max_queue_bytes")]
+    pub max_queue_bytes: usize,
+    #[serde(default = "default_archive_batch_max_items")]
+    pub batch_max_items: usize,
+    #[serde(default = "default_archive_batch_max_bytes")]
+    pub batch_max_bytes: usize,
+    #[serde(default = "default_archive_linger_ms")]
+    pub linger_ms: u64,
+}
+
+impl fmt::Debug for GatewayArchiveConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GatewayArchiveConfig")
+            .field("brokers", &self.brokers)
+            .field("topic", &self.topic)
+            .field("partitions", &self.partitions)
+            .field("sasl_mechanism", &self.sasl_mechanism)
+            .field("username", &self.username)
+            .field("password", &"***")
+            .field("max_queue_items", &self.max_queue_items)
+            .field("max_queue_bytes", &self.max_queue_bytes)
+            .field("batch_max_items", &self.batch_max_items)
+            .field("batch_max_bytes", &self.batch_max_bytes)
+            .field("linger_ms", &self.linger_ms)
+            .finish()
+    }
+}
+
+impl GatewayArchiveConfig {
+    /// # Errors
+    ///
+    /// Returns an error if broker, topic, partition, queue, or batch bounds are invalid.
+    pub fn validate(&self) -> Result<()> {
+        if self.brokers.is_empty() {
+            anyhow::bail!("payload_archive.brokers must not be empty");
+        }
+        if self.topic.trim().is_empty() {
+            anyhow::bail!("payload_archive.topic must not be empty");
+        }
+        if self.partitions < 1 {
+            anyhow::bail!("payload_archive.partitions must be >= 1");
+        }
+        if self.max_queue_items < 1 {
+            anyhow::bail!("payload_archive.max_queue_items must be >= 1");
+        }
+        if self.max_queue_bytes < 1024 {
+            anyhow::bail!("payload_archive.max_queue_bytes must be >= 1024");
+        }
+        if self.batch_max_items < 1 {
+            anyhow::bail!("payload_archive.batch_max_items must be >= 1");
+        }
+        if self.batch_max_bytes < 1024 {
+            anyhow::bail!("payload_archive.batch_max_bytes must be >= 1024");
+        }
+        if self.linger_ms < 1 {
+            anyhow::bail!("payload_archive.linger_ms must be >= 1");
+        }
+        Ok(())
+    }
 }
 impl ServiceConfig for GatewayConfig {
     fn admin_health(&self) -> Option<mazbri_core::config::AdminHealthEndpoint<'_>> {
@@ -254,6 +428,15 @@ impl ValidateConfig for GatewayConfig {
         }
         if let Some(ref cache_db) = self.cache_database {
             validate_database_config("cache_database", cache_db)?;
+        }
+        if let Some(ref files) = self.payload_files {
+            files.validate()?;
+        }
+        if let Some(ref vault) = self.payload_vault {
+            ValidateConfig::validate(vault)?;
+        }
+        if let Some(ref archive) = self.payload_archive {
+            archive.validate()?;
         }
         Ok(())
     }
@@ -473,5 +656,52 @@ idle_refresh_interval_secs = 0
             .is_err(),
             "unknown balance_check.cache field must be rejected by deny_unknown_fields"
         );
+    }
+
+    #[test]
+    fn payload_vault_files_archive_config_redacts_secrets_and_validates() {
+        let cfg: GatewayConfig = toml::from_str(&minimal_gateway_toml(
+            r#"
+[payload_files]
+public_base_url = "https://gw.example.com"
+file_token_secret = "0123456789abcdef0123456789abcdef"
+previous_file_token_secret = "fedcba9876543210fedcba9876543210"
+max_concurrent_pdf_downloads = 8
+token_ttl_secs = 1800
+
+[payload_vault]
+endpoint = "http://rustfs.mazbri.local:19000"
+region = "us-east-1"
+bucket = "mazbri-vault"
+access_key = "ak"
+secret_key = "super-secret-s3-key"
+
+[payload_archive]
+brokers = ["redpanda.mazbri.local:9092"]
+topic = "mazbri-payload-archive"
+password = "super-secret-kafka-pw"
+"#,
+        ))
+        .expect("parse payload configs");
+        cfg.validate().expect("valid payload configs must pass");
+
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("0123456789abcdef0123456789abcdef"));
+        assert!(!dbg.contains("fedcba9876543210fedcba9876543210"));
+        assert!(!dbg.contains("super-secret-s3-key"));
+        assert!(!dbg.contains("super-secret-kafka-pw"));
+        assert!(dbg.contains("***"));
+
+        for bad in [
+            "[payload_files]\npublic_base_url = \"ftp://gw.example.com\"\nfile_token_secret = \"0123456789abcdef0123456789abcdef\"",
+            "[payload_files]\npublic_base_url = \"https://gw.example.com\"\nfile_token_secret = \"too-short\"",
+            "[payload_files]\npublic_base_url = \"https://gw.example.com\"\nfile_token_secret = \"0123456789abcdef0123456789abcdef\"\nmax_concurrent_pdf_downloads = 0",
+            "[payload_files]\npublic_base_url = \"https://gw.example.com\"\nfile_token_secret = \"0123456789abcdef0123456789abcdef\"\ntoken_ttl_secs = 59",
+            "[payload_files]\npublic_base_url = \"https://gw.example.com\"\nfile_token_secret = \"0123456789abcdef0123456789abcdef\"\ntoken_ttl_secs = 3601",
+        ] {
+            let bad_cfg: GatewayConfig =
+                toml::from_str(&minimal_gateway_toml(bad)).expect("parse bad payload_files");
+            assert!(bad_cfg.validate().is_err(), "expected error for:\n{bad}");
+        }
     }
 }

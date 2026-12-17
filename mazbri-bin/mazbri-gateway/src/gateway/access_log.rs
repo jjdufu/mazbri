@@ -8,8 +8,8 @@
 
 use mazbri_core::{
     AccessBillingFields, AccessHttpFields, AccessLogEvent, AccessNetworkFields,
-    AccessOutcomeFields, AccessRouteFields, AccessTimingFields, AccessUpstreamMetaFields,
-    OutcomeClass, TraceContext, emit_access_log, normalize_upstream_host,
+    AccessOutcomeFields, AccessPayloadFields, AccessRouteFields, AccessTimingFields,
+    AccessUpstreamMetaFields, OutcomeClass, TraceContext, emit_access_log, normalize_upstream_host,
 };
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -74,6 +74,7 @@ pub struct GatewayAccessLogSnapshot {
     pub error_stage: Cow<'static, str>,
     pub outcome: OutcomeClass,
     pub error_class: &'static str,
+    pub payload: AccessPayloadFields,
 }
 
 impl GatewayAccessLogSnapshot {
@@ -135,6 +136,7 @@ impl GatewayAccessLogSnapshot {
                 error_source: Cow::Borrowed(self.outcome.error_source.as_str()),
                 error_class: Cow::Borrowed(self.error_class),
             })
+            .payload(self.payload)
             .build();
         emit_access_log("gateway.access", &event);
     }
@@ -247,6 +249,7 @@ mod tests {
             error_stage: Cow::Borrowed(""),
             outcome: OutcomeClass::OK,
             error_class: "ok",
+            payload: AccessPayloadFields::default(),
         }
     }
 

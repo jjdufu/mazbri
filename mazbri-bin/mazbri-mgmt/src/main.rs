@@ -26,7 +26,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceBuilder;
 use tower_http::{
-    compression::CompressionLayer,
+    compression::{
+        CompressionLayer,
+        predicate::{DefaultPredicate, NotForContentType, Predicate},
+    },
     cors::{AllowOrigin, CorsLayer},
     limit::RequestBodyLimitLayer,
 };
@@ -654,6 +657,9 @@ fn init_metrics_and_audit(config: &MgmtApiConfig) -> Result<()> {
     if let Err(e) = audit::register_audit_metrics() {
         tracing::warn!("audit metrics register skipped/failed: {e}");
     }
+    if let Err(e) = mazbri_mgmt::services::payload_vault::register_payload_vault_metrics() {
+        tracing::warn!("payload vault metrics register skipped/failed: {e}");
+    }
     audit::init_trusted_proxies(&config.audit.trusted_proxies)
         .map_err(|e| anyhow::anyhow!("audit.trusted_proxies: {e}"))?;
     audit::actor_header::init_actor_signer(&config.audit)?;
@@ -735,6 +741,40 @@ fn init_billing_runtime(
     })
 }
 
+struct PayloadVaultRuntime {
+    store: Option<Arc<dyn mazbri_payload_vault::PayloadVaultStore>>,
+    keyring: Arc<mazbri_payload_vault::KeyringProvider>,
+    export_semaphore: Arc<tokio::sync::Semaphore>,
+}
+
+fn init_payload_vault_runtime(
+    config: &MgmtApiConfig,
+    cert_service: &handlers::CertServiceClientCfg,
+) -> Result<PayloadVaultRuntime> {
+    let store = config
+        .payload_vault
+        .as_ref()
+        .map(|vault_cfg| {
+            mazbri_payload_vault::S3VaultStore::new(vault_cfg.clone())
+                .map(|s| Arc::new(s) as Arc<dyn mazbri_payload_vault::PayloadVaultStore>)
+        })
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("PayloadVault 客户端初始化失败: {e}"))?;
+    let keyring = Arc::new(
+        mazbri_payload_vault::KeyringProvider::new(
+            cert_service.url.clone(),
+            cert_service.token.clone(),
+        )
+        .map_err(|e| anyhow::anyhow!("PayloadVault 密钥环初始化失败: {e}"))?,
+    );
+    mazbri_mgmt::services::root_package::register_payload_keyring(&keyring);
+    Ok(PayloadVaultRuntime {
+        store,
+        keyring,
+        export_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     mazbri_core::metrics::init_service_metrics("mazbri-mgmt");
@@ -792,6 +832,7 @@ async fn main() -> Result<()> {
     let connector_runtime = init_connector_runtime(&config);
     let bypass_probe = init_bypass_probe_client(&config)?;
     let billing_runtime = init_billing_runtime(&config, &dbs, &db, &analytics_client, &audit)?;
+    let vault_runtime = init_payload_vault_runtime(&config, &cert_service)?;
     let app_state = handlers::AppState {
         config: config.clone(),
         cert_service,
@@ -816,6 +857,9 @@ async fn main() -> Result<()> {
         connector_run_limiter,
         connector_runtime,
         bypass_probe,
+        payload_vault_store: vault_runtime.store,
+        payload_vault_keyring: vault_runtime.keyring,
+        payload_export_semaphore: vault_runtime.export_semaphore,
     };
     let app = create_router(app_state, &auth_state, audit);
     let served = serve_mgmt(app, &config).await;
@@ -934,21 +978,24 @@ fn create_router(
     auth_state: &Arc<middleware::auth::AdminAuthState>,
     audit_service: audit::AuditService,
 ) -> Router {
-    let base_middleware = ServiceBuilder::new()
-        .layer(mazbri_service::http_trace_layer())
-        .layer(axum::middleware::from_fn(
-            mazbri_service::error_handler_middleware,
-        ))
-        .layer(axum::middleware::from_fn(
-            mazbri_service::metrics_middleware,
-        ))
-        .layer(axum::middleware::from_fn(
-            mazbri_service::request_id_middleware,
-        ))
-        .layer(axum::middleware::from_fn(security_headers_middleware))
-        .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024))
-        .layer(build_mgmt_cors_layer())
-        .layer(CompressionLayer::new());
+    let base_middleware =
+        ServiceBuilder::new()
+            .layer(mazbri_service::http_trace_layer())
+            .layer(axum::middleware::from_fn(
+                mazbri_service::error_handler_middleware,
+            ))
+            .layer(axum::middleware::from_fn(
+                mazbri_service::metrics_middleware,
+            ))
+            .layer(axum::middleware::from_fn(
+                mazbri_service::request_id_middleware,
+            ))
+            .layer(axum::middleware::from_fn(security_headers_middleware))
+            .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024))
+            .layer(build_mgmt_cors_layer())
+            .layer(CompressionLayer::new().compress_when(
+                DefaultPredicate::new().and(NotForContentType::new("application/zip")),
+            ));
     let protected_api_routes = Router::new()
         .nest("/certificates", proxy::cert::create_cert_proxy_routes())
         .merge(handlers::create_routes())

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, RefreshCw } from "lucide-react";
 import { createAdmin } from "@/api/admin";
 import { fetchPasswordPolicy } from "@/api/settings";
@@ -14,6 +14,7 @@ import {
   InfoHint,
 } from "@/components/ui";
 import { useT } from "@/locales";
+import { useAuthStore } from "@/stores/auth";
 import type { AdminRole } from "@/types/api/admin";
 import type { PasswordPolicy } from "@/types/api/settings";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
@@ -25,7 +26,11 @@ import {
 } from "@/utils/password";
 import { logger } from "@/utils/sys/logger";
 import { copyWithFeedback } from "@/utils/ui/copy-feedback";
-import { showSuccessToast } from "@/utils/ui/message-guard";
+import { showInfoToast, showSuccessToast } from "@/utils/ui/message-guard";
+import {
+  canUsePayloadAccessHotzone,
+  recordHotzoneClick,
+} from "./payload-access-hotzone";
 
 const USERNAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -38,6 +43,7 @@ interface CreateFormState {
   role: AdminRole;
   force_password_reset: boolean;
   mfa_required: boolean;
+  payload_access_enabled: boolean;
 }
 
 const INITIAL_FORM: CreateFormState = {
@@ -48,6 +54,7 @@ const INITIAL_FORM: CreateFormState = {
   role: "R_VIEWER",
   force_password_reset: true,
   mfa_required: false,
+  payload_access_enabled: false,
 };
 
 export interface UserCreateModalProps {
@@ -62,6 +69,7 @@ export function UserCreateModal({
   onSuccess,
 }: UserCreateModalProps) {
   const { t } = useT();
+  const currentUserRole = useAuthStore((s) => s.info.role);
   const [form, setForm] = useState<CreateFormState>(INITIAL_FORM);
   const [errors, setErrors] = useState<
     Partial<Record<keyof CreateFormState, string>>
@@ -70,6 +78,7 @@ export function UserCreateModal({
     null,
   );
   const [submitting, setSubmitting] = useState(false);
+  const hotzoneClicksRef = useRef<number[]>([]);
 
   const loadPolicyAndGenerate = useCallback(async () => {
     try {
@@ -90,9 +99,37 @@ export function UserCreateModal({
     if (open) {
       setForm(INITIAL_FORM);
       setErrors({});
+      hotzoneClicksRef.current = [];
       void loadPolicyAndGenerate();
     }
   }, [open, loadPolicyAndGenerate]);
+
+  const handleSecretHotzoneClick = () => {
+    if (
+      !canUsePayloadAccessHotzone({
+        currentUserRole,
+        targetRole: form.role,
+        mfaRequired: form.mfa_required,
+      })
+    ) {
+      return;
+    }
+    const { triggered, nextTimestamps } = recordHotzoneClick(
+      hotzoneClicksRef.current,
+      Date.now(),
+    );
+    hotzoneClicksRef.current = nextTimestamps;
+    if (!triggered) return;
+    const nextEnabled = !form.payload_access_enabled;
+    setForm((prev) => ({ ...prev, payload_access_enabled: nextEnabled }));
+    showInfoToast(
+      t(
+        nextEnabled
+          ? "userManagement.payloadAccess.enabled"
+          : "userManagement.payloadAccess.disabled",
+      ),
+    );
+  };
 
   const handleRegenerate = async () => {
     const next = passwordPolicy
@@ -179,6 +216,13 @@ export function UserCreateModal({
           role: form.role,
           force_password_reset: form.force_password_reset,
           mfa_required: form.mfa_required,
+          ...(canUsePayloadAccessHotzone({
+            currentUserRole,
+            targetRole: form.role,
+            mfaRequired: form.mfa_required,
+          }) && form.payload_access_enabled
+            ? { payload_access_enabled: true }
+            : {}),
         },
         { showSuccessMessage: false },
       );
@@ -209,6 +253,12 @@ export function UserCreateModal({
       submitLabel={t("common.confirm")}
       cancelLabel={t("common.cancel")}
       submitting={submitting}
+      extraFooter={
+        <div
+          onClick={handleSecretHotzoneClick}
+          className="mr-auto h-7 w-12 cursor-default select-none"
+        />
+      }
       testId="user-create-modal"
     >
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -367,8 +417,18 @@ export function UserCreateModal({
             id: "create-user-mfa-required",
             label: t("userManagement.createDialog.fields.mfaRequired"),
             checked: form.mfa_required,
-            onCheckedChange: (checked) =>
-              setForm((prev) => ({ ...prev, mfa_required: checked })),
+            onCheckedChange: (checked) => {
+              if (!checked) {
+                hotzoneClicksRef.current = [];
+              }
+              setForm((prev) => ({
+                ...prev,
+                mfa_required: checked,
+                payload_access_enabled: checked
+                  ? prev.payload_access_enabled
+                  : false,
+              }));
+            },
           },
         ]}
       />

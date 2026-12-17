@@ -96,10 +96,66 @@ pub struct StoreResponse {
     #[serde(default)]
     pub error: Option<RpcError>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotLookupRequest {
+    pub scope_key: String,
+    pub product_id: String,
+    pub biz_fingerprint: String,
+    pub allow_expired_for_fallback: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SnapshotPayload {
+    None,
+    /// `<=8 KiB` inline `MZPV\x01` self-describing sealed bytes.
+    Inline {
+        #[serde(with = "serde_bytes")]
+        sealed_bytes: Vec<u8>,
+    },
+    /// `>8 KiB` or PDF report: content-addressed object key metadata only; gateway reads `RustFS` directly.
+    Vault {
+        snapshot_object_key: Option<String>,
+        pdf_object_key: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotLookupResponse {
+    pub hit: bool,
+    pub is_expired: bool,
+    pub payload: SnapshotPayload,
+    pub response_ct: String,
+    pub response_sha256: String,
+    pub upstream_at_unix_ms: i64,
+    pub expires_at_unix_ms: i64,
+    #[serde(default)]
+    pub error: Option<RpcError>,
+}
+
+/// Shared Redis hot-tier binary cache record (serialized with `bincode::DefaultOptions::new()`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CachedSnapshotRecord {
+    pub storage_tier: String,
+    #[serde(with = "serde_bytes")]
+    pub inline_body: Option<Vec<u8>>,
+    pub snapshot_object_key: Option<String>,
+    pub pdf_object_key: Option<String>,
+    pub pdf_status: String,
+    pub response_ct: String,
+    pub response_sha256: String,
+    pub upstream_at_unix_ms: i64,
+    pub expires_at_unix_ms: i64,
+}
+
 #[service]
 pub trait CBProService {
     async fn get_fallback(request: FallbackRequest) -> FallbackResponse;
     async fn store_response(request: StoreRequest) -> StoreResponse;
+    async fn get_snapshot(request: SnapshotLookupRequest) -> SnapshotLookupResponse;
     async fn health() -> HealthResponse;
 }
 
@@ -155,5 +211,73 @@ mod tests {
         let decoded: FallbackResponse = opts.deserialize(&bytes).expect("deserialize");
         assert!(decoded.available);
         assert_eq!(decoded.data.unwrap()["status"], 200);
+    }
+
+    #[test]
+    fn snapshot_rpc_and_cached_record_roundtrip_through_bincode() {
+        let opts = bincode::DefaultOptions::new();
+
+        let req = SnapshotLookupRequest {
+            scope_key: "__shared__".into(),
+            product_id: "8000000001".into(),
+            biz_fingerprint: "abcd".into(),
+            allow_expired_for_fallback: true,
+        };
+        let req_bytes = opts.serialize(&req).expect("serialize req");
+        let req_dec: SnapshotLookupRequest = opts.deserialize(&req_bytes).expect("deserialize req");
+        assert_eq!(req_dec, req);
+
+        for payload in [
+            SnapshotPayload::None,
+            SnapshotPayload::Inline {
+                sealed_bytes: b"MZPV\x01\x01\x02v1ciphertext".to_vec(),
+            },
+            SnapshotPayload::Vault {
+                snapshot_object_key: Some("v1/snapshots/__shared__/8000000001/fp/sha.mzpv".into()),
+                pdf_object_key: Some("v1/reports/__shared__/8000000001/fp/pdf.mzpv".into()),
+            },
+        ] {
+            let resp = SnapshotLookupResponse {
+                hit: !matches!(payload, SnapshotPayload::None),
+                is_expired: false,
+                payload: payload.clone(),
+                response_ct: "application/json".into(),
+                response_sha256: "deadbeef".into(),
+                upstream_at_unix_ms: 1_767_225_600_000,
+                expires_at_unix_ms: 1_767_226_200_000,
+                error: None,
+            };
+            let bytes = opts.serialize(&resp).expect("serialize resp");
+            let dec: SnapshotLookupResponse = opts.deserialize(&bytes).expect("deserialize resp");
+            assert_eq!(dec.hit, resp.hit);
+            assert_eq!(dec.is_expired, resp.is_expired);
+            assert_eq!(dec.payload, payload);
+            assert_eq!(dec.response_ct, resp.response_ct);
+            assert_eq!(dec.response_sha256, resp.response_sha256);
+            assert_eq!(dec.upstream_at_unix_ms, resp.upstream_at_unix_ms);
+            assert_eq!(dec.expires_at_unix_ms, resp.expires_at_unix_ms);
+            assert!(dec.error.is_none());
+        }
+
+        for inline_body in [Some(vec![1, 2, 3, 4]), None] {
+            let rec = CachedSnapshotRecord {
+                storage_tier: if inline_body.is_some() {
+                    "inline".into()
+                } else {
+                    "vault".into()
+                },
+                inline_body,
+                snapshot_object_key: Some("v1/snapshots/a/b/c/d.mzpv".into()),
+                pdf_object_key: None,
+                pdf_status: "none".into(),
+                response_ct: "application/json".into(),
+                response_sha256: "sha".into(),
+                upstream_at_unix_ms: 100,
+                expires_at_unix_ms: 200,
+            };
+            let bytes = opts.serialize(&rec).expect("serialize rec");
+            let dec: CachedSnapshotRecord = opts.deserialize(&bytes).expect("deserialize rec");
+            assert_eq!(dec, rec);
+        }
     }
 }

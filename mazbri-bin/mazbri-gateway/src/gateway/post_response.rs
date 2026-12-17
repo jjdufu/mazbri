@@ -3,7 +3,7 @@ use super::serializer::{proxy_body_encoding, proxy_body_to_json_value};
 use crate::router::AppState;
 use axum::http::HeaderMap;
 use mazbri_billing::BillingService;
-use mazbri_billing::{BillingCalculator, RateConfig, UsageOutboxEvent};
+use mazbri_billing::{BillingCalculator, RateConfig, ServedBy, UsageOutboxEvent};
 use mazbri_callback::repository;
 use mazbri_core::TraceContext;
 use mazbri_core::num::SaturatingFrom;
@@ -231,20 +231,36 @@ pub(crate) struct UsageChargeContext<'a> {
     pub(crate) service_total_ms: i32,
     pub(crate) interaction_event_id: Uuid,
     pub(crate) idempotency_epoch_id: Option<Uuid>,
-    pub(crate) from_cbpro_fallback: bool,
+    pub(crate) served_by: ServedBy,
+    pub(crate) upstream_route: Option<&'a UpstreamRouteMetadata>,
+}
+
+fn parse_non_negative_cost_decimal(raw: Option<&str>) -> Decimal {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Decimal::ZERO;
+    };
+    Decimal::from_str_exact(text)
+        .ok()
+        .filter(|d| !d.is_sign_negative())
+        .unwrap_or(Decimal::ZERO)
 }
 
 /// Builds the usage event for a completed request. Returns `(event, billable)`:
 /// - `event_id` binds to the per-acquisition `idempotency_epoch_id` (when present) or `interaction_event_id`,
 ///   guaranteeing tenant + epoch uniqueness while still deduplicating outbox/Redpanda transport retries.
-/// - Only `200..=299` responses NOT served from `from_cbpro_fallback` are billable.
+/// - Only `200..=299` responses NOT served from `ServedBy::CbproFallback` are billable.
 pub(crate) fn build_usage_event(
     ctx: &UsageChargeContext<'_>,
 ) -> Result<(UsageOutboxEvent, bool), String> {
     let billing_code = billing_code_for_status(ctx.status);
-    let billable = billing_code.default_billable() && !ctx.from_cbpro_fallback;
+    let billable = billing_code.default_billable() && ctx.served_by != ServedBy::CbproFallback;
     let calculator = build_billing_calculator(ctx.product_detail)?;
     let calc_result = calculator.calculate_call();
+    let saved_upstream_cost = if billable && ctx.served_by.is_cbpro_direct() {
+        parse_non_negative_cost_decimal(ctx.upstream_route.map(|r| r.cost_price.as_ref()))
+    } else {
+        Decimal::ZERO
+    };
     let event_id = ctx.idempotency_epoch_id.unwrap_or(ctx.interaction_event_id);
     let event = UsageOutboxEvent {
         event_id,
@@ -262,6 +278,8 @@ pub(crate) fn build_usage_event(
         billing_code: Some(i16::saturating_from(billing_code.0)),
         trace_parent: mazbri_core::trace_propagation::current_span_context()
             .map(|span_context| mazbri_core::trace_spans::traceparent_of(&span_context)),
+        served_by: ctx.served_by,
+        saved_upstream_cost,
     };
     Ok((event, billable))
 }
@@ -756,6 +774,19 @@ mod charge_retry_tests {
             updated_at: now,
         };
 
+        let route = super::UpstreamRouteMetadata {
+            supplier_id: Uuid::new_v4().to_string().into(),
+            supplier_code: "SUP1".into(),
+            channel_id: Uuid::new_v4().to_string().into(),
+            channel_code: "CH1".into(),
+            upstream_url: "https://upstream.example.com".into(),
+            route_template: "/v1".into(),
+            attempt_order: 0,
+            upstream_mode: "http_json".into(),
+            contract_id: "".into(),
+            cost_price: "0.025000".into(),
+        };
+
         let (live_event, live_billable) = build_usage_event(&UsageChargeContext {
             request_id: &Uuid::now_v7().to_string(),
             tenant_id: Uuid::new_v4(),
@@ -767,30 +798,14 @@ mod charge_retry_tests {
             service_total_ms: 15,
             interaction_event_id: interaction_id,
             idempotency_epoch_id: Some(epoch_id),
-            from_cbpro_fallback: false,
+            served_by: super::ServedBy::Upstream,
+            upstream_route: Some(&route),
         })
         .expect("valid unit price");
         assert!(live_billable);
         assert_eq!(live_event.event_id, epoch_id);
-
-        let (_, fallback_billable) = build_usage_event(&UsageChargeContext {
-            request_id: &Uuid::now_v7().to_string(),
-            tenant_id: Uuid::new_v4(),
-            product_detail: Some(&product_detail),
-            req: &req,
-            request_size: 128,
-            status: 200,
-            response_bytes: 256,
-            service_total_ms: 15,
-            interaction_event_id: interaction_id,
-            idempotency_epoch_id: None,
-            from_cbpro_fallback: true,
-        })
-        .expect("valid unit price");
-        assert!(
-            !fallback_billable,
-            "CBPro fallback responses must never be billed as live upstream calls"
-        );
+        assert_eq!(live_event.served_by, super::ServedBy::Upstream);
+        assert_eq!(live_event.saved_upstream_cost, super::Decimal::ZERO);
 
         let mut bad_detail = product_detail;
         bad_detail.unit_price = "not-a-decimal".to_string();
@@ -798,6 +813,75 @@ mod charge_retry_tests {
             super::build_billing_calculator(Some(&bad_detail)).is_err(),
             "corrupt unit_price must fail explicitly instead of defaulting to 0.001"
         );
+    }
+
+    #[test]
+    fn usage_event_attributes_all_served_by_modes_correctly() {
+        let req: GatewayRequest =
+            serde_json::from_str(r#"{"product_id":"8000000001","path":"/v1","method":"POST"}"#)
+                .unwrap();
+        let now = chrono::Utc::now();
+        let product_detail = mazbri_product::model::TenantProductDetail {
+            id: Uuid::now_v7(),
+            product_id: Uuid::now_v7(),
+            product_code: "8000000001".to_string(),
+            product_name: "Test Product".to_string(),
+            description: None,
+            timeout_secs: 30,
+            enabled: true,
+            cb_pro_enabled: true,
+            cb_failure_threshold: 5,
+            cb_success_threshold: 2,
+            cb_cooldown_secs: 60,
+            unit_price: "0.05".to_string(),
+            currency: "CNY".to_string(),
+            cb_pro_fallback: false,
+            config: mazbri_product::model::TenantProductConfig::default(),
+            created_at: now,
+            updated_at: now,
+        };
+        let route = super::UpstreamRouteMetadata {
+            supplier_id: Uuid::new_v4().to_string().into(),
+            supplier_code: "SUP1".into(),
+            channel_id: Uuid::new_v4().to_string().into(),
+            channel_code: "CH1".into(),
+            upstream_url: "https://upstream.example.com".into(),
+            route_template: "/v1".into(),
+            attempt_order: 0,
+            upstream_mode: "http_json".into(),
+            contract_id: "".into(),
+            cost_price: "0.025000".into(),
+        };
+        let cases = [
+            (super::ServedBy::Upstream, true, "0"),
+            (super::ServedBy::ResponseCache, true, "0"),
+            (super::ServedBy::CbproInline, true, "0.025000"),
+            (super::ServedBy::CbproVault, true, "0.025000"),
+            (super::ServedBy::CbproFallback, false, "0"),
+        ];
+        for (served_by, expect_billable, expect_saved) in cases {
+            let (ev, billable) = build_usage_event(&UsageChargeContext {
+                request_id: &Uuid::now_v7().to_string(),
+                tenant_id: Uuid::new_v4(),
+                product_detail: Some(&product_detail),
+                req: &req,
+                request_size: 128,
+                status: 200,
+                response_bytes: 256,
+                service_total_ms: 15,
+                interaction_event_id: Uuid::now_v7(),
+                idempotency_epoch_id: None,
+                served_by,
+                upstream_route: Some(&route),
+            })
+            .expect("valid unit price");
+            assert_eq!(billable, expect_billable, "served_by={served_by:?}");
+            assert_eq!(ev.served_by, served_by);
+            assert_eq!(
+                ev.saved_upstream_cost,
+                super::Decimal::from_str_exact(expect_saved).unwrap()
+            );
+        }
     }
 
     #[tokio::test]

@@ -1,8 +1,10 @@
 use anyhow::Result;
+use bincode::Options;
 use chrono::{DateTime, TimeZone, Utc};
 use mazbri_core::num::SaturatingFrom;
-use mazbri_rpc::RuntimeDecision;
-use sqlx::{PgPool, Row};
+use mazbri_core::redis::RedisClient;
+use mazbri_rpc::{CachedSnapshotRecord, RuntimeDecision};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -385,9 +387,193 @@ impl CbProExtRepository {
     }
 }
 
+/// Fencing check run inside the batch transaction: the lock for `key` is still granted to
+/// the holder session `pid` (bigint advisory key = `classid:high32`, `objid:low32`, `objsubid 1`).
+pub(crate) const LOCK_FENCE_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' \
+     AND granted AND pid = $1 AND objsubid = 1 \
+     AND classid::bigint = ($2 >> 32) AND objid::bigint = ($2 & 4294967295))";
+
+pub(crate) const UPSERT_PAYLOAD_SNAPSHOT_SQL: &str = r"
+INSERT INTO mazbri_cbpro.payload_snapshots (
+    scope_key, product_id, biz_fingerprint,
+    storage_tier, inline_body, snapshot_object_key,
+    pdf_status, pdf_source_url, pdf_object_key,
+    pdf_retry_count, pdf_next_retry_at,
+    response_ct, response_sha256, request_id,
+    upstream_at, expires_at, updated_at
+)
+VALUES (
+    $1, $2, $3,
+    $4, $5, $6,
+    $7, $8, NULL,
+    0, NULL,
+    $9, $10, $11,
+    $12, $13, NOW()
+)
+ON CONFLICT (scope_key, product_id, biz_fingerprint) DO UPDATE SET
+    storage_tier = EXCLUDED.storage_tier,
+    inline_body = EXCLUDED.inline_body,
+    snapshot_object_key = EXCLUDED.snapshot_object_key,
+    pdf_status = EXCLUDED.pdf_status,
+    pdf_source_url = EXCLUDED.pdf_source_url,
+    pdf_object_key = NULL,
+    pdf_retry_count = 0,
+    pdf_next_retry_at = NULL,
+    response_ct = EXCLUDED.response_ct,
+    response_sha256 = EXCLUDED.response_sha256,
+    request_id = EXCLUDED.request_id,
+    upstream_at = EXCLUDED.upstream_at,
+    expires_at = CASE
+        WHEN mazbri_cbpro.payload_snapshots.scope_key = '__shared__'
+        THEN GREATEST(mazbri_cbpro.payload_snapshots.expires_at, EXCLUDED.expires_at)
+        ELSE EXCLUDED.expires_at
+    END,
+    updated_at = NOW()
+WHERE mazbri_cbpro.payload_snapshots.upstream_at <= EXCLUDED.upstream_at
+RETURNING
+    storage_tier, inline_body, snapshot_object_key, pdf_object_key,
+    pdf_status, response_ct, response_sha256, upstream_at, expires_at
+";
+
+#[derive(Debug, Clone)]
+pub struct SnapshotUpsertParams {
+    pub scope_key: String,
+    pub product_id: String,
+    pub biz_fingerprint: String,
+    pub storage_tier: String,
+    pub inline_body: Option<Vec<u8>>,
+    pub snapshot_object_key: Option<String>,
+    pub pdf_status: String,
+    pub pdf_source_url: Option<String>,
+    pub response_ct: String,
+    pub response_sha256: String,
+    pub request_id: String,
+    pub upstream_at_unix_ms: i64,
+    pub expires_at_unix_ms: i64,
+}
+
+#[must_use]
+pub fn cached_record_from_row(row: &sqlx::postgres::PgRow) -> CachedSnapshotRecord {
+    CachedSnapshotRecord {
+        storage_tier: row.get("storage_tier"),
+        inline_body: row.get("inline_body"),
+        snapshot_object_key: row.get("snapshot_object_key"),
+        pdf_object_key: row.get("pdf_object_key"),
+        pdf_status: row.get("pdf_status"),
+        response_ct: row.get("response_ct"),
+        response_sha256: row.get("response_sha256"),
+        upstream_at_unix_ms: row
+            .get::<DateTime<Utc>, _>("upstream_at")
+            .timestamp_millis(),
+        expires_at_unix_ms: row.get::<DateTime<Utc>, _>("expires_at").timestamp_millis(),
+    }
+}
+
+/// Computes the `Redis` hot-cache TTL in seconds, capping at `hot_cache_max_ttl_secs`.
+#[must_use]
+pub fn compute_snapshot_redis_ttl_secs(
+    expires_at_unix_ms: i64,
+    now_unix_ms: i64,
+    fallback_grace_secs: u64,
+    hot_cache_max_ttl_secs: u64,
+) -> Option<usize> {
+    let cap = hot_cache_max_ttl_secs.max(1);
+    let grace_ms = i64::try_from(fallback_grace_secs)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(1_000);
+    let grace_deadline_ms = expires_at_unix_ms.saturating_add(grace_ms);
+    if now_unix_ms > grace_deadline_ms {
+        return None;
+    }
+    let ttl_secs_u64 = if now_unix_ms <= expires_at_unix_ms {
+        let remaining_secs = ((expires_at_unix_ms - now_unix_ms) / 1_000).max(1);
+        u64::saturating_from(remaining_secs)
+            .saturating_add(fallback_grace_secs)
+            .min(cap)
+    } else {
+        let grace_remaining_secs = ((grace_deadline_ms - now_unix_ms) / 1_000).max(1);
+        u64::saturating_from(grace_remaining_secs).min(cap)
+    };
+    Some(usize::saturating_from(ttl_secs_u64.max(1)))
+}
+
+/// Writes `record` to `Redis` using `bincode::DefaultOptions::new()` and capped TTL.
+///
+/// # Errors
+///
+/// Returns an error if serialization or `Redis` write fails.
+pub async fn write_snapshot_to_redis(
+    redis: &RedisClient,
+    scope_key: &str,
+    product_id: &str,
+    biz_fingerprint: &str,
+    record: &CachedSnapshotRecord,
+    fallback_grace_secs: u64,
+    hot_cache_max_ttl_secs: u64,
+) -> Result<()> {
+    let now_unix_ms = Utc::now().timestamp_millis();
+    let Some(ttl_secs) = compute_snapshot_redis_ttl_secs(
+        record.expires_at_unix_ms,
+        now_unix_ms,
+        fallback_grace_secs,
+        hot_cache_max_ttl_secs,
+    ) else {
+        return Ok(());
+    };
+    let key = redis.cbpro_snapshot_key(scope_key, product_id, biz_fingerprint);
+    let payload = bincode::DefaultOptions::new().serialize(record)?;
+    redis
+        .set_ex_bytes(&key, &payload, ttl_secs)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    Ok(())
+}
+
+/// Executes an out-of-order protected snapshot `UPSERT` within an open `PostgreSQL` transaction.
+///
+/// # Errors
+///
+/// Returns an error if timestamp conversion or `PostgreSQL` query execution fails.
+pub async fn upsert_payload_snapshot_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    params: &SnapshotUpsertParams,
+) -> Result<Option<CachedSnapshotRecord>> {
+    let upstream_at = Utc
+        .timestamp_millis_opt(params.upstream_at_unix_ms)
+        .single()
+        .ok_or_else(|| {
+            anyhow::anyhow!("invalid upstream_at_unix_ms {}", params.upstream_at_unix_ms)
+        })?;
+    let expires_at = Utc
+        .timestamp_millis_opt(params.expires_at_unix_ms)
+        .single()
+        .ok_or_else(|| {
+            anyhow::anyhow!("invalid expires_at_unix_ms {}", params.expires_at_unix_ms)
+        })?;
+
+    let row = sqlx::query(UPSERT_PAYLOAD_SNAPSHOT_SQL)
+        .bind(&params.scope_key)
+        .bind(&params.product_id)
+        .bind(&params.biz_fingerprint)
+        .bind(&params.storage_tier)
+        .bind(params.inline_body.as_deref())
+        .bind(params.snapshot_object_key.as_deref())
+        .bind(&params.pdf_status)
+        .bind(params.pdf_source_url.as_deref())
+        .bind(&params.response_ct)
+        .bind(&params.response_sha256)
+        .bind(&params.request_id)
+        .bind(upstream_at)
+        .bind(expires_at)
+        .fetch_optional(&mut **tx)
+        .await?;
+
+    Ok(row.as_ref().map(cached_record_from_row))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::BATCH_UPSERT_RUNTIME_DECISIONS_SQL;
+    use super::{BATCH_UPSERT_RUNTIME_DECISIONS_SQL, LOCK_FENCE_SQL, UPSERT_PAYLOAD_SNAPSHOT_SQL};
 
     #[test]
     fn batch_upsert_sql_accumulates_hit_count_and_preserves_timestamps() {
@@ -405,5 +591,20 @@ mod tests {
             BATCH_UPSERT_RUNTIME_DECISIONS_SQL
                 .contains("GREATEST(mazbri_cbpro.runtime_decisions.last_validated_at")
         );
+    }
+
+    #[test]
+    fn snapshot_upsert_sql_guards_upstream_at_and_shared_expires_at() {
+        assert!(
+            UPSERT_PAYLOAD_SNAPSHOT_SQL.contains(
+                "WHERE mazbri_cbpro.payload_snapshots.upstream_at <= EXCLUDED.upstream_at"
+            )
+        );
+        assert!(UPSERT_PAYLOAD_SNAPSHOT_SQL.contains("RETURNING"));
+        assert!(
+            UPSERT_PAYLOAD_SNAPSHOT_SQL
+                .contains("WHEN mazbri_cbpro.payload_snapshots.scope_key = '__shared__'")
+        );
+        assert!(LOCK_FENCE_SQL.contains("objsubid = 1") && LOCK_FENCE_SQL.contains("($2 >> 32)"));
     }
 }

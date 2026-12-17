@@ -584,14 +584,14 @@ const FALLBACK_OUTBOX_UPSERT_SQL: &str = r"INSERT INTO usage_outbox (
     api_endpoint, http_method, response_status, request_size,
     response_size, billing_service_duration_ms, unit_price,
     billable_units, billable_amount, billing_code, trace_parent,
-    error_message
+    error_message, served_by, saved_upstream_cost
 )
 SELECT * FROM UNNEST(
     $1::uuid[], $2::varchar[], $3::uuid[], $4::uuid[], $5::varchar[],
     $6::varchar[], $7::varchar[], $8::int4[], $9::bigint[],
     $10::bigint[], $11::int4[], $12::numeric[],
     $13::bigint[], $14::numeric[], $15::int2[], $16::varchar[],
-    $17::text[]
+    $17::text[], $18::varchar[], $19::numeric[]
 )
 ON CONFLICT (event_id) DO UPDATE SET
     status = 'pending',
@@ -606,23 +606,25 @@ const DEAD_LETTER_REJECTED_OUTBOX_UPSERT_SQL: &str = r"INSERT INTO usage_outbox 
     api_endpoint, http_method, response_status, request_size,
     response_size, billing_service_duration_ms, unit_price,
     billable_units, billable_amount, billing_code, trace_parent,
-    status, error_message
+    status, error_message, served_by, saved_upstream_cost
 )
 SELECT u.event_id, u.request_id, u.tenant_id, NULL::uuid, u.product_id,
        u.api_endpoint, u.http_method, u.response_status, u.request_size,
        u.response_size, u.billing_service_duration_ms, u.unit_price,
        u.billable_units, u.billable_amount, u.billing_code, u.trace_parent,
-       'dead_letter', u.error_message
+       'dead_letter', u.error_message, u.served_by, u.saved_upstream_cost
 FROM UNNEST(
     $1::uuid[], $2::varchar[], $3::uuid[], $4::varchar[],
     $5::varchar[], $6::varchar[], $7::int4[], $8::bigint[],
     $9::bigint[], $10::int4[], $11::numeric[], $12::bigint[],
-    $13::numeric[], $14::int2[], $15::varchar[], $16::text[]
+    $13::numeric[], $14::int2[], $15::varchar[], $16::text[],
+    $17::varchar[], $18::numeric[]
 ) AS u(
     event_id, request_id, tenant_id, product_id,
     api_endpoint, http_method, response_status, request_size,
     response_size, billing_service_duration_ms, unit_price, billable_units,
-    billable_amount, billing_code, trace_parent, error_message
+    billable_amount, billing_code, trace_parent, error_message,
+    served_by, saved_upstream_cost
 )
 ON CONFLICT (event_id) DO UPDATE SET
     status = 'dead_letter',
@@ -1057,6 +1059,10 @@ fn decode_direct_charge_items(
             error!(partition, offset = r.offset, event_id = %event.event_id, "negative billable_amount skipped");
             continue;
         }
+        if event.saved_upstream_cost < rust_decimal::Decimal::ZERO {
+            error!(partition, offset = r.offset, event_id = %event.event_id, "negative saved_upstream_cost skipped");
+            continue;
+        }
         let Ok(units) = i64::try_from(event.billing_result.units) else {
             error!(partition, offset = r.offset, event_id = %event.event_id, "billing units overflow skipped");
             continue;
@@ -1078,6 +1084,8 @@ fn decode_direct_charge_items(
             billing_code: event.billing_code,
             trace_parent: event.trace_parent,
             fallback_enqueued_at: r.record.timestamp,
+            served_by: event.served_by,
+            saved_upstream_cost: event.saved_upstream_cost,
         });
     }
     items
@@ -1108,6 +1116,8 @@ async fn insert_fallback_outbox_in_tx(
     let mut billing_codes = Vec::with_capacity(n);
     let mut trace_parents = Vec::with_capacity(n);
     let mut error_messages = Vec::with_capacity(n);
+    let mut served_bys = Vec::with_capacity(n);
+    let mut saved_upstream_costs = Vec::with_capacity(n);
 
     for fb in fallbacks {
         event_ids.push(fb.item.event_id);
@@ -1127,6 +1137,8 @@ async fn insert_fallback_outbox_in_tx(
         billing_codes.push(fb.item.billing_code);
         trace_parents.push(fb.item.trace_parent.as_deref());
         error_messages.push(fb.reason.error_message());
+        served_bys.push(fb.item.served_by.as_str());
+        saved_upstream_costs.push(fb.item.saved_upstream_cost);
     }
 
     sqlx::query(FALLBACK_OUTBOX_UPSERT_SQL)
@@ -1147,6 +1159,8 @@ async fn insert_fallback_outbox_in_tx(
         .bind(&billing_codes)
         .bind(&trace_parents)
         .bind(&error_messages)
+        .bind(&served_bys)
+        .bind(&saved_upstream_costs)
         .execute(&mut **tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -1177,6 +1191,8 @@ async fn insert_rejected_dead_letter_outbox_in_tx(
     let mut billing_codes = Vec::with_capacity(n);
     let mut trace_parents = Vec::with_capacity(n);
     let mut error_messages = Vec::with_capacity(n);
+    let mut served_bys = Vec::with_capacity(n);
+    let mut saved_upstream_costs = Vec::with_capacity(n);
 
     for rej in rejected {
         event_ids.push(rej.item.event_id);
@@ -1195,6 +1211,8 @@ async fn insert_rejected_dead_letter_outbox_in_tx(
         billing_codes.push(rej.item.billing_code);
         trace_parents.push(rej.item.trace_parent.as_deref());
         error_messages.push(rej.formatted_error());
+        served_bys.push(rej.item.served_by.as_str());
+        saved_upstream_costs.push(rej.item.saved_upstream_cost);
     }
 
     sqlx::query(DEAD_LETTER_REJECTED_OUTBOX_UPSERT_SQL)
@@ -1214,6 +1232,8 @@ async fn insert_rejected_dead_letter_outbox_in_tx(
         .bind(&billing_codes)
         .bind(&trace_parents)
         .bind(&error_messages)
+        .bind(&served_bys)
+        .bind(&saved_upstream_costs)
         .execute(&mut **tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -1469,6 +1489,48 @@ mod tests {
             },
             billing_code: Some(0),
             trace_parent: None,
+            served_by: crate::service::ServedBy::Upstream,
+            saved_upstream_cost: rust_decimal::Decimal::ZERO,
         }
+    }
+
+    #[test]
+    fn decode_direct_charge_items_preserves_served_by_and_rejects_negative_saved_cost() {
+        let mut ev = sample_event();
+        ev.served_by = crate::service::ServedBy::CbproInline;
+        ev.saved_upstream_cost = rust_decimal::Decimal::new(25, 3);
+
+        let mut bad_ev = sample_event();
+        bad_ev.saved_upstream_cost = rust_decimal::Decimal::new(-1, 3);
+
+        // Legacy payload missing served_by / saved_upstream_cost defaults cleanly.
+        let mut legacy_json = serde_json::to_value(sample_event()).expect("json");
+        let obj = legacy_json.as_object_mut().expect("obj");
+        obj.remove("served_by");
+        obj.remove("saved_upstream_cost");
+
+        let mk_rec = |offset: i64, bytes: Vec<u8>| rskafka::record::RecordAndOffset {
+            record: Record {
+                key: None,
+                value: Some(bytes),
+                headers: BTreeMap::new(),
+                timestamp: Utc::now(),
+            },
+            offset,
+        };
+        let records = vec![
+            mk_rec(1, serde_json::to_vec(&ev).expect("json")),
+            mk_rec(2, serde_json::to_vec(&bad_ev).expect("json")),
+            mk_rec(3, serde_json::to_vec(&legacy_json).expect("json")),
+        ];
+        let items = decode_direct_charge_items(0, &records);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].served_by, crate::service::ServedBy::CbproInline);
+        assert_eq!(
+            items[0].saved_upstream_cost,
+            rust_decimal::Decimal::new(25, 3)
+        );
+        assert_eq!(items[1].served_by, crate::service::ServedBy::Upstream);
+        assert_eq!(items[1].saved_upstream_cost, rust_decimal::Decimal::ZERO);
     }
 }

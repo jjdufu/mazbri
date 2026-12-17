@@ -161,5 +161,14 @@ pub fn assert_ia_audit_matrix_groups() {
     assert_access_eq("PUT", "/settings/password-policy", Access::Roles(ADMIN));
     assert_access_eq("GET", "/settings/mfa", Access::AnyRole);
     assert_prefix_access("/stats/traces/", Access::Roles(ADMIN), &[]);
-    assert_prefix_access("/stats/calls/", Access::AnyRole, &[]);
+    assert_prefix_access(
+        "/stats/calls/",
+        Access::AnyRole,
+        &[
+            "/stats/calls/payload/step-up",
+            "/stats/calls/payload",
+            "/stats/calls/payload/export-ticket",
+            "/stats/calls/payload/export",
+        ],
+    );
 }

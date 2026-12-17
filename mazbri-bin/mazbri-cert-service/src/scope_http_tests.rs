@@ -261,6 +261,8 @@ async fn enforce_matrix_covers_keyring_and_revoked_serials() {
     let gateway = token("mazbri-gateway");
     let bypass = token("mazbri-bypass");
     let auth = token("mazbri-auth");
+    let cbpro_ext = token("mazbri-cbpro-ext");
+    let cbpro = token("mazbri-cbpro");
     let wait = token("mazbri-wait-deps");
     let cases = [
         (
@@ -286,6 +288,18 @@ async fn enforce_matrix_covers_keyring_and_revoked_serials() {
             "/authorizations/root/materials/keyring",
             auth.as_str(),
             false,
+        ),
+        (
+            "GET",
+            "/authorizations/root/materials/keyring",
+            cbpro_ext.as_str(),
+            false,
+        ),
+        (
+            "GET",
+            "/authorizations/root/materials/keyring",
+            cbpro.as_str(),
+            true,
         ),
         (
             "GET",

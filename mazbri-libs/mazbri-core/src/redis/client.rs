@@ -3,8 +3,8 @@ use crate::redis::config::RedisConfig;
 use crate::redis::error::{RedisError, Result};
 use crate::redis::keys::{
     billing_balance_invalidation_channel, billing_balance_key, cache_l1_invalidation_channel,
-    fallback_key, nonce_bucket_key, permission_key, rate_limit_key, sha256_hex,
-    tenant_idempotency_key,
+    cbpro_singleflight_key, cbpro_snapshot_key, fallback_key, nonce_bucket_key, permission_key,
+    rate_limit_key, sha256_hex, tenant_idempotency_key,
 };
 use futures::StreamExt;
 use parking_lot::{Mutex, RwLock};
@@ -510,7 +510,7 @@ where
 fn redis_metric_op(op: &'static str) -> &'static str {
     match op {
         "GET" | "MGET" | "EXISTS" | "TTL" | "PTTL" | "MEMORY USAGE" | "DBSIZE" | "SCAN" => "get",
-        "SET EX" | "SET NX EX" | "DEL" | "PUBLISH" => "set",
+        "SET EX" | "SET NX EX" | "DEL" | "PUBLISH" | "GETDEL" => "set",
         "PING" => "ping",
         "MEMORY USAGES" | "EVALSHA PIPELINE" => "pipeline",
         _ => "execute",
@@ -1066,6 +1066,26 @@ impl RedisClient {
     }
 
     #[must_use]
+    pub fn cbpro_snapshot_key(
+        &self,
+        scope_key: &str,
+        product_id: &str,
+        biz_fingerprint: &str,
+    ) -> String {
+        cbpro_snapshot_key(&self.key_prefix, scope_key, product_id, biz_fingerprint)
+    }
+
+    #[must_use]
+    pub fn cbpro_singleflight_key(
+        &self,
+        scope_key: &str,
+        product_id: &str,
+        biz_fingerprint: &str,
+    ) -> String {
+        cbpro_singleflight_key(&self.key_prefix, scope_key, product_id, biz_fingerprint)
+    }
+
+    #[must_use]
     pub fn tenant_idempotency_key(
         &self,
         tenant_id: Uuid,
@@ -1208,6 +1228,18 @@ impl RedisClient {
     pub async fn get_bytes(&self, key: &str) -> Result<Option<Vec<u8>>> {
         self.run_idempotent("GET", |mut conn| async move { conn.get(key).await })
             .await
+    }
+
+    /// Atomically fetches and deletes `key` (`GETDEL`, Redis >= 6.2) without auto-retry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if connection acquisition, execution, or timeout fails.
+    pub async fn get_del_bytes(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        self.run_once("GETDEL", |mut conn| async move {
+            redis::cmd("GETDEL").arg(key).query_async(&mut conn).await
+        })
+        .await
     }
 
     /// # Errors
@@ -3009,5 +3041,93 @@ mod tests {
                 "non-replacing slot {idx} must receive keepalive PING"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn get_del_bytes_executes_once_and_never_retries_on_disconnect() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let getdel_count = Arc::new(AtomicUsize::new(0));
+        let srv_count = Arc::clone(&getdel_count);
+        let store: Arc<parking_lot::Mutex<Option<Vec<u8>>>> =
+            Arc::new(parking_lot::Mutex::new(Some(b"ticket-secret".to_vec())));
+        let srv_store = Arc::clone(&store);
+
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                let cnt = Arc::clone(&srv_count);
+                let st = Arc::clone(&srv_store);
+                tokio::spawn(async move {
+                    let (rd, mut wr) = sock.into_split();
+                    let mut reader = tokio::io::BufReader::new(rd);
+                    while let Some(args) = read_resp_command(&mut reader).await {
+                        let cmd = args.first().map_or("", String::as_str);
+                        if cmd.eq_ignore_ascii_case("GETDEL") {
+                            let call_num = cnt.fetch_add(1, Ordering::SeqCst);
+                            if call_num == 2 {
+                                // Drop connection on 3rd GETDEL to verify run_once never retries.
+                                return;
+                            }
+                            let val = st.lock().take();
+                            if let Some(bytes) = val {
+                                let hdr = format!("${}\r\n", bytes.len());
+                                let _ = wr.write_all(hdr.as_bytes()).await;
+                                let _ = wr.write_all(&bytes).await;
+                                let _ = wr.write_all(b"\r\n").await;
+                            } else {
+                                let _ = wr.write_all(b"$-1\r\n").await;
+                            }
+                        } else if cmd.eq_ignore_ascii_case("HELLO") {
+                            let _ = wr
+                                .write_all(b"-NOPROTO unsupported protocol version\r\n")
+                                .await;
+                        } else {
+                            let _ = wr.write_all(b"+OK\r\n").await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let cfg = RedisConfig {
+            url: format!("redis://{addr}/0"),
+            key_prefix: "mztest".to_string(),
+            pool_max_size: 2,
+            connect_timeout_ms: 500,
+            command_timeout_ms: 200,
+            ..RedisConfig::default()
+        };
+        let client = RedisClient::connect_with_config(&cfg)
+            .await
+            .expect("connect mock redis");
+
+        assert_eq!(
+            client.cbpro_snapshot_key("s1", "8001", "fp1"),
+            "mztest:cbpro:snap:v1:s1:8001:fp1"
+        );
+        assert_eq!(
+            client.cbpro_singleflight_key("s1", "8001", "fp1"),
+            "mztest:cbpro:sf:v1:s1:8001:fp1"
+        );
+
+        let first = client
+            .get_del_bytes("admin:payload_export_ticket:t1")
+            .await
+            .expect("first getdel");
+        assert_eq!(first.as_deref(), Some(b"ticket-secret".as_slice()));
+
+        let second = client
+            .get_del_bytes("admin:payload_export_ticket:t1")
+            .await
+            .expect("second getdel");
+        assert_eq!(second, None);
+
+        let third = client.get_del_bytes("admin:payload_export_ticket:t1").await;
+        assert!(third.is_err());
+        assert_eq!(
+            getdel_count.load(Ordering::SeqCst),
+            3,
+            "GETDEL must execute via run_once without retrying after wire send"
+        );
     }
 }

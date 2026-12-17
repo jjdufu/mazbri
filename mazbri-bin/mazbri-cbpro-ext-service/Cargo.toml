@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 mazbri-core = { workspace = true }
+mazbri-payload-vault = { workspace = true }
 mazbri-registry = { workspace = true }
 mazbri-rpc = { workspace = true }
 mazbri-service = { workspace = true }
@@ -33,6 +34,11 @@ chrono = { workspace = true }
 sqlx = { workspace = true, features = ["chrono", "json", "rust_decimal", "ipnetwork"] }
 uuid = { workspace = true }
 reqwest = { workspace = true }
+rskafka = { workspace = true }
+bytes = { workspace = true }
+url = { workspace = true }
+bincode = { workspace = true }
+dashmap = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }

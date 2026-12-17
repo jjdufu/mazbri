@@ -5,6 +5,7 @@ import { fetchAuthorizations } from "@/api/product";
 import {
   createDefaultCBProPolicyConfig,
   grantProduct,
+  mergeTenantProductConfig,
   revokeProduct,
 } from "@/api/tenant";
 import { CsvImportModal } from "@/components/common/CsvImportModal";
@@ -78,12 +79,12 @@ function buildTenantProductFromAuthorization(
     name: auth.product_name,
     description: "",
     cb_pro_enabled: auth.cb_pro_enabled,
-    config: {
+    config: mergeTenantProductConfig({
       unit_price: auth.unit_price,
       currency: auth.currency,
       cb_pro_fallback: auth.cb_pro_fallback,
-      cbpro: auth.config?.cbpro ?? createDefaultCBProPolicyConfig(),
-    },
+      cbpro: auth.config?.cbpro,
+    }),
     granted_at: auth.created_at,
     updated_at: auth.updated_at,
   };
@@ -285,12 +286,17 @@ export function AuthorizationListTab({
     await runResourceCsvImport<AuthorizationImportRow>(
       items,
       async (row) => {
+        const defaultCbpro = createDefaultCBProPolicyConfig();
         await grantProduct(
           row.tenant_code,
           row.product_code,
           {
             unit_price: row.unit_price,
             cb_pro_fallback: row.cb_pro_fallback,
+            cbpro: {
+              ...defaultCbpro,
+              mode: row.cb_pro_fallback ? "fallback_only" : "disabled",
+            },
           },
           { showSuccessMessage: false },
         );

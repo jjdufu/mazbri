@@ -27,6 +27,7 @@ dependencies = [
  "cipher",
  "cpubits",
  "cpufeatures 0.3.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -2624,13 +2625,17 @@ name = "mazbri-cbpro-ext-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bincode",
+ "bytes",
  "chrono",
+ "dashmap",
  "dotenvy",
  "futures",
  "hex",
  "hostname",
  "mazbri-admin",
  "mazbri-core",
+ "mazbri-payload-vault",
  "mazbri-registry",
  "mazbri-rpc",
  "mazbri-service",
@@ -2640,6 +2645,7 @@ dependencies = [
  "prometheus",
  "rand 0.10.1",
  "reqwest",
+ "rskafka",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2649,6 +2655,7 @@ dependencies = [
  "tokio",
  "tokio-serde",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -2657,6 +2664,7 @@ name = "mazbri-cbpro-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bincode",
  "chrono",
  "dotenvy",
  "futures",
@@ -2669,6 +2677,7 @@ dependencies = [
  "mazbri-rpc",
  "mazbri-service",
  "mazbri-tls",
+ "moka",
  "parking_lot",
  "serde",
  "serde_json",
@@ -2851,11 +2860,13 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bincode",
+ "bytes",
  "chrono",
  "dashmap",
  "dotenvy",
  "futures",
  "hex",
+ "hmac 0.13.0",
  "http",
  "http-body",
  "hyper-util",
@@ -2866,6 +2877,7 @@ dependencies = [
  "mazbri-billing",
  "mazbri-callback",
  "mazbri-core",
+ "mazbri-payload-vault",
  "mazbri-product",
  "mazbri-registry",
  "mazbri-routing",
@@ -2879,6 +2891,7 @@ dependencies = [
  "prometheus",
  "rand 0.10.1",
  "reqwest",
+ "rskafka",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -2886,6 +2899,7 @@ dependencies = [
  "sha2 0.11.1",
  "socket2 0.5.10",
  "sqlx",
+ "subtle",
  "tarpc",
  "thiserror 2.0.18",
  "tokio",
@@ -2931,6 +2945,7 @@ dependencies = [
  "mazbri-core",
  "mazbri-crypto",
  "mazbri-i18n",
+ "mazbri-payload-vault",
  "mazbri-product",
  "mazbri-service",
  "mazbri-upstream-contracts",
@@ -2965,18 +2980,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "mazbri-payload-vault"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arc-swap",
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "flate2",
+ "hex",
+ "hmac 0.13.0",
+ "mazbri-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "mazbri-product"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "base64 0.23.1",
  "chrono",
+ "hex",
+ "mazbri-core",
  "moka",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "sqlx",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -3565,6 +3609,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "pbkdf2"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
+dependencies = [
+ "digest 0.11.3",
+ "hmac 0.13.0",
 ]
 
 [[package]]
@@ -4382,7 +4436,7 @@ dependencies = [
  "base64 0.22.1",
  "digest 0.10.7",
  "hmac 0.12.1",
- "pbkdf2",
+ "pbkdf2 0.12.2",
  "rand 0.8.6",
  "serde",
  "serde_json",
@@ -6779,14 +6833,18 @@ version = "9.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a9534624d547e3f516ecde0ed9a70d37788f01d340efcfdd03bf3ea8e163c1d0"
 dependencies = [
+ "aes",
  "constant_time_eq 0.6.1",
  "crc32fast",
  "flate2",
  "getrandom 0.4.3",
+ "hmac 0.13.0",
  "indexmap",
  "libc",
  "memchr",
  "nix",
+ "pbkdf2 0.13.0",
+ "sha1 0.11.0",
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",

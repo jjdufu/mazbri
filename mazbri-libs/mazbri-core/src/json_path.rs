@@ -61,6 +61,109 @@ pub fn validate_json_path(path: &str) -> Result<(), String> {
     parse(path).map(|_| ())
 }
 
+fn parse_non_root_segments(path: &str) -> Result<Vec<Segment<'_>>, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "$" || trimmed == "$." {
+        return Err("JSONPath 不能为空或指向根节点".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("JSONPath 不能包含控制字符".to_string());
+    }
+    let Some(rest) = trimmed.strip_prefix("$.") else {
+        return Err(format!("JSONPath 必须以 `$.` 开头：{trimmed}"));
+    };
+    if rest.is_empty() || rest.starts_with('.') || rest.ends_with('.') || rest.contains("..") {
+        return Err(format!("JSONPath 包含空段：{trimmed}"));
+    }
+
+    let mut segments = Vec::new();
+    for (seg_idx, part) in rest.split('.').enumerate() {
+        if part.is_empty() {
+            return Err(format!("JSONPath 包含空段：{trimmed}"));
+        }
+        if let Some((name, tail)) = part.split_once('[') {
+            if seg_idx == 0 && name.is_empty() {
+                return Err(format!("JSONPath 顶层必须为对象键名：{trimmed}"));
+            }
+            if name.contains(']') {
+                return Err(format!("JSONPath 括号语法非法：{part}"));
+            }
+            let Some(idx_str) = tail.strip_suffix(']') else {
+                return Err(format!("JSONPath 下标缺少 `]`：{part}"));
+            };
+            if idx_str.is_empty()
+                || idx_str.contains('[')
+                || idx_str.contains(']')
+                || !idx_str.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(format!("JSONPath 下标必须为单层非负整数：{part}"));
+            }
+            let idx: usize = idx_str
+                .parse()
+                .map_err(|_| format!("JSONPath 下标超出范围：{part}"))?;
+            if !name.is_empty() {
+                segments.push(Segment::Key(name));
+            }
+            segments.push(Segment::Index(idx));
+        } else {
+            if part.contains(']') {
+                return Err(format!("JSONPath 包含孤立 `]`：{part}"));
+            }
+            segments.push(Segment::Key(part));
+        }
+    }
+
+    if segments.is_empty() {
+        return Err(format!("JSONPath 解析结果为空：{trimmed}"));
+    }
+    Ok(segments)
+}
+
+/// 严格校验非根 `JSONPath`（必须以 `$.` 开头，拒绝 `""`、`"$"`、`"$."`、连续点号及非法数组下标）。
+///
+/// # Errors
+///
+/// 路径不是合法的非根 `JSONPath` 时返回错误说明。
+pub fn validate_non_root_json_path(path: &str) -> Result<(), String> {
+    parse_non_root_segments(path).map(|_| ())
+}
+
+/// 按严格非根路径原地替换已存在的节点值；路径非法、缺失或容器类型不匹配时返回 `false`（不静默造字段）。
+pub fn set_by_path(
+    root: &mut serde_json::Value,
+    path: &str,
+    replacement: serde_json::Value,
+) -> bool {
+    let Ok(segments) = parse_non_root_segments(path) else {
+        return false;
+    };
+    let mut current = root;
+    for seg in segments {
+        current = match seg {
+            Segment::Key(key) => {
+                let Some(obj) = current.as_object_mut() else {
+                    return false;
+                };
+                let Some(next) = obj.get_mut(key) else {
+                    return false;
+                };
+                next
+            }
+            Segment::Index(idx) => {
+                let Some(arr) = current.as_array_mut() else {
+                    return false;
+                };
+                let Some(next) = arr.get_mut(idx) else {
+                    return false;
+                };
+                next
+            }
+        };
+    }
+    *current = replacement;
+    true
+}
+
 /// 按路径取值；路径非法或节点不存在时返回 `None`。
 #[must_use]
 pub fn extract_by_path(value: &serde_json::Value, path: &str) -> Option<serde_json::Value> {
@@ -330,5 +433,91 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn validate_non_root_json_path_accepts_and_rejects_strictly() {
+        for good in [
+            "$.code",
+            "$.data.report_url",
+            "$.items[0].url",
+            "$.a[12].b[0]",
+        ] {
+            assert!(validate_non_root_json_path(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "   ",
+            "$",
+            "$.",
+            "code",
+            "a.b",
+            "$.a..b",
+            "$.a.",
+            "$.[0]",
+            "$.a[x]",
+            "$.a[-1]",
+            "$.a[+1]",
+            "$.a[0][1]",
+            "$.a[1",
+            "$.a]b",
+            "$.a\nb",
+        ] {
+            assert!(validate_non_root_json_path(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn set_by_path_updates_existing_only_and_never_creates_missing_fields() {
+        let mut v = serde_json::json!({
+            "data": {
+                "report_url": "https://old.example.com/a.pdf",
+                "items": [
+                    { "url": "https://old.example.com/0.pdf" }
+                ]
+            }
+        });
+        assert!(set_by_path(
+            &mut v,
+            "$.data.report_url",
+            serde_json::json!("https://gw.example.com/v1/files/tok.pdf")
+        ));
+        assert_eq!(
+            v["data"]["report_url"],
+            "https://gw.example.com/v1/files/tok.pdf"
+        );
+        assert!(set_by_path(
+            &mut v,
+            "$.data.items[0].url",
+            serde_json::json!("https://gw.example.com/v1/files/tok0.pdf")
+        ));
+        assert_eq!(
+            v["data"]["items"][0]["url"],
+            "https://gw.example.com/v1/files/tok0.pdf"
+        );
+
+        let before = v.clone();
+        assert!(!set_by_path(
+            &mut v,
+            "$.data.missing",
+            serde_json::json!("x")
+        ));
+        assert!(!set_by_path(
+            &mut v,
+            "$.data.items[1].url",
+            serde_json::json!("x")
+        ));
+        assert!(!set_by_path(
+            &mut v,
+            "$.data.report_url.nested",
+            serde_json::json!("x")
+        ));
+        assert!(!set_by_path(&mut v, "$", serde_json::json!({})));
+        assert!(!set_by_path(
+            &mut v,
+            "$.data..report_url",
+            serde_json::json!("x")
+        ));
+        assert_eq!(v, before);
     }
 }
