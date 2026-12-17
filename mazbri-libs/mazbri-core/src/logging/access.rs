@@ -1406,10 +1406,7 @@ mod payload_fields_tests {
             })
             .build();
         let json2 = serde_json::to_value(&ev2).expect("serialize");
-        assert_eq!(
-            json2["payload_key"],
-            "v1/audit/t1/p1/20261217/r1_1.mzpv"
-        );
+        assert_eq!(json2["payload_key"], "v1/audit/t1/p1/20261217/r1_1.mzpv");
         assert_eq!(json2["biz_fingerprint"], "fp123");
         assert_eq!(json2["request_body_sha256"], "aaa");
         assert_eq!(json2["response_body_sha256"], "bbb");

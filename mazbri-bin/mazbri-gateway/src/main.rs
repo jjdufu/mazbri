@@ -257,7 +257,9 @@ async fn drain_gateway_runtime(
         gateway::access_log::drain_pending_logs(ACCESS_LOG_DRAIN_TIMEOUT),
         async {
             if let Some(handle) = payload_archive_worker {
-                handle.shutdown_and_drain(PAYLOAD_ARCHIVE_DRAIN_TIMEOUT).await;
+                handle
+                    .shutdown_and_drain(PAYLOAD_ARCHIVE_DRAIN_TIMEOUT)
+                    .await;
             }
         },
     );

@@ -418,8 +418,9 @@ mod tests {
         let eval_cmd = captured
             .iter()
             .find(|args| {
-                args.first()
-                    .is_some_and(|c| c.eq_ignore_ascii_case("EVAL") || c.eq_ignore_ascii_case("EVALSHA"))
+                args.first().is_some_and(|c| {
+                    c.eq_ignore_ascii_case("EVAL") || c.eq_ignore_ascii_case("EVALSHA")
+                })
             })
             .expect("EVAL/EVALSHA command recorded");
         assert!(

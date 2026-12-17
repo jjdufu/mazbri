@@ -36,7 +36,10 @@ impl FallbackManager {
 
     pub async fn get_snapshot(&self, request: SnapshotLookupRequest) -> SnapshotLookupResponse {
         let now_unix_ms = chrono::Utc::now().timestamp_millis();
-        let resp = self.snapshot_cache.get_snapshot(&request, now_unix_ms).await;
+        let resp = self
+            .snapshot_cache
+            .get_snapshot(&request, now_unix_ms)
+            .await;
         if resp.hit {
             CbProMetricsRecorder::record_protection_trigger("snapshot_hit");
         } else {

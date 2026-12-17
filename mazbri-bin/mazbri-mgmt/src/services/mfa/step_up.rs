@@ -801,13 +801,10 @@ mod tests {
                             let epoch = String::from_utf8_lossy(&args[5]).parse::<i64>().ok();
                             let mut guard = store.lock().expect("lock");
                             let matched = guard.get(&key).is_some_and(|raw| {
-                                serde_json::from_slice::<serde_json::Value>(raw).is_ok_and(
-                                    |obj| {
-                                        obj["uid"].as_str() == Some(uid.as_str())
-                                            && epoch
-                                                .is_some_and(|e| obj["epoch"].as_i64() == Some(e))
-                                    },
-                                )
+                                serde_json::from_slice::<serde_json::Value>(raw).is_ok_and(|obj| {
+                                    obj["uid"].as_str() == Some(uid.as_str())
+                                        && epoch.is_some_and(|e| obj["epoch"].as_i64() == Some(e))
+                                })
                             });
                             if matched {
                                 guard.remove(&key);
@@ -867,17 +864,11 @@ mod tests {
         );
 
         // 3. Valid grant (sxp > now + 30) -> verify succeeds for matching uid & epoch.
-        let grant = grant_payload_read_window(
-            &redis,
-            sid,
-            "user-1",
-            3,
-            now + 120,
-            StepUpMethod::Totp,
-        )
-        .await
-        .expect("grant ok")
-        .expect("grant some");
+        let grant =
+            grant_payload_read_window(&redis, sid, "user-1", 3, now + 120, StepUpMethod::Totp)
+                .await
+                .expect("grant ok")
+                .expect("grant some");
         assert_eq!(grant.remaining_secs, PAYLOAD_READ_TTL_SECS);
         verify_payload_read_window(&redis, sid, "user-1", 3)
             .await
@@ -888,7 +879,10 @@ mod tests {
             .await
             .expect_err("epoch mismatch must fail");
         assert_eq!(epoch_err.status(), axum::http::StatusCode::FORBIDDEN);
-        assert_eq!(read_json_body(*epoch_err).await["code"], "PAYLOAD_MFA_REQUIRED");
+        assert_eq!(
+            read_json_body(*epoch_err).await["code"],
+            "PAYLOAD_MFA_REQUIRED"
+        );
         assert!(
             verify_payload_read_window(&redis, sid, "user-1", 3)
                 .await
@@ -897,10 +891,17 @@ mod tests {
         );
 
         // 5. uid mismatch -> 403 PAYLOAD_MFA_REQUIRED AND invalidates window in Redis.
-        grant_payload_read_window(&redis, sid, "user-1", 5, now + 120, StepUpMethod::BackupCode)
-            .await
-            .expect("re-grant")
-            .expect("some");
+        grant_payload_read_window(
+            &redis,
+            sid,
+            "user-1",
+            5,
+            now + 120,
+            StepUpMethod::BackupCode,
+        )
+        .await
+        .expect("re-grant")
+        .expect("some");
         let uid_err = verify_payload_read_window(&redis, sid, "user-2", 5)
             .await
             .expect_err("uid mismatch must fail");
@@ -928,13 +929,23 @@ mod tests {
             .await
             .expect_err("expired window must fail");
         assert_eq!(exp_err.status(), axum::http::StatusCode::FORBIDDEN);
-        assert_eq!(read_json_body(*exp_err).await["code"], "PAYLOAD_MFA_REQUIRED");
+        assert_eq!(
+            read_json_body(*exp_err).await["code"],
+            "PAYLOAD_MFA_REQUIRED"
+        );
 
         // 7. Non-UUID sid rejected.
         assert!(
-            grant_payload_read_window(&redis, "not-a-uuid", "user-1", 1, now + 60, StepUpMethod::Totp)
-                .await
-                .is_err()
+            grant_payload_read_window(
+                &redis,
+                "not-a-uuid",
+                "user-1",
+                1,
+                now + 60,
+                StepUpMethod::Totp
+            )
+            .await
+            .is_err()
         );
         assert!(
             verify_payload_read_window(&redis, "not-a-uuid", "user-1", 1)

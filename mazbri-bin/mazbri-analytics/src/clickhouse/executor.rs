@@ -5,9 +5,8 @@ use super::queries::{
     build_where_clause,
 };
 use super::types::{
-    CallHistogramRow, PayloadIndexLookupRequest, PayloadIndexLookupResponse,
-    PayloadIndexLookupRow, RequestLogKeyRow, RequestLogRow, StageLogEntry, TraceStageSpanRow,
-    datetime64_ns_to_utc,
+    CallHistogramRow, PayloadIndexLookupRequest, PayloadIndexLookupResponse, PayloadIndexLookupRow,
+    RequestLogKeyRow, RequestLogRow, StageLogEntry, TraceStageSpanRow, datetime64_ns_to_utc,
 };
 use crate::error::Result;
 use crate::greptimedb::{RequestLogEntry, RequestLogQueryParams, RequestLogQueryResult};

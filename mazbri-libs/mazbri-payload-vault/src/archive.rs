@@ -314,14 +314,26 @@ mod tests {
             ("X-Request-Id", "req-1"),
         ]);
 
-        assert_eq!(sanitized.get("authorization").map(String::as_str), Some("[REDACTED]"));
-        assert_eq!(sanitized.get("x-api-key").map(String::as_str), Some("[REDACTED]"));
-        assert_eq!(sanitized.get("cookie").map(String::as_str), Some("[REDACTED]"));
+        assert_eq!(
+            sanitized.get("authorization").map(String::as_str),
+            Some("[REDACTED]")
+        );
+        assert_eq!(
+            sanitized.get("x-api-key").map(String::as_str),
+            Some("[REDACTED]")
+        );
+        assert_eq!(
+            sanitized.get("cookie").map(String::as_str),
+            Some("[REDACTED]")
+        );
         assert_eq!(
             sanitized.get("proxy-authorization").map(String::as_str),
             Some("[REDACTED]")
         );
-        assert_eq!(sanitized.get("set-cookie").map(String::as_str), Some("[REDACTED]"));
+        assert_eq!(
+            sanitized.get("set-cookie").map(String::as_str),
+            Some("[REDACTED]")
+        );
         assert_eq!(
             sanitized.get("content-type").map(String::as_str),
             Some("application/json")
@@ -434,7 +446,8 @@ mod tests {
         };
         assert_eq!(event.partition_key(), "t-1");
         let serialized = serde_json::to_vec(&event).expect("serialize");
-        let decoded: PayloadArchiveEvent = serde_json::from_slice(&serialized).expect("deserialize");
+        let decoded: PayloadArchiveEvent =
+            serde_json::from_slice(&serialized).expect("deserialize");
         assert_eq!(decoded, event);
     }
 }

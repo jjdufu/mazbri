@@ -75,9 +75,7 @@ impl ValidateConfig for CBProServiceConfig {
             && db.credentials_file.is_none()
             && (db.username.is_none() || db.password.is_none())
         {
-            anyhow::bail!(
-                "platform_database requires 'username'+'password' or 'credentials_file'"
-            );
+            anyhow::bail!("platform_database requires 'username'+'password' or 'credentials_file'");
         }
         if self.cache.hot_cache_max_ttl_secs == 0 {
             anyhow::bail!("cache.hot_cache_max_ttl_secs must be greater than 0");

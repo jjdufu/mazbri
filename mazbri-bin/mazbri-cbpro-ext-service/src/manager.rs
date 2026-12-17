@@ -270,11 +270,8 @@ impl CbProExtManager {
                     &request.path,
                 );
                 let cell = self.runtime_state.get_with_by_ref(&key, || {
-                    let mut state = RuntimeDecisionState::new(
-                        &request,
-                        &self.config.runtime,
-                        now_unix_ms(),
-                    );
+                    let mut state =
+                        RuntimeDecisionState::new(&request, &self.config.runtime, now_unix_ms());
                     if let Some((p50, p75, p95)) = quantiles {
                         state.apply_quantiles(p50, p75, p95);
                     }
@@ -509,10 +506,7 @@ mod tests {
         assert_eq!(sample_len, PRODUCT_WIRE_SAMPLE_CAP);
         let key_hot =
             canonical_runtime_decision_key("t1", "8000000001", "POST", "/v1/credit", "fp-hot");
-        let hot_state = manager
-            .runtime_state
-            .get(&key_hot)
-            .expect("fp-hot state");
+        let hot_state = manager.runtime_state.get(&key_hot).expect("fp-hot state");
         let d = &hot_state.lock().decision;
         assert_eq!(d.latency_p50_ms, 200);
         assert_eq!(d.latency_p75_ms, 200);

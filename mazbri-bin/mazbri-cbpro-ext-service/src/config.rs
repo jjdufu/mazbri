@@ -244,9 +244,8 @@ mod tests {
         assert_eq!(cfg.gc_interval_secs, 300);
         assert_eq!(cfg.gc_batch_size, 500);
 
-        let unknown = serde_json::from_str::<ArchiveConsumerConfig>(
-            r#"{"brokers":["b:9092"],"extra":1}"#,
-        );
+        let unknown =
+            serde_json::from_str::<ArchiveConsumerConfig>(r#"{"brokers":["b:9092"],"extra":1}"#);
         assert!(unknown.is_err());
     }
 }

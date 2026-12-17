@@ -318,7 +318,12 @@ mod tests {
             saved_upstream_cost: Decimal::new(5, 3),
         };
         let query = outbox_insert_query(&ev).expect("valid outbox query");
-        assert!(query.sql().as_str().contains("served_by, saved_upstream_cost"));
+        assert!(
+            query
+                .sql()
+                .as_str()
+                .contains("served_by, saved_upstream_cost")
+        );
 
         ev.saved_upstream_cost = Decimal::new(-1, 3);
         assert!(outbox_insert_query(&ev).is_err());

@@ -3122,9 +3122,7 @@ mod tests {
             .expect("second getdel");
         assert_eq!(second, None);
 
-        let third = client
-            .get_del_bytes("admin:payload_export_ticket:t1")
-            .await;
+        let third = client.get_del_bytes("admin:payload_export_ticket:t1").await;
         assert!(third.is_err());
         assert_eq!(
             getdel_count.load(Ordering::SeqCst),

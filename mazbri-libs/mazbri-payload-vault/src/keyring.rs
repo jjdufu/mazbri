@@ -1,7 +1,5 @@
 use crate::VaultError;
-use crate::envelope::{
-    self, VaultAadContext, VaultEncryptionMode, inspect_envelope_header,
-};
+use crate::envelope::{self, VaultAadContext, VaultEncryptionMode, inspect_envelope_header};
 use arc_swap::ArcSwapOption;
 use mazbri_core::crypto::tenant_key::fetch_root_protection_keyring;
 use mazbri_core::{RootMaterialKeyring, install_root_material_keyring};
@@ -198,10 +196,13 @@ impl KeyringProvider {
         last_refresh: &mut Option<Instant>,
     ) -> Result<Arc<RootMaterialKeyring>, VaultError> {
         let Some(remote) = &self.inner.remote else {
-            return Err(self.inner.keyring.load_full().map_or(
-                VaultError::KeyringNotInitialized,
-                |_| VaultError::KeyringRefresh("static keyring has no remote source".to_string()),
-            ));
+            return Err(self
+                .inner
+                .keyring
+                .load_full()
+                .map_or(VaultError::KeyringNotInitialized, |_| {
+                    VaultError::KeyringRefresh("static keyring has no remote source".to_string())
+                }));
         };
         let protection = fetch_root_protection_keyring(
             &remote.http_client,
@@ -324,11 +325,17 @@ mod tests {
         provider.warm().await.expect("warm v1+v2");
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert_eq!(
-            provider.open_envelope(ctx, &frame_v1, 1024).await.expect("v1"),
+            provider
+                .open_envelope(ctx, &frame_v1, 1024)
+                .await
+                .expect("v1"),
             b"hello-v1"
         );
         assert_eq!(
-            provider.open_envelope(ctx, &frame_v2, 1024).await.expect("v2"),
+            provider
+                .open_envelope(ctx, &frame_v2, 1024)
+                .await
+                .expect("v2"),
             b"hello-v2"
         );
 

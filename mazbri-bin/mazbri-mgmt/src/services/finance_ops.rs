@@ -1216,7 +1216,10 @@ mod tests {
         let sync_window_fn = prod_src
             .split("pub async fn sync_daily_revenue_cost_window")
             .nth(1)
-            .and_then(|s| s.split("async fn sync_daily_upstream_cost_only_range").next())
+            .and_then(|s| {
+                s.split("async fn sync_daily_upstream_cost_only_range")
+                    .next()
+            })
             .expect("sync_daily_revenue_cost_window body");
         assert!(sync_window_fn.contains("pg_advisory_xact_lock($1)"));
         assert!(sync_window_fn.contains("DAILY_REVENUE_COST_SYNC_LOCK_KEY"));
@@ -1244,9 +1247,9 @@ mod tests {
             "INSERT must target zero-tenant/empty-product upstream cost slice with zero revenue"
         );
         assert!(
-            cost_range_fn.contains(
-                "ON CONFLICT (day, tenant_id, product_id, supplier_code) DO UPDATE"
-            ) && cost_range_fn.contains("SET cost = EXCLUDED.cost, has_cost = true"),
+            cost_range_fn
+                .contains("ON CONFLICT (day, tenant_id, product_id, supplier_code) DO UPDATE")
+                && cost_range_fn.contains("SET cost = EXCLUDED.cost, has_cost = true"),
             "UPSERT must only update cost and has_cost without overwriting revenue"
         );
 

@@ -511,7 +511,11 @@ mod tests {
         assert_eq!(store.get_object(key, 1024).await.expect("get"), None);
 
         store
-            .put_object(key, "application/octet-stream", Bytes::from_static(b"MZPV\x01\x00\x00abc"))
+            .put_object(
+                key,
+                "application/octet-stream",
+                Bytes::from_static(b"MZPV\x01\x00\x00abc"),
+            )
             .await
             .expect("put");
         assert_eq!(store.head_object(key).await.expect("head"), Some(10));
@@ -558,7 +562,8 @@ mod tests {
                     } else if first_line.starts_with("GET /mazbri-vault/v1/503.mzpv") {
                         b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
                     } else {
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
                     };
                     let _ = sock.write_all(&response).await;
                 });
@@ -577,10 +582,17 @@ mod tests {
         let client = S3VaultStore::new(cfg).expect("s3 client");
 
         client
-            .put_object("v1/ok.mzpv", "application/octet-stream", Bytes::from_static(b"hello"))
+            .put_object(
+                "v1/ok.mzpv",
+                "application/octet-stream",
+                Bytes::from_static(b"hello"),
+            )
             .await
             .expect("put");
-        assert_eq!(client.head_object("v1/ok.mzpv").await.expect("head"), Some(5));
+        assert_eq!(
+            client.head_object("v1/ok.mzpv").await.expect("head"),
+            Some(5)
+        );
         assert_eq!(
             client.get_object("v1/ok.mzpv", 16).await.expect("get"),
             Some(Bytes::from_static(b"hello"))
@@ -593,7 +605,10 @@ mod tests {
             client.get_object("v1/chunked.mzpv", 8).await,
             Err(VaultError::ObjectTooLarge { max_bytes: 8 })
         ));
-        assert_eq!(client.get_object("v1/missing.mzpv", 16).await.expect("404"), None);
+        assert_eq!(
+            client.get_object("v1/missing.mzpv", 16).await.expect("404"),
+            None
+        );
         let err = client.get_object("v1/503.mzpv", 16).await.expect_err("503");
         assert!(err.is_transient());
 

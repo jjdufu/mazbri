@@ -256,22 +256,20 @@ const REQUEST_LOG_SELECT_COLS: &str = "timestamp, `service`, host, instance_id, 
 ///
 /// 输入字段校验失败时返回 `AnalyticsError::Config`（供 HTTP 层映射为 400）。
 pub fn build_payload_index_lookup_sql(req: &PayloadIndexLookupRequest) -> Result<BoundCond> {
-    let tenant_id = validate_uuid_param(req.tenant_id.trim())
-        .map_err(|e| AnalyticsError::Config(e.0))?;
+    let tenant_id =
+        validate_uuid_param(req.tenant_id.trim()).map_err(|e| AnalyticsError::Config(e.0))?;
     let product_id =
         validate_scalar_with_max("product_id", &req.product_id, MAX_PAYLOAD_INDEX_ID_BYTES)
             .map_err(|e| AnalyticsError::Config(e.0))?;
     let request_id =
         validate_scalar_with_max("request_id", &req.request_id, MAX_PAYLOAD_INDEX_ID_BYTES)
             .map_err(|e| AnalyticsError::Config(e.0))?;
-    let event_id =
-        validate_scalar_with_max("event_id", &req.event_id, MAX_PAYLOAD_INDEX_ID_BYTES)
-            .map_err(|e| AnalyticsError::Config(e.0))?;
-    let ts_ns = req
-        .timestamp_ns
-        .trim()
-        .parse::<i64>()
-        .map_err(|_| AnalyticsError::Config("timestamp_ns 必须为正整数纳秒时间戳".to_string()))?;
+    let event_id = validate_scalar_with_max("event_id", &req.event_id, MAX_PAYLOAD_INDEX_ID_BYTES)
+        .map_err(|e| AnalyticsError::Config(e.0))?;
+    let ts_ns =
+        req.timestamp_ns.trim().parse::<i64>().map_err(|_| {
+            AnalyticsError::Config("timestamp_ns 必须为正整数纳秒时间戳".to_string())
+        })?;
     if ts_ns <= 0 {
         return Err(AnalyticsError::Config(
             "timestamp_ns 必须为正整数".to_string(),

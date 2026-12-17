@@ -497,7 +497,11 @@ mod tests {
         );
 
         let before = v.clone();
-        assert!(!set_by_path(&mut v, "$.data.missing", serde_json::json!("x")));
+        assert!(!set_by_path(
+            &mut v,
+            "$.data.missing",
+            serde_json::json!("x")
+        ));
         assert!(!set_by_path(
             &mut v,
             "$.data.items[1].url",
@@ -509,7 +513,11 @@ mod tests {
             serde_json::json!("x")
         ));
         assert!(!set_by_path(&mut v, "$", serde_json::json!({})));
-        assert!(!set_by_path(&mut v, "$.data..report_url", serde_json::json!("x")));
+        assert!(!set_by_path(
+            &mut v,
+            "$.data..report_url",
+            serde_json::json!("x")
+        ));
         assert_eq!(v, before);
     }
 }

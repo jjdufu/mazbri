@@ -529,10 +529,7 @@ mod path_redaction_and_silent_tests {
             .get();
 
         let app = Router::new()
-            .route(
-                "/v1/files/{token}",
-                get(|| async { StatusCode::FORBIDDEN }),
-            )
+            .route("/v1/files/{token}", get(|| async { StatusCode::FORBIDDEN }))
             .layer(axum::middleware::from_fn(request_id_middleware))
             .layer(axum::middleware::from_fn(metrics_middleware))
             .layer(axum::middleware::from_fn(error_handler_middleware));

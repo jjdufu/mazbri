@@ -1,8 +1,8 @@
 use super::{
     Deserialize, Digest, Duration, FallbackRequest, FallbackSnapshot, GatewayRequest,
     GatewayRequestBody, Instant, MazbriClaims, ObservationRequest, ProxyBody, ProxyState, RngExt,
-    RuntimeDecision, RuntimeDecisionRequest, Serialize, UpstreamResponse, Uuid,
-    ValidatedJsonStr, debug, info, warn,
+    RuntimeDecision, RuntimeDecisionRequest, Serialize, UpstreamResponse, Uuid, ValidatedJsonStr,
+    debug, info, warn,
 };
 use crate::gateway::validation::{MAX_BODY_SIZE, canonical_request_sha256};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -140,11 +140,10 @@ pub(crate) fn resolve_cbpro_scope_and_fingerprint(
         .as_ref()
         .and_then(|q| serde_urlencoded::to_string(q).ok())
         .unwrap_or_default();
-    let headers_vec: Vec<(&str, &str)> = req.headers.as_ref().map_or_default(|h| {
-        h.iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect()
-    });
+    let headers_vec: Vec<(&str, &str)> = req
+        .headers
+        .as_ref()
+        .map_or_default(|h| h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect());
     let json_body = request_body_as_json(req.body.as_ref());
     let biz_fingerprint = compute_biz_fingerprint(
         &scope_key,
@@ -194,7 +193,8 @@ pub(crate) fn is_snapshot_within_dual_ttl(
     if resp.is_expired || now_ms > resp.expires_at_unix_ms {
         return false;
     }
-    let caller_window_ms = i64::try_from(policy.base_ttl_secs.saturating_mul(1_000)).unwrap_or(i64::MAX);
+    let caller_window_ms =
+        i64::try_from(policy.base_ttl_secs.saturating_mul(1_000)).unwrap_or(i64::MAX);
     let caller_deadline_ms = resp.upstream_at_unix_ms.saturating_add(caller_window_ms);
     now_ms <= caller_deadline_ms
 }
@@ -246,7 +246,11 @@ pub(crate) fn reconstruct_upstream_response_from_bytes(
         Ok(text) => match ValidatedJsonStr::try_parse(text) {
             Ok(validated) => ProxyBody::ValidatedJsonRawStr(validated),
             Err(raw_text) => {
-                if content_type.trim().to_ascii_lowercase().starts_with("text/") {
+                if content_type
+                    .trim()
+                    .to_ascii_lowercase()
+                    .starts_with("text/")
+                {
                     ProxyBody::Text(raw_text)
                 } else {
                     ProxyBody::Binary(raw_text.into_bytes())
@@ -595,7 +599,8 @@ pub(super) async fn try_cbpro_fallback(
         return None;
     }
     let cbpro_client = args.state.cbpro_client.as_ref()?;
-    if args.policy.vault_capture_mode.trim() == "audit_and_cbpro" && !args.biz_fingerprint.is_empty()
+    if args.policy.vault_capture_mode.trim() == "audit_and_cbpro"
+        && !args.biz_fingerprint.is_empty()
     {
         return try_vault_snapshot_fallback(&args, cbpro_client).await;
     }
@@ -697,12 +702,15 @@ fn record_legacy_fallback_hit(
     snapshot: &FallbackSnapshot,
     lookup_started_at: Instant,
 ) -> u64 {
-    let (resp_hash, resp_size) = serde_json::to_vec(&snapshot.data).ok().map_or((None, None), |b| {
-        (
-            Some(sha256_hex(&b)),
-            Some(u64::try_from(b.len()).unwrap_or(u64::MAX)),
-        )
-    });
+    let (resp_hash, resp_size) =
+        serde_json::to_vec(&snapshot.data)
+            .ok()
+            .map_or((None, None), |b| {
+                (
+                    Some(sha256_hex(&b)),
+                    Some(u64::try_from(b.len()).unwrap_or(u64::MAX)),
+                )
+            });
     enqueue_cbpro_observation(
         args.state,
         build_observation_request(ObservationRequestParts {
@@ -802,8 +810,13 @@ async fn try_legacy_cbpro_fallback(
         lookup_started_at,
     )
     .await;
-    let body_bytes_len =
-        record_legacy_fallback_hit(args, cache_key, &fallback.source, &snapshot, lookup_started_at);
+    let body_bytes_len = record_legacy_fallback_hit(
+        args,
+        cache_key,
+        &fallback.source,
+        &snapshot,
+        lookup_started_at,
+    );
     Some((
         UpstreamResponse {
             status: snapshot.status,

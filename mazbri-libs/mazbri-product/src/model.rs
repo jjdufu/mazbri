@@ -387,13 +387,9 @@ fn validate_cbpro_policy_enums_and_ttls(config: &CBProPolicyConfig) -> Result<()
         return Err("cbpro.mode must be one of disabled, fallback_only, cost_saving".to_string());
     }
     let vault_capture_mode = config.vault_capture_mode.trim();
-    if !matches!(
-        vault_capture_mode,
-        "off" | "audit_only" | "audit_and_cbpro"
-    ) {
+    if !matches!(vault_capture_mode, "off" | "audit_only" | "audit_and_cbpro") {
         return Err(
-            "cbpro.vault_capture_mode must be one of off, audit_only, audit_and_cbpro"
-                .to_string(),
+            "cbpro.vault_capture_mode must be one of off, audit_only, audit_and_cbpro".to_string(),
         );
     }
     let vault_encryption = config.vault_encryption.trim();
@@ -763,7 +759,15 @@ mod deny_unknown_tests {
         ];
         assert!(super::validate_cbpro_policy_config(&cfg).is_ok());
 
-        for bad_field in ["$", "$.", "$.a..b", "query:", "header:\n", "cookie:sid", "a.b"] {
+        for bad_field in [
+            "$",
+            "$.",
+            "$.a..b",
+            "query:",
+            "header:\n",
+            "cookie:sid",
+            "a.b",
+        ] {
             cfg.fingerprint_fields = vec![bad_field.to_string()];
             assert!(
                 super::validate_cbpro_policy_config(&cfg).is_err(),

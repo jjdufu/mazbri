@@ -17,9 +17,7 @@ use crate::ratelimit::TransferRecord;
 use mazbri_billing::ServedBy;
 use mazbri_core::crypto::transport::TransportEnvelope;
 use mazbri_core::num::SaturatingFrom;
-use mazbri_core::{
-    AccessBillingFields, AccessPayloadFields, AccessTimingFields, classify_outcome,
-};
+use mazbri_core::{AccessBillingFields, AccessPayloadFields, AccessTimingFields, classify_outcome};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -462,7 +462,9 @@ pub fn cached_record_from_row(row: &sqlx::postgres::PgRow) -> CachedSnapshotReco
         pdf_status: row.get("pdf_status"),
         response_ct: row.get("response_ct"),
         response_sha256: row.get("response_sha256"),
-        upstream_at_unix_ms: row.get::<DateTime<Utc>, _>("upstream_at").timestamp_millis(),
+        upstream_at_unix_ms: row
+            .get::<DateTime<Utc>, _>("upstream_at")
+            .timestamp_millis(),
         expires_at_unix_ms: row.get::<DateTime<Utc>, _>("expires_at").timestamp_millis(),
     }
 }
@@ -539,11 +541,15 @@ pub async fn upsert_payload_snapshot_in_tx(
     let upstream_at = Utc
         .timestamp_millis_opt(params.upstream_at_unix_ms)
         .single()
-        .ok_or_else(|| anyhow::anyhow!("invalid upstream_at_unix_ms {}", params.upstream_at_unix_ms))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("invalid upstream_at_unix_ms {}", params.upstream_at_unix_ms)
+        })?;
     let expires_at = Utc
         .timestamp_millis_opt(params.expires_at_unix_ms)
         .single()
-        .ok_or_else(|| anyhow::anyhow!("invalid expires_at_unix_ms {}", params.expires_at_unix_ms))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("invalid expires_at_unix_ms {}", params.expires_at_unix_ms)
+        })?;
 
     let row = sqlx::query(UPSERT_PAYLOAD_SNAPSHOT_SQL)
         .bind(&params.scope_key)
@@ -590,8 +596,9 @@ mod tests {
     #[test]
     fn snapshot_upsert_sql_guards_upstream_at_and_shared_expires_at() {
         assert!(
-            UPSERT_PAYLOAD_SNAPSHOT_SQL
-                .contains("WHERE mazbri_cbpro.payload_snapshots.upstream_at <= EXCLUDED.upstream_at")
+            UPSERT_PAYLOAD_SNAPSHOT_SQL.contains(
+                "WHERE mazbri_cbpro.payload_snapshots.upstream_at <= EXCLUDED.upstream_at"
+            )
         );
         assert!(UPSERT_PAYLOAD_SNAPSHOT_SQL.contains("RETURNING"));
         assert!(

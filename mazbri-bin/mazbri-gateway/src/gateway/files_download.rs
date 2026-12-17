@@ -539,39 +539,41 @@ async fn verify_pdf_tenant_and_limits(
     )
     .await?;
 
-    let bandwidth_enabled = match state.proxy_state.local_ratelimiter.check_outer_admission(
-        &LocalRateLimitInput {
-            tenant_id: tenant_uuid,
-            product_id: Some(Arc::clone(&product_id_arc)),
-            api_endpoint: REDACTED_FILE_PATH.to_string(),
-            client_ip: err_ctx_base.client_ip.clone(),
-            request_bytes: 1,
-        },
-    ) {
-        LocalRateLimitDecision::Allow {
-            bandwidth_enabled, ..
-        } => bandwidth_enabled,
-        LocalRateLimitDecision::Deny {
-            retry_after_ms,
-            reason,
-            ..
-        } => {
-            let retry_secs = retry_after_ms.div_ceil(1_000).max(1);
-            return Err(Box::new(build_pdf_err_response(
-                err_ctx_base,
-                Some(tenant_id_arc),
-                tenant_code,
-                Some(product_id_arc),
-                payload_fields,
-                PdfErrorSpec {
-                    status: StatusCode::TOO_MANY_REQUESTS,
-                    error_code: "E4290",
-                    message: &reason,
-                    retry_after_secs: Some(retry_secs),
-                },
-            )));
-        }
-    };
+    let bandwidth_enabled =
+        match state
+            .proxy_state
+            .local_ratelimiter
+            .check_outer_admission(&LocalRateLimitInput {
+                tenant_id: tenant_uuid,
+                product_id: Some(Arc::clone(&product_id_arc)),
+                api_endpoint: REDACTED_FILE_PATH.to_string(),
+                client_ip: err_ctx_base.client_ip.clone(),
+                request_bytes: 1,
+            }) {
+            LocalRateLimitDecision::Allow {
+                bandwidth_enabled, ..
+            } => bandwidth_enabled,
+            LocalRateLimitDecision::Deny {
+                retry_after_ms,
+                reason,
+                ..
+            } => {
+                let retry_secs = retry_after_ms.div_ceil(1_000).max(1);
+                return Err(Box::new(build_pdf_err_response(
+                    err_ctx_base,
+                    Some(tenant_id_arc),
+                    tenant_code,
+                    Some(product_id_arc),
+                    payload_fields,
+                    PdfErrorSpec {
+                        status: StatusCode::TOO_MANY_REQUESTS,
+                        error_code: "E4290",
+                        message: &reason,
+                        retry_after_secs: Some(retry_secs),
+                    },
+                )));
+            }
+        };
 
     let Ok(permit) = Arc::clone(&state.proxy_state.pdf_download_semaphore).try_acquire_owned()
     else {
@@ -675,8 +677,14 @@ async fn authorize_pdf_download(
             }
         };
 
-    verify_pdf_tenant_and_limits(state, token_payload, client_ip_opt, err_ctx_base, vault_store)
-        .await
+    verify_pdf_tenant_and_limits(
+        state,
+        token_payload,
+        client_ip_opt,
+        err_ctx_base,
+        vault_store,
+    )
+    .await
 }
 
 async fn fetch_and_unseal_pdf(
@@ -917,8 +925,10 @@ mod tests {
     #[test]
     fn outbound_pdf_url_rewrite_does_not_mutate_missing_path() {
         let mut body = ProxyBody::ValidatedJsonRawStr(
-            ValidatedJsonStr::try_parse(r#"{"code":0,"data":{"report_url":"https://up/a.pdf"}}"#.into())
-                .unwrap(),
+            ValidatedJsonStr::try_parse(
+                r#"{"code":0,"data":{"report_url":"https://up/a.pdf"}}"#.into(),
+            )
+            .unwrap(),
         );
         assert!(rewrite_outbound_pdf_url(
             &mut body,
@@ -945,8 +955,8 @@ mod tests {
         static CERT: std::sync::OnceLock<mazbri_tls::ManagedCertificate> =
             std::sync::OnceLock::new();
         CERT.get_or_init(|| {
-            let dir = std::env::temp_dir()
-                .join(format!("mazbri-files-test-cert-{}", Uuid::now_v7()));
+            let dir =
+                std::env::temp_dir().join(format!("mazbri-files-test-cert-{}", Uuid::now_v7()));
             std::fs::create_dir_all(&dir).expect("mkdir");
             let key_path = dir.join("key.pem");
             let cert_path = dir.join("cert.pem");
@@ -1020,7 +1030,8 @@ mod tests {
             [("v1".into(), [0x55u8; 32])],
         )
         .expect("keyring");
-        let crypto_state = crate::crypto::TenantCryptoState::for_test_with_keyring(redis.clone(), kr);
+        let crypto_state =
+            crate::crypto::TenantCryptoState::for_test_with_keyring(redis.clone(), kr);
         let cert = test_cert_for_files();
         let cert_handle = mazbri_tls::ManagedCertHandle::from_certificate(cert.clone());
         let tls_cfg = mazbri_tls::TlsConfig {
@@ -1036,7 +1047,8 @@ mod tests {
             1_000,
         )
         .expect("tarpc pool");
-        let upstream_http2_pool = crate::http2_upstream_client::UpstreamHttp2ClientPool::new(&cert, 60);
+        let upstream_http2_pool =
+            crate::http2_upstream_client::UpstreamHttp2ClientPool::new(&cert, 60);
         let services_config = crate::config::ServicesConfig {
             auth: "https://127.0.0.1:1".into(),
             ratelimit: "https://127.0.0.1:1".into(),
@@ -1244,15 +1256,13 @@ mod tests {
         };
 
         // Poll exactly one 64 KiB chunk (65_536 bytes), then drop early.
-        let first_chunk = stream
-            .next()
-            .await
-            .expect("chunk")
-            .expect("infallible ok");
+        let first_chunk = stream.next().await.expect("chunk").expect("infallible ok");
         assert_eq!(first_chunk.len(), PDF_STREAM_CHUNK_BYTES);
         drop(stream);
 
-        let log = log_rx.try_recv().expect("drop must emit redacted access log");
+        let log = log_rx
+            .try_recv()
+            .expect("drop must emit redacted access log");
         assert_eq!(log.path, REDACTED_FILE_PATH);
         assert_eq!(log.route_template.as_deref(), Some(REDACTED_FILE_PATH));
         assert_eq!(log.status_code, 200);
@@ -1275,6 +1285,12 @@ mod tests {
         assert!(poll_fn.contains("bytes_in: 0"));
         assert!(poll_fn.contains("prepaid_request_bytes: 0"));
         assert!(poll_fn.contains("bytes_out: chunk_u64"));
-        assert!(state.proxy_state.local_ratelimiter.flush_usage_buffer().is_empty());
+        assert!(
+            state
+                .proxy_state
+                .local_ratelimiter
+                .flush_usage_buffer()
+                .is_empty()
+        );
     }
 }

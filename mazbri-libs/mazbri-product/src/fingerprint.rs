@@ -148,11 +148,7 @@ fn hash_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
 }
 
 fn hash_shared_policy_summary(hasher: &mut Sha256, policy: &CBProPolicyConfig) {
-    let mut fp_fields: Vec<&str> = policy
-        .fingerprint_fields
-        .iter()
-        .map(|s| s.trim())
-        .collect();
+    let mut fp_fields: Vec<&str> = policy.fingerprint_fields.iter().map(|s| s.trim()).collect();
     fp_fields.sort_unstable();
     hash_sorted_str_slice(hasher, &fp_fields);
 
@@ -295,24 +291,15 @@ mod tests {
     #[test]
     fn resolve_scope_key_enforces_isolation_overrides_and_encryption() {
         let mut policy = CBProPolicyConfig::default();
-        assert_eq!(
-            resolve_cbpro_scope_key("t-1", &policy, false, false),
-            "t-1"
-        );
+        assert_eq!(resolve_cbpro_scope_key("t-1", &policy, false, false), "t-1");
 
         policy.tenant_isolated = false;
         assert_eq!(
             resolve_cbpro_scope_key("t-1", &policy, false, false),
             "__shared__"
         );
-        assert_eq!(
-            resolve_cbpro_scope_key("t-1", &policy, true, false),
-            "t-1"
-        );
-        assert_eq!(
-            resolve_cbpro_scope_key("t-1", &policy, false, true),
-            "t-1"
-        );
+        assert_eq!(resolve_cbpro_scope_key("t-1", &policy, true, false), "t-1");
+        assert_eq!(resolve_cbpro_scope_key("t-1", &policy, false, true), "t-1");
     }
 
     #[test]

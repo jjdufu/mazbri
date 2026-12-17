@@ -26,8 +26,7 @@ pub const INLINE_SEALED_MAX_BYTES: usize = 8_192;
 const LOCK_RENEW_INTERVAL: Duration = Duration::from_secs(3);
 const BATCH_COMMIT_MAX: usize = 64;
 
-const LOAD_OFFSET_SQL: &str =
-    "SELECT next_offset FROM mazbri_cbpro.payload_archive_offsets WHERE topic = $1 AND partition = $2";
+const LOAD_OFFSET_SQL: &str = "SELECT next_offset FROM mazbri_cbpro.payload_archive_offsets WHERE topic = $1 AND partition = $2";
 const STORE_OFFSET_SQL: &str = "INSERT INTO mazbri_cbpro.payload_archive_offsets (topic, partition, next_offset, updated_at) \
      VALUES ($1, $2, $3, NOW()) ON CONFLICT (topic, partition) \
      DO UPDATE SET next_offset = EXCLUDED.next_offset, updated_at = NOW()";
@@ -74,7 +73,9 @@ impl PartitionLocks {
 
     #[must_use]
     pub fn is_owned(&self, slot: usize) -> bool {
-        self.owned.get(slot).is_some_and(|o| o.load(Ordering::Acquire))
+        self.owned
+            .get(slot)
+            .is_some_and(|o| o.load(Ordering::Acquire))
     }
 
     #[must_use]
@@ -287,12 +288,11 @@ async fn resolve_initial_offset(
     topic: &str,
     partition: i32,
 ) -> Option<i64> {
-    let loaded: std::result::Result<Option<i64>, sqlx::Error> =
-        sqlx::query_scalar(LOAD_OFFSET_SQL)
-            .bind(topic)
-            .bind(partition)
-            .fetch_optional(db)
-            .await;
+    let loaded: std::result::Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(LOAD_OFFSET_SQL)
+        .bind(topic)
+        .bind(partition)
+        .fetch_optional(db)
+        .await;
     match loaded {
         Ok(Some(o)) => Some(o),
         Ok(None) => match pc.get_offset(OffsetAt::Earliest).await {
@@ -355,7 +355,10 @@ async fn partition_loop(
                 ..
             }) => {
                 if let Ok(earliest) = pc.get_offset(OffsetAt::Earliest).await {
-                    warn!(partition, cur, earliest, "archive offset out of range; reset");
+                    warn!(
+                        partition,
+                        cur, earliest, "archive offset out of range; reset"
+                    );
                     offset = Some(earliest);
                 } else {
                     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -522,7 +525,11 @@ async fn seal_and_upload_snapshot(
             Err(e) => return Err(anyhow::anyhow!("seal vault snapshot failed: {e}")),
         };
         vault_store
-            .put_object(snapshot_key, "application/octet-stream", Bytes::from(sealed))
+            .put_object(
+                snapshot_key,
+                "application/octet-stream",
+                Bytes::from(sealed),
+            )
             .await
             .map_err(|e| anyhow::anyhow!("put vault snapshot failed: {e}"))?;
         return Ok(SealSnapshotOutcome::Uploaded {
@@ -625,33 +632,34 @@ pub async fn prepare_snapshot_upsert(
         &spec.biz_fingerprint,
         &response_sha256,
     );
-    let (storage_tier, inline_body, snapshot_object_key, pdf_status) = match seal_and_upload_snapshot(
-        spec,
-        response_body,
-        &snapshot_key,
-        pdf_source_url.is_some(),
-        vault_store,
-        keyring,
-    )
-    .await?
-    {
-        SealSnapshotOutcome::Uploaded {
-            storage_tier,
-            inline_body,
-            snapshot_object_key,
-            pdf_status,
-        } => (storage_tier, inline_body, snapshot_object_key, pdf_status),
-        SealSnapshotOutcome::InvalidContract(err) => {
-            error!(
-                scope_key = %spec.scope_key,
-                product_id = %spec.product_id,
-                request_id = %spec.request_id,
-                error = %err,
-                "skipping snapshot with unrecoverable vault AAD/contract error"
-            );
-            return Ok(None);
-        }
-    };
+    let (storage_tier, inline_body, snapshot_object_key, pdf_status) =
+        match seal_and_upload_snapshot(
+            spec,
+            response_body,
+            &snapshot_key,
+            pdf_source_url.is_some(),
+            vault_store,
+            keyring,
+        )
+        .await?
+        {
+            SealSnapshotOutcome::Uploaded {
+                storage_tier,
+                inline_body,
+                snapshot_object_key,
+                pdf_status,
+            } => (storage_tier, inline_body, snapshot_object_key, pdf_status),
+            SealSnapshotOutcome::InvalidContract(err) => {
+                error!(
+                    scope_key = %spec.scope_key,
+                    product_id = %spec.product_id,
+                    request_id = %spec.request_id,
+                    error = %err,
+                    "skipping snapshot with unrecoverable vault AAD/contract error"
+                );
+                return Ok(None);
+            }
+        };
 
     Ok(Some(SnapshotUpsertParams {
         scope_key: spec.scope_key.clone(),
@@ -711,9 +719,7 @@ pub async fn process_archive_event(
                 .await
             {
                 Ok(bytes) => bytes,
-                Err(
-                    VaultError::ForbiddenSharedAudit(_) | VaultError::InvalidAadBinding(_),
-                ) => {
+                Err(VaultError::ForbiddenSharedAudit(_) | VaultError::InvalidAadBinding(_)) => {
                     error!(
                         tenant_id = %tenant_id,
                         payload_key = %payload_key,
@@ -724,7 +730,11 @@ pub async fn process_archive_event(
                 Err(e) => return Err(anyhow::anyhow!("seal audit bundle failed: {e}")),
             };
             vault_store
-                .put_object(&payload_key, "application/octet-stream", Bytes::from(sealed))
+                .put_object(
+                    &payload_key,
+                    "application/octet-stream",
+                    Bytes::from(sealed),
+                )
                 .await
                 .map_err(|e| anyhow::anyhow!("put audit bundle failed: {e}"))?;
 
@@ -774,9 +784,7 @@ async fn process_and_commit_chunk(
                 continue;
             }
         };
-        if let Some(upsert) =
-            process_archive_event(event, &*ctx.vault_store, &ctx.keyring).await?
-        {
+        if let Some(upsert) = process_archive_event(event, &*ctx.vault_store, &ctx.keyring).await? {
             snapshots.push(upsert);
         }
     }
@@ -1113,7 +1121,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_aad_binding_skips_without_poison_pilling_while_storage_errors_remain_retriable()
-    {
+     {
         let store = InMemoryVaultStore::new();
         let kr = test_keyring();
         let body = br#"{"code":0,"ok":true}"#.to_vec();
@@ -1445,7 +1453,8 @@ mod tests {
         assert!(store.is_empty());
 
         // 2. Valid PDF SnapshotOnly flow -> vault + pending + SnapshotVault AAD.
-        let pdf_resp = br#"{"code":0,"data":{"pdf":"https://cdn.example.com/report.pdf"}}"#.to_vec();
+        let pdf_resp =
+            br#"{"code":0,"data":{"pdf":"https://cdn.example.com/report.pdf"}}"#.to_vec();
         let pdf_event = PayloadArchiveEvent::SnapshotOnly {
             snapshot: base_spec(
                 SHARED_SCOPE_KEY,

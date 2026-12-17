@@ -243,8 +243,15 @@ impl SnapshotRedisStore for SnapshotRedisCache {
         record: &CachedSnapshotRecord,
         ttl_secs: usize,
     ) -> Result<()> {
-        SnapshotRedisCache::set_snapshot(self, scope_key, product_id, biz_fingerprint, record, ttl_secs)
-            .await
+        SnapshotRedisCache::set_snapshot(
+            self,
+            scope_key,
+            product_id,
+            biz_fingerprint,
+            record,
+            ttl_secs,
+        )
+        .await
     }
 }
 
@@ -278,11 +285,7 @@ pub fn is_record_ready_and_valid(record: &CachedSnapshotRecord) -> bool {
     match record.pdf_status.as_str() {
         "none" => {}
         "ready" => {
-            if record
-                .pdf_object_key
-                .as_deref()
-                .is_none_or(str::is_empty)
-            {
+            if record.pdf_object_key.as_deref().is_none_or(str::is_empty) {
                 return false;
             }
         }
@@ -399,7 +402,11 @@ where
 
         match self
             .redis
-            .get_snapshot(&request.scope_key, &request.product_id, &request.biz_fingerprint)
+            .get_snapshot(
+                &request.scope_key,
+                &request.product_id,
+                &request.biz_fingerprint,
+            )
             .await
         {
             Ok(Some(record)) => {
@@ -441,7 +448,11 @@ where
     ) -> SnapshotLookupResponse {
         match self
             .pg
-            .get_snapshot(&request.scope_key, &request.product_id, &request.biz_fingerprint)
+            .get_snapshot(
+                &request.scope_key,
+                &request.product_id,
+                &request.biz_fingerprint,
+            )
             .await
         {
             Ok(Some(record)) => {
@@ -618,7 +629,8 @@ mod tests {
             scope_key: &str,
             product_id: &str,
             biz_fingerprint: &str,
-        ) -> impl std::future::Future<Output = Result<Option<CachedSnapshotRecord>>> + Send {
+        ) -> impl std::future::Future<Output = Result<Option<CachedSnapshotRecord>>> + Send
+        {
             self.get_calls.fetch_add(1, Ordering::SeqCst);
             let key = (
                 scope_key.to_string(),
@@ -674,7 +686,8 @@ mod tests {
             scope_key: &str,
             product_id: &str,
             biz_fingerprint: &str,
-        ) -> impl std::future::Future<Output = Result<Option<CachedSnapshotRecord>>> + Send {
+        ) -> impl std::future::Future<Output = Result<Option<CachedSnapshotRecord>>> + Send
+        {
             self.get_calls.fetch_add(1, Ordering::SeqCst);
             let rec = self
                 .entries
@@ -744,7 +757,9 @@ mod tests {
                 CachedSnapshotRecord {
                     storage_tier: "vault".into(),
                     inline_body: None,
-                    snapshot_object_key: Some(format!("v1/snapshots/__shared__/8001/{fp}/sha.mzpv")),
+                    snapshot_object_key: Some(format!(
+                        "v1/snapshots/__shared__/8001/{fp}/sha.mzpv"
+                    )),
                     pdf_object_key: None,
                     pdf_status: status.into(),
                     response_ct: "application/json".into(),

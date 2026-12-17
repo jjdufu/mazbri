@@ -161,12 +161,7 @@ fn silent_forbidden() -> Response {
     silent_error(StatusCode::FORBIDDEN, "FORBIDDEN", "无权访问")
 }
 
-fn silent_unavailable(
-    reason: &'static str,
-    status: StatusCode,
-    code: &str,
-    msg: &str,
-) -> Response {
+fn silent_unavailable(reason: &'static str, status: StatusCode, code: &str, msg: &str) -> Response {
     record_vault_error(reason);
     silent_error(status, code, msg)
 }
@@ -345,12 +340,11 @@ async fn verify_step_up_factor(
     user_id: uuid::Uuid,
     code: &str,
 ) -> SilentResult<second_factor::FactorSuccess> {
-    let (totp_code, backup_code) =
-        if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
-            (Some(code), None)
-        } else {
-            (None, Some(code))
-        };
+    let (totp_code, backup_code) = if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
+        (Some(code), None)
+    } else {
+        (None, Some(code))
+    };
     let Ok(mfa_service) = state.mfa_cache.get().await else {
         return fail_silent(silent_unavailable(
             "mfa_cache_error",
@@ -376,11 +370,9 @@ async fn verify_step_up_factor(
                 "验证码已使用，请等待下一周期",
             ),
             FactorError::NotEnabled | FactorError::Locked { .. } => silent_forbidden(),
-            FactorError::Invalid { .. } | FactorError::InvalidRequest => silent_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_CODE",
-                "验证码无效",
-            ),
+            FactorError::Invalid { .. } | FactorError::InvalidRequest => {
+                silent_error(StatusCode::BAD_REQUEST, "INVALID_CODE", "验证码无效")
+            }
             FactorError::Unavailable => silent_unavailable(
                 "mfa_verify_unavailable",
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -428,8 +420,12 @@ pub async fn step_up(
     };
 
     if verified.auth_epoch != actor.auth_epoch {
-        rollback_backup_if_needed(&state.admin_db, actor.user_id, verified.backup_restore.as_ref())
-            .await;
+        rollback_backup_if_needed(
+            &state.admin_db,
+            actor.user_id,
+            verified.backup_restore.as_ref(),
+        )
+        .await;
         return silent_forbidden();
     }
 
@@ -570,10 +566,7 @@ fn looks_like_base64_payload(raw: &str) -> bool {
     }) {
         return false;
     }
-    let compact: String = raw
-        .chars()
-        .filter(|c| !matches!(c, '\r' | '\n'))
-        .collect();
+    let compact: String = raw.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
     compact.len() > MAX_PREVIEW_BASE64_BYTES
         && (base64::engine::general_purpose::STANDARD
             .decode(&compact)
@@ -610,11 +603,7 @@ fn redact_large_base64_in_json(
     }
 }
 
-fn format_body_for_preview(
-    raw: &[u8],
-    prefix: &str,
-    omitted_paths: &mut Vec<String>,
-) -> String {
+fn format_body_for_preview(raw: &[u8], prefix: &str, omitted_paths: &mut Vec<String>) -> String {
     if raw.is_empty() {
         return String::new();
     }
@@ -671,7 +660,8 @@ fn build_preview_response(
             request_body = truncate_utf8(&request_body, rem);
         } else {
             request_body = truncate_utf8(&request_body, half);
-            response_body = truncate_utf8(&response_body, MAX_PREVIEW_TOTAL_BYTES - request_body.len());
+            response_body =
+                truncate_utf8(&response_body, MAX_PREVIEW_TOTAL_BYTES - request_body.len());
         }
         true
     } else {
@@ -804,7 +794,11 @@ pub async fn create_export_ticket(
     };
     if state
         .redis
-        .set_ex_bytes(&export_ticket_key(&ticket_id), &encoded, EXPORT_TICKET_TTL_SECS)
+        .set_ex_bytes(
+            &export_ticket_key(&ticket_id),
+            &encoded,
+            EXPORT_TICKET_TTL_SECS,
+        )
         .await
         .is_err()
     {
@@ -961,7 +955,10 @@ fn build_export_entries(
     let mut used_names: HashSet<String> = HashSet::new();
     for att in extract_data_uri_attachments(&bundle.request_body, "request")
         .into_iter()
-        .chain(extract_data_uri_attachments(&bundle.response_body, "response"))
+        .chain(extract_data_uri_attachments(
+            &bundle.response_body,
+            "response",
+        ))
     {
         let base_name = safe_path_token(&att.entry.filename, "attachment.bin");
         let rel = format!("{dir_name}/attachments/{base_name}");
@@ -1020,9 +1017,7 @@ fn pack_ae2_zip_blocking(
         .compression_method(CompressionMethod::Deflated)
         .with_aes_encryption(AesMode::Aes256, password.as_str());
     for (path, data) in entries {
-        writer
-            .start_file(&path, opts)
-            .map_err(|e| e.to_string())?;
+        writer.start_file(&path, opts).map_err(|e| e.to_string())?;
         writer.write_all(&data).map_err(|e| e.to_string())?;
     }
     let finished = writer.finish().map_err(|e| e.to_string())?;
@@ -1252,7 +1247,9 @@ mod tests {
         );
         assert!(preview.request_body.contains("[OMITTED_BASE64:"));
         assert!(preview.truncated);
-        assert!(preview.request_body.len() + preview.response_body.len() <= MAX_PREVIEW_TOTAL_BYTES);
+        assert!(
+            preview.request_body.len() + preview.response_body.len() <= MAX_PREVIEW_TOTAL_BYTES
+        );
         assert_eq!(preview.request_body_sha256, bundle.request_body_sha256);
         assert_eq!(preview.response_body_sha256, bundle.response_body_sha256);
     }
@@ -1355,8 +1352,7 @@ mod tests {
         let password = Zeroizing::new("StrongPass!987".to_string());
         let zip_bytes = pack_ae2_zip_blocking(built.files, password).expect("pack ae2 zip");
 
-        let mut archive =
-            zip::ZipArchive::new(Cursor::new(zip_bytes)).expect("open encrypted zip");
+        let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).expect("open encrypted zip");
         // Wrong password must fail.
         assert!(
             archive
@@ -1383,7 +1379,11 @@ mod tests {
                 .unwrap_or_else(|e| panic!("decrypt {path}: {e}"));
             let mut content = Vec::new();
             f.read_to_end(&mut content).expect("read entry");
-            assert_eq!(sha256_hex(&content), expected_hash, "hash mismatch for {path}");
+            assert_eq!(
+                sha256_hex(&content),
+                expected_hash,
+                "hash mismatch for {path}"
+            );
         }
         assert!(sums_text.contains("attachments/report.pdf"));
     }
@@ -1743,10 +1743,9 @@ mod tests {
             sid: "00000000-0000-4000-8000-000000000002".into(),
             ..claims
         };
-        let sid_err =
-            consume_export_ticket(&redis, &wrong_session_claims, session_mismatch_ticket)
-                .await
-                .expect_err("sid mismatch must fail");
+        let sid_err = consume_export_ticket(&redis, &wrong_session_claims, session_mismatch_ticket)
+            .await
+            .expect_err("sid mismatch must fail");
         assert_eq!(sid_err.status(), StatusCode::FORBIDDEN);
         assert_eq!(
             response_json_body(*sid_err).await["code"],

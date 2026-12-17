@@ -415,7 +415,11 @@ pub async fn update_admin(
         action: AuditAction::AdminUpdate,
         resource_type: AuditResourceType::Admin,
         resource_id: Some(id.to_string()),
-        details: Some(build_update_audit_details(&current.username, req, bump_epoch)),
+        details: Some(build_update_audit_details(
+            &current.username,
+            req,
+            bump_epoch,
+        )),
         ip_address: client_ip,
         ..Default::default()
     });
@@ -864,7 +868,10 @@ mod epoch_bump_tests {
         let pub_json = admin_row_to_public_json(&row);
         assert!(pub_json.get("payload_access_enabled").is_none());
         let detail_json = admin_row_to_detail_json(&row);
-        assert_eq!(detail_json["payload_access_enabled"], serde_json::json!(true));
+        assert_eq!(
+            detail_json["payload_access_enabled"],
+            serde_json::json!(true)
+        );
 
         let mut hidden_only = update_req();
         hidden_only.payload_access_enabled = Some(true);
@@ -877,7 +884,14 @@ mod epoch_bump_tests {
         visible.display_name = Some("Alice 2".to_string());
         visible.payload_access_enabled = Some(true);
         let visible_details = build_update_audit_details("alice", &visible, true);
-        assert_eq!(visible_details["auth_epoch_bumped"], serde_json::json!(true));
-        assert!(!visible_details.to_string().contains("payload_access_enabled"));
+        assert_eq!(
+            visible_details["auth_epoch_bumped"],
+            serde_json::json!(true)
+        );
+        assert!(
+            !visible_details
+                .to_string()
+                .contains("payload_access_enabled")
+        );
     }
 }

@@ -51,9 +51,7 @@ pub struct PayloadArchiveProducer {
 
 impl PayloadArchiveProducer {
     #[must_use]
-    pub fn spawn(
-        cfg: GatewayArchiveConfig,
-    ) -> (Self, PayloadArchiveWorkerHandle) {
+    pub fn spawn(cfg: GatewayArchiveConfig) -> (Self, PayloadArchiveWorkerHandle) {
         let sink: Arc<dyn ArchiveBatchSink> = Arc::new(RedpandaArchiveSink::new(cfg.clone()));
         Self::spawn_with_sink(cfg, sink)
     }
@@ -108,7 +106,10 @@ impl PayloadArchiveProducer {
         };
         match self.tx.try_send(item) {
             Ok(()) => true,
-            Err(mpsc::error::TrySendError::Full(rejected) | mpsc::error::TrySendError::Closed(rejected)) => {
+            Err(
+                mpsc::error::TrySendError::Full(rejected)
+                | mpsc::error::TrySendError::Closed(rejected),
+            ) => {
                 self.queued_bytes
                     .fetch_sub(rejected.byte_len, Ordering::AcqRel);
                 PAYLOAD_ARCHIVE_DROPPED_TOTAL.inc();

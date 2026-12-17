@@ -1,8 +1,8 @@
 use super::{FetchedResponse, HandlerCtx};
 use crate::gateway::execution::{
     GatewayExecutionOptions, ProductBreakerThresholds, apply_simulated_delay_for_hit,
-    execute_gateway_request_with_event, extract_pure_business_bytes,
-    is_cbpro_cost_saving_eligible, match_primary_route_metadata, matches_cacheable_biz_rule,
+    execute_gateway_request_with_event, extract_pure_business_bytes, is_cbpro_cost_saving_eligible,
+    match_primary_route_metadata, matches_cacheable_biz_rule,
     reconstruct_upstream_response_from_bytes, try_cbpro_cost_saving_direct,
 };
 use crate::gateway::metrics::API_PROXY_DURATION_SECONDS;
@@ -287,7 +287,10 @@ async fn acquire_cross_replica_or_follow(
     cache_lookup_us: u64,
     start: Instant,
     inproc_guard: &mut Option<InProcessLeaderGuard>,
-) -> Result<Option<crate::gateway::singleflight::SingleflightLeaseGuard>, Box<Result<FetchedResponse, ProxyError>>> {
+) -> Result<
+    Option<crate::gateway::singleflight::SingleflightLeaseGuard>,
+    Box<Result<FetchedResponse, ProxyError>>,
+> {
     let policy = &args.tenant_product_detail.config.cbpro;
     if policy.pdf_cache_url_jsonpath.is_some() {
         return Ok(None);
@@ -506,7 +509,12 @@ async fn try_cost_saving_with_singleflight(
         biz_fingerprint: args.biz_fingerprint.to_string(),
     };
 
-    match ctx.state.proxy_state.singleflight.acquire_in_process(sf_key) {
+    match ctx
+        .state
+        .proxy_state
+        .singleflight
+        .acquire_in_process(sf_key)
+    {
         InProcessAcquire::Follower(rx) => {
             let wait_started = Instant::now();
             let snap = SingleflightCoordinator::wait_in_process(rx, max_wait).await?;
@@ -563,14 +571,9 @@ async fn fetch_response(
         return Ok(hit);
     }
 
-    if let Some(res) = try_cost_saving_with_singleflight(
-        ctx,
-        &args,
-        is_encrypted_tenant,
-        cache_lookup_us,
-        start,
-    )
-    .await
+    if let Some(res) =
+        try_cost_saving_with_singleflight(ctx, &args, is_encrypted_tenant, cache_lookup_us, start)
+            .await
     {
         return res;
     }

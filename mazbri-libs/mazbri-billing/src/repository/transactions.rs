@@ -1287,9 +1287,7 @@ async fn execute_tenant_direct_charge_savepoint(
 
     let daily_rows: Vec<&SettledChargeRow<'_>> = settled_rows
         .iter()
-        .filter(|r| {
-            r.billable_amount > Decimal::ZERO || r.item.saved_upstream_cost > Decimal::ZERO
-        })
+        .filter(|r| r.billable_amount > Decimal::ZERO || r.item.saved_upstream_cost > Decimal::ZERO)
         .collect();
     upsert_usage_hourly_rollup_in_tx(tx, plan.tenant_id, &settled_rows).await?;
     upsert_daily_revenue_cost_in_tx(tx, plan.tenant_id, &daily_rows).await?;

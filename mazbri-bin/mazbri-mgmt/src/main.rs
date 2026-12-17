@@ -978,24 +978,24 @@ fn create_router(
     auth_state: &Arc<middleware::auth::AdminAuthState>,
     audit_service: audit::AuditService,
 ) -> Router {
-    let base_middleware = ServiceBuilder::new()
-        .layer(mazbri_service::http_trace_layer())
-        .layer(axum::middleware::from_fn(
-            mazbri_service::error_handler_middleware,
-        ))
-        .layer(axum::middleware::from_fn(
-            mazbri_service::metrics_middleware,
-        ))
-        .layer(axum::middleware::from_fn(
-            mazbri_service::request_id_middleware,
-        ))
-        .layer(axum::middleware::from_fn(security_headers_middleware))
-        .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024))
-        .layer(build_mgmt_cors_layer())
-        .layer(
-            CompressionLayer::new()
-                .compress_when(DefaultPredicate::new().and(NotForContentType::new("application/zip"))),
-        );
+    let base_middleware =
+        ServiceBuilder::new()
+            .layer(mazbri_service::http_trace_layer())
+            .layer(axum::middleware::from_fn(
+                mazbri_service::error_handler_middleware,
+            ))
+            .layer(axum::middleware::from_fn(
+                mazbri_service::metrics_middleware,
+            ))
+            .layer(axum::middleware::from_fn(
+                mazbri_service::request_id_middleware,
+            ))
+            .layer(axum::middleware::from_fn(security_headers_middleware))
+            .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024))
+            .layer(build_mgmt_cors_layer())
+            .layer(CompressionLayer::new().compress_when(
+                DefaultPredicate::new().and(NotForContentType::new("application/zip")),
+            ));
     let protected_api_routes = Router::new()
         .nest("/certificates", proxy::cert::create_cert_proxy_routes())
         .merge(handlers::create_routes())

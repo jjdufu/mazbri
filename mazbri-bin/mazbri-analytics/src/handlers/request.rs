@@ -649,10 +649,7 @@ pub async fn query_request_logs(
 
 /// `POST /api/v1/internal/request/payload-index`：按完整 7 列排序键对 `request_logs FINAL`
 /// 执行精确点查，仅供内部服务按需读取 `payload_key` 与摘要校验值。
-pub async fn lookup_request_payload_index(
-    State(state): State<AppState>,
-    body: Bytes,
-) -> Response {
+pub async fn lookup_request_payload_index(State(state): State<AppState>, body: Bytes) -> Response {
     let req: PayloadIndexLookupRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => {
@@ -827,6 +824,10 @@ mod tests {
         assert_eq!(item["payload_stored"], true);
         assert_eq!(item["served_by"], "cbpro_vault");
         assert!(item.get("payload_key").is_none());
-        assert!(!serde_json::to_string(&resp).expect("str").contains("payload_key"));
+        assert!(
+            !serde_json::to_string(&resp)
+                .expect("str")
+                .contains("payload_key")
+        );
     }
 }

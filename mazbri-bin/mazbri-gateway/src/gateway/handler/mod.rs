@@ -8,7 +8,9 @@ use super::execution::{
     ProxyBody, UpstreamResponse, UpstreamRouteMetadata, ValidatedJsonStr,
     extract_pure_business_bytes, resolve_cbpro_scope_and_fingerprint,
 };
-use super::files_download::{PdfFileTokenPayload, build_pdf_download_url, rewrite_outbound_pdf_url};
+use super::files_download::{
+    PdfFileTokenPayload, build_pdf_download_url, rewrite_outbound_pdf_url,
+};
 use super::idempotency::{
     IDEMPOTENCY_COMPLETED_TTL_SECS, IdempotencyInFlightGuard, ReplayedIdempotencyResponse,
 };
@@ -303,7 +305,11 @@ fn try_rewrite_outbound_pdf(
     let Some(ref pdf_key) = fetched.pdf_object_key else {
         return Ok(None);
     };
-    let Some(ref pdf_path) = args.tenant_product_detail.config.cbpro.pdf_cache_url_jsonpath
+    let Some(ref pdf_path) = args
+        .tenant_product_detail
+        .config
+        .cbpro
+        .pdf_cache_url_jsonpath
     else {
         return Ok(None);
     };
@@ -329,7 +335,8 @@ fn try_rewrite_outbound_pdf(
         return Err(());
     }
     fetched.response.body_bytes_len =
-        u64::try_from(extract_pure_business_bytes(&fetched.response.body).len()).unwrap_or(u64::MAX);
+        u64::try_from(extract_pure_business_bytes(&fetched.response.body).len())
+            .unwrap_or(u64::MAX);
     let ttl_clamp = usize::try_from(files_cfg.token_ttl_secs)
         .unwrap_or(IDEMPOTENCY_COMPLETED_TTL_SECS)
         .min(IDEMPOTENCY_COMPLETED_TTL_SECS);
@@ -553,8 +560,7 @@ async fn apply_outbound_pdf_or_fallback(
         ));
     }
 
-    if let Ok(maybe_ttl) =
-        try_rewrite_outbound_pdf(ctx, args, fetched, scope_key, biz_fingerprint)
+    if let Ok(maybe_ttl) = try_rewrite_outbound_pdf(ctx, args, fetched, scope_key, biz_fingerprint)
     {
         return Ok((
             pure_resp_bytes,
@@ -575,8 +581,7 @@ async fn apply_outbound_pdf_or_fallback(
     .await?;
     *fetched = live_fetched;
     args.timing.cbpro_sim_delay_us = 0;
-    args.timing.upstream_us =
-        mazbri_core::num::micros_u64(fetched.response.upstream_wire_duration);
+    args.timing.upstream_us = mazbri_core::num::micros_u64(fetched.response.upstream_wire_duration);
     solidify_proxy_body(&mut fetched.response.body);
     let live_resp_bytes = extract_pure_business_bytes(&fetched.response.body);
     let live_resp_sha256 = sha256_hex(&live_resp_bytes);
@@ -838,9 +843,7 @@ struct FinalizeLiveResponseArgs<'a> {
     archive_meta: FinalizeArchiveMeta,
 }
 
-async fn finalize_live_response(
-    fin: FinalizeLiveResponseArgs<'_>,
-) -> Result<Response, ProxyError> {
+async fn finalize_live_response(fin: FinalizeLiveResponseArgs<'_>) -> Result<Response, ProxyError> {
     let FinalizeLiveResponseArgs {
         ctx,
         mut args,
@@ -1067,8 +1070,7 @@ mod tests {
         static CERT: std::sync::OnceLock<mazbri_tls::ManagedCertificate> =
             std::sync::OnceLock::new();
         CERT.get_or_init(|| {
-            let dir = std::env::temp_dir()
-                .join(format!("mazbri-gw-test-cert-{}", Uuid::now_v7()));
+            let dir = std::env::temp_dir().join(format!("mazbri-gw-test-cert-{}", Uuid::now_v7()));
             std::fs::create_dir_all(&dir).expect("mkdir");
             let key_path = dir.join("key.pem");
             let cert_path = dir.join("cert.pem");
@@ -1142,7 +1144,8 @@ mod tests {
             [("v1".into(), [0x55u8; 32])],
         )
         .expect("keyring");
-        let crypto_state = crate::crypto::TenantCryptoState::for_test_with_keyring(redis.clone(), kr);
+        let crypto_state =
+            crate::crypto::TenantCryptoState::for_test_with_keyring(redis.clone(), kr);
         let cert = test_managed_cert();
         let cert_handle = mazbri_tls::ManagedCertHandle::from_certificate(cert.clone());
         let tls_cfg = mazbri_tls::TlsConfig {
@@ -1459,10 +1462,11 @@ mod tests {
             count: std::sync::atomic::AtomicUsize::new(0),
             gate: None,
         });
-        let (producer, handle) = crate::gateway::payload_archive::PayloadArchiveProducer::spawn_with_sink(
-            test_archive_cfg(32, 32 * 1024 * 1024),
-            Arc::clone(&sink) as Arc<dyn crate::gateway::payload_archive::ArchiveBatchSink>,
-        );
+        let (producer, handle) =
+            crate::gateway::payload_archive::PayloadArchiveProducer::spawn_with_sink(
+                test_archive_cfg(32, 32 * 1024 * 1024),
+                Arc::clone(&sink) as Arc<dyn crate::gateway::payload_archive::ArchiveBatchSink>,
+            );
 
         let tenant_uuid = Uuid::now_v7();
         let tenant_str = tenant_uuid.to_string();
@@ -1659,7 +1663,10 @@ mod tests {
             "audit bundle must never persist outbound PDF shortlink tokens"
         );
         assert_eq!(
-            bundle.request_headers.get("authorization").map(String::as_str),
+            bundle
+                .request_headers
+                .get("authorization")
+                .map(String::as_str),
             Some("[REDACTED]")
         );
         assert_eq!(

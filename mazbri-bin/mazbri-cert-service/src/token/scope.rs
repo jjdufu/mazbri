@@ -333,24 +333,83 @@ mod tests {
             (gateway, "GET", "/nodes", ScopeDecision::Allow),
             (Caller::WaitDeps, "GET", "/nodes", ScopeDecision::Allow),
             (auth, "GET", "/nodes", deny),
-            (gateway, "GET", "/authorizations/root/current/materials", ScopeDecision::Allow),
-            (bypass, "GET", "/authorizations/root/current/materials", ScopeDecision::Allow),
+            (
+                gateway,
+                "GET",
+                "/authorizations/root/current/materials",
+                ScopeDecision::Allow,
+            ),
+            (
+                bypass,
+                "GET",
+                "/authorizations/root/current/materials",
+                ScopeDecision::Allow,
+            ),
             (auth, "GET", "/authorizations/root/current/materials", deny),
-            (cbpro_ext, "GET", "/authorizations/root/current/materials", deny),
+            (
+                cbpro_ext,
+                "GET",
+                "/authorizations/root/current/materials",
+                deny,
+            ),
             (cbpro, "GET", "/authorizations/root/current/materials", deny),
-            (Caller::WaitDeps, "GET", "/authorizations/root/current/materials", deny),
-            (gateway, "GET", "/authorizations/root/materials/keyring", ScopeDecision::Allow),
-            (bypass, "GET", "/authorizations/root/materials/keyring", ScopeDecision::Allow),
-            (auth, "GET", "/authorizations/root/materials/keyring", ScopeDecision::Allow),
-            (cbpro_ext, "GET", "/authorizations/root/materials/keyring", ScopeDecision::Allow),
+            (
+                Caller::WaitDeps,
+                "GET",
+                "/authorizations/root/current/materials",
+                deny,
+            ),
+            (
+                gateway,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                ScopeDecision::Allow,
+            ),
+            (
+                bypass,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                ScopeDecision::Allow,
+            ),
+            (
+                auth,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                ScopeDecision::Allow,
+            ),
+            (
+                cbpro_ext,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                ScopeDecision::Allow,
+            ),
             (cbpro, "GET", "/authorizations/root/materials/keyring", deny),
-            (billing, "GET", "/authorizations/root/materials/keyring", deny),
-            (Caller::WaitDeps, "GET", "/authorizations/root/materials/keyring", deny),
+            (
+                billing,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                deny,
+            ),
+            (
+                Caller::WaitDeps,
+                "GET",
+                "/authorizations/root/materials/keyring",
+                deny,
+            ),
             (Caller::WaitDeps, "POST", "/nodes/register", deny),
-            (auth, "POST", "/renew/{id}", ScopeDecision::NeedsHandlerCheck),
+            (
+                auth,
+                "POST",
+                "/renew/{id}",
+                ScopeDecision::NeedsHandlerCheck,
+            ),
         ];
         for (caller, method, route, expected) in cases {
-            assert_eq!(check(caller, method, route, &[]), expected, "{caller:?} {method} {route}");
+            assert_eq!(
+                check(caller, method, route, &[]),
+                expected,
+                "{caller:?} {method} {route}"
+            );
         }
     }
 }

@@ -626,9 +626,15 @@ mod tests {
                 .route("/products", get(denied))
                 .route("/auth/login", post(failed_login))
                 .route("/settings", axum::routing::put(panicking))
-                .route("/stats/calls/payload/step-up", post(|| async { StatusCode::FORBIDDEN }))
+                .route(
+                    "/stats/calls/payload/step-up",
+                    post(|| async { StatusCode::FORBIDDEN }),
+                )
                 .route("/stats/calls/payload", post(|| async { "ok" }))
-                .route("/stats/calls/payload/export-ticket", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+                .route(
+                    "/stats/calls/payload/export-ticket",
+                    post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+                )
                 .route("/stats/calls/payload/export", post(slow_handler))
                 .route(
                     "/scope-probe",
@@ -916,7 +922,11 @@ mod tests {
         assert_eq!(
             send(
                 &app,
-                request("POST", "/api/v1/mgmt/stats/calls/payload/step-up", r#"{"code":"123456"}"#)
+                request(
+                    "POST",
+                    "/api/v1/mgmt/stats/calls/payload/step-up",
+                    r#"{"code":"123456"}"#
+                )
             )
             .await,
             StatusCode::FORBIDDEN
@@ -924,7 +934,11 @@ mod tests {
         assert_eq!(
             send(
                 &app,
-                request("POST", "/api/v1/mgmt/stats/calls/payload/export-ticket", r#"{"a":1}"#)
+                request(
+                    "POST",
+                    "/api/v1/mgmt/stats/calls/payload/export-ticket",
+                    r#"{"a":1}"#
+                )
             )
             .await,
             StatusCode::INTERNAL_SERVER_ERROR

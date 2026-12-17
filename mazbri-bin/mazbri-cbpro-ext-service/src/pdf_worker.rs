@@ -395,7 +395,8 @@ impl PdfWorker {
                     }
                 }
             };
-            let mut permits: Vec<OwnedSemaphorePermit> = Vec::with_capacity(MAX_CONCURRENT_PDF_JOBS);
+            let mut permits: Vec<OwnedSemaphorePermit> =
+                Vec::with_capacity(MAX_CONCURRENT_PDF_JOBS);
             permits.push(first);
             if let Ok(second) = self.semaphore.clone().try_acquire_owned() {
                 permits.push(second);
@@ -634,7 +635,7 @@ mod tests {
 
     #[tokio::test]
     async fn three_hop_redirect_with_relative_location_succeeds_and_fourth_redirect_or_ssrf_is_blocked()
-    {
+     {
         let base_url = spawn_http_server(|path| match path {
             "/start" => {
                 b"HTTP/1.1 302 Found\r\nLocation: /hop1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -735,8 +736,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn seal_and_store_pdf_uses_report_pdf_aad_and_retry_schedule_enforces_version_gate_sql()
-    {
+    async fn seal_and_store_pdf_uses_report_pdf_aad_and_retry_schedule_enforces_version_gate_sql() {
         let store = InMemoryVaultStore::new();
         let kr = KeyringProvider::from_static_keyring(
             RootMaterialKeyring::from_raw_keys(

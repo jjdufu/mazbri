@@ -227,7 +227,11 @@ pub const RULES: &[RouteRule] = &[
     rule("GET", "/stats/calls/customer/histogram", AnyRole),
     rule("POST", "/stats/calls/payload", Roles(ALL_ROLES)),
     rule("POST", "/stats/calls/payload/export", Roles(ALL_ROLES)),
-    rule("POST", "/stats/calls/payload/export-ticket", Roles(ALL_ROLES)),
+    rule(
+        "POST",
+        "/stats/calls/payload/export-ticket",
+        Roles(ALL_ROLES),
+    ),
     rule("POST", "/stats/calls/payload/step-up", Roles(ALL_ROLES)),
     rule("GET", "/stats/calls/stages", AnyRole),
     rule("GET", "/stats/calls/upstream", AnyRole),

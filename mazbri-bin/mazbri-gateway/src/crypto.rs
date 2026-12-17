@@ -383,9 +383,11 @@ impl TenantCryptoState {
             Duration::from_secs(30),
             Duration::from_secs(5),
         )?;
-        let keyring_provider =
-            mazbri_payload_vault::KeyringProvider::new(cert_service_url, cert_service_token.clone())
-                .map_err(|e| anyhow::anyhow!("failed to create KeyringProvider: {e}"))?;
+        let keyring_provider = mazbri_payload_vault::KeyringProvider::new(
+            cert_service_url,
+            cert_service_token.clone(),
+        )
+        .map_err(|e| anyhow::anyhow!("failed to create KeyringProvider: {e}"))?;
         Ok(Self {
             db,
             profile_cache: moka::future::Cache::builder()

@@ -178,16 +178,15 @@ fn resolve_and_validate_aad(
             Ok(ResolvedAad {
                 domain: DOMAIN_INLINE,
                 tenant_or_scope: scope_key,
-                storage_key: Cow::Owned(format!("inline/{scope_key}/{product_id}/{biz_fingerprint}")),
+                storage_key: Cow::Owned(format!(
+                    "inline/{scope_key}/{product_id}/{biz_fingerprint}"
+                )),
             })
         }
     }
 }
 
-fn validate_scope_mode_pair(
-    mode: VaultEncryptionMode,
-    scope_key: &str,
-) -> Result<(), VaultError> {
+fn validate_scope_mode_pair(mode: VaultEncryptionMode, scope_key: &str) -> Result<(), VaultError> {
     if scope_key.trim().is_empty() {
         return Err(VaultError::InvalidAadBinding(
             "scope_key must not be empty".to_string(),
@@ -229,7 +228,9 @@ pub fn inspect_envelope_header(frame: &[u8]) -> Result<EnvelopeHeader<'_>, Vault
         )));
     }
     if &frame[0..4] != ENVELOPE_MAGIC {
-        return Err(VaultError::InvalidEnvelope("invalid magic bytes".to_string()));
+        return Err(VaultError::InvalidEnvelope(
+            "invalid magic bytes".to_string(),
+        ));
     }
     if frame[4] != ENVELOPE_VERSION {
         return Err(VaultError::InvalidEnvelope(format!(
@@ -366,9 +367,8 @@ pub fn open_envelope(
             decompress_zlib_limited(header.payload_blob, max_decompressed_bytes)
         }
         VaultEncryptionMode::TenantSealed | VaultEncryptionMode::PlatformSealed => {
-            let kr = keyring.ok_or_else(|| {
-                VaultError::UnknownKeyVersion(header.key_version.to_string())
-            })?;
+            let kr = keyring
+                .ok_or_else(|| VaultError::UnknownKeyVersion(header.key_version.to_string()))?;
             if !kr.has_key_version(header.key_version) {
                 return Err(VaultError::UnknownKeyVersion(
                     header.key_version.to_string(),
@@ -432,9 +432,13 @@ mod tests {
             payload
         );
 
-        let tenant_frame =
-            seal_envelope(Some(&kr), VaultEncryptionMode::TenantSealed, audit_ctx, payload)
-                .expect("tenant sealed");
+        let tenant_frame = seal_envelope(
+            Some(&kr),
+            VaultEncryptionMode::TenantSealed,
+            audit_ctx,
+            payload,
+        )
+        .expect("tenant sealed");
         assert_eq!(&tenant_frame[0..7], b"MZPV\x01\x01\x02");
         assert_eq!(&tenant_frame[7..9], b"v1");
         assert_eq!(
@@ -503,7 +507,12 @@ mod tests {
             object_key: "v1/audit/__shared__/8001/20261217/r_1.mzpv",
         };
         assert!(matches!(
-            seal_envelope(Some(&kr), VaultEncryptionMode::TenantSealed, shared_audit, b"x"),
+            seal_envelope(
+                Some(&kr),
+                VaultEncryptionMode::TenantSealed,
+                shared_audit,
+                b"x"
+            ),
             Err(VaultError::ForbiddenSharedAudit(_))
         ));
         assert!(matches!(
@@ -643,8 +652,13 @@ mod tests {
         other_tenant_key_ctx: VaultAadContext<'_>,
         wrong_domain_ctx: VaultAadContext<'_>,
     ) {
-        let frame = seal_envelope(Some(kr), VaultEncryptionMode::TenantSealed, same_ctx, payload)
-            .expect("seal tenant-a");
+        let frame = seal_envelope(
+            Some(kr),
+            VaultEncryptionMode::TenantSealed,
+            same_ctx,
+            payload,
+        )
+        .expect("seal tenant-a");
         assert_eq!(
             open_envelope(Some(kr), same_ctx, &frame, 1024).expect("same tenant opens"),
             payload

@@ -135,8 +135,7 @@ impl CallbackWorkerRuntimeHandle {
 pub struct GatewayRuntimeHandles {
     pub callback_worker: CallbackWorkerRuntimeHandle,
     pub balance_cache: Option<SharedBalancePrecheckCache>,
-    pub payload_archive_worker:
-        Option<crate::gateway::payload_archive::PayloadArchiveWorkerHandle>,
+    pub payload_archive_worker: Option<crate::gateway::payload_archive::PayloadArchiveWorkerHandle>,
 }
 
 /// # Errors
@@ -204,9 +203,7 @@ fn init_payload_vault_and_archive(config: &GatewayConfig) -> anyhow::Result<Vaul
     let (payload_archive, payload_archive_worker) =
         if let Some(ref archive_cfg) = config.payload_archive {
             let (producer, handle) =
-                crate::gateway::payload_archive::PayloadArchiveProducer::spawn(
-                    archive_cfg.clone(),
-                );
+                crate::gateway::payload_archive::PayloadArchiveProducer::spawn(archive_cfg.clone());
             (Some(producer), Some(handle))
         } else {
             (None, None)
