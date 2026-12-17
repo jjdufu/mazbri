@@ -322,7 +322,10 @@ impl AnalyticsHttpClient {
         });
         let req = self
             .client
-            .post(format!("{}/api/v1/billing-charges/by-request-ids", self.base_url))
+            .post(format!(
+                "{}/api/v1/billing-charges/by-request-ids",
+                self.base_url
+            ))
             .json(&body);
         let value = self.execute(req).await?;
         serde_json::from_value(value).map_err(|_| AnalyticsError::BadResponse {
@@ -346,7 +349,10 @@ impl AnalyticsHttpClient {
         });
         let req = self
             .client
-            .post(format!("{}/api/v1/billing-charges/product-summary", self.base_url))
+            .post(format!(
+                "{}/api/v1/billing-charges/product-summary",
+                self.base_url
+            ))
             .json(&body);
         let value = self.execute(req).await?;
         serde_json::from_value(value).map_err(|_| AnalyticsError::BadResponse {

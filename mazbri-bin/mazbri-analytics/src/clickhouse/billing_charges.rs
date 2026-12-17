@@ -113,7 +113,9 @@ impl BillingChargesByRequestIdsRequest {
             return Err(invalid("end 必须大于 start"));
         }
         if self.end.saturating_sub(self.start) > MAX_WINDOW_SECS {
-            return Err(invalid(format!("查询时间窗跨度不能超过 {MAX_WINDOW_SECS} 秒")));
+            return Err(invalid(format!(
+                "查询时间窗跨度不能超过 {MAX_WINDOW_SECS} 秒"
+            )));
         }
         if self.request_ids.is_empty() {
             return Err(invalid("request_ids 不能为空"));
@@ -179,7 +181,9 @@ impl BillingChargesProductSummaryRequest {
             return Err(invalid("end 必须大于 start"));
         }
         if self.end.saturating_sub(self.start) > MAX_WINDOW_SECS {
-            return Err(invalid(format!("查询时间窗跨度不能超过 {MAX_WINDOW_SECS} 秒")));
+            return Err(invalid(format!(
+                "查询时间窗跨度不能超过 {MAX_WINDOW_SECS} 秒"
+            )));
         }
         let days = ttl_days.max(1);
         let min_start =
@@ -236,7 +240,8 @@ impl ClickHouseClient {
                AND request_id IN ({})",
             placeholders(req_ids.len(), false)
         );
-        let mut binds = Vec::with_capacity(2 + req_ids.len() + tenants.as_ref().map_or(0, Vec::len));
+        let mut binds =
+            Vec::with_capacity(2 + req_ids.len() + tenants.as_ref().map_or(0, Vec::len));
         binds.push(BoundValue::I64(req.start));
         binds.push(BoundValue::I64(req.end));
         for id in &req_ids {

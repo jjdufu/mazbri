@@ -219,12 +219,8 @@ pub async fn sync_upstream_cost_settlements(
     let today_shanghai = shanghai_date(Utc::now());
     let start_day = shanghai_date(from).min(today_shanghai - chrono::Duration::days(1));
     let end_day = shanghai_date((to - chrono::Duration::seconds(1)).max(from)).max(today_shanghai);
-    crate::services::finance_ops::sync_daily_revenue_cost_window(
-        billing_db,
-        start_day,
-        end_day,
-    )
-    .await?;
+    crate::services::finance_ops::sync_daily_revenue_cost_window(billing_db, start_day, end_day)
+        .await?;
     Ok(buckets.len())
 }
 
@@ -575,8 +571,7 @@ async fn sync_bill_period_settlements(
     let buckets = aggregate_hourly_settlement_rows(rows, pricing_map);
     persist_hourly_settlement_buckets(billing_db, &buckets).await?;
     let bill_start_day = shanghai_date(period_start);
-    let bill_end_day =
-        shanghai_date((period_end - chrono::Duration::seconds(1)).max(period_start));
+    let bill_end_day = shanghai_date((period_end - chrono::Duration::seconds(1)).max(period_start));
     crate::services::finance_ops::sync_daily_revenue_cost_window(
         billing_db,
         bill_start_day,

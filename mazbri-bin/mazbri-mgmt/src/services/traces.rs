@@ -328,8 +328,7 @@ fn build_dedup_trace_row(
     TraceBillingRow {
         request_id,
         event_id: dedup.event_id,
-        outbox_status: outbox
-            .map_or_else(|| "processed".to_string(), |o| o.outbox_status.clone()),
+        outbox_status: outbox.map_or_else(|| "processed".to_string(), |o| o.outbox_status.clone()),
         retry_count: outbox.map_or(0, |o| o.retry_count),
         error_message: outbox.and_then(|o| o.error_message.clone()),
         trace_parent: outbox.and_then(|o| o.trace_parent.clone()),
@@ -360,10 +359,15 @@ fn merge_trace_billing_rows(
         .into_iter()
         .map(|row| (row.event_id, row))
         .collect();
-    let fallback_by_event: HashMap<Uuid, &AnalyticsBillingChargeFallbackRequest> = fallback_requests
-        .iter()
-        .filter_map(|req| Uuid::parse_str(req.event_id.trim()).ok().map(|id| (id, req)))
-        .collect();
+    let fallback_by_event: HashMap<Uuid, &AnalyticsBillingChargeFallbackRequest> =
+        fallback_requests
+            .iter()
+            .filter_map(|req| {
+                Uuid::parse_str(req.event_id.trim())
+                    .ok()
+                    .map(|id| (id, req))
+            })
+            .collect();
 
     let mut rows = Vec::new();
     let mut seen_events: HashSet<Uuid> = HashSet::new();

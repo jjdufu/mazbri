@@ -843,8 +843,7 @@ async fn main() -> Result<()> {
     spawn_callback_secret_backfill(&db, &cert_http_client, &cert_service);
     let connector_runtime = init_connector_runtime(&config);
     let bypass_probe = init_bypass_probe_client(&config)?;
-    let billing_runtime =
-        init_billing_runtime(&config, &dbs, &db, &analytics_client, &audit)?;
+    let billing_runtime = init_billing_runtime(&config, &dbs, &db, &analytics_client, &audit)?;
     let app_state = handlers::AppState {
         config: config.clone(),
         cert_service,
@@ -1105,7 +1104,12 @@ mod tests {
                 NO_STORE_CACHE_CONTROL
             );
             assert_eq!(
-                head_resp.headers().get(CONTENT_LENGTH).unwrap().to_str().unwrap(),
+                head_resp
+                    .headers()
+                    .get(CONTENT_LENGTH)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
                 get_len
             );
             assert_eq!(body_bytes(head_resp).await, b"");
@@ -1144,7 +1148,10 @@ mod tests {
             sw.headers().get(CONTENT_TYPE).unwrap(),
             "text/javascript; charset=utf-8"
         );
-        assert_eq!(sw.headers().get(CACHE_CONTROL).unwrap(), NO_STORE_CACHE_CONTROL);
+        assert_eq!(
+            sw.headers().get(CACHE_CONTROL).unwrap(),
+            NO_STORE_CACHE_CONTROL
+        );
 
         let manifest = resolve_spa_fallback(&Method::GET, "/manifest.webmanifest", mock_lookup);
         assert_eq!(manifest.status(), StatusCode::OK);
@@ -1211,7 +1218,10 @@ mod tests {
                 resp.headers().get(CACHE_CONTROL).unwrap(),
                 NO_STORE_CACHE_CONTROL
             );
-            assert_eq!(body_bytes(resp).await, b"<!doctype html><div id=root></div>");
+            assert_eq!(
+                body_bytes(resp).await,
+                b"<!doctype html><div id=root></div>"
+            );
         }
     }
 
@@ -1219,7 +1229,10 @@ mod tests {
     async fn api_fallback_returns_404_json_and_non_get_head_returns_405() {
         let api_get = resolve_spa_fallback(&Method::GET, "/api/unknown", mock_lookup);
         assert_eq!(api_get.status(), StatusCode::NOT_FOUND);
-        assert_eq!(api_get.headers().get(CONTENT_TYPE).unwrap(), "application/json");
+        assert_eq!(
+            api_get.headers().get(CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
         assert_eq!(body_bytes(api_get).await, br#"{"error":"Not Found"}"#);
 
         let api_head = resolve_spa_fallback(&Method::HEAD, "/api/unknown.json", mock_lookup);
@@ -1238,10 +1251,7 @@ mod tests {
         }
 
         let app = Router::new()
-            .nest(
-                "/api/v1/mgmt",
-                Router::new().fallback(deny_unauth),
-            )
+            .nest("/api/v1/mgmt", Router::new().fallback(deny_unauth))
             .fallback(|method: Method, uri: Uri| async move {
                 resolve_spa_fallback(&method, uri.path(), mock_lookup)
             })

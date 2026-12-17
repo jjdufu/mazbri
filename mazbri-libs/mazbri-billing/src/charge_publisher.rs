@@ -481,10 +481,13 @@ impl ChargeSink for RedpandaChargeSink {
             let Some(pc) = pcs.get(part) else {
                 continue;
             };
-            let res = tokio::time::timeout(timeout, pc.produce(records, Compression::NoCompression))
-                .await
-                .map_err(|_| format!("produce timeout on partition {part}"))
-                .and_then(|r| r.map_err(|e| format!("produce failed on partition {part}: {e}")));
+            let res =
+                tokio::time::timeout(timeout, pc.produce(records, Compression::NoCompression))
+                    .await
+                    .map_err(|_| format!("produce timeout on partition {part}"))
+                    .and_then(|r| {
+                        r.map_err(|e| format!("produce failed on partition {part}: {e}"))
+                    });
             if let Err(err) = res {
                 self.invalidate_clients().await;
                 return Err(err);
@@ -686,7 +689,11 @@ impl PublisherWorkerState {
     }
 }
 
-async fn emit_batch(sink: &dyn ChargeSink, receipts: &[ChargeReceipt], source: ChargeReceiptSource) -> Result<usize, String> {
+async fn emit_batch(
+    sink: &dyn ChargeSink,
+    receipts: &[ChargeReceipt],
+    source: ChargeReceiptSource,
+) -> Result<usize, String> {
     if receipts.is_empty() {
         return Ok(0);
     }
@@ -696,7 +703,11 @@ async fn emit_batch(sink: &dyn ChargeSink, receipts: &[ChargeReceipt], source: C
             BILLING_CHARGE_PUBLISH_TOTAL
                 .with_label_values(&[source.as_str()])
                 .inc_by(mazbri_core::num::usize_to_f64(count));
-            debug!(count, source = source.as_str(), "Published billing charge receipts");
+            debug!(
+                count,
+                source = source.as_str(),
+                "Published billing charge receipts"
+            );
             Ok(count)
         }
         Err(err) => {

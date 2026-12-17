@@ -205,10 +205,7 @@ enum ForwardDisposition {
     MissingReenqueue,
 }
 
-fn classify_forward_event(
-    in_dedup: bool,
-    outbox_status: Option<&str>,
-) -> ForwardDisposition {
+fn classify_forward_event(in_dedup: bool, outbox_status: Option<&str>) -> ForwardDisposition {
     if in_dedup {
         return ForwardDisposition::AlreadyRecorded;
     }
@@ -958,7 +955,10 @@ impl ReconcileJob {
         if let Some((s, e)) = due {
             let start = ts(s);
             let end = ts(e);
-            let lower_bound = self.store.dedup_lower_bound(self.dedup_retention_days).await?;
+            let lower_bound = self
+                .store
+                .dedup_lower_bound(self.dedup_retention_days)
+                .await?;
             self.ensure_window_in_dedup_retention(start, lower_bound)?;
             self.store.schedule_upsert(start, end).await?;
         }
@@ -1024,9 +1024,10 @@ impl ReconcileJob {
         let now = Utc::now();
         let now_epoch = u64::try_from(now.timestamp().max(0)).unwrap_or(0);
         let recent_exception = health.last_exception_epoch > 0
-            && health.last_exception_epoch.saturating_add(
-                u64::try_from(KAFKA_EXCEPTION_RECENT_SECS).unwrap_or(120),
-            ) >= now_epoch;
+            && health
+                .last_exception_epoch
+                .saturating_add(u64::try_from(KAFKA_EXCEPTION_RECENT_SECS).unwrap_or(120))
+                >= now_epoch;
         let consumer_unhealthy =
             health.consumer_rows == 0 || health.assigned_partitions == 0 || recent_exception;
 
@@ -1080,11 +1081,17 @@ impl ReconcileJob {
         end: DateTime<Utc>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> Result<RunOutcome, String> {
-        let lower_bound = self.store.dedup_lower_bound(self.dedup_retention_days).await?;
+        let lower_bound = self
+            .store
+            .dedup_lower_bound(self.dedup_retention_days)
+            .await?;
         self.ensure_window_in_dedup_retention(start, lower_bound)?;
 
-        let Some(ready) =
-            run_cancellable(shutdown, self.check_charges_completeness(run_id, start, end)).await?
+        let Some(ready) = run_cancellable(
+            shutdown,
+            self.check_charges_completeness(run_id, start, end),
+        )
+        .await?
         else {
             return Ok(RunOutcome::Interrupted);
         };
@@ -1198,7 +1205,8 @@ impl ReconcileJob {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
     ) -> Result<HashMap<i64, i64>, String> {
-        let charges_tbl = validate_clickhouse_charges_table_ident(&self.cfg.clickhouse_charges_table)?;
+        let charges_tbl =
+            validate_clickhouse_charges_table_ident(&self.cfg.clickhouse_charges_table)?;
         let sql = format!(
             "SELECT toUnixTimestamp(toStartOfMinute(recorded_at)) AS bucket_epoch, count() AS cnt \
              FROM {charges_tbl} FINAL \
@@ -1388,7 +1396,9 @@ impl ReconcileJob {
         if !found_in_pg.is_empty() {
             let heal_records: Vec<DedupRecord> = found_in_pg.values().cloned().collect();
             let healed = self.heal_missing_ch_receipts(s, e, &heal_records).await?;
-            stats.healed = stats.healed.saturating_add(i64::try_from(healed).unwrap_or(0));
+            stats.healed = stats
+                .healed
+                .saturating_add(i64::try_from(healed).unwrap_or(0));
         }
 
         let missing_candidates: Vec<(Uuid, DateTime<Utc>)> = remaining
@@ -2282,7 +2292,10 @@ mod tests {
             let healthy_srv = Arc::clone(&healthy_srv);
             async move {
                 if sql.contains("toStartOfMinute(recorded_at)") {
-                    (StatusCode::OK, Body::from(format!("{}\t10\n", s.timestamp())))
+                    (
+                        StatusCode::OK,
+                        Body::from(format!("{}\t10\n", s.timestamp())),
+                    )
                 } else if sql.contains("system.kafka_consumers") {
                     let assigned = if healthy_srv.load(std::sync::atomic::Ordering::Acquire) {
                         6

@@ -127,9 +127,11 @@ fn spawn_durability_tasks(
     let (bg_shutdown_tx, bg_shutdown_rx) = tokio::sync::watch::channel(false);
     let mut bg_tasks = Vec::new();
     if durability.usage_events.redpanda_enabled() {
-        let mut consumer =
-            mazbri_billing::UsageEventConsumer::new(durability.usage_events.clone(), (**db).clone())
-                .with_dedup_retention_days(durability.dedup_retention_days);
+        let mut consumer = mazbri_billing::UsageEventConsumer::new(
+            durability.usage_events.clone(),
+            (**db).clone(),
+        )
+        .with_dedup_retention_days(durability.dedup_retention_days);
         if let Some(publisher) = charge_publisher {
             consumer = consumer.with_charge_publisher(publisher.clone());
         }
@@ -138,9 +140,10 @@ fn spawn_durability_tasks(
         info!("Usage event consumer disabled (usage_events.sink != redpanda)");
     }
     if durability.reconcile.enabled {
-        let mut job = mazbri_billing::ReconcileJob::new(durability.reconcile.clone(), (**db).clone())
-            .map_err(|e| anyhow::anyhow!(e))?
-            .with_dedup_retention_days(durability.dedup_retention_days);
+        let mut job =
+            mazbri_billing::ReconcileJob::new(durability.reconcile.clone(), (**db).clone())
+                .map_err(|e| anyhow::anyhow!(e))?
+                .with_dedup_retention_days(durability.dedup_retention_days);
         if let Some(publisher) = charge_publisher {
             job = job.with_heal_publisher(Arc::new(publisher.clone()));
         }

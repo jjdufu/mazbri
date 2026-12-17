@@ -242,10 +242,14 @@ pub async fn billing_funnel_pg(
     let snapshot = Box::pin(USAGE_FUNNEL_CACHE.try_get_with(range, async {
         let end = Utc::now();
         let start = aligned_funnel_start(range, end);
-        let counts =
-            Box::pin(repo::funnel_usage_and_ledger_counts(pool, is_short_medium, start, end))
-                .await
-                .map_err(db_err("usage_funnel"))?;
+        let counts = Box::pin(repo::funnel_usage_and_ledger_counts(
+            pool,
+            is_short_medium,
+            start,
+            end,
+        ))
+        .await
+        .map_err(db_err("usage_funnel"))?;
         Ok::<CachedFunnelSnapshot, BillingError>(CachedFunnelSnapshot { start, end, counts })
     }))
     .await

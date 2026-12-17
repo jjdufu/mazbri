@@ -1,9 +1,7 @@
 use super::PgBillingRepository;
 use crate::charge_publisher::{ChargeReceipt, DirectChargeReceiptInput};
 use crate::metrics::{BILLING_DEDUP_GUARD_REJECTED_TOTAL, DeductionRecorder};
-use crate::rollup::{
-    floor_utc_hour, floor_utc_minute, is_utc_hour_aligned, minute_stats_shard,
-};
+use crate::rollup::{floor_utc_hour, floor_utc_minute, is_utc_hour_aligned, minute_stats_shard};
 use crate::types::AdjustmentDirection;
 use chrono::{DateTime, NaiveDate, Utc};
 use mazbri_core::CoreError;
@@ -1342,7 +1340,12 @@ async fn insert_batch_charge_rows(
     };
     let product_amounts: Vec<(&str, Decimal)> = positive_rows
         .iter()
-        .map(|row| (row.item.product_id.as_deref().unwrap_or(""), row.billable_amount))
+        .map(|row| {
+            (
+                row.item.product_id.as_deref().unwrap_or(""),
+                row.billable_amount,
+            )
+        })
         .collect();
     let (maybe_row, cursor) = plan_microbatch_ledger_rows(balance_before_batch, &product_amounts);
     if cursor != balance_after_final {
@@ -1664,8 +1667,14 @@ mod batch_plan_tests {
     fn fencing_dedup_and_bill_sql_invariants() {
         assert!(DIRECT_CHARGE_LOCK_ACCOUNT_SQL.contains("FOR NO KEY UPDATE"));
         assert!(DIRECT_CHARGE_INSERT_DEDUP_SQL.contains("INSERT INTO billing_event_dedup"));
-        assert!(DIRECT_CHARGE_INSERT_DEDUP_SQL.contains("ON CONFLICT (event_id, recorded_at) DO NOTHING"));
-        assert!(DIRECT_CHARGE_INSERT_DEDUP_SQL.contains("RETURNING event_id, recorded_at, billable_amount, NOW() AS charged_at"));
+        assert!(
+            DIRECT_CHARGE_INSERT_DEDUP_SQL
+                .contains("ON CONFLICT (event_id, recorded_at) DO NOTHING")
+        );
+        assert!(
+            DIRECT_CHARGE_INSERT_DEDUP_SQL
+                .contains("RETURNING event_id, recorded_at, billable_amount, NOW() AS charged_at")
+        );
         assert!(DEDUP_WINDOW_BOUNDS_SQL.contains("(NOW() AT TIME ZONE 'UTC')::date - $1::int"));
         for sql in [BILL_USAGE_TOTALS_ROLLUP_SQL, BILL_SNAPSHOT_ITEMS_ROLLUP_SQL] {
             assert!(sql.contains("FROM usage_hourly_rollup"));
@@ -1711,8 +1720,7 @@ mod batch_plan_tests {
             },
         );
 
-        let keys: Vec<(DateTime<Utc>, i16)> =
-            batch.usage_by_bucket_shard.keys().copied().collect();
+        let keys: Vec<(DateTime<Utc>, i16)> = batch.usage_by_bucket_shard.keys().copied().collect();
         assert_eq!(keys, vec![(m1, 2), (m1, 7), (m2, 7)]);
         assert_eq!(batch.usage_by_bucket_shard[&(m1, 7)], 3);
         assert_eq!(batch.ledger_by_shard[&7], 6);
