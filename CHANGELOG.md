@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.30](https://github.com/jjdufu/mazbri/compare/v0.7.29...v0.7.30) (2026-12-17)
+
+
+### Features
+
+* **billing:** 落地 PG 3d 幂等窄表与 ClickHouse 实扣凭证对账架构 ([1d98113](https://github.com/jjdufu/mazbri/commit/1d981136beb2baf4a37a5def0b0f101b75cae88d))
+
+
+### Bug Fixes
+
+* **mgmt:** 修复静态资源缓存分级、HEAD 短路绕过与缺失资产回退 ([b5383fe](https://github.com/jjdufu/mazbri/commit/b5383fef91dff3c7d06b833c3033ca78ad608dbf))
+
 ## [0.7.29](https://github.com/jjdufu/mazbri/compare/v0.7.28...v0.7.29) (2026-12-16)
 
 
