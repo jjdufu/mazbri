@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/jjdufu/mazbri/compare/v0.8.0...v0.8.1) (2026-12-17)
+
+
+### Performance Improvements
+
+* **billing,analytics:** 重构 L3 计费对账单趟位掩码查询并修复分析侧主键前缀与预聚合路由 ([29d9fa7](https://github.com/jjdufu/mazbri/commit/29d9fa7e1749fcc98c9bb82c6536b12453274d5b))
+
 ## [0.8.0](https://github.com/jjdufu/mazbri/compare/v0.7.30...v0.8.0) (2026-12-17)
 
 
