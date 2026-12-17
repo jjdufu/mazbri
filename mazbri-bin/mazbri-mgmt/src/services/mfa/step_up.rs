@@ -835,6 +835,13 @@ mod tests {
         serde_json::from_slice(&bytes).expect("json")
     }
 
+    async fn assert_payload_mfa_required(resp: axum::response::Response) {
+        assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
+        let body = read_json_body(resp).await;
+        assert_eq!(body["code"], "PAYLOAD_MFA_REQUIRED");
+        assert!(body.get("category").is_none());
+    }
+
     #[tokio::test]
     async fn payload_read_window_grant_and_verify_against_mock_redis() {
         let (redis, redis_task) = stateful_step_up_mock_redis().await;
@@ -845,10 +852,7 @@ mod tests {
         let missing_err = verify_payload_read_window(&redis, sid, "user-1", 3)
             .await
             .expect_err("missing window must return 403");
-        assert_eq!(missing_err.status(), axum::http::StatusCode::FORBIDDEN);
-        let missing_json = read_json_body(*missing_err).await;
-        assert_eq!(missing_json["code"], "PAYLOAD_MFA_REQUIRED");
-        assert!(missing_json.get("category").is_none());
+        assert_payload_mfa_required(*missing_err).await;
 
         // 2. Expired session (sxp <= now) -> grant returns Ok(None) and writes nothing.
         assert!(
@@ -874,67 +878,7 @@ mod tests {
             .await
             .expect("matching uid+epoch must pass");
 
-        // 4. Auth epoch mismatch -> 403 PAYLOAD_MFA_REQUIRED AND invalidates window in Redis.
-        let epoch_err = verify_payload_read_window(&redis, sid, "user-1", 4)
-            .await
-            .expect_err("epoch mismatch must fail");
-        assert_eq!(epoch_err.status(), axum::http::StatusCode::FORBIDDEN);
-        assert_eq!(
-            read_json_body(*epoch_err).await["code"],
-            "PAYLOAD_MFA_REQUIRED"
-        );
-        assert!(
-            verify_payload_read_window(&redis, sid, "user-1", 3)
-                .await
-                .is_err(),
-            "mismatch must delete invalidated window via DELETE_IF_MATCH"
-        );
-
-        // 5. uid mismatch -> 403 PAYLOAD_MFA_REQUIRED AND invalidates window in Redis.
-        grant_payload_read_window(
-            &redis,
-            sid,
-            "user-1",
-            5,
-            now + 120,
-            StepUpMethod::BackupCode,
-        )
-        .await
-        .expect("re-grant")
-        .expect("some");
-        let uid_err = verify_payload_read_window(&redis, sid, "user-2", 5)
-            .await
-            .expect_err("uid mismatch must fail");
-        assert_eq!(uid_err.status(), axum::http::StatusCode::FORBIDDEN);
-        assert!(
-            verify_payload_read_window(&redis, sid, "user-1", 5)
-                .await
-                .is_err(),
-            "uid mismatch must delete invalidated window"
-        );
-
-        // 6. Expired window in Redis -> 403 PAYLOAD_MFA_REQUIRED.
-        let expired_win = StepUpWindow {
-            uid: "user-1".to_string(),
-            epoch: 5,
-            issued_at: now - 60,
-            opened_at: now - 60,
-            until: now - 1,
-            method: StepUpMethod::Totp,
-        };
-        write_window(&redis, &payload_read_key(sid), &expired_win, 60)
-            .await
-            .expect("seed expired window");
-        let exp_err = verify_payload_read_window(&redis, sid, "user-1", 5)
-            .await
-            .expect_err("expired window must fail");
-        assert_eq!(exp_err.status(), axum::http::StatusCode::FORBIDDEN);
-        assert_eq!(
-            read_json_body(*exp_err).await["code"],
-            "PAYLOAD_MFA_REQUIRED"
-        );
-
-        // 7. Non-UUID sid rejected.
+        // 4. Non-UUID sid rejected.
         assert!(
             grant_payload_read_window(
                 &redis,
@@ -952,6 +896,71 @@ mod tests {
                 .await
                 .is_err()
         );
+
+        redis_task.abort();
+    }
+
+    #[tokio::test]
+    async fn payload_read_window_invalidates_on_mismatch_and_expiry() {
+        let (redis, redis_task) = stateful_step_up_mock_redis().await;
+        let sid = "00000000-0000-4000-8000-000000000012";
+        let now = chrono::Utc::now().timestamp();
+
+        // 1. Auth epoch mismatch -> 403 PAYLOAD_MFA_REQUIRED AND invalidates window in Redis.
+        grant_payload_read_window(&redis, sid, "user-1", 3, now + 120, StepUpMethod::Totp)
+            .await
+            .expect("grant ok")
+            .expect("grant some");
+        let epoch_err = verify_payload_read_window(&redis, sid, "user-1", 4)
+            .await
+            .expect_err("epoch mismatch must fail");
+        assert_payload_mfa_required(*epoch_err).await;
+        assert!(
+            verify_payload_read_window(&redis, sid, "user-1", 3)
+                .await
+                .is_err(),
+            "mismatch must delete invalidated window via DELETE_IF_MATCH"
+        );
+
+        // 2. uid mismatch -> 403 PAYLOAD_MFA_REQUIRED AND invalidates window in Redis.
+        grant_payload_read_window(
+            &redis,
+            sid,
+            "user-1",
+            5,
+            now + 120,
+            StepUpMethod::BackupCode,
+        )
+        .await
+        .expect("re-grant")
+        .expect("some");
+        let uid_err = verify_payload_read_window(&redis, sid, "user-2", 5)
+            .await
+            .expect_err("uid mismatch must fail");
+        assert_payload_mfa_required(*uid_err).await;
+        assert!(
+            verify_payload_read_window(&redis, sid, "user-1", 5)
+                .await
+                .is_err(),
+            "uid mismatch must delete invalidated window"
+        );
+
+        // 3. Expired window in Redis -> 403 PAYLOAD_MFA_REQUIRED.
+        let expired_win = StepUpWindow {
+            uid: "user-1".to_string(),
+            epoch: 5,
+            issued_at: now - 60,
+            opened_at: now - 60,
+            until: now - 1,
+            method: StepUpMethod::Totp,
+        };
+        write_window(&redis, &payload_read_key(sid), &expired_win, 60)
+            .await
+            .expect("seed expired window");
+        let exp_err = verify_payload_read_window(&redis, sid, "user-1", 5)
+            .await
+            .expect_err("expired window must fail");
+        assert_payload_mfa_required(*exp_err).await;
 
         redis_task.abort();
     }
