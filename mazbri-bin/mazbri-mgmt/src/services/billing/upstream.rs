@@ -50,15 +50,6 @@ fn is_utc_hour_aligned(dt: DateTime<Utc>) -> bool {
     dt.minute() == 0 && dt.second() == 0 && dt.nanosecond() == 0
 }
 
-#[must_use]
-fn normalize_bill_exclusive_end(period_end: DateTime<Utc>) -> DateTime<Utc> {
-    if period_end.minute() == 59 && period_end.second() == 59 {
-        DateTime::<Utc>::from_timestamp(period_end.timestamp() + 1, 0).unwrap_or(period_end)
-    } else {
-        period_end
-    }
-}
-
 fn collect_channel_keys_from_rows(rows: &[serde_json::Value]) -> (Vec<uuid::Uuid>, Vec<String>) {
     let channel_ids = rows
         .iter()
@@ -186,7 +177,6 @@ pub async fn sync_upstream_cost_settlements(
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
     purge_non_hour_aligned: bool,
-    retention_days: i32,
 ) -> Result<usize, BillingError> {
     let from = floor_to_utc_hour(window_start);
     let to = ceil_to_utc_hour(window_end);
@@ -229,11 +219,10 @@ pub async fn sync_upstream_cost_settlements(
     let today_shanghai = shanghai_date(Utc::now());
     let start_day = shanghai_date(from).min(today_shanghai - chrono::Duration::days(1));
     let end_day = shanghai_date((to - chrono::Duration::seconds(1)).max(from)).max(today_shanghai);
-    crate::services::finance_ops::sync_daily_revenue_cost_window_with_retention(
+    crate::services::finance_ops::sync_daily_revenue_cost_window(
         billing_db,
         start_day,
         end_day,
-        retention_days,
     )
     .await?;
     Ok(buckets.len())
@@ -494,11 +483,15 @@ pub async fn generate_upstream_bill(
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
     scope: Option<UpstreamBillScope>,
-    retention_days: i32,
 ) -> Result<uuid::Uuid, BillingError> {
     if period_start >= period_end {
         return Err(BillingError::Validation(
             "Billing period start must be before end".to_string(),
+        ));
+    }
+    if !is_utc_hour_aligned(period_start) || !is_utc_hour_aligned(period_end) {
+        return Err(BillingError::Validation(
+            "Billing period start and end must be UTC hour-aligned".to_string(),
         ));
     }
 
@@ -514,40 +507,19 @@ pub async fn generate_upstream_bill(
         None => (None, None),
     };
 
-    let effective_end = normalize_bill_exclusive_end(period_end);
-    let hour_aligned = is_utc_hour_aligned(period_start) && is_utc_hour_aligned(effective_end);
-
-    let rows = if hour_aligned {
-        let hourly_val = analytics_client
-            .fetch_upstream_hourly_usage(
-                &period_start.to_rfc3339(),
-                &effective_end.to_rfc3339(),
-                supplier_id_filter.as_deref(),
-                channel_id_filter.as_deref(),
-            )
-            .await
-            .map_err(BillingError::Analytics)?;
-        hourly_val.as_array().cloned().ok_or_else(|| {
-            tracing::warn!(payload = %hourly_val, "Unexpected non-array response from fetch_upstream_hourly_usage");
-            BillingError::Validation("Analytics upstream hourly usage response is not an array".to_string())
-        })?
-    } else {
-        let summary_val = analytics_client
-            .fetch_upstream_usage_summary(
-                &period_start.to_rfc3339(),
-                &period_end.to_rfc3339(),
-                None,
-                None,
-                supplier_id_filter.as_deref(),
-                channel_id_filter.as_deref(),
-            )
-            .await
-            .map_err(BillingError::Analytics)?;
-        summary_val.as_array().cloned().ok_or_else(|| {
-            tracing::warn!(payload = %summary_val, "Unexpected non-array response from fetch_upstream_usage_summary");
-            BillingError::Validation("Analytics upstream usage summary response is not an array".to_string())
-        })?
-    };
+    let hourly_val = analytics_client
+        .fetch_upstream_hourly_usage(
+            &period_start.to_rfc3339(),
+            &period_end.to_rfc3339(),
+            supplier_id_filter.as_deref(),
+            channel_id_filter.as_deref(),
+        )
+        .await
+        .map_err(BillingError::Analytics)?;
+    let rows = hourly_val.as_array().cloned().ok_or_else(|| {
+        tracing::warn!(payload = %hourly_val, "Unexpected non-array response from fetch_upstream_hourly_usage");
+        BillingError::Validation("Analytics upstream hourly usage response is not an array".to_string())
+    })?;
 
     if rows.is_empty() {
         return Err(BillingError::Validation(
@@ -558,20 +530,7 @@ pub async fn generate_upstream_bill(
     let (channel_ids, channel_codes) = collect_channel_keys_from_rows(&rows);
     let pricing_map = load_channel_pricing_map(platform_db, &channel_ids, &channel_codes).await?;
 
-    sync_bill_period_settlements(
-        billing_db,
-        platform_db,
-        analytics_client,
-        BillPeriodSettlementWindow {
-            period_start,
-            effective_end,
-            hour_aligned,
-            retention_days,
-        },
-        &rows,
-        &pricing_map,
-    )
-    .await?;
+    sync_bill_period_settlements(billing_db, period_start, period_end, &rows, &pricing_map).await?;
 
     let (drafts, total_data_bytes) = build_upstream_drafts_from_pricing(&rows, &pricing_map);
 
@@ -606,47 +565,24 @@ pub async fn generate_upstream_bill(
     .await
 }
 
-struct BillPeriodSettlementWindow {
-    period_start: DateTime<Utc>,
-    effective_end: DateTime<Utc>,
-    hour_aligned: bool,
-    retention_days: i32,
-}
-
 async fn sync_bill_period_settlements(
     billing_db: &PgPool,
-    platform_db: &PgPool,
-    analytics_client: &AnalyticsHttpClient,
-    window: BillPeriodSettlementWindow,
+    period_start: DateTime<Utc>,
+    period_end: DateTime<Utc>,
     rows: &[serde_json::Value],
     pricing_map: &HashMap<String, ChannelPricingInfo>,
 ) -> Result<(), BillingError> {
-    if window.hour_aligned {
-        let buckets = aggregate_hourly_settlement_rows(rows, pricing_map);
-        persist_hourly_settlement_buckets(billing_db, &buckets).await?;
-        let bill_start_day = shanghai_date(window.period_start);
-        let bill_end_day = shanghai_date(
-            (window.effective_end - chrono::Duration::seconds(1)).max(window.period_start),
-        );
-        crate::services::finance_ops::sync_daily_revenue_cost_window_with_retention(
-            billing_db,
-            bill_start_day,
-            bill_end_day,
-            window.retention_days,
-        )
-        .await?;
-    } else {
-        sync_upstream_cost_settlements(
-            billing_db,
-            platform_db,
-            analytics_client,
-            window.period_start,
-            window.effective_end,
-            false,
-            window.retention_days,
-        )
-        .await?;
-    }
+    let buckets = aggregate_hourly_settlement_rows(rows, pricing_map);
+    persist_hourly_settlement_buckets(billing_db, &buckets).await?;
+    let bill_start_day = shanghai_date(period_start);
+    let bill_end_day =
+        shanghai_date((period_end - chrono::Duration::seconds(1)).max(period_start));
+    crate::services::finance_ops::sync_daily_revenue_cost_window(
+        billing_db,
+        bill_start_day,
+        bill_end_day,
+    )
+    .await?;
     Ok(())
 }
 
@@ -834,13 +770,26 @@ mod tests {
         assert_eq!(drafts["ch-1"].quantity, 19);
     }
 
-    #[test]
-    fn normalize_bill_end_advances_end_of_day_second_to_hour_boundary() {
-        let end_2359 = DateTime::parse_from_rfc3339("2026-11-10T23:59:59Z")
-            .expect("dt")
+    #[tokio::test]
+    async fn generate_upstream_bill_rejects_non_utc_hour_aligned_window() {
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/unused").expect("lazy pool");
+        let analytics = AnalyticsHttpClient::new(&crate::analytics_client::AnalyticsClientConfig {
+            url: "http://127.0.0.1:1".to_string(),
+            internal_token: String::new(),
+            connect_timeout_secs: 1,
+            read_timeout_secs: 1,
+            retry_after_secs: 5,
+        })
+        .expect("analytics client");
+        let start = DateTime::parse_from_rfc3339("2026-11-10T00:00:00+08:00")
+            .expect("start")
             .with_timezone(&Utc);
-        let normalized = normalize_bill_exclusive_end(end_2359);
-        assert!(is_utc_hour_aligned(normalized));
-        assert_eq!(normalized.to_rfc3339(), "2026-11-11T00:00:00+00:00");
+        let end_2359 = DateTime::parse_from_rfc3339("2026-11-10T23:59:59+08:00")
+            .expect("end")
+            .with_timezone(&Utc);
+        let err = generate_upstream_bill(&pool, &pool, &analytics, start, end_2359, None)
+            .await
+            .expect_err("non-hour-aligned end must fail");
+        assert!(matches!(err, BillingError::Validation(_)));
     }
 }

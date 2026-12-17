@@ -1,23 +1,31 @@
-//! L3 billing reconciliation: gateway access log (`ClickHouse`) vs `usage_records`.
+//! L3 billing reconciliation: `ClickHouse` `request_logs` (receivable, `billable = 1`) vs
+//! `ClickHouse` `billing_charges` (settled receipts) with targeted `PostgreSQL` `billing_event_dedup`
+//! PK verification and self-heal.
 //!
-//! For a closed window `[start, end)` (end <= now - `close_lag_secs`), processed in
-//! `chunk_secs` slices:
+//! For a closed window `[start, end)` (`end <= now - close_lag_secs`,
+//! `start - skew_secs >= dedup_lower_bound`), after verifying receipt completeness against
+//! `billing_pipeline_minute_stats` + `system.kafka_consumers`, processed in `chunk_secs` slices:
 //! * forward:
-//!   1. Phase 1 streams only `event_id` (`FORMAT TabSeparated`) for `billable = 1` rows,
-//!      deduplicates into `forward_ids`, sorts UUIDs (`UUIDv7` lexicographical = chronological),
-//!      and queries `usage_records` and `usage_outbox` in `pg_batch_size` batches.
-//!      - `status = 'dead_letter'` records `outbox_dead_letter` anomaly directly;
-//!      - `pending` / `processing` / `failed` are skipped as in-flight;
-//!      - `processed` without `usage_records` records `outbox_orphan_processed` and resets to `pending`.
-//!   2. Phase 2 only queries full 12 columns (`FORMAT JSONEachRow` with `FINAL` and `[s, e)`) for
-//!      genuinely absent `MissingReenqueue` events, rebuilds `UsageOutboxEvent`, and inserts into
-//!      `usage_outbox` with `ON CONFLICT (event_id) DO NOTHING`.
-//! * reverse: `usage_records` created in the slice are checked against a 3-slice sliding window
-//!   `[prev, curr, next]` of `forward_ids` in memory first; only unmatched IDs trigger targeted
-//!   `±skew_secs` and 72h `IN (...)` checks against `ClickHouse` before recording
-//!   `missing_in_access_log` anomalies.
+//!   1. `uniqExact(event_id)` on `request_logs FINAL` accumulates `stats.billable`.
+//!   2. `LEFT ANTI JOIN` (`request_logs FINAL` vs `billing_charges FINAL` over `±skew_secs`) yields
+//!      only missing candidates (0 rows in steady state -> zero PG load).
+//!   3. Exact CH recheck over `[min(recorded_at), max(recorded_at)]` drops slow requests (> skew).
+//!   4. PG `billing_event_dedup` PK lookup: rows present in PG are already charged and only
+//!      missing CH receipts -> backfilled to `mazbri-billing-charges` (`source = 'heal'`,
+//!      `version = (1 << 48) | recorded_at_ms`), NEVER re-debited.
+//!   5. PG `usage_outbox` lookup: `pending`/`processing`/`failed` skipped; `dead_letter` recorded
+//!      as `outbox_dead_letter`; `processed` without dedup row recorded as `outbox_orphan_processed`
+//!      and reset to `pending` (after event-level `recorded_at >= lower_bound` check).
+//!   6. Remaining missing events checked against `recorded_at >= lower_bound`, rebuilt from
+//!      `request_logs FINAL`, and idempotently inserted into `usage_outbox`.
+//! * reverse: `LEFT ANTI JOIN` (`billing_charges FINAL` vs `request_logs FINAL` without `billable`
+//!   filter over `±skew_secs`), followed by 72h wide CH recheck; remaining anomalies recorded in
+//!   `billing_reconcile_anomalies(run_id, kind, event_id)`.
 
 use crate::calculator::CalculationResult;
+use crate::charge_publisher::{ChargeHealPublisher, ChargeReceipt};
+use crate::repository::queries::deterministic_recorded_at;
+use crate::rollup::{DEFAULT_DEDUP_RETENTION_DAYS, ceil_utc_minute, floor_utc_minute};
 use crate::service::UsageOutboxEvent;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
@@ -27,7 +35,7 @@ use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
@@ -57,24 +65,26 @@ const RELEASE_RUN_INTERRUPTED_SQL: &str = "UPDATE billing_reconcile_runs \
      SET status = 'requested', started_at = NULL \
      WHERE id = $1 AND status = 'running' AND started_at = $2";
 
-const ALLOWED_CH_TABLE_NAME: &str = "request_logs";
+const ALLOWED_REQUEST_LOGS_TABLE: &str = "request_logs";
+const ALLOWED_BILLING_CHARGES_TABLE: &str = "billing_charges";
 const FORBIDDEN_CH_SCHEMAS: &[&str] = &["system", "information_schema", "INFORMATION_SCHEMA"];
 
+const CH_RECONCILE_SETTINGS: &str = "SETTINGS max_memory_usage = 2147483648, max_threads = 4";
 const MAX_CH_LINE_BYTES: usize = 4096;
 const YIELD_EVERY_LINES: usize = 4096;
 const MIN_CHUNK_SECS: i64 = 10;
 const MAX_CHUNK_PAUSE_MS: u64 = 1000;
 const MIN_PG_BATCH_SIZE: usize = 100;
 const MAX_PG_BATCH_SIZE: usize = 20_000;
+const MIN_MAX_CATCHUP_SECS: i64 = 3600;
+const MIN_MAX_DEFER_SECS: i64 = 60;
+const KAFKA_EXCEPTION_RECENT_SECS: i64 = 120;
 
-/// Validate that `table` is a safe `ClickHouse` identifier targeting the whitelisted
-/// `request_logs` table (`request_logs` or `<schema>.request_logs`).
-///
-/// # Errors
-///
-/// Returns an error string when `table` is empty, contains non-identifier characters,
-/// targets a forbidden schema, or does not reference `request_logs`.
-pub fn validate_clickhouse_table_ident(table: &str) -> Result<&str, String> {
+fn validate_ch_table_for<'a>(
+    table: &'a str,
+    expected_name: &str,
+    field_label: &str,
+) -> Result<&'a str, String> {
     let valid_ident = |seg: &str| -> bool {
         !seg.is_empty()
             && seg.len() <= 64
@@ -86,14 +96,16 @@ pub fn validate_clickhouse_table_ident(table: &str) -> Result<&str, String> {
     };
 
     if table.is_empty() || table.len() > 128 || table.trim() != table {
-        return Err("clickhouse_table must be a non-empty identifier without whitespace".into());
+        return Err(format!(
+            "{field_label} must be a non-empty identifier without whitespace"
+        ));
     }
     let parts: Vec<&str> = table.split('.').collect();
     match parts.as_slice() {
         [tbl] => {
-            if !valid_ident(tbl) || *tbl != ALLOWED_CH_TABLE_NAME {
+            if !valid_ident(tbl) || *tbl != expected_name {
                 return Err(format!(
-                    "clickhouse_table '{table}' is not in identifier whitelist ({ALLOWED_CH_TABLE_NAME})"
+                    "{field_label} '{table}' is not in identifier whitelist ({expected_name})"
                 ));
             }
         }
@@ -103,20 +115,46 @@ pub fn validate_clickhouse_table_ident(table: &str) -> Result<&str, String> {
                     .iter()
                     .any(|s| schema.eq_ignore_ascii_case(s))
                 || !valid_ident(tbl)
-                || *tbl != ALLOWED_CH_TABLE_NAME
+                || *tbl != expected_name
             {
                 return Err(format!(
-                    "clickhouse_table '{table}' is not in identifier whitelist (<schema>.{ALLOWED_CH_TABLE_NAME})"
+                    "{field_label} '{table}' is not in identifier whitelist (<schema>.{expected_name})"
                 ));
             }
         }
         _ => {
             return Err(format!(
-                "clickhouse_table '{table}' must be '{ALLOWED_CH_TABLE_NAME}' or '<schema>.{ALLOWED_CH_TABLE_NAME}'"
+                "{field_label} '{table}' must be '{expected_name}' or '<schema>.{expected_name}'"
             ));
         }
     }
     Ok(table)
+}
+
+fn schema_of_table(table: &str) -> Option<&str> {
+    table.split_once('.').map(|(schema, _)| schema)
+}
+
+/// Validate that `table` is a safe `ClickHouse` identifier targeting `request_logs`.
+///
+/// # Errors
+///
+/// Returns an error string when `table` is invalid, targets a forbidden schema, or is not `request_logs`.
+pub fn validate_clickhouse_table_ident(table: &str) -> Result<&str, String> {
+    validate_ch_table_for(table, ALLOWED_REQUEST_LOGS_TABLE, "clickhouse_table")
+}
+
+/// Validate that `table` is a safe `ClickHouse` identifier targeting `billing_charges`.
+///
+/// # Errors
+///
+/// Returns an error string when `table` is invalid, targets a forbidden schema, or is not `billing_charges`.
+pub fn validate_clickhouse_charges_table_ident(table: &str) -> Result<&str, String> {
+    validate_ch_table_for(
+        table,
+        ALLOWED_BILLING_CHARGES_TABLE,
+        "clickhouse_charges_table",
+    )
 }
 
 const SCHEDULE_WATERMARK_SQL: &str = "SELECT max(window_end) FROM billing_reconcile_runs \
@@ -129,17 +167,34 @@ const SCHEDULE_UPSERT_SQL: &str = "INSERT INTO billing_reconcile_runs (window_st
      WHERE billing_reconcile_runs.status = 'failed' \
        AND billing_reconcile_runs.finished_at < NOW() - INTERVAL '5 minutes'";
 
-const FORWARD_USAGE_PRUNED_SQL: &str = "SELECT event_id FROM usage_records \
+const DEDUP_LOWER_BOUND_SQL: &str =
+    "SELECT (((NOW() AT TIME ZONE 'UTC')::date - $1::int)::timestamp AT TIME ZONE 'UTC')";
+
+const FORWARD_DEDUP_PRUNED_SQL: &str = "SELECT event_id, tenant_id, recorded_at, billable_amount \
+     FROM billing_event_dedup \
      WHERE recorded_at >= $2 AND recorded_at <= $3 AND event_id = ANY($1)";
 
 const FORWARD_OUTBOX_STATUS_SQL: &str =
     "SELECT event_id, status::text, tenant_id FROM usage_outbox WHERE event_id = ANY($1)";
 
 const RESET_ORPHAN_PROCESSED_OUTBOX_SQL: &str = "UPDATE usage_outbox \
-     SET status = 'pending', next_attempt_at = NOW(), processed_at = NULL, \
+     SET status = 'pending', retry_count = 0, next_attempt_at = NOW(), processed_at = NULL, \
          error_message = 'reconcile: reset orphan processed row', updated_at = NOW() \
      WHERE event_id = $1 AND status = 'processed' \
-       AND NOT EXISTS (SELECT 1 FROM usage_records WHERE event_id = $1 AND recorded_at = $2)";
+       AND NOT EXISTS (SELECT 1 FROM billing_event_dedup WHERE event_id = $1 AND recorded_at = $2)";
+
+const PG_MINUTE_USAGE_STATS_SQL: &str = "SELECT bucket_1m, SUM(usage_count)::bigint AS usage_count \
+     FROM billing_pipeline_minute_stats \
+     WHERE bucket_1m >= $1 AND bucket_1m < $2 \
+     GROUP BY bucket_1m";
+
+#[derive(Debug, Clone)]
+struct DedupRecord {
+    event_id: Uuid,
+    tenant_id: Uuid,
+    recorded_at: DateTime<Utc>,
+    billable_amount: Decimal,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ForwardDisposition {
@@ -151,10 +206,10 @@ enum ForwardDisposition {
 }
 
 fn classify_forward_event(
-    in_usage_records: bool,
+    in_dedup: bool,
     outbox_status: Option<&str>,
 ) -> ForwardDisposition {
-    if in_usage_records {
+    if in_dedup {
         return ForwardDisposition::AlreadyRecorded;
     }
     match outbox_status {
@@ -182,20 +237,31 @@ pub struct ReconcileConfig {
     pub chunk_pause_ms: u64,
     /// Batch size for `PostgreSQL` `ANY($1)` array queries.
     pub pg_batch_size: usize,
+    /// Max allowed catchup age (seconds) for schedule watermark before fail-closed alert.
+    pub max_catchup_secs: i64,
+    /// Max seconds to defer a run when CH `billing_charges` lags PG while Kafka consumer is healthy.
+    pub max_defer_secs: i64,
     pub clickhouse_url: String,
     pub clickhouse_user: String,
     pub clickhouse_password: String,
     pub clickhouse_table: String,
+    pub clickhouse_charges_table: String,
 }
 
 impl ReconcileConfig {
-    /// Validate reconcile configuration bounds and `ClickHouse` table identifier.
+    /// Validate reconcile configuration bounds and `ClickHouse` table identifiers.
     ///
     /// # Errors
     ///
     /// Returns an error string when any parameter is outside its safe operating range.
     pub fn validate(&self) -> Result<(), String> {
-        validate_clickhouse_table_ident(&self.clickhouse_table)?;
+        let req_tbl = validate_clickhouse_table_ident(&self.clickhouse_table)?;
+        let chg_tbl = validate_clickhouse_charges_table_ident(&self.clickhouse_charges_table)?;
+        if schema_of_table(req_tbl) != schema_of_table(chg_tbl) {
+            return Err(format!(
+                "reconcile clickhouse_table ('{req_tbl}') and clickhouse_charges_table ('{chg_tbl}') must use the same schema"
+            ));
+        }
         if self.chunk_secs < MIN_CHUNK_SECS {
             return Err(format!(
                 "reconcile.chunk_secs must be >= {MIN_CHUNK_SECS} (got {})",
@@ -214,7 +280,23 @@ impl ReconcileConfig {
                 self.pg_batch_size
             ));
         }
+        if self.max_catchup_secs < MIN_MAX_CATCHUP_SECS {
+            return Err(format!(
+                "reconcile.max_catchup_secs must be >= {MIN_MAX_CATCHUP_SECS} (got {})",
+                self.max_catchup_secs
+            ));
+        }
+        if self.max_defer_secs < MIN_MAX_DEFER_SECS {
+            return Err(format!(
+                "reconcile.max_defer_secs must be >= {MIN_MAX_DEFER_SECS} (got {})",
+                self.max_defer_secs
+            ));
+        }
         Ok(())
+    }
+
+    fn clickhouse_database(&self) -> &str {
+        schema_of_table(&self.clickhouse_charges_table).unwrap_or("default")
     }
 }
 
@@ -229,6 +311,8 @@ impl std::fmt::Debug for ReconcileConfig {
             .field("poll_secs", &self.poll_secs)
             .field("chunk_pause_ms", &self.chunk_pause_ms)
             .field("pg_batch_size", &self.pg_batch_size)
+            .field("max_catchup_secs", &self.max_catchup_secs)
+            .field("max_defer_secs", &self.max_defer_secs)
             .field("clickhouse_url", &self.clickhouse_url)
             .field("clickhouse_user", &self.clickhouse_user)
             .field(
@@ -240,6 +324,7 @@ impl std::fmt::Debug for ReconcileConfig {
                 },
             )
             .field("clickhouse_table", &self.clickhouse_table)
+            .field("clickhouse_charges_table", &self.clickhouse_charges_table)
             .finish()
     }
 }
@@ -250,15 +335,18 @@ impl Default for ReconcileConfig {
             enabled: false,
             window_secs: 3600,
             close_lag_secs: 600,
-            chunk_secs: 60,
+            chunk_secs: 300,
             skew_secs: 300,
             poll_secs: 5,
             chunk_pause_ms: 50,
             pg_batch_size: 5000,
+            max_catchup_secs: 86_400,
+            max_defer_secs: 900,
             clickhouse_url: String::new(),
             clickhouse_user: "default".into(),
             clickhouse_password: String::new(),
             clickhouse_table: "mazbri_logs.request_logs".into(),
+            clickhouse_charges_table: "mazbri_logs.billing_charges".into(),
         }
     }
 }
@@ -279,11 +367,48 @@ struct AccessRow {
     billing_code: i16,
 }
 
+#[derive(Debug, Deserialize)]
+struct HealMetaRow {
+    #[serde(rename = "event_id")]
+    event: String,
+    #[serde(rename = "request_id")]
+    request: String,
+    #[serde(rename = "product_id")]
+    product: String,
+}
+
+fn de_u64_from_str_or_num<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumOrStr {
+        Num(u64),
+        Str(String),
+    }
+    match NumOrStr::deserialize(deserializer)? {
+        NumOrStr::Num(v) => Ok(v),
+        NumOrStr::Str(s) => s.trim().parse::<u64>().map_err(serde::de::Error::custom),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct KafkaConsumerHealthRow {
+    #[serde(deserialize_with = "de_u64_from_str_or_num")]
+    consumer_rows: u64,
+    #[serde(deserialize_with = "de_u64_from_str_or_num")]
+    assigned_partitions: u64,
+    #[serde(deserialize_with = "de_u64_from_str_or_num")]
+    last_exception_epoch: u64,
+}
+
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 struct RunStats {
     billable: i64,
     missing: i64,
     reenqueued: i64,
+    healed: i64,
     dead_letter: i64,
     reverse: i64,
 }
@@ -291,13 +416,8 @@ struct RunStats {
 #[derive(Debug, PartialEq, Eq)]
 enum RunOutcome {
     Completed(RunStats),
+    Deferred,
     Interrupted,
-}
-
-struct ReverseWindow<'a> {
-    prev: Option<&'a HashSet<Uuid>>,
-    curr: &'a HashSet<Uuid>,
-    next: &'a HashSet<Uuid>,
 }
 
 type ClaimedRun = (i64, DateTime<Utc>, DateTime<Utc>, DateTime<Utc>);
@@ -326,32 +446,27 @@ trait ReconcileStore: Send + Sync {
         id: i64,
         started_at: DateTime<Utc>,
     ) -> Result<u64, String>;
-    async fn find_usage_records_in_range(
+    async fn dedup_lower_bound(&self, retention_days: i32) -> Result<DateTime<Utc>, String>;
+    async fn find_dedup_records_in_range(
         &self,
         ids: &[Uuid],
         min_ts: DateTime<Utc>,
         max_ts: DateTime<Utc>,
-    ) -> Result<Vec<Uuid>, String>;
+    ) -> Result<Vec<DedupRecord>, String>;
     async fn find_outbox_statuses(&self, ids: &[Uuid])
     -> Result<Vec<(Uuid, String, Uuid)>, String>;
-    async fn record_anomaly(
-        &self,
-        run_id: i64,
-        kind: &str,
-        event_id: Uuid,
-        usage_record_id: Option<i64>,
-    ) -> Result<(), String>;
+    async fn record_anomaly(&self, run_id: i64, kind: &str, event_id: Uuid) -> Result<(), String>;
     async fn reset_orphan_processed_outbox(
         &self,
         event_id: Uuid,
         recorded_at: DateTime<Utc>,
     ) -> Result<u64, String>;
     async fn enqueue_outbox_event(&self, event: &UsageOutboxEvent) -> Result<u64, String>;
-    async fn list_usage_records_in_slice(
+    async fn minute_usage_counts(
         &self,
         start: DateTime<Utc>,
         end: DateTime<Utc>,
-    ) -> Result<Vec<(i64, Uuid)>, String>;
+    ) -> Result<HashMap<i64, i64>, String>;
 }
 
 struct PgReconcileStore {
@@ -445,19 +560,39 @@ impl ReconcileStore for PgReconcileStore {
             .map_err(|e| e.to_string())
     }
 
-    async fn find_usage_records_in_range(
+    async fn dedup_lower_bound(&self, retention_days: i32) -> Result<DateTime<Utc>, String> {
+        sqlx::query_scalar(DEDUP_LOWER_BOUND_SQL)
+            .bind(retention_days.max(1))
+            .fetch_one(&self.db)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn find_dedup_records_in_range(
         &self,
         ids: &[Uuid],
         min_ts: DateTime<Utc>,
         max_ts: DateTime<Utc>,
-    ) -> Result<Vec<Uuid>, String> {
-        sqlx::query_scalar(FORWARD_USAGE_PRUNED_SQL)
-            .bind(ids)
-            .bind(min_ts)
-            .bind(max_ts)
-            .fetch_all(&self.db)
-            .await
-            .map_err(|e| e.to_string())
+    ) -> Result<Vec<DedupRecord>, String> {
+        let rows: Vec<(Uuid, Uuid, DateTime<Utc>, Decimal)> =
+            sqlx::query_as(FORWARD_DEDUP_PRUNED_SQL)
+                .bind(ids)
+                .bind(min_ts)
+                .bind(max_ts)
+                .fetch_all(&self.db)
+                .await
+                .map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(event_id, tenant_id, recorded_at, billable_amount)| DedupRecord {
+                    event_id,
+                    tenant_id,
+                    recorded_at,
+                    billable_amount,
+                },
+            )
+            .collect())
     }
 
     async fn find_outbox_statuses(
@@ -471,22 +606,15 @@ impl ReconcileStore for PgReconcileStore {
             .map_err(|e| e.to_string())
     }
 
-    async fn record_anomaly(
-        &self,
-        run_id: i64,
-        kind: &str,
-        event_id: Uuid,
-        usage_record_id: Option<i64>,
-    ) -> Result<(), String> {
+    async fn record_anomaly(&self, run_id: i64, kind: &str, event_id: Uuid) -> Result<(), String> {
         sqlx::query(
-            "INSERT INTO billing_reconcile_anomalies (run_id, kind, event_id, usage_record_id) \
-             VALUES ($1, $2, $3, $4) \
+            "INSERT INTO billing_reconcile_anomalies (run_id, kind, event_id) \
+             VALUES ($1, $2, $3) \
              ON CONFLICT (kind, event_id) DO NOTHING",
         )
         .bind(run_id)
         .bind(kind)
         .bind(event_id)
-        .bind(usage_record_id)
         .execute(&self.db)
         .await
         .map(|_| ())
@@ -516,20 +644,21 @@ impl ReconcileStore for PgReconcileStore {
             .map_err(|e| e.to_string())
     }
 
-    async fn list_usage_records_in_slice(
+    async fn minute_usage_counts(
         &self,
         start: DateTime<Utc>,
         end: DateTime<Utc>,
-    ) -> Result<Vec<(i64, Uuid)>, String> {
-        sqlx::query_as(
-            "SELECT id, event_id FROM usage_records \
-             WHERE recorded_at >= $1 AND recorded_at < $2 AND event_id IS NOT NULL",
-        )
-        .bind(start)
-        .bind(end)
-        .fetch_all(&self.db)
-        .await
-        .map_err(|e| e.to_string())
+    ) -> Result<HashMap<i64, i64>, String> {
+        let rows: Vec<(DateTime<Utc>, i64)> = sqlx::query_as(PG_MINUTE_USAGE_STATS_SQL)
+            .bind(start)
+            .bind(end)
+            .fetch_all(&self.db)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(|(bucket, cnt)| (bucket.timestamp(), cnt))
+            .collect())
     }
 }
 
@@ -610,7 +739,10 @@ impl EventIdStreamParser {
 
 pub struct ReconcileJob {
     cfg: ReconcileConfig,
+    dedup_retention_days: i32,
     store: Arc<dyn ReconcileStore>,
+    heal_publisher: Option<Arc<dyn ChargeHealPublisher>>,
+    deferred_since: Mutex<HashMap<i64, DateTime<Utc>>>,
     http: reqwest::Client,
 }
 
@@ -622,18 +754,32 @@ pub fn align_down(t: i64, step: i64) -> i64 {
 }
 
 /// Next scheduled window after `last_end` (or the latest closed window), if closed at `now`.
-#[must_use]
+///
+/// # Errors
+///
+/// Fails closed if `last_end` is older than `now - max_catchup_secs`.
 pub fn next_due_window(
     last_end: Option<i64>,
     now: i64,
     window: i64,
     lag: i64,
-) -> Option<(i64, i64)> {
+    max_catchup_secs: i64,
+) -> Result<Option<(i64, i64)>, String> {
     let window = window.max(60);
+    if let Some(le) = last_end
+        && le < now - max_catchup_secs.max(MIN_MAX_CATCHUP_SECS)
+    {
+        return Err(format!(
+            "reconcile schedule watermark {} is older than max_catchup_secs ({}s before {}); manual intervention required",
+            ts(le),
+            max_catchup_secs,
+            ts(now)
+        ));
+    }
     let closed_until = align_down(now - lag, window);
     let start = last_end.unwrap_or(closed_until - window);
     let end = start + window;
-    (end <= closed_until).then_some((start, end))
+    Ok((end <= closed_until).then_some((start, end)))
 }
 
 async fn wait_shutdown(shutdown: &mut watch::Receiver<bool>) {
@@ -670,6 +816,18 @@ impl ReconcileJob {
         Self::with_store(cfg, Arc::new(PgReconcileStore { db }))
     }
 
+    #[must_use]
+    pub fn with_dedup_retention_days(mut self, days: i32) -> Self {
+        self.dedup_retention_days = days.max(1);
+        self
+    }
+
+    #[must_use]
+    pub fn with_heal_publisher(mut self, publisher: Arc<dyn ChargeHealPublisher>) -> Self {
+        self.heal_publisher = Some(publisher);
+        self
+    }
+
     fn with_store(cfg: ReconcileConfig, store: Arc<dyn ReconcileStore>) -> Result<Self, String> {
         cfg.validate()?;
         let http = reqwest::Client::builder()
@@ -677,7 +835,14 @@ impl ReconcileJob {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("failed to build reconcile HTTP client: {e}"))?;
-        Ok(Self { cfg, store, http })
+        Ok(Self {
+            cfg,
+            dedup_retention_days: DEFAULT_DEDUP_RETENTION_DAYS,
+            store,
+            heal_publisher: None,
+            deferred_since: Mutex::new(HashMap::new()),
+            http,
+        })
     }
 
     #[must_use]
@@ -689,7 +854,8 @@ impl ReconcileJob {
                 chunk_secs = self.cfg.chunk_secs,
                 chunk_pause_ms = self.cfg.chunk_pause_ms,
                 pg_batch_size = self.cfg.pg_batch_size,
-                "billing reconcile job started"
+                dedup_retention_days = self.dedup_retention_days,
+                "billing reconcile job started (ClickHouse ANTI JOIN + PG dedup heal)"
             );
             loop {
                 if *shutdown.borrow_and_update() {
@@ -721,6 +887,7 @@ impl ReconcileJob {
             info!(run_id = id, %start, %end, "reconcile run started");
             match self.run_window(id, start, end, shutdown).await {
                 Ok(RunOutcome::Completed(s)) => {
+                    self.clear_deferred(id);
                     let updated = self.store.mark_run_done(id, &s, started_at).await?;
                     info!(
                         run_id = id,
@@ -728,10 +895,20 @@ impl ReconcileJob {
                         billable = s.billable,
                         missing = s.missing,
                         reenqueued = s.reenqueued,
+                        healed = s.healed,
                         dead_letter = s.dead_letter,
                         reverse = s.reverse,
                         "reconcile run done"
                     );
+                }
+                Ok(RunOutcome::Deferred) => {
+                    let released = self.store.release_run_interrupted(id, started_at).await?;
+                    info!(
+                        run_id = id,
+                        released,
+                        "reconcile run deferred waiting for billing_charges completeness; released to requested"
+                    );
+                    break;
                 }
                 Ok(RunOutcome::Interrupted) => {
                     let released = self.store.release_run_interrupted(id, started_at).await?;
@@ -742,12 +919,19 @@ impl ReconcileJob {
                     break;
                 }
                 Err(e) => {
+                    self.clear_deferred(id);
                     error!(run_id = id, error = %e, "reconcile run failed");
                     let _ = self.store.mark_run_failed(id, &e, started_at).await?;
                 }
             }
         }
         Ok(())
+    }
+
+    fn clear_deferred(&self, run_id: i64) {
+        if let Ok(mut map) = self.deferred_since.lock() {
+            map.remove(&run_id);
+        }
     }
 
     async fn reclaim_stale_running(&self) -> Result<u64, String> {
@@ -764,19 +948,129 @@ impl ReconcileJob {
     async fn schedule_due(&self) -> Result<(), String> {
         let last = self.store.schedule_watermark().await?;
         let now = Utc::now().timestamp();
-        if let Some((s, e)) = next_due_window(
+        let due = next_due_window(
             last.map(|t| t.timestamp()),
             now,
             self.cfg.window_secs,
             self.cfg.close_lag_secs,
-        ) {
-            self.store.schedule_upsert(ts(s), ts(e)).await?;
+            self.cfg.max_catchup_secs,
+        )?;
+        if let Some((s, e)) = due {
+            let start = ts(s);
+            let end = ts(e);
+            let lower_bound = self.store.dedup_lower_bound(self.dedup_retention_days).await?;
+            self.ensure_window_in_dedup_retention(start, lower_bound)?;
+            self.store.schedule_upsert(start, end).await?;
+        }
+        Ok(())
+    }
+
+    fn ensure_window_in_dedup_retention(
+        &self,
+        window_start: DateTime<Utc>,
+        lower_bound: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let skew = ChronoDuration::seconds(self.cfg.skew_secs.max(0));
+        let earliest_needed = window_start - skew;
+        if earliest_needed < lower_bound {
+            return Err(format!(
+                "reconcile window_start - skew_secs ({earliest_needed}) precedes billing_event_dedup retention lower_bound ({lower_bound}); fail-closed"
+            ));
         }
         Ok(())
     }
 
     async fn claim(&self) -> Result<Option<ClaimedRun>, String> {
         self.store.claim_run().await
+    }
+
+    /// Verify CH `billing_charges` minute counts against PG `billing_pipeline_minute_stats`
+    /// over `[start - skew, end + skew)` and probe `system.kafka_consumers` health.
+    /// Returns `Ok(true)` if ready to run, `Ok(false)` to defer.
+    async fn check_charges_completeness(
+        &self,
+        run_id: i64,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let skew = ChronoDuration::seconds(self.cfg.skew_secs.max(0));
+        let gate_start = floor_utc_minute(start - skew);
+        let gate_end = ceil_utc_minute(end + skew);
+        let pg_minutes = self.store.minute_usage_counts(gate_start, gate_end).await?;
+        if pg_minutes.values().all(|&cnt| cnt <= 0) {
+            return Ok(true);
+        }
+
+        let ch_minutes = self
+            .fetch_ch_charge_minute_counts(gate_start, gate_end)
+            .await?;
+        let mut lagged_minutes = 0usize;
+        let mut total_deficit = 0i64;
+        for (&bucket_epoch, &pg_cnt) in &pg_minutes {
+            if pg_cnt <= 0 {
+                continue;
+            }
+            let ch_cnt = ch_minutes.get(&bucket_epoch).copied().unwrap_or(0);
+            if ch_cnt < pg_cnt {
+                lagged_minutes += 1;
+                total_deficit = total_deficit.saturating_add(pg_cnt - ch_cnt);
+            }
+        }
+        if lagged_minutes == 0 {
+            return Ok(true);
+        }
+
+        let health = self.fetch_kafka_consumer_health().await?;
+        let now = Utc::now();
+        let now_epoch = u64::try_from(now.timestamp().max(0)).unwrap_or(0);
+        let recent_exception = health.last_exception_epoch > 0
+            && health.last_exception_epoch.saturating_add(
+                u64::try_from(KAFKA_EXCEPTION_RECENT_SECS).unwrap_or(120),
+            ) >= now_epoch;
+        let consumer_unhealthy =
+            health.consumer_rows == 0 || health.assigned_partitions == 0 || recent_exception;
+
+        if consumer_unhealthy {
+            warn!(
+                run_id,
+                lagged_minutes,
+                total_deficit,
+                consumer_rows = health.consumer_rows,
+                assigned_partitions = health.assigned_partitions,
+                last_exception_epoch = health.last_exception_epoch,
+                "reconcile deferred: ClickHouse billing_charges_queue Kafka consumer unhealthy"
+            );
+            return Ok(false);
+        }
+
+        let elapsed_secs = {
+            let mut map = self
+                .deferred_since
+                .lock()
+                .map_err(|_| "deferred_since lock poisoned".to_string())?;
+            let first = *map.entry(run_id).or_insert(now);
+            (now - first).num_seconds().max(0)
+        };
+        if elapsed_secs < self.cfg.max_defer_secs {
+            info!(
+                run_id,
+                lagged_minutes,
+                total_deficit,
+                elapsed_secs,
+                max_defer_secs = self.cfg.max_defer_secs,
+                "reconcile deferred: waiting for ClickHouse billing_charges to catch up"
+            );
+            return Ok(false);
+        }
+
+        warn!(
+            run_id,
+            lagged_minutes,
+            total_deficit,
+            elapsed_secs,
+            "reconcile proceeding after max_defer_secs with healthy consumer; missing receipts will be self-healed"
+        );
+        Ok(true)
     }
 
     async fn run_window(
@@ -786,30 +1080,31 @@ impl ReconcileJob {
         end: DateTime<Utc>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> Result<RunOutcome, String> {
+        let lower_bound = self.store.dedup_lower_bound(self.dedup_retention_days).await?;
+        self.ensure_window_in_dedup_retention(start, lower_bound)?;
+
+        let Some(ready) =
+            run_cancellable(shutdown, self.check_charges_completeness(run_id, start, end)).await?
+        else {
+            return Ok(RunOutcome::Interrupted);
+        };
+        if !ready {
+            return Ok(RunOutcome::Deferred);
+        }
+
         let mut stats = RunStats::default();
         let chunk = ChronoDuration::seconds(self.cfg.chunk_secs.max(MIN_CHUNK_SECS));
         let mut s = start;
-        let mut prev_ids: Option<HashSet<Uuid>> = None;
-        let mut curr_ids_opt: Option<HashSet<Uuid>> = None;
 
         while s < end {
             if *shutdown.borrow_and_update() {
                 return Ok(RunOutcome::Interrupted);
             }
             let e = (s + chunk).min(end);
-            let curr_ids = if let Some(prefetched) = curr_ids_opt.take() {
-                prefetched
-            } else {
-                let Some(ids) = run_cancellable(shutdown, self.fetch_forward_ids(s, e)).await?
-                else {
-                    return Ok(RunOutcome::Interrupted);
-                };
-                ids
-            };
 
             if run_cancellable(
                 shutdown,
-                self.forward_with_ids(run_id, s, e, &curr_ids, &mut stats),
+                self.forward_slice(run_id, s, e, lower_bound, &mut stats),
             )
             .await?
             .is_none()
@@ -817,38 +1112,14 @@ impl ReconcileJob {
                 return Ok(RunOutcome::Interrupted);
             }
 
-            let next_end = if e < end {
-                (e + chunk).min(end)
-            } else {
-                e + chunk
-            };
-            let Some(next_ids) =
-                run_cancellable(shutdown, self.fetch_forward_ids(e, next_end)).await?
-            else {
-                return Ok(RunOutcome::Interrupted);
-            };
-
-            let reverse_window = ReverseWindow {
-                prev: prev_ids.as_ref(),
-                curr: &curr_ids,
-                next: &next_ids,
-            };
-            if run_cancellable(
-                shutdown,
-                self.reverse(run_id, s, e, &reverse_window, &mut stats),
-            )
-            .await?
-            .is_none()
+            if run_cancellable(shutdown, self.reverse_slice(run_id, s, e, &mut stats))
+                .await?
+                .is_none()
             {
                 return Ok(RunOutcome::Interrupted);
             }
 
-            prev_ids = Some(curr_ids);
-            if e < end {
-                curr_ids_opt = Some(next_ids);
-            }
             s = e;
-
             if s < end && self.cfg.chunk_pause_ms > 0 {
                 tokio::select! {
                     biased;
@@ -860,8 +1131,8 @@ impl ReconcileJob {
         Ok(RunOutcome::Completed(stats))
     }
 
-    async fn ch_query<T: for<'de> Deserialize<'de>>(&self, sql: String) -> Result<Vec<T>, String> {
-        let body = self
+    async fn ch_query_text(&self, sql: String) -> Result<String, String> {
+        let resp = self
             .http
             .post(&self.cfg.clickhouse_url)
             .basic_auth(
@@ -872,14 +1143,19 @@ impl ReconcileJob {
             .send()
             .await
             .map_err(|e| format!("clickhouse: {e}"))?;
-        let status = body.status();
-        let text = body.text().await.map_err(|e| e.to_string())?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| e.to_string())?;
         if !status.is_success() {
             return Err(format!(
                 "clickhouse {status}: {}",
                 text.chars().take(300).collect::<String>()
             ));
         }
+        Ok(text)
+    }
+
+    async fn ch_query<T: for<'de> Deserialize<'de>>(&self, sql: String) -> Result<Vec<T>, String> {
+        let text = self.ch_query_text(sql).await?;
         text.lines()
             .filter(|l| !l.trim().is_empty())
             .map(|l| serde_json::from_str(l).map_err(|e| format!("clickhouse row: {e}")))
@@ -917,72 +1193,251 @@ impl ReconcileJob {
         parser.finish()
     }
 
-    async fn fetch_forward_ids(
+    async fn fetch_ch_charge_minute_counts(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<HashMap<i64, i64>, String> {
+        let charges_tbl = validate_clickhouse_charges_table_ident(&self.cfg.clickhouse_charges_table)?;
+        let sql = format!(
+            "SELECT toUnixTimestamp(toStartOfMinute(recorded_at)) AS bucket_epoch, count() AS cnt \
+             FROM {charges_tbl} FINAL \
+             WHERE recorded_at >= toDateTime64('{s}', 3, 'UTC') \
+               AND recorded_at < toDateTime64('{e}', 3, 'UTC') \
+             GROUP BY bucket_epoch \
+             {CH_RECONCILE_SETTINGS} \
+             FORMAT TabSeparated",
+            s = ch_ts_ms(start),
+            e = ch_ts_ms(end)
+        );
+        let text = self.ch_query_text(sql).await?;
+        let mut out = HashMap::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let mut parts = line.split('\t');
+            let epoch = parts
+                .next()
+                .ok_or_else(|| format!("malformed CH minute count line: {line}"))?
+                .trim()
+                .parse::<i64>()
+                .map_err(|e| format!("invalid CH bucket_epoch in '{line}': {e}"))?;
+            let cnt = parts
+                .next()
+                .ok_or_else(|| format!("malformed CH minute count line: {line}"))?
+                .trim()
+                .parse::<i64>()
+                .map_err(|e| format!("invalid CH count in '{line}': {e}"))?;
+            out.insert(epoch, cnt);
+        }
+        Ok(out)
+    }
+
+    async fn fetch_kafka_consumer_health(&self) -> Result<KafkaConsumerHealthRow, String> {
+        let db = self.cfg.clickhouse_database();
+        let sql = format!(
+            "SELECT \
+                 count() AS consumer_rows, \
+                 sum(length(assignments.partition_id)) AS assigned_partitions, \
+                 toUnixTimestamp(max(arrayMax(exceptions.time))) AS last_exception_epoch \
+             FROM system.kafka_consumers \
+             WHERE database = '{db}' AND table = 'billing_charges_queue' \
+             FORMAT JSONEachRow"
+        );
+        let rows: Vec<KafkaConsumerHealthRow> = self.ch_query(sql).await?;
+        Ok(rows.into_iter().next().unwrap_or(KafkaConsumerHealthRow {
+            consumer_rows: 0,
+            assigned_partitions: 0,
+            last_exception_epoch: 0,
+        }))
+    }
+
+    async fn fetch_slice_billable_count(
         &self,
         s: DateTime<Utc>,
         e: DateTime<Utc>,
-    ) -> Result<HashSet<Uuid>, String> {
-        let table = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
+    ) -> Result<i64, String> {
+        let req_tbl = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
         let sql = format!(
-            "SELECT event_id \
-             FROM {table} FINAL \
+            "SELECT uniqExact(event_id) \
+             FROM {req_tbl} FINAL \
              WHERE service = 'mazbri-gateway' \
-               AND billable = 1 \
-               AND event_id != '' \
                AND timestamp >= toDateTime64('{s}', 9, 'UTC') \
                AND timestamp < toDateTime64('{e}', 9, 'UTC') \
+               AND billable = 1 \
+               AND event_id != '' \
+             {CH_RECONCILE_SETTINGS} \
              FORMAT TabSeparated",
             s = ch_ts(s),
             e = ch_ts(e)
         );
+        let text = self.ch_query_text(sql).await?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(0);
+        }
+        trimmed
+            .parse::<i64>()
+            .map_err(|err| format!("invalid uniqExact(event_id) '{trimmed}': {err}"))
+    }
+
+    async fn fetch_forward_diff_ids(
+        &self,
+        s: DateTime<Utc>,
+        e: DateTime<Utc>,
+    ) -> Result<HashSet<Uuid>, String> {
+        let req_tbl = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
+        let chg_tbl = validate_clickhouse_charges_table_ident(&self.cfg.clickhouse_charges_table)?;
+        let skew = ChronoDuration::seconds(self.cfg.skew_secs.max(0));
+        let sql = format!(
+            "WITH \
+                billable_reqs AS ( \
+                    SELECT DISTINCT event_id \
+                    FROM {req_tbl} FINAL \
+                    WHERE service = 'mazbri-gateway' \
+                      AND timestamp >= toDateTime64('{s}', 9, 'UTC') \
+                      AND timestamp < toDateTime64('{e}', 9, 'UTC') \
+                      AND billable = 1 \
+                      AND event_id != '' \
+                ), \
+                charged AS ( \
+                    SELECT DISTINCT event_id \
+                    FROM {chg_tbl} FINAL \
+                    WHERE recorded_at >= toDateTime64('{s_skew}', 3, 'UTC') \
+                      AND recorded_at < toDateTime64('{e_skew}', 3, 'UTC') \
+                ) \
+             SELECT r.event_id \
+             FROM billable_reqs r \
+             LEFT ANTI JOIN charged c USING (event_id) \
+             {CH_RECONCILE_SETTINGS} \
+             FORMAT TabSeparated",
+            s = ch_ts(s),
+            e = ch_ts(e),
+            s_skew = ch_ts_ms(s - skew),
+            e_skew = ch_ts_ms(e + skew),
+        );
         self.ch_query_event_ids(sql).await
     }
 
-    async fn forward_with_ids(
+    async fn forward_slice(
         &self,
         run_id: i64,
         s: DateTime<Utc>,
         e: DateTime<Utc>,
-        forward_ids: &HashSet<Uuid>,
+        lower_bound: DateTime<Utc>,
         stats: &mut RunStats,
     ) -> Result<(), String> {
-        stats.billable += i64::try_from(forward_ids.len()).unwrap_or(i64::MAX);
-        if forward_ids.is_empty() {
+        let billable_cnt = self.fetch_slice_billable_count(s, e).await?;
+        stats.billable = stats.billable.saturating_add(billable_cnt);
+        if billable_cnt == 0 {
             return Ok(());
         }
 
-        let mut ids: Vec<Uuid> = forward_ids.iter().copied().collect();
-        ids.sort_unstable();
+        let diff_ids = self.fetch_forward_diff_ids(s, e).await?;
+        if diff_ids.is_empty() {
+            return Ok(());
+        }
+
+        // Partition diff IDs into valid UUIDv7 `(event_id, recorded_at)` vs invalid non-UUIDv7.
+        let mut valid_candidates: Vec<(Uuid, DateTime<Utc>)> = Vec::with_capacity(diff_ids.len());
+        for id in diff_ids {
+            if let Some(rec_at) = deterministic_recorded_at(id) {
+                valid_candidates.push((id, rec_at));
+            } else {
+                warn!(
+                    run_id,
+                    event_id = %id,
+                    "reconcile: skipping non-UUIDv7 event_id from forward diff"
+                );
+                self.store
+                    .record_anomaly(run_id, "invalid_event_id", id)
+                    .await?;
+            }
+        }
+        if valid_candidates.is_empty() {
+            return Ok(());
+        }
+        valid_candidates.sort_by_key(|(id, _)| *id);
+
+        // Step 1: CH exact recheck over [min_ts, max_ts] to eliminate slow requests (> skew_secs).
+        let ch_exact_found = self.recheck_charges_exact(&valid_candidates).await?;
+        let remaining: Vec<(Uuid, DateTime<Utc>)> = valid_candidates
+            .into_iter()
+            .filter(|(id, _)| !ch_exact_found.contains(id))
+            .collect();
+        if remaining.is_empty() {
+            return Ok(());
+        }
+
+        // Step 2: PG `billing_event_dedup` PK lookup -> heal missing CH receipts (never re-debit).
         let batch_size = self
             .cfg
             .pg_batch_size
             .clamp(MIN_PG_BATCH_SIZE, MAX_PG_BATCH_SIZE);
-
-        let mut found: HashSet<Uuid> = HashSet::new();
-        for batch in ids.chunks(batch_size) {
-            let (min_ts, max_ts) = recorded_at_bounds(batch);
-            let found_rows = self
+        let mut found_in_pg: HashMap<Uuid, DedupRecord> = HashMap::new();
+        for batch in remaining.chunks(batch_size) {
+            let batch_ids: Vec<Uuid> = batch.iter().map(|(id, _)| *id).collect();
+            let (min_ts, max_ts) = pair_recorded_at_bounds(batch);
+            for rec in self
                 .store
-                .find_usage_records_in_range(batch, min_ts, max_ts)
-                .await?;
-            found.extend(found_rows);
+                .find_dedup_records_in_range(&batch_ids, min_ts, max_ts)
+                .await?
+            {
+                found_in_pg.insert(rec.event_id, rec);
+            }
         }
 
-        let missing_candidates: Vec<Uuid> =
-            ids.into_iter().filter(|id| !found.contains(id)).collect();
+        if !found_in_pg.is_empty() {
+            let heal_records: Vec<DedupRecord> = found_in_pg.values().cloned().collect();
+            let healed = self.heal_missing_ch_receipts(s, e, &heal_records).await?;
+            stats.healed = stats.healed.saturating_add(i64::try_from(healed).unwrap_or(0));
+        }
+
+        let missing_candidates: Vec<(Uuid, DateTime<Utc>)> = remaining
+            .into_iter()
+            .filter(|(id, _)| !found_in_pg.contains_key(id))
+            .collect();
         if missing_candidates.is_empty() {
             return Ok(());
         }
 
+        // Step 3: PG `usage_outbox` statuses & orphan processed reset.
+        let to_reenqueue = self
+            .classify_missing_outbox_candidates(
+                run_id,
+                &missing_candidates,
+                batch_size,
+                lower_bound,
+                stats,
+            )
+            .await?;
+
+        // Step 4: True missing backfill to `usage_outbox`.
+        if !to_reenqueue.is_empty() {
+            let ids: Vec<Uuid> = to_reenqueue.into_iter().map(|(id, _)| id).collect();
+            self.reenqueue_missing_from_clickhouse(s, e, &ids, lower_bound, stats)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn classify_missing_outbox_candidates(
+        &self,
+        run_id: i64,
+        missing_candidates: &[(Uuid, DateTime<Utc>)],
+        batch_size: usize,
+        lower_bound: DateTime<Utc>,
+        stats: &mut RunStats,
+    ) -> Result<Vec<(Uuid, DateTime<Utc>)>, String> {
         let mut outbox_info: HashMap<Uuid, (String, Uuid)> = HashMap::new();
         for batch in missing_candidates.chunks(batch_size) {
-            for (event_id, status, tenant_id) in self.store.find_outbox_statuses(batch).await? {
+            let batch_ids: Vec<Uuid> = batch.iter().map(|(id, _)| *id).collect();
+            for (event_id, status, tenant_id) in self.store.find_outbox_statuses(&batch_ids).await?
+            {
                 outbox_info.insert(event_id, (status, tenant_id));
             }
         }
 
-        let mut to_reenqueue: Vec<Uuid> = Vec::new();
-        for event_id in missing_candidates {
+        let mut to_reenqueue: Vec<(Uuid, DateTime<Utc>)> = Vec::new();
+        for &(event_id, rec_at) in missing_candidates {
             let (outbox_status, tenant_id) = match outbox_info.get(&event_id) {
                 Some((st, tid)) => (Some(st.as_str()), Some(*tid)),
                 None => (None, None),
@@ -997,20 +1452,24 @@ impl ReconcileJob {
                         "reconcile: billable event in usage_outbox dead_letter (awaiting manual resolution)"
                     );
                     self.store
-                        .record_anomaly(run_id, "outbox_dead_letter", event_id, None)
+                        .record_anomaly(run_id, "outbox_dead_letter", event_id)
                         .await?;
                 }
                 ForwardDisposition::OutboxOrphanProcessed => {
+                    if rec_at < lower_bound {
+                        return Err(format!(
+                            "reconcile fail-closed: orphan outbox event {event_id} recorded_at {rec_at} < dedup lower_bound {lower_bound}"
+                        ));
+                    }
                     stats.missing += 1;
                     warn!(
                         %event_id,
                         tenant_id = ?tenant_id,
-                        "reconcile: orphan processed usage_outbox row without usage_records; recording anomaly and resetting to pending"
+                        "reconcile: orphan processed usage_outbox row without billing_event_dedup; resetting to pending"
                     );
                     self.store
-                        .record_anomaly(run_id, "outbox_orphan_processed", event_id, None)
+                        .record_anomaly(run_id, "outbox_orphan_processed", event_id)
                         .await?;
-                    let rec_at = crate::repository::queries::deterministic_recorded_at(event_id);
                     let n = self
                         .store
                         .reset_orphan_processed_outbox(event_id, rec_at)
@@ -1018,16 +1477,110 @@ impl ReconcileJob {
                     stats.reenqueued += i64::try_from(n).unwrap_or(0);
                 }
                 ForwardDisposition::MissingReenqueue => {
-                    to_reenqueue.push(event_id);
+                    if rec_at < lower_bound {
+                        return Err(format!(
+                            "reconcile fail-closed: missing event {event_id} recorded_at {rec_at} < dedup lower_bound {lower_bound}"
+                        ));
+                    }
+                    to_reenqueue.push((event_id, rec_at));
+                }
+            }
+        }
+        Ok(to_reenqueue)
+    }
+
+    async fn recheck_charges_exact(
+        &self,
+        candidates: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<HashSet<Uuid>, String> {
+        let chg_tbl = validate_clickhouse_charges_table_ident(&self.cfg.clickhouse_charges_table)?;
+        let mut found = HashSet::new();
+        for chunk in candidates.chunks(500) {
+            let (min_ts, max_ts) = pair_recorded_at_bounds(chunk);
+            let ids: Vec<Uuid> = chunk.iter().map(|(id, _)| *id).collect();
+            let id_list = format_uuid_in_list(&ids);
+            let sql = format!(
+                "SELECT event_id \
+                 FROM {chg_tbl} FINAL \
+                 WHERE recorded_at >= toDateTime64('{min_s}', 3, 'UTC') \
+                   AND recorded_at <= toDateTime64('{max_s}', 3, 'UTC') \
+                   AND event_id IN ({id_list}) \
+                 {CH_RECONCILE_SETTINGS} \
+                 FORMAT TabSeparated",
+                min_s = ch_ts_ms(min_ts),
+                max_s = ch_ts_ms(max_ts),
+            );
+            found.extend(self.ch_query_event_ids(sql).await?);
+        }
+        Ok(found)
+    }
+
+    async fn heal_missing_ch_receipts(
+        &self,
+        s: DateTime<Utc>,
+        e: DateTime<Utc>,
+        dedup_records: &[DedupRecord],
+    ) -> Result<usize, String> {
+        let Some(ref publisher) = self.heal_publisher else {
+            warn!(
+                count = dedup_records.len(),
+                "reconcile found PG-charged events missing from CH billing_charges, but no heal publisher configured"
+            );
+            return Ok(0);
+        };
+        let req_tbl = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
+        let s_str = ch_ts(s);
+        let e_str = ch_ts(e);
+        let mut meta_by_event: HashMap<Uuid, (String, String)> = HashMap::new();
+
+        for chunk in dedup_records.chunks(500) {
+            let ids: Vec<Uuid> = chunk.iter().map(|r| r.event_id).collect();
+            let id_list = format_uuid_in_list(&ids);
+            let sql = format!(
+                "SELECT event_id, \
+                        argMax(request_id, attempt_order) AS request_id, \
+                        argMax(product_id, attempt_order) AS product_id \
+                 FROM {req_tbl} FINAL \
+                 WHERE service = 'mazbri-gateway' \
+                   AND billable = 1 \
+                   AND timestamp >= toDateTime64('{s_str}', 9, 'UTC') \
+                   AND timestamp < toDateTime64('{e_str}', 9, 'UTC') \
+                   AND event_id IN ({id_list}) \
+                 GROUP BY event_id \
+                 {CH_RECONCILE_SETTINGS} \
+                 FORMAT JSONEachRow"
+            );
+            let rows: Vec<HealMetaRow> = self.ch_query(sql).await?;
+            for row in rows {
+                if let Ok(ev) = Uuid::parse_str(&row.event) {
+                    meta_by_event.insert(ev, (row.request, row.product));
                 }
             }
         }
 
-        if !to_reenqueue.is_empty() {
-            self.reenqueue_missing_from_clickhouse(s, e, &to_reenqueue, stats)
-                .await?;
+        let mut receipts = Vec::with_capacity(dedup_records.len());
+        for rec in dedup_records {
+            let (request_id, product_id) = meta_by_event
+                .get(&rec.event_id)
+                .cloned()
+                .unwrap_or_else(|| (String::new(), String::new()));
+            receipts.push(ChargeReceipt::heal(
+                rec.recorded_at,
+                rec.event_id,
+                request_id,
+                rec.tenant_id,
+                Some(product_id.as_str()),
+                1,
+                rec.billable_amount,
+            ));
         }
-        Ok(())
+
+        let healed_count = publisher.publish_heal(receipts).await?;
+        warn!(
+            healed = healed_count,
+            "reconcile: self-healed missing ClickHouse billing_charges receipts from PG billing_event_dedup"
+        );
+        Ok(healed_count)
     }
 
     async fn reenqueue_missing_from_clickhouse(
@@ -1035,6 +1588,7 @@ impl ReconcileJob {
         s: DateTime<Utc>,
         e: DateTime<Utc>,
         missing_ids: &[Uuid],
+        lower_bound: DateTime<Utc>,
         stats: &mut RunStats,
     ) -> Result<(), String> {
         let table = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
@@ -1055,6 +1609,7 @@ impl ReconcileJob {
                    AND timestamp >= toDateTime64('{s_str}', 9, 'UTC') \
                    AND timestamp < toDateTime64('{e_str}', 9, 'UTC') \
                    AND event_id IN ({id_list}) \
+                 {CH_RECONCILE_SETTINGS} \
                  FORMAT JSONEachRow"
             );
             let rows: Vec<AccessRow> = self.ch_query(sql).await?;
@@ -1065,6 +1620,18 @@ impl ReconcileJob {
                 };
                 if !handled.insert(event.event_id) {
                     continue;
+                }
+                let Some(rec_at) = deterministic_recorded_at(event.event_id) else {
+                    return Err(format!(
+                        "reconcile fail-closed: rebuilt event {} is not UUIDv7",
+                        event.event_id
+                    ));
+                };
+                if rec_at < lower_bound {
+                    return Err(format!(
+                        "reconcile fail-closed: rebuilt event {} recorded_at {rec_at} < dedup lower_bound {lower_bound}",
+                        event.event_id
+                    ));
                 }
                 stats.missing += 1;
                 let n = self.store.enqueue_outbox_event(&event).await?;
@@ -1082,93 +1649,86 @@ impl ReconcileJob {
         Ok(())
     }
 
-    async fn reverse(
+    async fn reverse_slice(
         &self,
         run_id: i64,
         s: DateTime<Utc>,
         e: DateTime<Utc>,
-        window: &ReverseWindow<'_>,
         stats: &mut RunStats,
     ) -> Result<(), String> {
-        let recs = self.store.list_usage_records_in_slice(s, e).await?;
-        if recs.is_empty() {
-            return Ok(());
-        }
-
-        // Layer 1: zero-I/O 3-slice sliding window check in memory.
-        let unmatched_phase1: Vec<(i64, Uuid)> = recs
-            .into_iter()
-            .filter(|(_, event_id)| {
-                !(window.curr.contains(event_id)
-                    || window.next.contains(event_id)
-                    || window.prev.is_some_and(|p| p.contains(event_id)))
-            })
-            .collect();
-        if unmatched_phase1.is_empty() {
-            return Ok(());
-        }
-
-        // Layer 2: targeted ±skew_secs lookup for the small unmatched set.
-        let table = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
+        let req_tbl = validate_clickhouse_table_ident(&self.cfg.clickhouse_table)?;
+        let chg_tbl = validate_clickhouse_charges_table_ident(&self.cfg.clickhouse_charges_table)?;
         let skew = ChronoDuration::seconds(self.cfg.skew_secs.max(0));
-        let skew_start = ch_ts(s - skew);
-        let skew_end = ch_ts(e + skew);
-        let mut seen_skew: HashSet<Uuid> = HashSet::new();
-        for chunk in unmatched_phase1.chunks(1000) {
-            let id_list = format_pair_uuid_in_list(chunk);
-            let sql = format!(
-                "SELECT event_id \
-                 FROM {table} \
-                 WHERE service = 'mazbri-gateway' \
-                   AND event_id != '' \
-                   AND timestamp >= toDateTime64('{skew_start}', 9, 'UTC') \
-                   AND timestamp < toDateTime64('{skew_end}', 9, 'UTC') \
-                   AND event_id IN ({id_list}) \
-                 FORMAT TabSeparated"
-            );
-            seen_skew.extend(self.ch_query_event_ids(sql).await?);
-        }
 
-        let unmatched: Vec<(i64, Uuid)> = unmatched_phase1
-            .into_iter()
-            .filter(|(_, event_id)| !seen_skew.contains(event_id))
-            .collect();
-        if unmatched.is_empty() {
+        let anti_sql = format!(
+            "WITH \
+                charged AS ( \
+                    SELECT DISTINCT event_id \
+                    FROM {chg_tbl} FINAL \
+                    WHERE recorded_at >= toDateTime64('{s}', 3, 'UTC') \
+                      AND recorded_at < toDateTime64('{e}', 3, 'UTC') \
+                ), \
+                access_events AS ( \
+                    SELECT DISTINCT event_id \
+                    FROM {req_tbl} FINAL \
+                    WHERE service = 'mazbri-gateway' \
+                      AND timestamp >= toDateTime64('{s_skew}', 9, 'UTC') \
+                      AND timestamp < toDateTime64('{e_skew}', 9, 'UTC') \
+                      AND event_id != '' \
+                ) \
+             SELECT c.event_id \
+             FROM charged c \
+             LEFT ANTI JOIN access_events a USING (event_id) \
+             {CH_RECONCILE_SETTINGS} \
+             FORMAT TabSeparated",
+            s = ch_ts_ms(s),
+            e = ch_ts_ms(e),
+            s_skew = ch_ts(s - skew),
+            e_skew = ch_ts(e + skew),
+        );
+        let candidates = self.ch_query_event_ids(anti_sql).await?;
+        if candidates.is_empty() {
             return Ok(());
         }
 
-        // Layer 3: secondary 72h ClickHouse check for backlog recovery skew before flagging anomalies.
+        let mut unmatched: Vec<Uuid> = candidates.into_iter().collect();
+        unmatched.sort_unstable();
+
+        // 72-hour wide window recheck (without `billable` filter) before flagging anomaly.
         let mut seen_wide: HashSet<Uuid> = HashSet::new();
         let wide_start = ch_ts(s - ChronoDuration::hours(72));
         let wide_end = ch_ts((e + skew).max(Utc::now()));
         for chunk in unmatched.chunks(200) {
-            let id_list = format_pair_uuid_in_list(chunk);
+            let id_list = format_uuid_in_list(chunk);
             let wide_sql = format!(
-                "SELECT event_id FROM {table} WHERE service = 'mazbri-gateway' \
-                 AND event_id != '' \
-                 AND timestamp >= toDateTime64('{wide_start}', 9, 'UTC') \
-                 AND timestamp < toDateTime64('{wide_end}', 9, 'UTC') \
-                 AND event_id IN ({id_list}) FORMAT TabSeparated"
+                "SELECT event_id \
+                 FROM {req_tbl} FINAL \
+                 WHERE service = 'mazbri-gateway' \
+                   AND event_id != '' \
+                   AND timestamp >= toDateTime64('{wide_start}', 9, 'UTC') \
+                   AND timestamp < toDateTime64('{wide_end}', 9, 'UTC') \
+                   AND event_id IN ({id_list}) \
+                 {CH_RECONCILE_SETTINGS} \
+                 FORMAT TabSeparated"
             );
             seen_wide.extend(self.ch_query_event_ids(wide_sql).await?);
         }
-        for (usage_id, event_id) in unmatched {
+
+        for event_id in unmatched {
             if seen_wide.contains(&event_id) {
                 continue;
             }
             stats.reverse += 1;
             self.store
-                .record_anomaly(run_id, "missing_in_access_log", event_id, Some(usage_id))
+                .record_anomaly(run_id, "missing_in_access_log", event_id)
                 .await?;
         }
         Ok(())
     }
 }
 
-fn recorded_at_bounds(ids: &[Uuid]) -> (DateTime<Utc>, DateTime<Utc>) {
-    let mut iter = ids
-        .iter()
-        .map(|&id| crate::repository::queries::deterministic_recorded_at(id));
+fn pair_recorded_at_bounds(pairs: &[(Uuid, DateTime<Utc>)]) -> (DateTime<Utc>, DateTime<Utc>) {
+    let mut iter = pairs.iter().map(|(_, ts)| *ts);
     let first = iter.next().expect("non-empty batch");
     iter.fold((first, first), |(min_ts, max_ts), rec_at| {
         (min_ts.min(rec_at), max_ts.max(rec_at))
@@ -1182,20 +1742,16 @@ fn format_uuid_in_list(ids: &[Uuid]) -> String {
         .join(", ")
 }
 
-fn format_pair_uuid_in_list(pairs: &[(i64, Uuid)]) -> String {
-    pairs
-        .iter()
-        .map(|(_, ev)| format!("'{ev}'"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 fn ts(secs: i64) -> DateTime<Utc> {
     Utc.timestamp_opt(secs, 0).single().unwrap_or_else(Utc::now)
 }
 
 fn ch_ts(t: DateTime<Utc>) -> String {
     t.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+}
+
+fn ch_ts_ms(t: DateTime<Utc>) -> String {
+    t.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
 }
 
 fn rebuild_event(r: &AccessRow) -> Option<UsageOutboxEvent> {
@@ -1232,12 +1788,19 @@ fn rebuild_event(r: &AccessRow) -> Option<UsageOutboxEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::charge_publisher::ChargeReceiptSource;
     use axum::Router;
     use axum::body::Body;
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
     use axum::routing::post;
-    use std::sync::Mutex;
+
+    fn uuid_v7_at(ts: DateTime<Utc>) -> Uuid {
+        let secs = u64::try_from(ts.timestamp().max(0)).unwrap_or(0);
+        let subsec_nanos = ts.timestamp_subsec_nanos();
+        let ctx = uuid::ContextV7::new();
+        Uuid::new_v7(uuid::Timestamp::from_unix(&ctx, secs, subsec_nanos))
+    }
 
     #[derive(Clone, Debug)]
     struct MockRun {
@@ -1252,17 +1815,32 @@ mod tests {
 
     #[derive(Default)]
     struct InMemoryState {
-        usage_records: Vec<(i64, Uuid, DateTime<Utc>)>,
+        dedup_records: Vec<DedupRecord>,
         outbox: HashMap<Uuid, (String, Uuid)>,
         anomalies: HashSet<(String, Uuid)>,
         enqueued_events: Vec<UsageOutboxEvent>,
         runs: Vec<MockRun>,
-        usage_query_ranges: Vec<(DateTime<Utc>, DateTime<Utc>, usize)>,
+        minute_counts: HashMap<i64, i64>,
+        lower_bound_override: Option<DateTime<Utc>>,
     }
 
     #[derive(Default)]
     struct InMemoryStore {
         state: Mutex<InMemoryState>,
+    }
+
+    #[derive(Default)]
+    struct MockHealPublisher {
+        healed: Mutex<Vec<ChargeReceipt>>,
+    }
+
+    #[async_trait]
+    impl ChargeHealPublisher for MockHealPublisher {
+        async fn publish_heal(&self, receipts: Vec<ChargeReceipt>) -> Result<usize, String> {
+            let n = receipts.len();
+            self.healed.lock().expect("lock").extend(receipts);
+            Ok(n)
+        }
     }
 
     #[async_trait]
@@ -1356,22 +1934,32 @@ mod tests {
             Ok(1)
         }
 
-        async fn find_usage_records_in_range(
+        async fn dedup_lower_bound(&self, retention_days: i32) -> Result<DateTime<Utc>, String> {
+            let st = self.state.lock().expect("lock");
+            if let Some(lb) = st.lower_bound_override {
+                return Ok(lb);
+            }
+            Ok(crate::rollup::dedup_retention_lower_bound(
+                Utc::now(),
+                retention_days,
+            ))
+        }
+
+        async fn find_dedup_records_in_range(
             &self,
             ids: &[Uuid],
             min_ts: DateTime<Utc>,
             max_ts: DateTime<Utc>,
-        ) -> Result<Vec<Uuid>, String> {
-            let mut st = self.state.lock().expect("lock");
-            st.usage_query_ranges.push((min_ts, max_ts, ids.len()));
+        ) -> Result<Vec<DedupRecord>, String> {
+            let st = self.state.lock().expect("lock");
             let want: HashSet<Uuid> = ids.iter().copied().collect();
             Ok(st
-                .usage_records
+                .dedup_records
                 .iter()
-                .filter(|(_, ev, rec_at)| {
-                    *rec_at >= min_ts && *rec_at <= max_ts && want.contains(ev)
+                .filter(|r| {
+                    r.recorded_at >= min_ts && r.recorded_at <= max_ts && want.contains(&r.event_id)
                 })
-                .map(|(_, ev, _)| *ev)
+                .cloned()
                 .collect())
         }
 
@@ -1395,7 +1983,6 @@ mod tests {
             _run_id: i64,
             kind: &str,
             event_id: Uuid,
-            _usage_record_id: Option<i64>,
         ) -> Result<(), String> {
             let mut st = self.state.lock().expect("lock");
             st.anomalies.insert((kind.to_string(), event_id));
@@ -1409,9 +1996,9 @@ mod tests {
         ) -> Result<u64, String> {
             let mut st = self.state.lock().expect("lock");
             let exists = st
-                .usage_records
+                .dedup_records
                 .iter()
-                .any(|(_, ev, rec_at)| *ev == event_id && *rec_at == recorded_at);
+                .any(|r| r.event_id == event_id && r.recorded_at == recorded_at);
             if exists {
                 return Ok(0);
             }
@@ -1435,17 +2022,17 @@ mod tests {
             Ok(1)
         }
 
-        async fn list_usage_records_in_slice(
+        async fn minute_usage_counts(
             &self,
             start: DateTime<Utc>,
             end: DateTime<Utc>,
-        ) -> Result<Vec<(i64, Uuid)>, String> {
+        ) -> Result<HashMap<i64, i64>, String> {
             let st = self.state.lock().expect("lock");
             Ok(st
-                .usage_records
+                .minute_counts
                 .iter()
-                .filter(|(_, _, rec_at)| *rec_at >= start && *rec_at < end)
-                .map(|(id, ev, _)| (*id, *ev))
+                .filter(|&(&epoch, _)| epoch >= start.timestamp() && epoch < end.timestamp())
+                .map(|(&k, &v)| (k, v))
                 .collect())
         }
     }
@@ -1491,225 +2078,115 @@ mod tests {
     }
 
     #[test]
-    fn due_window_only_when_closed() {
-        let now = 10 * 3600 + 15 * 60;
+    fn due_window_only_when_closed_and_enforces_max_catchup() {
+        let now = 100 * 3600 + 15 * 60;
         assert_eq!(
-            next_due_window(None, now, 3600, 600),
-            Some((9 * 3600, 10 * 3600))
+            next_due_window(None, now, 3600, 600, 86_400).expect("ok"),
+            Some((99 * 3600, 100 * 3600))
         );
-        assert_eq!(next_due_window(Some(10 * 3600), now, 3600, 600), None);
         assert_eq!(
-            next_due_window(Some(8 * 3600), now, 3600, 600),
-            Some((8 * 3600, 9 * 3600))
+            next_due_window(Some(100 * 3600), now, 3600, 600, 86_400).expect("ok"),
+            None
         );
+        assert_eq!(
+            next_due_window(Some(98 * 3600), now, 3600, 600, 86_400).expect("ok"),
+            Some((98 * 3600, 99 * 3600))
+        );
+        // Watermark older than max_catchup_secs fails closed.
+        let stale_watermark = now - 86_400 - 1;
+        assert!(next_due_window(Some(stale_watermark), now, 3600, 600, 86_400).is_err());
     }
 
     #[test]
-    fn config_validation_enforces_bounds() {
-        assert!(ReconcileConfig::default().validate().is_ok());
-
-        let bad_chunk = ReconcileConfig {
-            chunk_secs: 9,
+    fn table_whitelists_reject_cross_swap_and_injection() {
+        assert!(validate_clickhouse_table_ident("mazbri_logs.request_logs").is_ok());
+        assert!(validate_clickhouse_charges_table_ident("mazbri_logs.billing_charges").is_ok());
+        // Cross-swapping tables must fail.
+        assert!(validate_clickhouse_table_ident("mazbri_logs.billing_charges").is_err());
+        assert!(validate_clickhouse_charges_table_ident("mazbri_logs.request_logs").is_err());
+        // Mismatched schemas in config must fail.
+        let mismatched = ReconcileConfig {
+            clickhouse_table: "db_a.request_logs".into(),
+            clickhouse_charges_table: "db_b.billing_charges".into(),
             ..ReconcileConfig::default()
         };
-        assert!(bad_chunk.validate().is_err());
-
-        let bad_pause = ReconcileConfig {
-            chunk_pause_ms: 1001,
-            ..ReconcileConfig::default()
-        };
-        assert!(bad_pause.validate().is_err());
-
-        for bad_batch in [99, 20_001] {
-            let cfg = ReconcileConfig {
-                pg_batch_size: bad_batch,
-                ..ReconcileConfig::default()
-            };
-            assert!(cfg.validate().is_err());
-        }
-    }
-
-    #[test]
-    fn rebuild_from_access_row() {
-        let r = AccessRow {
-            event_id: "8b9ad0d6-6d4f-4bd5-9c1e-0d7f6c3f1a11".into(),
-            request_id: "x".into(),
-            tenant_id: "fc391546-7925-4139-b06e-6cfe9f3c8a70".into(),
-            product_id: "8000000001".into(),
-            method: "POST".into(),
-            path: "/verify".into(),
-            status_code: 200,
-            request_bytes: 1,
-            response_bytes: 2,
-            duration_ms: 3,
-            price: "0.001".into(),
-            billing_code: 1,
-        };
-        let e = rebuild_event(&r).expect("rebuild");
-        assert_eq!(
-            e.billing_result.amount,
-            Decimal::from_str("0.001").expect("dec")
-        );
-        assert_eq!(e.request_id, "x");
-        assert!(e.account_id.is_none());
-    }
-
-    #[test]
-    fn clickhouse_table_whitelist_rejects_injection_and_non_request_logs() {
-        assert_eq!(
-            validate_clickhouse_table_ident("mazbri_logs.request_logs").expect("default"),
-            "mazbri_logs.request_logs"
-        );
-        assert_eq!(
-            validate_clickhouse_table_ident("request_logs").expect("unqualified"),
-            "request_logs"
-        );
-        assert_eq!(
-            validate_clickhouse_table_ident("audit_ch_1.request_logs").expect("custom db"),
-            "audit_ch_1.request_logs"
-        );
+        assert!(mismatched.validate().is_err());
 
         for bad in [
             "",
-            " mazbri_logs.request_logs",
-            "mazbri_logs.request_logs; DROP TABLE x",
-            "mazbri_logs.request_logs --",
             "system.request_logs",
-            "system.users",
-            "mazbri_logs.other_table",
-            "a.b.request_logs",
-            "1bad.request_logs",
-            "mazbri-logs.request_logs",
+            "system.billing_charges",
+            "mazbri_logs.request_logs; DROP TABLE x",
         ] {
-            assert!(
-                validate_clickhouse_table_ident(bad).is_err(),
-                "expected '{bad}' to be rejected"
-            );
+            assert!(validate_clickhouse_table_ident(bad).is_err());
+            assert!(validate_clickhouse_charges_table_ident(bad).is_err());
         }
     }
 
     #[test]
-    fn forward_disposition_separates_dead_letter_and_inflight_from_missing() {
-        assert_eq!(
-            classify_forward_event(true, Some("dead_letter")),
-            ForwardDisposition::AlreadyRecorded
-        );
-        assert_eq!(
-            classify_forward_event(false, Some("dead_letter")),
-            ForwardDisposition::OutboxDeadLetter
-        );
-        assert_eq!(
-            classify_forward_event(false, Some("pending")),
-            ForwardDisposition::OutboxInFlight
-        );
-        assert_eq!(
-            classify_forward_event(false, Some("processing")),
-            ForwardDisposition::OutboxInFlight
-        );
-        assert_eq!(
-            classify_forward_event(false, Some("failed")),
-            ForwardDisposition::OutboxInFlight
-        );
-        assert_eq!(
-            classify_forward_event(false, None),
-            ForwardDisposition::MissingReenqueue
-        );
-        assert_eq!(
-            classify_forward_event(false, Some("processed")),
-            ForwardDisposition::OutboxOrphanProcessed
-        );
-    }
-
-    #[test]
-    fn reconcile_sql_invariants_cover_done_watermark_pruning_and_orphan_reset() {
-        assert!(SCHEDULE_WATERMARK_SQL.contains("status = 'done'"));
-        assert!(SCHEDULE_UPSERT_SQL.contains("billing_reconcile_runs.status = 'failed'"));
-        assert!(SCHEDULE_UPSERT_SQL.contains("INTERVAL '5 minutes'"));
-        assert!(FORWARD_USAGE_PRUNED_SQL.contains("recorded_at >= $2 AND recorded_at <= $3"));
-        assert!(FORWARD_OUTBOX_STATUS_SQL.contains("tenant_id"));
-        assert!(CLAIM_RUN_SQL.contains("RETURNING id, window_start, window_end, started_at"));
-        assert!(MARK_RUN_DONE_SQL.contains("started_at=$6"));
-        assert!(MARK_RUN_FAILED_SQL.contains("started_at=$3"));
-        assert!(RELEASE_RUN_INTERRUPTED_SQL.contains("started_at = $2"));
-        assert!(
-            RESET_ORPHAN_PROCESSED_OUTBOX_SQL
-                .contains("WHERE event_id = $1 AND status = 'processed'")
-        );
+    fn reconcile_sql_invariants_point_to_billing_event_dedup() {
+        assert!(FORWARD_DEDUP_PRUNED_SQL.contains("FROM billing_event_dedup"));
+        assert!(RESET_ORPHAN_PROCESSED_OUTBOX_SQL.contains("retry_count = 0"));
         assert!(RESET_ORPHAN_PROCESSED_OUTBOX_SQL.contains(
-            "NOT EXISTS (SELECT 1 FROM usage_records WHERE event_id = $1 AND recorded_at = $2)"
+            "NOT EXISTS (SELECT 1 FROM billing_event_dedup WHERE event_id = $1 AND recorded_at = $2)"
         ));
     }
 
-    #[test]
-    fn stale_running_reclaim_uses_15_minute_window() {
-        assert!(RECLAIM_STALE_RUNNING_SQL.contains("WHERE status = 'running'"));
-        assert!(RECLAIM_STALE_RUNNING_SQL.contains("INTERVAL '15 minutes'"));
-        assert!(RECLAIM_STALE_RUNNING_SQL.contains("SET status = 'requested'"));
-    }
-
     #[tokio::test]
-    async fn stream_parser_handles_chunk_boundaries_and_rejects_exceptions() {
-        let id1 = Uuid::now_v7();
-        let id2 = Uuid::now_v7();
-        let payload = format!("{id1}\r\n{id2}\n\n");
-        let bytes = payload.as_bytes();
+    async fn forward_heals_pg_dedup_eliminates_slow_ch_and_backfills_missing() {
+        let now = Utc::now();
+        let s = now - ChronoDuration::minutes(10);
+        let e = now - ChronoDuration::minutes(5);
+        let lower_bound = crate::rollup::dedup_retention_lower_bound(now, 3);
+        let tenant_id = Uuid::now_v7();
 
-        let mut parser = EventIdStreamParser::new();
-        // Split right in the middle of UUIDs and CRLF.
-        for chunk in bytes.chunks(5) {
-            parser.feed_chunk(chunk).await.expect("valid chunk");
-        }
-        let ids = parser.finish().expect("finish valid stream");
-        assert_eq!(ids.len(), 2);
-        assert!(ids.contains(&id1));
-        assert!(ids.contains(&id2));
-
-        // Trailing ClickHouse DB::Exception without trailing newline at EOF must error.
-        let mut err_parser = EventIdStreamParser::new();
-        let err_body = format!("{id1}\nCode: 241. DB::Exception: Memory limit exceeded");
-        for chunk in err_body.as_bytes().chunks(7) {
-            err_parser.feed_chunk(chunk).await.expect("prefix ok");
-        }
-        assert!(err_parser.finish().is_err());
-
-        // Split multi-byte UTF-8 error message across chunks must be decoded cleanly and rejected.
-        let mut utf8_parser = EventIdStreamParser::new();
-        let utf8_err = "错误异常信息\n".as_bytes();
-        utf8_parser
-            .feed_chunk(&utf8_err[..2])
-            .await
-            .expect("partial");
-        assert!(utf8_parser.feed_chunk(&utf8_err[2..]).await.is_err());
-
-        // Overlong line (> 4096 bytes) must error immediately without OOM.
-        let mut long_parser = EventIdStreamParser::new();
-        let oversized = vec![b'a'; MAX_CH_LINE_BYTES + 1];
-        assert!(long_parser.feed_chunk(&oversized).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn forward_two_phase_skips_phase2_when_zero_missing() {
-        let recorded_v7 = Uuid::now_v7();
-        let recorded_v4 = Uuid::new_v4();
+        let slow_in_ch = uuid_v7_at(s - ChronoDuration::minutes(20));
+        let missing_receipt_in_pg = uuid_v7_at(s + ChronoDuration::seconds(30));
+        let orphan_processed = uuid_v7_at(s + ChronoDuration::seconds(60));
+        let truly_missing = uuid_v7_at(s + ChronoDuration::seconds(90));
 
         let store = Arc::new(InMemoryStore::default());
         {
             let mut st = store.state.lock().expect("lock");
-            for (idx, id) in [(1, recorded_v7), (2, recorded_v4)] {
-                st.usage_records.push((
-                    idx,
-                    id,
-                    crate::repository::queries::deterministic_recorded_at(id),
-                ));
-            }
+            st.lower_bound_override = Some(lower_bound);
+            st.dedup_records.push(DedupRecord {
+                event_id: missing_receipt_in_pg,
+                tenant_id,
+                recorded_at: deterministic_recorded_at(missing_receipt_in_pg).expect("v7"),
+                billable_amount: Decimal::from_str("0.015000").expect("dec"),
+            });
+            st.outbox
+                .insert(orphan_processed, ("processed".into(), tenant_id));
         }
 
-        let queries = Arc::new(Mutex::new(Vec::<String>::new()));
-        let queries_srv = Arc::clone(&queries);
-        let (ch_url, srv) = spawn_mock_ch(move |sql| {
-            let queries_srv = Arc::clone(&queries_srv);
-            async move {
-                queries_srv.lock().expect("lock").push(sql);
+        let heal_pub = Arc::new(MockHealPublisher::default());
+        let (ch_url, srv) = spawn_mock_ch(move |sql| async move {
+            if sql.contains("SELECT uniqExact(event_id)") {
+                (StatusCode::OK, Body::from("10\n"))
+            } else if sql.contains("LEFT ANTI JOIN charged") {
+                (
+                    StatusCode::OK,
+                    Body::from(format!(
+                        "{slow_in_ch}\n{missing_receipt_in_pg}\n{orphan_processed}\n{truly_missing}\n"
+                    )),
+                )
+            } else if sql.contains("FROM mazbri_logs.billing_charges FINAL")
+                && sql.contains("event_id IN")
+            {
+                // Exact CH recheck finds `slow_in_ch`.
+                (StatusCode::OK, Body::from(format!("{slow_in_ch}\n")))
+            } else if sql.contains("argMax(request_id, attempt_order)") {
+                let meta = serde_json::json!({
+                    "event_id": missing_receipt_in_pg.to_string(),
+                    "request_id": "req-heal-1",
+                    "product_id": "8000000001"
+                })
+                .to_string();
+                (StatusCode::OK, Body::from(format!("{meta}\n")))
+            } else if sql.contains("intDiv(duration_us, 1000)") {
+                let row = access_row_json(truly_missing, tenant_id);
+                (StatusCode::OK, Body::from(format!("{row}\n")))
+            } else {
                 (StatusCode::OK, Body::empty())
             }
         })
@@ -1719,154 +2196,108 @@ mod tests {
             enabled: true,
             clickhouse_url: ch_url,
             chunk_pause_ms: 0,
-            pg_batch_size: 100,
             ..ReconcileConfig::default()
         };
-        let job = ReconcileJob::with_store(cfg, store).expect("job");
+        let job = ReconcileJob::with_store(cfg, store.clone())
+            .expect("job")
+            .with_heal_publisher(heal_pub.clone());
 
         let mut stats = RunStats::default();
-        let ids: HashSet<Uuid> = [recorded_v7, recorded_v4].into_iter().collect();
-        job.forward_with_ids(1, ts(1_700_000_000), ts(1_700_000_060), &ids, &mut stats)
+        job.forward_slice(1, s, e, lower_bound, &mut stats)
             .await
-            .expect("forward zero missing");
-        assert_eq!(stats.billable, 2);
-        assert_eq!(stats.missing, 0);
-        assert!(queries.lock().expect("lock").is_empty());
-        srv.abort();
-    }
+            .expect("forward_slice ok");
 
-    #[tokio::test]
-    async fn forward_two_phase_handles_all_dispositions() {
-        let tenant_id = Uuid::new_v4();
-        let recorded_v7 = Uuid::now_v7();
-        let inflight_failed = Uuid::now_v7();
-        let dead_letter = Uuid::now_v7();
-        let orphan_processed = Uuid::now_v7();
-        let missing_reenqueue = Uuid::now_v7();
-
-        let store = Arc::new(InMemoryStore::default());
-        {
-            let mut st = store.state.lock().expect("lock");
-            st.usage_records.push((
-                1,
-                recorded_v7,
-                crate::repository::queries::deterministic_recorded_at(recorded_v7),
-            ));
-            st.outbox
-                .insert(inflight_failed, ("failed".into(), tenant_id));
-            st.outbox
-                .insert(dead_letter, ("dead_letter".into(), tenant_id));
-            st.outbox
-                .insert(orphan_processed, ("processed".into(), tenant_id));
-        }
-
-        let queries = Arc::new(Mutex::new(Vec::<String>::new()));
-        let queries_srv = Arc::clone(&queries);
-        let (ch_url, srv) = spawn_mock_ch(move |sql| {
-            let queries_srv = Arc::clone(&queries_srv);
-            async move {
-                queries_srv.lock().expect("lock").push(sql.clone());
-                let row = access_row_json(missing_reenqueue, tenant_id);
-                (StatusCode::OK, Body::from(format!("{row}\n{row}\n")))
-            }
-        })
-        .await;
-
-        let cfg = ReconcileConfig {
-            enabled: true,
-            clickhouse_url: ch_url,
-            chunk_pause_ms: 0,
-            pg_batch_size: 100,
-            ..ReconcileConfig::default()
-        };
-        let job = ReconcileJob::with_store(cfg, store.clone()).expect("job");
-
-        let s = ts(1_700_000_000);
-        let e = ts(1_700_000_060);
-        let mut stats = RunStats::default();
-        let all_ids: HashSet<Uuid> = [
-            recorded_v7,
-            inflight_failed,
-            dead_letter,
-            orphan_processed,
-            missing_reenqueue,
-        ]
-        .into_iter()
-        .collect();
-        job.forward_with_ids(1, s, e, &all_ids, &mut stats)
-            .await
-            .expect("forward mixed");
-
-        assert_eq!(stats.billable, 5);
-        assert_eq!(stats.dead_letter, 1);
-        assert_eq!(stats.missing, 2);
+        assert_eq!(stats.billable, 10);
+        assert_eq!(stats.healed, 1);
+        assert_eq!(stats.missing, 2); // orphan_processed + truly_missing
         assert_eq!(stats.reenqueued, 2);
 
-        let recorded_queries = queries.lock().expect("lock");
-        assert_eq!(recorded_queries.len(), 1);
-        let q = &recorded_queries[0];
-        assert!(q.contains("FROM mazbri_logs.request_logs FINAL"));
-        assert!(q.contains(&ch_ts(s)));
-        assert!(q.contains(&ch_ts(e)));
-        assert!(q.contains(&missing_reenqueue.to_string()));
-        assert!(!q.contains(&dead_letter.to_string()));
-        assert!(!q.contains(&orphan_processed.to_string()));
-        assert!(!q.contains(&inflight_failed.to_string()));
+        let healed = heal_pub.healed.lock().expect("lock");
+        assert_eq!(healed.len(), 1);
+        assert_eq!(healed[0].event_id, missing_receipt_in_pg);
+        assert_eq!(healed[0].source, ChargeReceiptSource::Heal);
+        assert_eq!(healed[0].version >> 48, 1);
+        assert_eq!(healed[0].request_id, "req-heal-1");
+        assert_eq!(healed[0].billable_units, 1);
 
         let st = store.state.lock().expect("lock");
-        assert!(
-            st.anomalies
-                .contains(&("outbox_dead_letter".into(), dead_letter))
-        );
-        assert!(
-            st.anomalies
-                .contains(&("outbox_orphan_processed".into(), orphan_processed))
-        );
+        assert_eq!(st.enqueued_events.len(), 1);
+        assert_eq!(st.enqueued_events[0].event_id, truly_missing);
         assert_eq!(
             st.outbox.get(&orphan_processed).map(|(s, _)| s.as_str()),
             Some("pending")
         );
-        assert_eq!(st.enqueued_events.len(), 1);
-        assert_eq!(st.enqueued_events[0].event_id, missing_reenqueue);
         srv.abort();
     }
 
     #[tokio::test]
-    async fn reverse_three_slice_window_and_layered_fallbacks() {
-        let s = ts(1_700_000_060);
-        let e = ts(1_700_000_120);
+    async fn retention_lower_bound_guard_fails_closed_for_window_and_boundary_event() {
+        let now = Utc::now();
+        let lower_bound = crate::rollup::dedup_retention_lower_bound(now, 3);
+        let store = Arc::new(InMemoryStore::default());
+        store.state.lock().expect("lock").lower_bound_override = Some(lower_bound);
 
-        let in_prev = Uuid::now_v7();
-        let in_curr = Uuid::now_v7();
-        let in_next = Uuid::now_v7();
-        let in_skew = Uuid::now_v7();
-        let in_wide = Uuid::now_v7();
-        let truly_missing = Uuid::now_v7();
+        let (ch_url, srv) = spawn_mock_ch(|_| async { (StatusCode::OK, Body::empty()) }).await;
+        let cfg = ReconcileConfig {
+            enabled: true,
+            clickhouse_url: ch_url,
+            skew_secs: 300,
+            ..ReconcileConfig::default()
+        };
+        let job = ReconcileJob::with_store(cfg, store.clone()).expect("job");
+
+        // Window starting right at lower_bound fails because `window_start - skew_secs < lower_bound`.
+        let (_tx, mut rx) = watch::channel(false);
+        let err = job
+            .run_window(
+                1,
+                lower_bound + ChronoDuration::seconds(100),
+                lower_bound + ChronoDuration::hours(1),
+                &mut rx,
+            )
+            .await
+            .expect_err("must fail closed");
+        assert!(err.contains("fail-closed"));
+        assert!(store.state.lock().expect("lock").enqueued_events.is_empty());
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn completeness_gate_defers_when_unhealthy_and_proceeds_after_max_defer_when_healthy() {
+        let now = Utc::now();
+        let s = floor_utc_minute(now - ChronoDuration::minutes(20));
+        let e = s + ChronoDuration::minutes(5);
+        let lower_bound = crate::rollup::dedup_retention_lower_bound(now, 3);
 
         let store = Arc::new(InMemoryStore::default());
         {
             let mut st = store.state.lock().expect("lock");
-            for (i, id) in [in_prev, in_curr, in_next].into_iter().enumerate() {
-                st.usage_records.push((
-                    i64::try_from(i + 1).expect("id"),
-                    id,
-                    s + ChronoDuration::seconds(10),
-                ));
-            }
+            st.lower_bound_override = Some(lower_bound);
+            st.minute_counts.insert(s.timestamp(), 50);
         }
 
-        let queries = Arc::new(Mutex::new(Vec::<String>::new()));
-        let queries_srv = Arc::clone(&queries);
+        let healthy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let healthy_srv = Arc::clone(&healthy);
         let (ch_url, srv) = spawn_mock_ch(move |sql| {
-            let queries_srv = Arc::clone(&queries_srv);
+            let healthy_srv = Arc::clone(&healthy_srv);
             async move {
-                queries_srv.lock().expect("lock").push(sql.clone());
-                if sql.contains(&ch_ts(s - ChronoDuration::seconds(300))) {
-                    (StatusCode::OK, Body::from(format!("{in_skew}\n")))
-                } else if sql.contains(&ch_ts(s - ChronoDuration::hours(72))) {
-                    (StatusCode::OK, Body::from(format!("{in_wide}\n")))
+                if sql.contains("toStartOfMinute(recorded_at)") {
+                    (StatusCode::OK, Body::from(format!("{}\t10\n", s.timestamp())))
+                } else if sql.contains("system.kafka_consumers") {
+                    let assigned = if healthy_srv.load(std::sync::atomic::Ordering::Acquire) {
+                        6
+                    } else {
+                        0
+                    };
+                    let row = serde_json::json!({
+                        "consumer_rows": "4",
+                        "assigned_partitions": assigned.to_string(),
+                        "last_exception_epoch": "0"
+                    })
+                    .to_string();
+                    (StatusCode::OK, Body::from(format!("{row}\n")))
                 } else {
-                    (StatusCode::OK, Body::empty())
+                    (StatusCode::OK, Body::from("0\n"))
                 }
             }
         })
@@ -1875,166 +2306,71 @@ mod tests {
         let cfg = ReconcileConfig {
             enabled: true,
             clickhouse_url: ch_url,
-            skew_secs: 300,
-            chunk_pause_ms: 0,
+            max_defer_secs: 60,
+            ..ReconcileConfig::default()
+        };
+        let job = ReconcileJob::with_store(cfg, store).expect("job");
+
+        // Unhealthy consumer (assigned_partitions = 0) -> deferred.
+        assert!(!job.check_charges_completeness(9, s, e).await.expect("ok"));
+
+        // Healthy consumer -> first time deferred.
+        healthy.store(true, std::sync::atomic::Ordering::Release);
+        assert!(!job.check_charges_completeness(9, s, e).await.expect("ok"));
+
+        // Backdate first_deferred_at past max_defer_secs -> proceeds!
+        job.deferred_since
+            .lock()
+            .expect("lock")
+            .insert(9, Utc::now() - ChronoDuration::seconds(120));
+        assert!(job.check_charges_completeness(9, s, e).await.expect("ok"));
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn reverse_slice_checks_anti_join_and_wide_window() {
+        let now = Utc::now();
+        let s = now - ChronoDuration::minutes(10);
+        let e = now - ChronoDuration::minutes(5);
+        let in_wide = Uuid::now_v7();
+        let truly_missing = Uuid::now_v7();
+
+        let store = Arc::new(InMemoryStore::default());
+        let (ch_url, srv) = spawn_mock_ch(move |sql| async move {
+            if sql.contains("LEFT ANTI JOIN access_events") {
+                (
+                    StatusCode::OK,
+                    Body::from(format!("{in_wide}\n{truly_missing}\n")),
+                )
+            } else if sql.contains("event_id IN") {
+                (StatusCode::OK, Body::from(format!("{in_wide}\n")))
+            } else {
+                (StatusCode::OK, Body::empty())
+            }
+        })
+        .await;
+
+        let cfg = ReconcileConfig {
+            enabled: true,
+            clickhouse_url: ch_url,
             ..ReconcileConfig::default()
         };
         let job = ReconcileJob::with_store(cfg, store.clone()).expect("job");
 
-        let prev: HashSet<Uuid> = [in_prev].into_iter().collect();
-        let curr: HashSet<Uuid> = [in_curr].into_iter().collect();
-        let next: HashSet<Uuid> = [in_next].into_iter().collect();
-        let win = ReverseWindow {
-            prev: Some(&prev),
-            curr: &curr,
-            next: &next,
-        };
-
-        // Case 1: all records hit [prev, curr, next] in memory -> 0 ClickHouse queries.
-        let mut stats0 = RunStats::default();
-        job.reverse(1, s, e, &win, &mut stats0)
+        let mut stats = RunStats::default();
+        job.reverse_slice(1, s, e, &mut stats)
             .await
-            .expect("reverse memory hit");
-        assert_eq!(stats0.reverse, 0);
-        assert!(queries.lock().expect("lock").is_empty());
-
-        // Case 2: add skew, 72h, and truly missing records.
-        {
-            let mut st = store.state.lock().expect("lock");
-            st.usage_records
-                .push((10, in_skew, s + ChronoDuration::seconds(20)));
-            st.usage_records
-                .push((11, in_wide, s + ChronoDuration::seconds(30)));
-            st.usage_records
-                .push((12, truly_missing, s + ChronoDuration::seconds(40)));
-        }
-        let mut stats1 = RunStats::default();
-        job.reverse(1, s, e, &win, &mut stats1)
-            .await
-            .expect("reverse fallback");
-        assert_eq!(stats1.reverse, 1);
-
-        let recorded = queries.lock().expect("lock");
-        assert_eq!(recorded.len(), 2);
-        assert!(recorded[0].contains("FORMAT TabSeparated"));
-        assert!(recorded[0].contains(&in_skew.to_string()));
-        assert!(!recorded[0].contains(&in_curr.to_string()));
-        assert!(recorded[1].contains(&in_wide.to_string()));
-        assert!(!recorded[1].contains(&in_skew.to_string()));
-
+            .expect("reverse_slice ok");
+        assert_eq!(stats.reverse, 1);
         let st = store.state.lock().expect("lock");
-        assert_eq!(st.anomalies.len(), 1);
         assert!(
             st.anomalies
                 .contains(&("missing_in_access_log".into(), truly_missing))
         );
-
-        srv.abort();
-    }
-
-    #[tokio::test]
-    async fn shutdown_interrupts_immediately_and_lease_fence_prevents_stale_overwrite() {
-        let s = ts(1_700_000_000);
-        let e = ts(1_700_000_120);
-
-        let (ch_url, srv) = spawn_mock_ch(move |_sql| async move {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            (StatusCode::OK, Body::empty())
-        })
-        .await;
-
-        let store = Arc::new(InMemoryStore::default());
-        {
-            let mut st = store.state.lock().expect("lock");
-            st.runs.push(MockRun {
-                id: 7,
-                window_start: s,
-                window_end: e,
-                status: "requested".into(),
-                started_at: None,
-                stats: RunStats::default(),
-                error: None,
-            });
-        }
-
-        let cfg = ReconcileConfig {
-            enabled: true,
-            clickhouse_url: ch_url,
-            chunk_secs: 60,
-            chunk_pause_ms: 0,
-            ..ReconcileConfig::default()
-        };
-        let job = ReconcileJob::with_store(cfg, store.clone()).expect("job");
-
-        let (tx, mut rx) = watch::channel(false);
-        let trigger = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let _ = tx.send(true);
-        });
-
-        let started = std::time::Instant::now();
-        job.tick(&mut rx).await.expect("interrupted tick");
-        trigger.await.expect("trigger");
-        assert!(started.elapsed() < Duration::from_secs(1));
-
-        {
-            let st = store.state.lock().expect("lock");
-            assert_eq!(st.runs[0].status, "requested");
-            assert!(st.runs[0].started_at.is_none());
-        }
-
-        // Optimistic lease fence: if another instance reclaimed and re-claimed with a newer started_at,
-        // stale release/done must NOT overwrite the new lease holder.
-        let old_started = ts(1_700_000_000);
-        let new_started = ts(1_700_001_000);
-        {
-            let mut st = store.state.lock().expect("lock");
-            st.runs[0].status = "running".into();
-            st.runs[0].started_at = Some(new_started);
-        }
-        assert_eq!(
-            store
-                .release_run_interrupted(7, old_started)
-                .await
-                .expect("release"),
-            0
+        assert!(
+            !st.anomalies
+                .contains(&("missing_in_access_log".into(), in_wide))
         );
-        assert_eq!(
-            store
-                .mark_run_done(7, &RunStats::default(), old_started)
-                .await
-                .expect("done"),
-            0
-        );
-        {
-            let st = store.state.lock().expect("lock");
-            assert_eq!(st.runs[0].status, "running");
-            assert_eq!(st.runs[0].started_at, Some(new_started));
-        }
-
         srv.abort();
-    }
-
-    #[tokio::test]
-    #[ignore = "requires live PostgreSQL and ClickHouse via MAZBRI_BILLING_TEST_DATABASE_URL / MAZBRI_TEST_CLICKHOUSE_URL"]
-    async fn reconcile_job_l1_l2_l3_closure_end_to_end() {
-        let pg_url = std::env::var("MAZBRI_BILLING_TEST_DATABASE_URL").unwrap_or_else(|_| {
-            "postgres://postgres:postgres@127.0.0.1:5432/mazbri_billing".to_string()
-        });
-        let ch_url = std::env::var("MAZBRI_TEST_CLICKHOUSE_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:8123".to_string());
-        let pool = sqlx::PgPool::connect(&pg_url)
-            .await
-            .expect("connect billing postgres");
-        let cfg = ReconcileConfig {
-            enabled: true,
-            clickhouse_url: ch_url,
-            ..ReconcileConfig::default()
-        };
-        let job = ReconcileJob::new(cfg, pool).expect("construct ReconcileJob");
-        let (_tx, mut rx) = watch::channel(false);
-        job.tick(&mut rx)
-            .await
-            .expect("run reconcile tick against live PG + CH");
     }
 }

@@ -3,7 +3,7 @@ use crate::{
     error::{BillingError, BillingResult},
     metrics::{BILLING_BALANCE_QUERIES_TOTAL, DeductionRecorder},
     repository::{BillingRepository, PgBillingRepository},
-    types::{AdjustmentDirection, IntoAdjustmentDirection, RecordUsageOutcome},
+    types::{AdjustmentDirection, IntoAdjustmentDirection},
 };
 use chrono::{DateTime, Utc};
 use moka::sync::Cache;
@@ -26,19 +26,6 @@ impl BillingMiddlewareState {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct UsageRecord {
-    pub event_id: Option<Uuid>,
-    pub tenant_id: Uuid,
-    pub api_endpoint: String,
-    pub response_status: u16,
-    pub request_size: i64,
-    pub response_size: i64,
-    pub billing_service_duration_ms: i32,
-    pub billing_result: CalculationResult,
-    pub product_id: Option<String>,
-    pub billing_code: Option<i16>,
-}
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UsageOutboxEvent {
     pub event_id: Uuid,
@@ -116,26 +103,6 @@ impl BillingService {
     pub fn with_pgpool(pool: Arc<PgPool>, config: BillingServiceConfig) -> Self {
         Self::with_pgpools(Arc::clone(&pool), pool, config)
     }
-    /// 绑定共享的 `usage_records` 保留天数原子引用构造服务（供 mgmt 与配置中心同步）。
-    #[must_use]
-    pub fn with_pgpool_and_retention(
-        pool: Arc<PgPool>,
-        config: BillingServiceConfig,
-        usage_records_retention_days: Arc<std::sync::atomic::AtomicI32>,
-    ) -> Self {
-        Self {
-            repo: Arc::new(
-                PgBillingRepository::with_pools(Arc::clone(&pool), Arc::clone(&pool))
-                    .with_shared_usage_records_retention_days(usage_records_retention_days),
-            ),
-            pool: Some(pool),
-            config,
-            account_id_cache: Cache::builder()
-                .max_capacity(10_000)
-                .time_to_live(Duration::from_secs(300))
-                .build(),
-        }
-    }
     /// Dual-pool constructor: `read_pool` serves balance precheck; `write_pool` serves charges.
     #[must_use]
     pub fn with_pgpools(
@@ -179,49 +146,6 @@ impl BillingService {
             self.account_id_cache.insert(tenant_id, id);
         }
         Ok(account_id)
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn record_usage(&self, record: UsageRecord) -> BillingResult<i64> {
-        self.repo
-            .record_usage(&record)
-            .await
-            .map_err(BillingError::from)
-    }
-    /// Atomically persists `usage_records` (idempotent on mandatory `event_id`) and executes
-    /// direct charging in the same transaction.
-    ///
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn record_usage_and_charge(
-        &self,
-        record: UsageRecord,
-    ) -> BillingResult<RecordUsageOutcome> {
-        if record.billing_result.amount < Decimal::ZERO {
-            return Err(BillingError::InvalidAmount(format!(
-                "Usage billable_amount must be non-negative, got {}",
-                record.billing_result.amount
-            )));
-        }
-        let amount = record.billing_result.amount;
-        self.repo
-            .record_usage_and_charge(&record)
-            .await
-            .map_err(|e| match e {
-                mazbri_core::CoreError::Validation(msg) if msg.contains("Insufficient balance") => {
-                    BillingError::InsufficientBalance {
-                        required: amount,
-                        available: Decimal::ZERO,
-                    }
-                }
-                mazbri_core::CoreError::Validation(msg) => BillingError::InvalidAmount(msg),
-                mazbri_core::CoreError::NotFound { .. } => {
-                    BillingError::AccountNotFound(record.tenant_id)
-                }
-                other => BillingError::from(other),
-            })
     }
     /// # Errors
     ///
@@ -409,52 +333,6 @@ impl BillingService {
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn get_usage_summary(
-        &self,
-        tenant_id: Uuid,
-        start_time: i64,
-        end_time: i64,
-    ) -> BillingResult<UsageSummaryInfo> {
-        self.repo
-            .get_usage_summary(tenant_id, start_time, end_time)
-            .await
-            .map_err(BillingError::from)
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn get_bill_items(
-        &self,
-        tenant_id: Uuid,
-        bill_id: Uuid,
-    ) -> BillingResult<Vec<BillLineItem>> {
-        self.repo
-            .get_bill_items(tenant_id, bill_id)
-            .await
-            .map_err(|e| match e {
-                mazbri_core::CoreError::NotFound { id, .. } => {
-                    BillingError::BillNotFound(Uuid::parse_str(&id).unwrap_or(bill_id))
-                }
-                other => BillingError::from(other),
-            })
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn get_usage_breakdown(
-        &self,
-        tenant_id: Uuid,
-        start_time: i64,
-        end_time: i64,
-    ) -> BillingResult<Vec<UsageBreakdownItem>> {
-        self.repo
-            .get_usage_breakdown(tenant_id, start_time, end_time)
-            .await
-            .map_err(BillingError::from)
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn generate_bill(
         &self,
         tenant_id: Uuid,
@@ -537,29 +415,6 @@ pub struct BillInfo {
     pub created_at: DateTime<Utc>,
     pub paid_at: Option<DateTime<Utc>>,
 }
-#[derive(Debug, Clone, Serialize)]
-pub struct UsageSummaryInfo {
-    pub total_requests: i64,
-    pub total_bytes_in: i64,
-    pub total_bytes_out: i64,
-    pub total_billing_service_duration_ms: i64,
-    pub total_cost: Decimal,
-}
-#[derive(Debug, Clone, Serialize)]
-pub struct BillLineItem {
-    pub api_endpoint: String,
-    pub call_count: i64,
-    pub total_units: i64,
-    pub unit_price: Decimal,
-    pub total_amount: Decimal,
-}
-#[derive(Debug, Clone, Serialize)]
-pub struct UsageBreakdownItem {
-    pub category: String,
-    pub request_count: i64,
-    pub cost: Decimal,
-    pub percentage: f64,
-}
 
 #[cfg(test)]
 mod tests {
@@ -567,7 +422,6 @@ mod tests {
     use crate::repository::AccountBalanceRow;
     use async_trait::async_trait;
     use mazbri_core::CoreError;
-    use std::collections::HashMap;
     use std::str::FromStr;
     use std::sync::Mutex;
 
@@ -580,8 +434,6 @@ mod tests {
         account_id: Uuid,
         balance: Decimal,
         credit_limit: Decimal,
-        next_usage_id: i64,
-        usage_by_event: HashMap<Uuid, (i64, Decimal, String)>,
         ledger_events: Vec<(Option<Uuid>, Decimal, String)>,
         extra_accounts: Vec<(Uuid, String, Decimal)>,
         last_list_limit: Option<i64>,
@@ -601,8 +453,6 @@ mod tests {
                     account_id: Uuid::now_v7(),
                     balance,
                     credit_limit,
-                    next_usage_id: 1,
-                    usage_by_event: HashMap::new(),
                     ledger_events: Vec::new(),
                     extra_accounts: Vec::new(),
                     last_list_limit: None,
@@ -616,60 +466,6 @@ mod tests {
         async fn get_account_id(&self, tenant_id: Uuid) -> Result<Option<Uuid>, CoreError> {
             let st = self.state.lock().expect("lock");
             Ok((tenant_id == self.tenant_id).then_some(st.account_id))
-        }
-
-        async fn record_usage(&self, _record: &UsageRecord) -> Result<i64, CoreError> {
-            let mut st = self.state.lock().expect("lock");
-            let id = st.next_usage_id;
-            st.next_usage_id += 1;
-            Ok(id)
-        }
-
-        async fn record_usage_and_charge(
-            &self,
-            record: &UsageRecord,
-        ) -> Result<RecordUsageOutcome, CoreError> {
-            let ev = record
-                .event_id
-                .filter(|id| !id.is_nil())
-                .ok_or_else(|| CoreError::Validation("missing event_id".into()))?;
-            let mut st = self.state.lock().expect("lock");
-            if let Some(&(uid, amt, ref status)) = st.usage_by_event.get(&ev)
-                && status == "charged"
-            {
-                return Ok(RecordUsageOutcome::SyncCharged {
-                    usage_record_id: uid,
-                    charge_id: None,
-                    charged: amt,
-                    new_balance: st.balance,
-                });
-            }
-            let uid = st.next_usage_id;
-            st.next_usage_id += 1;
-            let amt = record.billing_result.amount;
-            if amt.is_zero() {
-                st.usage_by_event
-                    .insert(ev, (uid, amt, "pending".to_string()));
-                return Ok(RecordUsageOutcome::NoCharge {
-                    usage_record_id: uid,
-                });
-            }
-            if st.balance + st.credit_limit < amt {
-                return Err(CoreError::Validation(format!(
-                    "Insufficient balance: required {amt}"
-                )));
-            }
-            st.balance -= amt;
-            let new_balance = st.balance;
-            st.usage_by_event
-                .insert(ev, (uid, amt, "charged".to_string()));
-            st.ledger_events.push((Some(ev), amt, "CHARGE".to_string()));
-            Ok(RecordUsageOutcome::SyncCharged {
-                usage_record_id: uid,
-                charge_id: Some(Uuid::now_v7()),
-                charged: amt,
-                new_balance,
-            })
         }
 
         async fn insert_usage_outbox(&self, _event: &UsageOutboxEvent) -> Result<(), CoreError> {
@@ -775,38 +571,6 @@ mod tests {
             _end_time: Option<i64>,
             _status: Option<&str>,
         ) -> Result<Vec<BillInfo>, CoreError> {
-            Ok(Vec::new())
-        }
-
-        async fn get_usage_summary(
-            &self,
-            _tenant_id: Uuid,
-            _start_time: i64,
-            _end_time: i64,
-        ) -> Result<UsageSummaryInfo, CoreError> {
-            Ok(UsageSummaryInfo {
-                total_requests: 0,
-                total_bytes_in: 0,
-                total_bytes_out: 0,
-                total_billing_service_duration_ms: 0,
-                total_cost: Decimal::ZERO,
-            })
-        }
-
-        async fn get_bill_items(
-            &self,
-            _tenant_id: Uuid,
-            _bill_id: Uuid,
-        ) -> Result<Vec<BillLineItem>, CoreError> {
-            Ok(Vec::new())
-        }
-
-        async fn get_usage_breakdown(
-            &self,
-            _tenant_id: Uuid,
-            _start_time: i64,
-            _end_time: i64,
-        ) -> Result<Vec<UsageBreakdownItem>, CoreError> {
             Ok(Vec::new())
         }
 
@@ -917,51 +681,14 @@ mod tests {
             dec("-2.000001")
         );
 
-        // Credit back to positive and test idempotent sync record_usage_and_charge
+        // Credit back to positive
         svc.create_adjustment(tenant_id, dec("5.000001"), "CREDIT", "topup")
             .await
             .expect("credit");
-        let ev = Uuid::now_v7();
-        let rec = UsageRecord {
-            event_id: Some(ev),
-            tenant_id,
-            api_endpoint: "/v1/check".to_string(),
-            response_status: 200,
-            request_size: 10,
-            response_size: 20,
-            billing_service_duration_ms: 3,
-            billing_result: CalculationResult {
-                amount: dec("0.001000"),
-                units: 1,
-                unit_price: dec("0.001000"),
-                description: "1 call".to_string(),
-            },
-            product_id: Some("8000000001".to_string()),
-            billing_code: Some(0),
-        };
-        let first = svc
-            .record_usage_and_charge(rec.clone())
-            .await
-            .expect("first sync charge");
-        let second = svc
-            .record_usage_and_charge(rec)
-            .await
-            .expect("idempotent retry");
         assert_eq!(
             svc.get_balance(tenant_id).await.expect("bal").balance,
-            dec("2.999000")
+            dec("3.000000")
         );
-        match (first, second) {
-            (
-                RecordUsageOutcome::SyncCharged {
-                    new_balance: b1, ..
-                },
-                RecordUsageOutcome::SyncCharged {
-                    new_balance: b2, ..
-                },
-            ) => assert_eq!(b1, b2),
-            other => panic!("unexpected outcomes: {other:?}"),
-        }
     }
 
     #[tokio::test]

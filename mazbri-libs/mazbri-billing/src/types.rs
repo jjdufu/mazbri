@@ -1,7 +1,5 @@
 use crate::error::{BillingError, BillingResult};
-use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -74,19 +72,6 @@ impl IntoAdjustmentDirection for String {
     fn into_adjustment_direction(self) -> BillingResult<AdjustmentDirection> {
         self.as_str().parse()
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RecordUsageOutcome {
-    SyncCharged {
-        usage_record_id: i64,
-        charge_id: Option<Uuid>,
-        charged: Decimal,
-        new_balance: Decimal,
-    },
-    NoCharge {
-        usage_record_id: i64,
-    },
 }
 
 /// Shared worker queue settings for outbox consumers.

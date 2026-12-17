@@ -175,7 +175,7 @@ pub struct AccessUpstreamMetaFields {
 /// Billing correlation (L3 reconciliation): the usage event this request produced.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AccessBillingFields {
-    /// Usage event id (same key as `usage_outbox.event_id` / `usage_records.event_id`).
+    /// Usage event id (same key as `usage_outbox.event_id` / `billing_event_dedup.event_id`).
     pub event_id: String,
     /// Whether this request is billable (a usage charge is expected).
     pub billable: bool,

@@ -1,6 +1,8 @@
+use crate::charge_publisher::BillingChargePublisher;
 use crate::error::BillingError;
 use crate::metrics::{attach_chunked_direct_charge_links, record_charge_lag_for_event};
 use crate::repository::transactions::{DirectChargeItem, direct_charge_tenant_groups_in_tx};
+use crate::rollup::DEFAULT_DEDUP_RETENTION_DAYS;
 use crate::types::QueueConfig;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use mazbri_core::num::SaturatingFrom;
@@ -48,6 +50,13 @@ FOR UPDATE OF o";
 const MARK_OUTBOX_PROCESSED_SQL: &str = r"UPDATE usage_outbox o
 SET status = 'processed', processed_at = NOW(), error_message = NULL
 FROM UNNEST($1::bigint[], $2::bigint[]) AS u(id, seq)
+WHERE o.id = u.id AND o.status = 'processing' AND o.lease_seq = u.seq";
+
+const MARK_OUTBOX_REJECTED_DEAD_LETTER_SQL: &str = r"UPDATE usage_outbox o
+SET status = 'dead_letter',
+    error_message = u.err_msg,
+    updated_at = NOW()
+FROM UNNEST($1::bigint[], $2::bigint[], $3::text[]) AS u(id, seq, err_msg)
 WHERE o.id = u.id AND o.status = 'processing' AND o.lease_seq = u.seq";
 
 const MARK_OUTBOX_FAILED_LOCK_SQL: &str = "SELECT retry_count FROM usage_outbox \
@@ -110,6 +119,8 @@ struct UsageOutboxItem {
 pub struct UsageOutboxWorker {
     db: PgPool,
     config: QueueConfig,
+    dedup_retention_days: i32,
+    charge_publisher: Option<BillingChargePublisher>,
     running: Arc<AtomicBool>,
     task_state: Arc<Mutex<TaskState>>,
 }
@@ -120,9 +131,23 @@ impl UsageOutboxWorker {
         Self {
             db,
             config: config.sanitized(),
+            dedup_retention_days: DEFAULT_DEDUP_RETENTION_DAYS,
+            charge_publisher: None,
             running: Arc::new(AtomicBool::new(false)),
             task_state: Arc::new(Mutex::new(TaskState::new())),
         }
+    }
+
+    #[must_use]
+    pub fn with_dedup_retention_days(mut self, days: i32) -> Self {
+        self.dedup_retention_days = days.max(1);
+        self
+    }
+
+    #[must_use]
+    pub fn with_charge_publisher(mut self, publisher: BillingChargePublisher) -> Self {
+        self.charge_publisher = Some(publisher);
+        self
     }
 
     pub async fn start(&self) {
@@ -139,17 +164,22 @@ impl UsageOutboxWorker {
             worker_loops = loops,
             idle_poll_ms = self.config.idle_poll_ms,
             stale_processing_secs = self.config.stale_processing_secs,
+            dedup_retention_days = self.dedup_retention_days,
             "UsageOutboxWorker starting (continuous direct-charge drain)"
         );
 
         let mut handles = Vec::with_capacity(loops);
         for loop_id in 0..loops {
-            let db = self.db.clone();
-            let config = self.config.clone();
-            let running = self.running.clone();
+            let ctx = OutboxLoopContext {
+                db: self.db.clone(),
+                config: self.config.clone(),
+                dedup_retention_days: self.dedup_retention_days,
+                charge_publisher: self.charge_publisher.clone(),
+                running: self.running.clone(),
+            };
             let mut shutdown_rx = shutdown_tx.subscribe();
             handles.push(tokio::spawn(async move {
-                run_outbox_loop(loop_id, db, config, running, &mut shutdown_rx).await;
+                run_outbox_loop(loop_id, ctx, &mut shutdown_rx).await;
             }));
         }
 
@@ -183,25 +213,33 @@ impl UsageOutboxWorker {
     }
 }
 
-async fn run_outbox_loop(
-    loop_id: usize,
+struct OutboxLoopContext {
     db: PgPool,
     config: QueueConfig,
+    dedup_retention_days: i32,
+    charge_publisher: Option<BillingChargePublisher>,
     running: Arc<AtomicBool>,
+}
+
+async fn run_outbox_loop(
+    loop_id: usize,
+    ctx: OutboxLoopContext,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) {
-    let idle = Duration::from_millis(config.idle_poll_ms);
+    let idle = Duration::from_millis(ctx.config.idle_poll_ms);
     let mut reclaim_ticker = Instant::now()
-        .checked_sub(Duration::from_secs(config.stale_processing_secs))
+        .checked_sub(Duration::from_secs(ctx.config.stale_processing_secs))
         .unwrap_or_else(Instant::now);
 
     loop {
-        if !running.load(Ordering::Relaxed) || *shutdown_rx.borrow() {
+        if !ctx.running.load(Ordering::Relaxed) || *shutdown_rx.borrow() {
             break;
         }
 
-        if reclaim_ticker.elapsed() >= Duration::from_secs(config.stale_processing_secs) {
-            if let Err(error) = reclaim_stale_outbox(&db, config.stale_processing_secs).await {
+        if reclaim_ticker.elapsed() >= Duration::from_secs(ctx.config.stale_processing_secs) {
+            if let Err(error) =
+                reclaim_stale_outbox(&ctx.db, ctx.config.stale_processing_secs).await
+            {
                 warn!(loop_id, error = %error, "outbox stale reclaim failed");
             }
             reclaim_ticker = Instant::now();
@@ -215,7 +253,7 @@ async fn run_outbox_loop(
                 }
                 continue;
             }
-            result = process_batch(&db, &config) => result,
+            result = process_batch(&ctx) => result,
         };
 
         match batch_result {
@@ -273,8 +311,8 @@ async fn reclaim_stale_outbox(db: &PgPool, stale_secs: u64) -> Result<u64, Billi
     Ok(n)
 }
 
-async fn process_batch(db: &PgPool, config: &QueueConfig) -> Result<usize, BillingError> {
-    let items = fetch_pending(db, config.batch_size).await?;
+async fn process_batch(ctx: &OutboxLoopContext) -> Result<usize, BillingError> {
+    let items = fetch_pending(&ctx.db, ctx.config.batch_size).await?;
     if items.is_empty() {
         return Ok(0);
     }
@@ -289,7 +327,7 @@ async fn process_batch(db: &PgPool, config: &QueueConfig) -> Result<usize, Billi
     attach_chunked_direct_charge_links(&batch_span, &traceparents, batch_len);
     let debug_trace_ids = tracing::enabled!(tracing::Level::DEBUG)
         .then(|| mazbri_core::trace_spans::linked_trace_ids(traceparents.iter().copied()));
-    let (ok_count, fail_count) = process_batch_items(db, items, config)
+    let (ok_count, fail_count) = process_batch_items(ctx, items)
         .instrument(batch_span)
         .await?;
     let elapsed_ms = u64::saturating_from(started.elapsed().as_millis());
@@ -345,10 +383,10 @@ struct OutboxTxResult {
 }
 
 async fn run_outbox_direct_charge_tx(
-    db: &PgPool,
+    ctx: &OutboxLoopContext,
     ready: &[UsageOutboxItem],
 ) -> Result<OutboxTxResult, BillingError> {
-    let mut tx = db.begin().await?;
+    let mut tx = ctx.db.begin().await?;
     sqlx::raw_sql("SET LOCAL synchronous_commit = off")
         .execute(&mut *tx)
         .await?;
@@ -377,7 +415,8 @@ async fn run_outbox_direct_charge_tx(
         .iter()
         .map(|item| to_direct_charge_item(item))
         .collect();
-    let outcome = direct_charge_tenant_groups_in_tx(&mut tx, &charge_items).await?;
+    let outcome =
+        direct_charge_tenant_groups_in_tx(&mut tx, &charge_items, ctx.dedup_retention_days).await?;
     let fallback_by_event: HashMap<Uuid, (Option<Uuid>, String)> = outcome
         .fallbacks
         .into_iter()
@@ -388,12 +427,24 @@ async fn run_outbox_direct_charge_tx(
             )
         })
         .collect();
+    let rejected_by_event: HashMap<Uuid, String> = outcome
+        .rejected
+        .into_iter()
+        .map(|rej| (rej.item.event_id, rej.formatted_error()))
+        .collect();
 
     let mut done_ids = Vec::with_capacity(fenced_items.len());
     let mut done_seqs = Vec::with_capacity(fenced_items.len());
+    let mut rejected_ids = Vec::new();
+    let mut rejected_seqs = Vec::new();
+    let mut rejected_msgs = Vec::new();
     let mut failed_items = Vec::new();
     for item in fenced_items {
-        if let Some((account_id, err_msg)) = fallback_by_event.get(&item.event_id) {
+        if let Some(err_msg) = rejected_by_event.get(&item.event_id) {
+            rejected_ids.push(item.id);
+            rejected_seqs.push(item.lease_seq);
+            rejected_msgs.push(err_msg.as_str());
+        } else if let Some((account_id, err_msg)) = fallback_by_event.get(&item.event_id) {
             failed_items.push((item.clone(), *account_id, err_msg.clone()));
         } else {
             done_ids.push(item.id);
@@ -401,6 +452,14 @@ async fn run_outbox_direct_charge_tx(
         }
     }
 
+    if !rejected_ids.is_empty() {
+        sqlx::query(MARK_OUTBOX_REJECTED_DEAD_LETTER_SQL)
+            .bind(&rejected_ids)
+            .bind(&rejected_seqs)
+            .bind(&rejected_msgs)
+            .execute(&mut *tx)
+            .await?;
+    }
     if !done_ids.is_empty() {
         sqlx::query(MARK_OUTBOX_PROCESSED_SQL)
             .bind(&done_ids)
@@ -409,6 +468,14 @@ async fn run_outbox_direct_charge_tx(
             .await?;
     }
     tx.commit().await?;
+
+    if !outcome.receipts.is_empty()
+        && let Some(ref publisher) = ctx.charge_publisher
+    {
+        publisher
+            .sample_lsn_and_enqueue(&ctx.db, outcome.receipts)
+            .await;
+    }
 
     let newly_charged = outcome
         .processed
@@ -424,9 +491,8 @@ async fn run_outbox_direct_charge_tx(
 }
 
 async fn process_batch_items(
-    db: &PgPool,
+    ctx: &OutboxLoopContext,
     items: Vec<UsageOutboxItem>,
-    config: &QueueConfig,
 ) -> Result<(usize, usize), BillingError> {
     let mut ready = Vec::with_capacity(items.len());
     let mut fail_count = 0usize;
@@ -439,7 +505,7 @@ async fn process_batch_items(
                 item.billable_amount
             );
             warn!(item_id = item.id, lease_seq = item.lease_seq, error = %err, "UsageOutbox item failed");
-            mark_failed(db, &item, item.account_id, &err, config).await?;
+            mark_failed(&ctx.db, &item, item.account_id, &err, &ctx.config).await?;
             continue;
         }
         ready.push(item);
@@ -449,7 +515,7 @@ async fn process_batch_items(
         return Ok((0, fail_count));
     }
 
-    match run_outbox_direct_charge_tx(db, &ready).await {
+    match run_outbox_direct_charge_tx(ctx, &ready).await {
         Ok(tx_out) => {
             for (event_id, fallback_ts) in tx_out.newly_charged {
                 record_charge_lag_for_event(event_id, fallback_ts);
@@ -464,11 +530,11 @@ async fn process_batch_items(
                     "UsageOutbox direct charge deferred for retry"
                 );
                 mark_failed(
-                    db,
+                    &ctx.db,
                     &item,
                     resolved_account_id.or(item.account_id),
                     &err_msg,
-                    config,
+                    &ctx.config,
                 )
                 .await?;
             }
@@ -479,7 +545,7 @@ async fn process_batch_items(
             let err_str = error.to_string();
             for item in &ready {
                 fail_count += 1;
-                mark_failed(db, item, item.account_id, &err_str, config).await?;
+                mark_failed(&ctx.db, item, item.account_id, &err_str, &ctx.config).await?;
             }
             Ok((0, fail_count))
         }
@@ -552,6 +618,8 @@ impl Clone for UsageOutboxWorker {
         Self {
             db: self.db.clone(),
             config: self.config.clone(),
+            dedup_retention_days: self.dedup_retention_days,
+            charge_publisher: self.charge_publisher.clone(),
             running: self.running.clone(),
             task_state: self.task_state.clone(),
         }
@@ -562,7 +630,7 @@ impl Clone for UsageOutboxWorker {
 mod outbox_sql_tests {
     use super::{
         CLAIM_PENDING_OUTBOX_SQL, MARK_OUTBOX_DEAD_LETTER_SQL, MARK_OUTBOX_FAILED_LOCK_SQL,
-        MARK_OUTBOX_RETRY_SQL,
+        MARK_OUTBOX_REJECTED_DEAD_LETTER_SQL, MARK_OUTBOX_RETRY_SQL,
     };
 
     #[test]
@@ -577,6 +645,11 @@ mod outbox_sql_tests {
             MARK_OUTBOX_DEAD_LETTER_SQL
                 .contains("WHERE id = $1 AND status = 'processing' AND lease_seq = $3")
         );
+        assert!(
+            MARK_OUTBOX_REJECTED_DEAD_LETTER_SQL
+                .contains("WHERE o.id = u.id AND o.status = 'processing' AND o.lease_seq = u.seq")
+        );
+        assert!(MARK_OUTBOX_REJECTED_DEAD_LETTER_SQL.contains("SET status = 'dead_letter'"));
         assert!(
             MARK_OUTBOX_RETRY_SQL
                 .contains("WHERE id = $1 AND status = 'processing' AND lease_seq = $4")

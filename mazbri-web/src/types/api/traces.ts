@@ -104,7 +104,6 @@ export interface TraceBillingRow {
   trace_parent: string | null;
   created_at: string | null;
   processed_at: string | null;
-  usage_record_id: number | null;
   product_id: string | null;
   billable_units: number | null;
   billable_amount: string | null;

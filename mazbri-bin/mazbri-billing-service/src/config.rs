@@ -19,7 +19,10 @@ pub struct BillingServiceConfig {
     /// L1: Redpanda usage-event consumer (`sink = "redpanda"` enables it).
     #[serde(default)]
     pub usage_events: mazbri_billing::UsageEventsConfig,
-    /// L3: hourly access-log (`ClickHouse`) vs `usage_records` reconciliation.
+    /// Async WAL-flush-gated receipt publisher to Redpanda `mazbri-billing-charges`.
+    #[serde(default)]
+    pub billing_charges_kafka: mazbri_billing::BillingChargesKafkaConfig,
+    /// L3: hourly access-log (`ClickHouse`) vs `billing_charges` reconciliation.
     #[serde(default)]
     pub reconcile: mazbri_billing::ReconcileConfig,
     /// 计费链路健康自查（积压 / 最老记录年龄 / 死信 gauge）。
@@ -48,6 +51,9 @@ impl ValidateConfig for BillingServiceConfig {
     fn validate(&self) -> Result<()> {
         self.worker.validate()?;
         self.cleanup.validate()?;
+        self.billing_charges_kafka
+            .validate()
+            .map_err(|e| anyhow::anyhow!(e))?;
         self.reconcile.validate().map_err(|e| anyhow::anyhow!(e))?;
         Ok(())
     }
@@ -67,9 +73,9 @@ pub struct CleanupConfig {
     /// 每批 `DELETE` 上限，默认 5000。
     #[serde(default = "default_cleanup_batch_size")]
     pub batch_size: i64,
-    /// `usage_records` 按日分区保留天数（默认 7 天；历史整点与经营看板由 rollup 承接）。
-    #[serde(default = "default_usage_records_retention_days")]
-    pub usage_records_retention_days: i32,
+    /// `billing_event_dedup` 按日分区保留天数（默认 3 天，覆盖 >= 72h）。
+    #[serde(default = "default_dedup_retention_days")]
+    pub dedup_retention_days: i32,
 }
 
 impl Default for CleanupConfig {
@@ -79,7 +85,7 @@ impl Default for CleanupConfig {
             interval_secs: default_cleanup_interval_secs(),
             outbox_retention_secs: default_queue_retention_secs(),
             batch_size: default_cleanup_batch_size(),
-            usage_records_retention_days: default_usage_records_retention_days(),
+            dedup_retention_days: default_dedup_retention_days(),
         }
     }
 }
@@ -95,8 +101,8 @@ impl CleanupConfig {
         if self.batch_size < 100 {
             anyhow::bail!("cleanup.batch_size must be >= 100");
         }
-        if self.usage_records_retention_days < 1 {
-            anyhow::bail!("cleanup.usage_records_retention_days must be >= 1");
+        if self.dedup_retention_days < 1 {
+            anyhow::bail!("cleanup.dedup_retention_days must be >= 1");
         }
         Ok(())
     }
@@ -114,8 +120,8 @@ fn default_queue_retention_secs() -> u64 {
 fn default_cleanup_batch_size() -> i64 {
     5000
 }
-fn default_usage_records_retention_days() -> i32 {
-    mazbri_billing::rollup::DEFAULT_USAGE_RECORDS_RETENTION_DAYS
+fn default_dedup_retention_days() -> i32 {
+    mazbri_billing::rollup::DEFAULT_DEDUP_RETENTION_DAYS
 }
 
 #[derive(Debug, Clone, Deserialize)]

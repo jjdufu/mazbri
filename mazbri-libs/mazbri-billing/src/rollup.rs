@@ -1,11 +1,8 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-pub const USAGE_HOURLY_ROLLUP_WATERMARK: &str = "usage_hourly_rollup";
-pub const PIPELINE_MINUTE_STATS_WATERMARK: &str = "pipeline_minute_stats";
-
-/// `usage_records` 按日分区默认保留天数（与 `cleanup.usage_records_retention_days` 对齐）。
-pub const DEFAULT_USAGE_RECORDS_RETENTION_DAYS: i32 = 7;
+/// `billing_event_dedup` 按日分区默认保留天数（与 `cleanup.dedup_retention_days` 对齐，最短覆盖 72h）。
+pub const DEFAULT_DEDUP_RETENTION_DAYS: i32 = 3;
 
 /// 多副本折叠 `usage_rollup_delta` / `daily_revenue_cost_delta` 的 PG 事务级咨询锁键。
 pub const ROLLUP_DELTA_FOLD_LOCK_KEY: i64 = 0x4d41_5a42_5249_5246;
@@ -123,37 +120,19 @@ pub struct RollupFoldStats {
     pub skipped_lock_busy: bool,
 }
 
-/// `usage_records` 按日分区保留下界（与 `maintain_usage_records_partitions` 对齐：
+/// `billing_event_dedup` 按日分区保留下界（与 `maintain_billing_event_dedup_partitions` 对齐：
 /// `(now_utc_date - retention_days) 00:00:00Z`，早于该时刻的分区已被 DROP）。
 #[must_use]
-pub fn usage_records_retention_lower_bound(
-    now: DateTime<Utc>,
-    retention_days: i32,
-) -> DateTime<Utc> {
+pub fn dedup_retention_lower_bound(now: DateTime<Utc>, retention_days: i32) -> DateTime<Utc> {
     let days = i64::from(retention_days.max(1));
     let lower_day = now.date_naive() - chrono::Duration::days(days);
     lower_day.and_time(chrono::NaiveTime::MIN).and_utc()
 }
 
-/// 校验直扫 `usage_records` 的起点不早于分区保留下界，防止静默扫描已淘汰分区返回 0。
-///
-/// # Errors
-///
-/// `start < usage_records_retention_lower_bound(now, retention_days)` 时返回明确中文说明。
-pub fn ensure_usage_records_in_retention(
-    start: DateTime<Utc>,
-    now: DateTime<Utc>,
-    retention_days: i32,
-    context: &str,
-) -> Result<(), String> {
-    let days = retention_days.max(1);
-    let lower_bound = usage_records_retention_lower_bound(now, days);
-    if start < lower_bound {
-        return Err(format!(
-            "{context} 需要查询 {start} 起点的计费明细，但 usage_records 仅保留近 {days} 天（保留下界 {lower_bound}）"
-        ));
-    }
-    Ok(())
+/// Returns `true` when `dt` lies exactly on a UTC hour boundary (`HH:00:00.000Z`).
+#[must_use]
+pub fn is_utc_hour_aligned(dt: DateTime<Utc>) -> bool {
+    floor_utc_hour(dt) == dt
 }
 
 /// 以非阻塞 `pg_try_advisory_xact_lock` 多副本互斥折叠 `usage_rollup_delta` 与 `daily_revenue_cost_delta`。
@@ -238,90 +217,6 @@ pub fn minute_stats_shard(tenant_id: Uuid) -> i16 {
     i16::try_from(tenant_id.as_u128() & 0x0f).unwrap_or(0)
 }
 
-/// Half-open `[t_start, t_end)` decomposition into an exact hourly rollup window plus
-/// optional leading/trailing sub-hour (or pre-watermark) residual windows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HourlyWindowSplit {
-    pub rollup_range: Option<(DateTime<Utc>, DateTime<Utc>)>,
-    pub head_residual: Option<(DateTime<Utc>, DateTime<Utc>)>,
-    pub tail_residual: Option<(DateTime<Utc>, DateTime<Utc>)>,
-}
-
-impl HourlyWindowSplit {
-    pub fn residuals(&self) -> impl Iterator<Item = (DateTime<Utc>, DateTime<Utc>)> {
-        self.head_residual.into_iter().chain(self.tail_residual)
-    }
-}
-
-/// Split `[t_start, t_end)` against `usage_hourly_rollup`'s `watermark_ts`.
-///
-/// Full-hour queries (including all Asia/Shanghai `00:00+08 == 16:00Z` calendar-day windows)
-/// covered by the watermark yield `head_residual = None` and `tail_residual = None`.
-#[must_use]
-pub fn split_hourly_window(
-    t_start: DateTime<Utc>,
-    t_end: DateTime<Utc>,
-    watermark_ts: Option<DateTime<Utc>>,
-) -> HourlyWindowSplit {
-    if t_start >= t_end {
-        return HourlyWindowSplit {
-            rollup_range: None,
-            head_residual: None,
-            tail_residual: None,
-        };
-    }
-    let Some(wm) = watermark_ts else {
-        return HourlyWindowSplit {
-            rollup_range: None,
-            head_residual: Some((t_start, t_end)),
-            tail_residual: None,
-        };
-    };
-    if t_end <= wm {
-        return HourlyWindowSplit {
-            rollup_range: None,
-            head_residual: Some((t_start, t_end)),
-            tail_residual: None,
-        };
-    }
-    let cov_start = t_start.max(wm);
-    let h_start = ceil_utc_hour(cov_start);
-    let h_end = floor_utc_hour(t_end);
-    if h_start < h_end {
-        HourlyWindowSplit {
-            rollup_range: Some((h_start, h_end)),
-            head_residual: (t_start < h_start).then_some((t_start, h_start)),
-            tail_residual: (h_end < t_end).then_some((h_end, t_end)),
-        }
-    } else {
-        HourlyWindowSplit {
-            rollup_range: None,
-            head_residual: Some((t_start, t_end)),
-            tail_residual: None,
-        }
-    }
-}
-
-/// Read a named rollup watermark timestamp from `billing_rollup_watermarks`.
-///
-/// Returns `Ok(None)` when the watermark row is absent (callers fall back to raw tables).
-///
-/// # Errors
-///
-/// Propagates underlying PostgreSQL query errors.
-pub async fn load_rollup_watermark<'e, E>(
-    executor: E,
-    name: &str,
-) -> Result<Option<DateTime<Utc>>, sqlx::Error>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
-    sqlx::query_scalar("SELECT watermark_ts FROM billing_rollup_watermarks WHERE name = $1")
-        .bind(name)
-        .fetch_optional(executor)
-        .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,81 +230,28 @@ mod tests {
         let exact = dt("2026-12-09T16:00:00Z");
         assert_eq!(floor_utc_hour(exact), exact);
         assert_eq!(ceil_utc_hour(exact), exact);
+        assert!(is_utc_hour_aligned(exact));
         assert_eq!(floor_utc_minute(exact), exact);
         assert_eq!(ceil_utc_minute(exact), exact);
 
         let sub = dt("2026-12-09T16:00:00.001Z");
         assert_eq!(floor_utc_hour(sub), exact);
         assert_eq!(ceil_utc_hour(sub), dt("2026-12-09T17:00:00Z"));
+        assert!(!is_utc_hour_aligned(sub));
         assert_eq!(floor_utc_minute(sub), exact);
         assert_eq!(ceil_utc_minute(sub), dt("2026-12-09T16:01:00Z"));
     }
 
     #[test]
-    fn split_hourly_window_handles_exact_day_residuals_and_watermark() {
-        let wm = Some(dt("1970-01-01T00:00:00Z"));
-        let day_start = dt("2026-12-08T16:00:00Z");
-        let day_end = dt("2026-12-09T16:00:00Z");
-
-        // Exact Shanghai day -> 100% rollup, zero residuals
-        let full = split_hourly_window(day_start, day_end, wm);
-        assert_eq!(full.rollup_range, Some((day_start, day_end)));
-        assert_eq!(full.head_residual, None);
-        assert_eq!(full.tail_residual, None);
-
-        // No watermark -> raw fallback
-        let no_wm = split_hourly_window(day_start, day_end, None);
-        assert_eq!(no_wm.rollup_range, None);
-        assert_eq!(no_wm.head_residual, Some((day_start, day_end)));
-        assert_eq!(no_wm.tail_residual, None);
-
-        // Partial boundaries -> head + rollup + tail
-        let p_start = dt("2026-12-08T16:15:00Z");
-        let p_end = dt("2026-12-09T16:45:00Z");
-        let partial = split_hourly_window(p_start, p_end, wm);
-        assert_eq!(
-            partial.head_residual,
-            Some((p_start, dt("2026-12-08T17:00:00Z")))
-        );
-        assert_eq!(
-            partial.rollup_range,
-            Some((dt("2026-12-08T17:00:00Z"), dt("2026-12-09T16:00:00Z")))
-        );
-        assert_eq!(
-            partial.tail_residual,
-            Some((dt("2026-12-09T16:00:00Z"), p_end))
-        );
-
-        // Watermark in the middle -> head covers pre-watermark, rollup covers post-watermark
-        let mid_wm = Some(dt("2026-12-09T00:00:00Z"));
-        let straddle = split_hourly_window(day_start, day_end, mid_wm);
-        assert_eq!(
-            straddle.head_residual,
-            Some((day_start, dt("2026-12-09T00:00:00Z")))
-        );
-        assert_eq!(
-            straddle.rollup_range,
-            Some((dt("2026-12-09T00:00:00Z"), day_end))
-        );
-        assert_eq!(straddle.tail_residual, None);
-
-        // Sub-hour window -> raw fallback
-        let short = split_hourly_window(dt("2026-12-09T16:10:00Z"), dt("2026-12-09T16:25:00Z"), wm);
-        assert_eq!(short.rollup_range, None);
-        assert_eq!(
-            short.head_residual,
-            Some((dt("2026-12-09T16:10:00Z"), dt("2026-12-09T16:25:00Z")))
-        );
-    }
-
-    #[test]
-    fn retention_lower_bound_and_guard_match_partition_drop_boundary() {
+    fn dedup_retention_lower_bound_matches_partition_drop_boundary() {
         let now = dt("2026-12-16T08:30:00Z");
-        let lower = usage_records_retention_lower_bound(now, 7);
-        assert_eq!(lower, dt("2026-12-09T00:00:00Z"));
-        assert!(ensure_usage_records_in_retention(lower, now, 7, "test").is_ok());
-        assert!(
-            ensure_usage_records_in_retention(dt("2026-12-08T23:59:59Z"), now, 7, "test").is_err()
+        assert_eq!(
+            dedup_retention_lower_bound(now, DEFAULT_DEDUP_RETENTION_DAYS),
+            dt("2026-12-13T00:00:00Z")
+        );
+        assert_eq!(
+            dedup_retention_lower_bound(now, 0),
+            dt("2026-12-15T00:00:00Z")
         );
     }
 

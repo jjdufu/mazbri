@@ -36,7 +36,6 @@ export interface BillingFunnelPg {
   mode: BillingFunnelMode;
   outbox_by_status: StatusCount[];
   charge_failures: number;
-  residual_unavailable?: boolean;
 }
 
 export interface ChargeFailureRow {

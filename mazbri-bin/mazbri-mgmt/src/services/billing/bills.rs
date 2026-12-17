@@ -9,14 +9,14 @@ use rust_decimal::Decimal;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-static UNBILLED_USAGE_CACHE: LazyLock<Cache<i32, Decimal>> = LazyLock::new(|| {
+static UNBILLED_USAGE_CACHE: LazyLock<Cache<(), Decimal>> = LazyLock::new(|| {
     Cache::builder()
         .max_capacity(4)
         .time_to_live(Duration::from_secs(30))
         .build()
 });
 
-/// 近 2 个自然月（含当前月与上一完整自然月）东八区零点下界，用于裁剪 `usage_records` 分区扫描。
+/// 近 2 个自然月（含当前月与上一完整自然月）东八区零点下界，用于裁剪小时汇总扫描。
 fn recent_two_calendar_months_start_utc(now: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
     let tz = FixedOffset::east_opt(8 * 3600).expect("+08:00 offset");
     let local = now.with_timezone(&tz).date_naive();
@@ -41,7 +41,6 @@ pub struct ListBillsParams<'a> {
     pub filters_json: Option<String>,
     pub page: u32,
     pub page_size: u32,
-    pub usage_records_retention_days: i32,
 }
 
 /// # Errors
@@ -59,7 +58,6 @@ pub async fn list_bills(
         filters_json,
         page,
         page_size,
-        usage_records_retention_days,
     } = params;
     validate_limit(page_size)?;
     let page = page.max(1);
@@ -125,13 +123,7 @@ pub async fn list_bills(
     );
     let has_active_filters =
         tenant_id.is_some() || search.is_some() || status.is_some() || !filters.is_empty();
-    let summary = load_bill_list_summary(
-        billing_db,
-        total,
-        has_active_filters,
-        usage_records_retention_days,
-    )
-    .await?;
+    let summary = load_bill_list_summary(billing_db, total, has_active_filters).await?;
     Ok(BillListResponse {
         items: bills,
         pagination: BillListPagination {
@@ -168,10 +160,8 @@ async fn load_bill_list_summary(
     billing_db: &PgPool,
     filtered_total: i64,
     has_active_filters: bool,
-    usage_records_retention_days: i32,
 ) -> Result<BillListSummary, BillingError> {
     let since = recent_two_calendar_months_start_utc(Utc::now());
-    let retention_days = usage_records_retention_days.max(1);
     let (last_generated_at, unbilled) = tokio::try_join!(
         async {
             repo::last_bill_generated_at(billing_db).await.map_err(|e| {
@@ -181,19 +171,13 @@ async fn load_bill_list_summary(
         },
         async {
             UNBILLED_USAGE_CACHE
-                .try_get_with(retention_days, async {
-                    repo::unbilled_usage_amount_with_retention(billing_db, since, retention_days)
-                        .await
+                .try_get_with((), async {
+                    repo::unbilled_usage_amount(billing_db, since).await
                 })
                 .await
-                .map_err(|e| match e.as_ref() {
-                    repo::UsageQueryError::RetentionExceeded(msg) => {
-                        BillingError::Validation(msg.clone())
-                    }
-                    repo::UsageQueryError::Database(err) => {
-                        error!("Database error summing unbilled usage: {}", err);
-                        BillingError::Database
-                    }
+                .map_err(|e| {
+                    error!("Database error summing unbilled usage: {}", e);
+                    BillingError::Database
                 })
         },
     )?;
@@ -210,7 +194,6 @@ pub async fn get_bill(
     db: &PgPool,
     billing_db: &PgPool,
     bill_id: uuid::Uuid,
-    usage_records_retention_days: i32,
 ) -> Result<BillDetailResponse, BillingError> {
     let bill = repo::get_bill(billing_db, bill_id)
         .await
@@ -224,16 +207,12 @@ pub async fn get_bill(
         .into_iter()
         .next()
         .ok_or(BillingError::Database)?;
-    let items =
-        repo::list_bill_items_with_retention(billing_db, &bill, usage_records_retention_days)
-            .await
-            .map_err(|e| match e {
-                repo::UsageQueryError::RetentionExceeded(msg) => BillingError::Validation(msg),
-                repo::UsageQueryError::Database(err) => {
-                    error!("Database error listing bill items {}: {}", bill_id, err);
-                    BillingError::Database
-                }
-            })?;
+    let items = repo::list_bill_items(billing_db, &bill)
+        .await
+        .map_err(|err| {
+            error!("Database error listing bill items {}: {}", bill_id, err);
+            BillingError::Database
+        })?;
     Ok(BillDetailResponse { bill, items })
 }
 /// # Errors
@@ -282,7 +261,6 @@ pub async fn update_bill_status(
     billing_db: &PgPool,
     bill_id: uuid::Uuid,
     new_status: &str,
-    usage_records_retention_days: i32,
 ) -> Result<BillDetailResponse, BillingError> {
     let target = BillStatus::from_str(&new_status.to_lowercase()).map_err(|e| {
         BillingError::InvalidBillStatus(format!(
@@ -299,7 +277,7 @@ pub async fn update_bill_status(
     let from = BillStatus::from_str(&current.status)
         .map_err(|e| BillingError::InvalidBillStatus(format!("Stored status invalid: {e}")))?;
     if from == target {
-        return get_bill(db, billing_db, bill_id, usage_records_retention_days).await;
+        return get_bill(db, billing_db, bill_id).await;
     }
     if !can_transition_bill_status(from, target) {
         return Err(BillingError::Validation(format!(
@@ -328,7 +306,7 @@ pub async fn update_bill_status(
             "Bill {bill_id} status changed concurrently; retry after refreshing"
         )));
     }
-    get_bill(db, billing_db, bill_id, usage_records_retention_days).await
+    get_bill(db, billing_db, bill_id).await
 }
 
 #[cfg(test)]

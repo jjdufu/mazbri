@@ -5008,8 +5008,7 @@
       "noBacklog": "No backlog: stage counts match with no failures (pass-through)",
       "asyncFunnelHint": "Drops or failures present — interpret as a conversion funnel",
       "ratioFromPrev": "Stage Conversion",
-      "stageFailed": "Failed",
-      "residualUnavailable": "Expired residual omitted"
+      "stageFailed": "Failed"
     },
     "calls": {
       "tabs": {

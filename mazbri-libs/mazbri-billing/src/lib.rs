@@ -1,4 +1,5 @@
 mod calculator;
+pub mod charge_publisher;
 mod error;
 mod metrics;
 mod pipeline_health;
@@ -10,18 +11,26 @@ mod types;
 mod usage_events;
 mod usage_outbox_worker;
 pub use calculator::{BillingCalculator, CalculationResult, RateConfig};
+pub use charge_publisher::{
+    BillingChargePublisher, BillingChargesKafkaConfig, ChargeHealPublisher, ChargeReceipt,
+    ChargeReceiptSource, DirectChargeReceiptInput,
+};
 pub use error::{BillingError, BillingResult as Result};
 use mazbri_auth as _;
 use mazbri_core::CoreError;
 pub use metrics::{DeductionRecorder, register_billing_metrics};
 pub use pipeline_health::{PipelineHealthConfig, PipelineHealthJob};
-pub use reconcile::{ReconcileConfig, ReconcileJob, validate_clickhouse_table_ident};
+pub use reconcile::{
+    ReconcileConfig, ReconcileJob, validate_clickhouse_charges_table_ident,
+    validate_clickhouse_table_ident,
+};
+pub use repository::queries::deterministic_recorded_at;
 pub use repository::{AccountBalanceRow, BillingRepository, PgBillingRepository};
 pub use service::{
-    AccountBalance, BillInfo, BillLineItem, BillingMiddlewareState, BillingService,
-    BillingServiceConfig, UsageBreakdownItem, UsageOutboxEvent, UsageRecord, UsageSummaryInfo,
+    AccountBalance, BillInfo, BillingMiddlewareState, BillingService, BillingServiceConfig,
+    UsageOutboxEvent,
 };
-pub use types::{AdjustmentDirection, IntoAdjustmentDirection, QueueConfig, RecordUsageOutcome};
+pub use types::{AdjustmentDirection, IntoAdjustmentDirection, QueueConfig};
 pub use usage_events::{
     UsageEventConsumer, UsageEventProducer, UsageEventProducerHandles, UsageEventsConfig,
 };

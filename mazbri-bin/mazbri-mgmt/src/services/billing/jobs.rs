@@ -1,22 +1,14 @@
 use super::{
     AnalyticsHttpClient, BillGenerationSummary, BillingAdjustmentListResponse, BillingError,
-    DateTime, Decimal, PgPool, ReconciliationAuditResult, ReconciliationDiscrepancyListResponse,
-    UpstreamBillScope, Utc, error, floor_to_utc_hour, generate_upstream_bill, repo,
-    sync_upstream_cost_settlements, validate_limit,
+    DateTime, Decimal, FromStr, PgPool, ReconciliationAuditResult,
+    ReconciliationDiscrepancyListResponse, StatusCode, UpstreamBillScope, Utc, error,
+    floor_to_utc_hour, generate_upstream_bill, repo, sync_upstream_cost_settlements,
+    validate_limit,
 };
 use mazbri_core::net::ssrf::SsrfChecker;
 use mazbri_core::num::SaturatingFrom;
 use std::sync::Arc;
 use tracing::{info, warn};
-
-const RECON_USAGE_COUNT_SQL: &str = "SELECT COALESCE(COUNT(*), 0)::BIGINT
-     FROM usage_records
-     WHERE recorded_at >= $1
-       AND recorded_at < $2
-       AND charge_status = 'charged'
-       AND billable_amount > 0
-       AND ($3::uuid IS NULL OR tenant_id = $3)
-       AND ($4::text IS NULL OR product_id = $4)";
 
 const RECON_ROLLUP_COUNT_ALL_SQL: &str = "SELECT COALESCE(SUM(billable_call_count), 0)::BIGINT
      FROM (
@@ -62,68 +54,60 @@ async fn count_reconciliation_usage(
     day_end: DateTime<Utc>,
     tenant_filter: Option<uuid::Uuid>,
     product_filter: Option<&str>,
-    retention_days: i32,
-) -> Result<i64, repo::UsageQueryError> {
-    let wm = mazbri_billing::rollup::load_rollup_watermark(
-        billing_db,
-        mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
-    )
-    .await?;
-    if wm.is_some_and(|w| day_start >= w) {
-        let count: i64 = match (tenant_filter, product_filter) {
-            (None, None) => {
-                sqlx::query_scalar(RECON_ROLLUP_COUNT_ALL_SQL)
-                    .bind(day_start)
-                    .bind(day_end)
-                    .fetch_one(billing_db)
-                    .await?
-            }
-            (Some(tid), None) => {
-                sqlx::query_scalar(RECON_ROLLUP_COUNT_BY_TENANT_SQL)
-                    .bind(day_start)
-                    .bind(day_end)
-                    .bind(tid)
-                    .fetch_one(billing_db)
-                    .await?
-            }
-            (None, Some(pid)) => {
-                sqlx::query_scalar(RECON_ROLLUP_COUNT_BY_PRODUCT_SQL)
-                    .bind(day_start)
-                    .bind(day_end)
-                    .bind(pid)
-                    .fetch_one(billing_db)
-                    .await?
-            }
-            (Some(tid), Some(pid)) => {
-                sqlx::query_scalar(RECON_ROLLUP_COUNT_BY_TENANT_PRODUCT_SQL)
-                    .bind(day_start)
-                    .bind(day_end)
-                    .bind(tid)
-                    .bind(pid)
-                    .fetch_one(billing_db)
-                    .await?
-            }
-        };
-        return Ok(count);
+) -> Result<i64, BillingError> {
+    if day_start >= day_end {
+        return Err(BillingError::Validation(
+            "对账窗口起点必须早于终点".to_string(),
+        ));
     }
-    mazbri_billing::rollup::ensure_usage_records_in_retention(
-        day_start,
-        Utc::now(),
-        retention_days,
-        "日对账计费调用计数回退扫描",
-    )
-    .map_err(repo::UsageQueryError::RetentionExceeded)?;
-    let count: i64 = sqlx::query_scalar(RECON_USAGE_COUNT_SQL)
-        .bind(day_start)
-        .bind(day_end)
-        .bind(tenant_filter)
-        .bind(product_filter)
-        .fetch_one(billing_db)
-        .await?;
-    Ok(count)
+    if !mazbri_billing::rollup::is_utc_hour_aligned(day_start)
+        || !mazbri_billing::rollup::is_utc_hour_aligned(day_end)
+    {
+        return Err(BillingError::Validation(
+            "对账窗口起止时间必须为 UTC 整点边界".to_string(),
+        ));
+    }
+    let query_res: Result<i64, sqlx::Error> = match (tenant_filter, product_filter) {
+        (None, None) => {
+            sqlx::query_scalar(RECON_ROLLUP_COUNT_ALL_SQL)
+                .bind(day_start)
+                .bind(day_end)
+                .fetch_one(billing_db)
+                .await
+        }
+        (Some(tid), None) => {
+            sqlx::query_scalar(RECON_ROLLUP_COUNT_BY_TENANT_SQL)
+                .bind(day_start)
+                .bind(day_end)
+                .bind(tid)
+                .fetch_one(billing_db)
+                .await
+        }
+        (None, Some(pid)) => {
+            sqlx::query_scalar(RECON_ROLLUP_COUNT_BY_PRODUCT_SQL)
+                .bind(day_start)
+                .bind(day_end)
+                .bind(pid)
+                .fetch_one(billing_db)
+                .await
+        }
+        (Some(tid), Some(pid)) => {
+            sqlx::query_scalar(RECON_ROLLUP_COUNT_BY_TENANT_PRODUCT_SQL)
+                .bind(day_start)
+                .bind(day_end)
+                .bind(tid)
+                .bind(pid)
+                .fetch_one(billing_db)
+                .await
+        }
+    };
+    query_res.map_err(|e| {
+        error!("Database error counting rollup usage for reconciliation: {e}");
+        BillingError::Database
+    })
 }
 
-/// Structured scope pushed down identically to OLTP `usage_records` and OLAP `ClickHouse` queries.
+/// Structured scope pushed down identically to OLTP rollup and OLAP `ClickHouse` queries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReconciliationScope {
     Global,
@@ -333,7 +317,6 @@ pub fn spawn_upstream_cost_settlement_sync(
     billing_db: Arc<PgPool>,
     platform_db: Arc<PgPool>,
     analytics_client: Arc<AnalyticsHttpClient>,
-    billing_retention: Arc<crate::services::BillingRetentionCache>,
 ) {
     tokio::spawn(async move {
         let mut startup_ok = false;
@@ -356,7 +339,6 @@ pub fn spawn_upstream_cost_settlement_sync(
             let now = Utc::now();
             let window_start = floor_to_utc_hour(now - chrono::Duration::days(90));
             let window_end = floor_to_utc_hour(now) + chrono::Duration::hours(1);
-            let retention_days = billing_retention.get().await;
             let res = sync_upstream_cost_settlements(
                 billing_db.as_ref(),
                 platform_db.as_ref(),
@@ -364,7 +346,6 @@ pub fn spawn_upstream_cost_settlement_sync(
                 window_start,
                 window_end,
                 true,
-                retention_days,
             )
             .await;
             lock.release().await;
@@ -409,7 +390,6 @@ pub fn spawn_upstream_cost_settlement_sync(
             let now = Utc::now();
             let window_start = floor_to_utc_hour(now) - chrono::Duration::hours(2);
             let window_end = floor_to_utc_hour(now) + chrono::Duration::hours(1);
-            let retention_days = billing_retention.get().await;
             let res = sync_upstream_cost_settlements(
                 billing_db.as_ref(),
                 platform_db.as_ref(),
@@ -417,7 +397,6 @@ pub fn spawn_upstream_cost_settlement_sync(
                 window_start,
                 window_end,
                 false,
-                retention_days,
             )
             .await;
             lock.release().await;
@@ -443,7 +422,6 @@ pub async fn execute_upstream_billing_job(
     period_start: DateTime<Utc>,
     period_end: DateTime<Utc>,
     scope: Option<UpstreamBillScope>,
-    retention_days: i32,
 ) -> Result<BillGenerationSummary, BillingError> {
     let bill_id = generate_upstream_bill(
         billing_db,
@@ -452,7 +430,6 @@ pub async fn execute_upstream_billing_job(
         period_start,
         period_end,
         scope,
-        retention_days,
     )
     .await?;
 
@@ -464,14 +441,11 @@ pub async fn execute_upstream_billing_job(
         })?
         .ok_or(BillingError::BillNotFound(bill_id))?;
 
-    let items = repo::list_bill_items_with_retention(billing_db, &bill, retention_days)
+    let items = repo::list_bill_items(billing_db, &bill)
         .await
-        .map_err(|e| match e {
-            repo::UsageQueryError::RetentionExceeded(msg) => BillingError::Validation(msg),
-            repo::UsageQueryError::Database(err) => {
-                error!("Database error listing items for generated bill: {}", err);
-                BillingError::Database
-            }
+        .map_err(|err| {
+            error!("Database error listing items for generated bill: {}", err);
+            BillingError::Database
         })?;
 
     Ok(BillGenerationSummary {
@@ -486,7 +460,6 @@ pub async fn execute_upstream_billing_job(
 pub struct ReconciliationAuditOptions {
     pub loss_ratio_threshold: Decimal,
     pub include_amount_recon: bool,
-    pub usage_records_retention_days: i32,
 }
 
 /// 网关侧 `request_logs` 在左闭右开 `[day_start, day_end)` 内的可计费请求数（`billable = 1`）。
@@ -569,7 +542,7 @@ async fn fetch_gateway_billable_count(
     Ok(0)
 }
 
-/// Ratio: billable `usage_records` vs gateway billable access count. Use max(sides, 1) as
+/// Ratio: billable rollup call count vs gateway billable access count. Use max(sides, 1) as
 /// denominator so a near-empty side does not explode the ratio.
 fn compute_loss_ratio(billable_call_count: i64, gateway_call_count: i64) -> Decimal {
     let billable = Decimal::from(billable_call_count);
@@ -605,10 +578,10 @@ fn classify_reconciliation(
 
 async fn amount_recon_details(
     billing_db: &PgPool,
+    analytics_client: &AnalyticsHttpClient,
     day_start: chrono::DateTime<chrono::Utc>,
     day_end: chrono::DateTime<chrono::Utc>,
     scope: &ReconciliationScope,
-    retention_days: i32,
 ) -> Result<serde_json::Value, BillingError> {
     let mut tx = billing_db.begin().await.map_err(|e| {
         error!("Database error starting amount_recon snapshot tx: {}", e);
@@ -630,11 +603,10 @@ async fn amount_recon_details(
                 ReconciliationScope::Tenant { tenant_id, .. } => Some(*tenant_id),
                 _ => None,
             };
-            account_amount_recon_details(&mut tx, day_start, day_end, tenant_filter, retention_days)
-                .await?
+            account_amount_recon_details(&mut tx, day_start, day_end, tenant_filter).await?
         }
         ReconciliationScope::Product { product_id } => {
-            product_amount_recon_details(&mut tx, day_start, day_end, product_id, retention_days)
+            product_amount_recon_details(&mut tx, analytics_client, day_start, day_end, product_id)
                 .await?
         }
     };
@@ -647,24 +619,11 @@ async fn account_amount_recon_details(
     day_start: chrono::DateTime<chrono::Utc>,
     day_end: chrono::DateTime<chrono::Utc>,
     tenant_filter: Option<uuid::Uuid>,
-    retention_days: i32,
 ) -> Result<serde_json::Value, BillingError> {
-    let usage_amount = repo::sum_usage_billable_amount_on_conn_with_retention(
-        conn,
-        day_start,
-        day_end,
-        tenant_filter,
-        None,
-        retention_days,
-    )
-    .await
-    .map_err(|e| match e {
-        repo::UsageQueryError::RetentionExceeded(msg) => BillingError::Validation(msg),
-        repo::UsageQueryError::Database(err) => {
-            error!("Database error summing usage billable_amount: {}", err);
-            BillingError::Database
-        }
-    })?;
+    let usage_amount =
+        repo::sum_usage_billable_amount_on_conn(conn, day_start, day_end, tenant_filter, None)
+            .await
+            .map_err(|e| map_rollup_query_err(e, "Database error summing usage billable_amount"))?;
     let ledger_charge_amount =
         repo::sum_ledger_charge_amount_on_conn(conn, day_start, day_end, tenant_filter)
             .await
@@ -714,48 +673,51 @@ async fn account_amount_recon_details(
 
 async fn product_amount_recon_details(
     conn: &mut sqlx::PgConnection,
+    analytics_client: &AnalyticsHttpClient,
     day_start: chrono::DateTime<chrono::Utc>,
     day_end: chrono::DateTime<chrono::Utc>,
     pid: &str,
-    retention_days: i32,
 ) -> Result<serde_json::Value, BillingError> {
-    let rollup_amount = repo::sum_usage_billable_amount_on_conn_with_retention(
-        conn,
-        day_start,
-        day_end,
-        None,
-        Some(pid),
-        retention_days,
-    )
-    .await
-    .map_err(|e| match e {
-        repo::UsageQueryError::RetentionExceeded(msg) => BillingError::Validation(msg),
-        repo::UsageQueryError::Database(err) => {
-            error!(
-                "Database error summing product rollup billable_amount: {}",
-                err
-            );
-            BillingError::Database
-        }
-    })?;
-    let raw_usage_amount = repo::sum_raw_usage_billable_amount_by_product_on_conn_with_retention(
-        conn,
-        day_start,
-        day_end,
-        pid,
-        retention_days,
-    )
-    .await
-    .map_err(|e| match e {
-        repo::UsageQueryError::RetentionExceeded(msg) => BillingError::Validation(msg),
-        repo::UsageQueryError::Database(err) => {
-            error!(
-                "Database error summing product usage_records billable_amount: {}",
-                err
-            );
-            BillingError::Database
-        }
-    })?;
+    let rollup_amount =
+        repo::sum_usage_billable_amount_on_conn(conn, day_start, day_end, None, Some(pid))
+            .await
+            .map_err(|e| {
+                map_rollup_query_err(e, "Database error summing product rollup billable_amount")
+            })?;
+    let ch_summary = analytics_client
+        .billing_charges_product_summary(day_start.timestamp(), day_end.timestamp())
+        .await
+        .map_err(|err| match err {
+            crate::analytics_client::AnalyticsError::Upstream {
+                status: StatusCode::BAD_REQUEST,
+                body,
+            } => {
+                let msg = body
+                    .get("message")
+                    .or_else(|| body.get("error"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("billing_charges 查询参数无效或超出保留期");
+                BillingError::Validation(msg.to_string())
+            }
+            other => BillingError::Analytics(other),
+        })?;
+    let raw_usage_amount = ch_summary
+        .rows
+        .iter()
+        .find(|row| row.product_id == pid)
+        .map(|row| {
+            Decimal::from_str(row.billable_amount.trim()).map_err(|e| {
+                error!(
+                    product_id = pid,
+                    raw = %row.billable_amount,
+                    error = %e,
+                    "Invalid decimal amount returned by billing-charges/product-summary"
+                );
+                BillingError::Database
+            })
+        })
+        .transpose()?
+        .unwrap_or(Decimal::ZERO);
     let exact_period_bill_items = repo::sum_bill_items_total_for_exact_period_on_conn(
         conn,
         day_start,
@@ -897,10 +859,10 @@ async fn fetch_preagg_call_count(
     }
 }
 
-fn map_usage_query_err(err: repo::UsageQueryError, context: &'static str) -> BillingError {
+fn map_rollup_query_err(err: repo::RollupQueryError, context: &'static str) -> BillingError {
     match err {
-        repo::UsageQueryError::RetentionExceeded(msg) => BillingError::Validation(msg),
-        repo::UsageQueryError::Database(db_err) => {
+        repo::RollupQueryError::InvalidWindow(msg) => BillingError::Validation(msg),
+        repo::RollupQueryError::Database(db_err) => {
             error!("{context}: {db_err}");
             BillingError::Database
         }
@@ -924,7 +886,7 @@ fn build_reconciliation_details(
         "window_start": day_start.to_rfc3339(),
         "window_end": day_end.to_rfc3339(),
         "loss_ratio_threshold": loss_ratio_threshold.to_string(),
-        "notes": "billable=usage_records(charged & billable_amount>0); gateway=gateway request_logs FINAL (billable=1); upstream_preagg=bypass request_logs (reference)",
+        "notes": "billable=usage_hourly_rollup ∪ usage_rollup_delta(billable_call_count>0); gateway=gateway request_logs FINAL (billable=1); upstream_preagg=bypass request_logs (reference)",
     });
     if let (Some(reason), Some(obj)) = (error_reason, details.as_object_mut()) {
         obj.insert(
@@ -962,15 +924,8 @@ pub async fn execute_reconciliation_audit(
         day_end,
         tenant_filter,
         product_filter,
-        options.usage_records_retention_days,
     )
-    .await
-    .map_err(|e| {
-        map_usage_query_err(
-            e,
-            "Database error counting usage_records for reconciliation",
-        )
-    })?;
+    .await?;
 
     let gateway = fetch_gateway_billable_count(analytics_client, day_start, day_end, &scope).await;
     let upstream_preagg =
@@ -998,14 +953,8 @@ pub async fn execute_reconciliation_audit(
     );
 
     if options.include_amount_recon {
-        let amount_recon = amount_recon_details(
-            billing_db,
-            day_start,
-            day_end,
-            &scope,
-            options.usage_records_retention_days,
-        )
-        .await?;
+        let amount_recon =
+            amount_recon_details(billing_db, analytics_client, day_start, day_end, &scope).await?;
         if let Some(obj) = details.as_object_mut() {
             obj.insert("amount_recon".to_string(), amount_recon);
         }
@@ -1547,9 +1496,10 @@ pub fn scheduled_reconciliation_audit(
 #[cfg(test)]
 mod recon_classify_tests {
     use super::{
-        RECON_USAGE_COUNT_SQL, ReconciliationScope, build_gateway_billable_olap_query,
-        classify_reconciliation, inclusive_date_span_for_half_open_period,
-        parse_reconciliation_scope, reconciliation_day_bounds, send_reconciliation_alert_webhook,
+        BillingError, PgPool, RECON_ROLLUP_COUNT_ALL_SQL, ReconciliationScope,
+        build_gateway_billable_olap_query, classify_reconciliation, count_reconciliation_usage,
+        inclusive_date_span_for_half_open_period, parse_reconciliation_scope,
+        reconciliation_day_bounds, send_reconciliation_alert_webhook,
     };
     use chrono::{DateTime, NaiveDate, Utc};
     use mazbri_core::net::ssrf::SsrfChecker;
@@ -1604,10 +1554,25 @@ mod recon_classify_tests {
         assert_eq!(from_d, d);
         assert_eq!(to_d, d);
 
-        assert!(RECON_USAGE_COUNT_SQL.contains("recorded_at >= $1"));
-        assert!(RECON_USAGE_COUNT_SQL.contains("recorded_at < $2"));
-        assert!(RECON_USAGE_COUNT_SQL.contains("charge_status = 'charged'"));
-        assert!(RECON_USAGE_COUNT_SQL.contains("billable_amount > 0"));
+        assert!(RECON_ROLLUP_COUNT_ALL_SQL.contains("FROM usage_hourly_rollup"));
+        assert!(RECON_ROLLUP_COUNT_ALL_SQL.contains("FROM usage_rollup_delta"));
+        assert!(RECON_ROLLUP_COUNT_ALL_SQL.contains("bucket_hour >= $1 AND bucket_hour < $2"));
+        assert!(RECON_ROLLUP_COUNT_ALL_SQL.contains("billable_call_count > 0"));
+    }
+
+    #[tokio::test]
+    async fn count_reconciliation_usage_rejects_non_hour_aligned_window() {
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/unused").expect("lazy pool");
+        let start = DateTime::parse_from_rfc3339("2026-11-10T00:00:01Z")
+            .expect("start")
+            .with_timezone(&Utc);
+        let end = DateTime::parse_from_rfc3339("2026-11-11T00:00:00Z")
+            .expect("end")
+            .with_timezone(&Utc);
+        let err = count_reconciliation_usage(&pool, start, end, None, None)
+            .await
+            .expect_err("non-aligned must fail");
+        assert!(matches!(err, BillingError::Validation(_)));
     }
 
     #[test]

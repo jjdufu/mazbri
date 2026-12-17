@@ -1,3 +1,4 @@
+mod billing_charges;
 mod call_search;
 mod health;
 mod metrics;
@@ -13,6 +14,9 @@ pub(crate) struct HandlerError {
     pub error: String,
     pub message: String,
 }
+pub use billing_charges::{
+    query_billing_charges_by_request_ids, query_billing_charges_product_summary,
+};
 pub use call_search::{request_histogram, request_stages};
 pub use health::AppState;
 pub use health::health_check;

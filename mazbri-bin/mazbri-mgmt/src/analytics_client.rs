@@ -298,36 +298,60 @@ impl AnalyticsHttpClient {
     ) -> AnalyticsResult<serde_json::Value> {
         self.get_json("/api/v1/request/stages", params).await
     }
+    /// 按 `request_ids` 批量查询 `ClickHouse` `billing_charges FINAL` 实扣凭证，
+    /// 并对未命中请求回查 `request_logs FINAL` 解析 `event_id` 供秒级空窗兜底。
+    ///
     /// # Errors
     ///
     /// 见 [`AnalyticsError`]。
-    pub async fn fetch_upstream_usage_summary(
+    pub async fn billing_charges_by_request_ids(
         &self,
-        start_time: &str,
-        end_time: &str,
-        supplier_code: Option<&str>,
-        channel_code: Option<&str>,
-        supplier_id: Option<&str>,
-        channel_id: Option<&str>,
-    ) -> AnalyticsResult<serde_json::Value> {
-        let mut params = vec![
-            ("start_time", start_time.to_string()),
-            ("end_time", end_time.to_string()),
-        ];
-        if let Some(sc) = supplier_code {
-            params.push(("supplier_code", sc.to_string()));
-        }
-        if let Some(cc) = channel_code {
-            params.push(("channel_code", cc.to_string()));
-        }
-        if let Some(si) = supplier_id {
-            params.push(("supplier_id", si.to_string()));
-        }
-        if let Some(ci) = channel_id {
-            params.push(("channel_id", ci.to_string()));
-        }
-        self.get_json("/api/v1/analytics/upstream-billing", &params)
-            .await
+        request_ids: &[String],
+        start: i64,
+        end: i64,
+        tenant_ids: Option<&[uuid::Uuid]>,
+    ) -> AnalyticsResult<AnalyticsBillingChargesByRequestIdsResponse> {
+        let tenant_id_strs: Option<Vec<String>> = tenant_ids
+            .filter(|ids| !ids.is_empty())
+            .map(|ids| ids.iter().map(uuid::Uuid::to_string).collect());
+        let body = serde_json::json!({
+            "request_ids": request_ids,
+            "start": start,
+            "end": end,
+            "tenant_ids": tenant_id_strs,
+        });
+        let req = self
+            .client
+            .post(format!("{}/api/v1/billing-charges/by-request-ids", self.base_url))
+            .json(&body);
+        let value = self.execute(req).await?;
+        serde_json::from_value(value).map_err(|_| AnalyticsError::BadResponse {
+            status: StatusCode::OK,
+        })
+    }
+
+    /// 按产品汇总 `ClickHouse` `billing_charges FINAL` 在 `[start, end)` 内的正额实扣。
+    ///
+    /// # Errors
+    ///
+    /// 见 [`AnalyticsError`]。
+    pub async fn billing_charges_product_summary(
+        &self,
+        start: i64,
+        end: i64,
+    ) -> AnalyticsResult<AnalyticsBillingChargesProductSummaryResponse> {
+        let body = serde_json::json!({
+            "start": start,
+            "end": end,
+        });
+        let req = self
+            .client
+            .post(format!("{}/api/v1/billing-charges/product-summary", self.base_url))
+            .json(&body);
+        let value = self.execute(req).await?;
+        serde_json::from_value(value).map_err(|_| AnalyticsError::BadResponse {
+            status: StatusCode::OK,
+        })
     }
 
     /// 按整点小时（UTC）分桶获取左闭右开 `[start_time, end_time)` 的上游调用统计。
@@ -465,6 +489,46 @@ impl AnalyticsHttpClient {
         let bytes = resp.bytes().await.map_err(map_transport_err)?;
         classify_response(status, &bytes)
     }
+}
+
+#[derive(Debug, Clone, serde::Deserialize, PartialEq, Eq)]
+pub struct AnalyticsBillingChargeRecord {
+    pub event_id: String,
+    pub request_id: String,
+    pub tenant_id: String,
+    pub product_id: String,
+    pub billable_units: i64,
+    pub billable_amount: String,
+    pub recorded_at_ms: i64,
+    pub charged_at_ms: i64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, PartialEq, Eq)]
+pub struct AnalyticsBillingChargeFallbackRequest {
+    pub request_id: String,
+    pub event_id: String,
+    pub tenant_id: String,
+    pub product_id: String,
+    pub price: String,
+    pub billable: u8,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, PartialEq, Eq)]
+pub struct AnalyticsBillingChargesByRequestIdsResponse {
+    pub charges: Vec<AnalyticsBillingChargeRecord>,
+    pub fallback_requests: Vec<AnalyticsBillingChargeFallbackRequest>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, PartialEq, Eq)]
+pub struct AnalyticsBillingChargeProductSummaryRow {
+    pub product_id: String,
+    pub billable_call_count: i64,
+    pub billable_amount: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, PartialEq, Eq)]
+pub struct AnalyticsBillingChargesProductSummaryResponse {
+    pub rows: Vec<AnalyticsBillingChargeProductSummaryRow>,
 }
 
 fn classify_response(status: StatusCode, bytes: &[u8]) -> AnalyticsResult<serde_json::Value> {

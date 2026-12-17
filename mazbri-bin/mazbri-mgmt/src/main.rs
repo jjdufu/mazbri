@@ -451,13 +451,11 @@ async fn run_scheduled_reconciliation(
     billing_db: &sqlx::PgPool,
     analytics: &mazbri_mgmt::analytics_client::AnalyticsHttpClient,
     settings_cache: &mazbri_mgmt::services::BillingReconciliationSettingsCache,
-    billing_retention: &mazbri_mgmt::services::BillingRetentionCache,
     audit: &audit::AuditService,
     ssrf: &mazbri_core::net::ssrf::SsrfChecker,
     webhook_client: &reqwest::Client,
 ) {
     let settings = settings_cache.get().await;
-    let retention_days = billing_retention.get().await;
     let shanghai = chrono::FixedOffset::east_opt(8 * 3600).expect("+08:00 offset");
     let today_shanghai = chrono::Utc::now().with_timezone(&shanghai).date_naive();
     let day = if settings.schedule.use_previous_day {
@@ -471,7 +469,6 @@ async fn run_scheduled_reconciliation(
     let options = mazbri_mgmt::services::billing::ReconciliationAuditOptions {
         loss_ratio_threshold: threshold,
         include_amount_recon: settings.sources.include_amount_recon,
-        usage_records_retention_days: retention_days,
     };
     match mazbri_mgmt::services::billing::execute_reconciliation_audit(
         billing_db,
@@ -596,7 +593,6 @@ struct ReconciliationSupervisorDeps {
     billing_db: PgArc,
     analytics: Arc<mazbri_mgmt::analytics_client::AnalyticsHttpClient>,
     settings_cache: Arc<mazbri_mgmt::services::BillingReconciliationSettingsCache>,
-    billing_retention: Arc<mazbri_mgmt::services::BillingRetentionCache>,
     audit: audit::AuditService,
     ssrf: mazbri_core::net::ssrf::SsrfChecker,
     webhook_client: reqwest::Client,
@@ -609,7 +605,6 @@ fn spawn_reconciliation_supervisor(deps: ReconciliationSupervisorDeps) {
         billing_db,
         analytics,
         settings_cache,
-        billing_retention,
         audit,
         ssrf,
         webhook_client,
@@ -661,7 +656,6 @@ fn spawn_reconciliation_supervisor(deps: ReconciliationSupervisorDeps) {
                 billing_db.as_ref(),
                 analytics.as_ref(),
                 &settings_cache,
-                &billing_retention,
                 &audit,
                 &ssrf,
                 &webhook_client,
@@ -752,7 +746,6 @@ fn load_cert_service_cfg(config: &MgmtApiConfig) -> Result<Arc<handlers::CertSer
 
 struct BillingRuntime {
     reconciliation_settings: Arc<mazbri_mgmt::services::BillingReconciliationSettingsCache>,
-    billing_retention: Arc<mazbri_mgmt::services::BillingRetentionCache>,
     ssrf_checker: Arc<mazbri_core::net::ssrf::SsrfChecker>,
     billing_service: Arc<mazbri_billing::BillingService>,
 }
@@ -762,8 +755,6 @@ fn init_billing_runtime(
     dbs: &MgmtDatabases,
     platform_db: &PgArc,
     analytics_client: &Arc<mazbri_mgmt::analytics_client::AnalyticsHttpClient>,
-    cert_service: &Arc<handlers::CertServiceClientCfg>,
-    cert_http_client: &reqwest::Client,
     audit: &audit::AuditService,
 ) -> Result<BillingRuntime> {
     let reconciliation_settings = Arc::new(
@@ -772,17 +763,12 @@ fn init_billing_runtime(
             config.billing_reconciliation.clone(),
         ),
     );
-    let billing_retention = Arc::new(mazbri_mgmt::services::BillingRetentionCache::new(
-        Arc::clone(cert_service),
-        cert_http_client.clone(),
-    ));
     let ssrf_checker = Arc::new(mazbri_core::net::ssrf::SsrfChecker::from(
         config.ssrf.checker(),
     ));
-    let billing_service = Arc::new(mazbri_billing::BillingService::with_pgpool_and_retention(
+    let billing_service = Arc::new(mazbri_billing::BillingService::with_pgpool(
         dbs.billing.clone(),
         mazbri_billing::BillingServiceConfig::default(),
-        billing_retention.shared_days(),
     ));
     spawn_billing_background_jobs(BillingBackgroundJobsDeps {
         admin_db: &dbs.admin,
@@ -790,13 +776,11 @@ fn init_billing_runtime(
         platform_db,
         analytics_client,
         reconcile_settings: &reconciliation_settings,
-        billing_retention: &billing_retention,
         audit,
         recon_ssrf: (*ssrf_checker).clone(),
     })?;
     Ok(BillingRuntime {
         reconciliation_settings,
-        billing_retention,
         ssrf_checker,
         billing_service,
     })
@@ -859,15 +843,8 @@ async fn main() -> Result<()> {
     spawn_callback_secret_backfill(&db, &cert_http_client, &cert_service);
     let connector_runtime = init_connector_runtime(&config);
     let bypass_probe = init_bypass_probe_client(&config)?;
-    let billing_runtime = init_billing_runtime(
-        &config,
-        &dbs,
-        &db,
-        &analytics_client,
-        &cert_service,
-        &cert_http_client,
-        &audit,
-    )?;
+    let billing_runtime =
+        init_billing_runtime(&config, &dbs, &db, &analytics_client, &audit)?;
     let app_state = handlers::AppState {
         config: config.clone(),
         cert_service,
@@ -889,7 +866,6 @@ async fn main() -> Result<()> {
         mfa_cache,
         mfa_settings_cache,
         billing_reconciliation_settings: billing_runtime.reconciliation_settings,
-        billing_retention: billing_runtime.billing_retention,
         connector_run_limiter,
         connector_runtime,
         bypass_probe,
@@ -908,7 +884,6 @@ struct BillingBackgroundJobsDeps<'a> {
     platform_db: &'a PgArc,
     analytics_client: &'a Arc<mazbri_mgmt::analytics_client::AnalyticsHttpClient>,
     reconcile_settings: &'a Arc<mazbri_mgmt::services::BillingReconciliationSettingsCache>,
-    billing_retention: &'a Arc<mazbri_mgmt::services::BillingRetentionCache>,
     audit: &'a audit::AuditService,
     recon_ssrf: mazbri_core::net::ssrf::SsrfChecker,
 }
@@ -923,7 +898,6 @@ fn spawn_billing_background_jobs(deps: BillingBackgroundJobsDeps<'_>) -> Result<
         billing_db: Arc::clone(deps.billing_db),
         analytics: Arc::clone(deps.analytics_client),
         settings_cache: Arc::clone(deps.reconcile_settings),
-        billing_retention: Arc::clone(deps.billing_retention),
         audit: deps.audit.clone(),
         ssrf: deps.recon_ssrf,
         webhook_client: recon_webhook_client,
@@ -932,7 +906,6 @@ fn spawn_billing_background_jobs(deps: BillingBackgroundJobsDeps<'_>) -> Result<
         Arc::clone(deps.billing_db),
         Arc::clone(deps.platform_db),
         Arc::clone(deps.analytics_client),
-        Arc::clone(deps.billing_retention),
     );
     Ok(())
 }

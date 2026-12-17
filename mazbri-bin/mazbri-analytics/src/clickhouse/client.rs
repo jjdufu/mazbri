@@ -43,6 +43,7 @@ pub struct ClickHouseClient {
     pub(super) inner: Client,
     pub query_timeout_secs: u64,
     pub request_logs_ttl_days: u32,
+    pub billing_charges_ttl_days: u32,
     pub(super) caches: Arc<ClickHouseCaches>,
 }
 
@@ -51,6 +52,7 @@ impl std::fmt::Debug for ClickHouseClient {
         f.debug_struct("ClickHouseClient")
             .field("query_timeout_secs", &self.query_timeout_secs)
             .field("request_logs_ttl_days", &self.request_logs_ttl_days)
+            .field("billing_charges_ttl_days", &self.billing_charges_ttl_days)
             .finish_non_exhaustive()
     }
 }
@@ -102,6 +104,7 @@ impl ClickHouseClient {
             inner: client,
             query_timeout_secs: timeout_secs,
             request_logs_ttl_days: config.request_logs_ttl_days.max(1),
+            billing_charges_ttl_days: config.billing_charges_ttl_days.max(1),
             caches: Arc::new(ClickHouseCaches::new()),
         })
     }
@@ -504,6 +507,7 @@ mod tests {
             password: None,
             timeout_secs: 5,
             request_logs_ttl_days: 7,
+            billing_charges_ttl_days: 7,
         })
         .expect("client");
 

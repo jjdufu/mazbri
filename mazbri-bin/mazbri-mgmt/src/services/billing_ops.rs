@@ -18,7 +18,7 @@ use std::time::{Duration as StdDuration, Instant};
 use tracing::error;
 
 #[must_use]
-const fn usage_records_cache_ttl(range: OpsRange) -> StdDuration {
+const fn billing_funnel_cache_ttl(range: OpsRange) -> StdDuration {
     match range {
         OpsRange::M1 | OpsRange::M5 => StdDuration::from_secs(5),
         OpsRange::M15 | OpsRange::M30 | OpsRange::H1 => StdDuration::from_secs(10),
@@ -27,26 +27,43 @@ const fn usage_records_cache_ttl(range: OpsRange) -> StdDuration {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CachedFunnelSnapshot {
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    counts: repo::FunnelCounts,
+}
+
 struct UsageFunnelExpiry;
 
-impl Expiry<(OpsRange, i32), repo::FunnelCounts> for UsageFunnelExpiry {
+impl Expiry<OpsRange, CachedFunnelSnapshot> for UsageFunnelExpiry {
     fn expire_after_create(
         &self,
-        key: &(OpsRange, i32),
-        _value: &repo::FunnelCounts,
+        key: &OpsRange,
+        _value: &CachedFunnelSnapshot,
         _created_at: Instant,
     ) -> Option<StdDuration> {
-        Some(usage_records_cache_ttl(key.0))
+        Some(billing_funnel_cache_ttl(*key))
     }
 }
 
-static USAGE_FUNNEL_CACHE: LazyLock<Cache<(OpsRange, i32), repo::FunnelCounts>> =
-    LazyLock::new(|| {
-        Cache::builder()
-            .max_capacity(32)
-            .expire_after(UsageFunnelExpiry)
-            .build()
-    });
+static USAGE_FUNNEL_CACHE: LazyLock<Cache<OpsRange, CachedFunnelSnapshot>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(32)
+        .expire_after(UsageFunnelExpiry)
+        .build()
+});
+
+/// 将漏斗起点对齐至整分钟（`<= 24h`）或整小时（`3d–30d`），确保汇总桶与响应窗口严格一致。
+#[must_use]
+pub fn aligned_funnel_start(range: OpsRange, end: DateTime<Utc>) -> DateTime<Utc> {
+    let raw = range.since(end);
+    if range.seconds() <= 86_400 {
+        mazbri_billing::rollup::floor_utc_minute(raw)
+    } else {
+        mazbri_billing::rollup::floor_utc_hour(raw)
+    }
+}
 
 impl OpsRange {
     #[must_use]
@@ -126,8 +143,6 @@ pub struct BillingFunnelPg {
     pub mode: &'static str,
     pub outbox_by_status: Vec<repo::StatusCount>,
     pub charge_failures: i64,
-    /// 长窗首段不足 1 小时残差早于 `usage_records` 保留下界时置为 `true`（仅影响首小时残差，主体由 rollup 承接）。
-    pub residual_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -218,17 +233,27 @@ pub fn funnel_stages(
 
 /// # Errors
 ///
-/// 数据库查询失败或回退路径早于保留期下界时返回 [`BillingError`]。
+/// 数据库查询失败时返回 [`BillingError`]。
 pub async fn billing_funnel_pg(
     pool: &PgPool,
     range: OpsRange,
-    retention_days: i32,
 ) -> Result<BillingFunnelPg, BillingError> {
-    let end = Utc::now();
-    let start = range.since(end);
     let is_short_medium = range.seconds() <= 86_400;
-    let retention_days = retention_days.max(1);
-    let (outbox, failures, funnel_counts, unrecorded_outbox) = tokio::try_join!(
+    let snapshot = Box::pin(USAGE_FUNNEL_CACHE.try_get_with(range, async {
+        let end = Utc::now();
+        let start = aligned_funnel_start(range, end);
+        let counts =
+            Box::pin(repo::funnel_usage_and_ledger_counts(pool, is_short_medium, start, end))
+                .await
+                .map_err(db_err("usage_funnel"))?;
+        Ok::<CachedFunnelSnapshot, BillingError>(CachedFunnelSnapshot { start, end, counts })
+    }))
+    .await
+    .map_err(|_| BillingError::Database)?;
+
+    let start = snapshot.start;
+    let end = snapshot.end;
+    let (outbox, failures, unrecorded_outbox) = tokio::try_join!(
         async {
             repo::outbox_by_status(pool, start)
                 .await
@@ -240,40 +265,18 @@ pub async fn billing_funnel_pg(
                 .map_err(db_err("charge_failures"))
         },
         async {
-            Box::pin(
-                USAGE_FUNNEL_CACHE.try_get_with((range, retention_days), async {
-                    Box::pin(repo::funnel_usage_and_ledger_counts(
-                        pool,
-                        is_short_medium,
-                        start,
-                        end,
-                        retention_days,
-                    ))
-                    .await
-                    .map_err(|e| match e {
-                        repo::FunnelQueryError::RetentionExceeded(msg) => {
-                            BillingError::Validation(msg)
-                        }
-                        repo::FunnelQueryError::Database(err) => db_err("usage_funnel")(err),
-                    })
-                }),
-            )
-            .await
-            .map_err(|arc_err| match arc_err.as_ref() {
-                BillingError::Validation(msg) => BillingError::Validation(msg.clone()),
-                _ => BillingError::Database,
-            })
-        },
-        async {
             repo::unrecorded_inflight_outbox_count(pool, start)
                 .await
                 .map_err(db_err("usage_outbox_dedup"))
         },
     )?;
-    let outbox_total = funnel_counts.usage_count.saturating_add(unrecorded_outbox);
+    let outbox_total = snapshot
+        .counts
+        .usage_count
+        .saturating_add(unrecorded_outbox);
     let stages = funnel_stages(
         outbox_total,
-        funnel_counts.ledger_count,
+        snapshot.counts.ledger_count,
         failed_statuses(&outbox),
         failures,
     );
@@ -289,7 +292,6 @@ pub async fn billing_funnel_pg(
         mode,
         outbox_by_status: outbox,
         charge_failures: failures,
-        residual_unavailable: funnel_counts.residual_unavailable,
     })
 }
 
@@ -466,59 +468,78 @@ mod tests {
     }
 
     #[test]
-    fn usage_records_cache_ttl_tiers_and_dedup_sql_match_contract() {
+    fn billing_funnel_cache_ttl_tiers_alignment_and_dedup_sql_match_contract() {
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::M1),
+            billing_funnel_cache_ttl(OpsRange::M1),
             StdDuration::from_secs(5)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::M5),
+            billing_funnel_cache_ttl(OpsRange::M5),
             StdDuration::from_secs(5)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::M15),
+            billing_funnel_cache_ttl(OpsRange::M15),
             StdDuration::from_secs(10)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::M30),
+            billing_funnel_cache_ttl(OpsRange::M30),
             StdDuration::from_secs(10)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::H3),
+            billing_funnel_cache_ttl(OpsRange::H3),
             StdDuration::from_secs(30)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::H12),
+            billing_funnel_cache_ttl(OpsRange::H12),
             StdDuration::from_secs(30)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::D3),
+            billing_funnel_cache_ttl(OpsRange::D3),
             StdDuration::from_secs(120)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::D15),
+            billing_funnel_cache_ttl(OpsRange::D15),
             StdDuration::from_secs(120)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::H1),
+            billing_funnel_cache_ttl(OpsRange::H1),
             StdDuration::from_secs(10)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::H6),
+            billing_funnel_cache_ttl(OpsRange::H6),
             StdDuration::from_secs(30)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::H24),
+            billing_funnel_cache_ttl(OpsRange::H24),
             StdDuration::from_secs(30)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::D7),
+            billing_funnel_cache_ttl(OpsRange::D7),
             StdDuration::from_secs(120)
         );
         assert_eq!(
-            usage_records_cache_ttl(OpsRange::D30),
+            billing_funnel_cache_ttl(OpsRange::D30),
             StdDuration::from_secs(120)
         );
+
+        let end = DateTime::parse_from_rfc3339("2026-12-16T10:23:45.678Z")
+            .expect("end")
+            .with_timezone(&Utc);
+        assert_eq!(
+            aligned_funnel_start(OpsRange::M1, end).to_rfc3339(),
+            "2026-12-16T10:22:00+00:00"
+        );
+        assert_eq!(
+            aligned_funnel_start(OpsRange::M5, end).to_rfc3339(),
+            "2026-12-16T10:18:00+00:00"
+        );
+        assert_eq!(
+            aligned_funnel_start(OpsRange::D7, end).to_rfc3339(),
+            "2026-12-09T10:00:00+00:00"
+        );
+
+        assert!(repo::UNRECORDED_INFLIGHT_OUTBOX_SQL.contains("FROM billing_event_dedup r"));
+        assert!(!repo::UNRECORDED_INFLIGHT_OUTBOX_SQL.contains("usage_records"));
         assert!(repo::UNRECORDED_INFLIGHT_OUTBOX_SQL.contains("INTERVAL '72 hours'"));
         assert!(repo::UNRECORDED_INFLIGHT_OUTBOX_SQL.contains("r.event_id = o.event_id"));
     }

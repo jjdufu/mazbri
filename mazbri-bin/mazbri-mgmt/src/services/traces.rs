@@ -1,10 +1,14 @@
-//! Trace 页面：analytics trace 接口转发，以及按 `request_id` 关联计费流水（`usage_outbox` → `usage_records`）。
-use crate::analytics_client::AnalyticsHttpClient;
+//! Trace 页面：analytics trace 接口转发，以及按 `request_id` 关联计费流水（CH `billing_charges` + PG `usage_outbox` / `billing_event_dedup`）。
+use crate::analytics_client::{
+    AnalyticsBillingChargeFallbackRequest, AnalyticsBillingChargeRecord, AnalyticsHttpClient,
+};
 use crate::response::ApiResponse;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// 单次计费流水查询最多关联的请求数。
@@ -159,8 +163,8 @@ pub struct TraceBillingParams {
     pub end: Option<i64>,
 }
 
-/// 一条请求的计费流水（outbox 事件与落账记录）。
-#[derive(Debug, Serialize, sqlx::FromRow)]
+/// 一条请求的计费流水（CH `billing_charges` / PG `billing_event_dedup` 实扣凭证与 `usage_outbox` 状态）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TraceBillingRow {
     pub request_id: String,
     pub event_id: Uuid,
@@ -168,15 +172,14 @@ pub struct TraceBillingRow {
     pub retry_count: i32,
     pub error_message: Option<String>,
     pub trace_parent: Option<String>,
-    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub processed_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub usage_record_id: Option<i64>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub processed_at: Option<DateTime<Utc>>,
     pub product_id: Option<String>,
     pub billable_units: Option<i64>,
     pub billable_amount: Option<String>,
     pub charge_status: Option<String>,
-    pub charged_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub recorded_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub charged_at: Option<DateTime<Utc>>,
+    pub recorded_at: Option<DateTime<Utc>>,
 }
 
 fn parse_request_ids(raw: &str) -> Result<Vec<String>, String> {
@@ -247,124 +250,245 @@ fn resolve_billing_window(
     Ok((start_dt, end_dt))
 }
 
-const TRACE_BILLING_SQL_WITH_TENANTS: &str = "SELECT * FROM ( \
-    SELECT COALESCE(r.request_id, o.request_id) AS request_id, \
-           COALESCE(r.event_id, o.event_id) AS event_id, \
-           COALESCE(o.status::text, 'processed') AS outbox_status, \
-           COALESCE(o.retry_count, 0) AS retry_count, \
-           o.error_message, o.trace_parent, \
-           COALESCE(o.created_at, r.recorded_at) AS created_at, \
-           COALESCE(o.processed_at, r.recorded_at) AS processed_at, \
-           r.id AS usage_record_id, COALESCE(r.product_id, o.product_id) AS product_id, \
-           r.billable_units, r.billable_amount::text AS billable_amount, \
-           r.charge_status, r.charged_at, r.recorded_at \
-    FROM usage_records r \
-    LEFT JOIN usage_outbox o ON o.event_id = r.event_id \
-    WHERE r.tenant_id = ANY($4) \
-      AND r.recorded_at >= $2 AND r.recorded_at <= $3 \
-      AND r.request_id = ANY($1) \
-    UNION ALL \
-    SELECT o.request_id, o.event_id, o.status::text AS outbox_status, \
-           o.retry_count, o.error_message, o.trace_parent, \
-           o.created_at, o.processed_at, \
-           NULL::bigint AS usage_record_id, o.product_id, \
-           o.billable_units, o.billable_amount::text AS billable_amount, \
-           NULL::varchar AS charge_status, NULL::timestamptz AS charged_at, \
-           NULL::timestamptz AS recorded_at \
-    FROM usage_outbox o \
-    WHERE o.request_id = ANY($1) \
-      AND NOT EXISTS ( \
-          SELECT 1 FROM usage_records r \
-          WHERE r.recorded_at >= $2 - INTERVAL '24 hours' \
-            AND r.recorded_at <= $3 + INTERVAL '24 hours' \
-            AND r.event_id = o.event_id \
-      ) \
- ) combined ORDER BY created_at";
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct OutboxBillingRow {
+    request_id: String,
+    event_id: Uuid,
+    outbox_status: String,
+    retry_count: i32,
+    error_message: Option<String>,
+    trace_parent: Option<String>,
+    created_at: Option<DateTime<Utc>>,
+    processed_at: Option<DateTime<Utc>>,
+    product_id: Option<String>,
+    billable_units: Option<i64>,
+    billable_amount: Option<String>,
+}
 
-const TRACE_BILLING_SQL_WITHOUT_TENANTS: &str = "SELECT * FROM ( \
-    SELECT COALESCE(r.request_id, o.request_id) AS request_id, \
-           COALESCE(r.event_id, o.event_id) AS event_id, \
-           COALESCE(o.status::text, 'processed') AS outbox_status, \
-           COALESCE(o.retry_count, 0) AS retry_count, \
-           o.error_message, o.trace_parent, \
-           COALESCE(o.created_at, r.recorded_at) AS created_at, \
-           COALESCE(o.processed_at, r.recorded_at) AS processed_at, \
-           r.id AS usage_record_id, COALESCE(r.product_id, o.product_id) AS product_id, \
-           r.billable_units, r.billable_amount::text AS billable_amount, \
-           r.charge_status, r.charged_at, r.recorded_at \
-    FROM usage_records r \
-    LEFT JOIN usage_outbox o ON o.event_id = r.event_id \
-    WHERE r.recorded_at >= $2 AND r.recorded_at <= $3 \
-      AND r.request_id = ANY($1) \
-    UNION ALL \
-    SELECT o.request_id, o.event_id, o.status::text AS outbox_status, \
-           o.retry_count, o.error_message, o.trace_parent, \
-           o.created_at, o.processed_at, \
-           NULL::bigint AS usage_record_id, o.product_id, \
-           o.billable_units, o.billable_amount::text AS billable_amount, \
-           NULL::varchar AS charge_status, NULL::timestamptz AS charged_at, \
-           NULL::timestamptz AS recorded_at \
-    FROM usage_outbox o \
-    WHERE o.request_id = ANY($1) \
-      AND NOT EXISTS ( \
-          SELECT 1 FROM usage_records r \
-          WHERE r.recorded_at >= $2 - INTERVAL '24 hours' \
-            AND r.recorded_at <= $3 + INTERVAL '24 hours' \
-            AND r.event_id = o.event_id \
-      ) \
- ) combined ORDER BY created_at";
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct DedupBillingRow {
+    event_id: Uuid,
+    recorded_at: DateTime<Utc>,
+    billable_amount: String,
+}
 
-const fn build_trace_billing_sql(has_tenant_ids: bool) -> &'static str {
-    if has_tenant_ids {
-        TRACE_BILLING_SQL_WITH_TENANTS
+const OUTBOX_BY_REQUEST_IDS_SQL: &str = "SELECT \
+    o.request_id, o.event_id, o.status::text AS outbox_status, \
+    o.retry_count, o.error_message, o.trace_parent, \
+    o.created_at, o.processed_at, o.product_id, \
+    o.billable_units, o.billable_amount::text AS billable_amount \
+ FROM usage_outbox o \
+ WHERE o.request_id = ANY($1)";
+
+const OUTBOX_BY_REQUEST_IDS_WITH_TENANTS_SQL: &str = "SELECT \
+    o.request_id, o.event_id, o.status::text AS outbox_status, \
+    o.retry_count, o.error_message, o.trace_parent, \
+    o.created_at, o.processed_at, o.product_id, \
+    o.billable_units, o.billable_amount::text AS billable_amount \
+ FROM usage_outbox o \
+ WHERE o.request_id = ANY($1) AND o.tenant_id = ANY($2)";
+
+const DEDUP_POINT_LOOKUP_SQL: &str = "SELECT \
+    event_id, recorded_at, billable_amount::text AS billable_amount \
+ FROM billing_event_dedup \
+ WHERE recorded_at >= $2 AND recorded_at <= $3 \
+   AND event_id = ANY($1)";
+
+const DEDUP_POINT_LOOKUP_WITH_TENANTS_SQL: &str = "SELECT \
+    event_id, recorded_at, billable_amount::text AS billable_amount \
+ FROM billing_event_dedup \
+ WHERE recorded_at >= $2 AND recorded_at <= $3 \
+   AND event_id = ANY($1) \
+   AND tenant_id = ANY($4)";
+
+fn non_empty_opt(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
     } else {
-        TRACE_BILLING_SQL_WITHOUT_TENANTS
+        Some(trimmed.to_string())
     }
 }
 
-/// 当所有 `request_ids` 均为 `UUIDv7` 且时间戳落在 `[win_start, win_end]` 内时，
-/// 将未指定 `tenant_ids` 的 `usage_records` 扫描边界收紧至 `[min_v7 - 60s, max_v7 + 120s]`。
-fn tighten_window_from_uuidv7(
-    ids: &[String],
-    win_start: chrono::DateTime<chrono::Utc>,
-    win_end: chrono::DateTime<chrono::Utc>,
-) -> (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) {
-    if ids.is_empty() {
-        return (win_start, win_end);
+type DedupLookupKeys = (Vec<Uuid>, Option<(DateTime<Utc>, DateTime<Utc>)>);
+
+fn build_dedup_trace_row(
+    dedup: DedupBillingRow,
+    outbox: Option<&OutboxBillingRow>,
+    fallback: Option<&AnalyticsBillingChargeFallbackRequest>,
+) -> TraceBillingRow {
+    let request_id = outbox
+        .map(|o| o.request_id.clone())
+        .or_else(|| fallback.map(|f| f.request_id.clone()))
+        .unwrap_or_default();
+    let product_id = outbox
+        .and_then(|o| o.product_id.clone())
+        .or_else(|| fallback.and_then(|f| non_empty_opt(&f.product_id)));
+    let billable_units = outbox.and_then(|o| o.billable_units).or(Some(1));
+    TraceBillingRow {
+        request_id,
+        event_id: dedup.event_id,
+        outbox_status: outbox
+            .map_or_else(|| "processed".to_string(), |o| o.outbox_status.clone()),
+        retry_count: outbox.map_or(0, |o| o.retry_count),
+        error_message: outbox.and_then(|o| o.error_message.clone()),
+        trace_parent: outbox.and_then(|o| o.trace_parent.clone()),
+        created_at: outbox
+            .and_then(|o| o.created_at)
+            .or(Some(dedup.recorded_at)),
+        processed_at: outbox
+            .and_then(|o| o.processed_at)
+            .or(Some(dedup.recorded_at)),
+        product_id,
+        billable_units,
+        billable_amount: Some(dedup.billable_amount),
+        charge_status: Some("charged".to_string()),
+        charged_at: outbox
+            .and_then(|o| o.processed_at)
+            .or(Some(dedup.recorded_at)),
+        recorded_at: Some(dedup.recorded_at),
     }
-    let mut min_v7: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut max_v7: Option<chrono::DateTime<chrono::Utc>> = None;
-    for raw in ids {
-        let Ok(u) = uuid::Uuid::parse_str(raw) else {
-            return (win_start, win_end);
-        };
-        let Some(ts) = u.get_timestamp() else {
-            return (win_start, win_end);
-        };
-        let (secs, nanos) = ts.to_unix();
-        let Ok(secs_i64) = i64::try_from(secs) else {
-            return (win_start, win_end);
-        };
-        let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs_i64, nanos) else {
-            return (win_start, win_end);
-        };
-        if dt < win_start || dt > win_end {
-            return (win_start, win_end);
-        }
-        min_v7 = Some(min_v7.map_or(dt, |cur| cur.min(dt)));
-        max_v7 = Some(max_v7.map_or(dt, |cur| cur.max(dt)));
-    }
-    if let (Some(min_dt), Some(max_dt)) = (min_v7, max_v7) {
-        let tight_start = win_start.max(min_dt - chrono::Duration::seconds(60));
-        let tight_end = win_end.min(max_dt + chrono::Duration::seconds(120));
-        if tight_start < tight_end {
-            return (tight_start, tight_end);
-        }
-    }
-    (win_start, win_end)
 }
 
-pub async fn billing(pool: &PgPool, params: &TraceBillingParams) -> axum::response::Response {
+fn merge_trace_billing_rows(
+    ch_charges: Vec<AnalyticsBillingChargeRecord>,
+    fallback_requests: &[AnalyticsBillingChargeFallbackRequest],
+    outbox_rows: Vec<OutboxBillingRow>,
+    dedup_rows: Vec<DedupBillingRow>,
+) -> Vec<TraceBillingRow> {
+    let mut outbox_by_event: HashMap<Uuid, OutboxBillingRow> = outbox_rows
+        .into_iter()
+        .map(|row| (row.event_id, row))
+        .collect();
+    let fallback_by_event: HashMap<Uuid, &AnalyticsBillingChargeFallbackRequest> = fallback_requests
+        .iter()
+        .filter_map(|req| Uuid::parse_str(req.event_id.trim()).ok().map(|id| (id, req)))
+        .collect();
+
+    let mut rows = Vec::new();
+    let mut seen_events: HashSet<Uuid> = HashSet::new();
+
+    for charge in ch_charges {
+        let Ok(event_id) = Uuid::parse_str(charge.event_id.trim()) else {
+            continue;
+        };
+        if !seen_events.insert(event_id) {
+            continue;
+        }
+        let outbox = outbox_by_event.remove(&event_id);
+        let recorded_at = DateTime::<Utc>::from_timestamp_millis(charge.recorded_at_ms);
+        let charged_at = DateTime::<Utc>::from_timestamp_millis(charge.charged_at_ms);
+        let request_id = non_empty_opt(&charge.request_id)
+            .or_else(|| outbox.as_ref().map(|o| o.request_id.clone()))
+            .unwrap_or_default();
+        let product_id = non_empty_opt(&charge.product_id)
+            .or_else(|| outbox.as_ref().and_then(|o| o.product_id.clone()));
+        rows.push(TraceBillingRow {
+            request_id,
+            event_id,
+            outbox_status: outbox
+                .as_ref()
+                .map_or_else(|| "processed".to_string(), |o| o.outbox_status.clone()),
+            retry_count: outbox.as_ref().map_or(0, |o| o.retry_count),
+            error_message: outbox.as_ref().and_then(|o| o.error_message.clone()),
+            trace_parent: outbox.as_ref().and_then(|o| o.trace_parent.clone()),
+            created_at: outbox.as_ref().and_then(|o| o.created_at).or(recorded_at),
+            processed_at: outbox
+                .as_ref()
+                .and_then(|o| o.processed_at)
+                .or(charged_at)
+                .or(recorded_at),
+            product_id,
+            billable_units: Some(charge.billable_units),
+            billable_amount: Some(charge.billable_amount),
+            charge_status: Some("charged".to_string()),
+            charged_at,
+            recorded_at,
+        });
+    }
+
+    for dedup in dedup_rows {
+        if !seen_events.insert(dedup.event_id) {
+            continue;
+        }
+        let outbox = outbox_by_event.remove(&dedup.event_id);
+        let fallback = fallback_by_event.get(&dedup.event_id).copied();
+        rows.push(build_dedup_trace_row(dedup, outbox.as_ref(), fallback));
+    }
+
+    for outbox in outbox_by_event.into_values() {
+        rows.push(TraceBillingRow {
+            request_id: outbox.request_id,
+            event_id: outbox.event_id,
+            outbox_status: outbox.outbox_status,
+            retry_count: outbox.retry_count,
+            error_message: outbox.error_message,
+            trace_parent: outbox.trace_parent,
+            created_at: outbox.created_at,
+            processed_at: outbox.processed_at,
+            product_id: outbox.product_id,
+            billable_units: outbox.billable_units,
+            billable_amount: outbox.billable_amount,
+            charge_status: None,
+            charged_at: None,
+            recorded_at: None,
+        });
+    }
+
+    rows.sort_by_key(|r| r.created_at);
+    rows
+}
+
+fn collect_dedup_lookup_keys(
+    ch_charges: &[AnalyticsBillingChargeRecord],
+    fallback_requests: &[AnalyticsBillingChargeFallbackRequest],
+    outbox_rows: &[OutboxBillingRow],
+) -> DedupLookupKeys {
+    let ch_events: HashSet<Uuid> = ch_charges
+        .iter()
+        .filter_map(|c| Uuid::parse_str(c.event_id.trim()).ok())
+        .collect();
+    let outbox_events: HashSet<Uuid> = outbox_rows.iter().map(|o| o.event_id).collect();
+
+    let mut event_ids = Vec::new();
+    let mut seen = HashSet::new();
+    let mut min_ts: Option<DateTime<Utc>> = None;
+    let mut max_ts: Option<DateTime<Utc>> = None;
+
+    let mut consider = |event_id: Uuid| {
+        if ch_events.contains(&event_id) || !seen.insert(event_id) {
+            return;
+        }
+        let Some(recorded_at) = mazbri_billing::deterministic_recorded_at(event_id) else {
+            return;
+        };
+        event_ids.push(event_id);
+        min_ts = Some(min_ts.map_or(recorded_at, |cur| cur.min(recorded_at)));
+        max_ts = Some(max_ts.map_or(recorded_at, |cur| cur.max(recorded_at)));
+    };
+
+    for req in fallback_requests {
+        if let Ok(event_id) = Uuid::parse_str(req.event_id.trim())
+            && !outbox_events.contains(&event_id)
+        {
+            consider(event_id);
+        }
+    }
+    for outbox in outbox_rows {
+        if outbox.outbox_status == "processed" {
+            consider(outbox.event_id);
+        }
+    }
+
+    let bounds = min_ts.zip(max_ts);
+    (event_ids, bounds)
+}
+
+pub async fn billing(
+    analytics_client: &AnalyticsHttpClient,
+    pool: &PgPool,
+    params: &TraceBillingParams,
+) -> axum::response::Response {
     let ids = match parse_request_ids(&params.request_ids) {
         Ok(ids) => ids,
         Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e),
@@ -378,30 +502,82 @@ pub async fn billing(pool: &PgPool, params: &TraceBillingParams) -> axum::respon
             Ok(window) => window,
             Err(e) => return ApiResponse::err(StatusCode::BAD_REQUEST, e),
         };
-    let rows = if tenant_ids.is_empty() {
-        let (q_start, q_end) = tighten_window_from_uuidv7(&ids, win_start, win_end);
-        sqlx::query_as::<_, TraceBillingRow>(build_trace_billing_sql(false))
+
+    let ch_tenant_filter = if tenant_ids.is_empty() {
+        None
+    } else {
+        Some(tenant_ids.as_slice())
+    };
+    let ch_resp = match analytics_client
+        .billing_charges_by_request_ids(
+            &ids,
+            win_start.timestamp(),
+            win_end.timestamp(),
+            ch_tenant_filter,
+        )
+        .await
+    {
+        Ok(resp) => resp,
+        Err(e) => return e.into_response("trace 计费流水查询"),
+    };
+
+    let outbox_rows = if tenant_ids.is_empty() {
+        sqlx::query_as::<_, OutboxBillingRow>(OUTBOX_BY_REQUEST_IDS_SQL)
             .bind(&ids)
-            .bind(q_start)
-            .bind(q_end)
             .fetch_all(pool)
             .await
     } else {
-        sqlx::query_as::<_, TraceBillingRow>(build_trace_billing_sql(true))
+        sqlx::query_as::<_, OutboxBillingRow>(OUTBOX_BY_REQUEST_IDS_WITH_TENANTS_SQL)
             .bind(&ids)
-            .bind(win_start)
-            .bind(win_end)
             .bind(&tenant_ids)
             .fetch_all(pool)
             .await
     };
-    match rows {
-        Ok(rows) => ApiResponse::ok(rows).into_response(),
+    let outbox_rows = match outbox_rows {
+        Ok(rows) => rows,
         Err(e) => {
-            tracing::warn!("查询 trace 计费流水失败: {e}");
-            ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, "查询计费流水失败")
+            tracing::warn!("查询 trace usage_outbox 失败: {e}");
+            return ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, "查询计费流水失败");
         }
-    }
+    };
+
+    let (dedup_ids, dedup_bounds) =
+        collect_dedup_lookup_keys(&ch_resp.charges, &ch_resp.fallback_requests, &outbox_rows);
+    let dedup_rows = if let Some((min_ts, max_ts)) = dedup_bounds {
+        let query_res = if tenant_ids.is_empty() {
+            sqlx::query_as::<_, DedupBillingRow>(DEDUP_POINT_LOOKUP_SQL)
+                .bind(&dedup_ids)
+                .bind(min_ts)
+                .bind(max_ts)
+                .fetch_all(pool)
+                .await
+        } else {
+            sqlx::query_as::<_, DedupBillingRow>(DEDUP_POINT_LOOKUP_WITH_TENANTS_SQL)
+                .bind(&dedup_ids)
+                .bind(min_ts)
+                .bind(max_ts)
+                .bind(&tenant_ids)
+                .fetch_all(pool)
+                .await
+        };
+        match query_res {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!("查询 trace billing_event_dedup 失败: {e}");
+                return ApiResponse::err(StatusCode::INTERNAL_SERVER_ERROR, "查询计费流水失败");
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    let rows = merge_trace_billing_rows(
+        ch_resp.charges,
+        &ch_resp.fallback_requests,
+        outbox_rows,
+        dedup_rows,
+    );
+    ApiResponse::ok(rows).into_response()
 }
 
 #[cfg(test)]
@@ -469,12 +645,79 @@ mod tests {
         assert!(resolve_billing_window(Some(1000), Some(1000 + 7200), now).is_ok());
         assert!(resolve_billing_window(Some(1000), Some(1000 + 7201), now).is_err());
         assert!(resolve_billing_window(Some(2000), Some(1000), now).is_err());
+        assert!(DEDUP_POINT_LOOKUP_SQL.contains("FROM billing_event_dedup"));
+        assert!(DEDUP_POINT_LOOKUP_WITH_TENANTS_SQL.contains("tenant_id = ANY($4)"));
+    }
 
-        let with_tenants = build_trace_billing_sql(true);
-        assert!(with_tenants.contains("r.tenant_id = ANY($4)"));
-        assert!(with_tenants.contains("INTERVAL '24 hours'"));
-        let without_tenants = build_trace_billing_sql(false);
-        assert!(!without_tenants.contains("r.tenant_id = ANY($4)"));
-        assert!(without_tenants.contains("r.recorded_at >= $2 AND r.recorded_at <= $3"));
+    #[test]
+    fn merge_trace_billing_covers_ch_dedup_gap_and_outbox_only() {
+        let ch_event = Uuid::now_v7();
+        let dedup_event = Uuid::now_v7();
+        let outbox_only_event = Uuid::now_v7();
+        let t1 = DateTime::<Utc>::from_timestamp(1_765_891_200, 0).expect("t1");
+        let t2 = DateTime::<Utc>::from_timestamp(1_765_891_205, 0).expect("t2");
+        let t3 = DateTime::<Utc>::from_timestamp(1_765_891_210, 0).expect("t3");
+
+        let ch_charges = vec![AnalyticsBillingChargeRecord {
+            event_id: ch_event.to_string(),
+            request_id: "req-ch".to_string(),
+            tenant_id: Uuid::nil().to_string(),
+            product_id: "prod-a".to_string(),
+            billable_units: 1,
+            billable_amount: "0.020000".to_string(),
+            recorded_at_ms: t1.timestamp_millis(),
+            charged_at_ms: t1.timestamp_millis() + 50,
+        }];
+        let fallback_requests = vec![AnalyticsBillingChargeFallbackRequest {
+            request_id: "req-dedup".to_string(),
+            event_id: dedup_event.to_string(),
+            tenant_id: Uuid::nil().to_string(),
+            product_id: "prod-b".to_string(),
+            price: "0.030000".to_string(),
+            billable: 1,
+        }];
+        let outbox_rows = vec![OutboxBillingRow {
+            request_id: "req-outbox".to_string(),
+            event_id: outbox_only_event,
+            outbox_status: "failed".to_string(),
+            retry_count: 2,
+            error_message: Some("insufficient balance".to_string()),
+            trace_parent: None,
+            created_at: Some(t3),
+            processed_at: None,
+            product_id: Some("prod-c".to_string()),
+            billable_units: Some(1),
+            billable_amount: Some("0.040000".to_string()),
+        }];
+
+        let (lookup_ids, bounds) =
+            collect_dedup_lookup_keys(&ch_charges, &fallback_requests, &outbox_rows);
+        assert_eq!(lookup_ids, vec![dedup_event]);
+        assert!(bounds.is_some());
+
+        let dedup_rows = vec![DedupBillingRow {
+            event_id: dedup_event,
+            recorded_at: t2,
+            billable_amount: "0.030000".to_string(),
+        }];
+        let merged =
+            merge_trace_billing_rows(ch_charges, &fallback_requests, outbox_rows, dedup_rows);
+        assert_eq!(merged.len(), 3);
+
+        assert_eq!(merged[0].request_id, "req-ch");
+        assert_eq!(merged[0].charge_status.as_deref(), Some("charged"));
+        assert_eq!(merged[0].outbox_status, "processed");
+
+        assert_eq!(merged[1].request_id, "req-dedup");
+        assert_eq!(merged[1].charge_status.as_deref(), Some("charged"));
+        assert_eq!(merged[1].product_id.as_deref(), Some("prod-b"));
+        assert_eq!(merged[1].billable_amount.as_deref(), Some("0.030000"));
+
+        assert_eq!(merged[2].request_id, "req-outbox");
+        assert_eq!(merged[2].charge_status, None);
+        assert_eq!(merged[2].outbox_status, "failed");
+
+        let json = serde_json::to_value(&merged[0]).expect("json");
+        assert!(json.get("usage_record_id").is_none());
     }
 }

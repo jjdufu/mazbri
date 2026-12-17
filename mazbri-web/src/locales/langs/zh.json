@@ -5008,8 +5008,7 @@
       "noBacklog": "各阶段处理正常，无队列积压与失败记录",
       "asyncFunnelHint": "部分阶段存在损耗或失败，请结合下方转化明细排查",
       "ratioFromPrev": "阶段转化率",
-      "stageFailed": "失败",
-      "residualUnavailable": "不含超期残差"
+      "stageFailed": "失败"
     },
     "calls": {
       "tabs": {

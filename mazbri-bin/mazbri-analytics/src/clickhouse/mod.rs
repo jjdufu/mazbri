@@ -1,3 +1,4 @@
+pub mod billing_charges;
 mod client;
 pub(crate) use client::record_query_span;
 mod executor;

@@ -99,6 +99,30 @@ pub static BILLING_CHARGE_BATCH_ITEMS: LazyLock<CounterVec> = LazyLock::new(|| {
         &["result"],
     )
 });
+/// 已发布至 Redpanda `mazbri-billing-charges` 的实扣凭证总数（`source`: `direct` | `heal`）。
+pub static BILLING_CHARGE_PUBLISH_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
+    MetricsBuilder::new().counter(
+        "billing_charge_publish_total",
+        "Billing charge receipts published to Redpanda by source",
+        &["source"],
+    )
+});
+/// 实扣凭证发布失败总数（`reason`: `queue_full` | `lsn_query` | `produce` | `connect` | `closed` | `wal_timeout`）。
+pub static BILLING_CHARGE_PUBLISH_FAILED_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
+    MetricsBuilder::new().counter(
+        "billing_charge_publish_failed_total",
+        "Billing charge receipt publish failures by reason",
+        &["reason"],
+    )
+});
+/// 扣费事务去重窗守卫拒绝总数（`reason`: `invalid_event_id` | `dedup_window_expired`）。
+pub static BILLING_DEDUP_GUARD_REJECTED_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
+    MetricsBuilder::new().counter(
+        "billing_dedup_guard_rejected_total",
+        "Billing events rejected by the dedup retention window / UUIDv7 transaction guard",
+        &["reason"],
+    )
+});
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -118,6 +142,15 @@ pub fn register_billing_metrics() -> Result<(), PrometheusError> {
     register_collector_once(&REGISTRY, Box::new(BILLING_CHARGE_LAG_SECONDS.clone()))?;
     register_collector_once(&REGISTRY, Box::new(BILLING_CHARGE_BATCH_TOTAL.clone()))?;
     register_collector_once(&REGISTRY, Box::new(BILLING_CHARGE_BATCH_ITEMS.clone()))?;
+    register_collector_once(&REGISTRY, Box::new(BILLING_CHARGE_PUBLISH_TOTAL.clone()))?;
+    register_collector_once(
+        &REGISTRY,
+        Box::new(BILLING_CHARGE_PUBLISH_FAILED_TOTAL.clone()),
+    )?;
+    register_collector_once(
+        &REGISTRY,
+        Box::new(BILLING_DEDUP_GUARD_REJECTED_TOTAL.clone()),
+    )?;
     Ok(())
 }
 /// 扣费失败原因（有限枚举，直接作为 Prom 标签）。
@@ -258,29 +291,5 @@ pub fn decimal_to_histogram_f64(amount: Decimal) -> f64 {
         f64::MIN
     } else {
         f64::MAX
-    }
-}
-
-/// Display / report percentage from Decimal math; never silent-zero a non-zero ratio.
-pub fn decimal_ratio_to_percentage_f64(part: Decimal, whole: Decimal) -> f64 {
-    if whole <= Decimal::ZERO {
-        return 0.0;
-    }
-    let pct = part / whole * Decimal::from(100);
-    if let Some(value) = pct.to_f64() {
-        return value;
-    }
-    // Ratio should almost always fit; fall back via separate conversions without zeroing.
-    match (part.to_f64(), whole.to_f64()) {
-        (Some(p), Some(w)) if w != 0.0 => p / w * 100.0,
-        _ => {
-            warn!(%part, %whole, "usage breakdown percentage cannot convert to f64");
-            if part >= whole {
-                100.0
-            } else {
-                // Last resort for display-only; ledger amounts remain Decimal elsewhere.
-                f64::MAX
-            }
-        }
     }
 }

@@ -88,7 +88,6 @@ pub async fn list_bills(
         .into_response());
     }
     debug!("Listing bills (by {})", claims.sub);
-    let retention_days = state.billing_retention.get().await;
     let result = svc::list_bills(
         &state.db,
         svc::ListBillsParams {
@@ -99,7 +98,6 @@ pub async fn list_bills(
             filters_json: query.filters,
             page: query.page,
             page_size: query.page_size,
-            usage_records_retention_days: retention_days,
         },
     )
     .await?;
@@ -121,8 +119,7 @@ pub async fn get_bill(
         .into_response());
     }
     debug!("Fetching bill {} (by {})", id, claims.sub);
-    let retention_days = state.billing_retention.get().await;
-    let result = svc::get_bill(&state.db, &state.billing_db, id, retention_days).await?;
+    let result = svc::get_bill(&state.db, &state.billing_db, id).await?;
     Ok(ApiResponse::ok(result).into_response())
 }
 #[derive(Debug, Deserialize)]
@@ -161,15 +158,7 @@ pub async fn update_bill_status(
     };
     let client_ip = extract_client_ip(&headers, Some(addr));
     let status = payload.status.clone();
-    let retention_days = state.billing_retention.get().await;
-    let result = svc::update_bill_status(
-        &state.db,
-        &state.billing_db,
-        id,
-        &payload.status,
-        retention_days,
-    )
-    .await?;
+    let result = svc::update_bill_status(&state.db, &state.billing_db, id, &payload.status).await?;
     state.audit.log(create_audit_log(
         operator_id,
         AuditAction::BillStatusUpdate,
@@ -273,18 +262,8 @@ async fn generate_customer_bill(
         Ok(id) => id,
         Err(error) => return Ok(Err(error.into_response())),
     };
-    let retention_days = state.billing_retention.get().await;
     let bill_id =
         svc::generate_bill(&state.billing_service, tenant_id, period_start, period_end).await?;
-    svc::snapshot_customer_bill_items_with_retention(
-        &state.billing_db,
-        bill_id,
-        tenant_id,
-        period_start,
-        period_end,
-        retention_days,
-    )
-    .await?;
     Ok(Ok((
         bill_id,
         serde_json::json!({
@@ -325,7 +304,6 @@ async fn generate_upstream_bill(
         Ok(parsed) => parsed,
         Err(message) => return Ok(Err(bad_request(message))),
     };
-    let retention_days = state.billing_retention.get().await;
     let bill_id = svc::generate_upstream_bill(
         &state.billing_db,
         &state.db,
@@ -333,7 +311,6 @@ async fn generate_upstream_bill(
         period_start,
         period_end,
         Some(scope),
-        retention_days,
     )
     .await?;
     Ok(Ok((
@@ -523,11 +500,9 @@ pub async fn run_reconciliation_audit(
         .unwrap_or(recon_cfg.default_scope_id.as_str())
         .to_string();
     let threshold = loss_ratio_threshold_decimal(recon_cfg.loss_ratio_threshold);
-    let retention_days = state.billing_retention.get().await;
     let options = svc::ReconciliationAuditOptions {
         loss_ratio_threshold: threshold,
         include_amount_recon: recon_cfg.sources.include_amount_recon,
-        usage_records_retention_days: retention_days,
     };
 
     let result = svc::execute_reconciliation_audit(
@@ -1026,7 +1001,6 @@ pub async fn generate_bill_async(
             return Ok(gate_response);
         }
 
-        let retention_days = state.billing_retention.get().await;
         let summary = svc::execute_upstream_billing_job(
             &state.billing_db,
             &state.db,
@@ -1034,7 +1008,6 @@ pub async fn generate_bill_async(
             period_start,
             period_end,
             scope,
-            retention_days,
         )
         .await?;
 

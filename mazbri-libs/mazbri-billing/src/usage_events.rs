@@ -10,7 +10,7 @@
 //!   commit, so redelivery is possible but duplicates are absorbed by the `event_id` key).
 //!
 //! rskafka has no idempotent producer / consumer groups: idempotency is provided by the
-//! `event_id` unique key (outbox) and `usage_record_id` unique key (charge queue), and offsets
+//! `event_id` unique key (outbox and `billing_event_dedup`), and offsets
 //! live in Postgres. A per-partition advisory lock keeps one consumer per partition; all of an
 //! instance's partition locks are held on ONE dedicated session ([`PartitionLocks`]), which
 //! re-tries/renews them every few seconds, and every batch commit is fenced against
@@ -19,11 +19,13 @@
 //! Partitioning: the record key is the `event_id` (random UUID), so events spread evenly
 //! over all partitions even for a single tenant. Per-tenant ordering is not needed: the
 //! outbox/charge pipeline is idempotent per event and serializes balance updates itself.
+use crate::charge_publisher::BillingChargePublisher;
 use crate::metrics::{attach_chunked_direct_charge_links, record_charge_lag_for_event};
 use crate::repository::transactions::{
-    DirectChargeBatchOutcome, DirectChargeFallback, DirectChargeItem,
+    DirectChargeBatchOutcome, DirectChargeFallback, DirectChargeItem, DirectChargeRejected,
     direct_charge_tenant_groups_in_tx,
 };
+use crate::rollup::DEFAULT_DEDUP_RETENTION_DAYS;
 use crate::service::UsageOutboxEvent;
 use chrono::Utc;
 use mazbri_core::num::SaturatingFrom;
@@ -393,6 +395,8 @@ async fn flush_partition(
 pub struct UsageEventConsumer {
     cfg: UsageEventsConfig,
     db: PgPool,
+    dedup_retention_days: i32,
+    charge_publisher: Option<BillingChargePublisher>,
 }
 
 const LOAD_OFFSET_SQL: &str =
@@ -404,7 +408,24 @@ const STORE_OFFSET_SQL: &str = "INSERT INTO usage_event_offsets (topic, partitio
 impl UsageEventConsumer {
     #[must_use]
     pub fn new(cfg: UsageEventsConfig, db: PgPool) -> Self {
-        Self { cfg, db }
+        Self {
+            cfg,
+            db,
+            dedup_retention_days: DEFAULT_DEDUP_RETENTION_DAYS,
+            charge_publisher: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_dedup_retention_days(mut self, days: i32) -> Self {
+        self.dedup_retention_days = days.max(1);
+        self
+    }
+
+    #[must_use]
+    pub fn with_charge_publisher(mut self, publisher: BillingChargePublisher) -> Self {
+        self.charge_publisher = Some(publisher);
+        self
     }
 
     /// Spawns the shared lock holder plus the per-partition loops; they stop when
@@ -431,13 +452,15 @@ impl UsageEventConsumer {
             let holder = tokio::spawn(Arc::clone(&locks).run(self.db.clone(), lock_stop_rx));
             let mut handles = Vec::new();
             for (slot, pc) in clients.into_iter().enumerate() {
-                let (cfg, db, sd, lk) = (
-                    self.cfg.clone(),
-                    self.db.clone(),
-                    shutdown.clone(),
-                    Arc::clone(&locks),
-                );
-                handles.push(tokio::spawn(partition_loop(cfg, db, pc, sd, lk, slot)));
+                let ctx = PartitionLoopContext {
+                    cfg: self.cfg.clone(),
+                    db: self.db.clone(),
+                    dedup_retention_days: self.dedup_retention_days,
+                    charge_publisher: self.charge_publisher.clone(),
+                    locks: Arc::clone(&locks),
+                    slot,
+                };
+                handles.push(tokio::spawn(partition_loop(ctx, pc, shutdown.clone())));
             }
             for h in handles {
                 let _ = h.await;
@@ -447,6 +470,15 @@ impl UsageEventConsumer {
             info!("usage event consumer stopped");
         })
     }
+}
+
+struct PartitionLoopContext {
+    cfg: UsageEventsConfig,
+    db: PgPool,
+    dedup_retention_days: i32,
+    charge_publisher: Option<BillingChargePublisher>,
+    locks: Arc<PartitionLocks>,
+    slot: usize,
 }
 
 /// How often the holder renews (liveness probe) and retries locks it does not own.
@@ -569,6 +601,35 @@ ON CONFLICT (event_id) DO UPDATE SET
     updated_at = NOW()
 WHERE usage_outbox.status = 'dead_letter'";
 
+const DEAD_LETTER_REJECTED_OUTBOX_UPSERT_SQL: &str = r"INSERT INTO usage_outbox (
+    event_id, request_id, tenant_id, account_id, product_id,
+    api_endpoint, http_method, response_status, request_size,
+    response_size, billing_service_duration_ms, unit_price,
+    billable_units, billable_amount, billing_code, trace_parent,
+    status, error_message
+)
+SELECT u.event_id, u.request_id, u.tenant_id, NULL::uuid, u.product_id,
+       u.api_endpoint, u.http_method, u.response_status, u.request_size,
+       u.response_size, u.billing_service_duration_ms, u.unit_price,
+       u.billable_units, u.billable_amount, u.billing_code, u.trace_parent,
+       'dead_letter', u.error_message
+FROM UNNEST(
+    $1::uuid[], $2::varchar[], $3::uuid[], $4::varchar[],
+    $5::varchar[], $6::varchar[], $7::int4[], $8::bigint[],
+    $9::bigint[], $10::int4[], $11::numeric[], $12::bigint[],
+    $13::numeric[], $14::int2[], $15::varchar[], $16::text[]
+) AS u(
+    event_id, request_id, tenant_id, product_id,
+    api_endpoint, http_method, response_status, request_size,
+    response_size, billing_service_duration_ms, unit_price, billable_units,
+    billable_amount, billing_code, trace_parent, error_message
+)
+ON CONFLICT (event_id) DO UPDATE SET
+    status = 'dead_letter',
+    error_message = EXCLUDED.error_message,
+    updated_at = NOW()
+WHERE usage_outbox.status IN ('pending', 'failed')";
+
 const CONSUMER_SHUTDOWN_FLUSH_BUDGET: Duration = Duration::from_secs(5);
 
 async fn resolve_initial_offset(
@@ -594,18 +655,15 @@ async fn resolve_initial_offset(
 }
 
 async fn flush_record_chunks(
-    db: &PgPool,
-    topic: &str,
+    ctx: &PartitionLoopContext,
     partition: i32,
-    locks: &PartitionLocks,
-    slot: usize,
     batch_max: usize,
     records: Vec<rskafka::record::RecordAndOffset>,
 ) -> Option<i64> {
-    let key = locks.keys[slot];
+    let key = ctx.locks.keys[ctx.slot];
     let mut next_committed = None;
     for chunk in records.chunks(batch_max) {
-        if !locks.is_owned(slot) {
+        if !ctx.locks.is_owned(ctx.slot) {
             warn!(
                 partition,
                 "usage event partition lock lost during flush; aborting batch"
@@ -616,14 +674,15 @@ async fn flush_record_chunks(
             continue;
         };
         let next_offset = last_offset + 1;
-        let fence = (locks.pid.load(Ordering::Acquire), key);
-        match store_batch(db, topic, partition, chunk, next_offset, fence).await {
+        let fence = (ctx.locks.pid.load(Ordering::Acquire), key);
+        match store_batch(ctx, partition, chunk, next_offset, fence).await {
             Ok(stats) => {
                 debug!(
                     partition,
                     n = chunk.len(),
                     charged = stats.charged,
                     fallbacks = stats.fallbacks,
+                    rejected = stats.rejected,
                     next = next_offset,
                     "usage events direct-charge batch committed"
                 );
@@ -639,15 +698,12 @@ async fn flush_record_chunks(
 }
 
 async fn flush_or_reset_offset(
-    db: &PgPool,
-    topic: &str,
+    ctx: &PartitionLoopContext,
     partition: i32,
-    locks: &PartitionLocks,
-    slot: usize,
     batch_max: usize,
     pending: Vec<rskafka::record::RecordAndOffset>,
 ) -> Option<i64> {
-    let next = flush_record_chunks(db, topic, partition, locks, slot, batch_max, pending).await;
+    let next = flush_record_chunks(ctx, partition, batch_max, pending).await;
     if next.is_none() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -655,21 +711,18 @@ async fn flush_or_reset_offset(
 }
 
 async fn flush_remaining_on_shutdown(
-    db: &PgPool,
-    topic: &str,
+    ctx: &PartitionLoopContext,
     partition: i32,
-    locks: &PartitionLocks,
-    slot: usize,
     batch_max: usize,
     buf: Vec<rskafka::record::RecordAndOffset>,
 ) {
-    if buf.is_empty() || !locks.is_owned(slot) {
+    if buf.is_empty() || !ctx.locks.is_owned(ctx.slot) {
         return;
     }
     let n = buf.len();
     match tokio::time::timeout(
         CONSUMER_SHUTDOWN_FLUSH_BUDGET,
-        flush_record_chunks(db, topic, partition, locks, slot, batch_max, buf),
+        flush_record_chunks(ctx, partition, batch_max, buf),
     )
     .await
     {
@@ -796,19 +849,10 @@ impl PartitionBufState {
         );
     }
 
-    async fn flush(
-        &mut self,
-        db: &PgPool,
-        topic: &str,
-        partition: i32,
-        locks: &PartitionLocks,
-        slot: usize,
-        batch_max: usize,
-    ) {
+    async fn flush(&mut self, ctx: &PartitionLoopContext, partition: i32, batch_max: usize) {
         let pending = std::mem::take(&mut self.buf);
         self.batch_deadline = None;
-        self.offset =
-            flush_or_reset_offset(db, topic, partition, locks, slot, batch_max, pending).await;
+        self.offset = flush_or_reset_offset(ctx, partition, batch_max, pending).await;
         update_lag_gauge(&self.lag_gauge, self.last_hwm, self.offset);
     }
 }
@@ -902,23 +946,20 @@ fn should_flush_after_ingest(
 }
 
 async fn partition_loop(
-    cfg: UsageEventsConfig,
-    db: PgPool,
+    ctx: PartitionLoopContext,
     pc: Arc<PartitionClient>,
     mut shutdown: watch::Receiver<bool>,
-    locks: Arc<PartitionLocks>,
-    slot: usize,
 ) {
     let partition = pc.partition();
-    let max_bytes = cfg.fetch_max_bytes.max(1024);
-    let min_bytes = cfg.fetch_min_bytes.clamp(1, max_bytes - 1);
-    let max_wait_ms = cfg.fetch_max_wait_ms.max(10);
-    let batch_max = cfg.consume_batch_max.max(1);
-    let linger = Duration::from_millis(cfg.consume_linger_ms.max(1));
+    let max_bytes = ctx.cfg.fetch_max_bytes.max(1024);
+    let min_bytes = ctx.cfg.fetch_min_bytes.clamp(1, max_bytes - 1);
+    let max_wait_ms = ctx.cfg.fetch_max_wait_ms.max(10);
+    let batch_max = ctx.cfg.consume_batch_max.max(1);
+    let linger = Duration::from_millis(ctx.cfg.consume_linger_ms.max(1));
     let mut state = PartitionBufState::new(partition);
 
     while !*shutdown.borrow() {
-        if !locks.is_owned(slot) {
+        if !ctx.locks.is_owned(ctx.slot) {
             state.reset_on_lock_lost(partition);
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_millis(200)) => {}
@@ -926,7 +967,8 @@ async fn partition_loop(
             }
             continue;
         }
-        let Some(cur) = ensure_partition_offset(&mut state, &db, &pc, &cfg.topic, partition).await
+        let Some(cur) =
+            ensure_partition_offset(&mut state, &ctx.db, &pc, &ctx.cfg.topic, partition).await
         else {
             tokio::time::sleep(Duration::from_millis(500)).await;
             continue;
@@ -938,9 +980,7 @@ async fn partition_loop(
                 .batch_deadline
                 .get_or_insert_with(|| tokio::time::Instant::now() + linger);
             let Some(wait) = compute_fetch_wait_ms(false, deadline, max_wait_ms) else {
-                state
-                    .flush(&db, &cfg.topic, partition, &locks, slot, batch_max)
-                    .await;
+                state.flush(&ctx, partition, batch_max).await;
                 continue;
             };
             wait
@@ -968,7 +1008,7 @@ async fn partition_loop(
             FetchStep::RetryLater => continue,
             FetchStep::Shutdown => break,
         };
-        if !locks.is_owned(slot) {
+        if !ctx.locks.is_owned(ctx.slot) {
             state.reset_on_lock_lost(partition);
             continue;
         }
@@ -976,16 +1016,11 @@ async fn partition_loop(
         state.lag_gauge.set(hwm.saturating_sub(cur).max(0));
 
         if should_flush_after_ingest(&mut state, records, fetch_cur, batch_max, linger) {
-            state
-                .flush(&db, &cfg.topic, partition, &locks, slot, batch_max)
-                .await;
+            state.flush(&ctx, partition, batch_max).await;
         }
     }
 
-    flush_remaining_on_shutdown(
-        &db, &cfg.topic, partition, &locks, slot, batch_max, state.buf,
-    )
-    .await;
+    flush_remaining_on_shutdown(&ctx, partition, batch_max, state.buf).await;
 }
 
 async fn load_offset(db: &PgPool, topic: &str, partition: i32) -> Result<Option<i64>, sqlx::Error> {
@@ -999,6 +1034,7 @@ async fn load_offset(db: &PgPool, topic: &str, partition: i32) -> Result<Option<
 struct StoreBatchStats {
     charged: usize,
     fallbacks: usize,
+    rejected: usize,
 }
 
 fn decode_direct_charge_items(
@@ -1117,11 +1153,78 @@ async fn insert_fallback_outbox_in_tx(
     Ok(())
 }
 
+async fn insert_rejected_dead_letter_outbox_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    rejected: &[DirectChargeRejected],
+) -> Result<(), String> {
+    if rejected.is_empty() {
+        return Ok(());
+    }
+    let n = rejected.len();
+    let mut event_ids = Vec::with_capacity(n);
+    let mut request_ids = Vec::with_capacity(n);
+    let mut tenant_ids = Vec::with_capacity(n);
+    let mut product_ids = Vec::with_capacity(n);
+    let mut api_endpoints = Vec::with_capacity(n);
+    let mut http_methods = Vec::with_capacity(n);
+    let mut response_statuses = Vec::with_capacity(n);
+    let mut request_sizes = Vec::with_capacity(n);
+    let mut response_sizes = Vec::with_capacity(n);
+    let mut durations = Vec::with_capacity(n);
+    let mut unit_prices = Vec::with_capacity(n);
+    let mut billable_units = Vec::with_capacity(n);
+    let mut billable_amounts = Vec::with_capacity(n);
+    let mut billing_codes = Vec::with_capacity(n);
+    let mut trace_parents = Vec::with_capacity(n);
+    let mut error_messages = Vec::with_capacity(n);
+
+    for rej in rejected {
+        event_ids.push(rej.item.event_id);
+        request_ids.push(rej.item.request_id.as_str());
+        tenant_ids.push(rej.item.tenant_id);
+        product_ids.push(rej.item.product_id.as_deref());
+        api_endpoints.push(rej.item.api_endpoint.as_str());
+        http_methods.push(rej.item.http_method.as_str());
+        response_statuses.push(rej.item.response_status);
+        request_sizes.push(rej.item.request_size);
+        response_sizes.push(rej.item.response_size);
+        durations.push(rej.item.billing_service_duration_ms);
+        unit_prices.push(rej.item.unit_price);
+        billable_units.push(rej.item.billable_units);
+        billable_amounts.push(rej.item.billable_amount);
+        billing_codes.push(rej.item.billing_code);
+        trace_parents.push(rej.item.trace_parent.as_deref());
+        error_messages.push(rej.formatted_error());
+    }
+
+    sqlx::query(DEAD_LETTER_REJECTED_OUTBOX_UPSERT_SQL)
+        .bind(&event_ids)
+        .bind(&request_ids)
+        .bind(&tenant_ids)
+        .bind(&product_ids)
+        .bind(&api_endpoints)
+        .bind(&http_methods)
+        .bind(&response_statuses)
+        .bind(&request_sizes)
+        .bind(&response_sizes)
+        .bind(&durations)
+        .bind(&unit_prices)
+        .bind(&billable_units)
+        .bind(&billable_amounts)
+        .bind(&billing_codes)
+        .bind(&trace_parents)
+        .bind(&error_messages)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Direct-charge the batch in ONE transaction (falling back failed/insufficient groups to
-/// `usage_outbox`) and advance the stored offset atomically under the partition lock fence.
+/// `usage_outbox`, dead-lettering guard-rejected events) and advance the stored offset atomically
+/// under the partition lock fence.
 async fn store_batch(
-    db: &PgPool,
-    topic: &str,
+    ctx: &PartitionLoopContext,
     partition: i32,
     records: &[rskafka::record::RecordAndOffset],
     next_offset: i64,
@@ -1145,7 +1248,7 @@ async fn store_batch(
         .then(|| mazbri_core::trace_spans::linked_trace_ids(traceparents.iter().copied()));
 
     let outcome = async {
-        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+        let mut tx = ctx.db.begin().await.map_err(|e| e.to_string())?;
         sqlx::raw_sql("SET LOCAL synchronous_commit = off")
             .execute(&mut *tx)
             .await
@@ -1165,13 +1268,14 @@ async fn store_batch(
         let charge_outcome = if items.is_empty() {
             DirectChargeBatchOutcome::default()
         } else {
-            direct_charge_tenant_groups_in_tx(&mut tx, &items)
+            direct_charge_tenant_groups_in_tx(&mut tx, &items, ctx.dedup_retention_days)
                 .await
                 .map_err(|e| e.to_string())?
         };
         insert_fallback_outbox_in_tx(&mut tx, &charge_outcome.fallbacks).await?;
+        insert_rejected_dead_letter_outbox_in_tx(&mut tx, &charge_outcome.rejected).await?;
         sqlx::query(STORE_OFFSET_SQL)
-            .bind(topic)
+            .bind(&ctx.cfg.topic)
             .bind(partition)
             .bind(next_offset)
             .execute(&mut *tx)
@@ -1183,6 +1287,14 @@ async fn store_batch(
     .instrument(batch_span)
     .await?;
 
+    if !outcome.receipts.is_empty()
+        && let Some(ref publisher) = ctx.charge_publisher
+    {
+        publisher
+            .sample_lsn_and_enqueue(&ctx.db, outcome.receipts)
+            .await;
+    }
+
     let mut charged = 0usize;
     for row in &outcome.processed {
         if row.newly_charged {
@@ -1191,18 +1303,24 @@ async fn store_batch(
         }
     }
     let fallbacks = outcome.fallbacks.len();
+    let rejected = outcome.rejected.len();
     if let Some(linked_trace_ids) = debug_trace_ids {
         debug!(
             partition,
             batch = batch_len,
             charged,
             fallbacks,
+            rejected,
             elapsed_ms = u64::saturating_from(started.elapsed().as_millis()),
             linked_trace_ids,
             "direct charge batch linked traces"
         );
     }
-    Ok(StoreBatchStats { charged, fallbacks })
+    Ok(StoreBatchStats {
+        charged,
+        fallbacks,
+        rejected,
+    })
 }
 
 #[cfg(test)]
@@ -1271,6 +1389,11 @@ mod tests {
         assert_eq!(c.consume_batch_max, 500);
         assert_eq!(c.consume_linger_ms, 50);
         assert!(FALLBACK_OUTBOX_UPSERT_SQL.contains("WHERE usage_outbox.status = 'dead_letter'"));
+        assert!(
+            DEAD_LETTER_REJECTED_OUTBOX_UPSERT_SQL
+                .contains("WHERE usage_outbox.status IN ('pending', 'failed')")
+        );
+        assert!(DEAD_LETTER_REJECTED_OUTBOX_UPSERT_SQL.contains("status = 'dead_letter'"));
     }
 
     #[tokio::test]

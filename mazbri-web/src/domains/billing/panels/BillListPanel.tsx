@@ -98,9 +98,17 @@ function formatDateKey(date?: string | null): string {
   return formatDisplayDateYmd(parsed.getTime()).replace(/-/g, "");
 }
 
+function toInclusivePeriodEnd(date?: string | null): string | null {
+  if (!date) return null;
+  const parsed = new Date(date);
+  if (Number.isNaN(parsed.getTime())) return date;
+  return new Date(parsed.getTime() - 1).toISOString();
+}
+
 function toIsoAtBoundary(date: string, endOfDay = false): string {
-  const suffix = endOfDay ? "23:59:59.999" : "00:00:00.000";
-  return new Date(`${date}T${suffix}+08:00`).toISOString();
+  const start = new Date(`${date}T00:00:00.000+08:00`);
+  if (!endOfDay) return start.toISOString();
+  return new Date(start.getTime() + 24 * 60 * 60 * 1000).toISOString();
 }
 
 export function BillListPanel({ active = true }: BillListPanelProps) {
@@ -244,7 +252,10 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
       [t("billing.labels.tenantId"), bill.tenant_id],
       [t("billing.labels.billId"), bill.id],
       [t("billing.labels.periodStart"), formatDate(bill.period_start)],
-      [t("billing.labels.periodEnd"), formatDate(bill.period_end)],
+      [
+        t("billing.labels.periodEnd"),
+        formatDate(toInclusivePeriodEnd(bill.period_end)),
+      ],
       [t("billing.labels.total"), bill.total],
       [t("billing.labels.totalCalls"), bill.total_calls ?? 0],
       [
@@ -271,7 +282,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
   );
 
   const buildBillCsvName = (bill: Bill) =>
-    `${bill.party_code || bill.tenant_code || bill.tenant_id}-${formatDateKey(bill.period_start)}-${formatDateKey(bill.period_end)}-${bill.id}.csv`;
+    `${bill.party_code || bill.tenant_code || bill.tenant_id}-${formatDateKey(bill.period_start)}-${formatDateKey(toInclusivePeriodEnd(bill.period_end))}-${bill.id}.csv`;
 
   const selectedRows = useMemo(
     () => bills.filter((row) => selectedIds.includes(row.id)),
@@ -754,7 +765,8 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         mono: true,
         cell: (row) => (
           <span className="whitespace-nowrap text-[11px] tabular-nums">
-            {formatDate(row.period_start)} ~ {formatDate(row.period_end)}
+            {formatDate(row.period_start)} ~{" "}
+            {formatDate(toInclusivePeriodEnd(row.period_end))}
           </span>
         ),
       },
@@ -959,7 +971,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
                     key: "period",
                     label: t("billing.labels.period"),
                     mono: true,
-                    value: `${formatDate(currentBill.period_start)} ~ ${formatDate(currentBill.period_end)}`,
+                    value: `${formatDate(currentBill.period_start)} ~ ${formatDate(toInclusivePeriodEnd(currentBill.period_end))}`,
                   },
                   {
                     key: "dueDate",

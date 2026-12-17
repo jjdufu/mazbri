@@ -495,10 +495,12 @@ mod tests {
             ("SELECT".to_string(), Some("usage_outbox".to_string()))
         );
         assert_eq!(
-            sql_operation_and_table("\n\nINSERT INTO billing.usage_records (a) VALUES ($1)\n"),
+            sql_operation_and_table(
+                "\n\nINSERT INTO billing.billing_event_dedup (a) VALUES ($1)\n"
+            ),
             (
                 "INSERT".to_string(),
-                Some("billing.usage_records".to_string())
+                Some("billing.billing_event_dedup".to_string())
             )
         );
         assert_eq!(

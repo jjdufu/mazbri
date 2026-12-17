@@ -15,22 +15,25 @@ fn assert_port_available(addr: SocketAddr, label: &str) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("Failed to reserve {label} at {addr} before startup: {e}"))
 }
 
-async fn precreate_usage_partitions_on_startup(db: &PgPool, retention_days: i32) -> Result<()> {
+async fn precreate_dedup_partitions_on_startup(db: &PgPool, retention_days: i32) -> Result<()> {
+    let from_offset = -retention_days.max(1);
     let changed: i32 = sqlx::query_scalar(
-        "SELECT mazbri_billing.maintain_usage_records_partitions(-3, 7, $1)",
+        "SELECT mazbri_billing.maintain_billing_event_dedup_partitions($1, 7, $2)",
     )
+    .bind(from_offset)
     .bind(retention_days)
     .fetch_one(db)
     .await
     .map_err(|e| {
         anyhow::anyhow!(
-            "Startup usage_records partition maintenance (-3, 7, {retention_days}) failed: {e}"
+            "Startup billing_event_dedup partition maintenance ({from_offset}, 7, {retention_days}) failed: {e}"
         )
     })?;
     tracing::info!(
         changed,
+        from_offset,
         retention_days,
-        "Pre-maintained usage_records daily partitions (-3..+7) before spawning workers"
+        "Pre-maintained billing_event_dedup daily partitions before spawning workers"
     );
     Ok(())
 }
@@ -77,7 +80,7 @@ fn spawn_terminal_queue_cleanup(cleanup_db: Arc<PgPool>, cleanup_cfg: &CleanupCo
     let interval_secs = cleanup_cfg.interval_secs;
     let outbox_retention_secs = cleanup_cfg.outbox_retention_secs;
     let batch_limit = cleanup_cfg.batch_size;
-    let usage_records_retention_days = cleanup_cfg.usage_records_retention_days;
+    let dedup_retention_days = cleanup_cfg.dedup_retention_days;
     tracing::info!(
         interval_secs,
         outbox_retention_secs,
@@ -133,24 +136,24 @@ fn spawn_terminal_queue_cleanup(cleanup_db: Arc<PgPool>, cleanup_cfg: &CleanupCo
                 }
             }
             match sqlx::query_scalar::<_, i32>(
-                "SELECT mazbri_billing.maintain_usage_records_partitions(0, 7, $1)",
+                "SELECT mazbri_billing.maintain_billing_event_dedup_partitions(0, 7, $1)",
             )
-            .bind(usage_records_retention_days)
+            .bind(dedup_retention_days)
             .fetch_one(&*cleanup_db)
             .await
             {
                 Ok(changed) if changed > 0 => {
                     tracing::info!(
                         changed,
-                        retention_days = usage_records_retention_days,
-                        "Maintained usage_records daily partitions"
+                        retention_days = dedup_retention_days,
+                        "Maintained billing_event_dedup daily partitions"
                     );
                 }
                 Ok(_) => {}
                 Err(err) => {
                     tracing::warn!(
                         error = %err,
-                        "usage_records partition maintenance failed"
+                        "billing_event_dedup partition maintenance failed"
                     );
                 }
             }
@@ -212,11 +215,8 @@ async fn main() -> Result<()> {
             acquire = ?runtime.ctx.config.database.acquire_timeout(),
             "Connected to billing write database"
         );
-        precreate_usage_partitions_on_startup(
-            &db,
-            runtime.ctx.config.cleanup.usage_records_retention_days,
-        )
-        .await?;
+        precreate_dedup_partitions_on_startup(&db, runtime.ctx.config.cleanup.dedup_retention_days)
+            .await?;
         if runtime.ctx.config.database_read.is_some() {
             tracing::debug!(
                 "database_read configured (ignored; billing tarpc only exposes health)"
@@ -239,8 +239,10 @@ async fn main() -> Result<()> {
             server::Durability {
                 worker: worker_config,
                 usage_events: runtime.ctx.config.usage_events.clone(),
+                billing_charges_kafka: runtime.ctx.config.billing_charges_kafka.clone(),
                 reconcile: runtime.ctx.config.reconcile.clone(),
                 pipeline_health: runtime.ctx.config.pipeline_health.clone(),
+                dedup_retention_days: runtime.ctx.config.cleanup.dedup_retention_days,
             },
             runtime.ctx.config.server.max_connections,
             runtime.shutdown_token(),

@@ -447,7 +447,8 @@ async fn cleanup_tenant_satellite_records(
         WHERE ta.tenant_id = $1
           AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.tenant_id = ta.tenant_id)
           AND NOT EXISTS (SELECT 1 FROM ledger_entries l WHERE l.tenant_id = ta.tenant_id)
-          AND NOT EXISTS (SELECT 1 FROM usage_records u WHERE u.tenant_id = ta.tenant_id)
+          AND NOT EXISTS (SELECT 1 FROM usage_hourly_rollup u WHERE u.tenant_id = ta.tenant_id)
+          AND NOT EXISTS (SELECT 1 FROM usage_rollup_delta u WHERE u.tenant_id = ta.tenant_id)
           AND NOT EXISTS (SELECT 1 FROM bills b WHERE b.tenant_id = ta.tenant_id)
           AND NOT EXISTS (SELECT 1 FROM billing_adjustments a WHERE a.tenant_id = ta.tenant_id)
           AND NOT EXISTS (SELECT 1 FROM usage_outbox o WHERE o.tenant_id = ta.tenant_id)

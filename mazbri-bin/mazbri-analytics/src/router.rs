@@ -2,7 +2,8 @@ use crate::handlers::{
     AppState, HandlerError, get_active_products, get_metric_timeseries, get_metrics_catalog,
     get_metrics_overview, get_services_health, get_slo_status, get_topology, get_trace,
     get_upstream_billing_summary, get_upstream_hourly_billing, health_check, list_trace_services,
-    olap_query, query_request_logs, request_histogram, request_stages, search_traces,
+    olap_query, query_billing_charges_by_request_ids, query_billing_charges_product_summary,
+    query_request_logs, request_histogram, request_stages, search_traces,
 };
 use axum::{
     Json, Router,
@@ -142,6 +143,14 @@ pub fn create_router(app_state: AppState) -> Router {
             axum::routing::get(list_trace_services),
         )
         .route("/api/v1/traces/{trace_id}", axum::routing::get(get_trace))
+        .route(
+            "/api/v1/billing-charges/by-request-ids",
+            axum::routing::post(query_billing_charges_by_request_ids),
+        )
+        .route(
+            "/api/v1/billing-charges/product-summary",
+            axum::routing::post(query_billing_charges_product_summary),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             auth_mode,
             require_internal_token,
@@ -180,6 +189,7 @@ mod tests {
             password: None,
             timeout_secs: 1,
             request_logs_ttl_days: 7,
+            billing_charges_ttl_days: 7,
         })
         .expect("ch client");
         AppState {
@@ -382,5 +392,82 @@ mod tests {
             .await
             .expect("resp");
         assert_eq!(dev_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn billing_charges_endpoints_enforce_internal_auth_and_ttl() {
+        let closed_router = create_router(test_state(InternalAuthMode::Required(Arc::from(""))));
+        for uri in [
+            "/api/v1/billing-charges/by-request-ids",
+            "/api/v1/billing-charges/product-summary",
+        ] {
+            let resp = closed_router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .body(Body::from("{}"))
+                        .expect("req"),
+                )
+                .await
+                .expect("resp");
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+        }
+
+        let authed_router = create_router(test_state(InternalAuthMode::Required(Arc::from(
+            TEST_INTERNAL_TOKEN,
+        ))));
+        for uri in [
+            "/api/v1/billing-charges/by-request-ids",
+            "/api/v1/billing-charges/product-summary",
+        ] {
+            let unauth = authed_router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .body(Body::from("{}"))
+                        .expect("req"),
+                )
+                .await
+                .expect("resp");
+            assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED, "{uri}");
+
+            let wrong = authed_router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(INTERNAL_TOKEN_HEADER, "wrong")
+                        .body(Body::from("{}"))
+                        .expect("req"),
+                )
+                .await
+                .expect("resp");
+            assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
+
+        // Expired product-summary window (> billing_charges_ttl_days = 7) returns 400.
+        let now = chrono::Utc::now().timestamp();
+        let body = serde_json::json!({
+            "start": now - 10 * 86_400,
+            "end": now - 9 * 86_400
+        })
+        .to_string();
+        let ttl_resp = authed_router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/billing-charges/product-summary")
+                    .header(INTERNAL_TOKEN_HEADER, TEST_INTERNAL_TOKEN)
+                    .body(Body::from(body))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(ttl_resp.status(), StatusCode::BAD_REQUEST);
     }
 }

@@ -1,6 +1,6 @@
 //! 经营看板金额 SSOT：日收入/成本增量汇总表、租户窗内消费切片与账户余额只读。
 //!
-//! - `revenue` / `tenant_spend`：同源自 `usage_records.billable_amount`（经 `daily_revenue_cost`）
+//! - `revenue` / `tenant_spend`：同源自扣费事务实时累加的 `daily_revenue_cost_delta` / `daily_revenue_cost`
 //! - `cost`：来自 `upstream_hourly_settlements`；`has_cost=false` 表示未接入，禁止按 0 成本算满毛利
 //! - `cost_status`：`ok` | `unavailable` | `partial`；`unavailable` 时 `margin*` 为 null，`partial` 照常返回已核算毛利并由前端附徽标提示
 
@@ -122,10 +122,10 @@ pub struct ReconcileCalendarDay {
 }
 
 /// 按东八区（`Asia/Shanghai`）自然日闭区间 `[start_day, end_day]`（对应半开时间窗
-/// `[start 00:00:00+08:00, (end + 1d) 00:00:00+08:00)`）增量同步收入与上游成本至 `daily_revenue_cost`。
+/// `[start 00:00:00+08:00, (end + 1d) 00:00:00+08:00)`）刷新 `daily_revenue_cost` 中的上游成本行。
 ///
-/// 当日期已被 `usage_hourly_rollup` 水位覆盖时，收入已在扣费事务内实时累加，本任务仅刷新 `has_cost = true` 的上游成本行；
-/// 仅当手动回填早于水位的历史自然日时，对 `< watermark_ts` 前缀段回读 `usage_records`。
+/// 收入始终由扣费事务写 `daily_revenue_cost_delta` 并经折叠任务维护；本任务仅刷新 `has_cost = true` 的上游成本行，
+/// 避免与折叠任务并发冲突双计收入。
 ///
 /// # Errors
 ///
@@ -134,26 +134,6 @@ pub async fn sync_daily_revenue_cost_window(
     pool: &PgPool,
     start_day: NaiveDate,
     end_day: NaiveDate,
-) -> Result<(), BillingError> {
-    sync_daily_revenue_cost_window_with_retention(
-        pool,
-        start_day,
-        end_day,
-        mazbri_billing::rollup::DEFAULT_USAGE_RECORDS_RETENTION_DAYS,
-    )
-    .await
-}
-
-/// 显式指定 `usage_records` 保留期天数的 `daily_revenue_cost` 同步入口。
-///
-/// # Errors
-///
-/// 明细重算分支早于保留期下界返回 [`BillingError::Validation`]，数据库执行失败返回 [`BillingError::Database`]。
-pub async fn sync_daily_revenue_cost_window_with_retention(
-    pool: &PgPool,
-    start_day: NaiveDate,
-    end_day: NaiveDate,
-    retention_days: i32,
 ) -> Result<(), BillingError> {
     if start_day > end_day {
         return Ok(());
@@ -170,51 +150,12 @@ pub async fn sync_daily_revenue_cost_window_with_retention(
         .await
         .map_err(db_err("lock sync_daily_revenue_cost_window"))?;
 
-    let wm = mazbri_billing::rollup::load_rollup_watermark(
-        &mut *tx,
-        mazbri_billing::rollup::USAGE_HOURLY_ROLLUP_WATERMARK,
-    )
-    .await
-    .map_err(db_err("load usage_hourly_rollup watermark"))?;
-
-    let mut uncovered_end: Option<NaiveDate> = None;
-    let mut covered_start: Option<NaiveDate> = None;
-    match wm {
-        Some(wm_ts) => {
-            let mut d = start_day;
-            while d <= end_day {
-                if shanghai_day_start_utc(d) >= wm_ts {
-                    covered_start = Some(d);
-                    break;
-                }
-                uncovered_end = Some(d);
-                let Some(next) = d.succ_opt() else { break };
-                d = next;
-            }
-        }
-        None => {
-            uncovered_end = Some(end_day);
-        }
-    }
-
-    if let Some(u_end) = uncovered_end {
-        mazbri_billing::rollup::ensure_usage_records_in_retention(
-            shanghai_day_start_utc(start_day),
-            Utc::now(),
-            retention_days,
-            "daily_revenue_cost 明细重算",
-        )
-        .map_err(BillingError::Validation)?;
-        sync_daily_revenue_cost_raw_range(&mut tx, start_day, u_end).await?;
-    }
-    if let Some(c_start) = covered_start {
-        sync_daily_upstream_cost_only_range(&mut tx, c_start, end_day).await?;
-    }
+    sync_daily_upstream_cost_only_range(&mut tx, start_day, end_day).await?;
 
     tx.commit()
         .await
         .map_err(db_err("commit sync_daily_revenue_cost_window"))?;
-    info!(%start_day, %end_day, "synced daily_revenue_cost window");
+    info!(%start_day, %end_day, "synced daily_revenue_cost upstream cost window");
     Ok(())
 }
 
@@ -257,80 +198,6 @@ async fn sync_daily_upstream_cost_only_range(
     .execute(&mut **tx)
     .await
     .map_err(db_err("upsert daily_revenue_cost upstream rows"))?;
-    Ok(())
-}
-
-async fn sync_daily_revenue_cost_raw_range(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    start_day: NaiveDate,
-    end_day: NaiveDate,
-) -> Result<(), BillingError> {
-    let start_ts = shanghai_day_start_utc(start_day);
-    let end_exclusive_day = end_day.succ_opt().unwrap_or(end_day);
-    let end_ts = shanghai_day_start_utc(end_exclusive_day);
-
-    sqlx::raw_sql("SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL work_mem = '64MB';")
-        .execute(&mut **tx)
-        .await
-        .map_err(db_err("tune raw daily_revenue_cost sync"))?;
-
-    sqlx::query("DELETE FROM daily_revenue_cost WHERE day >= $1 AND day <= $2")
-        .bind(start_day)
-        .bind(end_day)
-        .execute(&mut **tx)
-        .await
-        .map_err(db_err("delete daily_revenue_cost window"))?;
-
-    sqlx::query(
-        "INSERT INTO daily_revenue_cost \
-            (day, tenant_id, product_id, supplier_code, revenue, cost, has_cost, updated_at) \
-         SELECT \
-            day, \
-            tenant_id, \
-            product_id, \
-            supplier_code, \
-            COALESCE(SUM(revenue), 0)::numeric(18, 6) AS revenue, \
-            COALESCE(SUM(cost), 0)::numeric(18, 6) AS cost, \
-            BOOL_OR(has_cost) AS has_cost, \
-            NOW() \
-         FROM ( \
-            SELECT \
-                (recorded_at AT TIME ZONE 'Asia/Shanghai')::date AS day, \
-                tenant_id, \
-                COALESCE(product_id, '')::varchar(100) AS product_id, \
-                ''::varchar(100) AS supplier_code, \
-                SUM(billable_amount)::numeric(18, 6) AS revenue, \
-                0::numeric(18, 6) AS cost, \
-                false AS has_cost \
-            FROM usage_records \
-            WHERE recorded_at >= $1 AND recorded_at < $2 \
-              AND charge_status = 'charged' AND billable_amount > 0 \
-            GROUP BY 1, 2, 3, 4 \
-            UNION ALL \
-            SELECT \
-                (window_start AT TIME ZONE 'Asia/Shanghai')::date AS day, \
-                '00000000-0000-0000-0000-000000000000'::uuid AS tenant_id, \
-                ''::varchar(100) AS product_id, \
-                supplier_code, \
-                0::numeric(18, 6) AS revenue, \
-                SUM(settlement_amount)::numeric(18, 6) AS cost, \
-                true AS has_cost \
-            FROM upstream_hourly_settlements \
-            WHERE window_start >= $1 AND window_start < $2 \
-            GROUP BY 1, 2, 3, 4 \
-         ) src \
-         GROUP BY day, tenant_id, product_id, supplier_code \
-         ON CONFLICT (day, tenant_id, product_id, supplier_code) DO UPDATE \
-         SET revenue = EXCLUDED.revenue, \
-             cost = EXCLUDED.cost, \
-             has_cost = EXCLUDED.has_cost, \
-             updated_at = NOW()",
-    )
-    .bind(start_ts)
-    .bind(end_ts)
-    .execute(&mut **tx)
-    .await
-    .map_err(db_err("upsert daily_revenue_cost window"))?;
     Ok(())
 }
 
