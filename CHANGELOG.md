@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/jjdufu/mazbri/compare/v0.7.30...v0.8.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **security,compat:** 升级上游凭据逐行 AAD 绑定并清理全栈无用兼容层 ([#131](https://github.com/jjdufu/mazbri/issues/131))
+
+### Features
+
+* **security,compat:** 升级上游凭据逐行 AAD 绑定并清理全栈无用兼容层 ([#131](https://github.com/jjdufu/mazbri/issues/131)) ([18387b3](https://github.com/jjdufu/mazbri/commit/18387b3584ced47c07b714440f4bf9a1c8af7409))
+
 ## [0.7.30](https://github.com/jjdufu/mazbri/compare/v0.7.29...v0.7.30) (2026-12-17)
 
 
