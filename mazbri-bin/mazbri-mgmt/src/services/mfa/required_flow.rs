@@ -320,16 +320,13 @@ async fn finish_required_enable(args: FinishRequiredEnable<'_>) -> axum::respons
         ..args.claims.clone()
     };
     let resigned = match resign_bound_session(
-        args.pool,
         &session_claims,
         args.epochs,
         args.params.jwt_secret,
         args.params.jwt_expiration_secs,
         sxp,
         args.issued_at,
-    )
-    .await
-    {
+    ) {
         Ok(resigned) => resigned,
         Err(_response) => {
             error!("failed to issue session after required MFA enable");

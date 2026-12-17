@@ -7,7 +7,7 @@ use mazbri_billing::{BillingCalculator, RateConfig, UsageOutboxEvent};
 use mazbri_callback::repository;
 use mazbri_core::TraceContext;
 use mazbri_core::num::SaturatingFrom;
-use mazbri_product::service::TenantProductDetail;
+use mazbri_product::model::TenantProductDetail;
 use mazbri_rpc::BillingCode;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -736,7 +736,7 @@ mod charge_retry_tests {
         let interaction_id = Uuid::now_v7();
         let epoch_id = Uuid::now_v7();
         let now = chrono::Utc::now();
-        let product_detail = mazbri_product::service::TenantProductDetail {
+        let product_detail = mazbri_product::model::TenantProductDetail {
             id: Uuid::now_v7(),
             product_id: Uuid::now_v7(),
             product_code: "8000000001".to_string(),

@@ -1,9 +1,7 @@
 use super::model::{
     AuthorizationDetail, CreateProductRequest, Product, ProductIdReservation,
-    ProductIdValidationError, TenantProduct, UpdateProductRequest, validate_product_id,
-};
-pub use super::model::{
-    GrantAccessRequest, ProductTenantAccess, TenantProductConfig, TenantProductDetail,
+    ProductIdValidationError, ProductTenantAccess, TenantProduct, TenantProductConfig,
+    TenantProductDetail, UpdateProductRequest, validate_product_id,
 };
 use crate::ProductConfig;
 use anyhow::{Context, Result};

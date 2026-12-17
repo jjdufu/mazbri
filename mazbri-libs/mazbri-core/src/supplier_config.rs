@@ -20,8 +20,8 @@ use crate::channel_egress::{
     UpstreamTlsSpec, mask_tls_in_json, merge_tls_secret_in_json, validate_invalidation_rules,
 };
 use crate::crypto::supplier_secrets::{
-    KeyringRef, SupplierSecretsError, decrypt_credentials_map, decrypt_credentials_map_with_owner,
-    encrypt_credentials_map, encrypt_credentials_map_with_owner, supplier_secrets_key,
+    KeyringRef, SupplierSecretsError, decrypt_credentials_map_with_owner,
+    encrypt_credentials_map_with_owner,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -84,7 +84,7 @@ pub struct AuthFlowConfig {
     pub headers: HashMap<String, String>,
     #[serde(default)]
     pub request_body_tpl: String,
-    /// 凭据：落库为 `enc:v2:<alg>:…`（自描述 AEAD）；API 响应脱敏为 `••••••••`。
+    /// 凭据：落库为 `enc:v3:<key_ver>:<alg>:…`（自描述 AEAD）；API 响应脱敏为 `••••••••`。
     #[serde(default)]
     pub credentials: HashMap<String, String>,
     #[serde(default)]
@@ -318,88 +318,73 @@ impl SupplierConfig {
         self
     }
 
-    /// 写入 DB 前绑定 `supplier_id` 加密 credentials 与 `tls.client_key`。
+    /// 是否存在非空敏感凭据（`auth_flow.credentials` 或 `tls.client_key`）。
+    #[must_use]
+    pub fn has_non_empty_secrets(&self) -> bool {
+        let has_creds = self
+            .auth_flow
+            .as_ref()
+            .is_some_and(|auth| auth.credentials.values().any(|v| !v.is_empty()));
+        let has_tls_key = self
+            .tls
+            .as_ref()
+            .and_then(|tls| tls.client_key.as_deref())
+            .is_some_and(|k| !k.trim().is_empty());
+        has_creds || has_tls_key
+    }
+
+    /// 写入存储前绑定显式 `(owner_kind, owner_id)` 加密 credentials 与 `tls.client_key`（G-05）。
     ///
     /// # Errors
     ///
-    /// 密钥环不可用或 AEAD 密封失败时返回错误。
-    pub fn encrypt_credentials_for_storage_with_owner<'a>(
+    /// 存在非空凭据且 `owner_kind`/`owner_id` 为空、密钥环不可用或 AEAD 密封失败时返回错误。
+    pub fn encrypt_credentials_for_storage<'a>(
         mut self,
         keyring: impl KeyringRef<'a>,
-        supplier_id: &str,
+        owner_kind: &str,
+        owner_id: &str,
     ) -> Result<Self, ConfigValidationError> {
+        if self.has_non_empty_secrets()
+            && (owner_kind.trim().is_empty() || owner_id.trim().is_empty())
+        {
+            return Err(ConfigValidationError::new(
+                "secret owner_kind and owner_id must not be empty",
+            ));
+        }
         let kr = keyring.into_keyring();
         if let Some(ref mut auth) = self.auth_flow {
-            encrypt_credentials_map_with_owner(
-                &mut auth.credentials,
-                &*kr,
-                "supplier",
-                supplier_id,
-            )?;
+            encrypt_credentials_map_with_owner(&mut auth.credentials, &*kr, owner_kind, owner_id)?;
         }
         if let Some(ref mut tls) = self.tls {
-            tls.encrypt_for_storage_with_owner(&*kr, "supplier", supplier_id)?;
+            tls.encrypt_for_storage(&*kr, owner_kind, owner_id)?;
         }
         Ok(self)
     }
 
-    /// 数据面出站前绑定 `supplier_id` 解密 credentials 与 `tls.client_key`。
+    /// 数据面出站前绑定显式 `(owner_kind, owner_id)` 解密 credentials 与 `tls.client_key`。
     ///
     /// # Errors
     ///
-    /// 密钥环不可用、AAD 不匹配或密文损坏时返回错误。
-    pub fn decrypt_credentials_for_runtime_with_owner<'a>(
+    /// 存在非空凭据且 `owner_kind`/`owner_id` 为空、密钥环不可用、AAD 不匹配或密文损坏时返回错误。
+    pub fn decrypt_credentials_for_runtime<'a>(
         mut self,
         keyring: impl KeyringRef<'a>,
-        supplier_id: &str,
+        owner_kind: &str,
+        owner_id: &str,
     ) -> Result<Self, ConfigValidationError> {
+        if self.has_non_empty_secrets()
+            && (owner_kind.trim().is_empty() || owner_id.trim().is_empty())
+        {
+            return Err(ConfigValidationError::new(
+                "secret owner_kind and owner_id must not be empty",
+            ));
+        }
         let kr = keyring.into_keyring();
         if let Some(ref mut auth) = self.auth_flow {
-            decrypt_credentials_map_with_owner(
-                &mut auth.credentials,
-                &*kr,
-                "supplier",
-                supplier_id,
-            )?;
+            decrypt_credentials_map_with_owner(&mut auth.credentials, &*kr, owner_kind, owner_id)?;
         }
         if let Some(ref mut tls) = self.tls {
-            tls.decrypt_for_runtime_with_owner(&*kr, "supplier", supplier_id)?;
-        }
-        Ok(self)
-    }
-
-    /// 写入 DB 前加密 credentials 与 `tls.client_key`（G-05）。
-    ///
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub fn encrypt_credentials_for_storage(mut self) -> Result<Self, ConfigValidationError> {
-        if self.auth_flow.is_some() || self.tls.is_some() {
-            let key = supplier_secrets_key()?;
-            if let Some(ref mut auth) = self.auth_flow {
-                encrypt_credentials_map(&mut auth.credentials, &key)?;
-            }
-            if let Some(ref mut tls) = self.tls {
-                tls.encrypt_for_storage(&key)?;
-            }
-        }
-        Ok(self)
-    }
-
-    /// 数据面出站前解密 credentials 与 `tls.client_key`。
-    ///
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub fn decrypt_credentials_for_runtime(mut self) -> Result<Self, ConfigValidationError> {
-        if self.auth_flow.is_some() || self.tls.is_some() {
-            let key = supplier_secrets_key()?;
-            if let Some(ref mut auth) = self.auth_flow {
-                decrypt_credentials_map(&mut auth.credentials, &key)?;
-            }
-            if let Some(ref mut tls) = self.tls {
-                tls.decrypt_for_runtime(&key)?;
-            }
+            tls.decrypt_for_runtime(&*kr, owner_kind, owner_id)?;
         }
         Ok(self)
     }
@@ -532,7 +517,7 @@ pub fn merge_auth_credentials(new_config: &mut serde_json::Value, old_config: &s
 
     for (k, val) in new_creds_obj.iter_mut() {
         if let Some(s) = val.as_str()
-            && (s == "••••••••" || s == "********")
+            && s == "••••••••"
             && let Some(old_val) = old_creds_map.get(k)
         {
             *val = serde_json::Value::String(old_val.clone());
@@ -766,7 +751,9 @@ mod tests {
 
     #[test]
     fn encrypt_decrypt_credentials_roundtrip() {
-        let _kr = crate::crypto::supplier_secrets::install_deterministic_test_keyring();
+        use crate::crypto::supplier_secrets::SECRET_OWNER_KIND_SUPPLIER;
+
+        let kr = crate::crypto::supplier_secrets::install_deterministic_test_keyring();
         let mut cfg = SupplierConfig {
             upstream_type: UPSTREAM_TYPE_TRANSPARENT.into(),
             auth_flow: Some(AuthFlowConfig {
@@ -781,7 +768,14 @@ mod tests {
             }),
             ..Default::default()
         };
-        cfg = cfg.encrypt_credentials_for_storage().unwrap();
+        assert!(
+            cfg.clone()
+                .encrypt_credentials_for_storage(&kr, SECRET_OWNER_KIND_SUPPLIER, "")
+                .is_err()
+        );
+        cfg = cfg
+            .encrypt_credentials_for_storage(&kr, SECRET_OWNER_KIND_SUPPLIER, "sup-1")
+            .unwrap();
         let stored = cfg
             .auth_flow
             .as_ref()
@@ -790,7 +784,14 @@ mod tests {
             .get("username")
             .unwrap();
         assert!(stored.starts_with("enc:v3:v1:aes-256-gcm:"));
-        cfg = cfg.decrypt_credentials_for_runtime().unwrap();
+        assert!(
+            cfg.clone()
+                .decrypt_credentials_for_runtime(&kr, SECRET_OWNER_KIND_SUPPLIER, "sup-2")
+                .is_err()
+        );
+        cfg = cfg
+            .decrypt_credentials_for_runtime(&kr, SECRET_OWNER_KIND_SUPPLIER, "sup-1")
+            .unwrap();
         assert_eq!(
             cfg.auth_flow
                 .as_ref()
@@ -866,8 +867,10 @@ mod tests {
         assert_eq!(flow.token_url, "");
         assert_eq!(flow.credentials.len(), 2);
 
-        let _kr = crate::crypto::supplier_secrets::install_deterministic_test_keyring();
-        let encrypted_once = cfg.encrypt_credentials_for_storage().unwrap();
+        let kr = crate::crypto::supplier_secrets::install_deterministic_test_keyring();
+        let encrypted_once = cfg
+            .encrypt_credentials_for_storage(&kr, "supplier", "sup-vault")
+            .unwrap();
         let cipher = encrypted_once
             .auth_flow
             .as_ref()
@@ -881,7 +884,7 @@ mod tests {
         let encrypted_twice = encrypted_once
             .clone()
             .normalize_disabled_sections()
-            .encrypt_credentials_for_storage()
+            .encrypt_credentials_for_storage(&kr, "supplier", "sup-vault")
             .unwrap();
         assert_eq!(
             encrypted_twice
@@ -894,7 +897,9 @@ mod tests {
             "already-encrypted credentials must be skipped idempotently"
         );
 
-        let decrypted = encrypted_twice.decrypt_credentials_for_runtime().unwrap();
+        let decrypted = encrypted_twice
+            .decrypt_credentials_for_runtime(&kr, "supplier", "sup-vault")
+            .unwrap();
         assert_eq!(
             decrypted
                 .auth_flow
@@ -934,9 +939,11 @@ mod tests {
             }),
             ..Default::default()
         };
-        let _kr = crate::crypto::supplier_secrets::install_deterministic_test_keyring();
+        let kr = crate::crypto::supplier_secrets::install_deterministic_test_keyring();
         cfg.validate().unwrap();
-        let stored = cfg.encrypt_credentials_for_storage().unwrap();
+        let stored = cfg
+            .encrypt_credentials_for_storage(&kr, "supplier", "sup-tls")
+            .unwrap();
         let raw_json = stored.to_json_value().unwrap();
         assert!(
             raw_json["tls"]["client_key"]
@@ -953,7 +960,7 @@ mod tests {
 
         let runtime_cfg = SupplierConfig::parse_and_validate(&update)
             .unwrap()
-            .decrypt_credentials_for_runtime()
+            .decrypt_credentials_for_runtime(&kr, "supplier", "sup-tls")
             .unwrap();
         assert_eq!(
             runtime_cfg.tls.unwrap().client_key.as_deref(),

@@ -13,9 +13,6 @@
     --sidebar-active: rgba(255, 255, 255, 0.72);
     --sidebar-active-fg: #1d4ed8;
     --canvas-bg: #f4f6f9;
-    --canvas-glow-primary: transparent;
-    --canvas-glow-secondary: transparent;
-    --canvas-glow-tertiary: transparent;
     --canvas-wash:
       radial-gradient(60% 70% at 10% 0%, rgba(37, 99, 235, 0.16) 0%, transparent 70%),
       radial-gradient(50% 60% at 100% 10%, rgba(139, 92, 246, 0.1) 0%, transparent 70%),
@@ -30,7 +27,6 @@
     --glass-surface-border-subtle: rgba(15, 23, 42, 0.05);
     --background: #ffffff;
     --card: #ffffff;
-    --panel-bg: #ffffff;
     --foreground: #0f172a;
     --card-foreground: #0f172a;
     --muted: #edf1f6;
@@ -76,7 +72,6 @@
     --xblue-hover: #1e40af;
     --xblue-soft: #eaf1ff;
     --xblue-soft-hover: #d8e6ff;
-    --accent-primary: var(--primary);
     --status-ok-bg: rgba(16, 185, 129, 0.12);
     --status-ok-border: rgba(5, 150, 105, 0.34);
     --status-ok-fg: #047857;
@@ -132,9 +127,6 @@
     --sidebar-active: rgba(255, 255, 255, 0.075);
     --sidebar-active-fg: #f1f5f9;
     --canvas-bg: #111318;
-    --canvas-glow-primary: transparent;
-    --canvas-glow-secondary: transparent;
-    --canvas-glow-tertiary: transparent;
     --canvas-wash: var(--glass-noise), linear-gradient(180deg, #1b2030 0%, #161a25 55%, #12151d 100%);
     --glass-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .02 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
     --glass-sheet-bg: linear-gradient(180deg, rgba(20, 22, 28, 0.97) 0%, rgba(17, 19, 24, 0.97) 100%);
@@ -144,7 +136,6 @@
     --glass-surface-border-subtle: rgba(255, 255, 255, 0.04);
     --background: #111318;
     --card: #171a21;
-    --panel-bg: #171a21;
     --foreground: #eceff4;
     --card-foreground: #eceff4;
     --muted: #1f232c;
@@ -182,7 +173,6 @@
     --xblue-hover: #9bc0ff;
     --xblue-soft: rgba(96, 150, 246, 0.14);
     --xblue-soft-hover: rgba(96, 150, 246, 0.22);
-    --accent-primary: #7aa7f7;
 
     /* Refined neutral graphite surface tokens (dark) */
     --card-surface-bg: none;
@@ -246,7 +236,6 @@
   --color-sidebar-active: var(--sidebar-active);
   --color-sidebar-active-fg: var(--sidebar-active-fg);
   --color-canvas-bg: var(--canvas-bg);
-  --color-panel-bg: var(--panel-bg);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-background: var(--background);

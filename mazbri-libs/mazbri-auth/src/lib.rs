@@ -7,14 +7,14 @@ mod tenant_security;
 pub use api_key::{ApiKeyAuth, ApiKeyValidator};
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 pub use error::{AuthError, AuthResult};
-pub use extractor::{CredentialType, TenantContext, TenantId};
+pub use extractor::{CredentialType, TenantContext};
 pub use jwt_manager::{JwtKeyError, JwtKeyManager, JwtKeyMaterial};
 pub use tenant_security::{
     TenantAccessError, TenantSecuritySnapshot, TenantStatusAndWhitelistCache,
 };
 
-/// Dummy Argon2id PHC string aligned with real API-key cost (`m=19456, t=2, p=1`, ~19 MiB).
-pub(crate) const DUMMY_API_KEY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$dXBnMy1nb2xkZW4tc2FsdA$KimnAyS/e91roaggNYSQ+w2GytdjpDbz3nnmqCM3cR4";
+/// Dummy Argon2id PHC string used for constant-time fallback on unparseable password hashes.
+const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$dXBnMy1nb2xkZW4tc2FsdA$KimnAyS/e91roaggNYSQ+w2GytdjpDbz3nnmqCM3cR4";
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -40,7 +40,7 @@ pub fn constant_time_argon2_verify(
             })
     } else {
         // 哈希串无法解析时仍做一次同等代价的哑校验，避免按耗时区分“格式错误”和“口令错误”。
-        if let Ok(dummy) = PasswordHash::new(DUMMY_API_KEY_HASH) {
+        if let Ok(dummy) = PasswordHash::new(DUMMY_PASSWORD_HASH) {
             let _ = Argon2::default().verify_password(password, &dummy);
         }
         Err(AuthError::Core(mazbri_core::CoreError::Internal(
@@ -48,7 +48,6 @@ pub fn constant_time_argon2_verify(
         )))
     }
 }
-pub use mazbri_core::{CoreError, Result};
 pub use metrics::{
     AUTH_FAILURES_TOTAL, AUTH_KEY_VALIDATION_TOTAL, AUTH_LOGIN_ATTEMPTS_TOTAL,
     AUTH_TOKEN_ISSUANCE_TOTAL, AUTH_VALIDATION_DURATION_SECONDS, AuthFailureReason,
@@ -63,12 +62,9 @@ pub struct AuthServiceConfig {
     pub api_key_prefix_length: usize,
     pub enable_ip_whitelist: bool,
     pub validation_cache_ttl_secs: u64,
-    /// Max entries in the API-key validation cache (0 = default `10_000`).
+    /// Max entries in the API-key credential cache (0 = default `10_000`).
     #[serde(default = "default_validation_cache_max_entries")]
     pub validation_cache_max_entries: usize,
-    /// Max concurrent legacy Argon2 verification tasks (0 = auto from `available_parallelism() * 2`).
-    #[serde(default)]
-    pub argon2_max_concurrency: usize,
 }
 fn default_validation_cache_max_entries() -> usize {
     10_000
@@ -80,7 +76,6 @@ impl Default for AuthServiceConfig {
             enable_ip_whitelist: true,
             validation_cache_ttl_secs: 300,
             validation_cache_max_entries: default_validation_cache_max_entries(),
-            argon2_max_concurrency: 0,
         }
     }
 }
@@ -92,10 +87,6 @@ pub struct AuthService {
     tenant_security: TenantStatusAndWhitelistCache,
 }
 impl AuthService {
-    #[must_use]
-    pub fn new(db: Arc<PgPool>, config: AuthServiceConfig) -> Self {
-        Self::with_whitelist_db(db.clone(), db, config)
-    }
     /// 白名单表在平台库。认证库没有这张表时，检查和监听都必须走平台库连接。
     #[must_use]
     pub fn with_whitelist_db(

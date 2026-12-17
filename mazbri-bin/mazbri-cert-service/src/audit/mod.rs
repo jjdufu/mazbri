@@ -43,9 +43,6 @@ const MAX_ERROR_BODY_BYTES: u64 = 16 * 1024;
 enum ActorCheck {
     Verified(Box<ActorClaims>),
     Absent,
-    /// 带了声明但本服务没有对应的验签密钥（v1 声明而未配置 v1 公钥）。
-    /// 与缺少声明同等对待：声明内容不可信，严格模式下 mgmt-only 路由照样拒绝。
-    Unverifiable,
     Invalid(ActorError),
 }
 
@@ -54,7 +51,6 @@ impl ActorCheck {
         match self {
             Self::Verified(_) => "verified",
             Self::Absent => ActorError::Missing.as_str(),
-            Self::Unverifiable => "actor_unverifiable",
             Self::Invalid(error) => error.as_str(),
         }
     }
@@ -70,7 +66,7 @@ impl ActorCheck {
 /// 审计运行时（放在 `AppState` 中，由中间件使用）。
 pub struct CertAudit {
     mode: ActorMode,
-    verifier: Option<ActorVerifier>,
+    verifier: ActorVerifier,
     tokens: Arc<TokenTable>,
     sink: Option<AuditSink>,
     fallback: Arc<FallbackWriter>,
@@ -80,7 +76,6 @@ impl std::fmt::Debug for CertAudit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CertAudit")
             .field("mode", &self.mode)
-            .field("verifier", &self.verifier.is_some())
             .field("tokens", &self.tokens)
             .field("database", &self.sink.is_some())
             .finish_non_exhaustive()
@@ -97,20 +92,20 @@ fn sink_options(config: &CertAuditConfig) -> SinkOptions {
 }
 
 impl CertAudit {
-    /// 加载公钥、建立惰性连接池并启动写线程（需在 tokio 运行时内调用）。
+    /// 初始化验签器、建立惰性连接池并启动写线程（需在 tokio 运行时内调用）。
     ///
     /// v2 HMAC 验签密钥直接从 `tokens` 里的主令牌派生，调用方不需要另外复制主令牌。
     ///
     /// # Errors
     ///
-    /// 配置了公钥但无法加载，或审计库连接参数无效。
+    /// 审计库连接参数无效时返回错误。
     pub fn start(
         config: &CertAuditConfig,
         log_dir: &Path,
         base_dir: Option<&Path>,
         tokens: Arc<TokenTable>,
     ) -> anyhow::Result<(Arc<Self>, Option<AuditWriterHandle>)> {
-        let verifier = Some(ActorVerifier::new(AUDIENCE_CERT, &tokens.masters()));
+        let verifier = ActorVerifier::new(AUDIENCE_CERT, &tokens.masters());
         let fallback_path = config
             .fallback_file
             .as_ref()
@@ -147,7 +142,7 @@ impl CertAudit {
         store: Arc<dyn AuditStore>,
         mode: ActorMode,
         tokens: Arc<TokenTable>,
-        verifier: Option<ActorVerifier>,
+        verifier: ActorVerifier,
     ) -> (Arc<Self>, AuditWriterHandle) {
         let fallback = Arc::new(FallbackWriter::new(None));
         let (sink, handle) = AuditSink::start(
@@ -179,9 +174,6 @@ impl CertAudit {
         let Some(raw) = request.headers().get(ACTOR_HEADER) else {
             return ActorCheck::Absent;
         };
-        let Some(verifier) = &self.verifier else {
-            return ActorCheck::Unverifiable;
-        };
         let Ok(token) = raw.to_str() else {
             return ActorCheck::Invalid(ActorError::Malformed);
         };
@@ -189,7 +181,10 @@ impl CertAudit {
         let path_and_query = uri
             .path_and_query()
             .map_or_else(|| uri.path(), |value| value.as_str());
-        match verifier.verify(token, request.method().as_str(), path_and_query) {
+        match self
+            .verifier
+            .verify(token, request.method().as_str(), path_and_query)
+        {
             Ok(claims) => ActorCheck::Verified(Box::new(claims)),
             Err(error) => ActorCheck::Invalid(error),
         }
@@ -198,7 +193,7 @@ impl CertAudit {
     /// 严格模式下应拒绝的请求。
     ///
     /// - 无效声明：对任何调用方、任何路由都拒绝；
-    /// - 缺少/无法验证的声明：`mgmt_only` 路由上拒绝，唯一例外是已识别的服务访问
+    /// - 缺少声明：`mgmt_only` 路由上拒绝，唯一例外是已识别的服务访问
     ///   `Access::MgmtOrOwner` 路由（续期），见 [`Self::owner_check_exempt`]；
     /// - Admin、wait-deps、识别不出的调用方在 `mgmt_only` 上一律需要有效声明。
     ///
@@ -216,7 +211,7 @@ impl CertAudit {
         match check {
             ActorCheck::Invalid(_) => true,
             ActorCheck::Verified(_) => false,
-            ActorCheck::Absent | ActorCheck::Unverifiable => {
+            ActorCheck::Absent => {
                 route.is_some_and(RouteSpec::mgmt_only)
                     && !self.owner_check_exempt(route, check, caller)
             }
@@ -233,7 +228,7 @@ impl CertAudit {
         caller: Option<Caller>,
     ) -> bool {
         self.mode == ActorMode::Strict
-            && matches!(check, ActorCheck::Absent | ActorCheck::Unverifiable)
+            && matches!(check, ActorCheck::Absent)
             && route.is_some_and(RouteSpec::owner_checked)
             && matches!(caller, Some(Caller::Service(_)))
     }

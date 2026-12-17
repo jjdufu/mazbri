@@ -81,8 +81,6 @@ pub fn decode_material_bytes(value: &str) -> CertResult<Vec<u8>> {
         })?
     } else if let Ok(bytes) = BASE64.decode(trimmed.as_bytes()) {
         bytes
-    } else if let Ok(bytes) = hex::decode(trimmed) {
-        bytes
     } else {
         return Err(CertError::InvalidRequest(
             "Material must be base64 or hex encoded".to_string(),
@@ -100,12 +98,7 @@ pub fn decode_material_bytes(value: &str) -> CertResult<Vec<u8>> {
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub fn validate_material_encoding(value: &str) -> CertResult<()> {
-    let bytes = decode_material_bytes(value)?;
-    if bytes.len() != 32 {
-        return Err(CertError::InvalidRequest(
-            "Root material must be 32 bytes".to_string(),
-        ));
-    }
+    decode_material_bytes(value)?;
     Ok(())
 }
 

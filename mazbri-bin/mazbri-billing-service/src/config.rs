@@ -8,10 +8,6 @@ pub struct BillingServiceConfig {
     pub server: mazbri_core::ServerConfig,
     /// Write pool (charge workers, outbox, mutations).
     pub database: mazbri_core::DatabaseConfig,
-    /// Optional dedicated read pool for balance precheck / reports.
-    /// When omitted, reads share `database` (not recommended under high charge QPS).
-    #[serde(default)]
-    pub database_read: Option<mazbri_core::DatabaseConfig>,
     #[serde(default)]
     pub worker: WorkerConfig,
     #[serde(default)]

@@ -109,19 +109,8 @@ function buildSampleGatewayTrace(): TraceDetail {
       critical: true,
     }),
     makeSpan({
-      span_id: "up",
-      parent_span_id: "root",
-      span_name: "upstream",
-      start_ns: ms(2.145),
-      end_ns: ms(105.994),
-      self_duration_ns: 119_000,
-      depth: 1,
-      child_count: 1,
-      critical: true,
-    }),
-    makeSpan({
       span_id: "attempt1",
-      parent_span_id: "up",
+      parent_span_id: "root",
       span_name: "upstream.attempt",
       span_kind: "SPAN_KIND_CLIENT",
       start_ns: ms(2.183),
@@ -129,7 +118,7 @@ function buildSampleGatewayTrace(): TraceDetail {
       self_duration_ns: 1_693_000,
       transit_req_ns: 995_000,
       transit_resp_ns: 698_000,
-      depth: 2,
+      depth: 1,
       child_count: 1,
       critical: true,
       attributes: {
@@ -151,7 +140,7 @@ function buildSampleGatewayTrace(): TraceDetail {
       start_ns: ms(3.178),
       end_ns: ms(105.215),
       self_duration_ns: 163_000,
-      depth: 3,
+      depth: 2,
       child_count: 1,
       critical: true,
     }),
@@ -164,7 +153,7 @@ function buildSampleGatewayTrace(): TraceDetail {
       start_ns: ms(3.576),
       end_ns: ms(105.051),
       self_duration_ns: 101_475_000,
-      depth: 4,
+      depth: 3,
       critical: true,
       attributes: { adapter: "http_json", "http.status_code": 200 },
     }),
@@ -196,7 +185,7 @@ function buildSampleGatewayTrace(): TraceDetail {
     upstream_wire_ns: 101_475_000,
     platform_overhead_ns: 5_411_000,
     services: ["mazbri-bypass", "mazbri-gateway"],
-    critical_path: ["root", "up", "attempt1", "bypass_exec", "wire1"],
+    critical_path: ["root", "attempt1", "bypass_exec", "wire1"],
     spans,
     linked_from: [
       {
@@ -268,12 +257,12 @@ test("buildTraceJourney renders multiple failover attempts sequentially", () => 
   const ms = (v: number) => base.start_ns + Math.round(v * 1e6);
   const failedAttempt = makeSpan({
     span_id: "attempt2",
-    parent_span_id: "up",
+    parent_span_id: "root",
     span_name: "upstream.attempt",
     span_kind: "SPAN_KIND_CLIENT",
     start_ns: ms(105.92),
     end_ns: ms(106.1),
-    depth: 2,
+    depth: 1,
     error: true,
     status_code: "STATUS_CODE_ERROR",
     status_message: "502 Bad Gateway",
@@ -283,9 +272,14 @@ test("buildTraceJourney renders multiple failover attempts sequentially", () => 
       "http.status_code": 502,
     },
   });
+  const encryptIdx = base.spans.findIndex((s) => s.span_id === "encrypt");
   const detail: TraceDetail = {
     ...base,
-    spans: [...base.spans, failedAttempt],
+    spans: [
+      ...base.spans.slice(0, encryptIdx),
+      failedAttempt,
+      ...base.spans.slice(encryptIdx),
+    ],
   };
 
   const items = buildTraceJourney(detail);

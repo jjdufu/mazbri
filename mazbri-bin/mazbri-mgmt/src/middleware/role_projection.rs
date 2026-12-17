@@ -365,21 +365,6 @@ impl RoleDataProjection {
         strip_pricing_fields_recursive(value);
     }
 
-    /// `GET /upstream-connectors/suppliers/{id}/versions` 与 `.../versions/{vid}/diff`：
-    /// `R_VIEWER` 剥离采购底价并脱敏供应商配置、通道快照与端点快照中的静态认证头。
-    pub fn project_connector_version(self, value: &mut Value) {
-        if !self.is_viewer() {
-            return;
-        }
-        if let Some(arr) = value.as_array_mut() {
-            for item in arr {
-                redact_connector_version_object(item);
-            }
-            return;
-        }
-        redact_connector_version_object(value);
-    }
-
     /// `GET /callbacks/subscriptions` 与 `GET /callbacks/deliveries`：`R_VIEWER` 脱敏 `callback_url` 的查询串与凭据段。
     pub fn project_callback_url(self, callback_url: &mut String) {
         if !self.is_viewer() {
@@ -498,9 +483,7 @@ pub fn is_masked_webhook_url(submitted: &str, existing: &str) -> bool {
     if s.is_empty() {
         return false;
     }
-    s.contains("••••••••")
-        || s.contains("********")
-        || (!existing.is_empty() && s == mask_webhook_url(existing))
+    s.contains("••••••••") || (!existing.is_empty() && s == mask_webhook_url(existing))
 }
 
 fn strip_field_from_olap_rows(data: &mut Value, field: &str) {
@@ -803,30 +786,6 @@ fn redact_endpoints_array(endpoints: &mut Value) {
     }
 }
 
-fn redact_connector_version_object(val: &mut Value) {
-    let Some(obj) = val.as_object_mut() else {
-        return;
-    };
-    for cfg_key in ["config_snapshot", "version_config", "current_config"] {
-        if let Some(cfg) = obj.get_mut(cfg_key) {
-            redact_supplier_config_headers(cfg);
-        }
-    }
-    if let Some(channels) = obj
-        .get_mut("channels_snapshot")
-        .and_then(Value::as_array_mut)
-    {
-        for ch in channels {
-            if let Some(ch_obj) = ch.as_object_mut() {
-                redact_channel_object(ch_obj);
-            }
-        }
-    }
-    if let Some(endpoints) = obj.get_mut("endpoints_snapshot") {
-        redact_endpoints_array(endpoints);
-    }
-}
-
 fn mask_draft_object(draft: &mut Value) {
     let Some(obj) = draft.as_object_mut() else {
         return;
@@ -1038,30 +997,6 @@ mod tests {
         assert!(pricing["items"][0]["config"].get("unit_price").is_none());
         assert_eq!(pricing_fin["items"][0]["unit_price"], "0.10");
 
-        let mut version = json!({
-            "config_snapshot": { "auth_flow": { "headers": { "X-Key": "secret" } } },
-            "channels_snapshot": [{ "cost_price": "0.01", "config": { "egress": { "request": { "headers": { "X-Token": "t", "Content-Type": "application/json" } } } } }],
-            "endpoints_snapshot": [{ "auth": { "headers": { "X-Ep": "e" } } }]
-        });
-        viewer.project_connector_version(&mut version);
-        assert!(version["channels_snapshot"][0].get("cost_price").is_none());
-        assert_ne!(
-            version["config_snapshot"]["auth_flow"]["headers"]["X-Key"],
-            "secret"
-        );
-        assert_ne!(
-            version["channels_snapshot"][0]["config"]["egress"]["request"]["headers"]["X-Token"],
-            "t"
-        );
-        assert_eq!(
-            version["channels_snapshot"][0]["config"]["egress"]["request"]["headers"]["Content-Type"],
-            "application/json"
-        );
-        assert_ne!(
-            version["endpoints_snapshot"][0]["auth"]["headers"]["X-Ep"],
-            "e"
-        );
-
         let mut cb = "https://user:pass@cb.example.com/hook?token=abc#frag".to_string();
         viewer.project_callback_url(&mut cb);
         assert!(cb.contains("cb.example.com/hook"));
@@ -1111,22 +1046,7 @@ mod tests {
         assert!(!authz.to_string().contains("0.88"));
         assert!(!authz.to_string().contains("0.12"));
 
-        // 4. Connector versions & diff: cost_price + headers stripped/masked
-        let mut versions = json!([{
-            "config_snapshot": { "auth_flow": { "headers": { "X-Key": "ver-secret-4" } } },
-            "channels_snapshot": [{ "cost_price": "0.03", "config": {} }],
-            "endpoints_snapshot": [{ "headers": { "X-Api-Key": "ver-secret-5" } }]
-        }]);
-        viewer.project_connector_version(&mut versions);
-        assert!(
-            versions[0]["channels_snapshot"][0]
-                .get("cost_price")
-                .is_none()
-        );
-        assert!(!versions.to_string().contains("ver-secret-4"));
-        assert!(!versions.to_string().contains("ver-secret-5"));
-
-        // 5. Callbacks: URL credentials & query stripped
+        // 4. Callbacks: URL credentials & query stripped
         let mut cb_url =
             "https://alice:cb-secret-6@hook.example.com/v1?sig=cb-secret-7".to_string();
         viewer.project_callback_url(&mut cb_url);

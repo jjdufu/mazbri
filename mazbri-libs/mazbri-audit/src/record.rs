@@ -75,8 +75,7 @@ pub struct AuditRecord {
     pub status_code: Option<i16>,
     pub duration_ms: Option<i32>,
     pub request_summary: Option<serde_json::Value>,
-    /// 写入该记录的服务（`audit_logs.service`）。兜底文件中旧记录缺省为 mgmt。
-    #[serde(default = "default_service")]
+    /// 写入该记录的服务（`audit_logs.service`）。
     pub service: String,
 }
 
@@ -86,10 +85,6 @@ pub const SERVICE_MGMT: &str = "mgmt";
 pub const SERVICE_CERT: &str = "cert";
 /// 限流服务。
 pub const SERVICE_RATELIMIT: &str = "ratelimit";
-
-fn default_service() -> String {
-    SERVICE_MGMT.to_string()
-}
 
 /// 与数据库 `chk_audit_logs_service` 一致：小写字母开头，`[a-z0-9_-]`，最长 32。
 fn is_valid_service(service: &str) -> bool {
@@ -185,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_fallback_lines_default_to_mgmt() {
+    fn missing_service_field_is_rejected() {
         let mut value = serde_json::to_value(AuditRecord::new(
             SERVICE_CERT,
             &ActorType::Admin,
@@ -193,7 +188,6 @@ mod tests {
         ))
         .expect("serialize");
         value.as_object_mut().expect("object").remove("service");
-        let record: AuditRecord = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(record.service, "mgmt");
+        assert!(serde_json::from_value::<AuditRecord>(value).is_err());
     }
 }

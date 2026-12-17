@@ -106,42 +106,6 @@ pub struct PublicCertificateDetailResponse {
     pub status: String,
     pub cert_pem: String,
 }
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VerifyCertificateRequest {
-    pub cert_pem: String,
-}
-#[derive(Debug, Clone, Serialize)]
-pub struct VerifyCertificateResponse {
-    pub valid: bool,
-    pub subject: Option<String>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub revoked: Option<bool>,
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub matches: Option<Vec<CertificateMatchSummary>>,
-}
-#[derive(Debug, Clone, Serialize)]
-pub struct CertificateMatchSummary {
-    pub id: Uuid,
-    pub subject: String,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub revoked: bool,
-    #[serde(default)]
-    pub dns_names: Vec<String>,
-}
-#[derive(Debug, Clone, FromRow)]
-pub struct AuditLog {
-    pub id: Uuid,
-    pub action: String,
-    pub actor_ip: Option<String>,
-    pub target_subject: Option<String>,
-    pub target_cert_id: Option<Uuid>,
-    pub result: String,
-    pub error_message: Option<String>,
-    pub created_at: DateTime<Utc>,
-}
 #[derive(Debug, Clone, FromRow)]
 pub struct CaStorageRecord {
     pub id: Uuid,

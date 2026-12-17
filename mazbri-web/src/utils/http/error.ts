@@ -8,8 +8,8 @@ import { resolveFallbackKeyForErrorCode } from "@/utils/error-message-policy";
 import { showErrorToast, showSuccessToast } from "@/utils/ui/message-guard";
 
 export interface ErrorResponse {
-  code: number;
-  msg: string;
+  message?: string;
+  error?: string;
   data?: unknown;
 }
 
@@ -179,11 +179,10 @@ export function handleError(error: AxiosError<ErrorResponse>): never {
   }
 
   const errorMessage = (responseData?.message ||
-    responseData?.msg ||
     responseData?.error ||
     error.message) as string;
 
-  if (responseData?.message || responseData?.msg || responseData?.error) {
+  if (responseData?.message || responseData?.error) {
     throw createBackendHttpError(errorMessage, statusCode || ApiStatus.error, {
       data: error.response.data,
       url: requestConfig?.url,

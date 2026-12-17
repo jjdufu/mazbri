@@ -138,9 +138,7 @@ export {
 
 export {
   ListQueryBar,
-  StructuredFilterBar,
-  type StructuredFilterBarProps as ListQueryBarProps,
-  type StructuredFilterBarProps,
+  type ListQueryBarProps,
 } from "./ListQueryBar";
 
 export {

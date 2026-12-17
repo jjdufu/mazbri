@@ -6,7 +6,7 @@ import {
   type OverviewDrillRole,
 } from "../overview-drill";
 import { TRAFFIC_PATH } from "../calls-link";
-import { NODES_PATH } from "../nodes-link";
+import { INFRA_PATH } from "../infra-link";
 import { PIPELINE_PATH } from "../pipeline-link";
 
 const ADMIN: OverviewDrillRole = {
@@ -27,7 +27,7 @@ const VIEWER: OverviewDrillRole = {
 
 test("ADMIN can drill circuit / ratelimit / billing pipeline / latency", () => {
   assert.deepEqual(resolveOverviewDrill("3.2", ADMIN), {
-    path: NODES_PATH,
+    path: INFRA_PATH,
   });
   assert.deepEqual(resolveOverviewDrill("4.1", ADMIN), {
     path: TRAFFIC_PATH,

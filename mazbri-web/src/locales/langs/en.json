@@ -1,54 +1,4 @@
 {
-  "dashboard": {
-    "topTenantsChart": {
-      "title": "Top Tenants (by Requests)",
-      "noData": "No data available",
-      "requestCount": "Request Count"
-    }
-  },
-  "api": {
-    "mfa": {
-      "notSetup": "MFA is not set up. Complete binding first.",
-      "alreadyEnabled": "MFA is enabled. Enter the verification code.",
-      "notRequired": "MFA is not required for this user.",
-      "requiredSetupNeeded": "MFA setup is required first.",
-      "alreadyEnabledDisable": "MFA already enabled. Disable first to reconfigure.",
-      "serverNotConfigured": "MFA is not properly configured on server",
-      "failedSetup": "Failed to setup MFA",
-      "failedStore": "Failed to store MFA configuration",
-      "alreadyEnabledSimple": "MFA is already enabled",
-      "failedVerify": "Failed to verify MFA code",
-      "invalidTotp": "Invalid TOTP code",
-      "failedEnable": "Failed to enable MFA",
-      "enabledSuccess": "MFA enabled successfully",
-      "notEnabled": "MFA is not enabled",
-      "requiredCannotDisable": "MFA is required by administrator. Cannot disable.",
-      "invalidTotpOrPassword": "Invalid TOTP code or password",
-      "failedDisable": "Failed to disable MFA",
-      "disabledSuccess": "MFA disabled successfully",
-      "invalidTempToken": "Invalid or expired temporary token",
-      "userNotFound": "User not found",
-      "notEnabledForUser": "MFA is not enabled for this user",
-      "locked": "MFA is locked due to too many failed attempts. Please try again later.",
-      "invalidCode": "Invalid MFA code",
-      "failedGenerateToken": "Failed to generate authentication token",
-      "failedBackupCodes": "Failed to generate backup codes",
-      "failedUpdateBackup": "Failed to update backup codes",
-      "databaseError": "Database error",
-      "internalError": "Internal server error"
-    },
-    "auth": {
-      "missingHeader": "Missing authorization header",
-      "invalidKey": "Invalid API key",
-      "serviceError": "Authentication service error",
-      "serviceUnavailable": "Authentication service unavailable",
-      "tenantNotFound": "Tenant context not found"
-    },
-    "rateLimit": {
-      "denied": "Request denied by rate limiter",
-      "exceeded": "Rate limit exceeded. Retry after {seconds} seconds."
-    }
-  },
   "httpMsg": {
     "unauthorized": "Unauthorized access, please login again",
     "forbidden": "Access to this resource is forbidden",
@@ -106,11 +56,6 @@
     "error": "Error",
     "errors": {
       "componentNotFound": "Component not found: {componentPath}"
-    },
-    "chunkHardRefresh": {
-      "title": "Management UI updated",
-      "message": "Static assets for the management UI have been updated (this page’s scripts are stale). Hard-refresh to load the latest build; otherwise the UI may go blank or misbehave.",
-      "confirm": "Hard refresh"
     },
     "languages": {
       "zh": "Simplified Chinese",
@@ -377,24 +322,6 @@
     "info": "Info",
     "all": "All"
   },
-  "config": {
-    "globalComponents": {
-      "screenLock": "Screen Lock",
-      "fireworksEffect": "Fireworks Effect",
-      "watermarkEffect": "Watermark Effect",
-      "mfaStepUpDialog": "MFA step-up",
-      "personalSecurityDrawer": "Personal Account & Security"
-    },
-    "headerBar": {
-      "menuButton": "Toggle the left menu expand/collapse button",
-      "refreshButton": "Page refresh button",
-      "fastEnter": "Fast entry feature for quick access to common apps and links",
-      "breadcrumb": "Breadcrumb navigation showing the current page path",
-      "fullscreen": "Fullscreen toggle feature",
-      "language": "Multi-language switch feature",
-      "themeToggle": "Theme switch feature (light/dark)"
-    }
-  },
   "operations": {
     "monitoring": {
       "ranges": {
@@ -516,147 +443,19 @@
       }
     }
   },
-  "setting": {
-    "menuType": {
-      "title": "Menu Layout",
-      "list": [
-        "Vertical",
-        "Horizontal",
-        "Mixed",
-        "Dual"
-      ]
-    },
-    "theme": {
-      "title": "Theme Style",
-      "list": [
-        "Light",
-        "Dark",
-        "System (Follow System)"
-      ]
-    },
-    "menu": {
-      "title": "Menu Style"
-    },
-    "color": {
-      "title": "Theme Color"
-    },
-    "box": {
-      "title": "Box Style",
-      "list": [
-        "Border",
-        "Shadow"
-      ]
-    },
-    "basics": {
-      "title": "Basic Config",
-      "list": {
-        "multiTab": "Show work tab",
-        "accordion": "Sidebar opens accordion",
-        "collapseSidebar": "Show sidebar button",
-        "reloadPage": "Show reload page button",
-        "fastEnter": "Show fast enter",
-        "breadcrumb": "Show crumb navigation",
-        "language": "Show multilingual selection",
-        "progressBar": "Show top progress bar",
-        "weakMode": "Color Weakness Mode",
-        "watermark": "Global watermark",
-        "menuWidth": "Menu width (px)",
-        "tabStyle": "Tab style",
-        "pageTransition": "Page animation",
-        "borderRadius": "Custom radius (rem)"
-      }
-    },
-    "tabStyle": {
-      "default": "Default",
-      "card": "Card",
-      "google": "Chrome"
-    },
-    "transition": {
-      "list": {
-        "none": "None",
-        "fade": "Fade",
-        "slideLeft": "Slide Left",
-        "slideBottom": "Slide Bottom",
-        "slideTop": "Slide Top"
-      }
-    },
-    "actions": {
-      "resetConfig": "Reset Config",
-      "resetFailed": "Reset failed, please refresh the page and try again"
-    }
-  },
-  "notice": {
-    "title": "Notice",
-    "btnRead": "Mark as read",
-    "bar": [
-      "Notice",
-      "Message",
-      "Todo"
-    ],
-    "text": [
-      "No"
-    ],
-    "viewAll": "View all"
-  },
-  "chat": {
-    "botName": "AI Assistant",
-    "online": "Online",
-    "offline": "Offline",
-    "inputPlaceholder": "Enter a message",
-    "send": "Send"
-  },
   "watermark": {
     "title": "Watermark"
   },
-  "analytics": {
-    "metrics": {
-      "todayRequests": "Today's Requests",
-      "weekRequests": "This Week's Requests",
-      "totalRequests": "Total Requests",
-      "activeTenants": "Active Tenants"
-    },
-    "requestTrendTitle": "Request Trend",
-    "topEndpointsTitle": "Top Endpoints",
-    "requestCountAxis": "Request Count",
-    "noData": "No data available"
-  },
-  "worktab": {
-    "btn": {
-      "refresh": "Refresh",
-      "fixed": "Fixed",
-      "unfixed": "Unfixed",
-      "closeLeft": "Close left",
-      "closeRight": "Close right",
-      "closeOther": "Close other",
-      "closeAll": "Close all"
-    }
-  },
   "login": {
     "leftView": {
-      "title": "Mazbri API Gateway Management Platform",
-      "subTitle": "Secure, efficient and reliable API management solution"
-    },
-    "title": "Welcome back",
-    "subTitle": "Please enter your account and password to login",
-    "roles": {
-      "admin": "Super Administrator",
-      "finance": "Administrator",
-      "viewer": "Read-only User"
+      "title": "Mazbri API Gateway Management Platform"
     },
     "placeholder": {
       "username": "Please enter your account",
-      "password": "Please enter your password",
-      "slider": "Please slide to verify"
+      "password": "Please enter your password"
     },
-    "sliderText": "Please slide to verify",
-    "sliderSuccessText": "Verification successful",
-    "rememberPwd": "Remember password",
-    "forgetPwd": "Forgot password",
     "btnText": "Login",
-    "noAccount": "No account yet?",
-    "register": "Register",
     "success": {
-      "title": "Login successful",
       "message": "Welcome back",
       "messageWithUser": "Welcome back, {username}!"
     },
@@ -665,7 +464,6 @@
     },
     "mfa": {
       "title": "Two-Factor Authentication",
-      "subTitle": "Enter the authenticator code, or an 8-character backup code",
       "placeholder": "Code or backup code",
       "invalidCode": "Enter a numeric code of the expected length, or an 8-character backup code",
       "btnText": "Verify",
@@ -684,7 +482,6 @@
       "confirmPassword": "Confirm new password",
       "confirmPasswordRequired": "Please confirm the new password",
       "passwordMismatch": "Passwords do not match",
-      "passwordTooShort": "Password must be at least 8 characters",
       "passwordMinLength": "Password must be at least 8 characters",
       "btnText": "Confirm",
       "success": "Password changed successfully",
@@ -694,14 +491,10 @@
     },
     "mfaSetup": {
       "title": "Set Up Two-Factor Authentication",
-      "subTitle": "Scan the QR code with your authenticator to set up MFA",
       "qrPlaceholder": "Scan the QR code with your authenticator app",
       "secretLabel": "Your secret key (shown only once):",
-      "secretPlaceholder": "Your secret key (shown only once)",
       "codePlaceholder": "Enter verification code",
-      "codeHint": "Enter the {digits}-digit code",
       "backupCodesLabel": "Backup codes (save securely):",
-      "backupCodesPlaceholder": "Backup codes (shown after setup)",
       "copy": "Copy",
       "copyAll": "Copy all",
       "copied": "Copied",
@@ -710,13 +503,6 @@
       "btnText": "Enable MFA",
       "backToLogin": "Back to login"
     }
-  },
-  "forgetPassword": {
-    "title": "Forgot password?",
-    "subTitle": "Enter your email to reset your password",
-    "placeholder": "Please enter your email",
-    "submitBtnText": "Submit",
-    "backBtnText": "Back"
   },
   "lockScreen": {
     "pwdError": "Incorrect password",
@@ -734,12 +520,6 @@
       "passwordLabel": "Login password"
     }
   },
-  "greeting": {
-    "dawn": "Good morning!",
-    "morning": "Good morning!",
-    "afternoon": "Good afternoon!",
-    "evening": "Good evening!"
-  },
   "exceptionPage": {
     "403": "Sorry, you do not have permission to access this page",
     "404": "Sorry, the page you are trying to access does not exist",
@@ -748,73 +528,6 @@
     "switchAccount": "Switch Account"
   },
   "menus": {
-    "login": {
-      "title": "Login"
-    },
-    "forgetPassword": {
-      "title": "Forget Password"
-    },
-    "outside": {
-      "title": "Outside"
-    },
-    "dashboard": {
-      "title": "Dashboard",
-      "console": "Console",
-      "analysis": "Analysis"
-    },
-    "widgets": {
-      "title": "Components",
-      "icon": "Icon",
-      "imageCrop": "Image Crop",
-      "excel": "Excel Import Export",
-      "video": "Video Player",
-      "countTo": "Count To",
-      "wangEditor": "Wang Editor",
-      "watermark": "Watermark",
-      "contextMenu": "Context Menu",
-      "qrcode": "QR Code",
-      "drag": "Drag",
-      "textScroll": "Text Scroll",
-      "fireworks": "Fireworks",
-      "elementUI": "Component Overview"
-    },
-    "template": {
-      "title": "Template Center",
-      "chat": "Chat",
-      "cards": "Cards",
-      "banners": "Banners",
-      "charts": "Charts",
-      "map": "Map",
-      "calendar": "Calendar",
-      "pricing": "Pricing"
-    },
-    "article": {
-      "title": "Article",
-      "articleList": "Article List",
-      "articleDetail": "Article Detail",
-      "comment": "Comment",
-      "articlePublish": "Article Publish"
-    },
-    "exception": {
-      "title": "Exception",
-      "forbidden": "403",
-      "notFound": "404",
-      "serverError": "500"
-    },
-    "safeguard": {
-      "title": "Safeguard",
-      "server": "Server"
-    },
-    "plan": {
-      "title": "Version Plan",
-      "log": "Change Log"
-    },
-    "help": {
-      "title": "Help Center",
-      "document": "Document",
-      "liteVersion": "Lite Version",
-      "oldVersion": "v2.6.1 Version"
-    },
     "mazbri": {
       "title": "Mazbri Management",
       "users": "User Management",
@@ -823,63 +536,33 @@
       "opsManagement": "Operations Center",
       "opsMonitoring": "Ops Monitoring",
       "tenantList": "Tenant List",
-      "tenantDetail": "Tenant Detail",
       "authorizationList": "Authorizations / Subscription",
       "productAuthorization": "Product Governance",
-      "productGovernanceDescription": "Products, grants, and routes",
       "products": "Product Management",
-      "productManagement": "Product Management",
       "productList": "Product Catalog",
-      "productDetail": "Product Detail",
-      "supplierManagement": "Supplier Management",
       "upstreamSupply": "Upstream Supply",
       "supplierList": "Suppliers",
       "upstreamChannelList": "Channels",
       "certificates": "Certificate Management",
-      "certificateList": "Certificate List",
       "billsAndReconciliation": "Billing & Settlement",
-      "usageReconciliation": "Usage Reconciliation",
-      "analytics": "Analytics",
-      "analyticsOverview": "Overview",
       "operations": "Operations",
-      "routeConfig": "Route Rules",
       "advancedRouteConfig": "Route Strategy",
-      "userRouteGovernance": "Route Strategy",
       "callbackList": "Callbacks",
       "auditLogs": "Audit Logs",
-      "settings": "Settings",
       "platformSettings": "Platform Settings",
       "controlPanel": "Control Panel",
       "configCenter": "Config Center",
-      "connectorWorkbench": "Code-free Access",
       "opsOverview": "Ops Overview",
-      "serviceHealth": "Service Health",
-      "serviceDetail": "Service Detail",
-      "trafficRed": "Gateway RED",
-      "trafficLatency": "Latency breakdown",
-      "trafficErrors": "Error analysis",
-      "upstreamSla": "Supplier SLA",
-      "upstreamBreaker": "Breaker & Retry",
-      "opsCalls": "Call Logs",
       "alertEvents": "Alert events",
       "alertRules": "Alert rules",
-      "opsTraces": "Traces",
-      "opsTraceDetail": "Trace detail",
       "infraMiddleware": "Middleware",
       "infraHosts": "Hosts & Containers",
-      "flowRatelimit": "Rate Limit",
-      "flowCache": "Cache",
-      "securityEvents": "Auth & Security",
       "alertSilences": "Alert silences",
       "opsInfra": "Nodes & Infra",
       "opsAlerts": "Alert Center",
       "opsTraffic": "Calls & Traces",
-      "opsUpstream": "Upstream Health",
-      "opsFlow": "Traffic Governance",
-      "opsServices": "Services Overview",
       "opsNodes": "App Nodes",
-      "opsPipeline": "Data Pipelines",
-      "pipelineBilling": "Billing"
+      "opsPipeline": "Data Pipelines"
     }
   },
   "systemSettings": {
@@ -1421,7 +1104,6 @@
       "userLogout": "Logout",
       "userUpdate": "Update User",
       "userDelete": "Delete User",
-      "userSettingsUpdate": "Update User Profile Settings",
       "quotaUpdate": "Update Quota Config",
       "planChange": "Change Plan",
       "productGrant": "Grant Product",
@@ -1462,12 +1144,9 @@
       "tenantCryptoProfileUpdate": "Update Tenant Crypto Config",
       "tenantCryptoKeyCreate": "Create Tenant Crypto Key",
       "tenantCryptoKeyRotate": "Rotate Tenant Crypto Key",
-      "tenantCryptoExport": "Export Tenant Crypto Data",
-      "tenantCryptoVerify": "Verify Tenant Crypto Keys",
       "passwordFirstLoginChange": "Change Password on First Login",
       "passwordChange": "Change Password",
       "tenantRateLimitUpdate": "Update Rate Limit Config",
-      "tenantRateLimitDelete": "Delete Rate Limit Config",
       "tenantCacheUpdate": "Update Cache Config",
       "callbackDeliveryRetry": "Retry Callback Delivery",
       "supplierCreate": "Create Supplier",
@@ -1483,28 +1162,19 @@
       "routeChannelBindingUpdate": "Update Route Channel Binding",
       "routeChannelBindingDelete": "Delete Route Channel Binding",
       "callbackSubscriptionCreate": "Create Callback Subscription",
-      "callbackSubscriptionUpdate": "Update Callback Subscription",
       "callbackSubscriptionDelete": "Delete Callback Subscription",
       "routeEmergencySwitch": "Emergency Switch",
       "routeEmergencyRecover": "Restore Route",
       "authorizationImport": "Import Authorization Package",
-      "authorizationExport": "Export Current Authorization Package",
-      "authorizationRenew": "Renew Authorization Package",
-      "authorizationActivate": "Activate Authorization Package",
-      "authorizationRevoke": "Revoke Authorization Package",
-      "authorizationRotate": "Rotate Authorization Package",
-      "authorizationDisable": "Disable Authorization Package",
       "billStatusUpdate": "Update Bill Status",
       "billingReconciliationDiscrepancyDelete": "Delete Reconciliation Discrepancy",
       "tenantRatelimitCommandCreate": "Create Rate Limit Command",
       "tenantRatelimitCommandCancel": "Cancel Rate Limit Command",
       "tenantCryptoKeyDelete": "Delete Tenant Crypto Key",
       "upstreamOnboarding": "Upstream Onboarding",
-      "supplierValidateConfig": "Validate Supplier Config",
       "connectorRun": "Run Connector",
       "connectorPublish": "Publish Connector",
       "connectorForcePublish": "Force Publish Connector",
-      "connectorRollback": "Roll Back Connector",
       "connectorImport": "Import Connector",
       "adminForcePasswordReset": "Force Admin Password Reset",
       "adminMfaReset": "Reset Admin MFA",
@@ -2114,209 +1784,6 @@
         "selected": "Selected",
         "choose": "Choose File",
         "change": "Change File"
-      }
-    },
-    "baseAuthorization": {
-      "page": {
-        "title": "Commercial Authorization Gate",
-        "subtitle": "Import, activate, and revoke the commercial base authorization file"
-      },
-      "status": {
-        "unconfigured": {
-          "title": "Base authorization not imported",
-          "description": "Not configured; commercial cert features are off."
-        },
-        "imported": {
-          "title": "Imported; pending activation",
-          "description": "Stored; not yet in runtime."
-        },
-        "active": {
-          "title": "Base authorization active"
-        },
-        "revoked": {
-          "title": "Revoked",
-          "description": "Invalid and no longer in use."
-        },
-        "expired": {
-          "title": "Expired",
-          "description": "Expired; renew to restore CA features."
-        }
-      },
-      "sections": {
-        "status": "Current Status",
-        "page": "Base Authorization Page",
-        "import": "Import File",
-        "actions": "Authorization Actions",
-        "metadata": "File Metadata"
-      },
-      "labels": {
-        "expiresInDays": "Expires in {count} days",
-        "expiredByDays": "Expired {count} days ago"
-      },
-      "fields": {
-        "packageId": "File ID",
-        "packageVersion": "File Version",
-        "packageFormat": "File Format",
-        "purpose": "Purpose",
-        "packageSha256": "SHA-256",
-        "status": "Status",
-        "active": "Active",
-        "createdBy": "Created By",
-        "importedBy": "Imported By",
-        "createdAt": "Created At",
-        "importedAt": "Imported At",
-        "activatedAt": "Activated At",
-        "expiresAt": "Expires At",
-        "expiredAt": "Expired At",
-        "secondsToExpiry": "Remaining Days",
-        "remainingDays": "Remaining Days",
-        "renewable": "Renewable",
-        "renewedFromPackageId": "Renewed From File ID",
-        "supersededByPackageId": "Superseded By File ID",
-        "metadata": "Metadata"
-      },
-      "actions": {
-        "refresh": "Refresh Status",
-        "import": "Import File",
-        "activate": "Activate Authorization",
-        "revoke": "Revoke Authorization",
-        "exportCurrent": "Export Current File",
-        "renew": "Renew Authorization"
-      },
-      "form": {
-        "packageFile": "Authorization File",
-        "noFileSelected": "No file selected",
-        "passphrase": "Authorization Passphrase",
-        "passphrasePlaceholder": "Enter the authorization passphrase"
-      },
-      "messages": {
-        "selectPackageFile": "Please select an authorization file",
-        "enterPassphrase": "Please enter the authorization passphrase",
-        "noRevocablePackage": "There is no file available for revocation",
-        "noRenewablePackage": "There is no authorization available for renewal",
-        "confirmImportAndActivate": "Import and activate base authorization?",
-        "confirmRevoke": "Revoke base authorization? CA-dependent APIs will be gated.",
-        "importSuccess": "Authorization file imported successfully",
-        "activateSuccess": "Commercial base authorization activated",
-        "revokeSuccess": "Commercial base authorization revoked",
-        "confirmRenew": "Renew base authorization and activate it?",
-        "renewSuccess": "Commercial base authorization renewed"
-      },
-      "hints": {
-        "activateWarning": "Activation initializes the CA runtime and immediately affects certificate capabilities.",
-        "revokeWarning": "After revoke, CA-dependent APIs return to the gate."
-      },
-      "disabledReasons": {
-        "unconfigured": "Commercial base authorization has not been imported. Please contact an administrator to add it.",
-        "expired": "Commercial base authorization has expired. Please contact an administrator to renew it.",
-        "revoked": "Commercial base authorization has been revoked. Please contact an administrator to re-import it.",
-        "imported": "Commercial base authorization has been imported but is not active yet.",
-        "activeNotRestored": "Commercial base authorization is active but the runtime has not recovered. Please activate it again."
-      }
-    },
-    "rootPackage": {
-      "page": {
-        "title": "Advanced Authorization",
-        "subtitle": "Import, activate, revoke, and renew the tenant encryption advanced authorization"
-      },
-      "status": {
-        "unconfigured": {
-          "title": "Advanced authorization not imported",
-          "description": "Advanced authorization is not configured."
-        },
-        "pending": {
-          "title": "Pending activation",
-          "description": "Uploaded; pending activation."
-        },
-        "imported": {
-          "title": "Imported",
-          "description": "Stored; not yet in runtime."
-        },
-        "active": {
-          "title": "Active",
-          "description": "Advanced authorization is active."
-        },
-        "expired": {
-          "title": "Expired",
-          "description": "Expired; tenant encryption is paused."
-        },
-        "revoked": {
-          "title": "Revoked",
-          "description": "No longer valid."
-        },
-        "deleted": {
-          "title": "Deleted",
-          "description": "Deleted."
-        }
-      },
-      "sections": {
-        "status": "Current Status",
-        "page": "Advanced Authorization Page",
-        "import": "Import Advanced Authorization",
-        "actions": "Advanced Authorization Actions",
-        "metadata": "File Metadata",
-        "renew": "Renew Advanced Authorization"
-      },
-      "fields": {
-        "packageId": "Authorization ID",
-        "packageVersion": "Authorization Version",
-        "packageFormat": "Authorization Format",
-        "purpose": "Purpose",
-        "packageSha256": "SHA-256",
-        "kdfName": "KDF Algorithm",
-        "kdfParams": "KDF Params",
-        "status": "Status",
-        "available": "Available",
-        "createdBy": "Created By",
-        "importedBy": "Imported By",
-        "revokedBy": "Revoked By",
-        "createdAt": "Created At",
-        "importedAt": "Imported At",
-        "revokedAt": "Revoked At",
-        "expiresAt": "Expires At",
-        "expiredAt": "Expired At",
-        "secondsToExpiry": "Remaining Days",
-        "remainingDays": "Remaining Days",
-        "renewable": "Renewable",
-        "renewedFromPackageId": "Renewed From File ID",
-        "supersededByPackageId": "Superseded By File ID",
-        "currentKeyVersion": "Current Key Version",
-        "wrappingKeyId": "Wrapping Key ID",
-        "activeMaterialCount": "Active Material Count",
-        "deprecatedMaterialCount": "Deprecated Material Count",
-        "disabledMaterialCount": "Disabled Material Count",
-        "latestEventType": "Latest Event Type",
-        "latestEventAt": "Latest Event At"
-      },
-      "actions": {
-        "refresh": "Refresh Status",
-        "exportCurrent": "Export Current Authorization",
-        "disable": "Revoke Authorization",
-        "import": "Import Authorization",
-        "activate": "Activate Authorization",
-        "renew": "Renew Authorization"
-      },
-      "form": {
-        "packageFile": "Authorization File",
-        "noFileSelected": "No file selected",
-        "passphrase": "Authorization Passphrase",
-        "passphrasePlaceholder": "Enter the authorization passphrase"
-      },
-      "messages": {
-        "selectPackageFile": "Please select an authorization file",
-        "enterPassphrase": "Please enter the authorization passphrase",
-        "noRenewablePackage": "There is no authorization available for renewal",
-        "noDisableablePackage": "There is no authorization available for revocation",
-        "activateSuccess": "Advanced authorization activated",
-        "disableSuccess": "Advanced authorization revoked successfully",
-        "renewSuccess": "Advanced authorization renewed successfully",
-        "exportSuccess": "Advanced authorization exported successfully",
-        "confirmRenew": "Renew advanced authorization and activate it?",
-        "confirmDisable": "Revoke advanced authorization? Tenant crypto keys will be cleared."
-      },
-      "labels": {
-        "expiresInDays": "Expires in {count} days",
-        "expiredByDays": "Expired {count} days ago"
       }
     },
     "list": {
@@ -3754,34 +3221,6 @@
       "enableProductConfirm": "Enable product \"{name}\"?",
       "disableProductConfirm": "Disable product \"{name}\"? Authorized tenants will no longer be able to call this product."
     }
-  },
-  "table": {
-    "form": {
-      "reset": "Reset",
-      "submit": "Submit"
-    },
-    "searchBar": {
-      "reset": "Reset",
-      "search": "Search",
-      "expand": "Expand",
-      "collapse": "Collapse",
-      "searchInputPlaceholder": "Please enter",
-      "searchSelectPlaceholder": "Please select"
-    },
-    "selection": "Select",
-    "sizeOptions": {
-      "small": "Compact",
-      "default": "Default",
-      "large": "Loose"
-    },
-    "column": {
-      "selection": "Select",
-      "expand": "Expand",
-      "index": "Index"
-    },
-    "zebra": "Zebra",
-    "border": "Border",
-    "headerBackground": "Header BG"
   },
   "upstreamOnboarding": {
     "title": "Quick Access",

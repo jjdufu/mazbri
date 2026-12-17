@@ -11,9 +11,7 @@ const ROTATE_DEG = -22;
 export function WatermarkOverlay() {
   const { t } = useT();
   const visible = useWatermarkStore((s) => s.visible);
-  const username = useAuthStore(
-    (s) => s.info.username || s.info.userName || "unknown",
-  );
+  const username = useAuthStore((s) => s.info.username || "unknown");
   const [timestamp, setTimestamp] = useState<string>(() =>
     formatDateTime(Date.now()).replace(/-/g, "/"),
   );

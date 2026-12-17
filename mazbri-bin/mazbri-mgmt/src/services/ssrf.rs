@@ -1,6 +1,6 @@
-//! 管理端 URL SSRF 预检：与数据面 `mazbri_upstream_runtime::SsrfChecker` 统一。
+//! 管理端 URL SSRF 预检：与数据面 `mazbri_core::net::ssrf::SsrfChecker` 统一。
 
-use mazbri_upstream_runtime::SsrfChecker;
+use mazbri_core::net::ssrf::SsrfChecker;
 
 /// 同步 DNS + 私网拦截（实现委托给共享 runtime checker）。
 ///
@@ -12,7 +12,8 @@ use mazbri_upstream_runtime::SsrfChecker;
 ///
 /// URL 非法、DNS 解析失败或目标地址被 SSRF 策略拦截时返回错误。
 pub async fn validate_public_http_url(ssrf: &SsrfChecker, raw_url: &str) -> Result<(), String> {
-    ssrf.validate_url(raw_url).await.map_err(|e| {
+    ssrf.validate_url(raw_url).await.map_err(|err| {
+        let e = err.to_string();
         // Keep admin-facing Chinese-friendly messages for common cases.
         if e.contains("SSRF") || e.contains("private") || e.contains("internal") {
             e.replace("SSRF Violation:", "SSRF 拦截:")
@@ -38,7 +39,7 @@ pub async fn validate_public_http_url(ssrf: &SsrfChecker, raw_url: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::validate_public_http_url;
-    use mazbri_upstream_runtime::{SsrfChecker, SsrfConfig, is_blocked_ip};
+    use mazbri_core::net::ssrf::{SsrfChecker, SsrfConfig, is_blocked_ip};
 
     #[tokio::test]
     async fn default_blocks_private_and_loopback() {

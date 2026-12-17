@@ -277,47 +277,6 @@ pub async fn record_login_failure_outcome(
     .fetch_optional(pool)
     .await
 }
-/// 原子增加登录失败次数。锁已过期时从 0 起算。
-///
-/// # Errors
-///
-/// 数据库更新失败时返回错误。
-pub async fn record_login_failure(
-    pool: &PgPool,
-    user_id: uuid::Uuid,
-    max_attempts: i32,
-    lockout_minutes: i64,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r"
-        WITH base AS (
-            SELECT id,
-                   CASE
-                       WHEN locked_until IS NOT NULL AND locked_until <= NOW() THEN 0
-                       ELSE login_attempts
-                   END AS n
-            FROM admin_users
-            WHERE id = $1
-              AND role <> 'R_ADMIN'
-        )
-        UPDATE admin_users AS u
-        SET login_attempts = base.n + 1,
-            locked_until = CASE
-                WHEN base.n + 1 >= $2 THEN NOW() + ($3 * interval '1 minute')
-                WHEN u.locked_until IS NOT NULL AND u.locked_until <= NOW() THEN NULL
-                ELSE u.locked_until
-            END
-        FROM base
-        WHERE u.id = base.id
-        ",
-    )
-    .bind(user_id)
-    .bind(max_attempts)
-    .bind(lockout_minutes)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
 
 /// # Errors
 ///

@@ -225,14 +225,4 @@ impl CertClient {
         .await
         .map_err(|e| TlsError::Config(e.to_string()))
     }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn health_check(&self) -> TlsResult<bool> {
-        let url = format!("{}/health", self.base_url);
-        debug!(url = %url, "Performing health check on cert-service");
-        let response = self.client.get(&url).send().await?;
-        Ok(response.status().is_success())
-    }
 }

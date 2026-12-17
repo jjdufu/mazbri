@@ -142,39 +142,6 @@ impl From<RequestLogRow> for RequestLogEntry {
     }
 }
 
-#[derive(Debug, Default, clickhouse::Row, Deserialize)]
-pub struct SummaryRow {
-    pub total: u64,
-    pub avg_duration_us: f64,
-    pub avg_upstream_service_time_us: f64,
-    pub avg_dependency_wait_us: f64,
-    pub avg_internal_us: f64,
-    pub avg_post_response_us: f64,
-}
-
-#[derive(Debug, clickhouse::Row, Deserialize)]
-pub struct TimeBucketRow {
-    /// `DateTime` (seconds since epoch)
-    pub time: u32,
-    pub count: u64,
-}
-
-impl TimeBucketRow {
-    #[must_use]
-    pub fn into_time_bucket(self) -> crate::greptimedb::TimeBucket {
-        crate::greptimedb::TimeBucket {
-            time: datetime_secs_to_utc(self.time),
-            count: self.count,
-        }
-    }
-}
-
-#[derive(Debug, clickhouse::Row, Deserialize)]
-pub struct GroupedCountRow {
-    pub key: String,
-    pub cnt: u64,
-}
-
 #[derive(clickhouse::Row, Deserialize)]
 pub struct TotalRow {
     pub total: u64,

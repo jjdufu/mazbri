@@ -30,7 +30,7 @@ use idempotency_gate::{
 use ingress_auth::{PrepareStageArgs, PreparedRequestOutcome, run_request_prepare_stage};
 use mazbri_core::TraceContext;
 use mazbri_core::crypto::transport::TransportEnvelope;
-use mazbri_product::service::TenantProductDetail;
+use mazbri_product::model::TenantProductDetail;
 use post_commit::{encrypt_stage, finish_request, record_bandwidth, serialize_stage};
 use std::net::SocketAddr;
 use std::sync::Arc;

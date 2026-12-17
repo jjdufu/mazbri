@@ -156,15 +156,7 @@ fn apply_deny_until(state: &mut TenantControlState, command: &ControlCommand, no
         return;
     }
     let payload = serde_json::from_str::<Value>(&command.command_payload).unwrap_or_default();
-    let deny_until = payload
-        .get("deny_until_unix")
-        .and_then(Value::as_i64)
-        .or_else(|| {
-            payload
-                .get("deny_for_secs")
-                .and_then(Value::as_i64)
-                .map(|secs| now_unix + secs.max(0))
-        });
+    let deny_until = payload.get("deny_until_unix").and_then(Value::as_i64);
     state.deny_until_unix = deny_until.filter(|ts| *ts > now_unix);
     state.deny_effective_at = command.effective_at_unix;
 }
@@ -177,7 +169,6 @@ fn apply_quota_correction(state: &mut TenantControlState, command: &ControlComma
     state.quota_multiplier = payload
         .get("quota_multiplier")
         .and_then(Value::as_f64)
-        .or_else(|| payload.get("tenant_qps_multiplier").and_then(Value::as_f64))
         .unwrap_or(1.0)
         .clamp(0.1, 10.0);
     state.quota_effective_at = command.effective_at_unix;

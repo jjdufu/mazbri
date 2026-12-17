@@ -538,22 +538,8 @@ async fn load_routes_and_warmup(
             "Loaded gateway route rules from database"
         );
     }
-    let direct_upstreams = route_engine.unique_service_urls_where(|channel| {
-        matches!(
-            channel.prepared,
-            crate::route_source::PreparedChannel::Microservice { .. }
-        )
-    });
-    tracing::info!(
-        direct_upstreams = direct_upstreams.len(),
-        "Spawning background downstream warmups"
-    );
-    crate::warmup::spawn_warmups(
-        tarpc_pool,
-        upstream_http2_pool,
-        &config.services,
-        direct_upstreams,
-    );
+    tracing::info!("Spawning background downstream warmups");
+    crate::warmup::spawn_warmups(tarpc_pool, upstream_http2_pool, &config.services);
     Ok(route_engine)
 }
 

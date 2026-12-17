@@ -1,8 +1,3 @@
-use super::error::AuthError;
-use axum::{
-    extract::{FromRef, FromRequestParts},
-    http::request::Parts,
-};
 use std::sync::Arc;
 use uuid::Uuid;
 #[derive(Debug, Clone)]
@@ -16,34 +11,6 @@ pub struct TenantContext {
 pub enum CredentialType {
     ApiKey,
     Jwt,
-}
-#[derive(Debug, Clone, Copy)]
-pub struct TenantId(pub Uuid);
-impl<S> FromRequestParts<S> for TenantId
-where
-    S: Send + Sync,
-{
-    type Rejection = AuthError;
-    fn from_request_parts(
-        parts: &mut Parts,
-        _state: &S,
-    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
-        let result = parts
-            .extensions
-            .get::<TenantContext>()
-            .map(|context| TenantId(context.tenant_id))
-            .ok_or_else(|| {
-                AuthError::Core(mazbri_core::CoreError::Internal(
-                    "Tenant context not found".to_string(),
-                ))
-            });
-        std::future::ready(result)
-    }
-}
-impl FromRef<TenantContext> for TenantId {
-    fn from_ref(ctx: &TenantContext) -> Self {
-        TenantId(ctx.tenant_id)
-    }
 }
 impl TenantContext {
     #[must_use]

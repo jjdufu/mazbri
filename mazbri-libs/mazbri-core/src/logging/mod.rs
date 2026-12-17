@@ -1,5 +1,4 @@
 pub mod access;
-pub mod schema;
 pub use access::{
     AccessBillingFields, AccessHttpFields, AccessLogEvent, AccessLogEventBuilder,
     AccessNetworkFields, AccessOutcomeFields, AccessRouteFields, AccessTimingFields,
@@ -9,4 +8,3 @@ pub use access::{
     normalize_upstream_host, parse_trace_context, request_id_from_headers, request_id_or_new,
     scope_request_trace, serde_arc_str,
 };
-pub use schema::{StandardLogEvent, log_level};

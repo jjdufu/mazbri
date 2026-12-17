@@ -58,21 +58,9 @@ pub struct VersionRow {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, FromRow)]
-pub struct TestCaseRow {
-    pub id: Uuid,
-    pub draft_id: Uuid,
-    pub endpoint_key: String,
-    pub name: String,
-    pub request_override: JsonValue,
-    pub assertions: JsonValue,
-    pub gate: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
 /// `insert_draft` 要写入的字段。
 pub struct NewDraft<'a> {
+    pub id: Uuid,
     pub draft_code: &'a str,
     pub name: &'a str,
     pub description: Option<&'a str>,
@@ -91,6 +79,7 @@ pub struct NewDraft<'a> {
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn insert_draft(pool: &PgPool, params: NewDraft<'_>) -> Result<DraftRow, sqlx::Error> {
     let NewDraft {
+        id,
         draft_code,
         name,
         description,
@@ -106,12 +95,13 @@ pub async fn insert_draft(pool: &PgPool, params: NewDraft<'_>) -> Result<DraftRo
     sqlx::query_as::<_, DraftRow>(
         r"
         INSERT INTO upstream_connector_drafts
-            (draft_code, name, description, upstream_type, upstream_url,
+            (id, draft_code, name, description, upstream_type, upstream_url,
              config, endpoints, workbench_env, status, source, linked_supplier_id, created_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'draft',$9,$10,$11)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'draft',$10,$11,$12)
         RETURNING *
         ",
     )
+    .bind(id)
     .bind(draft_code)
     .bind(name)
     .bind(description)
@@ -520,110 +510,6 @@ pub async fn list_recent_gate_runs(
     )
     .bind(draft_id)
     .bind(ttl_hours.to_string())
-    .fetch_all(pool)
-    .await
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn next_version_no(pool: &PgPool, supplier_id: Uuid) -> Result<i32, sqlx::Error> {
-    let n: Option<i32> = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(version_no), 0) + 1 FROM upstream_connector_versions WHERE supplier_id = $1",
-    )
-    .bind(supplier_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(n.unwrap_or(1))
-}
-
-/// `insert_version` 要写入的字段。
-pub struct NewVersion<'a> {
-    pub supplier_id: Uuid,
-    pub version_no: i32,
-    pub config_snapshot: &'a JsonValue,
-    pub channels_snapshot: &'a JsonValue,
-    pub endpoints_snapshot: &'a JsonValue,
-    pub comment: Option<&'a str>,
-    pub published_by: Option<&'a str>,
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn insert_version(
-    pool: &PgPool,
-    params: NewVersion<'_>,
-) -> Result<VersionRow, sqlx::Error> {
-    let NewVersion {
-        supplier_id,
-        version_no,
-        config_snapshot,
-        channels_snapshot,
-        endpoints_snapshot,
-        comment,
-        published_by,
-    } = params;
-    sqlx::query_as::<_, VersionRow>(
-        r"
-        INSERT INTO upstream_connector_versions
-            (supplier_id, version_no, config_snapshot, channels_snapshot,
-             endpoints_snapshot, comment, published_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7)
-        RETURNING *
-        ",
-    )
-    .bind(supplier_id)
-    .bind(version_no)
-    .bind(config_snapshot)
-    .bind(channels_snapshot)
-    .bind(endpoints_snapshot)
-    .bind(comment)
-    .bind(published_by)
-    .fetch_one(pool)
-    .await
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn list_versions(
-    pool: &PgPool,
-    supplier_id: Uuid,
-) -> Result<Vec<VersionRow>, sqlx::Error> {
-    sqlx::query_as::<_, VersionRow>(
-        r"
-        SELECT * FROM upstream_connector_versions
-        WHERE supplier_id = $1
-        ORDER BY version_no DESC
-        ",
-    )
-    .bind(supplier_id)
-    .fetch_all(pool)
-    .await
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn get_version(pool: &PgPool, id: Uuid) -> Result<Option<VersionRow>, sqlx::Error> {
-    sqlx::query_as::<_, VersionRow>("SELECT * FROM upstream_connector_versions WHERE id = $1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn list_test_cases(
-    pool: &PgPool,
-    draft_id: Uuid,
-) -> Result<Vec<TestCaseRow>, sqlx::Error> {
-    sqlx::query_as::<_, TestCaseRow>(
-        "SELECT * FROM upstream_connector_test_cases WHERE draft_id = $1 ORDER BY created_at",
-    )
-    .bind(draft_id)
     .fetch_all(pool)
     .await
 }

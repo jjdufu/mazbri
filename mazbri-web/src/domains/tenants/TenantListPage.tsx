@@ -18,12 +18,12 @@ import {
   ConfirmDialog,
   CopyableText,
   DataTablePage,
+  ListQueryBar,
   StatusBadge,
   TableRowActions,
   type DataTableColumn,
   RefreshButton,
 } from "@/components/ui";
-import { StructuredFilterBar } from "@/domains/ops/shared/StructuredFilterBar";
 import { tenantsCatalog } from "@/list-catalog/tenants";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -524,7 +524,7 @@ export function TenantListPage() {
           setPage(1);
         }}
         filters={
-          <StructuredFilterBar
+          <ListQueryBar
             q={qInput}
             onQChange={setQInput}
             filters={listFilters}

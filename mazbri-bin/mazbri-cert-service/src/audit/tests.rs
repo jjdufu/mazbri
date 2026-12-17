@@ -56,14 +56,14 @@ fn harness(mode: ActorMode) -> (Router, Arc<MemoryStore>, AuditWriterHandle) {
     harness_with(
         mode,
         admin_table(),
-        Some(ActorVerifier::new(AUDIENCE_CERT, &["test-master"])),
+        ActorVerifier::new(AUDIENCE_CERT, &["test-master"]),
     )
 }
 
 fn harness_with(
     mode: ActorMode,
     tokens: Arc<TokenTable>,
-    verifier: Option<ActorVerifier>,
+    verifier: ActorVerifier,
 ) -> (Router, Arc<MemoryStore>, AuditWriterHandle) {
     let store = Arc::new(MemoryStore::default());
     let (audit, handle) = CertAudit::with_store(store.clone(), mode, tokens, verifier);
@@ -310,7 +310,7 @@ async fn strict_service_renew_without_actor_is_system_not_rejected() {
     let (app, store, handle) = harness_with(
         ActorMode::Strict,
         service_table(),
-        Some(ActorVerifier::new(AUDIENCE_CERT, &["example-master"])),
+        ActorVerifier::new(AUDIENCE_CERT, &["example-master"]),
     );
     let renew = Request::builder()
         .method("POST")
@@ -334,7 +334,7 @@ async fn strict_unknown_caller_still_rejected_on_mgmt_only() {
     let (app, _, _) = harness_with(
         ActorMode::Strict,
         service_table(),
-        Some(ActorVerifier::new(AUDIENCE_CERT, &["example-master"])),
+        ActorVerifier::new(AUDIENCE_CERT, &["example-master"]),
     );
     let revoke = Request::builder()
         .method("POST")
@@ -348,7 +348,7 @@ async fn strict_unknown_caller_still_rejected_on_mgmt_only() {
 #[tokio::test]
 async fn strict_accepts_v2_and_rejects_malformed_or_legacy_v1() {
     let verifier = ActorVerifier::new(AUDIENCE_CERT, &["example-master"]);
-    let (app, _, _) = harness_with(ActorMode::Strict, service_table(), Some(verifier));
+    let (app, _, _) = harness_with(ActorMode::Strict, service_table(), verifier);
     let v2 = ActorSigner::hmac_v2("example-master", ISSUER_MGMT).sign(
         AUDIENCE_CERT,
         &admin(),
@@ -394,7 +394,7 @@ async fn strict_requires_claim_for_service_revoke_but_not_own_renew() {
     let (app, store, handle) = harness_with(
         ActorMode::Strict,
         service_table(),
-        Some(ActorVerifier::new(AUDIENCE_CERT, &["example-master"])),
+        ActorVerifier::new(AUDIENCE_CERT, &["example-master"]),
     );
     let revoke = Request::builder()
         .method("POST")

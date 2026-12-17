@@ -31,7 +31,7 @@ pub mod trace_spans;
 pub mod validation;
 pub use cert_token::{
     CERT_TOKEN_DOMAIN, DERIVED_CALLERS, MASTER_ENV, MasterTokenError, PREVIOUS_ENV,
-    WAIT_DEPS_CALLER, deployment_env_var, derive_service_token, resolve_derived_caller, secret_key,
+    WAIT_DEPS_CALLER, deployment_env_var, derive_service_token, resolve_derived_caller,
     validate_master,
 };
 pub use channel_egress::{
@@ -59,11 +59,11 @@ pub use config::{
 };
 pub use crypto::supplier_secrets::{
     API_KEY_HMAC_PREFIX, API_KEY_PEPPER_HKDF_INFO, DEFAULT_SECRET_ALGORITHM, ENCRYPTED_PREFIX,
-    KeyringRef, RootMaterialKeyring, SUPPLIER_SECRETS_HKDF_INFO, clear_root_material_keyring,
-    decrypt_secret, decrypt_secret_with_aad, dummy_hmac_api_key_verify, encrypt_secret,
-    encrypt_secret_with_aad, install_root_material_keyring, is_encrypted_secret,
-    is_hmac_api_key_hash, parse_hmac_api_key_hash, supplier_secrets_key,
-    warm_and_spawn_root_material_keyring,
+    KeyringRef, RootMaterialKeyring, SECRET_OWNER_KIND_CHANNEL, SECRET_OWNER_KIND_DRAFT,
+    SECRET_OWNER_KIND_SUPPLIER, SUPPLIER_SECRETS_HKDF_INFO, clear_root_material_keyring,
+    decrypt_secret_with_aad, dummy_hmac_api_key_verify, encrypt_secret_with_aad,
+    install_root_material_keyring, is_encrypted_secret, is_hmac_api_key_hash,
+    parse_hmac_api_key_hash, supplier_secrets_key, warm_and_spawn_root_material_keyring,
 };
 pub use db::{connect_listener, create_lazy_pool, create_pool};
 pub use error::{CoreError, ErrorResponse, Result, error_codes};
@@ -76,10 +76,10 @@ pub use logging::{
     AccessBillingFields, AccessHttpFields, AccessLogEvent, AccessLogEventBuilder,
     AccessNetworkFields, AccessOutcomeFields, AccessRouteFields, AccessTimingFields,
     AccessUpstreamMetaFields, CLIENT_REQUEST_ID_MAX_LEN, ErrorSource, InboundRequestId,
-    OutcomeClass, REQUEST_ID_MAX_LEN, StandardLogEvent, TraceContext, classify_outcome,
-    current_request_trace, current_span_id, emit_access_log, inbound_request_id,
-    is_valid_request_id, log_level, normalize_upstream_host, parse_trace_context,
-    request_id_from_headers, request_id_or_new, scope_request_trace, serde_arc_str,
+    OutcomeClass, REQUEST_ID_MAX_LEN, TraceContext, classify_outcome, current_request_trace,
+    current_span_id, emit_access_log, inbound_request_id, is_valid_request_id,
+    normalize_upstream_host, parse_trace_context, request_id_from_headers, request_id_or_new,
+    scope_request_trace, serde_arc_str,
 };
 pub use metrics::{
     ACTIVE_CONNECTIONS, DEP_CLIENT_DURATION_SECONDS, DEP_CLIENT_ERRORS_TOTAL,
@@ -100,9 +100,7 @@ pub use supplier_config::{
     merge_auth_credentials,
 };
 pub use tarpc_middleware::{TenantValidationError, validate_tenant_id};
-pub use telemetry::{
-    LogGuard, LogRoute, flush_access_logs, init_tracing_with_routes, init_tracing_with_service,
-};
+pub use telemetry::{LogGuard, LogRoute, flush_access_logs, init_tracing_with_routes};
 pub use tokio;
 pub use validation::limits;
-pub use validation::{BoundedVec, ValidationError, ValidationHelper, ValidationResult};
+pub use validation::{BoundedVec, ValidationError, ValidationResult};

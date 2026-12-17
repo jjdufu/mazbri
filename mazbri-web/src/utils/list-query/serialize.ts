@@ -1,46 +1,15 @@
 import type { ListFilter } from "@/types/list-query";
 
-export type ListQueryEncodeMode = "json" | "flat";
-
 export function encodeFilters(
   filters: ListFilter[] | undefined,
-  mode: ListQueryEncodeMode = "json",
 ): Record<string, string> {
   if (!filters?.length) return {};
-  const out: Record<string, string> = {};
-  if (mode === "json") {
-    out.filters = JSON.stringify(filters);
-    return out;
-  }
-  for (const f of filters) {
-    Object.assign(out, encodeFlatFilter(f));
-  }
-  return out;
-}
-
-function encodeFlatFilter(f: ListFilter): Record<string, string> {
-  const { field, op, value } = f;
-  if (op === "is_null") return { [`${field}_is_null`]: "1" };
-  if (op === "is_not_null") return { [`${field}_is_not_null`]: "1" };
-  if (value === undefined || value === null) return {};
-
-  if (op === "between" && Array.isArray(value) && value.length === 2) {
-    return {
-      [`${field}_gte`]: String(value[0]),
-      [`${field}_lte`]: String(value[1]),
-    };
-  }
-  if (op === "in" && Array.isArray(value)) {
-    return { [`${field}_in`]: value.map(String).join(",") };
-  }
-  return { [`${field}_${op}`]: String(value) };
+  return { filters: JSON.stringify(filters) };
 }
 
 export function buildListQueryParams(options: {
   q?: string;
   filters?: ListFilter[];
-  encodeMode?: ListQueryEncodeMode;
-
   extra?: Record<string, unknown>;
 }): Record<string, unknown> {
   const params: Record<string, unknown> = { ...(options.extra ?? {}) };
@@ -48,10 +17,7 @@ export function buildListQueryParams(options: {
   if (q) {
     params.q = q;
   }
-  Object.assign(
-    params,
-    encodeFilters(options.filters, options.encodeMode ?? "json"),
-  );
+  Object.assign(params, encodeFilters(options.filters));
   return params;
 }
 

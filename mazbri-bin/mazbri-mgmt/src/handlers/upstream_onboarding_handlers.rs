@@ -28,26 +28,32 @@ pub async fn onboard_upstream(
     if !is_business_admin(&claims) {
         return Err(ApiError::Forbidden);
     }
+    let mut keyring = None;
     if let Some(ref cfg) = payload.supplier.config {
         crate::services::upstream_connector::reject_client_enc_in_supplier_config(cfg)?;
         guard_privileged_tls_mutation(Some(cfg), None, is_admin(&claims))?;
         if crate::services::upstream_connector::supplier_config_has_secrets_to_seal(cfg) {
-            crate::services::root_package::ensure_root_material_keyring_for_write_raw(
-                &state.cert_http_client,
-                &state.cert_service.url,
-                &state.cert_service.token,
-            )
-            .await?;
+            keyring = Some(
+                crate::services::root_package::ensure_root_material_keyring_for_write_raw(
+                    &state.cert_http_client,
+                    &state.cert_service.url,
+                    &state.cert_service.token,
+                )
+                .await?,
+            );
         }
     }
     let data = svc::onboard(
         &state.db,
         state.connector_runtime.ssrf(),
+        keyring.as_deref(),
         &state.audit,
         &payload,
-        extract_user_id(&claims)?,
-        &claims.sub,
-        extract_client_ip(&headers, Some(addr)),
+        svc::OnboardingActor {
+            user_id: extract_user_id(&claims)?,
+            username: &claims.sub,
+            client_ip: extract_client_ip(&headers, Some(addr)),
+        },
     )
     .await?;
     if data.dry_run {
@@ -69,18 +75,27 @@ pub async fn onboard_upstream_dry_run(
     if !is_business_admin(&claims) {
         return Err(ApiError::Forbidden);
     }
+    let mut keyring = None;
     if let Some(ref cfg) = payload.supplier.config {
         crate::services::upstream_connector::reject_client_enc_in_supplier_config(cfg)?;
         guard_privileged_tls_mutation(Some(cfg), None, is_admin(&claims))?;
         if crate::services::upstream_connector::supplier_config_has_secrets_to_seal(cfg) {
-            crate::services::root_package::ensure_root_material_keyring_for_write_raw(
-                &state.cert_http_client,
-                &state.cert_service.url,
-                &state.cert_service.token,
-            )
-            .await?;
+            keyring = Some(
+                crate::services::root_package::ensure_root_material_keyring_for_write_raw(
+                    &state.cert_http_client,
+                    &state.cert_service.url,
+                    &state.cert_service.token,
+                )
+                .await?,
+            );
         }
     }
-    let data = svc::dry_run(&state.db, state.connector_runtime.ssrf(), &payload).await?;
+    let data = svc::dry_run(
+        &state.db,
+        state.connector_runtime.ssrf(),
+        keyring.as_deref(),
+        &payload,
+    )
+    .await?;
     Ok(ApiResponse::ok(data))
 }

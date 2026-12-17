@@ -59,7 +59,7 @@ export function Topbar({
     setUserMenuOpen(false);
   }, [location.pathname]);
 
-  const username = info.username || info.userName || "User";
+  const username = info.username || "User";
   const avatarInitial = username.slice(0, 1).toUpperCase();
   const roleLabel =
     info.role === ROLE_ADMIN

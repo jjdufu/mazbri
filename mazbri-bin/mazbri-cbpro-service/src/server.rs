@@ -7,11 +7,10 @@ use tracing::info;
 pub async fn serve(
     addr: SocketAddr,
     service: CBProServiceImpl,
-    tls_acceptor: Option<TlsAcceptor>,
+    tls_acceptor: TlsAcceptor,
     max_connections: u32,
     shutdown_token: mazbri_service::CancellationToken,
 ) -> Result<()> {
-    let acceptor = tls_acceptor.ok_or_else(|| anyhow::anyhow!("mTLS 需要 TLS 接收器"))?;
     info!(
         "CBPro tarpc server listening on {} (mTLS mandatory, max connections: {})",
         addr, max_connections
@@ -19,7 +18,7 @@ pub async fn serve(
     mazbri_service::run_tarpc_server!(
         addr,
         service,
-        Some(acceptor),
+        tls_acceptor,
         max_connections,
         shutdown_token,
         |svc: CBProServiceImpl, ch| {

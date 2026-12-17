@@ -49,7 +49,7 @@ pub(crate) fn build_ws_handshake_target<'a>(
     spec: &'a mazbri_core::ChannelEgressSpec,
     config: Option<&'a mazbri_core::SupplierConfig>,
     auth: &crate::auth::AppliedAuth,
-    ssrf: &crate::ssrf::SsrfChecker,
+    ssrf: &mazbri_core::net::ssrf::SsrfChecker,
 ) -> Result<WsHandshakeTarget<'a>, ExecuteError> {
     let path = ws_path(spec);
     let url = ws_url(base_url, spec, auth, ssrf, &path)?;
@@ -444,7 +444,7 @@ fn ws_url(
     base_url: &str,
     spec: &mazbri_core::ChannelEgressSpec,
     auth: &crate::auth::AppliedAuth,
-    ssrf: &crate::ssrf::SsrfChecker,
+    ssrf: &mazbri_core::net::ssrf::SsrfChecker,
     path: &str,
 ) -> Result<String, ExecuteError> {
     let mut url = join_url(base_url, path);
@@ -458,7 +458,7 @@ fn ws_url(
         &url.replace("ws://", "http://")
             .replace("wss://", "https://"),
     ) {
-        return Err(ExecuteError::SsrfBlocked(e));
+        return Err(ExecuteError::SsrfBlocked(e.to_string()));
     }
     Ok(url)
 }
@@ -499,11 +499,11 @@ mod tests {
     use super::*;
     use crate::auth::AppliedAuth;
     use crate::retry_budget::RetryBudget;
-    use crate::ssrf::SsrfChecker;
     use crate::types::{ExecuteMode, ExecuteOptions, InvokeInput};
     use crate::ws_pool::{WsPool, WsPoolConfig};
     use futures_util::{SinkExt, StreamExt};
     use mazbri_core::channel_egress::{ADAPTER_WS_UNARY, ChannelEgressSpec, WsUnarySpec};
+    use mazbri_core::net::ssrf::SsrfChecker;
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

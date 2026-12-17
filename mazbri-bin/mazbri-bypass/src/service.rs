@@ -2,20 +2,21 @@
 
 use crate::metrics::UpstreamMetricsRecorder;
 use futures::StreamExt;
+use mazbri_core::net::ssrf::SsrfChecker;
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::trace_propagation::{remote_span_context, set_remote_parent};
 use mazbri_core::{
     AccessHttpFields, AccessLogEvent, AccessNetworkFields, AccessOutcomeFields, AccessRouteFields,
-    AccessTimingFields, AccessUpstreamMetaFields, ChannelEgressSpec, SupplierConfig, TraceContext,
-    classify_outcome, emit_access_log, hash_egress_spec_json, normalize_upstream_host,
-    parse_and_validate_egress, request_id_or_new,
+    AccessTimingFields, AccessUpstreamMetaFields, ChannelEgressSpec, SECRET_OWNER_KIND_CHANNEL,
+    SECRET_OWNER_KIND_SUPPLIER, SupplierConfig, TraceContext, classify_outcome, emit_access_log,
+    hash_egress_spec_json, normalize_upstream_host, parse_and_validate_egress, request_id_or_new,
 };
 use mazbri_upstream_contracts::UPSTREAM_AUTH_REJECTED_PREFIX;
 use mazbri_upstream_contracts::mgmt_probe::{ProbeInvokeRequest, ProbeInvokeResponse};
 use mazbri_upstream_contracts::shared as upstream_proto;
 use mazbri_upstream_runtime::{
     DescriptorPool, ExecuteMode, ExecuteOptions, HttpClientDefaults, InvokeInput, PipelineKeys,
-    RuntimeEngine, RuntimeOptions, SsrfChecker, StageResult, decode_grpc_descriptor_pool,
+    RuntimeEngine, RuntimeOptions, StageResult, decode_grpc_descriptor_pool,
     pipeline_keys_from_credentials,
 };
 use moka::future::Cache as FutureCache;
@@ -185,15 +186,75 @@ fn decode_cached_artifact(artifact_type: &str, bytes: Arc<[u8]>) -> Result<Cache
 /// bypass 返回给网关、要求带全量配置重发的错误前缀。
 const CONFIG_CACHE_MISS_PREFIX: &str = "CONFIG_CACHE_MISS";
 
-fn parse_cached_supplier_config(hash: String, json: &str) -> Result<CachedSupplierConfig, String> {
+struct SecretOwners<'a> {
+    supplier_kind: &'a str,
+    supplier_id: &'a str,
+    egress_kind: &'a str,
+    egress_id: &'a str,
+}
+
+fn validate_secret_owner<'a>(
+    owner_kind: &'a str,
+    owner_id: &'a str,
+    err_prefix: &str,
+    label: &str,
+) -> Result<(&'a str, &'a str), String> {
+    let kind = owner_kind.trim();
+    let id = owner_id.trim();
+    if kind.is_empty() || id.is_empty() {
+        return Err(format!(
+            "{err_prefix}: {label} secret owner_kind and owner_id must not be empty"
+        ));
+    }
+    Ok((kind, id))
+}
+
+fn scoped_config_cache_key(owner_kind: &str, owner_id: &str, hash_lower: &str) -> String {
+    format!("{owner_kind}:{owner_id}:{hash_lower}")
+}
+
+fn supplier_config_has_secrets(cfg: &SupplierConfig) -> bool {
+    let has_creds = cfg
+        .auth_flow
+        .as_ref()
+        .is_some_and(|auth| auth.credentials.values().any(|v| !v.is_empty()));
+    let has_tls_key = cfg
+        .tls
+        .as_ref()
+        .and_then(|tls| tls.client_key.as_deref())
+        .is_some_and(|k| !k.trim().is_empty());
+    has_creds || has_tls_key
+}
+
+fn egress_spec_has_secrets(spec: &ChannelEgressSpec) -> bool {
+    spec.tls
+        .as_ref()
+        .and_then(|tls| tls.client_key.as_deref())
+        .is_some_and(|k| !k.trim().is_empty())
+}
+
+fn parse_cached_supplier_config(
+    owner_kind: &str,
+    owner_id: &str,
+    hash: String,
+    json: &str,
+) -> Result<CachedSupplierConfig, String> {
     let mut cfg: SupplierConfig = serde_json::from_str(json).map_err(|e| {
         UpstreamMetricsRecorder::record_config_cache("supplier", "invalid");
         format!("invalid supplier_config JSON: {e}")
     })?;
-    cfg = cfg.decrypt_credentials_for_runtime().map_err(|e| {
-        UpstreamMetricsRecorder::record_config_cache("supplier", "invalid");
-        format!("decrypt supplier credentials failed: {e}")
-    })?;
+    if supplier_config_has_secrets(&cfg) {
+        let keyring = mazbri_core::supplier_secrets_key().map_err(|e| {
+            UpstreamMetricsRecorder::record_config_cache("supplier", "invalid");
+            format!("decrypt supplier credentials failed: {e}")
+        })?;
+        cfg = cfg
+            .decrypt_credentials_for_runtime(&keyring, owner_kind, owner_id)
+            .map_err(|e| {
+                UpstreamMetricsRecorder::record_config_cache("supplier", "invalid");
+                format!("decrypt supplier credentials failed: {e}")
+            })?;
+    }
     let mut credentials = HashMap::new();
     if let Some(ref auth) = cfg.auth_flow {
         credentials.clone_from(&auth.credentials);
@@ -208,7 +269,12 @@ fn parse_cached_supplier_config(hash: String, json: &str) -> Result<CachedSuppli
     })
 }
 
-fn parse_cached_egress_spec(hash: String, full: &str) -> Result<CachedEgressSpec, String> {
+fn parse_cached_egress_spec(
+    owner_kind: &str,
+    owner_id: &str,
+    hash: String,
+    full: &str,
+) -> Result<CachedEgressSpec, String> {
     let value: serde_json::Value = serde_json::from_str(full).map_err(|e| {
         UpstreamMetricsRecorder::record_config_cache("egress", "invalid");
         format!("invalid egress_spec JSON: {e}")
@@ -217,10 +283,18 @@ fn parse_cached_egress_spec(hash: String, full: &str) -> Result<CachedEgressSpec
         UpstreamMetricsRecorder::record_config_cache("egress", "invalid");
         e.to_string()
     })?;
-    spec = spec.decrypt_secrets_for_runtime().map_err(|e| {
-        UpstreamMetricsRecorder::record_config_cache("egress", "invalid");
-        format!("decrypt egress secrets failed: {e}")
-    })?;
+    if egress_spec_has_secrets(&spec) {
+        let keyring = mazbri_core::supplier_secrets_key().map_err(|e| {
+            UpstreamMetricsRecorder::record_config_cache("egress", "invalid");
+            format!("decrypt egress secrets failed: {e}")
+        })?;
+        spec = spec
+            .decrypt_secrets_for_runtime(&keyring, owner_kind, owner_id)
+            .map_err(|e| {
+                UpstreamMetricsRecorder::record_config_cache("egress", "invalid");
+                format!("decrypt egress secrets failed: {e}")
+            })?;
+    }
     UpstreamMetricsRecorder::record_config_cache("egress", "miss");
     Ok(CachedEgressSpec {
         hash,
@@ -280,18 +354,22 @@ impl MazbriBypassServiceImpl {
 
     fn resolve_supplier_config(
         &self,
+        owner_kind: &str,
+        owner_id: &str,
         hash: &str,
         full: &str,
     ) -> Result<Option<CachedSupplierConfig>, String> {
         let hash = hash.trim();
         let full = full.trim();
+        if hash.is_empty() && full.is_empty() {
+            return Ok(None);
+        }
+        let (owner_kind, owner_id) =
+            validate_secret_owner(owner_kind, owner_id, "CONFIG_INVALID", "supplier")?;
         if !hash.is_empty() {
-            let lookup = if hash.bytes().all(|b| !b.is_ascii_uppercase()) {
-                self.supplier_config_cache.get(hash)
-            } else {
-                self.supplier_config_cache.get(&hash.to_ascii_lowercase())
-            };
-            if let Some(cached) = lookup
+            let hash_lower = hash.to_ascii_lowercase();
+            let cache_key = scoped_config_cache_key(owner_kind, owner_id, &hash_lower);
+            if let Some(cached) = self.supplier_config_cache.get(&cache_key)
                 && cached.hash.eq_ignore_ascii_case(hash)
             {
                 UpstreamMetricsRecorder::record_config_cache("supplier", "hit");
@@ -307,38 +385,37 @@ impl MazbriBypassServiceImpl {
                         .to_string(),
                 );
             }
+            let cache_key = scoped_config_cache_key(owner_kind, owner_id, &computed);
             let entry = self
                 .supplier_config_cache
-                .try_get_with(computed.clone(), || {
-                    parse_cached_supplier_config(computed, full)
+                .try_get_with(cache_key, || {
+                    parse_cached_supplier_config(owner_kind, owner_id, computed, full)
                 })
                 .map_err(|e| e.as_ref().clone())?;
             return Ok(Some(entry));
         }
-        if !hash.is_empty() {
-            UpstreamMetricsRecorder::record_config_cache("supplier", "miss");
-            return Err(
-                "CONFIG_CACHE_MISS: supplier config hash not in bypass cache; resend full supplier_config_json"
-                    .to_string(),
-            );
-        }
-        Ok(None)
+        UpstreamMetricsRecorder::record_config_cache("supplier", "miss");
+        Err(
+            "CONFIG_CACHE_MISS: supplier config hash not in bypass cache; resend full supplier_config_json"
+                .to_string(),
+        )
     }
 
     fn resolve_egress_spec(
         &self,
+        owner_kind: &str,
+        owner_id: &str,
         hash: &str,
         full: &str,
     ) -> Result<Arc<ChannelEgressSpec>, String> {
         let hash = hash.trim();
         let full = full.trim();
+        let (owner_kind, owner_id) =
+            validate_secret_owner(owner_kind, owner_id, "SPEC_INVALID", "egress")?;
         if !hash.is_empty() {
-            let lookup = if hash.bytes().all(|b| !b.is_ascii_uppercase()) {
-                self.egress_spec_cache.get(hash)
-            } else {
-                self.egress_spec_cache.get(&hash.to_ascii_lowercase())
-            };
-            if let Some(cached) = lookup
+            let hash_lower = hash.to_ascii_lowercase();
+            let cache_key = scoped_config_cache_key(owner_kind, owner_id, &hash_lower);
+            if let Some(cached) = self.egress_spec_cache.get(&cache_key)
                 && cached.hash.eq_ignore_ascii_case(hash)
             {
                 UpstreamMetricsRecorder::record_config_cache("egress", "hit");
@@ -353,10 +430,11 @@ impl MazbriBypassServiceImpl {
                     "SPEC_INVALID: egress_spec_json sha256 does not match egress_spec_hash".into(),
                 );
             }
+            let cache_key = scoped_config_cache_key(owner_kind, owner_id, &computed);
             return self
                 .egress_spec_cache
-                .try_get_with(computed.clone(), || {
-                    parse_cached_egress_spec(computed, full)
+                .try_get_with(cache_key, || {
+                    parse_cached_egress_spec(owner_kind, owner_id, computed, full)
                 })
                 .map(|c| c.spec)
                 .map_err(|e| e.as_ref().clone());
@@ -632,16 +710,34 @@ impl MazbriBypassServiceImpl {
             artifact_warmed: false,
             error: String::new(),
         };
-        let cached_supplier = match self
-            .resolve_supplier_config(&item.supplier_config_hash, &item.supplier_config_json)
-        {
+        let supplier_id = item.supplier_id.trim();
+        if supplier_id.is_empty() {
+            res.error = "CONFIG_INVALID: supplier_id must not be empty".to_string();
+            return res;
+        }
+        let channel_id = item.channel_id.trim();
+        if channel_id.is_empty() {
+            res.error = "SPEC_INVALID: channel_id must not be empty".to_string();
+            return res;
+        }
+        let cached_supplier = match self.resolve_supplier_config(
+            SECRET_OWNER_KIND_SUPPLIER,
+            supplier_id,
+            &item.supplier_config_hash,
+            &item.supplier_config_json,
+        ) {
             Ok(cfg) => cfg,
             Err(err) => {
                 res.error = err;
                 return res;
             }
         };
-        let spec = match self.resolve_egress_spec(&item.egress_spec_hash, &item.egress_spec_json) {
+        let spec = match self.resolve_egress_spec(
+            SECRET_OWNER_KIND_CHANNEL,
+            channel_id,
+            &item.egress_spec_hash,
+            &item.egress_spec_json,
+        ) {
             Ok(spec) => spec,
             Err(err) => {
                 res.error = err;
@@ -717,19 +813,46 @@ impl MazbriBypassServiceImpl {
         &self,
         req: upstream_proto::InvokeRequest,
     ) -> upstream_proto::InvokeResponse {
+        let supplier_id = req.supplier_id.trim().to_string();
+        if supplier_id.is_empty() {
+            return invoke_error("CONFIG_INVALID: supplier_id must not be empty".to_string());
+        }
+        let channel_id = req.channel_id.trim().to_string();
+        if channel_id.is_empty() {
+            return invoke_error("SPEC_INVALID: channel_id must not be empty".to_string());
+        }
+        let owners = SecretOwners {
+            supplier_kind: SECRET_OWNER_KIND_SUPPLIER,
+            supplier_id: &supplier_id,
+            egress_kind: SECRET_OWNER_KIND_CHANNEL,
+            egress_id: &channel_id,
+        };
         let options = ExecuteOptions {
             max_body_capture_bytes: 0,
             mask_secrets: false,
             collect_trace: false,
         };
         let (outcome, _) = self
-            .run_traced_invoke(req, ExecuteMode::Production, options)
+            .run_traced_invoke(req, &owners, ExecuteMode::Production, options)
             .await;
         outcome.response
     }
 
     /// 管理探针 HTTP 执行面：复用同一连接池与适配器内核，同时回传脱敏流水线阶段、响应头与 `trace_id`。
-    pub async fn execute_probe_invoke(&self, probe_req: ProbeInvokeRequest) -> ProbeInvokeResponse {
+    pub async fn execute_probe_invoke(
+        &self,
+        mut probe_req: ProbeInvokeRequest,
+    ) -> ProbeInvokeResponse {
+        let supplier_owner_kind = std::mem::take(&mut probe_req.supplier_secret_owner_kind);
+        let supplier_owner_id = std::mem::take(&mut probe_req.supplier_secret_owner_id);
+        let egress_owner_kind = std::mem::take(&mut probe_req.egress_secret_owner_kind);
+        let egress_owner_id = std::mem::take(&mut probe_req.egress_secret_owner_id);
+        let owners = SecretOwners {
+            supplier_kind: &supplier_owner_kind,
+            supplier_id: &supplier_owner_id,
+            egress_kind: &egress_owner_kind,
+            egress_id: &egress_owner_id,
+        };
         let req: upstream_proto::InvokeRequest = probe_req.into();
         let options = ExecuteOptions {
             max_body_capture_bytes: 64 * 1024,
@@ -737,7 +860,7 @@ impl MazbriBypassServiceImpl {
             collect_trace: true,
         };
         let (outcome, trace_id) = self
-            .run_traced_invoke(req, ExecuteMode::Business, options)
+            .run_traced_invoke(req, &owners, ExecuteMode::Business, options)
             .await;
         let mut probe_resp = ProbeInvokeResponse::from(outcome.response);
         probe_resp.response_headers = outcome.response_headers;
@@ -752,6 +875,7 @@ impl MazbriBypassServiceImpl {
     async fn run_traced_invoke(
         &self,
         req: upstream_proto::InvokeRequest,
+        owners: &SecretOwners<'_>,
         mode: ExecuteMode,
         options: ExecuteOptions,
     ) -> (OnceOutcome, String) {
@@ -766,14 +890,18 @@ impl MazbriBypassServiceImpl {
         let trace_context = bypass_trace_context(&req, &span);
         let trace_id = trace_context.trace_id.to_string();
         let outcome = async {
-            let (outcome, spec) =
-                match self.resolve_egress_spec(&req.egress_spec_hash, &req.egress_spec_json) {
-                    Ok(spec) => {
-                        let out = self.execute_once(&req, &spec, mode, options).await;
-                        (out, Some(spec))
-                    }
-                    Err(error) => (OnceOutcome::error(error), None),
-                };
+            let (outcome, spec) = match self.resolve_egress_spec(
+                owners.egress_kind,
+                owners.egress_id,
+                &req.egress_spec_hash,
+                &req.egress_spec_json,
+            ) {
+                Ok(spec) => {
+                    let out = self.execute_once(&req, owners, &spec, mode, options).await;
+                    (out, Some(spec))
+                }
+                Err(error) => (OnceOutcome::error(error), None),
+            };
             if outcome.response.error.starts_with(CONFIG_CACHE_MISS_PREFIX) {
                 emit_config_cache_miss(&req, &trace_context, &outcome.response.error);
                 return outcome;
@@ -859,14 +987,18 @@ impl MazbriBypassServiceImpl {
     async fn execute_once(
         &self,
         req: &upstream_proto::InvokeRequest,
+        owners: &SecretOwners<'_>,
         spec: &Arc<ChannelEgressSpec>,
         mode: ExecuteMode,
         options: ExecuteOptions,
     ) -> OnceOutcome {
         let start_time = Instant::now();
-        let cached_supplier = match self
-            .resolve_supplier_config(&req.supplier_config_hash, &req.supplier_config_json)
-        {
+        let cached_supplier = match self.resolve_supplier_config(
+            owners.supplier_kind,
+            owners.supplier_id,
+            &req.supplier_config_hash,
+            &req.supplier_config_json,
+        ) {
             Ok(cfg) => cfg,
             Err(error) => return OnceOutcome::error(error),
         };
@@ -1581,19 +1713,244 @@ mod retry_passthrough_tests {
         let supplier_json = r#"{"timeouts":{"total_ms":5000}}"#;
         let valid_hash = hash_config_json(supplier_json);
         assert!(
-            svc.resolve_supplier_config("deadbeef", supplier_json)
-                .is_err(),
+            svc.resolve_supplier_config(
+                SECRET_OWNER_KIND_SUPPLIER,
+                "sup-1",
+                "deadbeef",
+                supplier_json
+            )
+            .is_err(),
             "mismatched hash on uncached insert must fail"
         );
+        assert!(
+            svc.resolve_supplier_config(SECRET_OWNER_KIND_SUPPLIER, "", &valid_hash, supplier_json)
+                .is_err(),
+            "blank owner_id must fail"
+        );
         let first = svc
-            .resolve_supplier_config(&valid_hash, supplier_json)
+            .resolve_supplier_config(
+                SECRET_OWNER_KIND_SUPPLIER,
+                "sup-1",
+                &valid_hash,
+                supplier_json,
+            )
             .expect("valid insert")
             .expect("some config");
         let second = svc
-            .resolve_supplier_config(&valid_hash.to_ascii_uppercase(), supplier_json)
+            .resolve_supplier_config(
+                SECRET_OWNER_KIND_SUPPLIER,
+                "sup-1",
+                &valid_hash.to_ascii_uppercase(),
+                supplier_json,
+            )
             .expect("cached hit")
             .expect("some config");
         assert!(Arc::ptr_eq(&first.config, &second.config));
+
+        drain_pending_logs(Duration::from_millis(50)).await;
+    }
+
+    fn install_test_bypass_keyring() -> Arc<mazbri_core::RootMaterialKeyring> {
+        let kr = mazbri_core::RootMaterialKeyring::from_raw_keys(
+            Some("v1".to_string()),
+            true,
+            [("v1".to_string(), [0x42u8; 32])],
+        )
+        .expect("keyring");
+        mazbri_core::install_root_material_keyring(kr)
+    }
+
+    fn test_bypass_service() -> MazbriBypassServiceImpl {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/mazbri")
+            .expect("lazy pool");
+        let client = Arc::new(reqwest::Client::new());
+        MazbriBypassServiceImpl::new(
+            client,
+            SsrfChecker::with_allow_private(true),
+            "mazbri-bypass",
+            Arc::new(pool),
+        )
+    }
+
+    fn encrypted_egress_for_owner(
+        kr: &mazbri_core::RootMaterialKeyring,
+        owner_kind: &str,
+        owner_id: &str,
+    ) -> (String, String) {
+        let egress_val = serde_json::json!({
+            "adapter": "http_json",
+            "base_url": "https://up.example",
+            "request": {"method": "GET", "path": "/health", "body_encoding": "none"},
+            "tls": {
+                "client_cert": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+                "client_key": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----"
+            }
+        });
+        let encrypted = parse_and_validate_egress(&egress_val)
+            .expect("valid egress")
+            .encrypt_secrets_for_storage(kr, owner_kind, owner_id)
+            .expect("encrypt egress");
+        let json = serde_json::to_string(&encrypted).expect("serialize egress");
+        let hash = hash_egress_spec_json(&json);
+        (hash, json)
+    }
+
+    #[tokio::test]
+    async fn per_row_aad_decrypts_for_matching_owner_and_isolates_cache_across_owners() {
+        let kr = install_test_bypass_keyring();
+        let svc = test_bypass_service();
+
+        let supplier_cfg: SupplierConfig = serde_json::from_value(serde_json::json!({
+            "auth_flow": {
+                "enabled": true,
+                "credentials": { "api_key": "supplier-a-secret" }
+            }
+        }))
+        .expect("supplier cfg");
+        let encrypted_supplier = supplier_cfg
+            .encrypt_credentials_for_storage(&kr, SECRET_OWNER_KIND_SUPPLIER, "sup-a")
+            .expect("encrypt supplier");
+        let supplier_json = serde_json::to_string(&encrypted_supplier).expect("serialize supplier");
+        let supplier_hash = hash_config_json(&supplier_json);
+
+        assert!(
+            svc.resolve_supplier_config(
+                SECRET_OWNER_KIND_SUPPLIER,
+                "sup-b",
+                &supplier_hash,
+                &supplier_json,
+            )
+            .is_err()
+        );
+        let resolved_sup = svc
+            .resolve_supplier_config(
+                SECRET_OWNER_KIND_SUPPLIER,
+                "sup-a",
+                &supplier_hash,
+                &supplier_json,
+            )
+            .expect("matching supplier owner decrypts")
+            .expect("some config");
+        assert_eq!(
+            resolved_sup.credentials.get("api_key").map(String::as_str),
+            Some("supplier-a-secret")
+        );
+        let cross_owner_err = svc
+            .resolve_supplier_config(SECRET_OWNER_KIND_SUPPLIER, "sup-b", &supplier_hash, "")
+            .err()
+            .expect("different owner must not hit cached entry");
+        assert!(cross_owner_err.starts_with(CONFIG_CACHE_MISS_PREFIX));
+
+        let (egress_hash, egress_json) =
+            encrypted_egress_for_owner(&kr, SECRET_OWNER_KIND_CHANNEL, "ch-a");
+        assert!(
+            svc.resolve_egress_spec(
+                SECRET_OWNER_KIND_CHANNEL,
+                "ch-b",
+                &egress_hash,
+                &egress_json
+            )
+            .is_err()
+        );
+        let resolved_egress = svc
+            .resolve_egress_spec(
+                SECRET_OWNER_KIND_CHANNEL,
+                "ch-a",
+                &egress_hash,
+                &egress_json,
+            )
+            .expect("matching channel owner decrypts");
+        assert_eq!(
+            resolved_egress
+                .tls
+                .as_ref()
+                .and_then(|t| t.client_key.as_deref()),
+            Some("-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----")
+        );
+        let cross_egress_err = svc
+            .resolve_egress_spec(SECRET_OWNER_KIND_CHANNEL, "ch-b", &egress_hash, "")
+            .expect_err("different channel must not hit cached entry");
+        assert!(cross_egress_err.starts_with(CONFIG_CACHE_MISS_PREFIX));
+
+        drain_pending_logs(Duration::from_millis(50)).await;
+    }
+
+    #[tokio::test]
+    async fn blank_owner_ids_and_probe_owner_mismatch_return_clean_errors() {
+        let kr = install_test_bypass_keyring();
+        let svc = test_bypass_service();
+        let (egress_hash, egress_json) =
+            encrypted_egress_for_owner(&kr, SECRET_OWNER_KIND_CHANNEL, "ch-a");
+
+        let blank_sup = svc
+            .execute_invoke(upstream_proto::InvokeRequest {
+                channel_id: "ch-a".into(),
+                ..Default::default()
+            })
+            .await;
+        assert!(!blank_sup.success);
+        assert!(blank_sup.error.contains("supplier_id"));
+
+        let blank_ch = svc
+            .execute_invoke(upstream_proto::InvokeRequest {
+                supplier_id: "sup-a".into(),
+                ..Default::default()
+            })
+            .await;
+        assert!(!blank_ch.success);
+        assert!(blank_ch.error.contains("channel_id"));
+
+        let warmup_blank = svc
+            .warmup(Request::new(upstream_proto::WarmupRequest {
+                channels: vec![upstream_proto::WarmupChannelItem {
+                    channel_id: "ch-a".into(),
+                    ..Default::default()
+                }],
+                timeout_ms: 5_000,
+                skip_instance_ids: Vec::new(),
+            }))
+            .await
+            .into_inner();
+        assert_eq!(warmup_blank.failed, 1);
+        assert!(warmup_blank.results[0].error.contains("supplier_id"));
+
+        let probe_mismatch = svc
+            .execute_probe_invoke(ProbeInvokeRequest {
+                product_id: "p".into(),
+                tenant_id: "t".into(),
+                channel_id: "ch-a".into(),
+                request_id: "r".into(),
+                trace: mazbri_upstream_contracts::mgmt_probe::ProbeTrace {
+                    request_id: "r".into(),
+                    trace_id: "tr".into(),
+                    span_id: "sp".into(),
+                    parent_span_id: String::new(),
+                    sampled: true,
+                },
+                timeout_ms: 1_000,
+                payload_json: "{}".into(),
+                egress_spec_hash: egress_hash,
+                egress_spec_json: egress_json,
+                supplier_id: "sup-a".into(),
+                supplier_code: "SUP".into(),
+                supplier_config_hash: String::new(),
+                supplier_config_json: String::new(),
+                attempt_order: 1,
+                tenant_code: String::new(),
+                channel_code: String::new(),
+                supplier_secret_owner_kind: mazbri_core::SECRET_OWNER_KIND_DRAFT.into(),
+                supplier_secret_owner_id: "draft-99".into(),
+                egress_secret_owner_kind: mazbri_core::SECRET_OWNER_KIND_DRAFT.into(),
+                egress_secret_owner_id: "draft-99".into(),
+            })
+            .await;
+        assert!(!probe_mismatch.success);
+        assert!(
+            probe_mismatch
+                .error
+                .contains("decrypt egress secrets failed")
+        );
 
         drain_pending_logs(Duration::from_millis(50)).await;
     }

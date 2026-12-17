@@ -862,11 +862,5 @@ mod tests {
             QueryBuilder::new("SELECT 1 FROM mazbri_platform.callback_delivery_logs d WHERE 1=1");
         apply_pg_filters(&mut db, &deliveries).expect("deliveries sql");
         assert!(db.sql().as_str().contains("d.created_at >="));
-
-        assert!(
-            crate::list_query::call_monitor_catalog()
-                .field("internal_us")
-                .is_some()
-        );
     }
 }

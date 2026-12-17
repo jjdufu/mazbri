@@ -43,11 +43,11 @@ import {
   InfoHint,
 } from "@/components/ui";
 import { useT } from "@/locales";
+import type { LicenseStatus } from "@/types/api/authorizations";
 import type {
   TenantCryptoActions,
   TenantCryptoKey,
   TenantCryptoKeyCreateResponse,
-  TenantCryptoLicenseStatus,
   TenantCryptoProfile,
   TenantEncryptionMode,
 } from "@/types/api/tenant";
@@ -123,7 +123,7 @@ export function TransportEncryptionSection({
 
   const [cryptoKey, setCryptoKey] = useState<TenantCryptoKey | null>(null);
   const [licenseStatus, setLicenseStatus] =
-    useState<TenantCryptoLicenseStatus | null>(null);
+    useState<LicenseStatus | null>(null);
   const [cryptoActions, setCryptoActions] =
     useState<TenantCryptoActions>(DEFAULT_ACTIONS);
 

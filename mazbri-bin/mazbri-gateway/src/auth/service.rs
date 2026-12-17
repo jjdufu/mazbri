@@ -150,8 +150,6 @@ pub struct TokenResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_in: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub refresh_token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tenant_info: Option<TenantInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -484,7 +482,6 @@ impl AuthService {
             access_token: Some(token),
             token_type: Some("Bearer".to_string()),
             expires_in: Some(expiration_secs),
-            refresh_token: None,
             tenant_info: Some(TenantInfo {
                 tenant_id,
                 tenant_code: snapshot.code.clone(),
@@ -703,7 +700,6 @@ pub async fn token_handler(
             access_token: None,
             token_type: None,
             expires_in: None,
-            refresh_token: None,
             tenant_info: None,
             error: Some("Too many token requests; retry later".to_string()),
         };
@@ -741,7 +737,6 @@ pub async fn token_handler(
                 access_token: None,
                 token_type: None,
                 expires_in: None,
-                refresh_token: None,
                 tenant_info: None,
                 error: Some(e.sanitized_client_message().to_string()),
             };

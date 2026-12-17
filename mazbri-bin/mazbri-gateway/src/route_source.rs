@@ -1,4 +1,4 @@
-use crate::upstream_contract::{BYPASS_CONTRACT_ID, grpc_path_for_contract};
+use crate::upstream_contract::BYPASS_CONTRACT_ID;
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::{AdapterKind, AuthProfile, SupplierConfig, parse_channel_config_egress};
 use mazbri_routing::{
@@ -14,7 +14,6 @@ use std::sync::{Arc, LazyLock};
 pub type GatewayCandidateChannel = CandidateChannel<PreparedChannel>;
 
 static BYPASS_CONTRACT_ARC: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(BYPASS_CONTRACT_ID));
-static MICROSERVICE_MODE_ARC: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("microservice"));
 
 #[derive(Clone, Default)]
 pub struct GatewayRouteEngine {
@@ -126,13 +125,8 @@ pub enum PreparedChannel {
         egress_hash: Arc<str>,
         needs_keepalive: bool,
     },
-    Microservice {
-        contract_id: Arc<str>,
-        timeout_secs: u64,
-    },
     Invalid {
         error: Arc<str>,
-        unknown_contract_id: Option<Arc<str>>,
         mode_hint: Arc<str>,
         contract_hint: Arc<str>,
     },
@@ -142,7 +136,6 @@ impl Default for PreparedChannel {
     fn default() -> Self {
         Self::Invalid {
             error: Arc::from("unprepared channel"),
-            unknown_contract_id: None,
             mode_hint: Arc::from("unknown"),
             contract_hint: Arc::from("unknown"),
         }
@@ -154,7 +147,6 @@ impl PreparedChannel {
     pub fn mode_and_contract_hint(&self) -> (&str, &str) {
         match self {
             Self::Transparent { adapter, .. } => (adapter.as_ref(), BYPASS_CONTRACT_ID),
-            Self::Microservice { contract_id, .. } => ("microservice", contract_id.as_ref()),
             Self::Invalid {
                 mode_hint,
                 contract_hint,
@@ -168,9 +160,6 @@ impl PreparedChannel {
         match self {
             Self::Transparent { adapter, .. } => {
                 (Arc::clone(adapter), Arc::clone(&BYPASS_CONTRACT_ARC))
-            }
-            Self::Microservice { contract_id, .. } => {
-                (Arc::clone(&MICROSERVICE_MODE_ARC), Arc::clone(contract_id))
             }
             Self::Invalid {
                 mode_hint,
@@ -193,7 +182,6 @@ pub fn prepare_channel(supplier_config: &Value, channel_config: &Value) -> Prepa
         Err(e) => {
             return PreparedChannel::Invalid {
                 error: Arc::from(format!("invalid supplier_config JSON: {e}")),
-                unknown_contract_id: None,
                 mode_hint: Arc::from("unknown"),
                 contract_hint: Arc::from("unknown"),
             };
@@ -211,7 +199,6 @@ pub fn prepare_channel(supplier_config: &Value, channel_config: &Value) -> Prepa
             Err(e) => {
                 return PreparedChannel::Invalid {
                     error: Arc::from(e.to_string()),
-                    unknown_contract_id: None,
                     mode_hint: Arc::from("transparent"),
                     contract_hint: Arc::from(BYPASS_CONTRACT_ID),
                 };
@@ -248,41 +235,11 @@ pub fn prepare_channel(supplier_config: &Value, channel_config: &Value) -> Prepa
         };
     }
 
-    if cfg.is_microservice() {
-        let Some(id) = cfg
-            .contract_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return PreparedChannel::Invalid {
-                error: Arc::from("microservice supplier missing config.contract_id"),
-                unknown_contract_id: None,
-                mode_hint: Arc::from("microservice"),
-                contract_hint: Arc::from("unknown"),
-            };
-        };
-        if let Err(e) = grpc_path_for_contract(id) {
-            return PreparedChannel::Invalid {
-                error: Arc::from(format!("upstream contract error: {e}")),
-                unknown_contract_id: Some(Arc::from(id)),
-                mode_hint: Arc::from("microservice"),
-                contract_hint: Arc::from(id),
-            };
-        }
-        let contract_id: Arc<str> = Arc::from(id);
-        return PreparedChannel::Microservice {
-            contract_id,
-            timeout_secs,
-        };
-    }
-
     PreparedChannel::Invalid {
         error: Arc::from(format!(
-            "invalid upstream_type: '{}' (expect transparent|microservice)",
+            "invalid upstream_type: '{}' (expect transparent)",
             cfg.upstream_type
         )),
-        unknown_contract_id: None,
         mode_hint: Arc::from("unknown"),
         contract_hint: Arc::from("unknown"),
     }
@@ -531,7 +488,9 @@ mod tests {
                 assert!(!egress_hash.is_empty());
                 assert!(!supplier_hash.is_empty());
             }
-            other => panic!("expected Transparent, got {other:?}"),
+            other @ PreparedChannel::Invalid { .. } => {
+                panic!("expected Transparent, got {other:?}")
+            }
         }
 
         let bad = prepare_channel(
@@ -540,14 +499,14 @@ mod tests {
         );
         match bad {
             PreparedChannel::Invalid {
-                unknown_contract_id,
-                mode_hint,
-                ..
+                error, mode_hint, ..
             } => {
-                assert_eq!(unknown_contract_id.as_deref(), Some("NO_SUCH_CONTRACT"));
-                assert_eq!(mode_hint.as_ref(), "microservice");
+                assert!(error.contains("invalid upstream_type"));
+                assert_eq!(mode_hint.as_ref(), "unknown");
             }
-            other => panic!("expected Invalid, got {other:?}"),
+            other @ PreparedChannel::Transparent { .. } => {
+                panic!("expected Invalid, got {other:?}")
+            }
         }
     }
 }

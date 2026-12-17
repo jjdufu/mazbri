@@ -250,7 +250,6 @@ pub(crate) fn forbidden(message: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::cert::encode_cert_path_segment;
     use axum::Router;
     use axum::body::Body;
     use axum::extract::{Path, State};
@@ -298,19 +297,6 @@ mod tests {
         proxy_request(&st.client, &st.config, req, &target, method, None).await
     }
 
-    async fn forward_subject(
-        State(st): State<TestProxyState>,
-        Path(subject): Path<String>,
-        req: Request,
-    ) -> Response {
-        let encoded = match encode_cert_path_segment(&subject) {
-            Ok(seg) => seg,
-            Err(err) => return err.into_response(),
-        };
-        let target = format!("/certificates/by-subject/{encoded}");
-        proxy_request(&st.client, &st.config, req, &target, Method::GET, None).await
-    }
-
     fn build_typed_proxy_router(state: TestProxyState) -> Router {
         let inner = Router::new()
             .route("/{id}", get(forward_uuid))
@@ -318,7 +304,6 @@ mod tests {
             .route("/{id}/auto-renewal", put(forward_uuid))
             .route("/renew/{id}", post(forward_uuid))
             .route("/revoke/{id}", post(forward_uuid))
-            .route("/by-subject/{subject}", get(forward_subject))
             .with_state(state);
         Router::new().nest("/api/v1/mgmt/certificates", inner)
     }
@@ -358,14 +343,6 @@ mod tests {
                 "POST",
                 "/api/v1/mgmt/certificates/revoke/..%2Fconfigs%2Fglobal",
             ),
-            (
-                "GET",
-                "/api/v1/mgmt/certificates/by-subject/..%2Fauthorizations%2Froot%2Fcurrent%2Fmaterials",
-            ),
-            (
-                "GET",
-                "/api/v1/mgmt/certificates/by-subject/..%2Fconfigs%2Fmazbri-gateway%3Fx",
-            ),
         ] {
             let resp = app
                 .clone()
@@ -386,10 +363,7 @@ mod tests {
             "path traversal attempts must never reach cert-service"
         );
 
-        for uri in [
-            "/api/v1/mgmt/certificates/00000000-0000-0000-0000-000000000001",
-            "/api/v1/mgmt/certificates/by-subject/mazbri-gateway",
-        ] {
+        for uri in ["/api/v1/mgmt/certificates/00000000-0000-0000-0000-000000000001"] {
             let resp = app
                 .clone()
                 .oneshot(
@@ -403,7 +377,7 @@ mod tests {
                 .expect("resp");
             assert_eq!(resp.status(), StatusCode::OK, "{uri}");
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -462,21 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn cert_proxy_handlers_and_segment_encoder_enforce_strong_types() {
-        assert_eq!(
-            encode_cert_path_segment("mazbri-gateway").expect("gateway"),
-            "mazbri-gateway"
-        );
-        assert_eq!(
-            encode_cert_path_segment("global").expect("global"),
-            "global"
-        );
-        assert!(
-            encode_cert_path_segment("..%2Fauthorizations%2Froot%2Fcurrent%2Fmaterials").is_err()
-        );
-        assert!(encode_cert_path_segment("..%2Fconfigs%2Fmazbri-gateway%3Fx").is_err());
-        assert!(encode_cert_path_segment("mazbri-cert-service").is_err());
-
+    fn cert_proxy_handlers_enforce_strong_types() {
         let certs_src = include_str!("certificates.rs");
         let common_src = include_str!("common.rs");
         assert!(

@@ -1,6 +1,5 @@
 pub mod ca;
 pub mod certificate;
-#[path = "config.rs"]
 pub mod config;
 pub mod health;
 pub mod helpers;

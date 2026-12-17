@@ -1,4 +1,4 @@
-import type { BillingFailuresQuery, OpsRange } from "@/types/api/billing-ops";
+import type { OpsFailuresQuery, OpsRange } from "@/types/api/billing-ops";
 
 export type PipelineStageI18nKey =
   | "ops.billing.stages.outbox"
@@ -37,7 +37,7 @@ export function buildFailuresQueueQuery(
   range: OpsRange,
   page: number,
   pageSize: number,
-): BillingFailuresQuery {
+): OpsFailuresQuery {
   const safeSize = Math.max(1, pageSize);
   const safePage = Math.max(1, page);
   return {
@@ -52,7 +52,7 @@ export function buildDeadLettersQueueQuery(
   range: OpsRange,
   page: number,
   pageSize: number,
-): BillingFailuresQuery {
+): OpsFailuresQuery {
   const safeSize = Math.max(1, pageSize);
   const safePage = Math.max(1, page);
   return {

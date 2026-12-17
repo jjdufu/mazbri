@@ -50,7 +50,7 @@ pub struct TraceSearchParams {
     pub page_size: Option<u32>,
 }
 
-/// 详情 / 依赖图的时间窗参数（Unix 秒）。
+/// 服务列表的时间窗参数（Unix 秒）。
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TraceWindowParams {
@@ -119,22 +119,12 @@ pub async fn search(
     forward(client, "/search", &search_params(params), "trace 检索").await
 }
 
-pub async fn detail(
-    client: &AnalyticsHttpClient,
-    trace_id: &str,
-    params: &TraceWindowParams,
-) -> axum::response::Response {
+pub async fn detail(client: &AnalyticsHttpClient, trace_id: &str) -> axum::response::Response {
     let id = trace_id.trim();
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return ApiResponse::err(StatusCode::BAD_REQUEST, "trace_id 格式无效");
     }
-    forward(
-        client,
-        &format!("/{id}"),
-        &window_params(params),
-        "trace 详情查询",
-    )
-    .await
+    forward(client, &format!("/{id}"), &[], "trace 详情查询").await
 }
 
 pub async fn services(

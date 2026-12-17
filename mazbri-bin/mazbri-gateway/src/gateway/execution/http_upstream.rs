@@ -1,8 +1,7 @@
 use super::{
-    Arc, BYPASS_CONTRACT_ID, Duration, GATEWAY_UPSTREAM_CONTRACT_ERRORS_TOTAL,
-    GatewayCandidateChannel, GatewayRequest, GatewayRequestBody, HashMap, Instant, MazbriClaims,
-    PreparedChannel, ProxyBody, ProxyState, RetryReason, RngExt, TraceContext, UpstreamResponse,
-    record_internal_retries, record_retry, record_timeout_if_any, upstream_proto,
+    Arc, BYPASS_CONTRACT_ID, Duration, GatewayCandidateChannel, GatewayRequest, GatewayRequestBody,
+    MazbriClaims, PreparedChannel, ProxyBody, ProxyState, RetryReason, RngExt, TraceContext,
+    UpstreamResponse, record_internal_retries, record_retry, record_timeout_if_any, upstream_proto,
 };
 use mazbri_core::num::SaturatingFrom;
 
@@ -15,18 +14,7 @@ pub(super) async fn execute_http_upstream_request(
     trace_context: &TraceContext,
 ) -> Result<UpstreamResponse, String> {
     match &channel.prepared {
-        PreparedChannel::Invalid {
-            error,
-            unknown_contract_id,
-            ..
-        } => {
-            if let Some(cid) = unknown_contract_id {
-                GATEWAY_UPSTREAM_CONTRACT_ERRORS_TOTAL
-                    .with_label_values(&[cid.as_ref(), "unknown_contract"])
-                    .inc();
-            }
-            Err(error.to_string())
-        }
+        PreparedChannel::Invalid { error, .. } => Err(error.to_string()),
         PreparedChannel::Transparent {
             adapter,
             timeout_ms,
@@ -64,31 +52,6 @@ pub(super) async fn execute_http_upstream_request(
                 egress_hash,
             };
             invoke_bypass(state, &bypass_addr, &target, attempt).await
-        }
-        PreparedChannel::Microservice {
-            contract_id,
-            timeout_secs,
-            ..
-        } => {
-            let headers = build_microservice_headers(req, trace_context, contract_id);
-            let request = upstream_proto::HttpUpstreamRequest {
-                product_id: req.product_id.to_string(),
-                tenant_id: claims.tenant_id.to_string(),
-                path: req.path.clone(),
-                method: req.method.clone(),
-                query: req.query.clone().unwrap_or_default(),
-                headers,
-                body: req.body.as_ref().map(proxy_body_to_upstream_body_proto),
-                timeout_secs: *timeout_secs,
-            };
-            execute_plain_request(
-                state,
-                contract_id,
-                &channel.supplier_upstream_url,
-                request,
-                attempt,
-            )
-            .await
         }
     }
 }
@@ -221,28 +184,6 @@ fn extract_transparent_payload_json(body: Option<&GatewayRequestBody>) -> Result
                 .into(),
         ),
     }
-}
-
-fn build_microservice_headers(
-    req: &GatewayRequest,
-    trace_context: &TraceContext,
-    contract_id: &str,
-) -> HashMap<String, String> {
-    let mut headers = sanitize_microservice_client_headers(req.headers.clone().unwrap_or_default());
-    trace_context.write_propagate_headers(&mut headers);
-    if let Some(span_context) = mazbri_core::trace_propagation::current_span_context() {
-        headers.insert(
-            "traceparent".to_string(),
-            mazbri_core::trace_spans::traceparent_of(&span_context),
-        );
-        headers.insert("x-span-id".to_string(), span_context.span_id().to_string());
-    }
-    headers.insert(
-        "x-mazbri-upstream-mode".to_string(),
-        "microservice".to_string(),
-    );
-    headers.insert("x-mazbri-contract-id".to_string(), contract_id.to_string());
-    headers
 }
 
 /// 指数退避 + 抖动；返回 `false` 表示重试次数已用尽。
@@ -454,173 +395,6 @@ fn invoke_response_to_upstream(response: upstream_proto::InvokeResponse) -> Upst
     }
 }
 
-async fn execute_plain_request(
-    state: &ProxyState,
-    contract_id: &str,
-    addr: &str,
-    request: upstream_proto::HttpUpstreamRequest,
-    ctx: AttemptCtx<'_>,
-) -> Result<UpstreamResponse, String> {
-    let mut attempt = 0u32;
-    let mut next_request = Some(request.clone());
-    loop {
-        let req_to_send = next_request.take().unwrap_or_else(|| request.clone());
-        let call_started = Instant::now();
-        let response = state
-            .upstream_http2_pool
-            .execute_request(contract_id, addr, req_to_send)
-            .await;
-        let wire_duration = call_started.elapsed();
-        crate::gateway::retry_ledger::note_upstream_wire(wire_duration);
-        match response {
-            Ok(response) => {
-                if !response.success {
-                    let error = if response.error.is_empty() {
-                        "upstream request failed".to_string()
-                    } else {
-                        response.error
-                    };
-                    record_timeout_if_any(ctx.mode, &error);
-                    return Err(error);
-                }
-                let data = response
-                    .data
-                    .ok_or_else(|| "http upstream response missing data".to_string())?;
-                let body = map_proto_upstream_body(data.body.unwrap_or_default());
-                let content_type = data.headers.get("content-type").cloned();
-                return Ok(UpstreamResponse {
-                    status: u16::saturating_from(data.status),
-                    body,
-                    error: String::new(),
-                    content_type,
-                    body_bytes_len: data.body_bytes_len,
-                    upstream_wire_duration: wire_duration,
-                    upstream_request_id: String::new(),
-                });
-            }
-            Err(error) => {
-                record_timeout_if_any(ctx.mode, &error.to_string());
-                if ctx.retry_safe && backoff_before_retry(&mut attempt, ctx.max_retries).await {
-                    tracing::info!(
-                        target: mazbri_core::trace_spans::SPAN_EVENT_TARGET,
-                        retry = attempt,
-                        error = %error,
-                        "upstream.transport_retry"
-                    );
-                    record_retry(ctx.mode, RetryReason::Transport);
-                    continue;
-                }
-                return Err(format!("upstream HTTP/2 request failed: {error}"));
-            }
-        }
-    }
-}
-
-pub(super) fn map_proto_upstream_body(body: upstream_proto::UpstreamResponseBody) -> ProxyBody {
-    match body.kind {
-        Some(upstream_proto::upstream_response_body::Kind::JsonValue(value)) => {
-            match super::ValidatedJsonStr::try_parse(value) {
-                Ok(validated) => ProxyBody::ValidatedJsonRawStr(validated),
-                Err(raw) => ProxyBody::JsonValue(serde_json::Value::String(raw)),
-            }
-        }
-        Some(upstream_proto::upstream_response_body::Kind::JsonRaw(raw)) => {
-            ProxyBody::JsonRaw(Arc::from(raw.into_boxed_slice()))
-        }
-        Some(upstream_proto::upstream_response_body::Kind::Text(text)) => ProxyBody::Text(text),
-        Some(upstream_proto::upstream_response_body::Kind::Binary(binary)) => {
-            ProxyBody::Binary(binary.bytes)
-        }
-        None => ProxyBody::Empty,
-    }
-}
-
-pub(super) fn proxy_body_to_upstream_body_proto(
-    body: &GatewayRequestBody,
-) -> upstream_proto::UpstreamBody {
-    upstream_proto::UpstreamBody {
-        kind: Some(upstream_proto::upstream_body::Kind::Json(
-            body.as_raw_json_str().to_string(),
-        )),
-    }
-}
-
-fn sanitize_microservice_client_headers(
-    headers: HashMap<String, String>,
-) -> HashMap<String, String> {
-    let connection_tokens: Vec<String> = headers
-        .iter()
-        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("connection"))
-        .flat_map(|(_, v)| v.split(','))
-        .map(|tok| tok.trim().to_ascii_lowercase())
-        .filter(|tok| !tok.is_empty())
-        .collect();
-    headers
-        .into_iter()
-        .filter(|(key, _)| {
-            let trimmed = key.trim();
-            !is_client_ip_header(trimmed)
-                && !is_forbidden_microservice_client_header(trimmed)
-                && !connection_tokens
-                    .iter()
-                    .any(|tok| trimmed.eq_ignore_ascii_case(tok))
-        })
-        .collect()
-}
-
-fn is_forbidden_microservice_client_header(header_name: &str) -> bool {
-    const BLOCKED: &[&str] = &[
-        "host",
-        "traceparent",
-        "tracestate",
-        "x-span-id",
-        "x-parent-span-id",
-        "x-request-id",
-        "x-trace-id",
-        "connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "proxy-connection",
-        "te",
-        "trailer",
-        "transfer-encoding",
-        "upgrade",
-    ];
-    if header_name.starts_with(':') {
-        return true;
-    }
-    if header_name.len() >= 9 && header_name[..9].eq_ignore_ascii_case("x-mazbri-") {
-        return true;
-    }
-    BLOCKED
-        .iter()
-        .any(|blocked| header_name.eq_ignore_ascii_case(blocked))
-}
-
-pub(super) fn is_client_ip_header(header_name: &str) -> bool {
-    const BLOCKED: &[&str] = &[
-        "forwarded",
-        "forwarded-for",
-        "x-client-ip",
-        "x-cluster-client-ip",
-        "x-forwarded",
-        "x-forwarded-for",
-        "x-forwarded-client-ip",
-        "x-forwarded-for-original",
-        "x-original-forwarded-for",
-        "x-proxy-user-ip",
-        "x-real-ip",
-        "x-remote-ip",
-        "true-client-ip",
-        "cf-connecting-ip",
-        "fastly-client-ip",
-    ];
-    BLOCKED
-        .iter()
-        .any(|blocked| header_name.eq_ignore_ascii_case(blocked))
-}
-
 #[cfg(test)]
 mod internal_retries_tests {
     use super::{
@@ -685,71 +459,6 @@ mod internal_retries_tests {
         assert!(is_retry_safe_request(&get_req));
         assert!(!is_retry_safe_request(&post_no_fp));
         assert!(is_retry_safe_request(&post_with_fp));
-    }
-
-    #[test]
-    fn microservice_headers_strip_internal_trace_hop_by_hop_and_pseudo_headers() {
-        let req: super::GatewayRequest = serde_json::from_str(
-            r#"{
-                "product_id":"p1",
-                "path":"/v1",
-                "method":"POST",
-                "headers":{
-                    "X-Mazbri-Tenant-Id":"spoof",
-                    "x-mazbri-contract-id":"evil",
-                    "Host":"evil.internal",
-                    "TraceParent":"00-bad-bad-01",
-                    "TraceState":"vendor=spoof",
-                    "X-Span-Id":"spoof-span",
-                    "X-Request-Id":"spoof-req",
-                    "X-Trace-Id":"spoof-trace",
-                    "Connection":"keep-alive, X-Custom-Hop",
-                    "X-Custom-Hop":"drop-me",
-                    "Transfer-Encoding":"chunked",
-                    ":authority":"evil",
-                    "X-Forwarded-For":"1.2.3.4",
-                    "X-Api-Version":"v2"
-                }
-            }"#,
-        )
-        .unwrap();
-        let trace = super::TraceContext {
-            request_id: super::Arc::from("req-real"),
-            ..super::TraceContext::current()
-        };
-        let out = super::build_microservice_headers(&req, &trace, "HTTP-CUSTOM");
-        assert_eq!(out.get("X-Api-Version").map(String::as_str), Some("v2"));
-        assert_eq!(
-            out.get("x-mazbri-contract-id").map(String::as_str),
-            Some("HTTP-CUSTOM")
-        );
-        assert_eq!(
-            out.get("x-mazbri-upstream-mode").map(String::as_str),
-            Some("microservice")
-        );
-        assert_eq!(
-            out.get("x-request-id").map(String::as_str),
-            Some("req-real")
-        );
-        for forbidden in [
-            "X-Mazbri-Tenant-Id",
-            "Host",
-            "TraceParent",
-            "TraceState",
-            "X-Span-Id",
-            "X-Request-Id",
-            "X-Trace-Id",
-            "Connection",
-            "X-Custom-Hop",
-            "Transfer-Encoding",
-            ":authority",
-            "X-Forwarded-For",
-        ] {
-            assert!(
-                !out.contains_key(forbidden),
-                "header must be stripped: {forbidden}"
-            );
-        }
     }
 
     #[test]

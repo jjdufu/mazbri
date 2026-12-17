@@ -90,7 +90,7 @@ export function LoginPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
-  const setToken = useAuthStore((s) => s.setToken);
+  const setSessionExpiry = useAuthStore((s) => s.setSessionExpiry);
   const setLoginStatus = useAuthStore((s) => s.setLoginStatus);
   const setSessionVerified = useAuthStore((s) => s.setSessionVerified);
   const setUserInfo = useAuthStore((s) => s.setUserInfo);
@@ -208,20 +208,14 @@ export function LoginPage() {
     async (response: LoginResponse, showLoginMsg = true) => {
       const sessionOk =
         Boolean(response.user) &&
-        (Boolean(response.token) ||
-          Boolean(response.cookie_auth) ||
+        (Boolean(response.cookie_auth) ||
           typeof response.expires_in === "number");
       if (!sessionOk || !response.user) {
         showErrorToast(t("login.error.unexpected"));
         return;
       }
 
-      setToken(
-        response.token || undefined,
-        response.expires_in,
-        response.refresh_token || undefined,
-        response.refresh_expires_in,
-      );
+      setSessionExpiry(response.expires_in, response.refresh_expires_in);
       setLoginStatus(true);
       setUserInfo(response.user);
       setSessionVerified(true);
@@ -251,7 +245,7 @@ export function LoginPage() {
       );
       navigate(target, { replace: true });
     },
-    [navigate, searchParams, setLoginStatus, setSessionVerified, setToken, setUserInfo, t],
+    [navigate, searchParams, setLoginStatus, setSessionExpiry, setSessionVerified, setUserInfo, t],
   );
 
   const fetchMfaSetupData = useCallback(
@@ -299,9 +293,9 @@ export function LoginPage() {
         setStep("mfa");
         return;
       }
-      if (response.password_reset_required || response.user?.force_password_reset) {
+      if (response.password_reset_required) {
         setTempToken(response.temp_token || "");
-        setUserRole(response.role || response.user?.role || "");
+        setUserRole(response.role || "");
         setChangeForm({
           currentPassword: currentPasswordSnapshot,
           newUsername: "",

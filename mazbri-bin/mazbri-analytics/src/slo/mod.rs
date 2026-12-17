@@ -601,8 +601,7 @@ const DISABLE_BURN_ALERT_SQL: &str = "UPDATE alert_rules \
          updated_at = now() \
      WHERE name = ANY($1) \
        AND enabled = true \
-       AND (labels ->> 'managed_by' = 'slo_runner' \
-            OR (labels ->> 'category' = 'slo' AND NOT (labels ? 'seed')))";
+       AND labels ->> 'managed_by' = 'slo_runner'";
 
 fn burn_rule_labels(kind_label: &str) -> serde_json::Value {
     serde_json::json!({
@@ -861,5 +860,7 @@ mod tests {
         assert_ne!(SLO_LOCK_KEY, crate::alerting::store::EVALUATION_LOCK_KEY);
         assert!(ORPHAN_BURN_ALERT_DELETE_SQL.contains("managed_by"));
         assert!(DISABLE_BURN_ALERT_SQL.contains("enabled = false"));
+        assert!(DISABLE_BURN_ALERT_SQL.contains("managed_by"));
+        assert!(!DISABLE_BURN_ALERT_SQL.contains("seed"));
     }
 }

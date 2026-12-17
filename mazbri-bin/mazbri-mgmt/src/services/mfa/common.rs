@@ -283,8 +283,7 @@ pub(super) struct ResignedSession {
     pub refresh_max_age: u64,
 }
 
-pub(super) async fn resign_bound_session(
-    pool: &PgPool,
+pub(super) fn resign_bound_session(
     claims: &AdminClaims,
     epochs: admin_token::SessionEpochs,
     jwt_secret: &str,
@@ -300,8 +299,7 @@ pub(super) async fn resign_bound_session(
         sxp: Some(sxp),
     };
     let access_ttl =
-        crate::services::admin::resolve_access_token_expiration_secs(pool, access_ttl_fallback)
-            .await;
+        crate::services::admin::clamp_access_token_expiration_secs(access_ttl_fallback);
     let token = crate::services::admin::generate_admin_jwt(
         &claims.sub,
         &claims.user_id,

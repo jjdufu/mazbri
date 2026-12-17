@@ -7,7 +7,7 @@
 
 use crate::crypto::supplier_secrets::{
     KeyringRef, SupplierSecretsError, decrypt_secret_with_aad, encrypt_secret_with_aad,
-    is_encrypted_secret, supplier_secrets_key,
+    is_encrypted_secret,
 };
 use mazbri_crypto::profile::UpstreamCryptoProfile;
 use mazbri_crypto::registry::AlgorithmRegistry;
@@ -778,7 +778,7 @@ pub struct UpstreamTlsSpec {
     /// 双向 mTLS 客户端证书 PEM。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_cert: Option<String>,
-    /// 双向 mTLS 客户端私钥 PEM；落库加密为 `enc:v2:<alg>:…`，管理面响应脱敏为 `••••••••`。
+    /// 双向 mTLS 客户端私钥 PEM；落库加密为 `enc:v3:<key_ver>:<alg>:…`，管理面响应脱敏为 `••••••••`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_key: Option<String>,
 }
@@ -862,7 +862,6 @@ impl UpstreamTlsSpec {
         if let Some(k) = key
             && !is_encrypted_secret(k)
             && k != "••••••••"
-            && k != "********"
             && !(k.contains("-----BEGIN ") && k.contains("PRIVATE KEY-----"))
         {
             return Err(format!(
@@ -872,34 +871,12 @@ impl UpstreamTlsSpec {
         Ok(())
     }
 
-    /// 写入存储前使用显式归属上下文 `(owner_kind, owner_id)` 加密 `client_key`。
+    /// 写入存储前使用显式归属上下文 `(owner_kind, owner_id)` 加密 `client_key`（幂等，已加密密文保持不变）。
     ///
     /// # Errors
     ///
-    /// AEAD 加密失败时返回错误。
-    pub fn encrypt_for_storage_with_owner<'a>(
-        &mut self,
-        keyring: impl KeyringRef<'a>,
-        owner_kind: &str,
-        owner_id: &str,
-    ) -> Result<(), SupplierSecretsError> {
-        let kr = keyring.into_keyring();
-        if let Some(ref mut ck) = self.client_key {
-            let trimmed = ck.trim();
-            if !trimmed.is_empty() && !is_encrypted_secret(trimmed) {
-                *ck =
-                    encrypt_secret_with_aad(trimmed, &*kr, owner_kind, owner_id, "tls.client_key")?;
-            }
-        }
-        Ok(())
-    }
-
-    /// 数据面出站前使用显式归属上下文 `(owner_kind, owner_id)` 解密 `client_key`。
-    ///
-    /// # Errors
-    ///
-    /// 密文格式非法或解密失败时返回错误。
-    pub fn decrypt_for_runtime_with_owner<'a>(
+    /// 归属上下文为空或 AEAD 加密失败时返回错误。
+    pub fn encrypt_for_storage<'a>(
         &mut self,
         keyring: impl KeyringRef<'a>,
         owner_kind: &str,
@@ -909,35 +886,50 @@ impl UpstreamTlsSpec {
         if let Some(ref mut ck) = self.client_key {
             let trimmed = ck.trim();
             if !trimmed.is_empty() {
-                *ck =
-                    decrypt_secret_with_aad(trimmed, &*kr, owner_kind, owner_id, "tls.client_key")?;
+                if owner_kind.trim().is_empty() || owner_id.trim().is_empty() {
+                    return Err(SupplierSecretsError::msg(
+                        "secret owner_kind and owner_id must not be empty",
+                    ));
+                }
+                if !is_encrypted_secret(trimmed) {
+                    *ck = encrypt_secret_with_aad(
+                        trimmed,
+                        &*kr,
+                        owner_kind,
+                        owner_id,
+                        "tls.client_key",
+                    )?;
+                }
             }
         }
         Ok(())
     }
 
-    /// 写入存储前加密 `client_key`（幂等，已加密密文保持不变）。
+    /// 数据面出站前使用显式归属上下文 `(owner_kind, owner_id)` 解密 `client_key`。
     ///
     /// # Errors
     ///
-    /// AEAD 加密失败时返回错误。
-    pub fn encrypt_for_storage<'a>(
-        &mut self,
-        keyring: impl KeyringRef<'a>,
-    ) -> Result<(), SupplierSecretsError> {
-        self.encrypt_for_storage_with_owner(keyring, "tls", "global")
-    }
-
-    /// 数据面出站前解密 `client_key`。
-    ///
-    /// # Errors
-    ///
-    /// 密文格式非法或解密失败时返回错误。
+    /// 归属上下文为空、密文格式非法或解密失败时返回错误。
     pub fn decrypt_for_runtime<'a>(
         &mut self,
         keyring: impl KeyringRef<'a>,
+        owner_kind: &str,
+        owner_id: &str,
     ) -> Result<(), SupplierSecretsError> {
-        self.decrypt_for_runtime_with_owner(keyring, "tls", "global")
+        let kr = keyring.into_keyring();
+        if let Some(ref mut ck) = self.client_key {
+            let trimmed = ck.trim();
+            if !trimmed.is_empty() {
+                if owner_kind.trim().is_empty() || owner_id.trim().is_empty() {
+                    return Err(SupplierSecretsError::msg(
+                        "secret owner_kind and owner_id must not be empty",
+                    ));
+                }
+                *ck =
+                    decrypt_secret_with_aad(trimmed, &*kr, owner_kind, owner_id, "tls.client_key")?;
+            }
+        }
+        Ok(())
     }
 
     /// 计算运行时连接池缓存指纹（SHA-256）。
@@ -985,9 +977,7 @@ pub fn merge_tls_secret_in_json(
     let Some(ck_val) = new_obj.get_mut("client_key") else {
         return;
     };
-    let is_masked = ck_val
-        .as_str()
-        .is_some_and(|s| s == "••••••••" || s == "********");
+    let is_masked = ck_val.as_str().is_some_and(|s| s == "••••••••");
     if is_masked
         && let Some(old_ck) = old_tls
             .and_then(serde_json::Value::as_object)
@@ -1092,67 +1082,40 @@ impl ChannelEgressSpec {
             .unwrap_or(WRAP_METHOD_BIZ_CONTENT)
     }
 
-    /// 写入存储前绑定渠道 ID 加密 `tls.client_key`。
+    /// 写入存储前绑定显式 `(owner_kind, owner_id)` 加密 `tls.client_key`。
     ///
     /// # Errors
     ///
-    /// 密钥环不可用或 AEAD 加密失败时返回错误。
-    pub fn encrypt_secrets_for_storage_with_owner<'a>(
+    /// 归属上下文为空、密钥环不可用或 AEAD 加密失败时返回错误。
+    pub fn encrypt_secrets_for_storage<'a>(
         mut self,
         keyring: impl KeyringRef<'a>,
-        channel_id: &str,
+        owner_kind: &str,
+        owner_id: &str,
     ) -> Result<Self, ChannelEgressError> {
         let kr = keyring.into_keyring();
         self.tls = self.tls.take().and_then(UpstreamTlsSpec::normalized);
         if let Some(ref mut tls) = self.tls {
-            tls.encrypt_for_storage_with_owner(&*kr, "channel", channel_id)
+            tls.encrypt_for_storage(&*kr, owner_kind, owner_id)
                 .map_err(|e| ChannelEgressError::new(e.to_string()))?;
         }
         Ok(self)
     }
 
-    /// 数据面出站前绑定渠道 ID 解密 `tls.client_key`。
+    /// 数据面出站前绑定显式 `(owner_kind, owner_id)` 解密 `tls.client_key`。
     ///
     /// # Errors
     ///
-    /// 密钥环不可用或密文解密失败时返回错误。
-    pub fn decrypt_secrets_for_runtime_with_owner<'a>(
+    /// 归属上下文为空、密钥环不可用或密文解密失败时返回错误。
+    pub fn decrypt_secrets_for_runtime<'a>(
         mut self,
         keyring: impl KeyringRef<'a>,
-        channel_id: &str,
+        owner_kind: &str,
+        owner_id: &str,
     ) -> Result<Self, ChannelEgressError> {
         let kr = keyring.into_keyring();
         if let Some(ref mut tls) = self.tls {
-            tls.decrypt_for_runtime_with_owner(&*kr, "channel", channel_id)
-                .map_err(|e| ChannelEgressError::new(e.to_string()))?;
-        }
-        Ok(self)
-    }
-
-    /// 写入存储前加密 `tls.client_key`。
-    ///
-    /// # Errors
-    ///
-    /// 密钥加载或 AEAD 加密失败时返回错误。
-    pub fn encrypt_secrets_for_storage(mut self) -> Result<Self, ChannelEgressError> {
-        self.tls = self.tls.take().and_then(UpstreamTlsSpec::normalized);
-        if let Some(ref mut tls) = self.tls {
-            let key = supplier_secrets_key().map_err(|e| ChannelEgressError::new(e.to_string()))?;
-            tls.encrypt_for_storage(key)
-                .map_err(|e| ChannelEgressError::new(e.to_string()))?;
-        }
-        Ok(self)
-    }
-
-    /// 数据面出站前解密 `tls.client_key`。
-    ///
-    /// # Errors
-    ///
-    /// 密钥加载或密文解密失败时返回错误。
-    pub fn decrypt_secrets_for_runtime(mut self) -> Result<Self, ChannelEgressError> {
-        if let Some(ref mut tls) = self.tls {
-            let key = supplier_secrets_key().map_err(|e| ChannelEgressError::new(e.to_string()))?;
-            tls.decrypt_for_runtime(key)
+            tls.decrypt_for_runtime(&*kr, owner_kind, owner_id)
                 .map_err(|e| ChannelEgressError::new(e.to_string()))?;
         }
         Ok(self)
@@ -2530,9 +2493,16 @@ mod tests {
                 "client_key": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----"
             }
         });
-        let _kr = crate::crypto::supplier_secrets::install_deterministic_test_keyring();
+        let kr = crate::crypto::supplier_secrets::install_deterministic_test_keyring();
         let spec = parse_and_validate_egress(&valid).unwrap();
-        let encrypted = spec.encrypt_secrets_for_storage().unwrap();
+        assert!(
+            spec.clone()
+                .encrypt_secrets_for_storage(&kr, "channel", "")
+                .is_err()
+        );
+        let encrypted = spec
+            .encrypt_secrets_for_storage(&kr, "channel", "ch-1")
+            .unwrap();
         let stored_key = encrypted
             .tls
             .as_ref()
@@ -2550,7 +2520,15 @@ mod tests {
         merge_channel_config_secrets(&mut merged, &chan_cfg);
         assert_eq!(merged["egress"]["tls"]["client_key"], stored_key);
 
-        let decrypted = encrypted.decrypt_secrets_for_runtime().unwrap();
+        assert!(
+            encrypted
+                .clone()
+                .decrypt_secrets_for_runtime(&kr, "channel", "ch-2")
+                .is_err()
+        );
+        let decrypted = encrypted
+            .decrypt_secrets_for_runtime(&kr, "channel", "ch-1")
+            .unwrap();
         assert_eq!(
             decrypted.tls.unwrap().client_key.as_deref(),
             Some("-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----")

@@ -70,17 +70,8 @@ export function WorkbenchPage() {
       .catch(() => undefined);
   }, [isLogin]);
 
-  const supplierId = (
-    searchParams.get("supplier_id") ||
-    searchParams.get("supplierId") ||
-    ""
-  ).trim();
-  const sessionId = (
-    searchParams.get("session") ||
-    searchParams.get("draftId") ||
-    searchParams.get("draft_id") ||
-    ""
-  ).trim();
+  const supplierId = (searchParams.get("supplier_id") || "").trim();
+  const sessionId = (searchParams.get("session") || "").trim();
 
   useEffect(() => {
     if (!bootstrappedRef.current) {

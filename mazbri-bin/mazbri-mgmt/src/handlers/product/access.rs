@@ -10,7 +10,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
-use mazbri_product::service::TenantProductConfig;
+use mazbri_product::model::TenantProductConfig;
 use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +42,7 @@ pub async fn grant_tenant_access(
         return ApiResponse::err(StatusCode::BAD_REQUEST, "Invalid operator ID format");
     };
     let client_ip = extract_client_ip(&headers, Some(addr));
-    let product_req = mazbri_product::service::GrantAccessRequest {
+    let product_req = mazbri_product::model::GrantAccessRequest {
         tenant_id,
         config: req.config,
     };

@@ -67,18 +67,10 @@ impl AuditSettingsCache {
     }
 }
 
-/// 兼容 JSON 布尔与字符串形式（`"false"`/`"0"`/`"off"` 视为关闭）。
+/// 解析 `enable_audit_log` JSON 布尔开关（非布尔或缺失时按开启处理）。
 #[must_use]
 pub fn parse_enabled(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Bool(flag) => *flag,
-        serde_json::Value::String(text) => !matches!(
-            text.trim().to_ascii_lowercase().as_str(),
-            "false" | "0" | "off" | "no"
-        ),
-        serde_json::Value::Number(number) => number.as_i64() != Some(0),
-        _ => true,
-    }
+    value.as_bool().unwrap_or(true)
 }
 
 #[cfg(test)]
@@ -91,9 +83,6 @@ mod tests {
     fn parse_variants() {
         assert!(parse_enabled(&serde_json::json!(true)));
         assert!(!parse_enabled(&serde_json::json!(false)));
-        assert!(!parse_enabled(&serde_json::json!("false")));
-        assert!(!parse_enabled(&serde_json::json!(0)));
-        assert!(parse_enabled(&serde_json::json!("true")));
         assert!(parse_enabled(&serde_json::Value::Null));
     }
 

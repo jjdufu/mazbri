@@ -47,29 +47,7 @@ pub struct CallMonitorParams {
     #[serde(default)]
     pub filters: Option<String>,
     #[serde(default)]
-    pub duration_us_gt: Option<u64>,
-    #[serde(default)]
     pub duration_us_gte: Option<u64>,
-    #[serde(default)]
-    pub duration_us_lt: Option<u64>,
-    #[serde(default)]
-    pub duration_us_lte: Option<u64>,
-    #[serde(default)]
-    pub duration_us_eq: Option<u64>,
-    #[serde(default)]
-    pub status_code_gt: Option<u16>,
-    #[serde(default)]
-    pub status_code_gte: Option<u16>,
-    #[serde(default)]
-    pub status_code_lt: Option<u16>,
-    #[serde(default)]
-    pub status_code_lte: Option<u16>,
-    #[serde(default)]
-    pub status_code_neq: Option<u16>,
-    #[serde(default)]
-    pub upstream_service_time_us_gt: Option<u64>,
-    #[serde(default)]
-    pub upstream_service_time_us_gte: Option<u64>,
     pub serial_no: Option<String>,
     /// Exact trace id (gateway and bypass rows of one call share it).
     #[serde(default)]
@@ -93,13 +71,10 @@ pub struct CallMonitorItem {
     pub tenant_id: String,
     pub tenant_name: String,
     pub supplier: String,
-    pub supplier_name: String,
     pub channel_id: String,
     pub channel_code: String,
     pub channel_name: String,
-    pub response_time: serde_json::Value,
     pub client_ip: String,
-    pub request_ip: String,
     pub duration_us: u64,
     pub upstream_service_time_us: u64,
     pub dependency_wait_us: u64,
@@ -138,65 +113,6 @@ pub struct CallMonitorResponse {
     #[serde(default)]
     pub browse_capped: bool,
     pub data: Vec<CallMonitorItem>,
-}
-/// 数值型扁平过滤参数（原样透传给 analytics）。
-fn push_numeric_filters(
-    request_params: &mut Vec<(&'static str, String)>,
-    params: &CallMonitorParams,
-) {
-    let numeric = [
-        (
-            "duration_us_gt",
-            params.duration_us_gt.map(|v| v.to_string()),
-        ),
-        (
-            "duration_us_gte",
-            params.duration_us_gte.map(|v| v.to_string()),
-        ),
-        (
-            "duration_us_lt",
-            params.duration_us_lt.map(|v| v.to_string()),
-        ),
-        (
-            "duration_us_lte",
-            params.duration_us_lte.map(|v| v.to_string()),
-        ),
-        (
-            "duration_us_eq",
-            params.duration_us_eq.map(|v| v.to_string()),
-        ),
-        (
-            "status_code_gt",
-            params.status_code_gt.map(|v| v.to_string()),
-        ),
-        (
-            "status_code_gte",
-            params.status_code_gte.map(|v| v.to_string()),
-        ),
-        (
-            "status_code_lt",
-            params.status_code_lt.map(|v| v.to_string()),
-        ),
-        (
-            "status_code_lte",
-            params.status_code_lte.map(|v| v.to_string()),
-        ),
-        (
-            "status_code_neq",
-            params.status_code_neq.map(|v| v.to_string()),
-        ),
-        (
-            "upstream_service_time_us_gt",
-            params.upstream_service_time_us_gt.map(|v| v.to_string()),
-        ),
-        (
-            "upstream_service_time_us_gte",
-            params.upstream_service_time_us_gte.map(|v| v.to_string()),
-        ),
-    ];
-    for (key, value) in numeric {
-        push_opt_param(request_params, key, value);
-    }
 }
 
 /// 调用监控分页元数据（以 analytics 返回为准，缺省时本地推导）。
@@ -300,7 +216,11 @@ async fn build_call_monitor_query(
         push_opt_param(&mut request_params, "q", params.q.clone());
     }
     push_opt_param(&mut request_params, "filters", params.filters.clone());
-    push_numeric_filters(&mut request_params, params);
+    push_opt_param(
+        &mut request_params,
+        "duration_us_gte",
+        params.duration_us_gte.map(|v| v.to_string()),
+    );
     push_opt_param(&mut request_params, "tenant_id", tenant_id);
     push_opt_param(&mut request_params, "product_id", product_id);
     push_opt_param(&mut request_params, "client_ip", params.client_ip.clone());
@@ -676,18 +596,10 @@ fn map_call_monitor_item(
             string_field(&row, "supplier_code"),
             string_field(&row, "supplier_id"),
         ]),
-        supplier_name: channel_meta
-            .as_ref()
-            .map_or_default(|meta| meta.supplier_name.clone()),
         channel_id,
         channel_code,
         channel_name,
-        response_time: row
-            .get("timestamp")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null),
         client_ip: string_field(&row, "client_ip"),
-        request_ip: string_field(&row, "client_ip"),
         duration_us,
         upstream_service_time_us,
         dependency_wait_us,

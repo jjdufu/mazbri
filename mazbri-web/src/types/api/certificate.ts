@@ -13,7 +13,7 @@ export interface Certificate {
   renewal_count: number;
 }
 
-export interface PaginatedCertificateResponse {
+export interface CertificateListResponse {
   data: Certificate[];
   pagination: {
     page: number;
@@ -21,8 +21,6 @@ export interface PaginatedCertificateResponse {
     total: number;
   };
 }
-
-export type CertificateListResponse = PaginatedCertificateResponse;
 
 export interface PublicCertificateDetailResponse extends Certificate {
   status: CertificateStatus;

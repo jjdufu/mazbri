@@ -21,7 +21,7 @@ use mazbri_core::redis::RedisClient;
 use sqlx::PgPool;
 use tracing::{error, info, warn};
 
-use super::auth_flow::{generate_admin_jwt, resolve_access_token_expiration_secs};
+use super::auth_flow::{clamp_access_token_expiration_secs, generate_admin_jwt};
 
 /// 拒绝刷新的原因；`reason()` 即审计 `failure_reason`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,7 +188,7 @@ pub async fn admin_refresh_token(
         );
     }
     let jwt_expiration_secs =
-        resolve_access_token_expiration_secs(params.db, params.jwt_expiration_secs_fallback).await;
+        clamp_access_token_expiration_secs(params.jwt_expiration_secs_fallback);
     let Some(sxp) = claims.sxp else {
         audit::set_failure_reason("legacy_token");
         return Err(ApiError::Unauthorized);

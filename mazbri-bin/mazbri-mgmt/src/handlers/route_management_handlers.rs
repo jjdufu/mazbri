@@ -39,28 +39,33 @@ pub async fn create_channel(
         return Err(ApiError::Forbidden);
     }
     crate::services::upstream_connector::reject_client_enc_in_channel_config(&payload.config)?;
-    if payload
+    let keyring = if payload
         .config
         .get("egress")
         .and_then(|e| e.get("tls"))
         .is_some_and(|t| !t.is_null())
     {
-        crate::services::root_package::ensure_root_material_keyring_for_write_raw(
-            &state.cert_http_client,
-            &state.cert_service.url,
-            &state.cert_service.token,
+        Some(
+            crate::services::root_package::ensure_root_material_keyring_for_write_raw(
+                &state.cert_http_client,
+                &state.cert_service.url,
+                &state.cert_service.token,
+            )
+            .await?,
         )
-        .await?;
-    }
-    let data = svc::create_channel(
-        &state.db,
-        state.connector_runtime.ssrf(),
-        &state.audit,
-        &payload,
-        extract_user_id(&claims)?,
-        is_admin(&claims),
-        extract_client_ip(&headers, Some(addr)),
-    )
+    } else {
+        None
+    };
+    let data = svc::create_channel(svc::CreateChannelArgs {
+        pool: &state.db,
+        ssrf_checker: state.connector_runtime.ssrf(),
+        keyring: keyring.as_deref(),
+        audit: &state.audit,
+        payload: &payload,
+        user_id: extract_user_id(&claims)?,
+        is_super_admin: is_admin(&claims),
+        client_ip: extract_client_ip(&headers, Some(addr)),
+    })
     .await?;
     Ok(crate::response::created(data))
 }
@@ -91,6 +96,7 @@ pub async fn update_channel(
     if !is_business_admin(&claims) {
         return Err(ApiError::Forbidden);
     }
+    let mut keyring = None;
     if let Some(ref raw_cfg) = payload.config {
         crate::services::upstream_connector::reject_client_enc_in_channel_config(raw_cfg)?;
         if raw_cfg
@@ -98,17 +104,20 @@ pub async fn update_channel(
             .and_then(|e| e.get("tls"))
             .is_some_and(|t| !t.is_null())
         {
-            crate::services::root_package::ensure_root_material_keyring_for_write_raw(
-                &state.cert_http_client,
-                &state.cert_service.url,
-                &state.cert_service.token,
-            )
-            .await?;
+            keyring = Some(
+                crate::services::root_package::ensure_root_material_keyring_for_write_raw(
+                    &state.cert_http_client,
+                    &state.cert_service.url,
+                    &state.cert_service.token,
+                )
+                .await?,
+            );
         }
     }
     let data = svc::update_channel(svc::UpdateChannelArgs {
         pool: &state.db,
         ssrf_checker: state.connector_runtime.ssrf(),
+        keyring: keyring.as_deref(),
         audit: &state.audit,
         id: &id,
         payload: &payload,

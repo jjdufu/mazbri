@@ -27,8 +27,6 @@ const EXCLUDED_EXACT_ACTIONS: &[&str] = &[
     "admin.logout",
     "authorization.root_material_read",
     "authorization.license_request",
-    "supplier.validate_config",
-    "tenant.crypto_verify",
     "connector.run",
     "connector.transform_preview",
     "config_center.validate",
@@ -44,7 +42,6 @@ SELECT created_at, action, actor_username, resource_type, resource_id,
 FROM audit_logs_view
 WHERE created_at >= $1 AND created_at < $2
   AND status = 'success'
-  AND COALESCE(path, '') NOT LIKE '%/admin/preferences'
   AND action NOT LIKE 'audit.%'
   AND action NOT LIKE 'user.%'
   AND action NOT LIKE 'password.%'
@@ -53,8 +50,6 @@ WHERE created_at >= $1 AND created_at < $2
       'admin.logout',
       'authorization.root_material_read',
       'authorization.license_request',
-      'supplier.validate_config',
-      'tenant.crypto_verify',
       'connector.run',
       'connector.transform_preview',
       'config_center.validate',
@@ -200,8 +195,6 @@ mod tests {
             "audit.export",
             "authorization.root_material_read",
             "authorization.license_request",
-            "supplier.validate_config",
-            "tenant.crypto_verify",
             "connector.run",
             "connector.draft_create",
             "connector.draft_validate",

@@ -50,6 +50,7 @@ import {
   FormField,
   FormModal,
   Input,
+  ListQueryBar,
   NumberInput,
   Select,
   Textarea,
@@ -62,7 +63,6 @@ import {
   SwitchGrid,
 } from "@/components/ui";
 import { toLocationHref } from "@/domains/ops/shared/opsHelpers";
-import { StructuredFilterBar } from "@/domains/ops/shared/StructuredFilterBar";
 import { reconciliationCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -892,7 +892,7 @@ export function UsageReconciliationPanel({
         }}
         filters={
           <div className="flex flex-wrap items-center gap-2">
-            <StructuredFilterBar
+            <ListQueryBar
               q={qInput}
               onQChange={setQInput}
               filters={listFilters}

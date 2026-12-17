@@ -88,14 +88,6 @@ pub(crate) fn proxy_body_to_json_value(body: &ProxyBody) -> serde_json::Value {
                 })
             })
         }
-        ProxyBody::JsonRaw(raw) => {
-            serde_json::from_slice::<serde_json::Value>(raw).unwrap_or_else(|_| {
-                serde_json::json!({
-                    "raw": String::from_utf8_lossy(raw),
-                    "body_encoding": "json_raw_invalid"
-                })
-            })
-        }
         ProxyBody::Text(text) => serde_json::Value::String(text.clone()),
         ProxyBody::Binary(bytes) => serde_json::Value::String(STANDARD.encode(bytes)),
     }
@@ -104,10 +96,9 @@ pub(crate) fn proxy_body_to_json_value(body: &ProxyBody) -> serde_json::Value {
 pub(crate) fn proxy_body_encoding(body: &ProxyBody) -> &'static str {
     match body {
         ProxyBody::Empty => "empty",
-        ProxyBody::JsonValue(_)
-        | ProxyBody::JsonRaw(_)
-        | ProxyBody::JsonRawStr(_)
-        | ProxyBody::ValidatedJsonRawStr(_) => "json",
+        ProxyBody::JsonValue(_) | ProxyBody::JsonRawStr(_) | ProxyBody::ValidatedJsonRawStr(_) => {
+            "json"
+        }
         ProxyBody::Text(_) => "text",
         ProxyBody::Binary(_) => "base64",
     }
@@ -180,19 +171,6 @@ fn serialize_success_response(
                 encode_envelope(status, request_id, &fallback, None, None)
             }
         }
-        ProxyBody::JsonRaw(raw) => {
-            if let Ok(s) = std::str::from_utf8(raw)
-                && let Ok(rv) = serde_json::from_str::<&RawValue>(s)
-            {
-                encode_envelope(status, request_id, rv, None, None)
-            } else {
-                let fallback = serde_json::json!({
-                    "raw": String::from_utf8_lossy(raw),
-                    "body_encoding": "json_raw_invalid"
-                });
-                encode_envelope(status, request_id, &fallback, None, None)
-            }
-        }
         ProxyBody::Text(text) => {
             let ct = content_type.unwrap_or("text/plain; charset=utf-8");
             encode_envelope(status, request_id, text.as_str(), Some(ct), Some("text"))
@@ -256,7 +234,7 @@ mod tests {
         let out = serialize_proxy_response(
             200,
             "req-2",
-            &ProxyBody::JsonRaw(Arc::from(&b"not-json"[..])),
+            &ProxyBody::JsonRawStr(Arc::from("not-json")),
             None,
             None,
         )

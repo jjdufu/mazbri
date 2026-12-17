@@ -76,50 +76,22 @@ impl From<&str> for ServiceEndpoint {
         Self::from(url.to_string())
     }
 }
-fn deserialize_service_endpoint<'de, D>(deserializer: D) -> Result<ServiceEndpoint, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error;
-    let value = serde_json::Value::deserialize(deserializer)?;
-    match value {
-        serde_json::Value::String(url) => Ok(ServiceEndpoint::from(url)),
-        serde_json::Value::Object(_) => serde_json::from_value(value).map_err(D::Error::custom),
-        _ => Err(D::Error::custom("expected string or object")),
-    }
-}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServicesConfig {
-    #[serde(deserialize_with = "deserialize_service_endpoint")]
     #[serde(rename = "auth_url")]
     pub auth: ServiceEndpoint,
-    #[serde(deserialize_with = "deserialize_service_endpoint")]
     #[serde(rename = "ratelimit_url")]
     pub ratelimit: ServiceEndpoint,
-    #[serde(deserialize_with = "deserialize_service_endpoint")]
     #[serde(rename = "cache_url")]
     pub cache: ServiceEndpoint,
-    #[serde(deserialize_with = "deserialize_service_endpoint")]
     #[serde(rename = "billing_url")]
     pub billing: ServiceEndpoint,
-    #[serde(
-        default = "default_cbpro_endpoint",
-        deserialize_with = "deserialize_service_endpoint_optional"
-    )]
-    #[serde(rename = "cbpro_url")]
+    #[serde(default, rename = "cbpro_url")]
     pub cbpro: Option<ServiceEndpoint>,
-    #[serde(
-        default = "default_cbpro_ext_endpoint",
-        deserialize_with = "deserialize_service_endpoint_optional"
-    )]
-    #[serde(rename = "cbpro_ext_url")]
+    #[serde(default, rename = "cbpro_ext_url")]
     pub cbpro_ext: Option<ServiceEndpoint>,
-    #[serde(
-        default = "default_bypass_endpoint",
-        deserialize_with = "deserialize_service_endpoint_optional"
-    )]
-    #[serde(rename = "bypass_url")]
+    #[serde(default, rename = "bypass_url")]
     pub bypass: Option<ServiceEndpoint>,
 }
 impl ServicesConfig {
@@ -148,32 +120,6 @@ impl ServicesConfig {
         }
         services
     }
-}
-fn deserialize_service_endpoint_optional<'de, D>(
-    deserializer: D,
-) -> Result<Option<ServiceEndpoint>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error;
-    let value = serde_json::Value::deserialize(deserializer)?;
-    match value {
-        serde_json::Value::Null => Ok(None),
-        serde_json::Value::String(url) => Ok(Some(ServiceEndpoint::from(url))),
-        serde_json::Value::Object(_) => serde_json::from_value(value)
-            .map_err(D::Error::custom)
-            .map(Some),
-        _ => Err(D::Error::custom("expected string, object, or null")),
-    }
-}
-fn default_cbpro_endpoint() -> Option<ServiceEndpoint> {
-    None
-}
-fn default_cbpro_ext_endpoint() -> Option<ServiceEndpoint> {
-    None
-}
-fn default_bypass_endpoint() -> Option<ServiceEndpoint> {
-    None
 }
 
 fn default_bypass_warmup_enabled() -> bool {

@@ -133,15 +133,10 @@ pub fn parse_reconciliation_scope(
     let kind = scope_type.trim().to_ascii_lowercase();
     let raw_id = scope_id.trim();
     match kind.as_str() {
-        "system" | "global" | "all" => {
-            if !raw_id.is_empty()
-                && !matches!(
-                    raw_id.to_ascii_lowercase().as_str(),
-                    "system" | "global" | "all" | "*"
-                )
-            {
+        "system" => {
+            if !raw_id.is_empty() && !raw_id.eq_ignore_ascii_case("system") {
                 return Err(BillingError::Validation(format!(
-                    "scope_id '{raw_id}' must be empty for global/system reconciliation scope"
+                    "scope_id '{raw_id}' must be empty for system reconciliation scope"
                 )));
             }
             Ok(ReconciliationScope::Global)
@@ -188,7 +183,7 @@ pub fn parse_reconciliation_scope(
             })
         }
         _ => Err(BillingError::Validation(format!(
-            "scope_type '{scope_type}' must be one of: system, global, tenant, product"
+            "scope_type '{scope_type}' must be one of: system, tenant, product"
         ))),
     }
 }
@@ -345,7 +340,6 @@ pub fn spawn_upstream_cost_settlement_sync(
                 analytics_client.as_ref(),
                 window_start,
                 window_end,
-                true,
             )
             .await;
             lock.release().await;
@@ -396,7 +390,6 @@ pub fn spawn_upstream_cost_settlement_sync(
                 analytics_client.as_ref(),
                 window_start,
                 window_end,
-                false,
             )
             .await;
             lock.release().await;
@@ -462,6 +455,18 @@ pub struct ReconciliationAuditOptions {
     pub include_amount_recon: bool,
 }
 
+fn extract_tenant_code_from_request_logs_sample(sample: &serde_json::Value) -> Option<String> {
+    sample
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("tenant_code"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// 网关侧 `request_logs` 在左闭右开 `[day_start, day_end)` 内的可计费请求数（`billable = 1`）。
 async fn fetch_gateway_billable_count(
     analytics_client: &AnalyticsHttpClient,
@@ -504,16 +509,7 @@ async fn fetch_gateway_billable_count(
             ])
             .await
             .map_err(|e| format!("gateway tenant lookup failed: {e}"))?;
-        let resolved_code = sample
-            .get("items")
-            .or_else(|| sample.get("logs"))
-            .and_then(serde_json::Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(|item| item.get("tenant_code"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let resolved_code = extract_tenant_code_from_request_logs_sample(&sample);
         let Some(code) = resolved_code else {
             // Zero gateway logs for this tenant_id in the window -> 0 billable calls.
             return Ok(0);
@@ -1498,8 +1494,8 @@ mod recon_classify_tests {
     use super::{
         BillingError, PgPool, RECON_ROLLUP_COUNT_ALL_SQL, ReconciliationScope,
         build_gateway_billable_olap_query, classify_reconciliation, count_reconciliation_usage,
-        inclusive_date_span_for_half_open_period, parse_reconciliation_scope,
-        reconciliation_day_bounds, send_reconciliation_alert_webhook,
+        extract_tenant_code_from_request_logs_sample, inclusive_date_span_for_half_open_period,
+        parse_reconciliation_scope, reconciliation_day_bounds, send_reconciliation_alert_webhook,
     };
     use chrono::{DateTime, NaiveDate, Utc};
     use mazbri_core::net::ssrf::SsrfChecker;
@@ -1582,6 +1578,9 @@ mod recon_classify_tests {
             ReconciliationScope::Global
         );
         assert!(parse_reconciliation_scope("system", "unexpected").is_err());
+        assert!(parse_reconciliation_scope("system", "*").is_err());
+        assert!(parse_reconciliation_scope("global", "").is_err());
+        assert!(parse_reconciliation_scope("all", "").is_err());
         assert!(parse_reconciliation_scope("unknown", "x").is_err());
 
         let prod = parse_reconciliation_scope("product", "8000000001").expect("product");
@@ -1606,6 +1605,33 @@ mod recon_classify_tests {
         let tenant_olap =
             build_gateway_billable_olap_query(start, end, &tenant_with_code).expect("tenant olap");
         assert_eq!(tenant_olap["params"]["tenant_code"], "TENANT_A");
+    }
+
+    #[test]
+    fn tenant_code_sample_reads_canonical_data_array_only() {
+        let canonical = serde_json::json!({
+            "data": [{ "tenant_code": "  TENANT_REAL  " }],
+            "total": 1
+        });
+        assert_eq!(
+            extract_tenant_code_from_request_logs_sample(&canonical).as_deref(),
+            Some("TENANT_REAL")
+        );
+
+        let legacy_items = serde_json::json!({ "items": [{ "tenant_code": "OLD" }] });
+        assert_eq!(
+            extract_tenant_code_from_request_logs_sample(&legacy_items),
+            None
+        );
+
+        let legacy_logs = serde_json::json!({ "logs": [{ "tenant_code": "OLD" }] });
+        assert_eq!(
+            extract_tenant_code_from_request_logs_sample(&legacy_logs),
+            None
+        );
+
+        let empty = serde_json::json!({ "data": [] });
+        assert_eq!(extract_tenant_code_from_request_logs_sample(&empty), None);
     }
 
     #[tokio::test]
@@ -1671,7 +1697,7 @@ mod scheduled_reconciliation_audit_tests {
         ReconciliationAuditResult {
             discrepancy_id: uuid::Uuid::nil(),
             reconciliation_date: chrono::NaiveDate::from_ymd_opt(2026, 10, 25).expect("date"),
-            scope_type: "global".to_string(),
+            scope_type: "system".to_string(),
             scope_id: String::new(),
             billable_call_count: 10,
             upstream_preagg_call_count: 9,

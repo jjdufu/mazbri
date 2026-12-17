@@ -7,8 +7,7 @@
 //! - 规范化 AAD：`supplier_secret|{owner_kind}|{owner_id}|{field_name}|{alg}`
 
 use super::tenant_key::{
-    RootProtectionKeyring, RootProtectionMaterialBundle, decode_configured_key,
-    fetch_root_protection_keyring,
+    RootProtectionKeyring, decode_configured_key, fetch_root_protection_keyring,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -48,9 +47,14 @@ pub const API_KEY_HMAC_PREFIX: &str = "$hmac-sha256$";
 /// 网关出进程共享存储（响应缓存 / 幂等 / 熔断降级快照）HKDF 盐值。
 pub const SHARED_STORE_HKDF_SALT: &[u8] = b"mazbri-gw-shared-store-v1";
 
-const DEFAULT_UNSCOPED_OWNER_KIND: &str = "unscoped";
-const DEFAULT_UNSCOPED_OWNER_ID: &str = "global";
-const DEFAULT_UNSCOPED_FIELD: &str = "secret";
+/// 供应商级凭据归属类型（`suppliers.config`）。
+pub const SECRET_OWNER_KIND_SUPPLIER: &str = "supplier";
+
+/// 渠道级凭据归属类型（`channels.config.egress`）。
+pub const SECRET_OWNER_KIND_CHANNEL: &str = "channel";
+
+/// 草稿箱凭据归属类型（`connector_drafts`）。
+pub const SECRET_OWNER_KIND_DRAFT: &str = "draft";
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SupplierSecretsError {
@@ -142,22 +146,6 @@ impl RootMaterialKeyring {
             integrity_keys,
             api_key_peppers,
             dummy_api_key_pepper,
-        })
-    }
-
-    /// 从单版本 `RootProtectionMaterialBundle` 构造密钥环。
-    ///
-    /// # Errors
-    ///
-    /// 密钥长度或版本号非法时返回错误。
-    pub fn from_bundle(
-        bundle: &RootProtectionMaterialBundle,
-        issuance_allowed: bool,
-    ) -> Result<Self, SupplierSecretsError> {
-        Self::from_protection_keyring(&RootProtectionKeyring {
-            current_key_version: issuance_allowed.then(|| bundle.current_key_version.clone()),
-            issuance_allowed,
-            materials: vec![bundle.clone()],
         })
     }
 
@@ -724,11 +712,24 @@ fn resolve_aead(
     Ok((id, aead))
 }
 
+fn validate_aad_scope(
+    owner_kind: &str,
+    owner_id: &str,
+    field_name: &str,
+) -> Result<(), SupplierSecretsError> {
+    if owner_kind.trim().is_empty() || owner_id.trim().is_empty() || field_name.trim().is_empty() {
+        return Err(SupplierSecretsError::msg(
+            "secret AAD owner_kind, owner_id, and field_name must not be empty",
+        ));
+    }
+    Ok(())
+}
+
 /// 使用显式归属上下文 `(owner_kind, owner_id, field_name)` 密封明文凭据（默认 `aes-256-gcm`）。
 ///
 /// # Errors
 ///
-/// 许可证禁止新加密、算法非法、遇到旧前缀或 AEAD 密封失败时返回错误。
+/// 归属上下文为空、许可证禁止新加密、算法非法、遇到旧前缀或 AEAD 密封失败时返回错误。
 pub fn encrypt_secret_with_aad<'a>(
     plaintext: &str,
     keyring: impl KeyringRef<'a>,
@@ -750,7 +751,7 @@ pub fn encrypt_secret_with_aad<'a>(
 ///
 /// # Errors
 ///
-/// 许可证禁止新加密、算法非法、遇到旧前缀或 AEAD 密封失败时返回错误。
+/// 归属上下文为空、许可证禁止新加密、算法非法、遇到旧前缀或 AEAD 密封失败时返回错误。
 pub fn encrypt_secret_with_alg_and_aad<'a>(
     plaintext: &str,
     keyring: impl KeyringRef<'a>,
@@ -759,6 +760,7 @@ pub fn encrypt_secret_with_alg_and_aad<'a>(
     owner_id: &str,
     field_name: &str,
 ) -> Result<String, SupplierSecretsError> {
+    validate_aad_scope(owner_kind, owner_id, field_name)?;
     if is_encrypted_secret(plaintext) {
         return Ok(plaintext.to_string());
     }
@@ -794,7 +796,7 @@ pub fn encrypt_secret_with_alg_and_aad<'a>(
 ///
 /// # Errors
 ///
-/// 旧前缀、`key_version` 未加载、AAD 归属不匹配或认证标签失败时返回错误。
+/// 归属上下文为空、未加密明文、旧前缀、`key_version` 未加载、AAD 归属不匹配或认证标签失败时返回错误。
 pub fn decrypt_secret_with_aad<'a>(
     value: &str,
     keyring: impl KeyringRef<'a>,
@@ -802,9 +804,12 @@ pub fn decrypt_secret_with_aad<'a>(
     owner_id: &str,
     field_name: &str,
 ) -> Result<String, SupplierSecretsError> {
+    validate_aad_scope(owner_kind, owner_id, field_name)?;
     if !is_encrypted_secret(value) {
         reject_legacy_at_rest_prefix(value)?;
-        return Ok(value.to_string());
+        return Err(SupplierSecretsError::msg(
+            "unencrypted secret is not allowed; expected enc:v3:<key_ver>:<alg>:<b64>",
+        ));
     }
     let rest = &value[ENCRYPTED_PREFIX.len()..];
     let (key_version, after_ver) = rest.split_once(':').ok_or_else(|| {
@@ -849,62 +854,6 @@ pub fn decrypt_secret_with_aad<'a>(
         .map_err(|_| SupplierSecretsError::msg("credential plaintext not utf-8"))
 }
 
-/// 使用默认上下文密封凭据（兼容尚未传入 `owner_id` 的调用点）。
-///
-/// # Errors
-///
-/// 同 [`encrypt_secret_with_aad`]。
-pub fn encrypt_secret<'a>(
-    plaintext: &str,
-    keyring: impl KeyringRef<'a>,
-) -> Result<String, SupplierSecretsError> {
-    encrypt_secret_with_aad(
-        plaintext,
-        keyring,
-        DEFAULT_UNSCOPED_OWNER_KIND,
-        DEFAULT_UNSCOPED_OWNER_ID,
-        DEFAULT_UNSCOPED_FIELD,
-    )
-}
-
-/// 指定算法并使用默认上下文密封凭据。
-///
-/// # Errors
-///
-/// 同 [`encrypt_secret_with_alg_and_aad`]。
-pub fn encrypt_secret_with_alg<'a>(
-    plaintext: &str,
-    keyring: impl KeyringRef<'a>,
-    alg: AlgorithmId,
-) -> Result<String, SupplierSecretsError> {
-    encrypt_secret_with_alg_and_aad(
-        plaintext,
-        keyring,
-        alg,
-        DEFAULT_UNSCOPED_OWNER_KIND,
-        DEFAULT_UNSCOPED_OWNER_ID,
-        DEFAULT_UNSCOPED_FIELD,
-    )
-}
-
-/// 使用默认上下文解密凭据。
-///
-/// # Errors
-///
-/// 同 [`decrypt_secret_with_aad`]。
-pub fn decrypt_secret<'a>(
-    value: &str,
-    keyring: impl KeyringRef<'a>,
-) -> Result<String, SupplierSecretsError> {
-    decrypt_secret_with_aad(
-        value,
-        keyring,
-        DEFAULT_UNSCOPED_OWNER_KIND,
-        DEFAULT_UNSCOPED_OWNER_ID,
-        DEFAULT_UNSCOPED_FIELD,
-    )
-}
-
 /// 绑定显式 `(owner_kind, owner_id)` 与字段名 `field_name = key` 加密凭据表。
 ///
 /// # Errors
@@ -939,33 +888,12 @@ pub fn decrypt_credentials_map_with_owner<'a, S: std::hash::BuildHasher>(
 ) -> Result<(), SupplierSecretsError> {
     let kr = keyring.into_keyring();
     for (field_name, v) in creds.iter_mut() {
+        if v.is_empty() {
+            continue;
+        }
         *v = decrypt_secret_with_aad(v, &*kr, owner_kind, owner_id, field_name)?;
     }
     Ok(())
-}
-
-/// 加密 `auth_flow.credentials` 中尚未加密的值（绑定字段名 `field_name`）。
-///
-/// # Errors
-///
-/// 任一字段加密失败时返回错误。
-pub fn encrypt_credentials_map<'a, S: std::hash::BuildHasher>(
-    creds: &mut HashMap<String, String, S>,
-    keyring: impl KeyringRef<'a>,
-) -> Result<(), SupplierSecretsError> {
-    encrypt_credentials_map_with_owner(creds, keyring, "supplier", DEFAULT_UNSCOPED_OWNER_ID)
-}
-
-/// 解密 `auth_flow.credentials`（数据面出站前）。
-///
-/// # Errors
-///
-/// 任一字段解密失败时返回错误。
-pub fn decrypt_credentials_map<'a, S: std::hash::BuildHasher>(
-    creds: &mut HashMap<String, String, S>,
-    keyring: impl KeyringRef<'a>,
-) -> Result<(), SupplierSecretsError> {
-    decrypt_credentials_map_with_owner(creds, keyring, "supplier", DEFAULT_UNSCOPED_OWNER_ID)
 }
 
 #[cfg(test)]
@@ -1081,12 +1009,66 @@ mod tests {
     }
 
     #[test]
-    fn rejects_legacy_enc_v2_and_enc_hex_prefixes() {
+    fn rejects_legacy_enc_v2_enc_hex_and_plaintext_values() {
         let kr = test_keyring_v1();
         for legacy in ["enc:v2:aes-256-gcm:AAAA", "enc:deadbeef"] {
-            assert!(decrypt_secret(legacy, &kr).is_err(), "{legacy}");
-            assert!(encrypt_secret(legacy, &kr).is_err(), "{legacy}");
+            assert!(
+                decrypt_secret_with_aad(
+                    legacy,
+                    &kr,
+                    SECRET_OWNER_KIND_SUPPLIER,
+                    "sup-1",
+                    "api_key"
+                )
+                .is_err(),
+                "{legacy}"
+            );
+            assert!(
+                encrypt_secret_with_aad(
+                    legacy,
+                    &kr,
+                    SECRET_OWNER_KIND_SUPPLIER,
+                    "sup-1",
+                    "api_key"
+                )
+                .is_err(),
+                "{legacy}"
+            );
         }
+        assert!(
+            decrypt_secret_with_aad(
+                "raw-plaintext-secret",
+                &kr,
+                SECRET_OWNER_KIND_SUPPLIER,
+                "sup-1",
+                "api_key"
+            )
+            .is_err(),
+            "plaintext at-rest secret must be rejected"
+        );
+        assert!(
+            decrypt_secret_with_aad("", &kr, SECRET_OWNER_KIND_SUPPLIER, "sup-1", "api_key")
+                .is_err(),
+            "empty direct secret must be rejected by decrypt_secret_with_aad"
+        );
+        let mut creds = HashMap::from([
+            ("empty_optional".to_string(), String::new()),
+            (
+                "api_key".to_string(),
+                encrypt_secret_with_aad(
+                    "s3cret",
+                    &kr,
+                    SECRET_OWNER_KIND_SUPPLIER,
+                    "sup-1",
+                    "api_key",
+                )
+                .expect("encrypt"),
+            ),
+        ]);
+        decrypt_credentials_map_with_owner(&mut creds, &kr, SECRET_OWNER_KIND_SUPPLIER, "sup-1")
+            .expect("empty optional credential preserved");
+        assert_eq!(creds.get("empty_optional").map(String::as_str), Some(""));
+        assert_eq!(creds.get("api_key").map(String::as_str), Some("s3cret"));
     }
 
     #[test]

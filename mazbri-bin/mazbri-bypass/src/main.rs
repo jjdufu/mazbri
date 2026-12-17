@@ -3,15 +3,14 @@ mod metrics;
 mod mgmt_probe;
 mod server;
 mod service;
-mod ssrf;
 mod warmup;
 
 use crate::config::BypassServiceConfig;
 use crate::metrics::register_upstream_metrics;
 use crate::service::MazbriBypassServiceImpl;
-use crate::ssrf::SsrfChecker;
 use anyhow::Result;
 use mazbri_core::create_pool;
+use mazbri_core::net::ssrf::SsrfChecker;
 use mazbri_service::{init_service_runtime, run_toml_config_service};
 use std::sync::Arc;
 

@@ -9,7 +9,6 @@ use crate::handlers::config_center::{ExportParams, ImportParams};
 use crate::middleware::auth;
 use axum::body::Body;
 use axum::extract::{FromRequest, Multipart, Request};
-use axum::http::header;
 use axum::response::Response;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Cursor, Read, Write};
@@ -244,7 +243,7 @@ pub async fn export_configs(
             )
         })
 }
-/// 预检提取出的待导入条目（支持 `multipart/form-data` 多选 `.toml`/`.zip` 及原始 `ZIP` 流）。
+/// 预检提取出的待导入条目（支持 `multipart/form-data` 多选 `.toml`/`.zip`）。
 #[derive(Default)]
 pub struct PreparedImport {
     /// `(service_name, toml_content)`
@@ -409,7 +408,6 @@ async fn append_zip_bytes_blocking(
     raw_bytes: axum::body::Bytes,
     mut prepared: PreparedImport,
     display_label: String,
-    strict_archive_error: bool,
     request_id: String,
     trace_id: String,
 ) -> Result<PreparedImport, ApiError> {
@@ -428,19 +426,10 @@ async fn append_zip_bytes_blocking(
                     &trace_id,
                     &e,
                 );
-                if strict_archive_error {
-                    Err(validation_error(
-                        "config_center_import_zip_invalid",
-                        "ZIP 文件格式不合法",
-                        &request_id,
-                        &trace_id,
-                    ))
-                } else {
-                    prepared
-                        .errors
-                        .push(format!("{display_label}: ZIP 文件格式不合法"));
-                    Ok(prepared)
-                }
+                prepared
+                    .errors
+                    .push(format!("{display_label}: ZIP 文件格式不合法"));
+                Ok(prepared)
             }
         }
     })
@@ -556,7 +545,6 @@ async fn extract_multipart_import(
                 bytes,
                 prepared,
                 file_name,
-                false,
                 request_id.to_string(),
                 trace_id.to_string(),
             )
@@ -631,60 +619,22 @@ pub async fn precheck_import_configs(
     request_id: &str,
     trace_id: &str,
 ) -> Result<PreparedImport, ApiError> {
-    let is_multipart = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| {
-            ct.trim_start()
-                .get(..19)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("multipart/form-data"))
-        });
-    if is_multipart {
-        let multipart = Multipart::from_request(request, &()).await.map_err(|e| {
-            log_config_center_error(
-                "config_center_import_multipart_init_failed",
-                "VALIDATION_ERROR",
-                request_id,
-                trace_id,
-                &e,
-            );
-            validation_error(
-                "config_center_import_multipart_invalid",
-                format!("上传表单解析失败: {e}"),
-                request_id,
-                trace_id,
-            )
-        })?;
-        let prepared = extract_multipart_import(multipart, request_id, trace_id).await?;
-        return finalize_prepared_import(prepared, request_id, trace_id);
-    }
-    let bytes = axum::body::to_bytes(request.into_body(), MAX_IMPORT_REQUEST_BYTES)
-        .await
-        .map_err(|e| {
-            log_config_center_error(
-                "config_center_import_body_failed",
-                "INTERNAL_ERROR",
-                request_id,
-                trace_id,
-                &e,
-            );
-            validation_error(
-                "config_center_import_body_invalid",
-                "请求体读取失败",
-                request_id,
-                trace_id,
-            )
-        })?;
-    let prepared = append_zip_bytes_blocking(
-        bytes,
-        PreparedImport::default(),
-        "upload.zip".to_string(),
-        true,
-        request_id.to_string(),
-        trace_id.to_string(),
-    )
-    .await?;
+    let multipart = Multipart::from_request(request, &()).await.map_err(|e| {
+        log_config_center_error(
+            "config_center_import_multipart_init_failed",
+            "VALIDATION_ERROR",
+            request_id,
+            trace_id,
+            &e,
+        );
+        validation_error(
+            "config_center_import_multipart_invalid",
+            format!("上传表单解析失败: {e}"),
+            request_id,
+            trace_id,
+        )
+    })?;
+    let prepared = extract_multipart_import(multipart, request_id, trace_id).await?;
     finalize_prepared_import(prepared, request_id, trace_id)
 }
 

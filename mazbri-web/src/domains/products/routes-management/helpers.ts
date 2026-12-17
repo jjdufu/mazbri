@@ -122,15 +122,9 @@ export function parseSwitchConditionToFailover(
     if (statusCodes.includes(429)) types.push("rate_limited");
     return { failoverEnabled: types.length > 0, failureTypes: types };
   }
-  if (condition.failover_enabled === false) {
-    return { failoverEnabled: false, failureTypes: [] };
-  }
-  const legacyTypes = getStringArray(condition.failure_types).filter((t) =>
-    (FAILURE_TYPE_VALUES as readonly string[]).includes(t),
-  );
   return {
     failoverEnabled: true,
-    failureTypes: legacyTypes.length > 0 ? legacyTypes : [...DEFAULT_FAILURE_TYPES],
+    failureTypes: [...DEFAULT_FAILURE_TYPES],
   };
 }
 

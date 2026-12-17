@@ -5,8 +5,7 @@ mod refresh_flow;
 mod settings;
 pub use auth_flow::{
     AdminLoginParams, admin_lock_session, admin_lock_status, admin_login, admin_logout,
-    admin_unlock_session, clamp_access_token_expiration_secs, resolve_access_token_expiration_secs,
-    resolve_session_timeout_secs,
+    admin_unlock_session, clamp_access_token_expiration_secs, resolve_session_timeout_secs,
 };
 pub(crate) use auth_flow::{
     check_credential_verify_rate_limit, clear_credential_verify_failures, generate_admin_jwt,

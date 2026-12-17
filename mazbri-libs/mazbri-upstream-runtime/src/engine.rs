@@ -21,12 +21,12 @@ use crate::observe::{
     token_fingerprint, warn_budget_exhausted,
 };
 use crate::retry_budget::{RetryBudget, RetryBudgets};
-use crate::ssrf::SsrfChecker;
 use crate::token_cache::{StaleEvict, TokenCache};
 use crate::types::{
     AuthRejection, ExecuteError, ExecuteMode, InvokeInput, InvokeResult, RetryReason, RetrySkip,
     StageResult, StageSummary, StageTiming, UpstreamMeta, WireClock,
 };
+use mazbri_core::net::ssrf::{SsrfChecker, extract_ssrf_error};
 
 /// 运行时参数（bypass `[upstream]` 与 mgmt `[connector_probe.runtime]` 同一套语义）。
 ///
@@ -351,7 +351,7 @@ async fn send_warmup_probe(
         req = req.version(http::Version::HTTP_2);
     }
     let resp = req.send().await.map_err(|e| {
-        if let Some(ssrf_msg) = crate::ssrf::extract_ssrf_error(&e) {
+        if let Some(ssrf_msg) = extract_ssrf_error(&e) {
             ExecuteError::SsrfBlocked(ssrf_msg)
         } else {
             ExecuteError::UpstreamTransport(e.to_string())
@@ -521,7 +521,7 @@ impl RuntimeEngine {
         target: WarmTargetSpec<'_>,
     ) -> Result<usize, ExecuteError> {
         if let Err(e) = self.ssrf.validate_url_syntax_and_literal(target.url) {
-            return Err(ExecuteError::SsrfBlocked(e));
+            return Err(ExecuteError::SsrfBlocked(e.to_string()));
         }
         let method_trimmed = target.method.trim();
         if !method_trimmed.eq_ignore_ascii_case("GET")
@@ -861,7 +861,9 @@ impl RuntimeEngine {
         let s_start = Instant::now();
         self.ssrf
             .validate_url_syntax_and_literal(&base_url)
-            .map_err(|e| StageFail::new("ssrf", s_start, ExecuteError::SsrfBlocked(e)))?;
+            .map_err(|e| {
+                StageFail::new("ssrf", s_start, ExecuteError::SsrfBlocked(e.to_string()))
+            })?;
         if let Some(url) = ticket_token_url(input) {
             self.ssrf
                 .validate_url_syntax_and_literal(url)
@@ -907,7 +909,7 @@ impl RuntimeEngine {
         let base_url = spec.base_url.trim();
         self.ssrf
             .validate_url_syntax_and_literal(base_url)
-            .map_err(ExecuteError::SsrfBlocked)?;
+            .map_err(|e| ExecuteError::SsrfBlocked(e.to_string()))?;
         if let Some(token_url) = ticket_token_url_for_spec(&spec) {
             self.ssrf
                 .validate_url_syntax_and_literal(token_url)

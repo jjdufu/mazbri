@@ -103,21 +103,14 @@ export async function fetchRouteRules(params?: {
   page?: number;
   page_size?: number;
   q?: string;
-
-  search?: string;
   status?: string;
   tenant_id?: string;
   product_id?: string;
-
   filters?: string;
 }) {
-  const { search, q, ...rest } = params ?? {};
   return request.get<RouteRuleListResponse>({
     url: `${API_BASE_PATH}/route-rules`,
-    params: {
-      ...rest,
-      q: q ?? search,
-    },
+    params,
     showErrorMessage: false,
   });
 }
@@ -143,10 +136,7 @@ export async function fetchChannels(
     page?: number;
     page_size?: number;
     q?: string;
-
-    search?: string;
     status?: string;
-
     filters?: string;
   },
   options?: {
@@ -154,13 +144,9 @@ export async function fetchChannels(
     signal?: AbortSignal;
   },
 ) {
-  const { search, q, ...rest } = params ?? {};
   return request.get<ChannelListResponse>({
     url: `${API_BASE_PATH}/channels`,
-    params: {
-      ...rest,
-      q: q ?? search,
-    },
+    params,
     showErrorMessage: options?.showErrorMessage ?? false,
     signal: options?.signal,
   });

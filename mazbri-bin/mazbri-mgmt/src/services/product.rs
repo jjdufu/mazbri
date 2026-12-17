@@ -8,10 +8,11 @@ use crate::repositories::product as repo;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use mazbri_core::num::SaturatingFrom;
-use mazbri_product::model::{CreateProductRequest, UpdateProductRequest};
+use mazbri_product::model::{
+    CreateProductRequest, GrantAccessRequest, TenantProductConfig, UpdateProductRequest,
+};
 use mazbri_product::service::{
-    GrantAccessRequest, ProductDeleteError, ProductWriteError, TenantProductConfig,
-    UpdateTenantProductConfigResult,
+    ProductDeleteError, ProductWriteError, UpdateTenantProductConfigResult,
 };
 use rust_decimal::Decimal;
 use sqlx::PgPool;

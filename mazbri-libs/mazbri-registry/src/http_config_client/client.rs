@@ -2,7 +2,6 @@ use crate::config_client::ConfigCache;
 use crate::http_config_client::error::HttpConfigClientError;
 use crate::http_config_client::types::{ConfigResponse, HeartbeatResponse, RegisterNodeResponse};
 use reqwest::Client;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,13 +12,6 @@ use tracing::info;
 mod heartbeat;
 #[path = "registration.rs"]
 mod registration;
-
-#[derive(Deserialize)]
-struct JsonConfigEnvelope {
-    content: String,
-    #[serde(default)]
-    version: Option<i32>,
-}
 
 pub struct HttpConfigClient {
     http_client: Client,
@@ -140,26 +132,13 @@ impl HttpConfigClient {
             .get("x-config-version")
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<i32>().ok());
-        let is_json = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/json"));
-        let raw_body = response
+        let content = response
             .text()
             .await
             .map_err(|e| HttpConfigClientError::RequestFailed(e.to_string()))?;
-        let (content, parsed_version) = if is_json {
-            match serde_json::from_str::<JsonConfigEnvelope>(&raw_body) {
-                Ok(env) => (env.content, env.version.or(header_version)),
-                Err(_) => (raw_body, header_version),
-            }
-        } else {
-            (raw_body, header_version)
-        };
         let content_hash = hex::encode(Sha256::digest(content.as_bytes()));
         let fallback_version = self.cache.read().await.version;
-        let version = parsed_version.unwrap_or(fallback_version);
+        let version = header_version.unwrap_or(fallback_version);
         Ok(ConfigResponse {
             content,
             content_hash,

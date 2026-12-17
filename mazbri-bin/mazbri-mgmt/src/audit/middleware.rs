@@ -536,14 +536,14 @@ mod tests {
     use crate::audit::scope::{self, AuditScope};
     use crate::audit::service::AuditService;
     use crate::audit::settings::AuditSettingsCache;
-    use crate::audit::sink::testing::MemoryStore;
-    use crate::audit::sink::{AuditSink, AuditWriterHandle, FallbackWriter, SinkOptions};
     use crate::audit::types::{AuditAction, AuditLogRequest, AuditRecord, AuditStatus};
     use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::response::{IntoResponse, Response};
     use axum::routing::{get, post};
+    use mazbri_audit::sink::testing::MemoryStore;
+    use mazbri_audit::sink::{AuditSink, AuditWriterHandle, FallbackWriter, SinkOptions};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;

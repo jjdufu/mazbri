@@ -1,8 +1,6 @@
 pub mod audit;
 pub mod auth;
-pub mod base_authorization {
-    pub use crate::base_authorization_service::*;
-}
+pub mod base_authorization_service;
 pub mod ca;
 pub mod config;
 pub mod config_center;
@@ -12,17 +10,11 @@ pub mod handlers;
 pub mod license_metrics;
 pub mod license_service;
 pub mod node_registry;
-pub mod root_package {
-    pub use crate::root_package_service::*;
-    pub use mazbri_cert::root_package::*;
-}
+pub mod root_package_service;
 pub mod san;
 pub mod server;
 pub mod token;
 pub mod tool;
-
-pub mod base_authorization_service;
-pub mod root_package_service;
 
 #[cfg(test)]
 mod scope_http_tests;

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use crate::auth_digest::{
     DigestAttempt, build_digest_authorization, parse_www_authenticate_digest,
 };
-use crate::ssrf::{SsrfChecker, extract_ssrf_error};
 use crate::types::{BodyKind, ExecuteError, OutboundResponse, WireClock};
+use mazbri_core::net::ssrf::{SsrfChecker, extract_ssrf_error};
 
 /// Maximum upstream business response body size (16 MiB).
 pub const MAX_UPSTREAM_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
@@ -125,7 +125,7 @@ pub async fn send_http_timed(
     wire_clock: Option<&WireClock>,
 ) -> Result<OutboundResponse, ExecuteError> {
     if let Err(e) = ssrf.validate_url_syntax_and_literal(call.url) {
-        return Err(ExecuteError::SsrfBlocked(e));
+        return Err(ExecuteError::SsrfBlocked(e.to_string()));
     }
     let method_type = Method::from_bytes(call.method.as_bytes()).map_err(|e| {
         ExecuteError::InvalidMethod(format!("Invalid HTTP method '{}': {}", call.method, e))

@@ -369,55 +369,6 @@ fn build_cert_http_client() -> Result<reqwest::Client> {
     .map_err(|e| anyhow::anyhow!("Cert HTTP 客户端创建失败: {e}"))
 }
 
-fn spawn_callback_secret_backfill(
-    db: &PgArc,
-    cert_http_client: &reqwest::Client,
-    cert_service: &Arc<handlers::CertServiceClientCfg>,
-) {
-    let db = Arc::clone(db);
-    let client = cert_http_client.clone();
-    let cert_service = Arc::clone(cert_service);
-    tokio::spawn(async move {
-        let keyring =
-            match mazbri_mgmt::services::root_package::ensure_root_material_keyring_for_write_raw(
-                &client,
-                &cert_service.url,
-                &cert_service.token,
-            )
-            .await
-            {
-                Ok(kr) => kr,
-                Err(err) => {
-                    tracing::debug!(
-                        error = %err,
-                        "Skipping startup callback_subscriptions secret backfill (root keyring not writable yet)"
-                    );
-                    return;
-                }
-            };
-        match mazbri_mgmt::services::callback::backfill_plaintext_subscription_secrets(
-            db.as_ref(),
-            &keyring,
-        )
-        .await
-        {
-            Ok(count) if count > 0 => {
-                info!(
-                    migrated = count,
-                    "Backfilled plaintext callback_subscriptions.secret_key rows to enc:v3:"
-                );
-            }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    "Failed to backfill plaintext callback_subscriptions.secret_key rows"
-                );
-            }
-        }
-    });
-}
-
 /// Background cleanup of old connector runs (retention).
 fn spawn_connector_run_cleanup(db: &PgArc, probe: &config::ConnectorProbeConfig) {
     if probe.run_retention_days == 0 {
@@ -763,9 +714,7 @@ fn init_billing_runtime(
             config.billing_reconciliation.clone(),
         ),
     );
-    let ssrf_checker = Arc::new(mazbri_core::net::ssrf::SsrfChecker::from(
-        config.ssrf.checker(),
-    ));
+    let ssrf_checker = Arc::new(config.ssrf.checker());
     let billing_service = Arc::new(mazbri_billing::BillingService::with_pgpool(
         dbs.billing.clone(),
         mazbri_billing::BillingServiceConfig::default(),
@@ -840,7 +789,6 @@ async fn main() -> Result<()> {
         ),
     );
     spawn_connector_run_cleanup(&db, &config.connector_probe);
-    spawn_callback_secret_backfill(&db, &cert_http_client, &cert_service);
     let connector_runtime = init_connector_runtime(&config);
     let bypass_probe = init_bypass_probe_client(&config)?;
     let billing_runtime = init_billing_runtime(&config, &dbs, &db, &analytics_client, &audit)?;
@@ -952,7 +900,6 @@ fn build_mgmt_cors_layer() -> CorsLayer {
             axum::http::header::ACCEPT,
             axum::http::HeaderName::from_static("x-request-id"),
             axum::http::HeaderName::from_static("x-mazbri-requested-with"),
-            axum::http::HeaderName::from_static("x-requested-with"),
         ])
         .allow_credentials(true)
 }
@@ -1029,18 +976,9 @@ async fn health_check() -> Html<&'static str> {
     )
 }
 fn validate_security_config() {
-    let is_dev = mazbri_core::is_dev_flag();
     info!(
         "JWT secret will be loaded from database (system_settings table: jwt_master_key, jwt_salt)."
     );
-    if let Ok(username) = std::env::var("MAZBRI_ADMIN_USERNAME") {
-        info!("管理员用户名已配置: {}", username);
-    } else if !is_dev {
-        tracing::warn!(
-            "MAZBRI_ADMIN_USERNAME not set. Using database credentials. \
-             / MAZBRI_ADMIN_USERNAME 未设置。使用数据库凭据。"
-        );
-    }
     info!("安全配置已验证");
 }
 

@@ -372,11 +372,8 @@ async fn finish_first_login(
         sid: params.claims.sid.clone(),
         sxp: Some(issued_at.saturating_add(i64::saturating_from(session_timeout_secs).max(1))),
     };
-    let access_ttl = super::auth_flow::resolve_access_token_expiration_secs(
-        params.db,
-        params.jwt_expiration_secs,
-    )
-    .await;
+    let access_ttl =
+        super::auth_flow::clamp_access_token_expiration_secs(params.jwt_expiration_secs);
     let epochs = SessionEpochs {
         auth_epoch: session_state.auth_epoch,
         revoked_epoch: session_state.revoked_epoch,

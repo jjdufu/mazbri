@@ -369,14 +369,9 @@ test("detectResponseBodyKind, autoChannelsFromEndpoints and adapter required fie
 });
 
 test("multi-env normalization, captures, TLS PEM validation and tag grouping", () => {
-  const legacy = normalizeWorkbenchEnvDoc([
-    { key: "HOST", value: "https://global.example.com", enabled: true },
-    { key: "DISABLED", value: "x", enabled: false },
-  ]);
-  assert.equal(legacy.activeEnvId, null);
-  assert.deepEqual(resolveActiveEnvMap(legacy), {
-    HOST: "https://global.example.com",
-  });
+  const empty = normalizeWorkbenchEnvDoc(null);
+  assert.equal(empty.activeEnvId, null);
+  assert.deepEqual(resolveActiveEnvMap(empty), {});
 
   const v2 = normalizeWorkbenchEnvDoc({
     version: 2,

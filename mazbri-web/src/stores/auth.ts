@@ -10,12 +10,7 @@ import { useWatermarkStore } from "@/stores/watermark";
 
 const LAST_USER_ID_KEY = "sys-last-user-id";
 
-export type AuthUserInfo = Partial<AdminUser> & {
-  userName?: string;
-  roles?: string[];
-  buttons?: string[];
-  isSuperAdmin?: boolean;
-};
+export type AuthUserInfo = Partial<AdminUser>;
 
 type LogoutRedirectHandler = () => void;
 let logoutRedirectHandler: LogoutRedirectHandler | null = null;
@@ -55,12 +50,7 @@ export interface AuthState {
   setUserInfo: (newInfo: AdminUser) => void;
   setLoginStatus: (status: boolean) => void;
   setSessionVerified: (verified: boolean) => void;
-  setToken: (
-    accessToken?: string,
-    expiresIn?: number,
-    refreshToken?: string,
-    refreshExpiresIn?: number,
-  ) => void;
+  setSessionExpiry: (expiresIn?: number, refreshExpiresIn?: number) => void;
   isRefreshExpired: () => boolean;
   clearUserState: () => void;
   logOut: (options?: { skipRemote?: boolean }) => Promise<void>;
@@ -99,12 +89,7 @@ export const useAuthStore = create<AuthState>()(
           }
         }
         set({
-          info: {
-            ...newInfo,
-            userName: newInfo.username,
-            roles: [newInfo.role],
-            isSuperAdmin: newInfo.role === "R_ADMIN",
-          },
+          info: { ...newInfo },
         });
       },
       setLoginStatus: (status: boolean) => {
@@ -113,12 +98,7 @@ export const useAuthStore = create<AuthState>()(
       setSessionVerified: (verified: boolean) => {
         set({ sessionVerified: verified });
       },
-      setToken: (
-        _accessToken?: string,
-        expiresIn?: number,
-        _refreshToken?: string,
-        refreshExpiresIn?: number,
-      ) => {
+      setSessionExpiry: (expiresIn?: number, refreshExpiresIn?: number) => {
         const nowSecs = Math.floor(Date.now() / 1000);
         const next: Partial<AuthState> = {};
         if (typeof expiresIn === "number" && expiresIn > 0) {
@@ -168,7 +148,7 @@ export const useAuthStore = create<AuthState>()(
           if (!options?.skipRemote) {
             try {
               const { logout: apiLogout } = await import("@/api/auth");
-              await apiLogout({});
+              await apiLogout();
             } catch {
               // Ignore remote logout errors when tearing down local session.
             }

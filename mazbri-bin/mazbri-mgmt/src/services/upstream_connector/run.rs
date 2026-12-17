@@ -2,11 +2,12 @@ use super::{
     ApiError, Arc, Assertion, AssertionResult, AuditAction, AuditLogRequest, AuditResourceType,
     AuditService, DEFAULT_RUN_LIMIT, Duration, ExecuteMode, ExecuteOptions, ExpandedRunOriginInput,
     HashMap, InvokeInput, OutboundResponse, PgPool, RecentGateRun, RunDto, RunRequest,
-    RuntimeEngine, SsrfChecker, SupplierConfig, UPSTREAM_TYPE_TRANSPARENT, Uuid, apply_env_str,
-    build_workbench_spec_with_captures, connector_metrics, draft_snapshot_reuses_stored_secrets,
-    endpoint_by_id, evaluate_assertions, evaluate_gate_items_for_row,
-    guard_expanded_run_origin_pinning, load_artifact_bytes, mask_config_credentials,
-    materialize_snapshot_row, parse_workbench_env_with_id, repo, ssrf, workbench_endpoint_key,
+    RuntimeEngine, SECRET_OWNER_KIND_DRAFT, SsrfChecker, SupplierConfig, UPSTREAM_TYPE_TRANSPARENT,
+    Uuid, apply_env_str, build_workbench_spec_with_captures, connector_metrics,
+    draft_snapshot_reuses_stored_secrets, endpoint_by_id, evaluate_assertions,
+    evaluate_gate_items_for_row, guard_expanded_run_origin_pinning, load_artifact_bytes,
+    mask_config_credentials, materialize_snapshot_row, parse_workbench_env_with_id, repo, ssrf,
+    workbench_endpoint_key,
 };
 use crate::services::bypass_probe::{
     self, BypassProbeClient, PROBE_PATH_BYPASS_MGMT_PROBE, ProbeInvokeParams, ProbeOutcome,
@@ -769,6 +770,7 @@ async fn run_draft_via_bypass(
             .map_err(|e| ApiError::validation(format!("SSRF_BLOCKED token_url: {e}")))?;
     }
 
+    let draft_owner_id = row.id.to_string();
     let invoke_params = ProbeInvokeParams {
         channel_id: &prepared.channel_id,
         request_id: &prepared.request_id,
@@ -778,6 +780,10 @@ async fn run_draft_via_bypass(
         supplier_id: &prepared.supplier_id,
         supplier_code: &prepared.supplier_code,
         supplier_config_json: &prepared.supplier_config_json,
+        supplier_secret_owner_kind: SECRET_OWNER_KIND_DRAFT,
+        supplier_secret_owner_id: &draft_owner_id,
+        egress_secret_owner_kind: SECRET_OWNER_KIND_DRAFT,
+        egress_secret_owner_id: &draft_owner_id,
     };
 
     let outcome = match bypass.execute_invoke(&invoke_params).await {
@@ -1196,7 +1202,7 @@ async fn prepare_run_input(
     max_body_bytes: usize,
 ) -> Result<PreparedRun, ApiError> {
     let row = &resolved.row;
-    let mut cfg = SupplierConfig::parse_and_validate(&row.config)
+    let cfg = SupplierConfig::parse_and_validate(&row.config)
         .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?;
 
     // Spec and payload come from the saved draft via the single builder (Tab fields + workbench_env + session captures).
@@ -1215,9 +1221,6 @@ async fn prepare_run_input(
 
     enforce_prepared_run_origin_pinning(resolved, req, &cfg, &env, &built.spec)?;
 
-    cfg = cfg
-        .decrypt_credentials_for_runtime()
-        .map_err(|e| ApiError::internal(format!("decrypt credentials: {e}")))?;
     let payload = built.payload.clone();
     let payload_str = payload.to_string();
     if payload_str.len() > max_body_bytes {
@@ -1226,10 +1229,7 @@ async fn prepare_run_input(
         )));
     }
     let endpoint_key = ep.and_then(|e| workbench_endpoint_key(e, req.endpoint_id.as_deref()));
-    let spec = built
-        .spec
-        .decrypt_secrets_for_runtime()
-        .map_err(|e| ApiError::internal(format!("decrypt egress secrets: {e}")))?;
+    let (cfg, spec) = super::common::decrypt_draft_runtime_secrets(cfg, built.spec, row.id)?;
 
     let mode = match req.mode.as_str() {
         "auth_only" => ExecuteMode::AuthOnly,

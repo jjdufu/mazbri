@@ -18,12 +18,6 @@ use zeroize::Zeroizing;
 /// 商业根保护包装密钥 id（环境变量引用形态）。
 pub const COMMERCIAL_ROOT_PROTECTION_WRAPPING_KEY_ID: &str =
     "env:MAZBRI_COMMERCIAL_ROOT_PROTECTION_MASTER_KEY";
-/// 主包装密钥环境变量名。
-pub const COMMERCIAL_ROOT_PROTECTION_MASTER_KEY_ENV: &str =
-    "MAZBRI_COMMERCIAL_ROOT_PROTECTION_MASTER_KEY";
-/// 完整性 HMAC 密钥环境变量名。
-pub const COMMERCIAL_ROOT_PROTECTION_INTEGRITY_KEY_ENV: &str =
-    "MAZBRI_COMMERCIAL_ROOT_PROTECTION_INTEGRITY_KEY";
 
 /// 默认完整性 MAC（与默认套件配套的外层完整性习惯对齐）。
 const DEFAULT_INTEGRITY_MAC: AlgorithmId = AlgorithmId::HmacSha256;
@@ -110,26 +104,6 @@ pub fn generate_data_key_for(data_alg: AlgorithmId) -> Result<Vec<u8>, TenantKey
 
 /// # Errors
 ///
-/// 环境变量缺失或材料非法时返回错误。
-pub fn load_master_key_from_env() -> Result<Vec<u8>, TenantKeyError> {
-    load_key_from_env(COMMERCIAL_ROOT_PROTECTION_MASTER_KEY_ENV).map_err(|error| match error {
-        TenantKeyError::InvalidEncoding | TenantKeyError::InvalidKeyLength => error,
-        _ => TenantKeyError::MasterKeyMissing,
-    })
-}
-
-/// # Errors
-///
-/// 环境变量缺失或材料非法时返回错误。
-pub fn load_integrity_key_from_env() -> Result<Vec<u8>, TenantKeyError> {
-    load_key_from_env(COMMERCIAL_ROOT_PROTECTION_INTEGRITY_KEY_ENV).map_err(|error| match error {
-        TenantKeyError::InvalidEncoding | TenantKeyError::InvalidKeyLength => error,
-        _ => TenantKeyError::IntegrityKeyMissing,
-    })
-}
-
-/// # Errors
-///
 /// HTTP / 解析失败时返回错误。
 pub async fn fetch_root_protection_material_bundle(
     client: &reqwest::Client,
@@ -204,14 +178,6 @@ pub async fn fetch_root_protection_keyring(
 
 /// # Errors
 ///
-/// 环境变量缺失时返回错误。
-pub fn load_key_from_env(name: &str) -> Result<Vec<u8>, TenantKeyError> {
-    let value = std::env::var(name).map_err(|_| TenantKeyError::MasterKeyMissing)?;
-    decode_configured_key(&value)
-}
-
-/// # Errors
-///
 /// 解码后长度不是 32 字节时返回错误。
 pub fn decode_configured_key(value: &str) -> Result<Vec<u8>, TenantKeyError> {
     let trimmed = value.trim();
@@ -220,8 +186,6 @@ pub fn decode_configured_key(value: &str) -> Result<Vec<u8>, TenantKeyError> {
     } else if let Ok(bytes) = STANDARD.decode(trimmed) {
         bytes
     } else if let Ok(bytes) = URL_SAFE_NO_PAD.decode(trimmed) {
-        bytes
-    } else if let Ok(bytes) = hex::decode(trimmed) {
         bytes
     } else {
         return Err(TenantKeyError::InvalidKeyLength);
@@ -292,24 +256,6 @@ pub fn wrap_new_tenant_key_with_registry(
         secret_key_digest,
         wrapping_key_id: wrapping_key_id.to_owned(),
     })
-}
-
-/// 打开包装后的租户主密钥。
-///
-/// # Errors
-///
-/// 信封 / 解密失败或长度非法时返回错误。
-pub fn unwrap_tenant_key(
-    encrypted_secret_key: &str,
-    tenant_id: &str,
-    master_key: &[u8],
-) -> Result<Vec<u8>, TenantKeyError> {
-    unwrap_tenant_key_with_registry(
-        AlgorithmRegistry::global(),
-        encrypted_secret_key,
-        tenant_id,
-        master_key,
-    )
 }
 
 /// 使用多版本 `RootMaterialKeyring` 解包并验证租户主密钥摘要（支持许可证 `Rekey` 后无损解密存量租户密钥）。
@@ -392,39 +338,6 @@ pub fn unwrap_and_verify_tenant_key_with_keyring(
         }
     }
     Err(last_err)
-}
-
-/// 指定注册表的打开入口。
-///
-/// # Errors
-///
-/// 信封 / 解密失败或长度非法时返回错误。
-pub fn unwrap_tenant_key_with_registry(
-    registry: &AlgorithmRegistry,
-    encrypted_secret_key: &str,
-    tenant_id: &str,
-    master_key: &[u8],
-) -> Result<Vec<u8>, TenantKeyError> {
-    let envelope = parse_envelope(encrypted_secret_key, registry)?;
-    let expected_aad = envelope_aad(tenant_id);
-    if envelope.aad != expected_aad {
-        return Err(TenantKeyError::InvalidEncoding);
-    }
-    let wrapping_alg = mazbri_crypto::parse_algorithm_id(&envelope.algorithm)
-        .map_err(|_| TenantKeyError::InvalidEncoding)?;
-    let key = decrypt_with_alg(
-        TransportCipher::strict(registry),
-        wrapping_alg,
-        master_key,
-        &envelope.iv,
-        &envelope.ciphertext,
-        &envelope.tag,
-        envelope.aad.as_bytes(),
-    )?;
-    if key.len() != TENANT_SECRET_KEY_BYTES {
-        return Err(TenantKeyError::InvalidKeyLength);
-    }
-    Ok(key)
 }
 
 /// # Errors

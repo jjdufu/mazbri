@@ -47,10 +47,6 @@ pub struct AuthTarpcService {
 }
 
 impl AuthTarpcService {
-    pub fn new(db: Arc<PgPool>, config: mazbri_auth::AuthServiceConfig) -> Self {
-        Self::with_whitelist_db(db.clone(), db, config)
-    }
-
     pub fn with_whitelist_db(
         db: Arc<PgPool>,
         platform_db: Arc<PgPool>,
@@ -239,16 +235,16 @@ impl AuthService for AuthTarpcService {
 mod tests {
     use super::*;
     use mazbri_auth::TenantSecuritySnapshot;
-    use std::time::Duration;
 
     fn test_service_with_whitelist(enable_ip_whitelist: bool) -> AuthTarpcService {
-        let db =
-            PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool");
+        let db = Arc::new(
+            PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool"),
+        );
         let cfg = mazbri_auth::AuthServiceConfig {
             enable_ip_whitelist,
             ..mazbri_auth::AuthServiceConfig::default()
         };
-        AuthTarpcService::new(Arc::new(db), cfg)
+        AuthTarpcService::with_whitelist_db(db.clone(), db, cfg)
     }
 
     fn test_service() -> AuthTarpcService {
@@ -289,7 +285,6 @@ mod tests {
     async fn tenant_cache_hit_and_invalidation_and_validate_api_key() {
         let svc = test_service();
         let tenant_uuid = Uuid::new_v4();
-        let tenant_id = tenant_uuid.to_string();
         // Even with whitelist rules configured, enable_ip_whitelist=false skips IP check when client_ip=None.
         svc.tenant_security().cache_snapshot(
             tenant_uuid,
@@ -307,31 +302,21 @@ mod tests {
             .peek_valid_snapshot(tenant_uuid)
             .expect("cached tenant snapshot");
         assert_eq!(cached_snap.name, "Acme");
+        assert!(svc.enforce_tenant_and_ip(tenant_uuid, None).await.is_ok());
 
-        // Cached API key + cached enabled tenant succeeds without hitting DB.
-        let api_key = "mazbri_live01_secretval";
-        svc.api_key_validator().cache_validation(
-            api_key,
-            mazbri_auth::ApiKeyAuth {
-                credential_id: Uuid::new_v4(),
-                tenant_id: tenant_uuid,
-                api_key_prefix: "live01".into(),
-                scopes: vec!["api:read".into()],
-            },
-            Duration::from_secs(60),
-        );
-        let ok = svc
+        // Malformed API key fails format check immediately without hitting DB.
+        let bad = svc
             .clone()
             .validate_api_key(
                 tarpc::context::current(),
                 ValidateApiKeyRequest {
-                    api_key: api_key.into(),
+                    api_key: "invalid-key-format".into(),
                     client_ip: None,
                 },
             )
             .await;
-        assert!(ok.valid);
-        assert_eq!(ok.tenant_id, tenant_id);
+        assert!(!bad.valid);
+        assert!(matches!(bad.error, Some(RpcError::Unauthorized { .. })));
 
         // Tenant security cache invalidation clears cached snapshot immediately.
         svc.tenant_security().invalidate_all();

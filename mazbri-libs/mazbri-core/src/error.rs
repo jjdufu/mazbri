@@ -2,22 +2,8 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Json, Response},
 };
-use serde::Serialize;
 use serde_json::json;
 use std::error::Error;
-#[derive(Debug, Serialize)]
-pub struct ProblemDetails {
-    #[serde(rename = "type")]
-    pub problem_type: String,
-    pub title: String,
-    pub status: u16,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub instance: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub trace_id: Option<String>,
-}
 pub mod error_codes {
     pub const DATABASE_ERROR: &str = "DATABASE_ERROR";
     pub const CONFIG_ERROR: &str = "CONFIG_ERROR";
@@ -67,16 +53,6 @@ pub trait ErrorResponse: Error + Send + Sync + Sized + 'static {
     }
     fn instance(&self) -> Option<String> {
         None
-    }
-    fn to_problem_details(&self, trace_id: Option<&str>) -> ProblemDetails {
-        ProblemDetails {
-            problem_type: self.problem_type(),
-            title: self.title(),
-            status: self.status_code().as_u16(),
-            detail: self.detail(),
-            instance: self.instance(),
-            trace_id: trace_id.map(std::string::ToString::to_string),
-        }
     }
     fn into_response(self) -> Response {
         let status = self.status_code();
@@ -348,25 +324,4 @@ impl From<&CoreError> for mazbri_rpc::RpcError {
             },
         }
     }
-}
-#[macro_export]
-macro_rules! impl_error_response {
-    (
-        $error_type:ty { $($variant:ident $(($($field:ident),*))? $(=> ($status:expr,
-        $code:expr, $title:expr))?),* $(,)? $($_wildcard:tt => ($default_status:expr,
-        $default_code:expr, $default_title:expr))? }
-    ) => {
-        impl $crate::error::ErrorResponse for $error_type { fn status_code(& self) ->
-        axum::http::StatusCode { match self { $($(<$error_type >::$variant { .. } |
-        <$error_type >::$variant (..) | <$error_type >::$variant => $status,)?)* $($(_ =>
-        $default_status,)?)* } } fn error_code(& self) -> &'static str { match self {
-        $($(<$error_type >::$variant { .. } | <$error_type >::$variant (..) |
-        <$error_type >::$variant => $code,)?)* $($(_ => $default_code,)?)* } } fn title(&
-        self) -> String { match self { $($(<$error_type >::$variant { .. } | <$error_type
-        >::$variant (..) | <$error_type >::$variant => $title .to_string(),)?)* $($(_ =>
-        $default_title .to_string(),)?)* } } fn detail(& self) -> Option < String > {
-        Some(self.to_string()) } } impl axum::response::IntoResponse for $error_type { fn
-        into_response(self) -> axum::response::Response {
-        $crate::error::ErrorResponse::into_response(self) } }
-    };
 }

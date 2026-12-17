@@ -368,13 +368,6 @@ impl TlsConnector {
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn connect(&self, addr: SocketAddr) -> TlsResult<ClientTlsStream<TcpStream>> {
-        self.connect_with_server_name(addr, None).await
-    }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn connect_with_server_name(
         &self,
         addr: SocketAddr,
@@ -854,7 +847,10 @@ mod tests {
             tls.write_all(b"pong1").await.expect("write");
             (listener, tls)
         });
-        let mut cli_tls = connector.connect(addr).await.expect("connect 1");
+        let mut cli_tls = connector
+            .connect_with_server_name(addr, None)
+            .await
+            .expect("connect 1");
         assert_eq!(cli_tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
         assert_eq!(
             peer_leaf_serial(cli_tls.get_ref().1.peer_certificates()),
@@ -885,7 +881,10 @@ mod tests {
             let _tls = acc2.accept(tcp).await.expect("tls accept 2");
             listener
         });
-        let cli_tls_2 = connector.connect(addr).await.expect("connect 2");
+        let cli_tls_2 = connector
+            .connect_with_server_name(addr, None)
+            .await
+            .expect("connect 2");
         assert_eq!(
             peer_leaf_serial(cli_tls_2.get_ref().1.peer_certificates()),
             srv_v2_serial
@@ -898,7 +897,7 @@ mod tests {
             let (tcp, _) = listener.accept().await.expect("accept 3");
             acc3.accept(tcp).await
         });
-        let cli_res_3 = connector.connect(addr).await;
+        let cli_res_3 = connector.connect_with_server_name(addr, None).await;
         let srv_res_3 = srv_task_3.await.expect("join 3");
         assert!(srv_res_3.is_err() || cli_res_3.is_err());
     }

@@ -5,7 +5,6 @@ import {
   SERVICES_WITHOUT_PG,
   filterRowsByGroup,
   formatCpuCoresDisplay,
-  serviceDetailStatColSpan,
   serviceHasPostgresPool,
 } from "../service-topology";
 
@@ -39,8 +38,6 @@ describe("service-topology", () => {
     );
     assert.equal(serviceHasPostgresPool("mazbri-cbpro"), false);
     assert.equal(serviceHasPostgresPool("mazbri-analytics"), false);
-    assert.equal(serviceDetailStatColSpan("mazbri-cbpro"), 8);
-    assert.equal(serviceDetailStatColSpan("mazbri-analytics"), 8);
 
     for (const pgSvc of [
       "mazbri-gateway",
@@ -54,7 +51,6 @@ describe("service-topology", () => {
       "mazbri-bypass",
     ]) {
       assert.equal(serviceHasPostgresPool(pgSvc), true, pgSvc);
-      assert.equal(serviceDetailStatColSpan(pgSvc), 6, pgSvc);
     }
   });
 

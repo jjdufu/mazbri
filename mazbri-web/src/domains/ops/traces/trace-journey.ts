@@ -804,38 +804,6 @@ export function buildTraceJourney(detail: TraceDetail): JourneyItem[] {
       continue;
     }
 
-    // 3b. Legacy upstream wrapper (3-day TTL backwards compatibility)
-    if (child.span_name === "upstream") {
-      const directKids = childrenMap.get(child.span_id) ?? [];
-      const cacheKids = directKids.filter(
-        (k) => k.span_name === "response_cache",
-      );
-      for (const ck of cacheKids) {
-        pushStageStep(
-          `cache-${seq++}`,
-          "cache",
-          collectSubtree(ck, childrenMap),
-          { bucket: "storage" },
-        );
-      }
-
-      const attempts = directKids.filter(
-        (k) => k.span_name === "upstream.attempt",
-      );
-      if (attempts.length > 0) {
-        pushUpstreamAttemptCards(attempts);
-      } else {
-        const subtree = collectSubtree(child, childrenMap);
-        pushStageStep(`upstream-${seq++}`, "upstream", subtree, {
-          bucket: subtree.some((s) => isUpstreamWireSpan(s))
-            ? "upstream"
-            : "gateway",
-        });
-      }
-      idx += 1;
-      continue;
-    }
-
     // 4. Egress stages (response_serialize, response_encrypt, billing.enqueue, post_response)
     if (EGRESS_STAGES.has(child.span_name)) {
       const group: TraceSpan[] = [];

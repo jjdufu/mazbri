@@ -24,6 +24,7 @@ import {
   DetailKeyValueGrid,
   DetailSection,
   Drawer,
+  ListQueryBar,
   Popover,
   Tooltip,
   cn,
@@ -84,7 +85,6 @@ import {
   resolveSafePageCount,
 } from "@/utils/table/paginationLimits";
 import { showErrorToast, showWarningToast } from "@/utils/ui/message-guard";
-import { StructuredFilterBar } from "../shared/StructuredFilterBar";
 import { toLocationHref, useOpsRole } from "../shared/opsHelpers";
 import { StageBreakdown } from "./StageBreakdown";
 import { formatStageShare, formatUsAsMs } from "./stage-breakdown";
@@ -333,7 +333,6 @@ export function CallMonitorPanel({
         const params = buildListQueryParams({
           q: reqQ,
           filters: mapped,
-          encodeMode: "json",
           extra: {
             page: reqPage,
             page_size: reqPageSize,
@@ -351,7 +350,6 @@ export function CallMonitorPanel({
         const params = buildListQueryParams({
           q: reqQ,
           filters: mapped,
-          encodeMode: "json",
           extra: {
             page: reqPage,
             page_size: reqPageSize,
@@ -370,7 +368,6 @@ export function CallMonitorPanel({
       return buildListQueryParams({
         q: reqQ,
         filters: mapped,
-        encodeMode: "json",
         extra: {
           page: reqPage,
           page_size: reqPageSize,
@@ -392,7 +389,6 @@ export function CallMonitorPanel({
       const params = buildListQueryParams({
         q: reqQ,
         filters: mapped,
-        encodeMode: "json",
       }) as CallMonitorQuery;
       delete params.page;
       delete params.page_size;
@@ -623,7 +619,7 @@ export function CallMonitorPanel({
     }
     if (mode !== "upstream") return view.text;
     const line = `${t("operations.monitoring.columns.channelName")}: ${view.text}`;
-    const sup = String(row.supplier || row.supplier_name || "").trim();
+    const sup = String(row.supplier || "").trim();
     return sup
       ? `${line}\n${t("operations.monitoring.columns.supplier")}: ${sup}`
       : line;
@@ -918,7 +914,7 @@ export function CallMonitorPanel({
   const getCallRowId = useCallback(
     (row: CallMonitorItem, index: number) =>
       row.serial_no
-        ? `${row.serial_no}-${row.response_time ?? index}`
+        ? `${row.serial_no}-${row.timestamp ?? index}`
         : `idx-${index}`,
     [],
   );
@@ -973,11 +969,11 @@ export function CallMonitorPanel({
         maxWidth: 176,
         mono: true,
         sortable: true,
-        sortValue: (row) => row.timestamp ?? row.response_time ?? "",
-        textValue: (row) => formatTimestampWithMillis(row.response_time),
+        sortValue: (row) => row.timestamp ?? "",
+        textValue: (row) => formatTimestampWithMillis(row.timestamp),
         cell: (row) => (
           <span className="whitespace-nowrap">
-            {formatTimestampWithMillis(row.response_time)}
+            {formatTimestampWithMillis(row.timestamp)}
           </span>
         ),
       },
@@ -1074,16 +1070,16 @@ export function CallMonitorPanel({
         sortValue: (row) =>
           mode === "customer"
             ? row.tenant_name || row.tenant_id || ""
-            : row.supplier || row.supplier_name || "",
+            : row.supplier || "",
         textValue: (row) =>
           mode === "customer"
             ? row.tenant_name || row.tenant_id || ""
-            : row.supplier || row.supplier_name || "",
+            : row.supplier || "",
         cell: (row) => (
           <span className="block truncate">
             {mode === "customer"
               ? row.tenant_name || row.tenant_id || "—"
-              : row.supplier || row.supplier_name || "—"}
+              : row.supplier || "—"}
           </span>
         ),
       },
@@ -1205,7 +1201,7 @@ export function CallMonitorPanel({
         emptyText={emptyDescription}
         expandedRowIds={expandedKeys}
         renderExpandedRow={(row) => {
-          const rowTs = row.timestamp ?? row.response_time;
+          const rowTs = row.timestamp;
           return (
             <StageBreakdown
               requestId={row.serial_no}
@@ -1242,7 +1238,7 @@ export function CallMonitorPanel({
         }}
         filters={
           <>
-            <StructuredFilterBar
+            <ListQueryBar
               q={q}
               onQChange={setQ}
               filters={filters}
@@ -1368,29 +1364,20 @@ export function CallMonitorPanel({
                     key: "traceId",
                     label: t("ops.traces.columns.traceId"),
                     value: currentDetail.trace_id ? (
-                      isAdmin &&
-                      isTraceExpired(
-                        currentDetail.timestamp ?? currentDetail.response_time,
-                      ) ? (
+                      isAdmin && isTraceExpired(currentDetail.timestamp) ? (
                         <Tooltip content={t("ops.traces.expiredTooltip")}>
                           <span className="text-muted-foreground opacity-70">
                             <CopyableText value={currentDetail.trace_id} mono />
                           </span>
                         </Tooltip>
-                      ) : canDrillToTrace(
-                          currentDetail.timestamp ??
-                            currentDetail.response_time,
-                          isAdmin,
-                        ) ? (
+                      ) : canDrillToTrace(currentDetail.timestamp, isAdmin) ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <Button
                             type="button"
                             variant="link"
                             size="xs"
                             onClick={() => {
-                              const ts =
-                                currentDetail.timestamp ??
-                                currentDetail.response_time;
+                              const ts = currentDetail.timestamp;
                               openTrace(
                                 currentDetail.trace_id,
                                 unixSecondsOf(ts),
@@ -1417,9 +1404,7 @@ export function CallMonitorPanel({
                     label: t("operations.monitoring.detail.labels.party"),
                     value:
                       mode === "upstream"
-                        ? currentDetail.supplier ||
-                          currentDetail.supplier_name ||
-                          EMPTY_PLACEHOLDER
+                        ? currentDetail.supplier || EMPTY_PLACEHOLDER
                         : currentDetail.tenant_name ||
                           currentDetail.tenant_id ||
                           EMPTY_PLACEHOLDER,
@@ -1437,9 +1422,7 @@ export function CallMonitorPanel({
                     label: t("operations.monitoring.detail.labels.responseTime"),
                     mono: true,
                     valueClassName: "tabular-nums",
-                    value: formatTimestampWithMillis(
-                      currentDetail.response_time,
-                    ),
+                    value: formatTimestampWithMillis(currentDetail.timestamp),
                   },
                   {
                     key: "totalLatency",
@@ -1486,15 +1469,9 @@ export function CallMonitorPanel({
                         ),
                         value: (
                           <CopyableText
-                            value={
-                              currentDetail.request_ip ||
-                              currentDetail.client_ip ||
-                              ""
-                            }
+                            value={currentDetail.client_ip || ""}
                             displayText={
-                              currentDetail.request_ip ||
-                              currentDetail.client_ip ||
-                              EMPTY_PLACEHOLDER
+                              currentDetail.client_ip || EMPTY_PLACEHOLDER
                             }
                             mono
                           />
@@ -1552,15 +1529,12 @@ export function CallMonitorPanel({
                 <StageBreakdown
                   requestId={currentDetail.serial_no}
                   traceId={currentDetail.trace_id}
-                  timestamp={
-                    currentDetail.timestamp ?? currentDetail.response_time
-                  }
+                  timestamp={currentDetail.timestamp}
                   totalDurationUs={
                     mode === "customer" ? currentDetail.duration_us : undefined
                   }
                   onOpenTrace={(tid) => {
-                    const ts =
-                      currentDetail.timestamp ?? currentDetail.response_time;
+                    const ts = currentDetail.timestamp;
                     if (!canDrillToTrace(ts, isAdmin)) return;
                     openTrace(
                       tid,

@@ -197,18 +197,6 @@ impl CertificateRepository {
             .await?;
         Ok(record)
     }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn subject_exists(&self, subject: &str) -> CertResult<bool> {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM certificates WHERE subject = $1 AND revoked = false AND expires_at > NOW())",
-        )
-        .bind(subject)
-        .fetch_one(&*self.db)
-        .await?;
-        Ok(exists)
-    }
     /// 同事务归档未到期旧证书序列号、更新新证书并同步 `auto_renewal_config` 续期时间戳。
     ///
     /// # Errors
@@ -401,24 +389,6 @@ impl CertificateRepository {
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn find_by_fingerprint(
-        &self,
-        fingerprint: &[u8],
-    ) -> CertResult<Option<CertificateSummary>> {
-        let record = sqlx::query_as::<
-            _,
-            CertificateSummaryRow,
-        >(
-                "SELECT id, subject, issued_at, expires_at, revoked, revoked_at, renewal_count, dns_names, fingerprint FROM certificates WHERE fingerprint = $1",
-            )
-            .bind(fingerprint)
-            .fetch_optional(&*self.db)
-            .await?;
-        Ok(record.map(CertificateSummary::from))
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn get_active_ca(&self) -> CertResult<Option<CaStorageRecord>> {
         let record = sqlx::query_as::<_, CaStorageRecord>(
             "SELECT * FROM ca_storage WHERE is_active = true ORDER BY created_at DESC LIMIT 1",
@@ -465,23 +435,6 @@ impl CertificateRepository {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM certificates WHERE revoked = false AND expires_at > NOW()",
         )
-        .fetch_one(&*self.db)
-        .await?;
-        Ok(count)
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn count_expiring_certificates(&self, threshold_days: i64) -> CertResult<i64> {
-        let count: i64 = sqlx::query_scalar(
-            r"
-            SELECT COUNT(*) FROM certificates
-            WHERE revoked = false
-            AND expires_at > NOW()
-            AND expires_at < NOW() + INTERVAL '1 day' * $1
-            ",
-        )
-        .bind(threshold_days)
         .fetch_one(&*self.db)
         .await?;
         Ok(count)
@@ -856,14 +809,8 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn subject_exists_and_update_certificate_sql_keep_expiry_and_fingerprint_in_sync() {
+    fn update_certificate_sql_keeps_fingerprint_in_sync() {
         let src = include_str!("repository.rs");
-        assert!(
-            src.contains(
-                "SELECT EXISTS(SELECT 1 FROM certificates WHERE subject = $1 AND revoked = false AND expires_at > NOW())"
-            ),
-            "subject_exists must exclude expired certificates to align with get_by_subject"
-        );
         assert!(
             src.contains("fingerprint = $6, renewal_count = renewal_count + 1"),
             "update_certificate must refresh SHA-256 fingerprint on renewal"

@@ -9,9 +9,8 @@ pub struct AuthServiceConfig {
     pub auth: AuthConfig,
     #[serde(default)]
     pub admin: mazbri_admin::AdminConfig,
-    /// 白名单表在平台库。不配置时仍用认证库，监听不会启动。
-    #[serde(default)]
-    pub platform_database: Option<mazbri_core::DatabaseConfig>,
+    /// 平台库（用于租户状态、IP 白名单校验及配置变更监听）。
+    pub platform_database: mazbri_core::DatabaseConfig,
     /// IP 白名单缓存：数据库通知叫醒，轮询保底。
     #[serde(default)]
     pub config_watch: mazbri_core::config_watch::ConfigWatchConfig,
@@ -49,16 +48,6 @@ impl ValidateConfig for AuthServiceConfig {
                 self.auth.validation_cache_max_entries
             );
         }
-        if self.auth.argon2_max_concurrency > 128 {
-            anyhow::bail!(
-                "auth.argon2_max_concurrency must be <= 128, got {}",
-                self.auth.argon2_max_concurrency
-            );
-        }
-        anyhow::ensure!(
-            self.platform_database.is_some(),
-            "platform_database is required for tenant status and IP whitelist enforcement"
-        );
         self.config_watch.validate()?;
         Ok(())
     }
@@ -75,9 +64,6 @@ pub struct AuthConfig {
     /// Max in-memory validation-cache entries (hashed keys). 0 = library default.
     #[serde(default = "default_validation_cache_max_entries")]
     pub validation_cache_max_entries: usize,
-    /// Max concurrent legacy Argon2 verification tasks (0 = auto from container CPU quota).
-    #[serde(default)]
-    pub argon2_max_concurrency: usize,
 }
 fn default_api_key_prefix_length() -> usize {
     8

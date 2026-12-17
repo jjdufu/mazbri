@@ -19,12 +19,12 @@ use std::time::Duration;
 
 use crate::auth::AppliedAuth;
 use crate::http_call::{HttpCall, auth_only_response, send_http_with_digest_timed};
-use crate::ssrf::SsrfChecker;
 use crate::types::{
     AuthRejectTrigger, AuthRejection, BizError, ExecuteError, ExecuteMode, InvokeInput,
     OutboundResponse, WireClock,
 };
 use mazbri_core::json_path::extract_by_path;
+use mazbri_core::net::ssrf::SsrfChecker;
 
 pub struct AdapterCtx<'a> {
     pub client: &'a Client,
@@ -447,8 +447,8 @@ mod auth_reject_tests;
 mod tests {
     use super::*;
     use crate::http_call::HttpCall;
-    use crate::ssrf::SsrfChecker;
     use crate::types::{ExecuteMode, ExecuteOptions, InvokeInput};
+    use mazbri_core::net::ssrf::SsrfChecker;
     use mazbri_core::{ADAPTER_HTTP_JSON, BodyEncoding, ChannelEgressSpec, EgressRequestSpec};
     use std::collections::HashMap;
     use std::time::Duration;

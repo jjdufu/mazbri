@@ -157,7 +157,6 @@ pub struct BillingFailuresParams {
 #[derive(Debug, Clone, Serialize)]
 pub struct BillingFailures {
     pub limit: i64,
-    pub offset: i64,
     pub failed_offset: i64,
     pub dlq_offset: i64,
     /// 时间窗内失败记录总数（分页用）。
@@ -332,7 +331,6 @@ pub async fn billing_failures(
             )?;
             Ok(BillingFailures {
                 limit,
-                offset: failed_page.offset,
                 failed_offset: failed_page.offset,
                 dlq_offset: dlq_page.offset,
                 failures_total,
@@ -356,7 +354,6 @@ pub async fn billing_failures(
             )?;
             Ok(BillingFailures {
                 limit,
-                offset: dlq_page.offset,
                 failed_offset: failed_page.offset,
                 dlq_offset: dlq_page.offset,
                 failures_total: 0,
@@ -390,7 +387,6 @@ pub async fn billing_failures(
             )?;
             Ok(BillingFailures {
                 limit,
-                offset: failed_page.offset,
                 failed_offset: failed_page.offset,
                 dlq_offset: dlq_page.offset,
                 failures_total,

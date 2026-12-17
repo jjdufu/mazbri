@@ -284,7 +284,7 @@ export function WorkbenchAssertEditor({
                   <div className="col-span-2">
                     <Input
                       disabled={disabled}
-                      value={String(a.value ?? a.expected ?? "")}
+                      value={String(a.value ?? "")}
                       placeholder="ok"
                       aria-label="body substring"
                       className="font-mono-tech"
@@ -298,7 +298,7 @@ export function WorkbenchAssertEditor({
                     >
                       <Input
                         disabled={disabled}
-                        value={a.key || a.path || ""}
+                        value={a.key || ""}
                         placeholder="Content-Type"
                         aria-label="header name"
                         className="font-mono-tech"
@@ -308,7 +308,7 @@ export function WorkbenchAssertEditor({
                     {a.type === "header_equals" && (
                       <Input
                         disabled={disabled}
-                        value={String(a.value ?? a.expected ?? "")}
+                        value={String(a.value ?? "")}
                         placeholder="application/json"
                         aria-label="header value"
                         className="font-mono-tech"

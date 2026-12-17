@@ -103,7 +103,6 @@ pub async fn disable(params: DisableParams<'_>) -> axum::response::Response {
     };
     crate::middleware::auth::invalidate_admin_subject_state(redis, user_id).await;
     let resigned = match resign_bound_session(
-        pool,
         claims,
         crate::middleware::admin_token::SessionEpochs {
             auth_epoch: new_auth_epoch,
@@ -113,9 +112,7 @@ pub async fn disable(params: DisableParams<'_>) -> axum::response::Response {
         access_ttl_fallback,
         sxp,
         issued_at,
-    )
-    .await
-    {
+    ) {
         Ok(resigned) => resigned,
         Err(response) => return *response,
     };
@@ -183,11 +180,8 @@ async fn issue_verified_token(
         sid: params.sid.to_string(),
         sxp: Some(issued_at.saturating_add(i64::saturating_from(session_timeout_secs).max(1))),
     };
-    let access_ttl = crate::services::admin::resolve_access_token_expiration_secs(
-        params.pool,
-        params.jwt_expiration_secs,
-    )
-    .await;
+    let access_ttl =
+        crate::services::admin::clamp_access_token_expiration_secs(params.jwt_expiration_secs);
     let token = crate::services::admin::generate_admin_jwt(
         params.username,
         params.user_id_str,

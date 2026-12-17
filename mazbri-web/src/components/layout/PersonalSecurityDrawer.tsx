@@ -70,7 +70,7 @@ export function PersonalSecurityDrawer() {
 
   const userInfo = useAuthStore((s) => s.info);
   const setUserInfo = useAuthStore((s) => s.setUserInfo);
-  const setToken = useAuthStore((s) => s.setToken);
+  const setSessionExpiry = useAuthStore((s) => s.setSessionExpiry);
   const isAdmin = isAdminRole(userInfo.role);
 
   const mfaSectionRef = useRef<HTMLDivElement | null>(null);
@@ -129,15 +129,13 @@ export function PersonalSecurityDrawer() {
       if (!payload) return;
       const expiresIn = readSessionExpiresIn(payload);
       if (expiresIn != null || payload.refresh_expires_in != null) {
-        setToken(
-          payload.token,
+        setSessionExpiry(
           expiresIn ?? undefined,
-          undefined,
           payload.refresh_expires_in,
         );
       }
     },
-    [setToken],
+    [setSessionExpiry],
   );
 
   const loadStatus = useCallback(async () => {

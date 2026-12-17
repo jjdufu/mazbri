@@ -2,8 +2,8 @@ import request from "@/utils/http";
 import { API_BASE_PATH } from "@/config/api";
 import type {
   BillingFailures,
-  BillingFailuresQuery,
   BillingFunnelPg,
+  OpsFailuresQuery,
   OpsRange,
 } from "@/types/api/billing-ops";
 
@@ -31,7 +31,7 @@ export async function fetchBillingFunnel(
 }
 
 export async function fetchBillingFailures(
-  params: BillingFailuresQuery,
+  params: OpsFailuresQuery,
   signal?: AbortSignal,
 ) {
   return request.get<BillingFailures>({

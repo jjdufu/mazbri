@@ -91,6 +91,7 @@ pub struct RouteChannelBindingRow {
     pub updated_at: DateTime<Utc>,
 }
 pub struct ChannelInsert<'a> {
+    pub id: uuid::Uuid,
     pub supplier_id: uuid::Uuid,
     pub channel_code: &'a str,
     pub name: &'a str,
@@ -299,11 +300,12 @@ pub async fn insert_channel(
     input: ChannelInsert<'_>,
 ) -> Result<ChannelRow, sqlx::Error> {
     sqlx::query_as::<_, ChannelRow>(concat!(
-        "INSERT INTO channels (supplier_id, channel_code, name, path_prefix, cost_price, qps_limit, config) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+        "INSERT INTO channels (id, supplier_id, channel_code, name, path_prefix, cost_price, qps_limit, config) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
          RETURNING ",
         channel_columns!()
     ))
+        .bind(input.id)
         .bind(input.supplier_id)
         .bind(input.channel_code)
         .bind(input.name)

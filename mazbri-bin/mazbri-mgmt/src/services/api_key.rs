@@ -13,16 +13,10 @@ use tracing::info;
 fn default_expires_timestamp() -> DateTime<Utc> {
     Utc::now() + TimeDelta::days(365)
 }
-fn parse_expiration(expires_at: Option<i64>, expires_days: Option<i64>) -> DateTime<Utc> {
-    if let Some(timestamp) = expires_at
-        && let Some(dt) = DateTime::<Utc>::from_timestamp(timestamp, 0)
-    {
-        return dt;
-    }
-    if let Some(days) = expires_days {
-        return Utc::now() + TimeDelta::days(days);
-    }
-    default_expires_timestamp()
+fn parse_expiration(expires_days: Option<i64>) -> DateTime<Utc> {
+    expires_days.map_or_else(default_expires_timestamp, |days| {
+        Utc::now() + TimeDelta::days(days)
+    })
 }
 fn generate_api_key_material(
     keyring: &RootMaterialKeyring,
@@ -178,7 +172,7 @@ pub async fn create_api_key(params: CreateApiKeyParams<'_>) -> Result<serde_json
         crate::services::tenant::resolve_tenant_id(params.db, params.id_or_code).await?;
     let (full_api_key, prefix, secret_hash, key_hash, key_suffix) =
         generate_api_key_material(params.keyring)?;
-    let expires_at_db = parse_expiration(params.payload.expires_at, params.payload.expires_days);
+    let expires_at_db = parse_expiration(params.payload.expires_days);
     let mut tx = params
         .auth_db
         .begin()

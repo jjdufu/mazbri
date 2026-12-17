@@ -70,13 +70,13 @@ test("hasOriginChanged detects scheme, host, or port mutation while ignoring pat
 
 test("clearMaskedKvEntries clears only masked values and returns affected keys", () => {
   assert.equal(isMaskedSecretValue("••••••••"), true);
-  assert.equal(isMaskedSecretValue("********"), true);
+  assert.equal(isMaskedSecretValue("********"), false);
   assert.equal(isMaskedSecretValue("real-secret-123"), false);
 
   const creds = [
     { key: "client_id", value: "app-001" },
     { key: "client_secret", value: "••••••••" },
-    { key: "api_key", value: "********" },
+    { key: "api_key", value: "••••" },
   ];
   const cleared = clearMaskedKvEntries(creds);
   assert.deepEqual(cleared, ["client_secret", "api_key"]);

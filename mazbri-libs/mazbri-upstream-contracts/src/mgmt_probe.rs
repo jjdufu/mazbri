@@ -35,6 +35,10 @@ pub struct ProbeInvokeRequest {
     pub attempt_order: u32,
     pub tenant_code: String,
     pub channel_code: String,
+    pub supplier_secret_owner_kind: String,
+    pub supplier_secret_owner_id: String,
+    pub egress_secret_owner_kind: String,
+    pub egress_secret_owner_id: String,
 }
 
 /// 链路上下文；字段与 proto [`TraceContext`] 一一对应。
@@ -137,6 +141,10 @@ impl From<ProbeInvokeRequest> for InvokeRequest {
             attempt_order,
             tenant_code,
             channel_code,
+            supplier_secret_owner_kind: _,
+            supplier_secret_owner_id: _,
+            egress_secret_owner_kind: _,
+            egress_secret_owner_id: _,
         } = r;
         Self {
             product_id,
@@ -256,6 +264,10 @@ mod tests {
             attempt_order: 1,
             tenant_code: "tc".into(),
             channel_code: "cc".into(),
+            supplier_secret_owner_kind: "supplier".into(),
+            supplier_secret_owner_id: "sid".into(),
+            egress_secret_owner_kind: "channel".into(),
+            egress_secret_owner_id: "c".into(),
         }
     }
 
@@ -359,5 +371,15 @@ mod tests {
         let body = r#"{"success":true,"error":"","biz_error":null,"upstream_meta":null}"#;
         let err = serde_json::from_str::<ProbeInvokeResponse>(body).unwrap_err();
         assert!(err.to_string().contains("payload_json"), "{err}");
+    }
+
+    #[test]
+    fn missing_secret_owner_fields_are_rejected() {
+        let mut val = serde_json::to_value(sample_request()).expect("serialize");
+        val.as_object_mut()
+            .expect("object")
+            .remove("egress_secret_owner_id");
+        let err = serde_json::from_value::<ProbeInvokeRequest>(val).unwrap_err();
+        assert!(err.to_string().contains("egress_secret_owner_id"), "{err}");
     }
 }

@@ -2,7 +2,6 @@ import { create } from "zustand";
 import { LanguageEnum } from "@/enums/appEnum";
 
 const LOCALE_STORAGE_KEY = "mazbri-locale";
-const LEGACY_USER_KEY_PATTERN = /^sys-v[^-]+-user$/;
 
 function isLanguageEnum(value: unknown): value is LanguageEnum {
   return value === LanguageEnum.ZH || value === LanguageEnum.EN;
@@ -16,16 +15,6 @@ function readInitialLocale(): LanguageEnum {
     const direct = localStorage.getItem(LOCALE_STORAGE_KEY);
     if (isLanguageEnum(direct)) {
       return direct;
-    }
-    const legacyKey = Object.keys(localStorage).find((k) =>
-      LEGACY_USER_KEY_PATTERN.test(k),
-    );
-    const legacyRaw = legacyKey ? localStorage.getItem(legacyKey) : null;
-    if (legacyRaw) {
-      const parsed = JSON.parse(legacyRaw) as { language?: unknown };
-      if (isLanguageEnum(parsed.language)) {
-        return parsed.language;
-      }
     }
   } catch {
     // Fallback to ZH when storage is unavailable or malformed.

@@ -73,15 +73,6 @@ pub(crate) fn bind_query(
     query
 }
 
-fn strip_format_json(sql: &str) -> &str {
-    if sql.trim_end().to_lowercase().ends_with("format json") {
-        let sql_trimmed = sql.trim_end();
-        &sql_trimmed[..sql_trimmed.len() - 11]
-    } else {
-        sql
-    }
-}
-
 impl ClickHouseClient {
     /// # Errors
     ///
@@ -128,9 +119,8 @@ impl ClickHouseClient {
     where
         T: clickhouse::Row + for<'de> serde::Deserialize<'de>,
     {
-        let clean_sql = strip_format_json(sql);
         let started = std::time::Instant::now();
-        let query = bind_query(self.inner.query(clean_sql), binds);
+        let query = bind_query(self.inner.query(sql), binds);
         let result = self
             .with_query_timeout("clickhouse_query", async {
                 query
@@ -143,7 +133,7 @@ impl ClickHouseClient {
         record_query_span(
             "clickhouse.query",
             "clickhouse",
-            clean_sql,
+            sql,
             started,
             result.as_ref().err(),
         );
@@ -173,33 +163,6 @@ impl ClickHouseClient {
             tracing::info!("ClickHouse connection test successful");
             Ok(())
         }
-    }
-
-    /// 执行不返回行的语句（INSERT / DDL）。
-    ///
-    /// # Errors
-    ///
-    /// `ClickHouse` 执行失败时返回错误。
-    pub async fn execute_sql(&self, sql: &str) -> Result<()> {
-        let started = std::time::Instant::now();
-        let result = self
-            .with_query_timeout("clickhouse_execute", async {
-                self.inner
-                    .query(sql)
-                    .execute()
-                    .await
-                    .map_err(|e| AnalyticsError::ClickHouse(format!("ClickHouse error: {e}")))
-            })
-            .await;
-        mazbri_core::metrics::observe_dep("ch", "execute", started, result.is_ok());
-        record_query_span(
-            "clickhouse.execute",
-            "clickhouse",
-            sql,
-            started,
-            result.as_ref().err(),
-        );
-        result
     }
 
     /// 使用 `RowBinary` 单次批量写入多行到目标表。
@@ -301,33 +264,6 @@ impl ClickHouseClient {
                 &bound.sql,
                 &bound.binds,
             ),
-        )
-        .await
-    }
-
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn fetch_upstream_usage_summary(
-        &self,
-        start_time: &str,
-        end_time: &str,
-        supplier_code: Option<&str>,
-        channel_code: Option<&str>,
-        supplier_id: Option<&str>,
-        channel_id: Option<&str>,
-    ) -> Result<Vec<super::types::UpstreamHourlyUsageRow>> {
-        let start = super::queries::parse_utc_timestamp(start_time)
-            .ok_or_else(|| AnalyticsError::Config("start_time 格式无效".to_string()))?;
-        let end = super::queries::parse_utc_timestamp(end_time)
-            .ok_or_else(|| AnalyticsError::Config("end_time 格式无效".to_string()))?;
-        self.fetch_upstream_usage_summary_window(
-            start,
-            end,
-            supplier_code,
-            channel_code,
-            supplier_id,
-            channel_id,
         )
         .await
     }
@@ -512,10 +448,16 @@ mod tests {
         .expect("client");
 
         // 1. Upstream summary with trailing backslash + single quote + question mark
+        let start = DateTime::parse_from_rfc3339("2026-11-01T00:00:00.125Z")
+            .expect("start")
+            .with_timezone(&Utc);
+        let end = DateTime::parse_from_rfc3339("2026-11-01T01:00:00.500Z")
+            .expect("end")
+            .with_timezone(&Utc);
         let summary_rows = client
-            .fetch_upstream_usage_summary(
-                "2026-11-01T00:00:00.125Z",
-                "2026-11-01T01:00:00.500Z",
+            .fetch_upstream_usage_summary_window(
+                start,
+                end,
                 Some("test\\"),
                 Some("ch?a=1' OR 1=1--"),
                 None,

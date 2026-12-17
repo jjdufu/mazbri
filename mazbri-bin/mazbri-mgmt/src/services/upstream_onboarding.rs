@@ -3,8 +3,10 @@
 use crate::audit::{AuditAction, AuditLogRequest, AuditResourceType, AuditService};
 use crate::error::ApiError;
 use crate::services::ssrf;
-use mazbri_core::{SupplierConfig, mask_config_credentials};
-use mazbri_upstream_runtime::SsrfChecker;
+use mazbri_core::net::ssrf::SsrfChecker;
+use mazbri_core::{
+    RootMaterialKeyring, SECRET_OWNER_KIND_SUPPLIER, SupplierConfig, mask_config_credentials,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
@@ -144,6 +146,8 @@ pub struct OnboardingPlan {
 }
 
 struct PreparedOnboarding {
+    supplier_id: uuid::Uuid,
+    channel_id: uuid::Uuid,
     supplier_code: String,
     name: String,
     upstream_url: String,
@@ -199,9 +203,11 @@ fn validate_supplier_fields(
     Ok((supplier_code, name, upstream_url))
 }
 
-/// 组装并校验供应商配置（合并 `upstream_type`、SSRF 检查、凭据加密）。
+/// 组装并校验供应商配置（合并 `upstream_type`、SSRF 检查、按行 AAD 加密凭据）。
 async fn build_supplier_config(
     checker: &SsrfChecker,
+    keyring: Option<&RootMaterialKeyring>,
+    supplier_id: uuid::Uuid,
     supplier: &OnboardingSupplier,
     upstream_url: &str,
 ) -> Result<SupplierConfig, ApiError> {
@@ -252,10 +258,18 @@ async fn build_supplier_config(
                 })?;
         }
     }
-    // G-05：落库前加密（SSRF 校验时 token_url 仍是明文，credentials 加密不影响）
-    cfg = cfg
-        .encrypt_credentials_for_storage()
-        .map_err(|e| ApiError::internal(format!("加密供应商凭据失败: {e}")))?;
+    // G-05：落库前按 ("supplier", supplier_id) AAD 加密（SSRF 校验时 token_url 仍是明文）
+    if cfg.has_non_empty_secrets() {
+        let kr = keyring
+            .ok_or_else(|| ApiError::internal("根密钥环未就绪，无法加密供应商凭据".to_string()))?;
+        cfg = cfg
+            .encrypt_credentials_for_storage(
+                kr,
+                SECRET_OWNER_KIND_SUPPLIER,
+                &supplier_id.to_string(),
+            )
+            .map_err(|e| ApiError::internal(format!("加密供应商凭据失败: {e}")))?;
+    }
 
     Ok(cfg)
 }
@@ -388,10 +402,14 @@ async fn check_onboarding_targets(
 async fn prepare(
     pool: &PgPool,
     checker: &SsrfChecker,
+    keyring: Option<&RootMaterialKeyring>,
     req: &UpstreamOnboardingRequest,
 ) -> Result<PreparedOnboarding, ApiError> {
+    let supplier_id = uuid::Uuid::now_v7();
+    let channel_id = uuid::Uuid::now_v7();
     let (supplier_code, name, upstream_url) = validate_supplier_fields(&req.supplier)?;
-    let cfg = build_supplier_config(checker, &req.supplier, &upstream_url).await?;
+    let cfg =
+        build_supplier_config(checker, keyring, supplier_id, &req.supplier, &upstream_url).await?;
     let (channel_code, channel_name, path_prefix, cost_price, qps_limit) =
         validate_channel_fields(&req.channel)?;
     let (product_uuid, product_external_id) = check_onboarding_targets(
@@ -427,6 +445,8 @@ async fn prepare(
         .map_err(|e| ApiError::validation(e.to_string()))?;
 
     Ok(PreparedOnboarding {
+        supplier_id,
+        channel_id,
         supplier_code: supplier_code.to_string(),
         name: name.to_string(),
         upstream_url,
@@ -489,11 +509,12 @@ async fn insert_supplier_and_channel(
 ) -> Result<(uuid::Uuid, uuid::Uuid), ApiError> {
     let supplier_id: uuid::Uuid = sqlx::query_scalar(
         r"
-        INSERT INTO suppliers (supplier_code, name, upstream_url, status, config)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO suppliers (id, supplier_code, name, upstream_url, status, config)
+        VALUES ($1, $2, $3, $4, $5, $6)
         RETURNING id
         ",
     )
+    .bind(p.supplier_id)
     .bind(&p.supplier_code)
     .bind(&p.name)
     .bind(&p.upstream_url)
@@ -505,11 +526,12 @@ async fn insert_supplier_and_channel(
 
     let channel_id: uuid::Uuid = sqlx::query_scalar(
         r"
-        INSERT INTO channels (supplier_id, channel_code, name, path_prefix, cost_price, qps_limit, config, status)
-        VALUES ($1, $2, $3, $4, $5, $6, '{}'::jsonb, 'active')
+        INSERT INTO channels (id, supplier_id, channel_code, name, path_prefix, cost_price, qps_limit, config, status)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, '{}'::jsonb, 'active')
         RETURNING id
         ",
     )
+    .bind(p.channel_id)
     .bind(supplier_id)
     .bind(&p.channel_code)
     .bind(&p.channel_name)
@@ -585,20 +607,25 @@ async fn insert_route_and_grants(
     Ok((route_rule_id, binding_id))
 }
 
+pub struct OnboardingActor<'a> {
+    pub user_id: uuid::Uuid,
+    pub username: &'a str,
+    pub client_ip: Option<String>,
+}
+
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub async fn onboard(
     pool: &PgPool,
     checker: &SsrfChecker,
+    keyring: Option<&RootMaterialKeyring>,
     audit: &AuditService,
     req: &UpstreamOnboardingRequest,
-    user_id: uuid::Uuid,
-    username: &str,
-    client_ip: Option<String>,
+    actor: OnboardingActor<'_>,
 ) -> Result<OnboardingResult, ApiError> {
-    info!(by = %username, "Upstream onboarding requested");
-    let prepared = prepare(pool, checker, req).await?;
+    info!(by = %actor.username, "Upstream onboarding requested");
+    let prepared = prepare(pool, checker, keyring, req).await?;
     let warnings = Vec::new();
 
     let plan = onboarding_plan(&prepared);
@@ -652,7 +679,7 @@ pub async fn onboard(
     .unwrap_or(0);
 
     audit.log(AuditLogRequest {
-        user_id: Some(user_id),
+        user_id: Some(actor.user_id),
         action: AuditAction::UpstreamOnboarding,
         resource_type: AuditResourceType::Supplier,
         resource_id: Some(supplier_id.to_string()),
@@ -665,7 +692,7 @@ pub async fn onboard(
             "upstream_type": prepared.upstream_type,
             "product_id": prepared.product_external_id,
         })),
-        ip_address: client_ip,
+        ip_address: actor.client_ip,
         old_value: None,
         new_value: Some(serde_json::json!({
             "supplier_code": prepared.supplier_code,
@@ -699,11 +726,12 @@ pub async fn onboard(
 pub async fn dry_run(
     pool: &PgPool,
     checker: &SsrfChecker,
+    keyring: Option<&RootMaterialKeyring>,
     req: &UpstreamOnboardingRequest,
 ) -> Result<OnboardingResult, ApiError> {
     let mut forced = req.clone();
     forced.options.dry_run = true;
-    let prepared = prepare(pool, checker, &forced).await?;
+    let prepared = prepare(pool, checker, keyring, &forced).await?;
     Ok(OnboardingResult {
         supplier_id: None,
         channel_id: None,
@@ -727,42 +755,6 @@ pub async fn dry_run(
             ],
         }),
     })
-}
-
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn validate_config_payload(
-    checker: &SsrfChecker,
-    config: &serde_json::Value,
-    upstream_url: &str,
-) -> Result<serde_json::Value, ApiError> {
-    crate::services::upstream_connector::reject_client_enc_in_supplier_config(config)?;
-    let mut cfg = SupplierConfig::parse_and_validate(config)
-        .map_err(|e| ApiError::validation(format!("UPSTREAM_CONFIG_INVALID: {e}")))?;
-    cfg = cfg.normalize_disabled_sections();
-    cfg.validate_upstream_url_for_type(upstream_url)
-        .map_err(|e| ApiError::validation(e.to_string()))?;
-    if cfg.is_transparent() {
-        ssrf::validate_public_http_url(checker, upstream_url)
-            .await
-            .map_err(|e| ApiError::validation(format!("UPSTREAM_SSRF_BLOCKED: {e}")))?;
-        if let Some(ref auth) = cfg.auth_flow
-            && auth.enabled
-            && !auth.token_url.trim().is_empty()
-        {
-            ssrf::validate_public_http_url(checker, &auth.token_url)
-                .await
-                .map_err(|e| {
-                    ApiError::validation(format!(
-                        "UPSTREAM_SSRF_BLOCKED (auth_flow.token_url): {e}"
-                    ))
-                })?;
-        }
-    }
-    // dry-run/validate 不落库：返回脱敏预览用明文结构；不在此加密以免误导
-    cfg.to_json_value()
-        .map_err(|e| ApiError::validation(e.to_string()))
 }
 
 fn map_db_conflict(e: &sqlx::Error, ctx: &str) -> ApiError {

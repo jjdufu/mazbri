@@ -45,11 +45,6 @@ pub fn clamp_access_token_expiration_secs(configured_secs: u64) -> u64 {
     configured_secs.clamp(ACCESS_TOKEN_MIN_SECS, ACCESS_TOKEN_MAX_SECS)
 }
 
-/// 解析正式访问令牌有效期（秒）。仅受启动配置控制并钳制在 `[60, 3600]`。
-pub async fn resolve_access_token_expiration_secs(_db: &PgPool, fallback_secs: u64) -> u64 {
-    clamp_access_token_expiration_secs(fallback_secs)
-}
-
 /// 解析登录会话绝对存活期（`sxp` 与 Refresh Cookie `Max-Age`，秒），优先读取 `system_settings.session_timeout`（ms）。
 pub async fn resolve_session_timeout_secs(db: &PgPool, fallback_secs: u64) -> u64 {
     match repo::get_system_setting_value(db, "session_timeout").await {

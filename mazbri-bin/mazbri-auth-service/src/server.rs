@@ -248,7 +248,7 @@ fn spawn_api_key_config_watch(
 ) {
     let validator = service.api_key_validator();
     let api_key_security = service.tenant_security();
-    let watch_state = Arc::new(Mutex::new((None::<i64>, None::<i64>, None::<i64>)));
+    let watch_state = Arc::new(Mutex::new((None::<i64>, None::<i64>)));
     mazbri_core::config_watch::spawn_config_watch_fallible(
         platform_pool,
         platform_db_cfg,
@@ -260,19 +260,6 @@ fn spawn_api_key_config_watch(
             let tenant_security = api_key_security.clone();
             let watch_state = Arc::clone(&watch_state);
             async move {
-                let should_clear_argon2 = {
-                    let mut guard = watch_state.lock().unwrap_or_else(PoisonError::into_inner);
-                    if guard.0 == Some(version) {
-                        false
-                    } else {
-                        guard.0 = Some(version);
-                        true
-                    }
-                };
-                if should_clear_argon2 {
-                    validator.invalidate_all_validation_cache();
-                }
-
                 let (creds_res, tenants_res) = tokio::join!(
                     validator.warm_credentials(),
                     tenant_security.warm_all_tenants(),
@@ -291,10 +278,10 @@ fn spawn_api_key_config_watch(
                         let should_invalidate = {
                             let mut guard =
                                 watch_state.lock().unwrap_or_else(PoisonError::into_inner);
-                            if guard.1 == Some(version) {
+                            if guard.0 == Some(version) {
                                 false
                             } else {
-                                guard.1 = Some(version);
+                                guard.0 = Some(version);
                                 true
                             }
                         };
@@ -324,10 +311,10 @@ fn spawn_api_key_config_watch(
                         let should_invalidate = {
                             let mut guard =
                                 watch_state.lock().unwrap_or_else(PoisonError::into_inner);
-                            if guard.2 == Some(version) {
+                            if guard.1 == Some(version) {
                                 false
                             } else {
-                                guard.2 = Some(version);
+                                guard.1 = Some(version);
                                 true
                             }
                         };
@@ -354,7 +341,7 @@ fn spawn_api_key_config_watch(
 pub async fn serve(
     addr: SocketAddr,
     service: AuthTarpcService,
-    tls_acceptor: Option<TlsAcceptor>,
+    tls_acceptor: TlsAcceptor,
     max_connections: u32,
     shutdown_token: mazbri_service::CancellationToken,
 ) -> Result<()> {

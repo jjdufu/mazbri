@@ -1,10 +1,12 @@
 use super::{
     ApiError, AuditAction, AuditLogRequest, AuditResourceType, AuditService, Decimal,
     DraftGateItem, FromStr, GATE_TTL_HOURS, PgPool, PublishChannel, PublishRequest, PublishResult,
-    RecentGateRun, Row, SsrfChecker, SupplierConfig, Uuid, apply_env_str,
+    RecentGateRun, RootMaterialKeyring, Row, SECRET_OWNER_KIND_CHANNEL, SECRET_OWNER_KIND_DRAFT,
+    SECRET_OWNER_KIND_SUPPLIER, SsrfChecker, SupplierConfig, Uuid, apply_env_str,
     apply_env_to_supplier_config, build_workbench_spec, channel_config_with_egress,
     connector_metrics, endpoint_by_id, evaluate_endpoint_gates, guard_endpoints_tls_mutation,
-    guard_privileged_tls_mutation, info, mask_config_credentials, parse_workbench_env, repo, ssrf,
+    guard_privileged_tls_mutation, info, mask_config_credentials, mask_endpoints_secrets,
+    parse_workbench_env, repo, ssrf,
 };
 use mazbri_core::num::SaturatingFrom;
 
@@ -60,6 +62,8 @@ pub struct PublishDraftParams<'a> {
     pub audit: &'a AuditService,
     /// `[ssrf]` 配置生成的 checker，用于发布前 URL 预检。
     pub ssrf: &'a SsrfChecker,
+    /// 写入态商业根密钥环：用于将草稿 AAD 密文重密封为目标 `supplier` / `channel` 归属 AAD。
+    pub keyring: &'a RootMaterialKeyring,
     pub id: Uuid,
     pub req: PublishRequest,
     pub actor: &'a str,
@@ -80,6 +84,7 @@ pub async fn publish_draft(
         admin_db,
         audit,
         ssrf: checker,
+        keyring,
         id,
         req,
         actor,
@@ -93,7 +98,6 @@ pub async fn publish_draft(
         env,
         publish_cfg,
         expanded_url,
-        config_value,
     } = prepare_publish(pool, checker, id, &req, can_force_publish, is_super_admin).await?;
 
     let (supplier_code, name) = supplier_identity(&req)?;
@@ -103,21 +107,25 @@ pub async fn publish_draft(
         .await
         .map_err(|e| ApiError::internal(format!("begin tx: {e}")))?;
 
-    let supplier_id = upsert_supplier(
+    let (supplier_id, config_value) = upsert_supplier(
         &mut tx,
         UpsertSupplierParams {
+            keyring,
+            draft_id: draft.id,
             draft_linked_supplier_id: draft.linked_supplier_id,
             supplier_code,
             name,
             expanded_url: &expanded_url,
             status: &req.supplier.status,
-            config_value: &config_value,
+            publish_cfg: &publish_cfg,
             is_super_admin,
         },
     )
     .await?;
 
     let ctx = ChannelBuildCtx {
+        draft_id: draft.id,
+        keyring,
         endpoints: &draft.endpoints,
         env: &env,
         cfg: &publish_cfg,
@@ -150,39 +158,85 @@ pub async fn publish_draft(
         .await
         .map_err(|e| ApiError::internal(format!("commit: {e}")))?;
 
-    notify_product_detail_if_granted(pool, supplier_id, &req).await;
+    Ok(finalize_publish_result(
+        pool,
+        admin_db,
+        audit,
+        FinalizePublishArgs {
+            user_id,
+            draft_id: id,
+            req: &req,
+            supplier_id,
+            supplier_code,
+            channel_ids,
+            route_rule_id,
+            binding_ids,
+            version_id,
+            version_no,
+            client_ip,
+            config_value,
+        },
+    )
+    .await)
+}
 
+struct FinalizePublishArgs<'a> {
+    user_id: Uuid,
+    draft_id: Uuid,
+    req: &'a PublishRequest,
+    supplier_id: Uuid,
+    supplier_code: &'a str,
+    channel_ids: Vec<Uuid>,
+    route_rule_id: Option<Uuid>,
+    binding_ids: Vec<Uuid>,
+    version_id: Uuid,
+    version_no: i32,
+    client_ip: Option<String>,
+    config_value: serde_json::Value,
+}
+
+async fn finalize_publish_result(
+    pool: &PgPool,
+    admin_db: &PgPool,
+    audit: &crate::audit::AuditService,
+    args: FinalizePublishArgs<'_>,
+) -> PublishResult {
+    notify_product_detail_if_granted(pool, args.supplier_id, args.req).await;
     let route_version = current_route_version(pool).await;
-    let warnings = force_publish_warnings(&req);
+    let warnings = force_publish_warnings(args.req);
     audit.log(publish_audit_request(&PublishAuditInfo {
-        user_id,
-        draft_id: id,
-        req: &req,
-        supplier_id,
-        supplier_code,
-        channel_ids: &channel_ids,
-        version_id,
-        version_no,
+        user_id: args.user_id,
+        draft_id: args.draft_id,
+        req: args.req,
+        supplier_id: args.supplier_id,
+        supplier_code: args.supplier_code,
+        channel_ids: &args.channel_ids,
+        version_id: args.version_id,
+        version_no: args.version_no,
         route_version,
-        client_ip,
-        config_value,
+        client_ip: args.client_ip,
+        config_value: args.config_value,
     }));
-    info!(supplier_id = %supplier_id, version_no, "Connector publish completed");
+    info!(
+        supplier_id = %args.supplier_id,
+        version_no = args.version_no,
+        "Connector publish completed"
+    );
     let sample_curl = Some(build_sample_curl(
         load_tenant_gateway_url(admin_db).await.as_deref(),
     ));
-    connector_metrics::record_publish(&req.mode, req.options.force.force_publish, true);
-    Ok(PublishResult {
-        supplier_id,
-        channel_ids,
-        route_rule_id,
-        binding_ids,
+    connector_metrics::record_publish(&args.req.mode, args.req.options.force.force_publish, true);
+    PublishResult {
+        supplier_id: args.supplier_id,
+        channel_ids: args.channel_ids,
+        route_rule_id: args.route_rule_id,
+        binding_ids: args.binding_ids,
         route_version: Some(route_version),
-        version_id,
-        version_no,
+        version_id: args.version_id,
+        version_no: args.version_no,
         warnings,
         sample_curl,
-    })
+    }
 }
 
 pub(super) fn auto_channels_from_endpoints(endpoints: &serde_json::Value) -> Vec<PublishChannel> {
@@ -269,6 +323,8 @@ pub(super) fn auto_channels_from_endpoints(endpoints: &serde_json::Value) -> Vec
 
 /// 构建渠道配置所需的上下文。
 struct ChannelBuildCtx<'a> {
+    draft_id: Uuid,
+    keyring: &'a RootMaterialKeyring,
     endpoints: &'a serde_json::Value,
     env: &'a std::collections::HashMap<String, String>,
     cfg: &'a SupplierConfig,
@@ -282,9 +338,6 @@ fn check_publish_gates(
     req: &PublishRequest,
     can_force_publish: bool,
 ) -> Result<(), ApiError> {
-    // 兼容接收并忽略废弃的 `options.require_gate` 字段：试跑门禁无条件强制执行，
-    // 仅允许通过 `force.force_publish` + `Category::Platform` MFA 提权与非空 `force_reason` 放行。
-    let _ = req.options.require_gate;
     let missing: Vec<&DraftGateItem> = items.iter().filter(|i| !i.met).collect();
     if !missing.is_empty() {
         if req.options.force.force_publish {
@@ -316,19 +369,21 @@ fn check_publish_gates(
 }
 
 struct UpsertSupplierParams<'a> {
+    keyring: &'a RootMaterialKeyring,
+    draft_id: Uuid,
     draft_linked_supplier_id: Option<Uuid>,
     supplier_code: &'a str,
     name: &'a str,
     expanded_url: &'a str,
     status: &'a str,
-    config_value: &'a serde_json::Value,
+    publish_cfg: &'a SupplierConfig,
     is_super_admin: bool,
 }
 
 async fn upsert_supplier(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     params: UpsertSupplierParams<'_>,
-) -> Result<Uuid, ApiError> {
+) -> Result<(Uuid, serde_json::Value), ApiError> {
     // 事务内行锁查询：校验草稿归属（draft.linked_supplier_id == Some(existing.id)）与特权 TLS 守卫
     let existing: Option<(Uuid, serde_json::Value)> =
         sqlx::query_as("SELECT id, config FROM suppliers WHERE supplier_code = $1 FOR UPDATE")
@@ -337,6 +392,27 @@ async fn upsert_supplier(
             .await
             .map_err(|e| ApiError::internal(format!("lookup supplier: {e}")))?;
 
+    let target_supplier_id = existing.as_ref().map_or_else(Uuid::now_v7, |(sid, _)| *sid);
+    let mut supplier_cfg = params.publish_cfg.clone();
+    if supplier_cfg.has_non_empty_secrets() {
+        supplier_cfg = supplier_cfg
+            .decrypt_credentials_for_runtime(
+                params.keyring,
+                SECRET_OWNER_KIND_DRAFT,
+                &params.draft_id.to_string(),
+            )
+            .map_err(|e| ApiError::internal(format!("decrypt draft supplier credentials: {e}")))?
+            .encrypt_credentials_for_storage(
+                params.keyring,
+                SECRET_OWNER_KIND_SUPPLIER,
+                &target_supplier_id.to_string(),
+            )
+            .map_err(|e| ApiError::internal(format!("encrypt supplier credentials: {e}")))?;
+    }
+    let config_value = supplier_cfg
+        .to_json_value()
+        .map_err(|e| ApiError::validation(e.to_string()))?;
+
     let supplier_id: Uuid = if let Some((sid, existing_cfg)) = existing {
         if params.draft_linked_supplier_id != Some(sid) {
             return Err(ApiError::SupplierCodeExists(
@@ -344,7 +420,7 @@ async fn upsert_supplier(
             ));
         }
         guard_privileged_tls_mutation(
-            Some(params.config_value),
+            Some(&config_value),
             Some(&existing_cfg),
             params.is_super_admin,
         )?;
@@ -360,30 +436,31 @@ async fn upsert_supplier(
         .bind(params.name)
         .bind(params.expanded_url)
         .bind(params.status)
-        .bind(params.config_value)
+        .bind(&config_value)
         .execute(&mut **tx)
         .await
         .map_err(|e| ApiError::internal(format!("update supplier: {e}")))?;
         sid
     } else {
-        guard_privileged_tls_mutation(Some(params.config_value), None, params.is_super_admin)?;
+        guard_privileged_tls_mutation(Some(&config_value), None, params.is_super_admin)?;
         sqlx::query_scalar(
             r"
-            INSERT INTO suppliers (supplier_code, name, upstream_url, status, config)
-            VALUES ($1,$2,$3,$4,$5) RETURNING id
+            INSERT INTO suppliers (id, supplier_code, name, upstream_url, status, config)
+            VALUES ($1,$2,$3,$4,$5,$6) RETURNING id
             ",
         )
+        .bind(target_supplier_id)
         .bind(params.supplier_code)
         .bind(params.name)
         .bind(params.expanded_url)
         .bind(params.status)
-        .bind(params.config_value)
+        .bind(&config_value)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| ApiError::internal(format!("insert supplier: {e}")))?
     };
 
-    Ok(supplier_id)
+    Ok((supplier_id, config_value))
 }
 
 /// 按发布模式写入渠道；返回渠道 id 与快照。
@@ -463,13 +540,6 @@ async fn publish_channel(
         Some(ctx.cfg),
         ctx.upstream_url,
     )?;
-    let egress = built
-        .spec
-        .encrypt_secrets_for_storage()
-        .map_err(|e| ApiError::internal(format!("encrypt egress secrets: {e}")))?;
-    if ctx.cfg.is_transparent() {
-        validate_transparent_channel_egress(ctx.ssrf, &egress).await?;
-    }
     let existing_ch: Option<(Uuid, Uuid, serde_json::Value)> = sqlx::query_as(
         "SELECT id, supplier_id, config FROM channels WHERE channel_code = $1 FOR UPDATE",
     )
@@ -477,6 +547,14 @@ async fn publish_channel(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| ApiError::internal(format!("lookup channel: {e}")))?;
+
+    let target_channel_id = existing_ch
+        .as_ref()
+        .map_or_else(Uuid::now_v7, |(id, _, _)| *id);
+    let egress = reseal_draft_egress_for_channel(built.spec, ctx, target_channel_id)?;
+    if ctx.cfg.is_transparent() {
+        validate_transparent_channel_egress(ctx.ssrf, &egress).await?;
+    }
 
     let old_ch_cfg = existing_ch.as_ref().map(|(_, _, c)| c);
     let (existing_id, channel_config) =
@@ -507,12 +585,13 @@ async fn publish_channel(
         sqlx::query_scalar(
             r"
             INSERT INTO channels
-                (supplier_id, channel_code, name, path_prefix, cost_price, qps_limit,
+                (id, supplier_id, channel_code, name, path_prefix, cost_price, qps_limit,
                  config, status)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,'active')
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active')
             RETURNING id
             ",
         )
+        .bind(target_channel_id)
         .bind(supplier_id)
         .bind(channel_code)
         .bind(&ch.name)
@@ -532,6 +611,38 @@ async fn publish_channel(
         "endpoint_id": ch.endpoint_id,
     });
     Ok((cid, snapshot))
+}
+
+fn reseal_draft_egress_for_channel(
+    mut egress: mazbri_core::ChannelEgressSpec,
+    ctx: &ChannelBuildCtx<'_>,
+    target_channel_id: Uuid,
+) -> Result<mazbri_core::ChannelEgressSpec, ApiError> {
+    egress.tls = egress
+        .tls
+        .take()
+        .and_then(mazbri_core::UpstreamTlsSpec::normalized);
+    if egress
+        .tls
+        .as_ref()
+        .and_then(|t| t.client_key.as_deref())
+        .is_some_and(|k| !k.trim().is_empty())
+    {
+        egress = egress
+            .decrypt_secrets_for_runtime(
+                ctx.keyring,
+                SECRET_OWNER_KIND_DRAFT,
+                &ctx.draft_id.to_string(),
+            )
+            .map_err(|e| ApiError::internal(format!("decrypt draft egress secrets: {e}")))?
+            .encrypt_secrets_for_storage(
+                ctx.keyring,
+                SECRET_OWNER_KIND_CHANNEL,
+                &target_channel_id.to_string(),
+            )
+            .map_err(|e| ApiError::internal(format!("encrypt channel egress secrets: {e}")))?;
+    }
+    Ok(egress)
 }
 
 /// `full_onboarding` 模式：创建或原地更新路由规则、渠道绑定与租户授权。
@@ -700,7 +811,7 @@ async fn record_publish_version(
     .bind(version_no)
     .bind(config_value)
     .bind(&channels_snap)
-    .bind(&draft.endpoints)
+    .bind(mask_endpoints_secrets(draft.endpoints.clone()))
     .bind(&req.comment)
     .bind(actor)
     .fetch_one(&mut **tx)
@@ -870,7 +981,6 @@ struct PreparedPublish {
     env: std::collections::HashMap<String, String>,
     publish_cfg: SupplierConfig,
     expanded_url: String,
-    config_value: serde_json::Value,
 }
 
 /// 读取草稿、展开变量并完成配置 / SSRF / 门禁校验。
@@ -887,12 +997,9 @@ async fn prepare_publish(
         .map_err(|e| ApiError::internal(format!("get draft: {e}")))?
         .ok_or_else(|| ApiError::not_found("draft".into(), id.to_string()))?;
 
-    let mut cfg = SupplierConfig::parse_and_validate(&draft.config)
-        .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?;
-    cfg = cfg
-        .normalize_disabled_sections()
-        .encrypt_credentials_for_storage()
-        .map_err(|e| ApiError::internal(format!("encrypt supplier credentials: {e}")))?;
+    let cfg = SupplierConfig::parse_and_validate(&draft.config)
+        .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?
+        .normalize_disabled_sections();
     cfg.validate_upstream_url_for_type(&draft.upstream_url)
         .map_err(|e| ApiError::validation(format!("CONFIG_INVALID: {e}")))?;
 
@@ -941,20 +1048,18 @@ async fn prepare_publish(
 
     check_publish_gates(&eval.items, req, can_force_publish)?;
 
-    // Credentials stay in encrypted slots; workbench {{vars}} in auth_flow
-    // become literals. workbench_env is never copied into suppliers.config.
-    let config_value = publish_cfg
-        .to_json_value()
-        .map_err(|e| ApiError::validation(e.to_string()))?;
     guard_endpoints_tls_mutation(Some(&draft.endpoints), None, is_super_admin)?;
     if !is_super_admin {
+        let preview_cfg_value = publish_cfg
+            .to_json_value()
+            .map_err(|e| ApiError::validation(e.to_string()))?;
         let existing_sup_cfg: Option<serde_json::Value> =
             sqlx::query_scalar("SELECT config FROM suppliers WHERE supplier_code = $1")
                 .bind(req.supplier.supplier_code.trim())
                 .fetch_optional(pool)
                 .await
                 .map_err(|e| ApiError::internal(format!("lookup supplier config: {e}")))?;
-        guard_privileged_tls_mutation(Some(&config_value), existing_sup_cfg.as_ref(), false)?;
+        guard_privileged_tls_mutation(Some(&preview_cfg_value), existing_sup_cfg.as_ref(), false)?;
     }
 
     Ok(PreparedPublish {
@@ -962,7 +1067,6 @@ async fn prepare_publish(
         env,
         publish_cfg,
         expanded_url,
-        config_value,
     })
 }
 

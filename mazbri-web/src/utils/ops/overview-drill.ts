@@ -1,4 +1,4 @@
-import { NODES_PATH, PIPELINE_PATH, TRAFFIC_PATH } from "./opsRoutes";
+import { INFRA_PATH, PIPELINE_PATH, TRAFFIC_PATH } from "./opsRoutes";
 
 /** Dashboard StatCard 下钻 id（与历史编号对齐，仅内部使用）。 */
 export type OverviewDrillId = "2.1" | "2.2" | "2.4" | "3.2" | "4.1" | "6.1";
@@ -15,14 +15,14 @@ export interface OverviewDrillRole {
 }
 
 /**
- * 流量/错误/限流 → 调用链路；熔断 → 应用节点（/ops/nodes）；
+ * 流量/错误/限流 → 调用链路；熔断 → 节点设施（/ops/infra）；
  * 计费管道监控 → 数据管道（/ops/pipeline）。
  */
 const BASE_TARGETS: Record<OverviewDrillId, OverviewDrillTarget> = {
   "2.1": { path: TRAFFIC_PATH },
   "2.2": { path: TRAFFIC_PATH },
   "2.4": { path: TRAFFIC_PATH },
-  "3.2": { path: NODES_PATH },
+  "3.2": { path: INFRA_PATH },
   "4.1": { path: TRAFFIC_PATH },
   "6.1": { path: PIPELINE_PATH },
 };

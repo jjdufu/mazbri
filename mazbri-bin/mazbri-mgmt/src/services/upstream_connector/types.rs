@@ -1,6 +1,5 @@
 use super::{
-    Deserialize, HashMap, Serialize, Uuid, decode_workbench_env_from_db, mask_config_credentials,
-    mask_endpoints_secrets, repo,
+    Deserialize, HashMap, Serialize, Uuid, mask_config_credentials, mask_endpoints_secrets, repo,
 };
 
 // ---------- API types ----------
@@ -49,7 +48,7 @@ pub(super) fn draft_to_dto(row: repo::DraftRow) -> DraftDto {
         upstream_url: row.upstream_url,
         config,
         endpoints,
-        workbench_env: decode_workbench_env_from_db(row.workbench_env),
+        workbench_env: row.workbench_env,
         status: row.status,
         source: row.source,
         linked_supplier_id: row.linked_supplier_id,
@@ -279,8 +278,6 @@ pub struct PublishAuth {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishOptions {
-    #[serde(default = "default_true")]
-    pub require_gate: bool,
     /// 绕过门禁强制发布（嵌套 `force: { force_publish, force_reason }`）。
     #[serde(default)]
     pub force: ForceOverride,
@@ -306,7 +303,6 @@ pub(super) fn default_true() -> bool {
 impl Default for PublishOptions {
     fn default() -> Self {
         Self {
-            require_gate: true,
             force: ForceOverride::default(),
             fail_if_route_exists: true,
             probe_connectivity: false,
@@ -355,14 +351,6 @@ pub struct OpenApiImportRequest {
     pub draft_code: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RollbackRequest {
-    pub version_id: Uuid,
-    #[serde(default)]
-    pub reason: Option<String>,
 }
 
 pub(super) fn default_slash() -> String {

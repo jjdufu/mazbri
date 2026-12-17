@@ -1,6 +1,7 @@
+import type { LicenseStatus } from "./authorizations";
 import type { ISODateString, DecimalString, ListPagination } from "./common";
 import type { CreateTenantRequest as GeneratedCreateTenantRequest } from "./generated/tenant";
-import type { ListParams as GeneratedListParams } from "./generated/test_common";
+import type { ListParams as GeneratedListParams } from "./generated/list_params";
 
 type NullableToOptional<T> = {
   [K in keyof T as null extends T[K] ? never : K]: T[K];
@@ -337,28 +338,11 @@ export interface TenantCryptoActions {
   manage_root_package: boolean;
 }
 
-/** 许可证态（与 cert decision_json / LicenseStatus 对齐，camelCase）。 */
-export interface TenantCryptoLicenseStatus {
-  status: string;
-  active: boolean;
-  issuanceAllowed: boolean;
-  decryptionAllowed: boolean;
-  sequence: number | null;
-  keyVersion: string | null;
-  customerId: string | null;
-  installationId: string | null;
-  notBefore: string | null;
-  expiresAt: string | null;
-  graceUntil: string | null;
-  secondsToExpiry: number | null;
-  secondsToGraceEnd: number | null;
-}
-
 /** GET /tenants/{code}/crypto 统一无版本单密钥契约。 */
 export interface TenantCryptoBundle {
   profile: TenantCryptoProfile;
   key: TenantCryptoKey | null;
-  license_status: TenantCryptoLicenseStatus;
+  license_status: LicenseStatus;
   actions: TenantCryptoActions;
 }
 

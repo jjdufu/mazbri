@@ -1,9 +1,8 @@
 use crate::{
     calculator::CalculationResult,
     error::{BillingError, BillingResult},
-    metrics::{BILLING_BALANCE_QUERIES_TOTAL, DeductionRecorder},
+    metrics::BILLING_BALANCE_QUERIES_TOTAL,
     repository::{BillingRepository, PgBillingRepository},
-    types::{AdjustmentDirection, IntoAdjustmentDirection},
 };
 use chrono::{DateTime, Utc};
 use moka::sync::Cache;
@@ -101,21 +100,9 @@ impl BillingService {
     }
     #[must_use]
     pub fn with_pgpool(pool: Arc<PgPool>, config: BillingServiceConfig) -> Self {
-        Self::with_pgpools(Arc::clone(&pool), pool, config)
-    }
-    /// Dual-pool constructor: `read_pool` serves balance precheck; `write_pool` serves charges.
-    #[must_use]
-    pub fn with_pgpools(
-        write_pool: Arc<PgPool>,
-        read_pool: Arc<PgPool>,
-        config: BillingServiceConfig,
-    ) -> Self {
         Self {
-            repo: Arc::new(PgBillingRepository::with_pools(
-                Arc::clone(&write_pool),
-                read_pool,
-            )),
-            pool: Some(write_pool),
+            repo: Arc::new(PgBillingRepository::new(Arc::clone(&pool))),
+            pool: Some(pool),
             config,
             account_id_cache: Cache::builder()
                 .max_capacity(10_000)
@@ -203,45 +190,6 @@ impl BillingService {
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn deduct_balance(&self, tenant_id: Uuid, amount: Decimal) -> BillingResult<Decimal> {
-        if amount < Decimal::ZERO {
-            return Err(BillingError::InvalidAmount(format!(
-                "Deduction amount must be non-negative, got {amount}"
-            )));
-        }
-        let recorder = DeductionRecorder::new(amount);
-        match self
-            .repo
-            .deduct_balance(tenant_id, amount)
-            .await
-            .map_err(|e| match e {
-                mazbri_core::CoreError::Validation(msg) if msg.contains("Insufficient balance") => {
-                    BillingError::InsufficientBalance {
-                        required: amount,
-                        available: Decimal::ZERO,
-                    }
-                }
-                mazbri_core::CoreError::Validation(msg) => BillingError::InvalidAmount(msg),
-                mazbri_core::CoreError::NotFound { .. } => BillingError::AccountNotFound(tenant_id),
-                other => BillingError::from(other),
-            }) {
-            Ok(balance) => {
-                recorder.record_success();
-                Ok(balance)
-            }
-            Err(error @ BillingError::InsufficientBalance { .. }) => {
-                recorder.record_insufficient();
-                Err(error)
-            }
-            Err(error) => {
-                recorder.record_failed();
-                Err(error)
-            }
-        }
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn get_balance(&self, tenant_id: Uuid) -> BillingResult<AccountBalance> {
         let row = match self
             .repo
@@ -304,35 +252,6 @@ impl BillingService {
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn get_bill(
-        &self,
-        tenant_id: Uuid,
-        bill_id: Uuid,
-    ) -> BillingResult<Option<BillInfo>> {
-        self.repo
-            .get_bill(tenant_id, bill_id)
-            .await
-            .map_err(BillingError::from)
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn list_bills(
-        &self,
-        tenant_id: Uuid,
-        page_size: i32,
-        start_time: Option<i64>,
-        end_time: Option<i64>,
-        status: Option<&str>,
-    ) -> BillingResult<Vec<BillInfo>> {
-        self.repo
-            .list_bills(tenant_id, page_size, start_time, end_time, status)
-            .await
-            .map_err(BillingError::from)
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn generate_bill(
         &self,
         tenant_id: Uuid,
@@ -344,56 +263,6 @@ impl BillingService {
             .await
             .map_err(|e| match e {
                 mazbri_core::CoreError::Billing(msg) => BillingError::Conflict(msg),
-                mazbri_core::CoreError::NotFound { .. } => BillingError::AccountNotFound(tenant_id),
-                other => BillingError::from(other),
-            })
-    }
-    /// Standard account adjustment (`allow_overdraft = false`: debit adjustments must keep
-    /// `balance_after >= -credit_limit`).
-    ///
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn create_adjustment(
-        &self,
-        tenant_id: Uuid,
-        amount: Decimal,
-        direction: impl IntoAdjustmentDirection,
-        description: &str,
-    ) -> BillingResult<Uuid> {
-        let direction = direction.into_adjustment_direction()?;
-        self.create_adjustment_with_options(tenant_id, amount, direction, false, description)
-            .await
-    }
-    /// Account adjustment with explicit super-admin reversal overdraft control.
-    ///
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn create_adjustment_with_options(
-        &self,
-        tenant_id: Uuid,
-        amount: Decimal,
-        direction: AdjustmentDirection,
-        allow_overdraft: bool,
-        description: &str,
-    ) -> BillingResult<Uuid> {
-        if amount <= Decimal::ZERO {
-            return Err(BillingError::InvalidAmount(format!(
-                "Adjustment amount must be greater than zero, got {amount}"
-            )));
-        }
-        self.repo
-            .create_adjustment(tenant_id, amount, direction, allow_overdraft, description)
-            .await
-            .map_err(|e| match e {
-                mazbri_core::CoreError::Validation(msg) if msg.contains("Insufficient balance") => {
-                    BillingError::InsufficientBalance {
-                        required: amount,
-                        available: Decimal::ZERO,
-                    }
-                }
-                mazbri_core::CoreError::Validation(msg) => BillingError::InvalidAmount(msg),
                 mazbri_core::CoreError::NotFound { .. } => BillingError::AccountNotFound(tenant_id),
                 other => BillingError::from(other),
             })
@@ -420,6 +289,7 @@ pub struct BillInfo {
 mod tests {
     use super::*;
     use crate::repository::AccountBalanceRow;
+    use crate::types::AdjustmentDirection;
     use async_trait::async_trait;
     use mazbri_core::CoreError;
     use std::str::FromStr;
@@ -616,7 +486,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adjustments_and_sync_record_usage_enforce_invariants() {
+    async fn account_id_cache_and_balance_checks_enforce_invariants() {
         let tenant_id = Uuid::now_v7();
         let repo = Arc::new(MockBillingRepo::new(
             tenant_id,
@@ -641,52 +511,25 @@ mod tests {
         );
         assert!(svc.account_id_cache.get(&missing_tenant).is_none());
 
-        // Negative deduction rejected
+        // Negative estimated cost rejected
         assert!(matches!(
-            svc.deduct_balance(tenant_id, dec("-0.01")).await,
+            svc.check_balance(tenant_id, dec("-0.01")).await,
             Err(BillingError::InvalidAmount(_))
         ));
 
-        // Zero or negative adjustment rejected; invalid direction string rejected
-        assert!(matches!(
-            svc.create_adjustment(tenant_id, Decimal::ZERO, AdjustmentDirection::Credit, "x")
-                .await,
-            Err(BillingError::InvalidAmount(_))
-        ));
-        assert!(matches!(
-            svc.create_adjustment(tenant_id, dec("1"), "INVALID", "x")
-                .await,
-            Err(BillingError::InvalidConfig(_))
-        ));
-
-        // Debit beyond -credit_limit (-2.000000) rejected without super-admin override
-        assert!(matches!(
-            svc.create_adjustment(tenant_id, dec("3.000001"), AdjustmentDirection::Debit, "x")
-                .await,
-            Err(BillingError::InsufficientBalance { .. })
-        ));
-
-        // Super-admin reversal override succeeds
-        svc.create_adjustment_with_options(
-            tenant_id,
-            dec("3.000001"),
-            AdjustmentDirection::Debit,
-            true,
-            "super-admin reversal",
-        )
-        .await
-        .expect("reversal succeeds");
-        assert_eq!(
-            svc.get_balance(tenant_id).await.expect("bal").balance,
-            dec("-2.000001")
+        // Balance check respects available balance (1 + 2 = 3) with 10% min_balance_ratio
+        assert!(
+            svc.check_balance(tenant_id, dec("2.000000"))
+                .await
+                .expect("check")
         );
-
-        // Credit back to positive
-        svc.create_adjustment(tenant_id, dec("5.000001"), "CREDIT", "topup")
-            .await
-            .expect("credit");
+        assert!(
+            !svc.check_balance(tenant_id, dec("2.800000"))
+                .await
+                .expect("check")
+        );
         assert_eq!(
-            svc.get_balance(tenant_id).await.expect("bal").balance,
+            svc.get_balance(tenant_id).await.expect("bal").available,
             dec("3.000000")
         );
     }

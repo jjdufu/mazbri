@@ -80,7 +80,6 @@ import type {
 } from "./types";
 
 export const WORKBENCH_PATH = "/operations/upstream-supply/workbench";
-const LEGACY_LAYOUT_STORAGE_KEY = "mazbri:wb:ide-layout";
 const LAYOUT_STORAGE_KEY = "mazbri:wb:ide-layout:v2";
 export const RUN_HTTP = { showErrorMessage: false as const, timeout: 120_000 };
 
@@ -115,9 +114,6 @@ export function readPersistedIdeLayout(): {
   };
   if (typeof localStorage === "undefined") return defaults;
   try {
-    if (localStorage.getItem(LEGACY_LAYOUT_STORAGE_KEY)) {
-      localStorage.removeItem(LEGACY_LAYOUT_STORAGE_KEY);
-    }
     const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
     if (!raw) return defaults;
     const p = JSON.parse(raw) as Record<string, unknown>;
@@ -777,7 +773,7 @@ export function createWorkbenchInternals(set: WorkbenchSet, get: WorkbenchGet) {
     }
 
     normalizedDraft.name = resolvedDraftName;
-    const envState = normalizeWorkbenchEnvDoc(d.workbench_env ?? []);
+    const envState = normalizeWorkbenchEnvDoc(d.workbench_env);
     const kvBuffers = kvBuffersForEndpoint(firstEp);
     const urlDraft = composeUrlForState(
       normalizedDraft,

@@ -1,8 +1,8 @@
 use crate::config::CBProExtServiceConfig;
 use crate::db::{CbProExtRepository, RestoredRuntimeDecision, RuntimeDecisionFlushItem};
-use crate::observations::now_unix_ms;
 use crate::runtime::{
     RuntimeDecisionState, build_runtime_decision_cache_key, canonical_runtime_decision_key,
+    now_unix_ms,
 };
 use anyhow::Result;
 use mazbri_rpc::{
@@ -253,24 +253,22 @@ impl CbProExtManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ClientsConfig, RuntimeConfig, ServiceEndpoint};
+    use crate::config::RuntimeConfig;
 
     fn test_config() -> CBProExtServiceConfig {
         let server: mazbri_core::ServerConfig =
             serde_json::from_str(r#"{"host":"127.0.0.1","port":9010}"#).expect("server cfg");
+        let platform_database: mazbri_core::DatabaseConfig = serde_json::from_str(
+            r#"{"host":"127.0.0.1","port":5432,"name":"mazbri_platform","username":"u","password":"p"}"#,
+        )
+        .expect("db cfg");
         CBProExtServiceConfig {
             server,
-            platform_database: None,
+            platform_database,
             runtime: RuntimeConfig {
                 decision_ttl_ms: 5_000,
                 max_runtime_entries: 1_000,
                 default_latency_baseline_ms: 120,
-            },
-            clients: ClientsConfig {
-                cbpro: ServiceEndpoint {
-                    url: "127.0.0.1:9001".into(),
-                    timeout_ms: 100,
-                },
             },
             admin: mazbri_admin::AdminConfig::default(),
         }

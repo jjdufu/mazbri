@@ -32,11 +32,10 @@ pub async fn list_anomalies(
     limit: i64,
 ) -> Result<Vec<AnomalyEvent>, sqlx::Error> {
     let limit = limit.clamp(1, 200);
-    // 容量预测写入已删除；仍过滤历史 capacity_forecast 行，避免脏数据出现在总览。
     let rows = sqlx::query(
         "SELECT id, detected_at, kind, severity, entity_type, entity_id, metric, value, baseline, score, detail, status \
          FROM anomaly_events \
-         WHERE kind != 'capacity_forecast' AND detected_at >= $1 AND detected_at < $2 \
+         WHERE detected_at >= $1 AND detected_at < $2 \
          ORDER BY detected_at DESC LIMIT $3",
     )
     .bind(start)

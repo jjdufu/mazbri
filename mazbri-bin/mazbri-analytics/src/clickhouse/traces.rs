@@ -272,8 +272,6 @@ struct SpanDetailRow {
     status_message: String,
     start_ns: i64,
     end_ns: i64,
-    #[allow(dead_code)]
-    duration_ns: i64,
     http_path: String,
     supplier_code: String,
     span_attributes: Vec<(String, String)>,
@@ -554,7 +552,7 @@ pub fn build_detail_bound(trace_id: &str, min_s: i64, max_s: i64) -> BoundCond {
                  status_code, status_message, \
                  toUnixTimestamp64Nano(timestamp) AS start_ns, \
                  toUnixTimestamp64Nano(timestamp_end) AS end_ns, \
-                 duration_ns, http_path, supplier_code, \
+                 http_path, supplier_code, \
                  span_attributes, resource_attributes, events_json, links_json \
              FROM {TRACE_TABLE} \
              WHERE trace_id = ? \
@@ -861,9 +859,6 @@ fn spans_from_rows(rows: Vec<SpanDetailRow>) -> Vec<SpanNode> {
         .collect()
 }
 
-/// 子 span 覆盖父 span 时长的百分比达到该值且自身无子 span 时视为汇总 span
-/// （如 gateway 的 `platform_summary`），不参与关键路径。
-const SUMMARY_COVERAGE_PERCENT: i128 = 95;
 /// 同级存在多个子 span 时，纯本地非错误叶子低于父 span 时长该百分比视为微秒级噪点，不参与关键路径。
 const MIN_LOCAL_LEAF_PERCENT: i128 = 5;
 
@@ -878,13 +873,6 @@ fn is_local_micro_leaf(
         && span.span_kind != "SPAN_KIND_CLIENT"
         && !span.error
         && i128::from(span.duration_ns) * 100 < i128::from(parent_ns) * MIN_LOCAL_LEAF_PERCENT
-}
-
-fn is_overflowing_same_service_tail(parent: &SpanNode, child: &SpanNode) -> bool {
-    child.span_name == "post_response"
-        || (child.service_name == parent.service_name
-            && child.span_kind != "SPAN_KIND_CLIENT"
-            && child.end_ns > parent.end_ns.saturating_add(CONTAINMENT_SLACK_NS))
 }
 
 /// 关键路径：自 `idx` 起，从结束时刻向前回溯，每次取在游标之前结束最晚的子 span
@@ -905,22 +893,7 @@ fn critical_path(
     let candidates: Vec<usize> = list
         .iter()
         .copied()
-        .filter(|&i| {
-            let s = &spans[i];
-            if is_overflowing_same_service_tail(parent, s) {
-                return false;
-            }
-            let cc = child_count(i);
-            if is_local_micro_leaf(s, cc, parent_ns, list.len()) {
-                return false;
-            }
-            let covered = i128::from(s.duration_ns) * 100;
-            list.len() == 1
-                || cc > 0
-                || s.span_kind == "SPAN_KIND_CLIENT"
-                || s.error
-                || covered < i128::from(parent_ns) * SUMMARY_COVERAGE_PERCENT
-        })
+        .filter(|&i| !is_local_micro_leaf(&spans[i], child_count(i), parent_ns, list.len()))
         .collect();
     let mut cursor = candidates
         .iter()
@@ -975,118 +948,6 @@ fn critical_path(
             }
         }
         cursor = spans[pick].start_ns;
-    }
-}
-
-/// 历史平铺阶段 Span 时间包含容差（25 µs，容忍 `Instant` 与 `SystemTime` 换算抖动）。
-const CONTAINMENT_SLACK_NS: i64 = 25_000;
-
-fn stage_container_rank(span_name: &str) -> Option<u8> {
-    match span_name {
-        "request_prepare" | "upstream" => Some(1),
-        "auth"
-        | "ratelimit"
-        | "ratelimit_inner"
-        | "check_channel_rate_limit"
-        | "transport"
-        | "balance_check"
-        | "idempotency"
-        | "response_cache"
-        | "route_match"
-        | "billing.enqueue" => Some(2),
-        "product_detail_lookup" | "upstream.attempt" => Some(3),
-        _ => None,
-    }
-}
-
-fn is_leaf_dependency_span(s: &SpanNode) -> bool {
-    (s.span_kind == "SPAN_KIND_CLIENT" && s.span_name != "upstream.attempt")
-        || s.span_name.starts_with("redis.")
-        || s.span_name.starts_with("db.")
-        || s.span_name.starts_with("cache.")
-}
-
-fn can_nest_inside(container_name: &str, inner: &SpanNode) -> bool {
-    let inner_name = inner.span_name.as_str();
-    if container_name == inner_name {
-        return false;
-    }
-    match container_name {
-        "request_prepare" => {
-            matches!(
-                inner_name,
-                "transport"
-                    | "ratelimit_inner"
-                    | "balance_check"
-                    | "product_detail_lookup"
-                    | "idempotency"
-            ) || is_leaf_dependency_span(inner)
-        }
-        "upstream" => {
-            matches!(inner_name, "response_cache" | "upstream.attempt")
-                || is_leaf_dependency_span(inner)
-        }
-        "balance_check" => inner_name == "product_detail_lookup" || is_leaf_dependency_span(inner),
-        "auth"
-        | "ratelimit"
-        | "ratelimit_inner"
-        | "transport"
-        | "product_detail_lookup"
-        | "idempotency"
-        | "response_cache"
-        | "route_match"
-        | "billing.enqueue" => is_leaf_dependency_span(inner),
-        _ => false,
-    }
-}
-
-fn normalize_legacy_flat_siblings(spans: &mut [SpanNode]) {
-    let orig_parents: Vec<Option<String>> =
-        spans.iter().map(|s| s.parent_span_id.clone()).collect();
-    let mut reparented: Vec<Option<String>> = vec![None; spans.len()];
-
-    for s_idx in 0..spans.len() {
-        if orig_parents[s_idx].is_none() {
-            continue;
-        }
-        let inner = &spans[s_idx];
-        let inner_rank = stage_container_rank(&inner.span_name).unwrap_or(u8::MAX);
-        let best = (0..spans.len())
-            .filter_map(|c_idx| {
-                if c_idx == s_idx || orig_parents[c_idx] != orig_parents[s_idx] {
-                    return None;
-                }
-                let container = &spans[c_idx];
-                if container.service_name != inner.service_name {
-                    return None;
-                }
-                let c_rank = stage_container_rank(&container.span_name)?;
-                if !can_nest_inside(&container.span_name, inner) {
-                    return None;
-                }
-                let within_window = inner.start_ns
-                    >= container.start_ns.saturating_sub(CONTAINMENT_SLACK_NS)
-                    && inner.end_ns <= container.end_ns.saturating_add(CONTAINMENT_SLACK_NS);
-                let strictly_outer =
-                    container.duration_ns > inner.duration_ns || c_rank < inner_rank;
-                (within_window && strictly_outer).then_some((c_idx, c_rank))
-            })
-            .max_by_key(|&(c_idx, c_rank)| {
-                (
-                    c_rank,
-                    std::cmp::Reverse(spans[c_idx].duration_ns),
-                    std::cmp::Reverse(spans[c_idx].start_ns),
-                )
-            });
-        if let Some((best_idx, _)) = best {
-            reparented[s_idx] = Some(spans[best_idx].span_id.clone());
-        }
-    }
-
-    for (span, next_parent) in spans.iter_mut().zip(reparented) {
-        if let Some(p) = next_parent {
-            span.parent_span_id = Some(p);
-        }
     }
 }
 
@@ -1153,13 +1014,13 @@ fn compute_self_and_transit(
     (self_ns, transit_req, transit_resp)
 }
 
-fn attr_ns_from_value(val: &Value, scale_ns: f64) -> Option<i64> {
+fn attr_us_to_ns(val: &Value) -> Option<i64> {
     let num = match val {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.parse::<f64>().ok(),
         _ => None,
     }?;
-    f64_to_i64(num * scale_ns).filter(|&ns| ns > 0)
+    f64_to_i64(num * 1_000.0).filter(|&ns| ns > 0)
 }
 
 /// 计算整条链路的纯上游网络耗时与平台开销。
@@ -1185,40 +1046,11 @@ pub fn compute_wire_and_overhead(
         })
         .collect();
 
-    let mut legacy_client_intervals: Vec<(i64, i64)> = spans
-        .iter()
-        .filter(|s| {
-            s.service_name == "mazbri-bypass"
-                && s.span_kind == "SPAN_KIND_CLIENT"
-                && !s.span_name.starts_with("redis.")
-                && !s.span_name.starts_with("db.")
-                && !s.span_name.starts_with("cache.")
-        })
-        .filter_map(|s| {
-            let st = s.start_ns.clamp(start_ns, end_ns);
-            let ed = s.end_ns.clamp(start_ns, end_ns);
-            (ed > st).then_some((st, ed))
-        })
-        .collect();
-
-    let raw_wire = if !wire_intervals.is_empty() {
-        Some(merged_interval_len(&mut wire_intervals))
-    } else if !legacy_client_intervals.is_empty() {
-        Some(merged_interval_len(&mut legacy_client_intervals))
-    } else {
+    let raw_wire = if wire_intervals.is_empty() {
         let attempt_wire_sum: i64 = spans
             .iter()
             .filter(|s| s.span_name == "upstream.attempt")
-            .filter_map(|s| {
-                s.attributes
-                    .get("upstream_wire_us")
-                    .and_then(|v| attr_ns_from_value(v, 1_000.0))
-                    .or_else(|| {
-                        s.attributes
-                            .get("upstream_wire_ms")
-                            .and_then(|v| attr_ns_from_value(v, 1_000_000.0))
-                    })
-            })
+            .filter_map(|s| s.attributes.get("upstream_wire_us").and_then(attr_us_to_ns))
             .sum();
         if attempt_wire_sum > 0 {
             Some(attempt_wire_sum)
@@ -1226,17 +1058,10 @@ pub fn compute_wire_and_overhead(
             spans
                 .iter()
                 .filter(|s| s.span_name == "request" || s.span_name == "upstream")
-                .find_map(|s| {
-                    s.attributes
-                        .get("upstream_wire_us")
-                        .and_then(|v| attr_ns_from_value(v, 1_000.0))
-                        .or_else(|| {
-                            s.attributes
-                                .get("upstream_wire_ms")
-                                .and_then(|v| attr_ns_from_value(v, 1_000_000.0))
-                        })
-                })
+                .find_map(|s| s.attributes.get("upstream_wire_us").and_then(attr_us_to_ns))
         }
+    } else {
+        Some(merged_interval_len(&mut wire_intervals))
     };
 
     let wire_ns = raw_wire.map(|w| w.clamp(0, total_ns));
@@ -1257,12 +1082,6 @@ struct DerivedSpanMetrics {
 /// 返回关键路径 span id。
 #[must_use]
 pub fn build_tree(spans: Vec<SpanNode>) -> (Vec<SpanNode>, Vec<String>) {
-    let mut spans: Vec<SpanNode> = spans
-        .into_iter()
-        .filter(|s| s.span_name != "platform_summary")
-        .collect();
-    normalize_legacy_flat_siblings(&mut spans);
-
     let ids: HashSet<String> = spans.iter().map(|s| s.span_id.clone()).collect();
     let mut children: HashMap<String, Vec<usize>> = HashMap::new();
     let mut roots = Vec::new();
@@ -1745,18 +1564,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_flat_siblings_nest_and_compute_self_and_transit() {
+    fn nested_spans_compute_self_transit_and_wire_overhead() {
         let mut root = span("POST /api/v1/proxy", None, 0, 87_780_000);
         root.service_name = "mazbri-gateway".to_string();
         root.span_kind = "SPAN_KIND_SERVER".to_string();
-
-        let mut summary = span(
-            "platform_summary",
-            Some("POST /api/v1/proxy"),
-            0,
-            87_780_000,
-        );
-        summary.service_name = "mazbri-gateway".to_string();
 
         let mut prep = span(
             "request_prepare",
@@ -1766,15 +1577,10 @@ mod tests {
         );
         prep.service_name = "mazbri-gateway".to_string();
 
-        let mut transport = span("transport", Some("POST /api/v1/proxy"), 520_000, 900_000);
+        let mut transport = span("transport", Some("request_prepare"), 520_000, 900_000);
         transport.service_name = "mazbri-gateway".to_string();
 
-        let mut redis_nonce = span(
-            "redis.set_nx_ex",
-            Some("POST /api/v1/proxy"),
-            600_000,
-            820_000,
-        );
+        let mut redis_nonce = span("redis.set_nx_ex", Some("transport"), 600_000, 820_000);
         redis_nonce.service_name = "mazbri-gateway".to_string();
         redis_nonce.span_kind = "SPAN_KIND_CLIENT".to_string();
 
@@ -1786,12 +1592,7 @@ mod tests {
         );
         upstream.service_name = "mazbri-gateway".to_string();
 
-        let mut attempt = span(
-            "upstream.attempt",
-            Some("POST /api/v1/proxy"),
-            2_000_000,
-            86_020_000,
-        );
+        let mut attempt = span("upstream.attempt", Some("upstream"), 2_000_000, 86_020_000);
         attempt.service_name = "mazbri-gateway".to_string();
         attempt.span_kind = "SPAN_KIND_CLIENT".to_string();
 
@@ -1815,7 +1616,6 @@ mod tests {
 
         let (ordered, _) = build_tree(vec![
             root,
-            summary,
             prep,
             transport,
             redis_nonce,
@@ -1824,7 +1624,6 @@ mod tests {
             bypass,
             wire,
         ]);
-        assert!(ordered.iter().all(|s| s.span_name != "platform_summary"));
 
         let tree_depths: Vec<(&str, usize)> = ordered
             .iter()
@@ -1855,6 +1654,26 @@ mod tests {
         let (wire_ns, overhead_ns) = compute_wire_and_overhead(0, 87_780_000, &ordered);
         assert_eq!(wire_ns, Some(81_850_000));
         assert_eq!(overhead_ns, Some(5_930_000));
+    }
+
+    #[test]
+    fn compute_wire_and_overhead_uses_us_attribute_and_ignores_legacy_ms() {
+        let mut attr_attempt = span("upstream.attempt", None, 0, 10_000_000);
+        attr_attempt
+            .attributes
+            .insert("upstream_wire_us".into(), json!(4_200));
+        assert_eq!(
+            compute_wire_and_overhead(0, 10_000_000, &[attr_attempt]),
+            (Some(4_200_000), Some(5_800_000))
+        );
+        let mut legacy_ms = span("upstream.attempt", None, 0, 10_000_000);
+        legacy_ms
+            .attributes
+            .insert("upstream_wire_ms".into(), json!(4));
+        assert_eq!(
+            compute_wire_and_overhead(0, 10_000_000, &[legacy_ms]),
+            (None, None)
+        );
     }
 
     #[test]
@@ -1901,19 +1720,17 @@ mod tests {
     }
 
     #[test]
-    fn critical_path_skips_summary_and_enters_contained_call() {
+    fn critical_path_enters_contained_call() {
         let mut attempt = span("upstream.attempt", Some("root"), 84, 199);
         attempt.span_kind = "SPAN_KIND_CLIENT".to_string();
         let spans = vec![
             span("root", None, 0, 222),
-            span("platform_summary", Some("root"), 0, 222),
             span("auth", Some("root"), 0, 11),
             span("balance_check", Some("root"), 12, 23),
             span("upstream", Some("root"), 24, 200),
             attempt,
             span("bypass", Some("upstream.attempt"), 90, 199),
             span("billing.enqueue", Some("root"), 200, 222),
-            span("post_response", Some("root"), 222, 225),
         ];
         let (_, path) = build_tree(spans);
         assert_eq!(
@@ -1929,8 +1746,7 @@ mod tests {
     }
 
     #[test]
-    fn critical_path_filters_micro_leaves_empty_containers_and_legacy_post_response_while_keeping_errors()
-     {
+    fn critical_path_filters_micro_leaves_and_empty_containers_while_keeping_errors() {
         let mut main_call = span("upstream.attempt", Some("root"), 5_000, 95_000);
         main_call.span_kind = "SPAN_KIND_CLIENT".to_string();
         let mut bypass = span(
@@ -1942,10 +1758,6 @@ mod tests {
         bypass.service_name = "mazbri-bypass".to_string();
         let mut err_leaf = span("err_leaf", Some("root"), 96_000, 96_500);
         err_leaf.error = true;
-        // Legacy overlapping post_response extending beyond root end
-        let post_resp = span("post_response", Some("root"), 98_000, 130_000);
-        // 95%+ summary span
-        let summary_leaf = span("summary_leaf", Some("root"), 0, 99_500);
         // Micro container whose only children are micro leaves (<5% of root)
         let micro_container = span("micro_container", Some("root"), 100, 2_000);
         let micro_child_1 = span("micro_child_1", Some("micro_container"), 150, 180);
@@ -1955,7 +1767,6 @@ mod tests {
 
         let spans = vec![
             span("root", None, 0, 100_000),
-            summary_leaf,
             micro_container,
             micro_child_1,
             micro_child_2,
@@ -1963,7 +1774,6 @@ mod tests {
             main_call,
             bypass,
             err_leaf,
-            post_resp,
         ];
         let (_, path) = build_tree(spans);
         assert_eq!(
@@ -2064,7 +1874,6 @@ mod tests {
             status_message: "boom".into(),
             start_ns: 1_000,
             end_ns: 3_000,
-            duration_ns: 2_000,
             http_path: "/api/v1/test".into(),
             supplier_code: "upupt-rest".into(),
             span_attributes: vec![],
@@ -2240,6 +2049,7 @@ mod tests {
         let detail = build_detail_bound("abcd", 95, 105);
         assert!(detail.sql.contains("FROM otel_traces"));
         assert!(detail.sql.contains("http_path, supplier_code"));
+        assert!(!detail.sql.contains("duration_ns"));
         let linked = build_linked_from_bound("abcd", 100);
         assert!(linked.sql.contains("has(linked_trace_ids, ?)"));
         let upstream = build_upstream_edges_bound(1, 2);

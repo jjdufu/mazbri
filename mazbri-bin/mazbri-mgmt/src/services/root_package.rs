@@ -4,7 +4,6 @@ use mazbri_core::crypto::supplier_secrets::{
     RootMaterialKeyring, clear_root_material_keyring, install_root_material_keyring,
 };
 use mazbri_core::crypto::tenant_key::{RootProtectionKeyring, RootProtectionMaterialBundle};
-use mazbri_core::{CertServiceConfig, get_cert_service_token};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, LazyLock};
@@ -159,26 +158,6 @@ pub async fn refresh_root_material_keyring(
     Ok(install_root_material_keyring(keyring))
 }
 
-fn resolve_cert_token() -> Result<String, ApiError> {
-    get_cert_service_token()
-        .map_err(|e| ApiError::internal(format!("Cert service token unavailable: {e}")))
-}
-
-/// 按需懒加载并装载可用于新凭据/私钥加密写入的 `RootMaterialKeyring`。
-///
-/// 若当前尚未导入商业许可证或许可证处于禁止新签发状态（宽限期满/吊销），直接返回 `403 LICENSE_ISSUANCE_NOT_ALLOWED`。
-///
-/// # Errors
-///
-/// 许可证禁止写入或根密钥环拉取失败时返回错误。
-pub async fn ensure_root_material_keyring_for_write(
-    client: &reqwest::Client,
-    cert_cfg: &CertServiceConfig,
-) -> Result<Arc<RootMaterialKeyring>, ApiError> {
-    let token = resolve_cert_token()?;
-    ensure_root_material_keyring_for_write_raw(client, &cert_cfg.url, &token).await
-}
-
 /// 按显式 `(base_url, token)` 懒加载写入态 `RootMaterialKeyring`。
 ///
 /// # Errors
@@ -197,19 +176,6 @@ pub async fn ensure_root_material_keyring_for_write_raw(
     let keyring = RootMaterialKeyring::from_protection_keyring(&protection)
         .map_err(|e| ApiError::internal(format!("Invalid root material keyring: {e}")))?;
     Ok(install_root_material_keyring(keyring))
-}
-
-/// 按需懒加载并装载可用于历史凭据/租户密钥解密读取的 `RootMaterialKeyring`（支持许可证宽限期解密）。
-///
-/// # Errors
-///
-/// 根密钥环拉取或构造失败时返回错误。
-pub async fn ensure_root_material_keyring_for_read(
-    client: &reqwest::Client,
-    cert_cfg: &CertServiceConfig,
-) -> Result<Arc<RootMaterialKeyring>, ApiError> {
-    let token = resolve_cert_token()?;
-    ensure_root_material_keyring_for_read_raw(client, &cert_cfg.url, &token).await
 }
 
 /// 按显式 `(base_url, token)` 懒加载读取态 `RootMaterialKeyring`。

@@ -10,9 +10,10 @@ use std::path::PathBuf;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use mazbri_core::crypto::transport::{
-    EnvelopeDirection, EnvelopeHeaderRef, SealEnvelopeParams, TransportCipher, TransportEnvelope,
-    canonical_envelope_aad, canonical_signature_payload, derive_transport_enc_key,
-    derive_transport_mac_key, iv_len_for, open_envelope, seal_envelope_deterministic, sign_payload,
+    EnvelopeDirection, EnvelopeHeaderRef, OpenEnvelopeWithKeysParams, SealEnvelopeWithKeysParams,
+    TransportCipher, TransportEnvelope, TransportKeyMaterial, canonical_envelope_aad,
+    canonical_signature_payload, derive_transport_enc_key, derive_transport_mac_key, iv_len_for,
+    open_envelope_with_keys, seal_envelope_with_keys_deterministic, sign_payload,
 };
 use mazbri_crypto::id::{AlgorithmId, AlgorithmKind};
 use mazbri_crypto::profile::{TenantTransportProfile, TransportMode};
@@ -151,6 +152,52 @@ fn profile_for(
     profile
 }
 
+fn verify_transport_roundtrip(
+    name: &str,
+    profile: &TenantTransportProfile,
+    registry: &AlgorithmRegistry,
+    material: &TransportKeyMaterial,
+    envelope: &TransportEnvelope,
+    plaintext: &str,
+) {
+    let data_alg = profile.data_alg.unwrap();
+    let mac_alg = profile.mac_alg;
+    let opened = open_envelope_with_keys(OpenEnvelopeWithKeysParams {
+        profile,
+        data_alg,
+        mac_alg,
+        registry,
+        enc_key: material
+            .enc_key(EnvelopeDirection::ClientToGateway, data_alg)
+            .unwrap(),
+        mac_key: mac_alg.map(|_| material.mac_key(EnvelopeDirection::ClientToGateway)),
+        direction: EnvelopeDirection::ClientToGateway,
+        tenant_id: TENANT_ID,
+        http_path: HTTP_PATH,
+        envelope,
+    })
+    .unwrap();
+    assert_eq!(opened, plaintext.as_bytes(), "{name}: open_envelope");
+    assert!(
+        open_envelope_with_keys(OpenEnvelopeWithKeysParams {
+            profile,
+            data_alg,
+            mac_alg,
+            registry,
+            enc_key: material
+                .enc_key(EnvelopeDirection::GatewayToClient, data_alg)
+                .unwrap(),
+            mac_key: mac_alg.map(|_| material.mac_key(EnvelopeDirection::GatewayToClient)),
+            direction: EnvelopeDirection::GatewayToClient,
+            tenant_id: TENANT_ID,
+            http_path: HTTP_PATH,
+            envelope,
+        })
+        .is_err(),
+        "{name}: reflection must fail"
+    );
+}
+
 fn build_transport_vector(
     registry: &AlgorithmRegistry,
     seed: u8,
@@ -163,17 +210,21 @@ fn build_transport_vector(
 
     let secret = tenant_secret();
     let direction = EnvelopeDirection::ClientToGateway;
+    let material = TransportKeyMaterial::derive(&secret, TENANT_ID).unwrap();
     let enc_key = derive_transport_enc_key(&secret, TENANT_ID, direction, data_alg).unwrap();
     let mac_key = mac_alg.map(|_| derive_transport_mac_key(&secret, TENANT_ID, direction).unwrap());
     let iv = fixed_iv(iv_len_for(data_alg).unwrap());
     let nonce = fixed_nonce(seed);
     let plaintext = plaintext_request();
 
-    let envelope = seal_envelope_deterministic(
-        SealEnvelopeParams {
+    let envelope = seal_envelope_with_keys_deterministic(
+        SealEnvelopeWithKeysParams {
             profile: &profile,
+            data_alg,
+            mac_alg,
             registry,
-            master_key: &secret,
+            enc_key: material.enc_key(direction, data_alg).unwrap(),
+            mac_key: mac_alg.map(|_| material.mac_key(direction)),
             direction,
             tenant_id: TENANT_ID,
             http_path: HTTP_PATH,
@@ -198,30 +249,7 @@ fn build_transport_vector(
     let canonical =
         mac_alg.map(|_| canonical_signature_payload(&envelope, direction, TENANT_ID, HTTP_PATH));
 
-    let opened = open_envelope(
-        &profile,
-        registry,
-        &secret,
-        EnvelopeDirection::ClientToGateway,
-        TENANT_ID,
-        HTTP_PATH,
-        &envelope,
-    )
-    .unwrap();
-    assert_eq!(opened, plaintext.as_bytes(), "{name}: open_envelope");
-    assert!(
-        open_envelope(
-            &profile,
-            registry,
-            &secret,
-            EnvelopeDirection::GatewayToClient,
-            TENANT_ID,
-            HTTP_PATH,
-            &envelope,
-        )
-        .is_err(),
-        "{name}: reflection must fail"
-    );
+    verify_transport_roundtrip(name, &profile, registry, &material, &envelope, &plaintext);
 
     let aad = if data_alg.kind() == AlgorithmKind::Aead {
         Value::from(aad_string)

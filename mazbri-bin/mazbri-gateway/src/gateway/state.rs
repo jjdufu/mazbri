@@ -1,7 +1,6 @@
 pub use super::validation::GatewayRequest;
 use crate::cbpro_client::CBProClient;
 use crate::cbpro_ext_client::CBProExtClient;
-use crate::circuit_breaker::CircuitBreaker;
 use crate::config::ChannelRateLimitConfig;
 use crate::config::ServiceEndpoint;
 use crate::crypto::TenantCryptoState;
@@ -9,6 +8,7 @@ use crate::http2_upstream_client::UpstreamHttp2ClientPool;
 use crate::ratelimit::{BandwidthPrepaid, ChannelRateLimitEngine, LocalRateLimitEngine};
 use crate::route_source::GatewayRouteEngine;
 use crate::tarpc_client::TarpcClientPool;
+use mazbri_core::CircuitBreaker;
 use mazbri_product::ProductService;
 use mazbri_rpc::{ObservationRequest, RuntimeDecision};
 use sqlx::PgPool;

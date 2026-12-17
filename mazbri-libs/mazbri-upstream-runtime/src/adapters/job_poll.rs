@@ -246,9 +246,9 @@ async fn invoke_query(
 mod tests {
     use super::*;
     use crate::auth::AppliedAuth;
-    use crate::ssrf::SsrfChecker;
     use crate::types::{ExecuteMode, ExecuteOptions, InvokeInput};
     use mazbri_core::channel_egress::{ADAPTER_JOB_POLL, ChannelEgressSpec, JobPollSpec};
+    use mazbri_core::net::ssrf::SsrfChecker;
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

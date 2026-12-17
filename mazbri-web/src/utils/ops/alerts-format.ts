@@ -1,35 +1,6 @@
-import type { AlertRule, AlertSeverity, AlertStatus } from "@/types/api/alerts";
+import type { AlertRule } from "@/types/api/alerts";
 import { formatIntervalHuman } from "@/utils/format";
 import { formatWallClock } from "@/utils/ops/call-filters";
-
-/** Element Plus tag type 映射：告警严重级别。 */
-export function alertSeverityTag(
-  severity: AlertSeverity | string,
-): "danger" | "warning" | "info" {
-  if (severity === "critical") return "danger";
-  if (severity === "warning") return "warning";
-  return "info";
-}
-
-/** Element Plus tag type 映射：事件状态。 */
-export function alertStatusTag(
-  status: AlertStatus | string,
-): "danger" | "success" | "info" {
-  if (status === "firing") return "danger";
-  if (status === "resolved") return "success";
-  return "info";
-}
-
-/** 时间线节点颜色：已恢复优先，否则按严重级别。 */
-export function alertTimelineType(
-  status: AlertStatus | string,
-  severity: AlertSeverity | string,
-): "success" | "danger" | "warning" | "info" {
-  if (status === "resolved") return "success";
-  if (severity === "critical") return "danger";
-  if (severity === "warning") return "warning";
-  return "info";
-}
 
 /**
  * 把 ISO8601 / epoch 秒·毫秒·微秒·纳秒规范成 Asia/Shanghai 墙钟短格式。

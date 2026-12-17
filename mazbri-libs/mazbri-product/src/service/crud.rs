@@ -192,25 +192,6 @@ impl ProductService {
             Ok(None)
         }
     }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn list_products(&self) -> Result<Vec<Product>> {
-        let rows = sqlx::query(
-            r"
-            SELECT id, product_id, name, description,
-                   timeout_secs, enabled, cb_pro_enabled,
-                   cb_failure_threshold, cb_success_threshold, cb_cooldown_secs,
-                   created_at, updated_at
-            FROM products
-            ORDER BY created_at DESC
-            ",
-        )
-        .fetch_all(&self.db)
-        .await?;
-        let products = rows.iter().map(product_from_row).collect();
-        Ok(products)
-    }
     /// List products with free-text `search` and optional extra AND filters.
     ///
     /// `apply_extra` is called for both COUNT and SELECT builders (trusted

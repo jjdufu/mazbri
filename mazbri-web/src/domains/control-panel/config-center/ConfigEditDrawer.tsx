@@ -51,9 +51,7 @@ export function ConfigEditDrawer({
   onSuccess,
 }: ConfigEditDrawerProps) {
   const { t } = useT();
-  const currentUsername = useAuthStore(
-    (s) => s.info.username || s.info.userName || "admin",
-  );
+  const currentUsername = useAuthStore((s) => s.info.username || "admin");
   const isEdit = config !== null;
 
   const [canonicalServices, setCanonicalServices] = useState<string[]>([]);

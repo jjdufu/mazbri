@@ -40,13 +40,10 @@ export interface CallMonitorItem {
   tenant_id: string;
   tenant_name: string;
   supplier: string;
-  supplier_name?: string;
   channel_id?: string;
   channel_code?: string;
   channel_name: string;
-  response_time: string | number | null;
   client_ip?: string;
-  request_ip: string;
   duration_us: number;
   upstream_service_time_us: number;
   dependency_wait_us?: number;

@@ -12,10 +12,10 @@ use crate::auth_digest::DigestAttempt;
 use crate::http_call::HttpCall;
 
 use crate::funcs::{basic_b64, url_encode};
-use crate::ssrf::{SsrfChecker, extract_ssrf_error};
 use crate::token_cache::{CachedToken, TokenCache};
 use crate::types::{ExecuteError, WireClock};
 use mazbri_core::json_path::extract_by_path;
+use mazbri_core::net::ssrf::{SsrfChecker, extract_ssrf_error};
 
 pub struct AppliedAuth {
     pub headers: HashMap<String, String>,
@@ -667,7 +667,7 @@ mod tests {
     ) -> TokenFetch {
         TokenFetch {
             client,
-            ssrf: crate::ssrf::SsrfChecker::with_allow_private_and_loopback(true, true),
+            ssrf: mazbri_core::net::ssrf::SsrfChecker::with_allow_private_and_loopback(true, true),
             auth,
             token_url,
             credentials,
@@ -781,8 +781,8 @@ mod tests {
     #[tokio::test]
     async fn gated_eviction_then_refetch() {
         use super::{AuthApply, apply_auth};
-        use crate::ssrf::SsrfChecker;
         use crate::token_cache::{StaleEvict, TokenCache};
+        use mazbri_core::net::ssrf::SsrfChecker;
         use mazbri_core::{ADAPTER_HTTP_JSON, AUTH_OAUTH_CC_FORM, ChannelEgressSpec};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};

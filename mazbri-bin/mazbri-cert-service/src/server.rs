@@ -1,5 +1,5 @@
 use crate::auth::AuthState;
-use crate::base_authorization::BaseAuthorizationState;
+use crate::base_authorization_service::BaseAuthorizationState;
 use crate::config_center::ConfigRepository;
 use crate::db::{CertificateRepository, RevocationCache};
 use crate::handlers::{
@@ -57,9 +57,10 @@ impl AppState {
             return Ok(Some(bundle));
         }
         let cert_config = self.base_authorization.require_cert_config().await?;
-        let storage_password =
-            zeroize::Zeroizing::new(crate::root_package::read_storage_password(&cert_config)?);
-        let bundle = crate::root_package::load_active_material_bundle(
+        let storage_password = zeroize::Zeroizing::new(
+            crate::root_package_service::read_storage_password(&cert_config)?,
+        );
+        let bundle = crate::root_package_service::load_active_material_bundle(
             self.repo.get_pool(),
             &storage_password,
         )
@@ -84,9 +85,10 @@ impl AppState {
             return Ok(Some(bundle));
         }
         let cert_config = self.base_authorization.require_cert_config().await?;
-        let storage_password =
-            zeroize::Zeroizing::new(crate::root_package::read_storage_password(&cert_config)?);
-        let bundle = crate::root_package::load_active_material_bundle_for_decryption(
+        let storage_password = zeroize::Zeroizing::new(
+            crate::root_package_service::read_storage_password(&cert_config)?,
+        );
+        let bundle = crate::root_package_service::load_active_material_bundle_for_decryption(
             self.repo.get_pool(),
             &storage_password,
         )
@@ -107,9 +109,10 @@ impl AppState {
         issuance_allowed: bool,
     ) -> Result<RootProtectionKeyring, crate::error::CertError> {
         let cert_config = self.base_authorization.require_cert_config().await?;
-        let storage_password =
-            zeroize::Zeroizing::new(crate::root_package::read_storage_password(&cert_config)?);
-        crate::root_package::load_material_keyring(
+        let storage_password = zeroize::Zeroizing::new(
+            crate::root_package_service::read_storage_password(&cert_config)?,
+        );
+        crate::root_package_service::load_material_keyring(
             self.repo.get_pool(),
             &storage_password,
             issuance_allowed,
@@ -332,30 +335,39 @@ fn config_routes(state: &AppState) -> Router<AppState> {
     let config_write_routes = Router::new()
         .route(
             "/configs/batch/upsert",
-            post(handlers::config::batch_upsert_configs),
+            post(handlers::config::write::batch_upsert_configs),
         )
-        .route("/configs/{service}", put(handlers::config::upsert_config))
         .route(
             "/configs/{service}",
-            delete(handlers::config::delete_config),
+            put(handlers::config::write::upsert_config),
+        )
+        .route(
+            "/configs/{service}",
+            delete(handlers::config::write::delete_config),
         )
         .route(
             "/configs/{service}/rollback",
-            post(handlers::config::rollback_config),
+            post(handlers::config::rollback::rollback_config),
         )
         .route_layer(license_write_layer);
     Router::new()
-        .route("/configs/{service}", get(handlers::config::get_config))
+        .route(
+            "/configs/{service}",
+            get(handlers::config::read::get_config),
+        )
         .route(
             "/configs/{service}/history",
-            get(handlers::config::get_config_history),
+            get(handlers::config::history::get_config_history),
         )
         .route(
             "/configs/{service}/history/{version}",
-            get(handlers::config::get_config_history_version),
+            get(handlers::config::history::get_config_history_version),
         )
-        .route("/configs", get(handlers::config::list_configs))
-        .route("/configs/search", get(handlers::config::search_configs))
+        .route("/configs", get(handlers::config::read::list_configs))
+        .route(
+            "/configs/search",
+            get(handlers::config::metadata::search_configs),
+        )
         .merge(config_write_routes)
         .with_state(config_state)
         .route_layer(auth_layer)

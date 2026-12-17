@@ -8,11 +8,12 @@ use crate::services::upstream_connector::{
     guard_channel_origin_pinning, guard_privileged_tls_mutation,
     reject_client_enc_in_channel_config,
 };
+use mazbri_core::net::ssrf::SsrfChecker;
+use mazbri_core::{RootMaterialKeyring, SECRET_OWNER_KIND_CHANNEL, UpstreamTlsSpec};
 use mazbri_core::{
     mask_channel_config_secrets, merge_channel_config_secrets, upsert_egress_in_channel_config,
     validate_channel_config_if_egress,
 };
-use mazbri_upstream_runtime::SsrfChecker;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 const MAX_PAGE_SIZE: u32 = 100;
@@ -510,8 +511,10 @@ impl EmergencySwitchRequest {
 async fn validate_and_encrypt_channel_config_if_egress(
     ssrf_checker: &SsrfChecker,
     raw: &serde_json::Value,
+    keyring: Option<&RootMaterialKeyring>,
+    channel_id: uuid::Uuid,
 ) -> Result<serde_json::Value, ApiError> {
-    if let Some(spec) =
+    if let Some(mut spec) =
         validate_channel_config_if_egress(raw).map_err(|e| ApiError::validation(e.to_string()))?
     {
         if !spec.base_url.trim().is_empty() {
@@ -530,9 +533,21 @@ async fn validate_and_encrypt_channel_config_if_egress(
                 .await
                 .map_err(|e| ApiError::validation(format!("SSRF_BLOCKED token_url: {e}")))?;
         }
-        let encrypted = spec
-            .encrypt_secrets_for_storage()
-            .map_err(|e| ApiError::internal(format!("加密通道 TLS 私钥失败: {e}")))?;
+        spec.tls = spec.tls.take().and_then(UpstreamTlsSpec::normalized);
+        let encrypted = if spec
+            .tls
+            .as_ref()
+            .and_then(|t| t.client_key.as_deref())
+            .is_some_and(|k| !k.trim().is_empty())
+        {
+            let kr = keyring.ok_or_else(|| {
+                ApiError::internal("根密钥环未就绪，无法加密通道 TLS 私钥".to_string())
+            })?;
+            spec.encrypt_secrets_for_storage(kr, SECRET_OWNER_KIND_CHANNEL, &channel_id.to_string())
+                .map_err(|e| ApiError::internal(format!("加密通道 TLS 私钥失败: {e}")))?
+        } else {
+            spec
+        };
         upsert_egress_in_channel_config(raw, &encrypted)
             .map_err(|e| ApiError::validation(e.to_string()))
     } else {
@@ -593,27 +608,47 @@ pub async fn list_channels(
         total), }
     ))
 }
+pub struct CreateChannelArgs<'a> {
+    pub pool: &'a PgPool,
+    pub ssrf_checker: &'a SsrfChecker,
+    pub keyring: Option<&'a RootMaterialKeyring>,
+    pub audit: &'a AuditService,
+    pub payload: &'a CreateChannelRequest,
+    pub user_id: uuid::Uuid,
+    pub is_super_admin: bool,
+    pub client_ip: Option<String>,
+}
+
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub async fn create_channel(
-    pool: &PgPool,
-    ssrf_checker: &SsrfChecker,
-    audit: &AuditService,
-    payload: &CreateChannelRequest,
-    user_id: uuid::Uuid,
-    is_super_admin: bool,
-    client_ip: Option<String>,
-) -> Result<serde_json::Value, ApiError> {
+pub async fn create_channel(args: CreateChannelArgs<'_>) -> Result<serde_json::Value, ApiError> {
+    let CreateChannelArgs {
+        pool,
+        ssrf_checker,
+        keyring,
+        audit,
+        payload,
+        user_id,
+        is_super_admin,
+        client_ip,
+    } = args;
     reject_client_enc_in_channel_config(&payload.config)?;
     payload.validate()?;
     guard_privileged_tls_mutation(Some(&payload.config), None, is_super_admin)?;
-    let stored_config =
-        validate_and_encrypt_channel_config_if_egress(ssrf_checker, &payload.config).await?;
+    let channel_id = uuid::Uuid::now_v7();
+    let stored_config = validate_and_encrypt_channel_config_if_egress(
+        ssrf_checker,
+        &payload.config,
+        keyring,
+        channel_id,
+    )
+    .await?;
     ensure_supplier_active(pool, payload.supplier_id).await?;
     let row = repo::insert_channel(
         pool,
         repo::ChannelInsert {
+            id: channel_id,
             supplier_id: payload.supplier_id,
             channel_code: &payload.channel_code,
             name: &payload.name,
@@ -661,6 +696,7 @@ pub async fn get_channel(pool: &PgPool, id: &str) -> Result<serde_json::Value, A
 pub struct UpdateChannelArgs<'a> {
     pub pool: &'a PgPool,
     pub ssrf_checker: &'a SsrfChecker,
+    pub keyring: Option<&'a RootMaterialKeyring>,
     pub audit: &'a AuditService,
     pub id: &'a str,
     pub payload: &'a UpdateChannelRequest,
@@ -707,7 +743,10 @@ pub async fn update_channel(args: UpdateChannelArgs<'_>) -> Result<serde_json::V
     }
     patched.validate()?;
     let stored_config = match patched.config.as_ref() {
-        Some(cfg) => Some(validate_and_encrypt_channel_config_if_egress(ssrf_checker, cfg).await?),
+        Some(cfg) => Some(
+            validate_and_encrypt_channel_config_if_egress(ssrf_checker, cfg, args.keyring, id_uuid)
+                .await?,
+        ),
         None => None,
     };
     if let Some(supplier_id) = patched.supplier_id {

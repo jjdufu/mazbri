@@ -51,7 +51,7 @@ async fn main() -> Result<()> {
             platform_watch,
             cache_config,
             redis,
-            tls_acceptor: Some(runtime.ctx.tls_acceptor.clone()),
+            tls_acceptor: runtime.ctx.tls_acceptor.clone(),
             max_connections: runtime.ctx.config.server.max_connections,
             shutdown_token: runtime.shutdown_token(),
         });

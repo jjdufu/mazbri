@@ -88,8 +88,9 @@ impl CallbackSecretResolver for DefaultCallbackSecretResolver {
                     "unsupported legacy callback secret format".to_string(),
                 ));
             }
-            // Transitional compatibility for unencrypted legacy rows prior to backfill.
-            return Ok(stored_secret.to_string());
+            return Err(SecretResolveError::Permanent(
+                "unencrypted callback secret is not allowed; expected enc:v3 format".to_string(),
+            ));
         }
         let keyring = supplier_secrets_key()
             .map_err(|e| SecretResolveError::Transient(format!("root keyring unavailable: {e}")))?;
@@ -152,20 +153,6 @@ pub struct CallbackWorker {
 }
 
 impl CallbackWorker {
-    /// # Errors
-    ///
-    /// 构建安全 SSRF HTTP 客户端失败时返回错误（绝不回退至未受保护的默认客户端）。
-    pub fn new(pool: PgPool) -> anyhow::Result<Self> {
-        Self::with_config(pool, &CallbackWorkerConfig::default())
-    }
-
-    /// # Errors
-    ///
-    /// 构建安全 SSRF HTTP 客户端失败时返回错误（绝不回退至未受保护的默认客户端）。
-    pub fn with_config(pool: PgPool, config: &CallbackWorkerConfig) -> anyhow::Result<Self> {
-        Self::with_ssrf(pool, config, SsrfChecker::new())
-    }
-
     /// # Errors
     ///
     /// 构建安全 SSRF HTTP 客户端失败时返回错误（绝不回退至未受保护的默认客户端）。
@@ -684,16 +671,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_resolver_allows_plaintext_rejects_legacy_prefix_and_reports_transient_on_missing_keyring()
-     {
+    async fn default_resolver_rejects_plaintext_and_legacy_prefix_as_permanent() {
         let resolver = DefaultCallbackSecretResolver;
         let sub_id = Uuid::now_v7();
 
-        let plain = resolver
+        let plain_err = resolver
             .resolve_secret(sub_id, "legacy-plaintext-secret")
             .await
-            .expect("plaintext compatibility");
-        assert_eq!(plain, "legacy-plaintext-secret");
+            .expect_err("plaintext secret must be rejected");
+        assert!(matches!(plain_err, SecretResolveError::Permanent(_)));
 
         let legacy_err = resolver
             .resolve_secret(sub_id, "enc:v1:oldblob")

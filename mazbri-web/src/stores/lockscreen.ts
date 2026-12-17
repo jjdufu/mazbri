@@ -2,7 +2,6 @@ import { create } from "zustand";
 import { fetchLockStatus, lockSession, unlockSession } from "@/api/auth";
 import { HttpError } from "@/utils/http/error";
 
-const LEGACY_STORAGE_KEY = "mazbri-lockscreen";
 const LOCK_CHANNEL_NAME = "mazbri-lockscreen-sync";
 
 interface LockBroadcastMessage {
@@ -11,14 +10,6 @@ interface LockBroadcastMessage {
 }
 
 let lockChannel: BroadcastChannel | null = null;
-
-if (typeof localStorage !== "undefined") {
-  try {
-    localStorage.removeItem(LEGACY_STORAGE_KEY);
-  } catch {
-    // Ignore storage errors in restricted contexts.
-  }
-}
 
 function getLockChannel(): BroadcastChannel | null {
   if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") {

@@ -1,18 +1,6 @@
 pub use crate::common::HealthResponse;
 pub use crate::error::RpcError;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct TenantContext {
-    pub tenant_id: String,
-    pub tenant_name: String,
-    pub enabled: bool,
-    #[serde(default)]
-    pub metadata: HashMap<String, String>,
-    pub created_at: i64,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

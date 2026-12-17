@@ -7,8 +7,11 @@ use crate::services::upstream_connector::{
     guard_privileged_tls_mutation, guard_supplier_origin_pinning,
     reject_client_enc_in_supplier_config,
 };
-use mazbri_core::{SupplierConfig, mask_config_credentials, merge_auth_credentials};
-use mazbri_upstream_runtime::SsrfChecker;
+use mazbri_core::net::ssrf::SsrfChecker;
+use mazbri_core::{
+    RootMaterialKeyring, SECRET_OWNER_KIND_SUPPLIER, SupplierConfig, mask_config_credentials,
+    merge_auth_credentials,
+};
 use sqlx::PgPool;
 use tracing::info;
 
@@ -58,16 +61,6 @@ impl CreateSupplierRequest {
         validate_upstream_url(&self.upstream_url)?;
         Ok(())
     }
-
-    /// 解析并强校验 config；失败不写库。
-    ///
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub fn parse_config(&self) -> Result<SupplierConfig, ApiError> {
-        let raw = self.config.clone().unwrap_or_else(|| serde_json::json!({}));
-        parse_and_validate_supplier_config(&raw, &self.upstream_url)
-    }
 }
 
 impl UpdateSupplierRequest {
@@ -98,20 +91,30 @@ impl UpdateSupplierRequest {
     }
 }
 
-/// 管理端写入路径：反序列化 → validate → transparent scheme 校验。
+/// 管理端写入路径：反序列化 → validate → transparent scheme 校验 → 按行 AAD 密封凭据。
 fn parse_and_validate_supplier_config(
     config: &serde_json::Value,
     upstream_url: &str,
+    keyring: Option<&RootMaterialKeyring>,
+    supplier_id: uuid::Uuid,
 ) -> Result<SupplierConfig, ApiError> {
     let mut cfg = SupplierConfig::parse_and_validate(config)
         .map_err(|e| ApiError::validation(e.to_string()))?;
     cfg = cfg.normalize_disabled_sections();
     cfg.validate_upstream_url_for_type(upstream_url)
         .map_err(|e| ApiError::validation(e.to_string()))?;
-    // G-05：落库前加密 credentials
-    cfg = cfg
-        .encrypt_credentials_for_storage()
-        .map_err(|e| ApiError::internal(format!("加密供应商凭据失败: {e}")))?;
+    // G-05：落库前按 ("supplier", supplier_id) AAD 加密 credentials 与 tls.client_key
+    if cfg.has_non_empty_secrets() {
+        let kr = keyring
+            .ok_or_else(|| ApiError::internal("根密钥环未就绪，无法加密供应商凭据".to_string()))?;
+        cfg = cfg
+            .encrypt_credentials_for_storage(
+                kr,
+                SECRET_OWNER_KIND_SUPPLIER,
+                &supplier_id.to_string(),
+            )
+            .map_err(|e| ApiError::internal(format!("加密供应商凭据失败: {e}")))?;
+    }
     Ok(cfg)
 }
 
@@ -242,6 +245,7 @@ async fn validate_transparent_supplier_ssrf(
 pub async fn create_supplier(
     pool: &PgPool,
     ssrf_checker: &SsrfChecker,
+    keyring: Option<&RootMaterialKeyring>,
     audit: &AuditService,
     payload: &CreateSupplierRequest,
     actor: SupplierActorCtx<'_>,
@@ -256,7 +260,13 @@ pub async fn create_supplier(
         guard_privileged_tls_mutation(Some(raw_cfg), None, actor.is_super_admin)?;
     }
 
-    let parsed = payload.parse_config()?;
+    let supplier_id = uuid::Uuid::now_v7();
+    let raw_cfg = payload
+        .config
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let parsed =
+        parse_and_validate_supplier_config(&raw_cfg, &payload.upstream_url, keyring, supplier_id)?;
     validate_transparent_supplier_ssrf(ssrf_checker, &parsed, &payload.upstream_url).await?;
     let config_val = parsed
         .to_json_value()
@@ -264,6 +274,7 @@ pub async fn create_supplier(
 
     let row = repo::insert_supplier(
         pool,
+        supplier_id,
         &payload.supplier_code,
         &payload.name,
         &payload.upstream_url,
@@ -332,6 +343,7 @@ pub async fn get_supplier(pool: &PgPool, id: &str) -> Result<serde_json::Value, 
 pub async fn update_supplier(
     pool: &PgPool,
     ssrf_checker: &SsrfChecker,
+    keyring: Option<&RootMaterialKeyring>,
     audit: &AuditService,
     id: &str,
     payload: &UpdateSupplierRequest,
@@ -373,7 +385,12 @@ pub async fn update_supplier(
         let mut merged = new_cfg;
         merge_auth_credentials(&mut merged, &old.config);
         guard_privileged_tls_mutation(Some(&merged), Some(&old.config), actor.is_super_admin)?;
-        let parsed = parse_and_validate_supplier_config(&merged, effective_upstream_url)?;
+        let parsed = parse_and_validate_supplier_config(
+            &merged,
+            effective_upstream_url,
+            keyring,
+            supplier_id,
+        )?;
         validate_transparent_supplier_ssrf(ssrf_checker, &parsed, effective_upstream_url).await?;
         let config_val = parsed
             .to_json_value()

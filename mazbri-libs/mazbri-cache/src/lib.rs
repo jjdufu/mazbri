@@ -4,7 +4,6 @@ mod metrics;
 mod store;
 pub use cache::{CacheEntry, MemoryCache};
 pub use config::CacheConfig;
-pub use mazbri_core::{CoreError, Result};
 pub use metrics::{
     CACHE_ENTRIES, CACHE_MEMORY_BYTES, CacheOperationRecorder, EvictionRecorder,
     register_cache_metrics,

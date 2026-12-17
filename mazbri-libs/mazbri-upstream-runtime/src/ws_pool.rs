@@ -18,8 +18,8 @@ use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
-use crate::ssrf::SsrfChecker;
 use crate::types::ExecuteError;
+use mazbri_core::net::ssrf::SsrfChecker;
 
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -613,7 +613,7 @@ impl WsPool {
         let checked_addrs = ssrf
             .resolve_checked_socket_addrs(host, port)
             .await
-            .map_err(ExecuteError::SsrfBlocked)?;
+            .map_err(|e| ExecuteError::SsrfBlocked(e.to_string()))?;
         let connector = self.resolve_tls_connector(scheme, tls)?;
         let ws_cfg = WebSocketConfig::default()
             .max_message_size(Some(MAX_WS_MESSAGE_BYTES))

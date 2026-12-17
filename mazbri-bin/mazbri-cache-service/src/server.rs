@@ -33,7 +33,7 @@ pub struct CacheServeOptions {
     pub platform_watch: Option<(Arc<PgPool>, mazbri_core::DatabaseConfig, ConfigWatchConfig)>,
     pub cache_config: CacheConfig,
     pub redis: mazbri_core::redis::RedisClient,
-    pub tls_acceptor: Option<TlsAcceptor>,
+    pub tls_acceptor: TlsAcceptor,
     pub max_connections: u32,
     pub shutdown_token: mazbri_service::CancellationToken,
 }

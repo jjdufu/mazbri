@@ -14,9 +14,7 @@ import { showErrorToast } from "@/utils/ui/message-guard";
 
 export function LockScreen() {
   const { t } = useT();
-  const username = useAuthStore(
-    (s) => s.info.username || s.info.userName || "User",
-  );
+  const username = useAuthStore((s) => s.info.username || "User");
   const logOut = useAuthStore((s) => s.logOut);
   const isLocked = useLockScreenStore((s) => s.isLocked);
   const unlock = useLockScreenStore((s) => s.unlock);

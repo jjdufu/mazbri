@@ -6,7 +6,6 @@ rust-version.workspace = true
 
 [dependencies]
 mazbri-core = { workspace = true }
-mazbri-auth = { workspace = true }
 mazbri-rpc = { workspace = true }
 
 axum = { workspace = true }

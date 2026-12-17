@@ -2,7 +2,7 @@
 
 export type FailureQueueKind = "failures" | "dead_letters";
 
-export type OpsFailuresQuery = { range: OpsRange, limit?: number, offset?: number, failed_offset?: number, dlq_offset?: number, queue?: FailureQueueKind, };
+export type OpsFailuresQuery = { range: OpsRange, limit?: number, failed_offset?: number, dlq_offset?: number, queue?: FailureQueueKind, };
 
 /**
  * 查询时间窗（相对当前时刻），与运维时间栏全量相对预设 1:1 对齐。

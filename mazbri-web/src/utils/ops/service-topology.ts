@@ -18,10 +18,6 @@ export function serviceHasPostgresPool(service: string): boolean {
   return !SERVICES_WITHOUT_PG.has(normalized);
 }
 
-export function serviceDetailStatColSpan(service: string): 6 | 8 {
-  return serviceHasPostgresPool(service) ? 6 : 8;
-}
-
 export function filterRowsByGroup(
   rows: readonly ServiceHealthRow[],
   mode: HealthPanelMode,

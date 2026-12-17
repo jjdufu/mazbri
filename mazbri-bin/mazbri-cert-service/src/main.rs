@@ -1,7 +1,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use mazbri_cert_service::auth::AuthState;
-use mazbri_cert_service::base_authorization;
+use mazbri_cert_service::base_authorization_service;
 use mazbri_cert_service::config::CertAppConfig;
 use mazbri_cert_service::config_center::ConfigRepository;
 use mazbri_cert_service::db::{CertificateRepository, RevocationCache};
@@ -14,7 +14,6 @@ use mazbri_cert_service::server;
 use mazbri_cert_service::token::TokenTable;
 use mazbri_core::ServiceName;
 use mazbri_core::config::{ValidateConfig, build_log_routes, load_toml};
-use mazbri_core::crypto::tenant_key::RootProtectionMaterialBundle;
 use mazbri_core::init_tracing_with_routes;
 use mazbri_core::metrics::set_rpc_ready;
 use mazbri_service::{CancellationToken, start_simple_admin_server};
@@ -25,16 +24,11 @@ use std::path::Path;
 use std::sync::Arc;
 use tracing::info;
 
-async fn sync_authorization_expiry(
-    repo: &Arc<CertificateRepository>,
-    _base_authorization: &Arc<base_authorization::BaseAuthorizationState>,
-    root_material_cache: Option<&Arc<Mutex<Option<RootProtectionMaterialBundle>>>>,
-) {
+async fn sync_authorization_expiry(repo: &Arc<CertificateRepository>) {
     let pool = repo.get_pool();
     if let Err(error) = mazbri_cert_service::license_service::sync_runtime(pool, Utc::now()).await {
         tracing::warn!("Failed to sync commercial license runtime: {}", error);
     }
-    let _ = root_material_cache;
 }
 
 fn spawn_inventory_metrics(
@@ -73,18 +67,11 @@ fn spawn_node_cleanup(node_repo: Arc<NodeRegistryRepository>) -> tokio::task::Jo
 
 fn spawn_authorization_sync(state: &server::AppState) -> tokio::task::JoinHandle<()> {
     let sync_repo = state.repo.clone();
-    let sync_base_authorization = state.base_authorization.clone();
-    let sync_root_material_cache = state.root_material_cache.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
-            sync_authorization_expiry(
-                &sync_repo,
-                &sync_base_authorization,
-                Some(&sync_root_material_cache),
-            )
-            .await;
+            sync_authorization_expiry(&sync_repo).await;
         }
     })
 }
@@ -135,7 +122,7 @@ impl AutoRenewalLockSession {
 
 async fn run_auto_renewal_patrol_once(
     repo: &Arc<CertificateRepository>,
-    base_authorization: &Arc<base_authorization::BaseAuthorizationState>,
+    base_authorization: &Arc<base_authorization_service::BaseAuthorizationState>,
     san_policy: &Arc<SanPolicy>,
     shutdown: &CancellationToken,
 ) {
@@ -291,7 +278,7 @@ async fn serve_until_shutdown(
 
 fn load_cert_config() -> Result<CertAppConfig> {
     let bootstrap_path = mazbri_core::config::resolve_bootstrap_path_mandatory()?;
-    let mut config: CertAppConfig = load_toml(&bootstrap_path)?;
+    let config: CertAppConfig = load_toml(&bootstrap_path)?;
     if config.service_name.name() != ServiceName::Cert {
         anyhow::bail!(
             "service_name 必须为 {}（当前 {}）",
@@ -299,7 +286,6 @@ fn load_cert_config() -> Result<CertAppConfig> {
             config.service_name.as_str()
         );
     }
-    config.cert.key_password = None;
     config.validate()?;
     Ok(config)
 }
@@ -326,9 +312,6 @@ async fn main() -> Result<()> {
     let tokens = Arc::new(TokenTable::from_env()?);
     let admin_handle = start_simple_admin_server(&service_name, &config.admin)?;
     let _log_guard = init_tracing_with_routes(&config.tracing, &service_name, &log_routes)?;
-    if !config.auth.static_tokens.is_empty() {
-        tracing::warn!("[auth].static_tokens 已废弃，忽略");
-    }
     warn_on_mode_combination(&config);
     register_cert_metrics()?;
     info!(host = %config.server.host, port = %config.server.port, "Mazbri 证书服务启动中...");
@@ -349,14 +332,14 @@ async fn main() -> Result<()> {
         info!("Service marked as ready for authorization import");
     }
     let auth_state = Arc::new(AuthState::new(tokens.clone(), config.auth.scope_mode));
-    let base_authorization = Arc::new(base_authorization::BaseAuthorizationState::new(
+    let base_authorization = Arc::new(base_authorization_service::BaseAuthorizationState::new(
         repo.clone(),
     ));
     let node_repo = Arc::new(NodeRegistryRepository::new(db.clone()));
     let config_repo = Arc::new(ConfigRepository::new(db.clone()));
     let san_policy = Arc::new(SanPolicy::from_config(&config.san, &EnvSource)?);
     let cleanup_handle = spawn_node_cleanup(node_repo.clone());
-    sync_authorization_expiry(&repo, &base_authorization, None).await;
+    sync_authorization_expiry(&repo).await;
     if let Err(error) = base_authorization
         .restore_active_package_if_needed(repo.get_pool())
         .await

@@ -35,6 +35,7 @@ import {
   FormField,
   FormModal,
   Input,
+  ListQueryBar,
   Select,
   StatusBadge,
   Textarea,
@@ -42,7 +43,6 @@ import {
   type SelectOptionItem,
   RefreshButton,
 } from "@/components/ui";
-import { StructuredFilterBar } from "@/domains/ops/shared/StructuredFilterBar";
 import { billsCatalog } from "@/list-catalog/common-resources";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
@@ -859,7 +859,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
           setPage(1);
         }}
         filters={
-          <StructuredFilterBar
+          <ListQueryBar
             q={qInput}
             onQChange={setQInput}
             filters={listFilters}

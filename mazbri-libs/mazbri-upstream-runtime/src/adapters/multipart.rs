@@ -551,8 +551,8 @@ fn write_multipart_wire(boundary: &str, parts: &[PreparedPart]) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::engine::RuntimeEngine;
-    use crate::ssrf::SsrfChecker;
     use crate::types::{ExecuteMode, ExecuteOptions, InvokeInput, can_passthrough_request_json};
+    use mazbri_core::net::ssrf::SsrfChecker;
     use mazbri_core::{
         ADAPTER_HTTP_JSON, AUTH_AWS_SIGV4, AUTH_DIGEST, AUTH_GETTOKEN, AUTH_HAWK, AuthAwsSpec,
         AuthDigestSpec, AuthHawkSpec, AuthInjectSpec, AuthInvalidationSpec, AuthSpec, BodyEncoding,

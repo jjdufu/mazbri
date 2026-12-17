@@ -38,11 +38,6 @@ useLocaleStore.subscribe((state) => {
   }
 });
 
-export const languageOptions = [
-  { value: LanguageEnum.ZH, labelKey: "common.languages.zh" },
-  { value: LanguageEnum.EN, labelKey: "common.languages.en" },
-] as const;
-
 function resolvePath(dict: MessageDict | undefined, key: string): string | undefined {
   if (!dict) return undefined;
   let cursor: unknown = dict;
@@ -84,8 +79,6 @@ export function $t(key: string, named?: Record<string, unknown>): string {
   return translate(useLocaleStore.getState().locale, key, named);
 }
 
-export const t = $t;
-
 export function getLocale(): LanguageEnum {
   return useLocaleStore.getState().locale;
 }
@@ -122,35 +115,3 @@ export function useT() {
     toggleLocale,
   };
 }
-
-/** Register additional domain-scoped messages into the runtime dictionary. */
-export function mergeLocaleMessages(
-  locale: LanguageEnum,
-  extra: MessageDict,
-): void {
-  const target = (dictionaries[locale] ??= {});
-  const merge = (dst: MessageDict, src: MessageDict) => {
-    for (const [k, v] of Object.entries(src)) {
-      if (
-        v &&
-        typeof v === "object" &&
-        !Array.isArray(v) &&
-        dst[k] &&
-        typeof dst[k] === "object" &&
-        !Array.isArray(dst[k])
-      ) {
-        merge(dst[k] as MessageDict, v as MessageDict);
-      } else {
-        dst[k] = v;
-      }
-    }
-  };
-  merge(target, extra);
-}
-
-export default {
-  t: $t,
-  useT,
-  getLocale,
-  setLocale,
-};

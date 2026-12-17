@@ -1,5 +1,4 @@
 use super::{ConfigCenterCtx, history, import_export, mutations, query, sanitize_config_summary};
-use crate::audit::sink::{AuditSink, FallbackWriter, SinkOptions, testing::MemoryStore};
 use crate::audit::{
     AuditErrorInfo, AuditRecord, AuditService, AuditSettingsCache, AuditStatus, apply_audit_layers,
     mark_security_event, set_actor, set_failure_reason,
@@ -17,6 +16,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
+use mazbri_audit::sink::{AuditSink, FallbackWriter, SinkOptions, testing::MemoryStore};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;

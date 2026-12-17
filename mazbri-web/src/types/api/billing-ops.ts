@@ -58,13 +58,10 @@ export interface DeadLetterRow {
   created_at: string | null;
 }
 
-export type BillingFailuresQuery = OpsFailuresQuery;
-
 export interface BillingFailures {
   limit: number;
-  offset: number;
-  failed_offset?: number;
-  dlq_offset?: number;
+  failed_offset: number;
+  dlq_offset: number;
   failures_total: number;
   dead_letters_total: number;
   failures: ChargeFailureRow[];

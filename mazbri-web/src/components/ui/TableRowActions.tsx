@@ -12,7 +12,7 @@ export interface TableRowActionItem {
   readonly disabled?: boolean;
   readonly disabledReason?: React.ReactNode;
   readonly loading?: boolean;
-  readonly tone?: "default" | "warning" | "success" | "danger";
+  readonly tone?: "default" | "warning" | "success";
   readonly danger?: boolean;
   readonly testId?: string;
 }
@@ -36,8 +36,8 @@ export function TableRowActions({
   const items = secondary.filter((item): item is TableRowActionItem =>
     Boolean(item),
   );
-  const normalItems = items.filter((item) => !item.danger && item.tone !== "danger");
-  const dangerItems = items.filter((item) => item.danger || item.tone === "danger");
+  const normalItems = items.filter((item) => !item.danger);
+  const dangerItems = items.filter((item) => item.danger);
 
   const renderPrimary = () => {
     if (!primary) return null;
@@ -64,7 +64,7 @@ export function TableRowActions({
   };
 
   const renderMenuItem = (item: TableRowActionItem) => {
-    const isDanger = Boolean(item.danger || item.tone === "danger");
+    const isDanger = Boolean(item.danger);
     const toneClass = isDanger
       ? "text-danger-fg hover:bg-[var(--status-err-bg)]"
       : item.tone === "warning"

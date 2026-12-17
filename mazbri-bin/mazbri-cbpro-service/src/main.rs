@@ -44,7 +44,7 @@ async fn main() -> Result<()> {
         let server_future = server::serve(
             addr,
             service,
-            Some(runtime.ctx.tls_acceptor.clone()),
+            runtime.ctx.tls_acceptor.clone(),
             runtime.ctx.config.server.max_connections,
             runtime.shutdown_token(),
         );

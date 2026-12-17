@@ -294,7 +294,7 @@ impl ValidateConfig for AnalyticsConfig {
         for target in &self.metrics_targets {
             if target.resolved_endpoints().is_empty() {
                 anyhow::bail!(
-                    "metrics_targets[{}] 至少需要配置 endpoint 或 endpoints",
+                    "metrics_targets[{}] 至少需要配置一个 endpoints 地址",
                     target.key.as_str()
                 );
             }
@@ -317,9 +317,6 @@ pub struct ServiceMetricTargetConfig {
     /// 规范服务名，反序列化时即校验
     pub key: Identity,
     pub name: String,
-    /// 单节点指标抓取地址（兼容单实例配置）
-    #[serde(default)]
-    pub endpoint: Option<String>,
     /// 多节点指标抓取地址列表（与 vector `prometheus_scrape` 目标一致）
     #[serde(default)]
     pub endpoints: Vec<String>,
@@ -329,14 +326,6 @@ impl ServiceMetricTargetConfig {
     #[must_use]
     pub fn resolved_endpoints(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if let Some(ep) = self
-            .endpoint
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            out.push(ep.to_owned());
-        }
         for ep in &self.endpoints {
             let trimmed = ep.trim();
             if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
@@ -349,7 +338,38 @@ impl ServiceMetricTargetConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnalyticsAuthConfig, MIN_INTERNAL_TOKEN_LEN};
+    use super::{AnalyticsAuthConfig, MIN_INTERNAL_TOKEN_LEN, ServiceMetricTargetConfig};
+
+    #[test]
+    fn metric_target_config_uses_endpoints_list_only() {
+        let parsed: ServiceMetricTargetConfig = toml::from_str(
+            r#"
+key = "mazbri-auth"
+name = "认证服务"
+endpoints = [" http://10.0.0.1:9000/metrics ", "", "http://10.0.0.1:9000/metrics", "http://10.0.0.2:9000/metrics"]
+"#,
+        )
+        .expect("endpoints list should deserialize");
+        assert_eq!(
+            parsed.resolved_endpoints(),
+            vec![
+                "http://10.0.0.1:9000/metrics".to_string(),
+                "http://10.0.0.2:9000/metrics".to_string(),
+            ]
+        );
+
+        let legacy = toml::from_str::<ServiceMetricTargetConfig>(
+            r#"
+key = "mazbri-auth"
+name = "认证服务"
+endpoint = "http://10.0.0.1:9000/metrics"
+"#,
+        );
+        assert!(
+            legacy.is_err(),
+            "legacy single-instance endpoint must be rejected"
+        );
+    }
 
     #[test]
     fn auth_config_enforces_token_length_and_no_whitespace_in_prod() {
