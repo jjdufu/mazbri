@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.2](https://github.com/jjdufu/mazbri/compare/v0.8.1...v0.8.2) (2026-12-17)
+
+
+### Features
+
+* **vault,cbpro,gateway,mgmt,billing,web:** 落地 Payload Vault 报文库、CBPro 降本直出与静默运维全栈能力 ([3437ed0](https://github.com/jjdufu/mazbri/commit/3437ed0e1be6862360669d714fe3d69eacba4826))
+* **vault,cbpro,gateway,mgmt,billing,web:** 落地 Payload Vault 报文库、CBPro 降本直出与静默运维全栈能力 ([7501ac4](https://github.com/jjdufu/mazbri/commit/7501ac44c09e864face468a2010b1d81b8a70be9))
+
 ## [0.8.1](https://github.com/jjdufu/mazbri/compare/v0.8.0...v0.8.1) (2026-12-17)
 
 
