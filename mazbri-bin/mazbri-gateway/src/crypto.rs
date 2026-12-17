@@ -362,6 +362,7 @@ pub struct TenantCryptoState {
     key_next_slot_id: Arc<AtomicU64>,
     root_material_cache: moka::sync::Cache<String, Arc<RootMaterialKeyring>>,
     root_material_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    keyring_provider: mazbri_payload_vault::KeyringProvider,
     http_client: reqwest::Client,
     redis: RedisClient,
     cert_service_url: String,
@@ -382,6 +383,9 @@ impl TenantCryptoState {
             Duration::from_secs(30),
             Duration::from_secs(5),
         )?;
+        let keyring_provider =
+            mazbri_payload_vault::KeyringProvider::new(cert_service_url, cert_service_token.clone())
+                .map_err(|e| anyhow::anyhow!("failed to create KeyringProvider: {e}"))?;
         Ok(Self {
             db,
             profile_cache: moka::future::Cache::builder()
@@ -403,11 +407,17 @@ impl TenantCryptoState {
                 .time_to_live(Duration::from_secs(300))
                 .build(),
             root_material_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            keyring_provider,
             http_client,
             redis,
             cert_service_url: cert_service_url.to_string(),
             cert_service_token,
         })
+    }
+
+    #[must_use]
+    pub fn keyring_provider(&self) -> &mazbri_payload_vault::KeyringProvider {
+        &self.keyring_provider
     }
 
     #[cfg(test)]
@@ -421,9 +431,11 @@ impl TenantCryptoState {
         );
         let state = Self::new(db, redis, "http://127.0.0.1:1", "test-token".to_string())
             .expect("test TenantCryptoState");
+        let arc_kr = Arc::new(keyring);
         state
             .root_material_cache
-            .insert("active".to_string(), Arc::new(keyring));
+            .insert("active".to_string(), Arc::clone(&arc_kr));
+        state.keyring_provider.store(arc_kr);
         state
     }
 
@@ -1290,7 +1302,9 @@ impl TenantCryptoState {
                 ))
             })?;
         install_root_material_keyring(keyring.clone());
-        Ok(Arc::new(keyring))
+        let arc_keyring = Arc::new(keyring);
+        self.keyring_provider.store(Arc::clone(&arc_keyring));
+        Ok(arc_keyring)
     }
 
     async fn root_materials(&self) -> Result<Arc<RootMaterialKeyring>, ProxyError> {

@@ -24,7 +24,7 @@ pub use metrics::{
     get_metric_timeseries, get_metrics_catalog, get_metrics_overview, get_services_health,
 };
 pub use olap::{get_active_products, olap_query};
-pub use request::query_request_logs;
+pub use request::{lookup_request_payload_index, query_request_logs};
 pub use request_analytics::{get_upstream_billing_summary, get_upstream_hourly_billing};
 pub use slo::get_slo_status;
 pub use time::parse_time_string;

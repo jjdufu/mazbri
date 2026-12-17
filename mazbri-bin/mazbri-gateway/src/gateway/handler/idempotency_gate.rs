@@ -13,23 +13,44 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use mazbri_core::{AccessBillingFields, AccessTimingFields, TraceContext, classify_outcome};
+use mazbri_billing::ServedBy;
+use mazbri_core::{
+    AccessBillingFields, AccessPayloadFields, AccessTimingFields, TraceContext, classify_outcome,
+};
+use mazbri_payload_vault::sha256_hex;
 use std::borrow::Cow;
 use std::sync::Arc;
 use tracing::Instrument as _;
 use uuid::Uuid;
 
-pub(super) async fn settle_idempotency_guard(
-    idem_guard: Option<super::super::idempotency::IdempotencyInFlightGuard>,
-    status: u16,
-    serialized: &SerializedProxyResponse,
-    from_cbpro_fallback: bool,
-    encryption_mode: &str,
-) -> Option<Uuid> {
-    let mut guard = idem_guard?;
+pub(super) struct SettleIdempotencyArgs<'a> {
+    pub(super) idem_guard: Option<super::super::idempotency::IdempotencyInFlightGuard>,
+    pub(super) status: u16,
+    pub(super) serialized: &'a SerializedProxyResponse,
+    pub(super) served_by: ServedBy,
+    pub(super) encryption_mode: &'a str,
+    pub(super) response_body_sha256: String,
+    pub(super) biz_fingerprint: String,
+    pub(super) ttl_secs: usize,
+}
+
+pub(super) async fn settle_idempotency_guard(args: SettleIdempotencyArgs<'_>) -> Option<Uuid> {
+    let mut guard = args.idem_guard?;
     let epoch_id = guard.epoch_id();
-    if (200..300).contains(&status) && serialized.success && !from_cbpro_fallback {
-        guard.complete(serialized, encryption_mode).await;
+    if (200..300).contains(&args.status)
+        && args.serialized.success
+        && args.served_by != ServedBy::CbproFallback
+    {
+        guard
+            .complete(
+                args.serialized,
+                args.encryption_mode,
+                args.response_body_sha256,
+                args.biz_fingerprint,
+                args.served_by,
+                args.ttl_secs,
+            )
+            .await;
     } else {
         guard.release_now().await;
     }
@@ -170,6 +191,19 @@ pub(super) fn emit_replay_access_log(ctx: &HandlerCtx<'_>, args: &ReplayResponse
             error_stage: Cow::Borrowed(""),
             outcome,
             error_class: classify_error_class(serialized.status, serialized.success, ""),
+            payload: AccessPayloadFields {
+                payload_key: Cow::Borrowed(""),
+                biz_fingerprint: Cow::Owned(args.replayed.biz_fingerprint.clone()),
+                request_body_sha256: Cow::Owned(sha256_hex(
+                    ctx.req
+                        .body
+                        .as_ref()
+                        .map_or(&[][..], |b| b.as_raw_json_str().as_bytes()),
+                )),
+                response_body_sha256: Cow::Owned(args.replayed.response_body_sha256.clone()),
+                payload_stored: false,
+                served_by: Cow::Borrowed(args.replayed.served_by.as_str()),
+            },
         });
 }
 

@@ -34,7 +34,10 @@ use tower::ServiceBuilder;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::{
-    compression::CompressionLayer,
+    compression::{
+        CompressionLayer,
+        predicate::{And, DefaultPredicate, NotForContentType, Predicate},
+    },
     cors::{AllowOrigin, CorsLayer},
 };
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +135,8 @@ impl CallbackWorkerRuntimeHandle {
 pub struct GatewayRuntimeHandles {
     pub callback_worker: CallbackWorkerRuntimeHandle,
     pub balance_cache: Option<SharedBalancePrecheckCache>,
+    pub payload_archive_worker:
+        Option<crate::gateway::payload_archive::PayloadArchiveWorkerHandle>,
 }
 
 /// # Errors
@@ -161,7 +166,8 @@ pub async fn create_router(
         ))
         .layer(cors_layer)
         .layer(compression_layer);
-    let (app_state, callback_worker) = build_app_state(init).await?;
+    let (app_state, callback_worker, payload_archive_worker) =
+        Box::pin(build_app_state(init)).await?;
     let balance_cache = app_state.balance_cache.clone();
     let public_routes = build_public_routes();
     let protected_routes = build_protected_routes(&app_state, &config);
@@ -174,13 +180,47 @@ pub async fn create_router(
         GatewayRuntimeHandles {
             callback_worker,
             balance_cache,
+            payload_archive_worker,
         },
     ))
 }
 
+type VaultAndArchiveInit = (
+    Option<Arc<dyn mazbri_payload_vault::PayloadVaultStore>>,
+    Option<crate::gateway::payload_archive::PayloadArchiveProducer>,
+    Option<crate::gateway::payload_archive::PayloadArchiveWorkerHandle>,
+);
+
+fn init_payload_vault_and_archive(config: &GatewayConfig) -> anyhow::Result<VaultAndArchiveInit> {
+    let payload_vault: Option<Arc<dyn mazbri_payload_vault::PayloadVaultStore>> =
+        if let Some(ref vault_cfg) = config.payload_vault {
+            Some(Arc::new(
+                mazbri_payload_vault::S3VaultStore::new(vault_cfg.clone())
+                    .map_err(|e| anyhow::anyhow!("Failed to initialize PayloadVaultStore: {e}"))?,
+            ))
+        } else {
+            None
+        };
+    let (payload_archive, payload_archive_worker) =
+        if let Some(ref archive_cfg) = config.payload_archive {
+            let (producer, handle) =
+                crate::gateway::payload_archive::PayloadArchiveProducer::spawn(
+                    archive_cfg.clone(),
+                );
+            (Some(producer), Some(handle))
+        } else {
+            (None, None)
+        };
+    Ok((payload_vault, payload_archive, payload_archive_worker))
+}
+
 async fn build_app_state(
     init: RouterInit<'_>,
-) -> anyhow::Result<(AppState, CallbackWorkerRuntimeHandle)> {
+) -> anyhow::Result<(
+    AppState,
+    CallbackWorkerRuntimeHandle,
+    Option<crate::gateway::payload_archive::PayloadArchiveWorkerHandle>,
+)> {
     let RouterInit {
         service_name,
         config,
@@ -213,6 +253,8 @@ async fn build_app_state(
     let route_engine =
         load_routes_and_warmup(&db, &tarpc_pool, &upstream_http2_pool, &config).await?;
     let route_engine = Arc::new(arc_swap::ArcSwap::new(Arc::new(route_engine)));
+    let (payload_vault, payload_archive, payload_archive_worker) =
+        init_payload_vault_and_archive(&config)?;
     let proxy_state = ProxyState::new(crate::gateway::ProxyStateInit {
         service_name,
         product_service,
@@ -229,6 +271,9 @@ async fn build_app_state(
         cert_service_url: &tls_config.cert_service_url,
         cert_service_token: tls_config.cert_service_token.clone(),
         services_config: config.services.clone(),
+        payload_files: config.payload_files.clone(),
+        payload_vault,
+        payload_archive,
     })
     .await?;
     if let Some(cache) = service_health_cache.clone() {
@@ -249,36 +294,62 @@ async fn build_app_state(
     )?;
     let (auth_state, auth_service, tenant_security) =
         init_auth(&config, &db, jwt_secret, tarpc_pool, shutdown_rx.clone()).await;
-    let (billing_state, billing_db_independent) = create_billing_state(&config, &db).await?;
-    let billing_active = config.billing.enabled && billing_state.is_some();
-    let balance_check_enabled = billing_active && config.billing.balance_check.enabled;
-    let usage_record_enabled = billing_active && config.billing.usage_record_enabled;
-    let balance_cache = build_balance_cache(&config, &redis, billing_state.as_ref(), shutdown_rx);
-    let usage_event_producer = if usage_record_enabled {
-        build_usage_event_producer(&config, billing_state.as_ref()).await
-    } else {
-        None
-    };
+    let billing_runtime = build_billing_runtime(&config, &db, &redis, shutdown_rx).await?;
     let state = AppState {
         proxy_state,
         auth_state,
         auth_service,
         tenant_security,
         ip_extractor,
-        billing_state,
-        billing_db_independent,
-        balance_check_enabled,
-        usage_record_enabled,
-        balance_cache,
+        billing_state: billing_runtime.billing_state,
+        billing_db_independent: billing_runtime.billing_db_independent,
+        balance_check_enabled: billing_runtime.balance_check_enabled,
+        usage_record_enabled: billing_runtime.usage_record_enabled,
+        balance_cache: billing_runtime.balance_cache,
         balance_check_timeout_ms: config.billing.balance_check.timeout_ms.max(50),
         balance_check_failure_mode: BalanceFailureMode::from_fail_open(
             config.billing.balance_check.fail_open,
         ),
         service_health_cache,
         admin_state,
-        usage_event_producer,
+        usage_event_producer: billing_runtime.usage_event_producer,
     };
-    Ok((state, callback_worker))
+    Ok((state, callback_worker, payload_archive_worker))
+}
+
+struct BillingRuntimeInit {
+    billing_state: Option<BillingMiddlewareState>,
+    billing_db_independent: bool,
+    balance_check_enabled: bool,
+    usage_record_enabled: bool,
+    balance_cache: Option<SharedBalancePrecheckCache>,
+    usage_event_producer: Option<Arc<mazbri_billing::UsageEventProducer>>,
+}
+
+async fn build_billing_runtime(
+    config: &GatewayConfig,
+    db: &Arc<PgPool>,
+    redis: &mazbri_core::redis::RedisClient,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<BillingRuntimeInit> {
+    let (billing_state, billing_db_independent) = create_billing_state(config, db).await?;
+    let billing_active = config.billing.enabled && billing_state.is_some();
+    let balance_check_enabled = billing_active && config.billing.balance_check.enabled;
+    let usage_record_enabled = billing_active && config.billing.usage_record_enabled;
+    let balance_cache = build_balance_cache(config, redis, billing_state.as_ref(), shutdown_rx);
+    let usage_event_producer = if usage_record_enabled {
+        build_usage_event_producer(config, billing_state.as_ref()).await
+    } else {
+        None
+    };
+    Ok(BillingRuntimeInit {
+        billing_state,
+        billing_db_independent,
+        balance_check_enabled,
+        usage_record_enabled,
+        balance_cache,
+        usage_event_producer,
+    })
 }
 /// 请求级 panic 隔离（最外层）：`CatchPanicLayer` 把 panic 转成 500 JSON，
 /// 其内侧紧邻的标记层把整条处理链声明为可恢复范围，使进程级 panic 策略放行 unwind。
@@ -491,9 +562,16 @@ where
         .route("/ready", get(ready_check))
         .route("/auth/token", post(crate::auth::service::token_handler))
         .route("/openapi.yaml", get(crate::openapi::openapi_yaml))
+        .route(
+            "/v1/files/{token_with_ext}",
+            get(crate::gateway::files_download::download_pdf_handler),
+        )
 }
 
-fn compression_layer_for(config: &GatewayConfig, max_connections: usize) -> CompressionLayer {
+fn compression_layer_for(
+    config: &GatewayConfig,
+    max_connections: usize,
+) -> CompressionLayer<And<DefaultPredicate, NotForContentType>> {
     tracing::info!(
         max_connections,
         tcp_nodelay = config.server.tcp_nodelay,
@@ -503,12 +581,13 @@ fn compression_layer_for(config: &GatewayConfig, max_connections: usize) -> Comp
         compression_enabled = config.server.compression_enabled,
         "Gateway HTTP transport settings"
     );
+    let predicate = DefaultPredicate::new().and(NotForContentType::new("application/pdf"));
     if config.server.compression_enabled {
         tracing::info!("Response compression enabled");
-        CompressionLayer::new()
+        CompressionLayer::new().compress_when(predicate)
     } else {
         tracing::info!("Response compression disabled (proxy disconnect governance)");
-        CompressionLayer::new().no_gzip()
+        CompressionLayer::new().no_gzip().compress_when(predicate)
     }
 }
 

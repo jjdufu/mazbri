@@ -31,12 +31,8 @@ function makeRow(
 }
 
 describe("service-topology", () => {
-  it("marks only cbpro and analytics as PG-less services", () => {
-    assert.deepEqual(
-      [...SERVICES_WITHOUT_PG].sort(),
-      ["mazbri-analytics", "mazbri-cbpro"],
-    );
-    assert.equal(serviceHasPostgresPool("mazbri-cbpro"), false);
+  it("marks only analytics as PG-less service", () => {
+    assert.deepEqual([...SERVICES_WITHOUT_PG].sort(), ["mazbri-analytics"]);
     assert.equal(serviceHasPostgresPool("mazbri-analytics"), false);
 
     for (const pgSvc of [
@@ -47,6 +43,7 @@ describe("service-topology", () => {
       "mazbri-billing",
       "mazbri-ratelimit",
       "mazbri-cache",
+      "mazbri-cbpro",
       "mazbri-cbpro-ext",
       "mazbri-bypass",
     ]) {

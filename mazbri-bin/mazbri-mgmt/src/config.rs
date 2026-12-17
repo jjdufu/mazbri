@@ -274,6 +274,9 @@ pub struct MgmtApiConfig {
     /// `[audit]` 统一审计中间件：可信代理、异步写入队列与兜底文件；缺省即不信任任何转发头。
     #[serde(default)]
     pub audit: crate::audit::AuditConfig,
+    /// `[payload_vault]` S3/RustFS 报文归档存储配置（可选；缺省时仅无法读取/导出归档报文）。
+    #[serde(default)]
+    pub payload_vault: Option<mazbri_payload_vault::VaultConfig>,
 }
 
 impl MgmtApiConfig {
@@ -305,6 +308,44 @@ impl MgmtApiConfig {
         }
         if t.len() < 32 {
             anyhow::bail!("mgmt_probe_token must be at least 32 characters");
+        }
+        Ok(())
+    }
+    fn validate_billing_reconciliation(&self) -> Result<()> {
+        if !self.billing_reconciliation.loss_ratio_threshold.is_finite()
+            || self.billing_reconciliation.loss_ratio_threshold < 0.0
+            || self.billing_reconciliation.loss_ratio_threshold > 1.0
+        {
+            anyhow::bail!(
+                "billing_reconciliation.loss_ratio_threshold must be in [0.0, 1.0], got {}",
+                self.billing_reconciliation.loss_ratio_threshold
+            );
+        }
+        if self
+            .billing_reconciliation
+            .default_scope_type
+            .trim()
+            .is_empty()
+        {
+            anyhow::bail!("billing_reconciliation.default_scope_type must not be empty");
+        }
+        if self.billing_reconciliation.schedule.enabled
+            && self.billing_reconciliation.schedule.interval_secs < 60
+        {
+            anyhow::bail!(
+                "billing_reconciliation.schedule.interval_secs must be >= 60 when schedule.enabled"
+            );
+        }
+        if self.billing_reconciliation.alert.on_flagged
+            && !self
+                .billing_reconciliation
+                .alert
+                .webhook_url
+                .trim()
+                .is_empty()
+            && url::Url::parse(self.billing_reconciliation.alert.webhook_url.trim()).is_err()
+        {
+            anyhow::bail!("billing_reconciliation.alert.webhook_url is not a valid URL");
         }
         Ok(())
     }
@@ -359,41 +400,7 @@ impl ValidateConfig for MgmtApiConfig {
             .map_err(|e| anyhow::anyhow!("connector_probe.runtime: {e}"))?;
         Self::validate_bypass_probe_url(&self.bypass_probe_url)?;
         Self::validate_mgmt_probe_token(&self.mgmt_probe_token)?;
-        if !self.billing_reconciliation.loss_ratio_threshold.is_finite()
-            || self.billing_reconciliation.loss_ratio_threshold < 0.0
-            || self.billing_reconciliation.loss_ratio_threshold > 1.0
-        {
-            anyhow::bail!(
-                "billing_reconciliation.loss_ratio_threshold must be in [0.0, 1.0], got {}",
-                self.billing_reconciliation.loss_ratio_threshold
-            );
-        }
-        if self
-            .billing_reconciliation
-            .default_scope_type
-            .trim()
-            .is_empty()
-        {
-            anyhow::bail!("billing_reconciliation.default_scope_type must not be empty");
-        }
-        if self.billing_reconciliation.schedule.enabled
-            && self.billing_reconciliation.schedule.interval_secs < 60
-        {
-            anyhow::bail!(
-                "billing_reconciliation.schedule.interval_secs must be >= 60 when schedule.enabled"
-            );
-        }
-        if self.billing_reconciliation.alert.on_flagged
-            && !self
-                .billing_reconciliation
-                .alert
-                .webhook_url
-                .trim()
-                .is_empty()
-            && url::Url::parse(self.billing_reconciliation.alert.webhook_url.trim()).is_err()
-        {
-            anyhow::bail!("billing_reconciliation.alert.webhook_url is not a valid URL");
-        }
+        self.validate_billing_reconciliation()?;
         self.redis.validate()?;
         self.cert_service.validate()?;
         if self.analytics.url.is_empty() {
@@ -410,6 +417,9 @@ impl ValidateConfig for MgmtApiConfig {
         }
         self.config_watch.validate()?;
         self.audit.validate()?;
+        if let Some(ref vault) = self.payload_vault {
+            vault.validate()?;
+        }
         Ok(())
     }
 }
@@ -501,6 +511,29 @@ port = 9000
     #[test]
     fn audit_unknown_key_rejected() {
         assert!(parse("[audit]\ntrusted_proxy = []\n").is_err());
+    }
+
+    #[test]
+    fn payload_vault_section_optional_and_validated() {
+        use mazbri_core::config::ValidateConfig;
+        let mut cfg = parse("").expect("parse");
+        assert!(cfg.payload_vault.is_none());
+        cfg.analytics.url = "http://127.0.0.1:9".to_string();
+        cfg.validate().expect("valid without payload_vault");
+
+        let mut with_vault = parse(
+            "[payload_vault]\nendpoint = \"http://rustfs.mazbri.local:19000\"\nregion = \"us-east-1\"\nbucket = \"mazbri-vault\"\naccess_key = \"ak\"\nsecret_key = \"sk\"\n",
+        )
+        .expect("parse vault");
+        with_vault.analytics.url = "http://127.0.0.1:9".to_string();
+        with_vault.validate().expect("valid payload_vault");
+
+        let mut bad_vault = parse(
+            "[payload_vault]\nendpoint = \"ftp://bad\"\nregion = \"us-east-1\"\nbucket = \"mazbri-vault\"\naccess_key = \"ak\"\nsecret_key = \"sk\"\n",
+        )
+        .expect("parse bad vault");
+        bad_vault.analytics.url = "http://127.0.0.1:9".to_string();
+        assert!(bad_vault.validate().is_err());
     }
 
     #[test]

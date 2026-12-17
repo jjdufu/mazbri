@@ -15,7 +15,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use mazbri_core::{
-    AccessBillingFields, AccessTimingFields, OutcomeClass, TraceContext, classify_outcome,
+    AccessBillingFields, AccessPayloadFields, AccessTimingFields, OutcomeClass, TraceContext,
+    classify_outcome,
 };
 
 use super::access_log::{GatewayAccessLogSnapshot, SnapshotStr};
@@ -282,6 +283,7 @@ fn emit_rejection_log(proxy_state: &super::ProxyState, log: RejectionLog<'_>) {
         error_stage: Cow::Borrowed(log.error_stage),
         outcome: log.outcome,
         error_class,
+        payload: AccessPayloadFields::default(),
     });
 }
 

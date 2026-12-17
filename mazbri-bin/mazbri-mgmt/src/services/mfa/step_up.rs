@@ -160,9 +160,15 @@ fn step_up_key(sid: &str) -> String {
     format!("admin:mfa_step_up:{sid}")
 }
 
+/// 独立 30 秒静默报文库提权窗口 Redis 键（绝不加入 [`Category::ALL`]）。
+pub(crate) fn payload_read_key(sid: &str) -> String {
+    format!("admin:mfa_payload_read:{sid}")
+}
+
 fn session_keys(sid: &str) -> Vec<String> {
-    let mut keys = Vec::with_capacity(1 + Category::ALL.len());
+    let mut keys = Vec::with_capacity(2 + Category::ALL.len());
     keys.push(step_up_key(sid));
+    keys.push(payload_read_key(sid));
     keys.extend(
         Category::ALL
             .into_iter()
@@ -278,6 +284,105 @@ pub fn classify_window(
         return Err(WindowMiss::Expired);
     }
     Ok(())
+}
+
+pub const PAYLOAD_READ_TTL_SECS: u64 = 30;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PayloadReadGrant {
+    pub expires_at: i64,
+    pub remaining_secs: u64,
+}
+
+fn payload_mfa_required_response() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    (
+        axum::http::StatusCode::FORBIDDEN,
+        axum::Json(serde_json::json!({
+            "success": false,
+            "code": "PAYLOAD_MFA_REQUIRED",
+            "error": "需要完成二次验证",
+        })),
+    )
+        .into_response()
+}
+
+fn payload_redis_unavailable_response() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    (
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        axum::Json(serde_json::json!({
+            "success": false,
+            "code": "SERVICE_UNAVAILABLE",
+            "error": "服务暂不可用",
+        })),
+    )
+        .into_response()
+}
+
+/// 授予静默 30 秒报文读取窗口（受会话绝对到期时间 `sxp` 截断）。
+///
+/// # Errors
+///
+/// `sid` 不是 UUID 或 Redis 写入失败时返回错误；若 `sxp <= now` 则返回 `Ok(None)`。
+pub async fn grant_payload_read_window(
+    redis: &RedisClient,
+    sid: &str,
+    uid: &str,
+    auth_epoch: i64,
+    sxp: i64,
+    method: StepUpMethod,
+) -> Result<Option<PayloadReadGrant>, String> {
+    require_sid(sid)?;
+    let now = chrono::Utc::now().timestamp();
+    let Some(ttl) = effective_ttl(PAYLOAD_READ_TTL_SECS, sxp, now) else {
+        return Ok(None);
+    };
+    let until = now.saturating_add(i64::try_from(ttl).unwrap_or(i64::MAX));
+    let window = StepUpWindow {
+        uid: uid.to_string(),
+        epoch: auth_epoch,
+        issued_at: now,
+        opened_at: now,
+        until,
+        method,
+    };
+    write_window(redis, &payload_read_key(sid), &window, ttl).await?;
+    Ok(Some(PayloadReadGrant {
+        expires_at: until,
+        remaining_secs: ttl,
+    }))
+}
+
+/// 校验静默 30 秒报文读取窗口；缺失、过期或 `auth_epoch` 不一致统一返回不含 `category` 的 `403 PAYLOAD_MFA_REQUIRED`。
+///
+/// # Errors
+///
+/// 窗口无效/过期返回 403；Redis 故障返回 503。
+pub async fn verify_payload_read_window(
+    redis: &RedisClient,
+    sid: &str,
+    uid: &str,
+    current_auth_epoch: i64,
+) -> Result<(), Box<axum::response::Response>> {
+    if require_sid(sid).is_err() {
+        return Err(Box::new(payload_mfa_required_response()));
+    }
+    let key = payload_read_key(sid);
+    let window = match read_window(redis, &key).await {
+        Ok(Some(w)) => w,
+        Ok(None) => return Err(Box::new(payload_mfa_required_response())),
+        Err(_) => return Err(Box::new(payload_redis_unavailable_response())),
+    };
+    let now = chrono::Utc::now().timestamp();
+    match classify_window(&window, uid, current_auth_epoch, now) {
+        Ok(()) => Ok(()),
+        Err(WindowMiss::Expired) => Err(Box::new(payload_mfa_required_response())),
+        Err(WindowMiss::Invalidated) => {
+            let _ = delete_if_match(redis, &key, &window.uid, window.epoch, "").await;
+            Err(Box::new(payload_mfa_required_response()))
+        }
+    }
 }
 
 /// 只删除值仍等于本次读到的 uid + epoch 的那一条。
@@ -504,8 +609,9 @@ mod tests {
     fn close_session_sweeps_category_keys() {
         let sid = "00000000-0000-4000-8000-000000000001";
         let keys = session_keys(sid);
-        assert_eq!(keys.len(), 1 + Category::ALL.len());
+        assert_eq!(keys.len(), 2 + Category::ALL.len());
         assert!(keys.contains(&format!("admin:mfa_step_up:{sid}")));
+        assert!(keys.contains(&format!("admin:mfa_payload_read:{sid}")));
         assert!(keys.contains(&format!("admin:mfa_step_up:{sid}:certificate")));
         assert_eq!(
             keys.iter()
@@ -514,6 +620,14 @@ mod tests {
             1
         );
         assert!(Category::parse("certificate_issue").is_none());
+    }
+
+    #[test]
+    fn payload_read_window_ttl_is_capped_at_30_and_sxp() {
+        assert_eq!(effective_ttl(PAYLOAD_READ_TTL_SECS, 1_012, 1_000), Some(12));
+        assert_eq!(effective_ttl(PAYLOAD_READ_TTL_SECS, 2_000, 1_000), Some(30));
+        assert_eq!(effective_ttl(PAYLOAD_READ_TTL_SECS, 1_000, 1_000), None);
+        assert_eq!(effective_ttl(PAYLOAD_READ_TTL_SECS, 999, 1_000), None);
     }
 
     #[test]
@@ -611,5 +725,223 @@ mod tests {
         );
         assert!(keys.iter().all(|key| key != &legacy));
         assert_eq!(legacy, format!("admin:mfa_step_up:{sid}"));
+    }
+
+    async fn read_resp_args<R>(reader: &mut R) -> Option<Vec<Vec<u8>>>
+    where
+        R: tokio::io::AsyncBufRead + Unpin,
+    {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.ok()? == 0 {
+            return None;
+        }
+        let count: usize = line.trim_end().strip_prefix('*')?.parse().ok()?;
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            line.clear();
+            reader.read_line(&mut line).await.ok()?;
+            let len: usize = line.trim_end().strip_prefix('$')?.parse().ok()?;
+            let mut buf = vec![0u8; len + 2];
+            reader.read_exact(&mut buf).await.ok()?;
+            buf.truncate(len);
+            items.push(buf);
+        }
+        Some(items)
+    }
+
+    async fn stateful_step_up_mock_redis() -> (RedisClient, tokio::task::JoinHandle<()>) {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::AsyncWriteExt;
+
+        let store: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind step-up mock redis");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let store = Arc::clone(&store);
+                tokio::spawn(async move {
+                    let (rd, mut wr) = socket.into_split();
+                    let mut reader = tokio::io::BufReader::new(rd);
+                    while let Some(args) = read_resp_args(&mut reader).await {
+                        let cmd = args
+                            .first()
+                            .map_or_default(|b| String::from_utf8_lossy(b).into_owned());
+                        let reply: Vec<u8> = if cmd.eq_ignore_ascii_case("HELLO") {
+                            b"-NOPROTO unsupported protocol version\r\n".to_vec()
+                        } else if cmd.eq_ignore_ascii_case("PING") {
+                            b"+PONG\r\n".to_vec()
+                        } else if cmd.eq_ignore_ascii_case("SET") && args.len() >= 3 {
+                            let key = String::from_utf8_lossy(&args[1]).into_owned();
+                            store.lock().expect("lock").insert(key, args[2].clone());
+                            b"+OK\r\n".to_vec()
+                        } else if cmd.eq_ignore_ascii_case("SETEX") && args.len() >= 4 {
+                            let key = String::from_utf8_lossy(&args[1]).into_owned();
+                            store.lock().expect("lock").insert(key, args[3].clone());
+                            b"+OK\r\n".to_vec()
+                        } else if cmd.eq_ignore_ascii_case("GET") && args.len() >= 2 {
+                            let key = String::from_utf8_lossy(&args[1]).into_owned();
+                            let maybe = store.lock().expect("lock").get(&key).cloned();
+                            if let Some(val) = maybe {
+                                let mut out = format!("${}\r\n", val.len()).into_bytes();
+                                out.extend_from_slice(&val);
+                                out.extend_from_slice(b"\r\n");
+                                out
+                            } else {
+                                b"$-1\r\n".to_vec()
+                            }
+                        } else if cmd.eq_ignore_ascii_case("EVALSHA") && args.len() >= 6 {
+                            // DELETE_IF_MATCH: EVALSHA <sha> 1 <key> <uid> <epoch> <purpose>
+                            let key = String::from_utf8_lossy(&args[3]).into_owned();
+                            let uid = String::from_utf8_lossy(&args[4]).into_owned();
+                            let epoch = String::from_utf8_lossy(&args[5]).parse::<i64>().ok();
+                            let mut guard = store.lock().expect("lock");
+                            let matched = guard.get(&key).is_some_and(|raw| {
+                                serde_json::from_slice::<serde_json::Value>(raw).is_ok_and(
+                                    |obj| {
+                                        obj["uid"].as_str() == Some(uid.as_str())
+                                            && epoch
+                                                .is_some_and(|e| obj["epoch"].as_i64() == Some(e))
+                                    },
+                                )
+                            });
+                            if matched {
+                                guard.remove(&key);
+                                b":1\r\n".to_vec()
+                            } else {
+                                b":0\r\n".to_vec()
+                            }
+                        } else {
+                            b"+OK\r\n".to_vec()
+                        };
+                        if wr.write_all(&reply).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let redis = RedisClient::connect(&format!("redis://{addr}"))
+            .await
+            .expect("connect step-up mock redis");
+        (redis, handle)
+    }
+
+    async fn read_json_body(resp: axum::response::Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024)
+            .await
+            .expect("body");
+        serde_json::from_slice(&bytes).expect("json")
+    }
+
+    #[tokio::test]
+    async fn payload_read_window_grant_and_verify_against_mock_redis() {
+        let (redis, redis_task) = stateful_step_up_mock_redis().await;
+        let sid = "00000000-0000-4000-8000-000000000011";
+        let now = chrono::Utc::now().timestamp();
+
+        // 1. Missing window -> 403 PAYLOAD_MFA_REQUIRED without category field.
+        let missing_err = verify_payload_read_window(&redis, sid, "user-1", 3)
+            .await
+            .expect_err("missing window must return 403");
+        assert_eq!(missing_err.status(), axum::http::StatusCode::FORBIDDEN);
+        let missing_json = read_json_body(*missing_err).await;
+        assert_eq!(missing_json["code"], "PAYLOAD_MFA_REQUIRED");
+        assert!(missing_json.get("category").is_none());
+
+        // 2. Expired session (sxp <= now) -> grant returns Ok(None) and writes nothing.
+        assert!(
+            grant_payload_read_window(&redis, sid, "user-1", 3, now, StepUpMethod::Totp)
+                .await
+                .expect("sxp=now ok")
+                .is_none()
+        );
+        assert!(
+            verify_payload_read_window(&redis, sid, "user-1", 3)
+                .await
+                .is_err()
+        );
+
+        // 3. Valid grant (sxp > now + 30) -> verify succeeds for matching uid & epoch.
+        let grant = grant_payload_read_window(
+            &redis,
+            sid,
+            "user-1",
+            3,
+            now + 120,
+            StepUpMethod::Totp,
+        )
+        .await
+        .expect("grant ok")
+        .expect("grant some");
+        assert_eq!(grant.remaining_secs, PAYLOAD_READ_TTL_SECS);
+        verify_payload_read_window(&redis, sid, "user-1", 3)
+            .await
+            .expect("matching uid+epoch must pass");
+
+        // 4. Auth epoch mismatch -> 403 PAYLOAD_MFA_REQUIRED AND invalidates window in Redis.
+        let epoch_err = verify_payload_read_window(&redis, sid, "user-1", 4)
+            .await
+            .expect_err("epoch mismatch must fail");
+        assert_eq!(epoch_err.status(), axum::http::StatusCode::FORBIDDEN);
+        assert_eq!(read_json_body(*epoch_err).await["code"], "PAYLOAD_MFA_REQUIRED");
+        assert!(
+            verify_payload_read_window(&redis, sid, "user-1", 3)
+                .await
+                .is_err(),
+            "mismatch must delete invalidated window via DELETE_IF_MATCH"
+        );
+
+        // 5. uid mismatch -> 403 PAYLOAD_MFA_REQUIRED AND invalidates window in Redis.
+        grant_payload_read_window(&redis, sid, "user-1", 5, now + 120, StepUpMethod::BackupCode)
+            .await
+            .expect("re-grant")
+            .expect("some");
+        let uid_err = verify_payload_read_window(&redis, sid, "user-2", 5)
+            .await
+            .expect_err("uid mismatch must fail");
+        assert_eq!(uid_err.status(), axum::http::StatusCode::FORBIDDEN);
+        assert!(
+            verify_payload_read_window(&redis, sid, "user-1", 5)
+                .await
+                .is_err(),
+            "uid mismatch must delete invalidated window"
+        );
+
+        // 6. Expired window in Redis -> 403 PAYLOAD_MFA_REQUIRED.
+        let expired_win = StepUpWindow {
+            uid: "user-1".to_string(),
+            epoch: 5,
+            issued_at: now - 60,
+            opened_at: now - 60,
+            until: now - 1,
+            method: StepUpMethod::Totp,
+        };
+        write_window(&redis, &payload_read_key(sid), &expired_win, 60)
+            .await
+            .expect("seed expired window");
+        let exp_err = verify_payload_read_window(&redis, sid, "user-1", 5)
+            .await
+            .expect_err("expired window must fail");
+        assert_eq!(exp_err.status(), axum::http::StatusCode::FORBIDDEN);
+        assert_eq!(read_json_body(*exp_err).await["code"], "PAYLOAD_MFA_REQUIRED");
+
+        // 7. Non-UUID sid rejected.
+        assert!(
+            grant_payload_read_window(&redis, "not-a-uuid", "user-1", 1, now + 60, StepUpMethod::Totp)
+                .await
+                .is_err()
+        );
+        assert!(
+            verify_payload_read_window(&redis, "not-a-uuid", "user-1", 1)
+                .await
+                .is_err()
+        );
+
+        redis_task.abort();
     }
 }

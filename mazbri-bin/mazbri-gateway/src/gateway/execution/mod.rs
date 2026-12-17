@@ -35,9 +35,13 @@ mod types_and_entry;
 pub(crate) use types_and_entry::*;
 
 use cbpro::{
-    ObservationRequestParts, build_fallback_cache_key, build_observation_request,
-    enqueue_cbpro_observation, is_cbpro_fallback_eligible, seal_fallback_snapshot_value,
-    try_cbpro_fallback,
+    FallbackCallArgs, build_fallback_cache_key, emit_upstream_success_observation,
+    is_cbpro_fallback_eligible, seal_fallback_snapshot_value, try_cbpro_fallback,
+};
+pub(crate) use cbpro::{
+    apply_simulated_delay_for_hit, extract_pure_business_bytes, is_cbpro_cost_saving_eligible,
+    matches_cacheable_biz_rule, reconstruct_upstream_response_from_bytes,
+    resolve_cbpro_scope_and_fingerprint, try_cbpro_cost_saving_direct,
 };
 use channel::{
     ChannelAttempt, execute_channel_attempt, should_switch, should_switch_status,

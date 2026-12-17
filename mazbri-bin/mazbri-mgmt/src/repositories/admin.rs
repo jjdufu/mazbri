@@ -150,6 +150,38 @@ pub async fn get_step_up_subject(
     .await
 }
 
+/// 静默报文库实时鉴权所需的最小账号状态。
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct PayloadVaultActorRow {
+    pub role: String,
+    pub is_active: bool,
+    #[sqlx(flatten)]
+    pub mfa: AdminMfaFlags,
+    pub payload_access_enabled: bool,
+    pub auth_epoch: i64,
+}
+
+/// 读取静默报文库实时鉴权所需的最小账号状态。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回错误。
+pub async fn get_payload_vault_actor(
+    pool: &PgPool,
+    user_id: uuid::Uuid,
+) -> Result<Option<PayloadVaultActorRow>, sqlx::Error> {
+    sqlx::query_as::<_, PayloadVaultActorRow>(
+        r"
+        SELECT role, is_active, mfa_enabled, mfa_required, payload_access_enabled, auth_epoch
+        FROM admin_users
+        WHERE id = $1
+        ",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+}
+
 /// 读取刷新令牌复核所需的账号状态。
 ///
 /// # Errors

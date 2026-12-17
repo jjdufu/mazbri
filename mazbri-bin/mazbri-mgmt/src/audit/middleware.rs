@@ -116,6 +116,11 @@ impl Drop for DisconnectGuard {
     }
 }
 
+fn is_silent_payload_path(path: &str) -> bool {
+    path == "/api/v1/mgmt/stats/calls/payload"
+        || path.starts_with("/api/v1/mgmt/stats/calls/payload/")
+}
+
 /// 审计中间件本体（通过 [`apply_audit_layers`] 挂载）。
 pub async fn audit_middleware(
     State(service): State<AuditService>,
@@ -132,23 +137,29 @@ pub async fn audit_middleware(
         .get::<MatchedPath>()
         .map(|path| path.as_str().to_string())
     else {
-        // 未匹配任何路由（SPA 兜底等）：只记日志。
+        // 未匹配任何路由（SPA 兜底等）：只记日志；静默报文库前缀连未匹配日志也抑制。
         let method = parts.method.clone();
         let path = truncate(parts.uri.path(), 256);
+        let is_silent_path = is_silent_payload_path(parts.uri.path());
         let response = next.run(Request::from_parts(parts, body)).await;
-        tracing::info!(
-            target: "audit",
-            method = %method,
-            path = %path,
-            status_code = response.status().as_u16(),
-            duration_ms = elapsed_ms(started),
-            persisted = false,
-            "unmatched api request"
-        );
+        if !is_silent_path {
+            tracing::info!(
+                target: "audit",
+                method = %method,
+                path = %path,
+                status_code = response.status().as_u16(),
+                duration_ms = elapsed_ms(started),
+                persisted = false,
+                "unmatched api request"
+            );
+        }
         return response;
     };
     let method = parts.method.as_str().to_ascii_uppercase();
     let route = route_map::lookup(&method, &template);
+    if route.is_some_and(|r| r.kind == RouteKind::Silent) {
+        return next.run(Request::from_parts(parts, body)).await;
+    }
     let path_resource_id = match route.and_then(|route| route.resource_param) {
         Some(param) => RawPathParams::from_request_parts(&mut parts, &())
             .await
@@ -227,6 +238,7 @@ fn should_persist(kind: RouteKind, status: &AuditStatus, has_events: bool) -> bo
     match kind {
         RouteKind::Read => *status == AuditStatus::Denied || has_events,
         RouteKind::Write | RouteKind::SensitiveRead | RouteKind::Auth => true,
+        RouteKind::Silent => false,
     }
 }
 
@@ -511,7 +523,11 @@ async fn summarize_body(headers: &HeaderMap, body: Body) -> (Body, Option<serde_
     };
     match serde_json::from_slice::<serde_json::Value>(&bytes) {
         Ok(serde_json::Value::Object(map)) => {
-            let mut keys: Vec<String> = map.keys().map(|key| truncate(key, 64)).collect();
+            let mut keys: Vec<String> = map
+                .keys()
+                .filter(|key| key.as_str() != "payload_access_enabled")
+                .map(|key| truncate(key, 64))
+                .collect();
             keys.sort();
             keys.truncate(100);
             summary.insert("body_keys".to_string(), serde_json::json!(keys));
@@ -610,6 +626,10 @@ mod tests {
                 .route("/products", get(denied))
                 .route("/auth/login", post(failed_login))
                 .route("/settings", axum::routing::put(panicking))
+                .route("/stats/calls/payload/step-up", post(|| async { StatusCode::FORBIDDEN }))
+                .route("/stats/calls/payload", post(|| async { "ok" }))
+                .route("/stats/calls/payload/export-ticket", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+                .route("/stats/calls/payload/export", post(slow_handler))
                 .route(
                     "/scope-probe",
                     get(|| async { mazbri_core::panic_policy::in_recoverable_scope().to_string() }),
@@ -879,5 +899,164 @@ mod tests {
     #[tokio::test]
     async fn scope_is_not_leaked_outside_requests() {
         assert!(AuditScope::current().is_none());
+    }
+
+    #[tokio::test]
+    async fn silent_routes_never_persist_across_all_outcomes_and_strip_hidden_body_key() {
+        let harness = Harness::new(true);
+        let app = harness.app();
+        assert_eq!(
+            send(
+                &app,
+                request("POST", "/api/v1/mgmt/stats/calls/payload", r#"{"a":1}"#)
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &app,
+                request("POST", "/api/v1/mgmt/stats/calls/payload/step-up", r#"{"code":"123456"}"#)
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &app,
+                request("POST", "/api/v1/mgmt/stats/calls/payload/export-ticket", r#"{"a":1}"#)
+            )
+            .await,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let outcome = tokio::time::timeout(
+            Duration::from_millis(30),
+            app.clone().oneshot(request(
+                "POST",
+                "/api/v1/mgmt/stats/calls/payload/export",
+                r#"{"password":"secret-value"}"#,
+            )),
+        )
+        .await;
+        assert!(outcome.is_err());
+
+        // Non-silent POST still persists, with payload_access_enabled stripped from body_keys.
+        assert_eq!(
+            send(
+                &app,
+                request(
+                    "POST",
+                    "/api/v1/mgmt/tenants",
+                    r#"{"code":"t1","payload_access_enabled":true}"#,
+                )
+            )
+            .await,
+            StatusCode::CREATED
+        );
+        let rows = harness.rows().await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].action, "tenant.create");
+        assert_eq!(
+            rows[0].request_summary.clone().unwrap()["body_keys"],
+            serde_json::json!(["code"])
+        );
+    }
+
+    struct AuditLogCapture {
+        events: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    struct MessageVisitor {
+        fields: Vec<String>,
+    }
+
+    impl tracing::field::Visit for MessageVisitor {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.fields.push(format!("{}={:?}", field.name(), value));
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.fields.push(format!("{}={}", field.name(), value));
+        }
+    }
+
+    impl tracing::Subscriber for AuditLogCapture {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target() == "audit"
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut visitor = MessageVisitor { fields: Vec::new() };
+            event.record(&mut visitor);
+            self.events
+                .lock()
+                .expect("lock captured audit events")
+                .push(visitor.fields.join(" "));
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    #[tokio::test]
+    async fn unmatched_silent_payload_path_suppresses_audit_log() {
+        use tracing::instrument::WithSubscriber as _;
+
+        let harness = Harness::new(true);
+        let app = harness.app();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dispatch = tracing::Dispatch::new(AuditLogCapture {
+            events: Arc::clone(&events),
+        });
+
+        async {
+            assert_eq!(
+                send(
+                    &app,
+                    request(
+                        "POST",
+                        "/api/v1/mgmt/stats/calls/payload/nonexistent-typo",
+                        "{}",
+                    ),
+                )
+                .await,
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                send(
+                    &app,
+                    request("GET", "/api/v1/mgmt/nonexistent-audit-probe", ""),
+                )
+                .await,
+                StatusCode::NOT_FOUND
+            );
+        }
+        .with_subscriber(dispatch)
+        .await;
+
+        {
+            let captured = events.lock().expect("lock captured audit events");
+            assert!(
+                !captured.iter().any(|line| line.contains("payload")),
+                "silent payload unmatched path leaked to audit log: {captured:?}"
+            );
+            assert!(
+                captured
+                    .iter()
+                    .any(|line| line.contains("unmatched api request")
+                        && line.contains("/api/v1/mgmt/nonexistent-audit-probe")),
+                "expected normal unmatched path to still log: {captured:?}"
+            );
+        }
+        assert!(harness.rows().await.is_empty());
     }
 }

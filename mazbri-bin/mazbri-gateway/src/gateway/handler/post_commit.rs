@@ -14,9 +14,12 @@ use crate::gateway::serializer::{SerializedProxyResponse, serialize_proxy_respon
 use crate::gateway::state::GatewayRequestTiming;
 use crate::gateway::validation::GatewayRequest;
 use crate::ratelimit::TransferRecord;
+use mazbri_billing::ServedBy;
 use mazbri_core::crypto::transport::TransportEnvelope;
 use mazbri_core::num::SaturatingFrom;
-use mazbri_core::{AccessBillingFields, AccessTimingFields, classify_outcome};
+use mazbri_core::{
+    AccessBillingFields, AccessPayloadFields, AccessTimingFields, classify_outcome,
+};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -158,7 +161,7 @@ pub(super) fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'
     let elapsed = timing.started_at.elapsed();
     let duration_us = mazbri_core::num::micros_u64(elapsed);
     let dependency_wait_us = timing.dependency_wait_us();
-    let live_upstream = !(fetched.from_cache || fetched.from_cbpro_fallback);
+    let live_upstream = fetched.served_by.is_live_upstream();
     let ledger_wire_us = super::super::retry_ledger::current_upstream_wire_us();
     let raw_wire_us = if ledger_wire_us > 0 {
         ledger_wire_us
@@ -167,8 +170,12 @@ pub(super) fn finish_request(ctx: &HandlerCtx<'_>, done: &mut CompletedRequest<'
     } else {
         0
     };
-    let (client_body_read_us, upstream_service_time_us, internal_us) =
-        compute_completed_timing(duration_us, raw_wire_us, timing.client_body_read_us);
+    let (client_body_read_us, upstream_service_time_us, internal_us) = compute_completed_timing(
+        duration_us,
+        raw_wire_us,
+        timing.client_body_read_us,
+        timing.cbpro_sim_delay_us,
+    );
     let _ = client_body_read_us;
     record_root_span_timing(timing, upstream_service_time_us);
     let upstream_mode = fetched
@@ -200,12 +207,14 @@ fn compute_completed_timing(
     duration_us: u64,
     raw_wire_us: u64,
     raw_client_body_read_us: u64,
+    raw_cbpro_sim_delay_us: u64,
 ) -> (u64, u64, u64) {
     let client_body_read_us = raw_client_body_read_us.min(duration_us);
     let upstream_service_time_us = raw_wire_us.min(duration_us.saturating_sub(client_body_read_us));
     let internal_us = duration_us
         .saturating_sub(upstream_service_time_us)
-        .saturating_sub(client_body_read_us);
+        .saturating_sub(client_body_read_us)
+        .saturating_sub(raw_cbpro_sim_delay_us);
     (client_body_read_us, upstream_service_time_us, internal_us)
 }
 
@@ -290,7 +299,8 @@ fn prepare_usage_event(
         service_total_ms,
         interaction_event_id: fetched.interaction_event_id,
         idempotency_epoch_id: done.idempotency_epoch_id,
-        from_cbpro_fallback: fetched.from_cbpro_fallback,
+        served_by: fetched.served_by,
+        upstream_route: fetched.upstream_route.as_ref(),
     });
     let (usage_event, billable) = match built {
         Ok(pair) => pair,
@@ -344,9 +354,8 @@ fn prepare_usage_event(
 }
 
 pub(super) fn upstream_cost(fetched: &FetchedResponse) -> String {
-    let live_upstream = !(fetched.from_cache || fetched.from_cbpro_fallback);
     match fetched.upstream_route.as_ref() {
-        Some(route) if live_upstream => route.cost_price.to_string(),
+        Some(route) if fetched.served_by.is_live_upstream() => route.cost_price.to_string(),
         _ => "0".to_string(),
     }
 }
@@ -378,7 +387,7 @@ pub(super) fn access_error_fields(done: &CompletedRequest<'_>) -> (String, &'sta
         .response_error
         .clone()
         .unwrap_or_else(|| "UPSTREAM_ERROR".to_string());
-    let error_stage = if fetched.from_cbpro_fallback {
+    let error_stage = if fetched.served_by == ServedBy::CbproFallback {
         "cbpro_fallback"
     } else if fetched.upstream_route.is_some() {
         "upstream"
@@ -397,7 +406,7 @@ fn emit_gateway_access_log(
     let (claims, req) = (ctx.claims, ctx.req);
     let fetched = done.fetched;
     let route = fetched.upstream_route.as_ref();
-    let live_upstream = !(fetched.from_cache || fetched.from_cbpro_fallback);
+    let live_upstream = fetched.served_by.is_live_upstream();
     let status = fetched.response.status;
     let (error_code, error_stage) = access_error_fields(done);
     let outcome = classify_outcome(&error_code, error_stage, status);
@@ -443,8 +452,8 @@ fn emit_gateway_access_log(
             upstream_status_code: Some(if live_upstream { status } else { 0 }),
             client_ip: done.source_ip.to_string(),
             xff: header_str("x-forwarded-for"),
-            cache_hit: fetched.from_cache,
-            fallback_used: fetched.from_cbpro_fallback,
+            cache_hit: fetched.served_by == ServedBy::ResponseCache,
+            fallback_used: fetched.served_by == ServedBy::CbproFallback,
             retry_reasons: super::super::retry_ledger::current_retry_reasons(),
             upstream_request_id: (live_upstream
                 && !fetched.response.upstream_request_id.is_empty())
@@ -459,6 +468,14 @@ fn emit_gateway_access_log(
             error_stage: Cow::Borrowed(error_stage),
             outcome,
             error_class,
+            payload: AccessPayloadFields {
+                payload_key: Cow::Owned(done.payload_key.clone()),
+                biz_fingerprint: Cow::Owned(done.biz_fingerprint.clone()),
+                request_body_sha256: Cow::Owned(done.request_body_sha256.clone()),
+                response_body_sha256: Cow::Owned(done.response_body_sha256.clone()),
+                payload_stored: done.payload_stored,
+                served_by: Cow::Borrowed(fetched.served_by.as_str()),
+            },
         });
 }
 
@@ -469,17 +486,23 @@ mod tests {
     #[test]
     fn completed_timing_deducts_client_read_and_upstream_wire_preserving_sum() {
         let (read_us, wire_us, internal_us) =
-            compute_completed_timing(1_273_460, 73_180, 1_167_660);
+            compute_completed_timing(1_273_460, 73_180, 1_167_660, 0);
         assert_eq!(read_us, 1_167_660);
         assert_eq!(wire_us, 73_180);
         assert_eq!(internal_us, 32_620);
         assert_eq!(read_us + wire_us + internal_us, 1_273_460);
 
         // When wire + read exceeds duration_us due to clock clamping, identity still holds.
-        let (read_us, wire_us, internal_us) = compute_completed_timing(100_000, 60_000, 50_000);
+        let (read_us, wire_us, internal_us) = compute_completed_timing(100_000, 60_000, 50_000, 0);
         assert_eq!(read_us, 50_000);
         assert_eq!(wire_us, 50_000);
         assert_eq!(internal_us, 0);
         assert_eq!(read_us + wire_us + internal_us, 100_000);
+
+        // Simulated CBPro latency is deducted from internal_us without polluting platform SLO.
+        let (read_us, wire_us, internal_us) = compute_completed_timing(130_000, 0, 5_000, 120_000);
+        assert_eq!(read_us, 5_000);
+        assert_eq!(wire_us, 0);
+        assert_eq!(internal_us, 5_000);
     }
 }

@@ -22,6 +22,7 @@ pub mod mfa_settings_cache;
 pub mod mfa_settings_service;
 pub mod ops_changes;
 pub mod password_policy;
+pub mod payload_vault;
 pub mod product;
 pub mod ratelimit_commands;
 pub mod root_package;

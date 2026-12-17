@@ -187,6 +187,56 @@ pub struct AccessBillingFields {
     pub cost: String,
 }
 
+fn default_served_by() -> Cow<'static, str> {
+    Cow::Borrowed("upstream")
+}
+
+/// Boolean flag serialized as JSON `bool` while keeping `AccessLogEvent` within `clippy::struct_excessive_bools`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PayloadStoredFlag(pub bool);
+
+impl Serialize for PayloadStoredFlag {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for PayloadStoredFlag {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        bool::deserialize(deserializer).map(Self)
+    }
+}
+
+/// Payload vault and `CBPro` provenance fields attached to an access log event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessPayloadFields {
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub payload_key: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub biz_fingerprint: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub request_body_sha256: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub response_body_sha256: Cow<'static, str>,
+    #[serde(default)]
+    pub payload_stored: bool,
+    #[serde(default = "default_served_by")]
+    pub served_by: Cow<'static, str>,
+}
+
+impl Default for AccessPayloadFields {
+    fn default() -> Self {
+        Self {
+            payload_key: Cow::Borrowed(""),
+            biz_fingerprint: Cow::Borrowed(""),
+            request_body_sha256: Cow::Borrowed(""),
+            response_body_sha256: Cow::Borrowed(""),
+            payload_stored: false,
+            served_by: default_served_by(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccessLogEvent {
     pub message: Cow<'static, str>,
@@ -345,6 +395,18 @@ pub struct AccessLogEvent {
     pub billing_code: i16,
     #[serde(default, skip_serializing_if = "is_empty_or_zero_cost")]
     pub cost: String,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub payload_key: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub biz_fingerprint: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub request_body_sha256: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub response_body_sha256: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub payload_stored: PayloadStoredFlag,
+    #[serde(default = "default_served_by")]
+    pub served_by: Cow<'static, str>,
 }
 
 impl AccessLogEvent {
@@ -404,6 +466,7 @@ pub struct AccessLogEventBuilder {
     contract_id: Cow<'static, str>,
     error_class: Cow<'static, str>,
     billing: AccessBillingFields,
+    payload: AccessPayloadFields,
 }
 
 impl AccessLogEventBuilder {
@@ -460,6 +523,7 @@ impl AccessLogEventBuilder {
             contract_id: Cow::Borrowed(""),
             error_class: Cow::Borrowed(""),
             billing: AccessBillingFields::default(),
+            payload: AccessPayloadFields::default(),
         }
     }
 
@@ -556,6 +620,12 @@ impl AccessLogEventBuilder {
     }
 
     #[must_use]
+    pub fn payload(mut self, fields: AccessPayloadFields) -> Self {
+        self.payload = fields;
+        self
+    }
+
+    #[must_use]
     pub fn build(self) -> AccessLogEvent {
         let mut request_id = self.request_id;
         let mut client_request_id = self.client_request_id;
@@ -629,6 +699,12 @@ impl AccessLogEventBuilder {
             price: self.billing.price,
             billing_code: self.billing.billing_code,
             cost: self.billing.cost,
+            payload_key: self.payload.payload_key,
+            biz_fingerprint: self.payload.biz_fingerprint,
+            request_body_sha256: self.payload.request_body_sha256,
+            response_body_sha256: self.payload.response_body_sha256,
+            payload_stored: PayloadStoredFlag(self.payload.payload_stored),
+            served_by: self.payload.served_by,
         }
     }
 }
@@ -1300,5 +1376,44 @@ mod classify_outcome_tests {
         assert_eq!(class("", "", 408), ("-", "client"));
         assert_eq!(class("CONFIG_ERROR", "upstream", 502), ("-", "gateway"));
         assert_eq!(ErrorSource::None.as_str(), "");
+    }
+}
+
+#[cfg(test)]
+mod payload_fields_tests {
+    use super::{AccessLogEvent, AccessPayloadFields};
+    use std::borrow::Cow;
+
+    #[test]
+    fn default_payload_fields_sets_upstream_and_serializes_flat_top_level() {
+        let ev = AccessLogEvent::builder("mazbri-gateway").build();
+        assert_eq!(ev.served_by, "upstream");
+        assert!(!ev.payload_stored.0);
+        let json = serde_json::to_value(&ev).expect("serialize");
+        assert_eq!(json["served_by"], "upstream");
+        assert!(json.get("payload").is_none());
+        assert!(json.get("payload_key").is_none());
+        assert!(json.get("payload_stored").is_none());
+
+        let ev2 = AccessLogEvent::builder("mazbri-gateway")
+            .payload(AccessPayloadFields {
+                payload_key: Cow::Borrowed("v1/audit/t1/p1/20261217/r1_1.mzpv"),
+                biz_fingerprint: Cow::Borrowed("fp123"),
+                request_body_sha256: Cow::Borrowed("aaa"),
+                response_body_sha256: Cow::Borrowed("bbb"),
+                payload_stored: true,
+                served_by: Cow::Borrowed("cbpro_vault"),
+            })
+            .build();
+        let json2 = serde_json::to_value(&ev2).expect("serialize");
+        assert_eq!(
+            json2["payload_key"],
+            "v1/audit/t1/p1/20261217/r1_1.mzpv"
+        );
+        assert_eq!(json2["biz_fingerprint"], "fp123");
+        assert_eq!(json2["request_body_sha256"], "aaa");
+        assert_eq!(json2["response_body_sha256"], "bbb");
+        assert_eq!(json2["payload_stored"], true);
+        assert_eq!(json2["served_by"], "cbpro_vault");
     }
 }

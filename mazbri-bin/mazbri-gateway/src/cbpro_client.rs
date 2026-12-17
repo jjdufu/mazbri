@@ -3,7 +3,8 @@ use mazbri_core::metrics::RpcMetricsChannel;
 use mazbri_core::{CoreError, DEFAULT_RETRY_CONFIG, IsTransient, RetryConfig};
 use mazbri_rpc::{
     CBProServiceClient, CBProServiceRequest, CBProServiceResponse, FallbackRequest,
-    FallbackResponse, FallbackSource, RpcError, StoreRequest, StoreResponse,
+    FallbackResponse, FallbackSource, RpcError, SnapshotLookupRequest, SnapshotLookupResponse,
+    SnapshotPayload, StoreRequest, StoreResponse,
 };
 
 type InstrumentedCBProClient =
@@ -318,6 +319,43 @@ impl CBProClient {
                 Ok(())
             }
             Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub async fn get_snapshot(&self, request: SnapshotLookupRequest) -> SnapshotLookupResponse {
+        debug!(
+            scope_key = %request.scope_key,
+            product_id = %request.product_id,
+            biz_fingerprint = %request.biz_fingerprint,
+            allow_expired = request.allow_expired_for_fallback,
+            "Requesting snapshot from CBPro service"
+        );
+        let rpc_result = self
+            .call_with_reconnect(&DEFAULT_RETRY_CONFIG, |client| {
+                let r = request.clone();
+                let ctx = self.rpc_context();
+                async move { client.get_snapshot(ctx, r).await }
+            })
+            .await;
+
+        match rpc_result {
+            Ok(response) => response,
+            Err(e) => {
+                warn!(error = %e, "CBPro service get_snapshot failed after retries");
+                SnapshotLookupResponse {
+                    hit: false,
+                    is_expired: false,
+                    payload: SnapshotPayload::None,
+                    response_ct: String::new(),
+                    response_sha256: String::new(),
+                    upstream_at_unix_ms: 0,
+                    expires_at_unix_ms: 0,
+                    error: Some(RpcError::ServiceUnavailable {
+                        service: mazbri_core::ServiceName::Cbpro.as_str().into(),
+                        message: format!("CBPro service error: {e}"),
+                    }),
+                }
+            }
         }
     }
 

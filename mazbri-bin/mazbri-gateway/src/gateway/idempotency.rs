@@ -13,6 +13,7 @@ use super::serializer::SerializedProxyResponse;
 use super::validation::{GatewayRequest, canonical_request_sha256};
 use crate::crypto::TenantCryptoState;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use mazbri_billing::ServedBy;
 use mazbri_core::redis::{RedisClient, RedisScript};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock};
@@ -57,12 +58,21 @@ struct StoredIdempotencyRecord {
     pub key_version: Option<String>,
     #[serde(default)]
     body_b64: String,
+    #[serde(default)]
+    response_body_sha256: String,
+    #[serde(default)]
+    biz_fingerprint: String,
+    #[serde(default)]
+    served_by: ServedBy,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct ReplayedIdempotencyResponse {
     pub(crate) epoch_id: Uuid,
     pub(crate) serialized: SerializedProxyResponse,
+    pub(crate) response_body_sha256: String,
+    pub(crate) biz_fingerprint: String,
+    pub(crate) served_by: ServedBy,
 }
 
 pub(crate) enum IdempotencyCheckOutcome {
@@ -86,11 +96,15 @@ impl IdempotencyInFlightGuard {
         self.epoch_id
     }
 
-    /// Commits a `2xx` live response with `86400s` retention TTL.
+    /// Commits a `2xx` live/direct response with `ttl_secs` retention TTL (clamped for PDF shortlinks).
     pub(crate) async fn complete(
         &mut self,
         serialized: &SerializedProxyResponse,
         encryption_mode: &str,
+        response_body_sha256: String,
+        biz_fingerprint: String,
+        served_by: ServedBy,
+        ttl_secs: usize,
     ) {
         self.committed = true;
         let should_seal = encryption_mode != "none";
@@ -125,12 +139,16 @@ impl IdempotencyInFlightGuard {
             sealed: should_seal,
             key_version,
             body_b64: STANDARD.encode(encoded_bytes),
+            response_body_sha256,
+            biz_fingerprint,
+            served_by,
         };
+        let effective_ttl = ttl_secs.clamp(1, IDEMPOTENCY_COMPLETED_TTL_SECS);
         match serde_json::to_vec(&record) {
             Ok(bytes) => {
                 if let Err(err) = self
                     .redis
-                    .set_ex_bytes(&self.redis_key, &bytes, IDEMPOTENCY_COMPLETED_TTL_SECS)
+                    .set_ex_bytes(&self.redis_key, &bytes, effective_ttl)
                     .await
                 {
                     warn!(
@@ -245,6 +263,9 @@ impl IdempotencyManager {
             sealed: false,
             key_version: None,
             body_b64: String::new(),
+            response_body_sha256: String::new(),
+            biz_fingerprint: String::new(),
+            served_by: ServedBy::Upstream,
         };
         let processing_bytes = serde_json::to_vec(&processing_record).map_err(|err| {
             ProxyError::InternalError(format!("serialize idempotency lock failed: {err}"))
@@ -349,6 +370,9 @@ impl IdempotencyManager {
                         content_type: existing.content_type,
                         bytes: plain_bytes,
                     },
+                    response_body_sha256: existing.response_body_sha256,
+                    biz_fingerprint: existing.biz_fingerprint,
+                    served_by: existing.served_by,
                 }))
             }
             Err(err) => {
@@ -500,6 +524,9 @@ mod tests {
             sealed: true,
             key_version: Some(key_version),
             body_b64: STANDARD.encode(&sealed),
+            response_body_sha256: "resp-sha".into(),
+            biz_fingerprint: "fp-biz".into(),
+            served_by: ServedBy::CbproInline,
         };
         assert_eq!(
             mgr_replica_b

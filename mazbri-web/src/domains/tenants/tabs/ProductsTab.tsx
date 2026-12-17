@@ -196,12 +196,15 @@ export function ProductsTab({ tenantCode, onTotalChange }: ProductsTabProps) {
 
     setGranting(true);
     try {
+      const effectiveFallback = Boolean(selectedGrantProduct?.cb_pro_enabled) && grantCbProFallback;
+      const defaultCbpro = createDefaultCBProPolicyConfig();
       await grantProduct(resolvedCode, grantProductId, {
         unit_price: trimmedPrice,
-        cb_pro_fallback: selectedGrantProduct?.cb_pro_enabled
-          ? grantCbProFallback
-          : false,
-        cbpro: createDefaultCBProPolicyConfig(),
+        cb_pro_fallback: effectiveFallback,
+        cbpro: {
+          ...defaultCbpro,
+          mode: effectiveFallback ? "fallback_only" : "disabled",
+        },
       });
       showSuccessToast(t("common.feedback.authorizationGranted"));
       setGrantOpen(false);
@@ -492,7 +495,11 @@ export function ProductsTab({ tenantCode, onTotalChange }: ProductsTabProps) {
         <SettingRow
           layout="inline"
           label={t("tenant.products.grantDialog.cbProFallback")}
-          hint={t("tenant.products.cbProHint")}
+          hint={
+            !selectedGrantProduct?.cb_pro_enabled
+              ? t("authorization.config.cbProDisabledHint")
+              : t("tenant.products.cbProHint")
+          }
           dimmed={!selectedGrantProduct?.cb_pro_enabled}
         >
           <Switch

@@ -5,7 +5,8 @@ use super::queries::{
     build_where_clause,
 };
 use super::types::{
-    CallHistogramRow, RequestLogKeyRow, RequestLogRow, StageLogEntry, TraceStageSpanRow,
+    CallHistogramRow, PayloadIndexLookupRequest, PayloadIndexLookupResponse,
+    PayloadIndexLookupRow, RequestLogKeyRow, RequestLogRow, StageLogEntry, TraceStageSpanRow,
     datetime64_ns_to_utc,
 };
 use crate::error::Result;
@@ -198,6 +199,37 @@ impl ClickHouseClient {
         trace_ids.dedup();
         let spans = self.fetch_trace_stage_spans(&trace_ids).await;
         assemble_stage_entries(calls, &spans, filter_request_id)
+    }
+
+    /// 按完整 7 列排序键精确点查 `request_logs FINAL` 中的载荷索引与摘要元数据。
+    ///
+    /// # Errors
+    ///
+    /// 参数校验失败（`AnalyticsError::Config`）或 `ClickHouse` 查询/超时失败时返回错误。
+    pub async fn lookup_payload_index(
+        &self,
+        req: &PayloadIndexLookupRequest,
+    ) -> Result<PayloadIndexLookupResponse> {
+        let bound = super::queries::build_payload_index_lookup_sql(req)?;
+        let rows = self
+            .with_query_timeout(
+                "payload_index_lookup",
+                self.execute_bound_query::<PayloadIndexLookupRow>(&bound.sql, &bound.binds),
+            )
+            .await?;
+        Ok(match rows.into_iter().next() {
+            Some(row) => PayloadIndexLookupResponse {
+                found: true,
+                payload_stored: row.payload_stored,
+                payload_key: row.payload_key,
+                biz_fingerprint: row.biz_fingerprint,
+                request_body_sha256: row.request_body_sha256,
+                response_body_sha256: row.response_body_sha256,
+                served_by: row.served_by,
+                status_code: row.status_code,
+            },
+            None => PayloadIndexLookupResponse::default(),
+        })
     }
 
     async fn fetch_trace_stage_spans(
@@ -465,8 +497,10 @@ mod stage_assembly_tests {
     use chrono::Utc;
 
     fn sample_gateway_call(trace_id: &str) -> RequestLogEntry {
+        let now = Utc::now();
         RequestLogEntry {
-            timestamp: Utc::now(),
+            timestamp: now,
+            timestamp_ns: now.timestamp_nanos_opt().unwrap_or(0).to_string(),
             service: "mazbri-gateway".to_string(),
             host: "h1".to_string(),
             instance_id: "i1".to_string(),
@@ -514,6 +548,12 @@ mod stage_assembly_tests {
             client_request_id: String::new(),
             upstream_request_id: String::new(),
             log_file: "/logs/gw.log".to_string(),
+            event_id: "evt-1".to_string(),
+            biz_fingerprint: String::new(),
+            request_body_sha256: String::new(),
+            response_body_sha256: String::new(),
+            payload_stored: false,
+            served_by: "upstream".to_string(),
         }
     }
 

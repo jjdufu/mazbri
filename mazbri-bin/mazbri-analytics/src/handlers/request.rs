@@ -1,12 +1,15 @@
 use super::{AppState, HandlerError, parse_time_string};
 use axum::{
     Json,
+    body::Bytes,
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Duration, Utc};
 use mazbri_analytics::RequestLogEntry;
+use mazbri_analytics::clickhouse::types::PayloadIndexLookupRequest;
+use mazbri_analytics::error::AnalyticsError;
 use mazbri_analytics::greptimedb::{EventTarget, RequestLogQueryParams};
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::validation::limits;
@@ -252,6 +255,7 @@ pub(super) fn validate_request_log_retention(
 #[derive(Debug, Clone, Serialize)]
 pub struct RequestLogItem {
     pub timestamp: DateTime<Utc>,
+    pub timestamp_ns: String,
     pub service: String,
     pub host: String,
     pub instance_id: String,
@@ -300,11 +304,18 @@ pub struct RequestLogItem {
     pub client_request_id: String,
     pub upstream_request_id: String,
     pub log_file: String,
+    pub event_id: String,
+    pub biz_fingerprint: String,
+    pub request_body_sha256: String,
+    pub response_body_sha256: String,
+    pub payload_stored: bool,
+    pub served_by: String,
 }
 impl From<RequestLogEntry> for RequestLogItem {
     fn from(entry: RequestLogEntry) -> Self {
         Self {
             timestamp: entry.timestamp,
+            timestamp_ns: entry.timestamp_ns,
             service: entry.service,
             host: entry.host,
             instance_id: entry.instance_id,
@@ -352,6 +363,12 @@ impl From<RequestLogEntry> for RequestLogItem {
             client_request_id: entry.client_request_id,
             upstream_request_id: entry.upstream_request_id,
             log_file: entry.log_file,
+            event_id: entry.event_id,
+            biz_fingerprint: entry.biz_fingerprint,
+            request_body_sha256: entry.request_body_sha256,
+            response_body_sha256: entry.response_body_sha256,
+            payload_stored: entry.payload_stored,
+            served_by: entry.served_by,
         }
     }
 }
@@ -630,6 +647,58 @@ pub async fn query_request_logs(
     }
 }
 
+/// `POST /api/v1/internal/request/payload-index`：按完整 7 列排序键对 `request_logs FINAL`
+/// 执行精确点查，仅供内部服务按需读取 `payload_key` 与摘要校验值。
+pub async fn lookup_request_payload_index(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Response {
+    let req: PayloadIndexLookupRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            warn!(error = %e, "internal/request/payload-index 请求体无效");
+            return bad_request(HandlerError {
+                error: "invalid_request".to_string(),
+                message: e.to_string(),
+            });
+        }
+    };
+    match state.clickhouse_client.lookup_payload_index(&req).await {
+        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Err(AnalyticsError::Config(msg)) => bad_request(HandlerError {
+            error: "invalid_params".to_string(),
+            message: msg,
+        }),
+        Err(AnalyticsError::QueryTimeout(_)) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(HandlerError {
+                error: "query_timeout".to_string(),
+                message: "查询超时，请稍后重试".to_string(),
+            }),
+        )
+            .into_response(),
+        Err(AnalyticsError::TooManyRequests(_)) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(HandlerError {
+                error: "too_many_requests".to_string(),
+                message: "查询过于频繁，请稍后重试".to_string(),
+            }),
+        )
+            .into_response(),
+        Err(e) => {
+            warn!(error = %e, "查询载荷索引失败");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(HandlerError {
+                    error: "query_failed".to_string(),
+                    message: "查询失败".to_string(),
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{RequestLogQueryRequest, parse_request_filters};
@@ -671,5 +740,93 @@ mod tests {
         let ok: RequestLogQueryRequest =
             serde_json::from_str(r#"{"duration_us_gte":100}"#).expect("duration_us_gte allowed");
         assert_eq!(ok.duration_us_gte, Some(100));
+    }
+
+    #[test]
+    fn request_log_item_preserves_timestamp_ns_as_string_and_never_exposes_payload_key() {
+        use mazbri_analytics::clickhouse::types::RequestLogRow;
+        use mazbri_analytics::models::RequestLogEntry;
+
+        let exact_ns = 1_797_123_456_789_012_345_i64;
+        let row = RequestLogRow {
+            timestamp: exact_ns,
+            service: "mazbri-gateway".to_string(),
+            host: "h1".to_string(),
+            instance_id: "i1".to_string(),
+            event_target: "gateway".to_string(),
+            message: "ok".to_string(),
+            request_id: "req-1".to_string(),
+            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+            span_id: "s1".to_string(),
+            parent_span_id: String::new(),
+            tenant_id: "00000000-0000-0000-0000-000000000001".to_string(),
+            tenant_code: "tc1".to_string(),
+            product_id: "p1".to_string(),
+            supplier_id: "sup1".to_string(),
+            supplier_code: "sc1".to_string(),
+            channel_id: "ch1".to_string(),
+            channel_code: "cc1".to_string(),
+            attempt_order: 1,
+            method: "POST".to_string(),
+            protocol: "HTTP/1.1".to_string(),
+            host_header: "gw".to_string(),
+            path: "/v1/test".to_string(),
+            route_template: "/v1/test".to_string(),
+            status_code: 200,
+            duration_us: 1000,
+            upstream_host: "up".to_string(),
+            upstream_status_code: 200,
+            upstream_service_time_us: 800,
+            dependency_wait_us: 100,
+            internal_us: 100,
+            post_response_us: 50,
+            request_bytes: 128,
+            response_bytes: 256,
+            client_ip: "127.0.0.1".to_string(),
+            xff: String::new(),
+            user_agent: "ua".to_string(),
+            cache_hit: false,
+            fallback_used: false,
+            retry_count: 0,
+            error_code: String::new(),
+            error_stage: String::new(),
+            response_flags: "-".to_string(),
+            error_source: String::new(),
+            retry_reasons: Vec::new(),
+            api_key_id: "k1".to_string(),
+            client_request_id: String::new(),
+            upstream_request_id: String::new(),
+            log_file: "/logs/gw.log".to_string(),
+            event_id: "evt-1".to_string(),
+            biz_fingerprint: "fp-1".to_string(),
+            request_body_sha256: "req-sha".to_string(),
+            response_body_sha256: "resp-sha".to_string(),
+            payload_stored: true,
+            served_by: "cbpro_vault".to_string(),
+        };
+        let entry = RequestLogEntry::from(row);
+        assert_eq!(entry.timestamp_ns, "1797123456789012345");
+        let resp = super::RequestLogQueryResponse {
+            total: 1,
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            query_mode: "ranged".to_string(),
+            universe_size: None,
+            browse_capped: false,
+            data: vec![super::RequestLogItem::from(entry)],
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        let item = &json["data"][0];
+        assert_eq!(item["timestamp_ns"], "1797123456789012345");
+        assert!(item["timestamp_ns"].is_string());
+        assert_eq!(item["event_id"], "evt-1");
+        assert_eq!(item["biz_fingerprint"], "fp-1");
+        assert_eq!(item["request_body_sha256"], "req-sha");
+        assert_eq!(item["response_body_sha256"], "resp-sha");
+        assert_eq!(item["payload_stored"], true);
+        assert_eq!(item["served_by"], "cbpro_vault");
+        assert!(item.get("payload_key").is_none());
+        assert!(!serde_json::to_string(&resp).expect("str").contains("payload_key"));
     }
 }

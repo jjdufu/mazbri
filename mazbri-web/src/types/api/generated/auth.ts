@@ -12,6 +12,6 @@ export type UpdateAdminRequest = { display_name?: string, email?: string, role?:
 /**
  * 仅超级管理员可为其他非超管用户设置/清除。
  */
-mfa_required?: boolean, force_password_reset?: boolean, };
+mfa_required?: boolean, force_password_reset?: boolean, payload_access_enabled?: boolean, };
 
 export type UpdateApiKeyRequest = { expires_days: number | null, };

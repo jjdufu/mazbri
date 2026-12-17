@@ -46,6 +46,7 @@ pub struct RuntimeDecisionState {
     pub validate_every_hits: u64,
     pub max_validate_interval_secs: u64,
     pub baseline_ema_ms: f64,
+    pub has_restored_quantiles: bool,
     pub last_hit_at_unix_ms: i64,
     pub last_validated_at_unix_ms: i64,
 }
@@ -66,15 +67,24 @@ impl RuntimeDecisionState {
             validate_every_hits: 10,
             max_validate_interval_secs: 300,
             baseline_ema_ms,
+            has_restored_quantiles: false,
             last_hit_at_unix_ms: 0,
             last_validated_at_unix_ms: 0,
         }
     }
 
+    pub fn apply_quantiles(&mut self, p50: u64, p75: u64, p95: u64) {
+        self.decision.latency_p50_ms = p50;
+        self.decision.latency_p75_ms = p75;
+        self.decision.latency_p95_ms = p95;
+        self.has_restored_quantiles = true;
+    }
+
     pub fn observe(
         &mut self,
         event_type: &str,
-        service_total_ms: Option<u64>,
+        observed_ms: Option<u64>,
+        quantiles: Option<(u64, u64, u64)>,
         config: &RuntimeConfig,
         now_unix_ms: i64,
     ) -> bool {
@@ -86,9 +96,9 @@ impl RuntimeDecisionState {
             self.hit_count_since_validate = self.hit_count_since_validate.saturating_add(1);
         }
         if event_type == "upstream_success"
-            && let Some(service_total_ms) = service_total_ms
+            && let Some(sample_ms) = observed_ms
         {
-            let ms_f64 = mazbri_core::num::u64_to_f64(service_total_ms.max(1));
+            let ms_f64 = mazbri_core::num::u64_to_f64(sample_ms.max(1));
             self.baseline_ema_ms = (self.baseline_ema_ms * 0.8) + (ms_f64 * 0.2);
             let baseline = mazbri_core::num::f64_to_u64(
                 self.baseline_ema_ms
@@ -96,13 +106,17 @@ impl RuntimeDecisionState {
                     .clamp(1.0, mazbri_core::num::u64_to_f64(u64::MAX)),
             );
             self.decision.latency_baseline_ms = baseline;
-            self.decision.latency_p50_ms = baseline;
-            self.decision.latency_p75_ms = baseline.saturating_add(baseline / 10);
-            self.decision.latency_p95_ms = baseline.saturating_add(baseline / 4);
+            if let Some((p50, p75, p95)) = quantiles {
+                self.apply_quantiles(p50, p75, p95);
+            } else if !self.has_restored_quantiles {
+                self.decision.latency_p50_ms = baseline;
+                self.decision.latency_p75_ms = baseline.saturating_add(baseline / 10);
+                self.decision.latency_p95_ms = baseline.saturating_add(baseline / 4);
+            }
             self.decision.current_ttl_secs = self
                 .decision
                 .current_ttl_secs
-                .max((service_total_ms / 1_000).max(1));
+                .max((sample_ms / 1_000).max(1));
         }
         self.decision.validate_due = false;
         self.decision.valid_until_unix_ms =

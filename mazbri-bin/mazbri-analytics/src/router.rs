@@ -2,8 +2,9 @@ use crate::handlers::{
     AppState, HandlerError, get_active_products, get_metric_timeseries, get_metrics_catalog,
     get_metrics_overview, get_services_health, get_slo_status, get_topology, get_trace,
     get_upstream_billing_summary, get_upstream_hourly_billing, health_check, list_trace_services,
-    olap_query, query_billing_charges_by_request_ids, query_billing_charges_product_summary,
-    query_request_logs, request_histogram, request_stages, search_traces,
+    lookup_request_payload_index, olap_query, query_billing_charges_by_request_ids,
+    query_billing_charges_product_summary, query_request_logs, request_histogram, request_stages,
+    search_traces,
 };
 use axum::{
     Json, Router,
@@ -150,6 +151,10 @@ pub fn create_router(app_state: AppState) -> Router {
         .route(
             "/api/v1/billing-charges/product-summary",
             axum::routing::post(query_billing_charges_product_summary),
+        )
+        .route(
+            "/api/v1/internal/request/payload-index",
+            axum::routing::post(lookup_request_payload_index),
         )
         .route_layer(axum::middleware::from_fn_with_state(
             auth_mode,
@@ -469,5 +474,86 @@ mod tests {
             .await
             .expect("resp");
         assert_eq!(ttl_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn payload_index_endpoint_enforces_internal_auth_and_returns_json_400_on_bad_input() {
+        let closed_router = create_router(test_state(InternalAuthMode::Required(Arc::from(""))));
+        let closed_resp = closed_router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/internal/request/payload-index")
+                    .body(Body::from("{}"))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(closed_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let authed_router = create_router(test_state(InternalAuthMode::Required(Arc::from(
+            TEST_INTERNAL_TOKEN,
+        ))));
+        let missing_auth = authed_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/internal/request/payload-index")
+                    .body(Body::from("{}"))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(missing_auth.status(), StatusCode::UNAUTHORIZED);
+
+        let base = serde_json::json!({
+            "tenant_id": "00000000-0000-0000-0000-000000000001",
+            "product_id": "prod-1",
+            "timestamp_ns": "1797123456789012345",
+            "request_id": "req-1",
+            "event_id": "evt-1",
+            "attempt_order": 1
+        });
+        let mut with_unknown = base.clone();
+        with_unknown["unknown_field"] = serde_json::json!(true);
+        let mut bad_ts_zero = base.clone();
+        bad_ts_zero["timestamp_ns"] = serde_json::json!("0");
+        let mut bad_ts_str = base.clone();
+        bad_ts_str["timestamp_ns"] = serde_json::json!("not-a-timestamp");
+        let mut bad_evt_empty = base.clone();
+        bad_evt_empty["event_id"] = serde_json::json!("");
+        let mut bad_evt_ctrl = base.clone();
+        bad_evt_ctrl["event_id"] = serde_json::json!("evt\u{0007}1");
+        let mut bad_tenant = base;
+        bad_tenant["tenant_id"] = serde_json::json!("bad-uuid");
+
+        for invalid_body in [
+            "not-json".to_string(),
+            with_unknown.to_string(),
+            bad_ts_zero.to_string(),
+            bad_ts_str.to_string(),
+            bad_evt_empty.to_string(),
+            bad_evt_ctrl.to_string(),
+            bad_tenant.to_string(),
+        ] {
+            let resp = authed_router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/internal/request/payload-index")
+                        .header(INTERNAL_TOKEN_HEADER, TEST_INTERNAL_TOKEN)
+                        .body(Body::from(invalid_body.clone()))
+                        .expect("req"),
+                )
+                .await
+                .expect("resp");
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{invalid_body}");
+            let bytes = to_bytes(resp.into_body(), 4096).await.expect("body");
+            let err: serde_json::Value = serde_json::from_slice(&bytes).expect("json error");
+            assert!(err["error"].is_string(), "{err}");
+            assert!(err["message"].is_string(), "{err}");
+        }
     }
 }

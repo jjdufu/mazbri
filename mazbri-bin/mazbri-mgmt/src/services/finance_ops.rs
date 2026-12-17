@@ -2,7 +2,7 @@
 //!
 //! - `revenue` / `tenant_spend`：同源自扣费事务实时累加的 `daily_revenue_cost_delta` / `daily_revenue_cost`
 //! - `cost`：来自 `upstream_hourly_settlements`；`has_cost=false` 表示未接入，禁止按 0 成本算满毛利
-//! - `cost_status`：`ok` | `unavailable` | `partial`；`unavailable` 时 `margin*` 为 null，`partial` 照常返回已核算毛利并由前端附徽标提示
+//! - `cost_status`：`ok` | `unavailable` | `partial`；单切片 `Partial`/`Unavailable` 时 `margin*` 为 null，窗级 `partial` 仅聚合 `Ok` 已核算日并由前端附徽标提示
 
 use crate::services::billing::BillingError;
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
@@ -46,6 +46,8 @@ pub struct DailyFinancePoint {
     pub cost_status: &'static str,
     pub margin: Option<String>,
     pub margin_rate: Option<f64>,
+    pub cbpro_revenue: String,
+    pub saved_upstream_cost: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,6 +59,8 @@ pub struct FinanceOverview {
     pub cost_status: &'static str,
     pub margin_total: Option<String>,
     pub margin_rate: Option<f64>,
+    pub cbpro_revenue_total: String,
+    pub saved_upstream_cost_total: String,
     pub inverted_days: Vec<NaiveDate>,
 }
 
@@ -168,12 +172,15 @@ async fn sync_daily_upstream_cost_only_range(
     let end_exclusive_day = end_day.succ_opt().unwrap_or(end_day);
     let end_ts = shanghai_day_start_utc(end_exclusive_day);
 
-    sqlx::query("DELETE FROM daily_revenue_cost WHERE day >= $1 AND day <= $2 AND has_cost = true")
-        .bind(start_day)
-        .bind(end_day)
-        .execute(&mut **tx)
-        .await
-        .map_err(db_err("delete daily_revenue_cost upstream rows"))?;
+    sqlx::query(
+        "DELETE FROM daily_revenue_cost \
+         WHERE day >= $1 AND day <= $2 AND supplier_code <> '' AND has_cost = true",
+    )
+    .bind(start_day)
+    .bind(end_day)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err("delete daily_revenue_cost upstream rows"))?;
 
     sqlx::query(
         "INSERT INTO daily_revenue_cost \
@@ -205,31 +212,65 @@ fn dec(v: Decimal) -> String {
     v.normalize().to_string()
 }
 
-/// 由日级 `has_cost` 推导窗级 `cost_status`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CostCoverage {
+    Ok,
+    Partial,
+    Unavailable,
+}
+
+impl CostCoverage {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => COST_STATUS_OK,
+            Self::Partial => COST_STATUS_PARTIAL,
+            Self::Unavailable => COST_STATUS_UNAVAILABLE,
+        }
+    }
+}
+
+/// 单切片（单日 / 单租户 / 单产品 / 单供应商）成本覆盖判定：
+/// - `has_upstream_cost` 为真（常规上游结算日、供应商结算行或零收入亏损日），
+///   或 `upstream_revenue == 0 && zero_cost_revenue > 0`（全量由 `cbpro` / `cache` 零回源承接）-> `Ok`；
+/// - `!has_upstream_cost && upstream_revenue > 0 && zero_cost_revenue > 0`（同切片内混杂未结算回源与确定零成本直出）-> `Partial`；
+/// - 其余无成本场景 -> `Unavailable`。
 #[must_use]
-pub fn derive_cost_status(day_has_cost: &[bool]) -> &'static str {
-    if day_has_cost.is_empty() || !day_has_cost.iter().any(|&h| h) {
+pub fn classify_cost_coverage(
+    revenue: Decimal,
+    cbpro_revenue: Decimal,
+    cache_revenue: Decimal,
+    has_upstream_cost: bool,
+) -> CostCoverage {
+    let zero_cost_revenue = cbpro_revenue + cache_revenue;
+    let upstream_revenue = (revenue - zero_cost_revenue).max(Decimal::ZERO);
+    if has_upstream_cost || (upstream_revenue.is_zero() && zero_cost_revenue > Decimal::ZERO) {
+        CostCoverage::Ok
+    } else if upstream_revenue > Decimal::ZERO && zero_cost_revenue > Decimal::ZERO {
+        CostCoverage::Partial
+    } else {
+        CostCoverage::Unavailable
+    }
+}
+
+/// 由日级 [`CostCoverage`] 推导窗级 `cost_status`。
+#[must_use]
+pub fn derive_window_cost_status(day_coverages: &[CostCoverage]) -> &'static str {
+    if day_coverages.is_empty()
+        || day_coverages
+            .iter()
+            .all(|&c| c == CostCoverage::Unavailable)
+    {
         COST_STATUS_UNAVAILABLE
-    } else if day_has_cost.iter().all(|&h| h) {
+    } else if day_coverages.iter().all(|&c| c == CostCoverage::Ok) {
         COST_STATUS_OK
     } else {
         COST_STATUS_PARTIAL
     }
 }
 
-fn day_cost_status(has_cost: bool) -> &'static str {
-    if has_cost {
-        COST_STATUS_OK
-    } else {
-        COST_STATUS_UNAVAILABLE
-    }
-}
-
-/// `cost_status` 为 `ok` 或 `partial` 且收入非 0 时返回已核算毛利率（百分比）；`unavailable` 返回 `None`。
-/// 全程使用 `Decimal` 与 `round_dp_with_strategy` 运算，仅在最终 DTO 序列化边界转为 `Option<f64>`。
-#[must_use]
-pub fn margin_rate_pct(cost_status: &str, revenue: Decimal, cost: Decimal) -> Option<f64> {
-    if !matches!(cost_status, COST_STATUS_OK | COST_STATUS_PARTIAL) || revenue.is_zero() {
+fn compute_margin_rate_pct(revenue: Decimal, cost: Decimal) -> Option<f64> {
+    if revenue <= Decimal::ZERO {
         return None;
     }
     let pct = ((revenue - cost) * Decimal::from(100) / revenue)
@@ -237,18 +278,60 @@ pub fn margin_rate_pct(cost_status: &str, revenue: Decimal, cost: Decimal) -> Op
     pct.to_f64()
 }
 
-fn margin_amount(cost_status: &str, revenue: Decimal, cost: Decimal) -> Option<String> {
-    if !matches!(cost_status, COST_STATUS_OK | COST_STATUS_PARTIAL) {
+/// 单切片毛利率（百分比）：仅当 `coverage == CostCoverage::Ok` 且 `revenue > 0` 时返回；
+/// `Partial` 与 `Unavailable` 一律返回 `None`，绝不虚报假 100% 毛利。
+#[must_use]
+pub fn slice_margin_rate_pct(
+    coverage: CostCoverage,
+    revenue: Decimal,
+    cost: Decimal,
+) -> Option<f64> {
+    if coverage != CostCoverage::Ok {
         return None;
     }
-    Some(dec(revenue - cost))
+    compute_margin_rate_pct(revenue, cost)
+}
+
+/// 单切片毛利额：仅当 `coverage == CostCoverage::Ok` 时返回，`Partial` 与 `Unavailable` 一律返回 `None`。
+#[must_use]
+pub fn slice_margin_amount(
+    coverage: CostCoverage,
+    revenue: Decimal,
+    cost: Decimal,
+) -> Option<String> {
+    (coverage == CostCoverage::Ok).then(|| dec(revenue - cost))
+}
+
+fn derive_window_margin(
+    day_coverages: &[CostCoverage],
+    settled_revenue: Decimal,
+    settled_cost: Decimal,
+    has_settled_day: bool,
+    rev_total: Decimal,
+    cost_total: Decimal,
+) -> (&'static str, Option<String>, Option<f64>) {
+    let cost_status = derive_window_cost_status(day_coverages);
+    match cost_status {
+        COST_STATUS_OK => (
+            COST_STATUS_OK,
+            Some(dec(rev_total - cost_total)),
+            compute_margin_rate_pct(rev_total, cost_total),
+        ),
+        COST_STATUS_PARTIAL if has_settled_day => (
+            COST_STATUS_PARTIAL,
+            Some(dec(settled_revenue - settled_cost)),
+            compute_margin_rate_pct(settled_revenue, settled_cost),
+        ),
+        _ => (cost_status, None, None),
+    }
 }
 
 fn shanghai_offset() -> FixedOffset {
     FixedOffset::east_opt(8 * 3600).expect("+08:00 offset")
 }
 
-fn shanghai_today() -> NaiveDate {
+#[must_use]
+pub fn shanghai_today() -> NaiveDate {
     Utc::now().with_timezone(&shanghai_offset()).date_naive()
 }
 
@@ -413,14 +496,18 @@ pub async fn finance_overview(pool: &PgPool, days: i64) -> Result<FinanceOvervie
     let rows = sqlx::query(
         "SELECT day, \
                 COALESCE(SUM(revenue), 0)::numeric AS revenue, \
+                COALESCE(SUM(cbpro_revenue), 0)::numeric AS cbpro_revenue, \
+                COALESCE(SUM(cache_revenue), 0)::numeric AS cache_revenue, \
+                COALESCE(SUM(saved_upstream_cost), 0)::numeric AS saved_upstream_cost, \
                 COALESCE(SUM(cost), 0)::numeric AS cost, \
                 COALESCE(BOOL_OR(has_cost), false) AS has_cost \
          FROM ( \
-             SELECT day, revenue, cost, has_cost \
+             SELECT day, revenue, cbpro_revenue, cache_revenue, saved_upstream_cost, cost, has_cost \
              FROM daily_revenue_cost \
              WHERE day >= $1 AND day <= $2 \
              UNION ALL \
-             SELECT day, revenue, 0::numeric(18, 6) AS cost, false AS has_cost \
+             SELECT day, revenue, cbpro_revenue, cache_revenue, saved_upstream_cost, \
+                    0::numeric(18, 6) AS cost, false AS has_cost \
              FROM daily_revenue_cost_delta \
              WHERE day >= $1 AND day <= $2 \
          ) combined \
@@ -434,19 +521,34 @@ pub async fn finance_overview(pool: &PgPool, days: i64) -> Result<FinanceOvervie
 
     let mut points = Vec::with_capacity(rows.len());
     let mut rev_total = Decimal::ZERO;
+    let mut cbpro_rev_total = Decimal::ZERO;
+    let mut saved_cost_total = Decimal::ZERO;
     let mut cost_total = Decimal::ZERO;
-    let mut day_flags = Vec::with_capacity(rows.len());
+    let mut settled_revenue = Decimal::ZERO;
+    let mut settled_cost = Decimal::ZERO;
+    let mut has_settled_day = false;
+    let mut day_coverages = Vec::with_capacity(rows.len());
     let mut inverted = Vec::new();
     for row in &rows {
         let day: NaiveDate = row.get("day");
         let revenue: Decimal = row.get("revenue");
+        let cbpro_revenue: Decimal = row.get("cbpro_revenue");
+        let cache_revenue: Decimal = row.get("cache_revenue");
+        let saved_upstream_cost: Decimal = row.get("saved_upstream_cost");
         let cost: Decimal = row.get("cost");
         let has_cost: bool = row.get("has_cost");
-        let status = day_cost_status(has_cost);
-        if !revenue.is_zero() || has_cost {
-            day_flags.push(has_cost);
+        let coverage = classify_cost_coverage(revenue, cbpro_revenue, cache_revenue, has_cost);
+        if !revenue.is_zero() || !cbpro_revenue.is_zero() || !cache_revenue.is_zero() || has_cost {
+            day_coverages.push(coverage);
+        }
+        if coverage == CostCoverage::Ok {
+            settled_revenue += revenue;
+            settled_cost += cost;
+            has_settled_day = true;
         }
         rev_total += revenue;
+        cbpro_rev_total += cbpro_revenue;
+        saved_cost_total += saved_upstream_cost;
         cost_total += cost;
         if has_cost && cost > revenue {
             inverted.push(day);
@@ -455,22 +557,42 @@ pub async fn finance_overview(pool: &PgPool, days: i64) -> Result<FinanceOvervie
             day,
             revenue: dec(revenue),
             cost: dec(cost),
-            cost_status: status,
-            margin: margin_amount(status, revenue, cost),
-            margin_rate: margin_rate_pct(status, revenue, cost),
+            cost_status: coverage.as_str(),
+            margin: slice_margin_amount(coverage, revenue, cost),
+            margin_rate: slice_margin_rate_pct(coverage, revenue, cost),
+            cbpro_revenue: dec(cbpro_revenue),
+            saved_upstream_cost: dec(saved_upstream_cost),
         });
     }
-    let cost_status = derive_cost_status(&day_flags);
+    let (cost_status, margin_total, margin_rate) = derive_window_margin(
+        &day_coverages,
+        settled_revenue,
+        settled_cost,
+        has_settled_day,
+        rev_total,
+        cost_total,
+    );
     Ok(FinanceOverview {
         window,
         days: points,
         revenue_total: dec(rev_total),
         cost_total: dec(cost_total),
         cost_status,
-        margin_total: margin_amount(cost_status, rev_total, cost_total),
-        margin_rate: margin_rate_pct(cost_status, rev_total, cost_total),
+        margin_total,
+        margin_rate,
+        cbpro_revenue_total: dec(cbpro_rev_total),
+        saved_upstream_cost_total: dec(saved_cost_total),
         inverted_days: inverted,
     })
+}
+
+struct RankRawRow {
+    key: String,
+    revenue: Decimal,
+    cbpro_revenue: Decimal,
+    cache_revenue: Decimal,
+    cost: Decimal,
+    has_cost: bool,
 }
 
 async fn rank_query(
@@ -480,16 +602,20 @@ async fn rank_query(
     dim_sql: &'static str,
     filter_sql: &'static str,
     limit: i64,
-) -> Result<Vec<(String, Decimal, Decimal, bool)>, BillingError> {
+) -> Result<Vec<RankRawRow>, BillingError> {
     let mut builder = sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT ");
     builder.push(dim_sql);
     builder.push(
         " AS key, \
          COALESCE(SUM(revenue), 0)::numeric AS revenue, \
+         COALESCE(SUM(cbpro_revenue), 0)::numeric AS cbpro_revenue, \
+         COALESCE(SUM(cache_revenue), 0)::numeric AS cache_revenue, \
+         COALESCE(SUM(saved_upstream_cost), 0)::numeric AS saved_upstream_cost, \
          COALESCE(SUM(cost), 0)::numeric AS cost, \
          COALESCE(BOOL_OR(has_cost), false) AS has_cost \
          FROM ( \
-             SELECT day, tenant_id, product_id, supplier_code, revenue, cost, has_cost \
+             SELECT day, tenant_id, product_id, supplier_code, \
+                    revenue, cbpro_revenue, cache_revenue, saved_upstream_cost, cost, has_cost \
              FROM daily_revenue_cost \
              WHERE day >= ",
     );
@@ -499,7 +625,8 @@ async fn rank_query(
     builder.push(
         " UNION ALL \
              SELECT day, tenant_id, product_id, ''::varchar(100) AS supplier_code, \
-                    revenue, 0::numeric(18, 6) AS cost, false AS has_cost \
+                    revenue, cbpro_revenue, cache_revenue, saved_upstream_cost, \
+                    0::numeric(18, 6) AS cost, false AS has_cost \
              FROM daily_revenue_cost_delta \
              WHERE day >= ",
     );
@@ -521,34 +648,32 @@ async fn rank_query(
         .map_err(db_err("finance ranks"))?;
     Ok(rows
         .into_iter()
-        .map(|row| {
-            (
-                row.get::<String, _>("key"),
-                row.get::<Decimal, _>("revenue"),
-                row.get::<Decimal, _>("cost"),
-                row.get::<bool, _>("has_cost"),
-            )
+        .map(|row| RankRawRow {
+            key: row.get("key"),
+            revenue: row.get("revenue"),
+            cbpro_revenue: row.get("cbpro_revenue"),
+            cache_revenue: row.get("cache_revenue"),
+            cost: row.get("cost"),
+            has_cost: row.get("has_cost"),
         })
         .collect())
 }
 
-fn to_rank_row(
-    key: String,
-    display_name: String,
-    revenue: Decimal,
-    cost: Decimal,
-    has_cost: bool,
-    tenant_code: Option<String>,
-) -> RankRow {
-    let status = day_cost_status(has_cost);
+fn to_rank_row(raw: RankRawRow, display_name: String, tenant_code: Option<String>) -> RankRow {
+    let coverage = classify_cost_coverage(
+        raw.revenue,
+        raw.cbpro_revenue,
+        raw.cache_revenue,
+        raw.has_cost,
+    );
     RankRow {
-        key,
+        key: raw.key,
         display_name,
         tenant_code,
-        revenue: dec(revenue),
-        cost: dec(cost),
-        cost_status: status,
-        margin: margin_amount(status, revenue, cost),
+        revenue: dec(raw.revenue),
+        cost: dec(raw.cost),
+        cost_status: coverage.as_str(),
+        margin: slice_margin_amount(coverage, raw.revenue, raw.cost),
     }
 }
 
@@ -576,18 +701,18 @@ pub async fn finance_ranks(
     .await?;
     let tenant_ids: Vec<Uuid> = by_tenant_raw
         .iter()
-        .filter_map(|(key, _, _, _)| Uuid::parse_str(key).ok())
+        .filter_map(|r| Uuid::parse_str(&r.key).ok())
         .collect();
     let labels = load_tenant_labels(platform, &tenant_ids).await?;
     let by_tenant = by_tenant_raw
         .into_iter()
-        .map(|(key, revenue, cost, has_cost)| {
-            let (code, name) = Uuid::parse_str(&key)
+        .map(|raw| {
+            let (code, name) = Uuid::parse_str(&raw.key)
                 .ok()
                 .and_then(|id| labels.get(&id).cloned())
                 .map_or((None, None), |(c, n)| (Some(c), Some(n)));
-            let display_name = pick_display_name(name.as_deref(), code.as_deref(), &key, true);
-            to_rank_row(key, display_name, revenue, cost, has_cost, code)
+            let display_name = pick_display_name(name.as_deref(), code.as_deref(), &raw.key, true);
+            to_rank_row(raw, display_name, code)
         })
         .collect();
 
@@ -600,17 +725,14 @@ pub async fn finance_ranks(
         limit,
     )
     .await?;
-    let product_ids: Vec<String> = by_product_raw
-        .iter()
-        .map(|(k, _, _, _)| k.clone())
-        .collect();
+    let product_ids: Vec<String> = by_product_raw.iter().map(|r| r.key.clone()).collect();
     let product_names = load_product_names(platform, &product_ids).await?;
     let by_product = by_product_raw
         .into_iter()
-        .map(|(key, revenue, cost, has_cost)| {
-            let name = product_names.get(&key).map(String::as_str);
-            let display_name = pick_display_name(name, Some(&key), &key, false);
-            to_rank_row(key, display_name, revenue, cost, has_cost, None)
+        .map(|raw| {
+            let name = product_names.get(&raw.key).map(String::as_str);
+            let display_name = pick_display_name(name, Some(&raw.key), &raw.key, false);
+            to_rank_row(raw, display_name, None)
         })
         .collect();
 
@@ -623,17 +745,14 @@ pub async fn finance_ranks(
         limit,
     )
     .await?;
-    let supplier_codes: Vec<String> = by_supplier_raw
-        .iter()
-        .map(|(k, _, _, _)| k.clone())
-        .collect();
+    let supplier_codes: Vec<String> = by_supplier_raw.iter().map(|r| r.key.clone()).collect();
     let supplier_names = load_supplier_names(platform, &supplier_codes).await?;
     let by_supplier = by_supplier_raw
         .into_iter()
-        .map(|(key, revenue, cost, has_cost)| {
-            let name = supplier_names.get(&key).map(String::as_str);
-            let display_name = pick_display_name(name, Some(&key), &key, false);
-            to_rank_row(key, display_name, revenue, cost, has_cost, None)
+        .map(|raw| {
+            let name = supplier_names.get(&raw.key).map(String::as_str);
+            let display_name = pick_display_name(name, Some(&raw.key), &raw.key, false);
+            to_rank_row(raw, display_name, None)
         })
         .collect();
 
@@ -751,32 +870,68 @@ pub async fn tenant_spend(
         .cloned()
         .unwrap_or_else(|| (tenant_id.to_string(), String::new()));
 
-    let row = sqlx::query(
-        "SELECT COALESCE(SUM(revenue), 0)::numeric AS revenue, \
+    let rows = sqlx::query(
+        "SELECT day, \
+                COALESCE(SUM(revenue), 0)::numeric AS revenue, \
+                COALESCE(SUM(cbpro_revenue), 0)::numeric AS cbpro_revenue, \
+                COALESCE(SUM(cache_revenue), 0)::numeric AS cache_revenue, \
+                COALESCE(SUM(saved_upstream_cost), 0)::numeric AS saved_upstream_cost, \
                 COALESCE(SUM(cost), 0)::numeric AS cost, \
                 COALESCE(BOOL_OR(has_cost), false) AS has_cost \
          FROM ( \
-             SELECT revenue, cost, has_cost \
+             SELECT day, revenue, cbpro_revenue, cache_revenue, saved_upstream_cost, cost, has_cost \
              FROM daily_revenue_cost \
              WHERE tenant_id = $1 AND day >= $2 AND day <= $3 \
              UNION ALL \
-             SELECT revenue, 0::numeric(18, 6) AS cost, false AS has_cost \
+             SELECT day, revenue, cbpro_revenue, cache_revenue, saved_upstream_cost, \
+                    0::numeric(18, 6) AS cost, false AS has_cost \
              FROM daily_revenue_cost_delta \
              WHERE tenant_id = $1 AND day >= $2 AND day <= $3 \
-         ) combined",
+         ) combined \
+         GROUP BY day ORDER BY day",
     )
     .bind(tenant_id)
     .bind(from)
     .bind(to)
-    .fetch_one(billing)
+    .fetch_all(billing)
     .await
     .map_err(db_err("tenant spend"))?;
 
-    let revenue: Decimal = row.get("revenue");
-    let cost: Decimal = row.get("cost");
-    let has_cost: bool = row.get("has_cost");
-    // 上游成本挂在全零 UUID，租户切片通常无成本行 → unavailable（禁止假 100% 毛利）。
-    let cost_status = day_cost_status(has_cost);
+    let mut revenue = Decimal::ZERO;
+    let mut cost = Decimal::ZERO;
+    let mut settled_revenue = Decimal::ZERO;
+    let mut settled_cost = Decimal::ZERO;
+    let mut has_settled_day = false;
+    let mut day_coverages = Vec::with_capacity(rows.len());
+
+    for row in &rows {
+        let day_rev: Decimal = row.get("revenue");
+        let day_cbpro: Decimal = row.get("cbpro_revenue");
+        let day_cache: Decimal = row.get("cache_revenue");
+        let day_cost: Decimal = row.get("cost");
+        let has_cost: bool = row.get("has_cost");
+        let coverage = classify_cost_coverage(day_rev, day_cbpro, day_cache, has_cost);
+        if !day_rev.is_zero() || !day_cbpro.is_zero() || !day_cache.is_zero() || has_cost {
+            day_coverages.push(coverage);
+        }
+        if coverage == CostCoverage::Ok {
+            settled_revenue += day_rev;
+            settled_cost += day_cost;
+            has_settled_day = true;
+        }
+        revenue += day_rev;
+        cost += day_cost;
+    }
+
+    // 上游成本挂在全零 UUID；纯回源切片无成本行 → unavailable（禁止假 100% 毛利），全 cbpro/cache 切片 → ok。
+    let (cost_status, margin_total, margin_rate) = derive_window_margin(
+        &day_coverages,
+        settled_revenue,
+        settled_cost,
+        has_settled_day,
+        revenue,
+        cost,
+    );
     let amount = dec(revenue);
     Ok(TenantSpend {
         window,
@@ -787,8 +942,8 @@ pub async fn tenant_spend(
         revenue_platform: amount,
         cost_total: dec(cost),
         cost_status,
-        margin_total: margin_amount(cost_status, revenue, cost),
-        margin_rate: margin_rate_pct(cost_status, revenue, cost),
+        margin_total,
+        margin_rate,
     })
 }
 
@@ -854,39 +1009,166 @@ mod tests {
     }
 
     #[test]
-    fn derive_cost_status_unavailable_when_no_cost_days() {
-        assert_eq!(derive_cost_status(&[]), COST_STATUS_UNAVAILABLE);
-        assert_eq!(derive_cost_status(&[false, false]), COST_STATUS_UNAVAILABLE);
-    }
-
-    #[test]
-    fn derive_cost_status_ok_and_partial() {
-        assert_eq!(derive_cost_status(&[true, true]), COST_STATUS_OK);
-        assert_eq!(derive_cost_status(&[true, false]), COST_STATUS_PARTIAL);
-    }
-
-    #[test]
-    fn margin_rate_never_fakes_100_when_cost_unavailable() {
-        // unavailable → None；partial → 返回已核算毛利额与毛利率（前端附“部分核算”徽标）
-        assert!(margin_rate_pct(COST_STATUS_UNAVAILABLE, d("100"), d("0")).is_none());
-        assert!(margin_amount(COST_STATUS_UNAVAILABLE, d("100"), d("0")).is_none());
-        let partial_rate = margin_rate_pct(COST_STATUS_PARTIAL, d("100"), d("10")).unwrap();
-        assert!((partial_rate - 90.0).abs() < 1e-9);
+    fn classify_cost_coverage_ok_partial_unavailable() {
+        // 1. 有上游结算成本 -> Ok（含常规日、零收入亏损日）
         assert_eq!(
-            margin_amount(COST_STATUS_PARTIAL, d("100"), d("10")).as_deref(),
-            Some("90")
+            classify_cost_coverage(d("100"), d("0"), d("0"), true),
+            CostCoverage::Ok
+        );
+        assert_eq!(
+            classify_cost_coverage(d("0"), d("0"), d("0"), true),
+            CostCoverage::Ok
+        );
+        assert_eq!(
+            classify_cost_coverage(d("100"), d("40"), d("10"), true),
+            CostCoverage::Ok
+        );
+
+        // 2. 无上游成本但 100% 由 cbpro / cache 零回源承接 -> Ok
+        assert_eq!(
+            classify_cost_coverage(d("100"), d("100"), d("0"), false),
+            CostCoverage::Ok
+        );
+        assert_eq!(
+            classify_cost_coverage(d("100"), d("60"), d("40"), false),
+            CostCoverage::Ok
+        );
+
+        // 3. 混合未结算回源收入与确定零成本直出收入 -> Partial
+        assert_eq!(
+            classify_cost_coverage(d("100"), d("40"), d("0"), false),
+            CostCoverage::Partial
+        );
+        assert_eq!(
+            classify_cost_coverage(d("100"), d("0"), d("20"), false),
+            CostCoverage::Partial
+        );
+
+        // 4. 其余无成本场景 -> Unavailable
+        assert_eq!(
+            classify_cost_coverage(d("100"), d("0"), d("0"), false),
+            CostCoverage::Unavailable
+        );
+        assert_eq!(
+            classify_cost_coverage(d("0"), d("0"), d("0"), false),
+            CostCoverage::Unavailable
         );
     }
 
     #[test]
-    fn margin_rate_ok_when_cost_present() {
-        let rate = margin_rate_pct(COST_STATUS_OK, d("100"), d("40")).unwrap();
-        assert!((rate - 60.0).abs() < 1e-9);
+    fn derive_window_cost_status_transitions() {
+        assert_eq!(derive_window_cost_status(&[]), COST_STATUS_UNAVAILABLE);
         assert_eq!(
-            margin_amount(COST_STATUS_OK, d("100"), d("40")).as_deref(),
+            derive_window_cost_status(&[CostCoverage::Unavailable, CostCoverage::Unavailable]),
+            COST_STATUS_UNAVAILABLE
+        );
+        assert_eq!(
+            derive_window_cost_status(&[CostCoverage::Ok, CostCoverage::Ok]),
+            COST_STATUS_OK
+        );
+        assert_eq!(
+            derive_window_cost_status(&[CostCoverage::Ok, CostCoverage::Unavailable]),
+            COST_STATUS_PARTIAL
+        );
+        assert_eq!(
+            derive_window_cost_status(&[CostCoverage::Partial]),
+            COST_STATUS_PARTIAL
+        );
+    }
+
+    #[test]
+    fn single_slice_partial_and_unavailable_never_inflate_margin() {
+        assert!(slice_margin_amount(CostCoverage::Unavailable, d("100"), d("0")).is_none());
+        assert!(slice_margin_rate_pct(CostCoverage::Unavailable, d("100"), d("0")).is_none());
+
+        assert!(slice_margin_amount(CostCoverage::Partial, d("100"), d("0")).is_none());
+        assert!(slice_margin_rate_pct(CostCoverage::Partial, d("100"), d("0")).is_none());
+
+        // 100% CBPro 直出切片 -> Ok，真实 100% 毛利
+        let cbpro_coverage = classify_cost_coverage(d("80"), d("80"), d("0"), false);
+        assert_eq!(cbpro_coverage, CostCoverage::Ok);
+        assert_eq!(
+            slice_margin_amount(cbpro_coverage, d("80"), d("0")).as_deref(),
+            Some("80")
+        );
+        let rate = slice_margin_rate_pct(cbpro_coverage, d("80"), d("0")).unwrap();
+        assert!((rate - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn single_slice_ok_margin_and_supplier_cost_row() {
+        let ok_rate = slice_margin_rate_pct(CostCoverage::Ok, d("100"), d("40")).unwrap();
+        assert!((ok_rate - 60.0).abs() < 1e-9);
+        assert_eq!(
+            slice_margin_amount(CostCoverage::Ok, d("100"), d("40")).as_deref(),
             Some("60")
         );
-        assert!(margin_rate_pct(COST_STATUS_OK, d("0"), d("1")).is_none());
+        assert!(slice_margin_rate_pct(CostCoverage::Ok, d("0"), d("1")).is_none());
+
+        // 供应商结算行（revenue=0, has_cost=true）-> Ok，margin 为负成本，margin_rate=None
+        let supplier_row = to_rank_row(
+            RankRawRow {
+                key: "sup_a".to_string(),
+                revenue: d("0"),
+                cbpro_revenue: d("0"),
+                cache_revenue: d("0"),
+                cost: d("25.5"),
+                has_cost: true,
+            },
+            "供应商 A".to_string(),
+            None,
+        );
+        assert_eq!(supplier_row.cost_status, COST_STATUS_OK);
+        assert_eq!(supplier_row.margin.as_deref(), Some("-25.5"));
+
+        // 混合未结算回源的租户排行切片 -> Partial，margin=None
+        let mixed_tenant_row = to_rank_row(
+            RankRawRow {
+                key: "t_1".to_string(),
+                revenue: d("100"),
+                cbpro_revenue: d("30"),
+                cache_revenue: d("0"),
+                cost: d("0"),
+                has_cost: false,
+            },
+            "租户 1".to_string(),
+            Some("t1".to_string()),
+        );
+        assert_eq!(mixed_tenant_row.cost_status, COST_STATUS_PARTIAL);
+        assert!(mixed_tenant_row.margin.is_none());
+    }
+
+    #[test]
+    fn window_partial_aggregates_settled_ok_days_only() {
+        // Day 1: Ok (rev=100, cost=40); Day 2: Partial (rev=200, cost=0); Day 3: Unavailable (rev=50, cost=0)
+        let (status, margin, rate) = derive_window_margin(
+            &[
+                CostCoverage::Ok,
+                CostCoverage::Partial,
+                CostCoverage::Unavailable,
+            ],
+            d("100"),
+            d("40"),
+            true,
+            d("350"),
+            d("40"),
+        );
+        assert_eq!(status, COST_STATUS_PARTIAL);
+        assert_eq!(margin.as_deref(), Some("60"));
+        assert!((rate.unwrap() - 60.0).abs() < 1e-9);
+
+        // 窗内无任何 Ok 日时（如全为 Partial 或 Partial + Unavailable），margin_total 与 margin_rate 均为 None
+        let (status_none, margin_none, rate_none) = derive_window_margin(
+            &[CostCoverage::Partial, CostCoverage::Unavailable],
+            Decimal::ZERO,
+            Decimal::ZERO,
+            false,
+            d("250"),
+            Decimal::ZERO,
+        );
+        assert_eq!(status_none, COST_STATUS_PARTIAL);
+        assert!(margin_none.is_none());
+        assert!(rate_none.is_none());
     }
 
     #[test]
@@ -919,5 +1201,63 @@ mod tests {
         );
         assert_eq!(w.start, "2026-11-10T00:00:00+08:00");
         assert_eq!(w.end, "2026-11-11T00:00:00+08:00");
+    }
+
+    #[tokio::test]
+    async fn sync_daily_upstream_cost_only_range_preserves_empty_supplier_revenue_rows() {
+        assert_eq!(DAILY_REVENUE_COST_SYNC_LOCK_KEY, 0x4d41_5a42_5249_4452);
+        assert_eq!(ZERO_TENANT, Uuid::nil());
+
+        let prod_src = include_str!("finance_ops.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+
+        let sync_window_fn = prod_src
+            .split("pub async fn sync_daily_revenue_cost_window")
+            .nth(1)
+            .and_then(|s| s.split("async fn sync_daily_upstream_cost_only_range").next())
+            .expect("sync_daily_revenue_cost_window body");
+        assert!(sync_window_fn.contains("pg_advisory_xact_lock($1)"));
+        assert!(sync_window_fn.contains("DAILY_REVENUE_COST_SYNC_LOCK_KEY"));
+
+        let cost_range_fn = prod_src
+            .split("async fn sync_daily_upstream_cost_only_range")
+            .nth(1)
+            .and_then(|s| s.split("fn dec(v: Decimal)").next())
+            .expect("sync_daily_upstream_cost_only_range body");
+
+        assert!(
+            cost_range_fn.contains("DELETE FROM daily_revenue_cost"),
+            "must delete stale upstream cost rows in range"
+        );
+        assert!(
+            cost_range_fn.contains("supplier_code <> ''")
+                && cost_range_fn.contains("has_cost = true"),
+            "DELETE guard must preserve supplier_code = '' revenue rows"
+        );
+        assert!(
+            cost_range_fn.contains("'00000000-0000-0000-0000-000000000000'::uuid AS tenant_id")
+                && cost_range_fn.contains("''::varchar(100) AS product_id")
+                && cost_range_fn.contains("0::numeric(18, 6) AS revenue")
+                && cost_range_fn.contains("true AS has_cost"),
+            "INSERT must target zero-tenant/empty-product upstream cost slice with zero revenue"
+        );
+        assert!(
+            cost_range_fn.contains(
+                "ON CONFLICT (day, tenant_id, product_id, supplier_code) DO UPDATE"
+            ) && cost_range_fn.contains("SET cost = EXCLUDED.cost, has_cost = true"),
+            "UPSERT must only update cost and has_cost without overwriting revenue"
+        );
+
+        let lazy_db = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://u:p@127.0.0.1:1/mazbri")
+            .expect("lazy db");
+        let start = NaiveDate::from_ymd_opt(2026, 12, 18).expect("date");
+        let end = NaiveDate::from_ymd_opt(2026, 12, 17).expect("date");
+        sync_daily_revenue_cost_window(&lazy_db, start, end)
+            .await
+            .expect("inverted day range must short-circuit before DB");
     }
 }

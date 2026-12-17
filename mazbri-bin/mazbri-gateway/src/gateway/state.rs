@@ -9,6 +9,7 @@ use crate::ratelimit::{BandwidthPrepaid, ChannelRateLimitEngine, LocalRateLimitE
 use crate::route_source::GatewayRouteEngine;
 use crate::tarpc_client::TarpcClientPool;
 use mazbri_core::CircuitBreaker;
+use mazbri_payload_vault::{KeyringProvider, PayloadVaultStore};
 use mazbri_product::ProductService;
 use mazbri_rpc::{ObservationRequest, RuntimeDecision};
 use sqlx::PgPool;
@@ -35,6 +36,8 @@ pub struct GatewayRequestTiming {
     pub cache_lookup_us: u64,
     pub route_match_us: u64,
     pub billing_enqueue_us: u64,
+    /// Simulated latency injected during `CBPro` `cost_saving` direct serving (deducted from `internal_us`).
+    pub cbpro_sim_delay_us: u64,
     /// Populated by ratelimit middleware for egress bandwidth settle + usage bytes.
     pub bandwidth_prepaid: Option<BandwidthPrepaid>,
 }
@@ -54,6 +57,7 @@ impl GatewayRequestTiming {
             cache_lookup_us: 0,
             route_match_us: 0,
             billing_enqueue_us: 0,
+            cbpro_sim_delay_us: 0,
             bandwidth_prepaid: None,
         }
     }
@@ -85,6 +89,9 @@ pub struct ProxyStateInit<'a> {
     pub cert_service_url: &'a str,
     pub cert_service_token: String,
     pub services_config: crate::config::ServicesConfig,
+    pub payload_files: Option<crate::config::PayloadFilesConfig>,
+    pub payload_vault: Option<Arc<dyn PayloadVaultStore>>,
+    pub payload_archive: Option<super::payload_archive::PayloadArchiveProducer>,
 }
 #[derive(Clone)]
 pub struct ProxyState {
@@ -106,6 +113,12 @@ pub struct ProxyState {
     pub local_ratelimiter: Arc<LocalRateLimitEngine>,
     pub channel_ratelimiter: Arc<ChannelRateLimitEngine>,
     pub crypto_state: TenantCryptoState,
+    pub keyring_provider: KeyringProvider,
+    pub payload_vault: Option<Arc<dyn PayloadVaultStore>>,
+    pub payload_archive: Option<super::payload_archive::PayloadArchiveProducer>,
+    pub singleflight: super::singleflight::SingleflightCoordinator,
+    pub pdf_download_semaphore: Arc<tokio::sync::Semaphore>,
+    pub payload_files: Option<crate::config::PayloadFilesConfig>,
     pub services_config: crate::config::ServicesConfig,
     pub fallback_store_semaphore: Arc<tokio::sync::Semaphore>,
     pub cache_populate_semaphore: Arc<tokio::sync::Semaphore>,
@@ -147,6 +160,12 @@ impl ProxyState {
         };
         let local_ratelimiter = Arc::new(LocalRateLimitEngine::new(service_name.clone()));
         let channel_ratelimiter = Arc::new(ChannelRateLimitEngine::new(init.channel_rate_limit));
+        let keyring_provider = crypto_state.keyring_provider().clone();
+        let singleflight = super::singleflight::SingleflightCoordinator::new(redis.clone());
+        let pdf_concurrency = init
+            .payload_files
+            .as_ref()
+            .map_or(8, |cfg| cfg.max_concurrent_pdf_downloads.max(1));
         let state = Self {
             service_name: service_name.into(),
             product_service: init.product_service,
@@ -166,6 +185,12 @@ impl ProxyState {
             local_ratelimiter,
             channel_ratelimiter,
             crypto_state,
+            keyring_provider,
+            payload_vault: init.payload_vault,
+            payload_archive: init.payload_archive,
+            singleflight,
+            pdf_download_semaphore: Arc::new(tokio::sync::Semaphore::new(pdf_concurrency)),
+            payload_files: init.payload_files,
             services_config: init.services_config,
             fallback_store_semaphore: Arc::new(tokio::sync::Semaphore::new(64)),
             cache_populate_semaphore: Arc::new(tokio::sync::Semaphore::new(64)),

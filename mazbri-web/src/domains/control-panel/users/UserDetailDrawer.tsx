@@ -66,6 +66,7 @@ export function UserDetailDrawer({
 
   const [user, setUser] = useState<AdminUser | null>(null);
   const [loading, setLoading] = useState(false);
+  const [detailLoaded, setDetailLoaded] = useState(false);
   const [statusLoading, setStatusLoading] = useState(false);
   const [mfaLoading, setMfaLoading] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
@@ -81,11 +82,13 @@ export function UserDetailDrawer({
   const loadUser = useCallback(
     async (id: string) => {
       const { signal, isCurrent } = detailReq.begin();
+      setDetailLoaded(false);
       setLoading(true);
       try {
         const detail = await fetchAdminById(id, signal);
         if (!isCurrent()) return;
         setUser(detail);
+        setDetailLoaded(true);
       } catch (error) {
         if (isRequestCancelled(error)) return;
         logger.error("Failed to load admin detail:", error);
@@ -99,6 +102,7 @@ export function UserDetailDrawer({
   useEffect(() => {
     if (!open) {
       detailReq.abort();
+      setDetailLoaded(false);
       setEditOpen(false);
       setResetPwOpen(false);
       setChangeSelfPwOpen(false);
@@ -107,6 +111,7 @@ export function UserDetailDrawer({
       setConfirmDeleteOpen(false);
       return;
     }
+    setDetailLoaded(false);
     if (initialAdmin && initialAdmin.id === adminId) {
       setUser(initialAdmin);
     }
@@ -218,7 +223,7 @@ export function UserDetailDrawer({
             <Button
               type="button"
               variant="primary"
-              disabled={!user}
+              disabled={!user || loading || !detailLoaded}
               onClick={() => setEditOpen(true)}
               data-testid="user-detail-edit-btn"
             >

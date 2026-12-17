@@ -1,9 +1,8 @@
 use super::{
     API_PROXY_REQUESTS_TOTAL, Arc, AttemptCtx, CBPRO_FALLBACK_TTL_SECS, CircuitResult, Duration,
     FallbackSnapshot, GatewayCandidateChannel, GatewayRequest, MazbriClaims,
-    ObservationRequestParts, ProductBreakerThresholds, ProxyError, ProxyState, StoreRequest,
-    SwitchCondition, TimeoutPhase, TraceContext, UpstreamResponse, build_fallback_cache_key,
-    build_observation_request, classify_proxy_result, debug, enqueue_cbpro_observation,
+    ProductBreakerThresholds, ProxyError, ProxyState, StoreRequest, SwitchCondition, TimeoutPhase,
+    TraceContext, UpstreamResponse, build_fallback_cache_key, classify_proxy_result, debug,
     execute_http_upstream_request, get_or_create_breaker, is_cbpro_fallback_eligible,
     is_retry_safe_request, proxy_body_to_json_value, record_upstream_timeout,
     seal_fallback_snapshot_value, warn,
@@ -255,7 +254,7 @@ pub(super) fn spawn_store_fallback_snapshot(
     state: &ProxyState,
     req: &GatewayRequest,
     claims: &MazbriClaims,
-    request_id: &str,
+    _request_id: &str,
     response: &UpstreamResponse,
     is_encrypted_tenant: bool,
 ) {
@@ -267,7 +266,6 @@ pub(super) fn spawn_store_fallback_snapshot(
     }
     let Ok(permit) = Arc::clone(&state.fallback_store_semaphore).try_acquire_owned() else {
         debug!(
-            request_id = %request_id,
             product_id = %req.product_id,
             "CBPro fallback store concurrency limit (64) reached; dropping snapshot write"
         );
@@ -276,19 +274,10 @@ pub(super) fn spawn_store_fallback_snapshot(
     let state = state.clone();
     let req = req.clone();
     let claims = claims.clone();
-    let request_id = request_id.to_string();
     let response = response.clone();
     tokio::spawn(async move {
         let _permit = permit;
-        store_fallback_snapshot(
-            &state,
-            &req,
-            &claims,
-            &request_id,
-            &response,
-            is_encrypted_tenant,
-        )
-        .await;
+        store_fallback_snapshot(&state, &req, &claims, &response, is_encrypted_tenant).await;
     });
 }
 
@@ -296,7 +285,6 @@ async fn store_fallback_snapshot(
     state: &ProxyState,
     req: &GatewayRequest,
     claims: &MazbriClaims,
-    request_id: &str,
     response: &UpstreamResponse,
     is_encrypted_tenant: bool,
 ) {
@@ -307,7 +295,7 @@ async fn store_fallback_snapshot(
     let body_json = proxy_body_to_json_value(&response.body);
     let snapshot = FallbackSnapshot {
         status: response.status,
-        data: body_json.clone(),
+        data: body_json,
     };
     let Some(stored_data) = seal_fallback_snapshot_value(
         state,
@@ -338,27 +326,6 @@ async fn store_fallback_snapshot(
             "CBPro snapshot store failed (request still succeeded upstream)"
         );
     }
-    let observation_payload = serde_json::json!({
-        "status": response.status,
-        "data": body_json,
-    });
-    enqueue_cbpro_observation(
-        state,
-        build_observation_request(ObservationRequestParts {
-            event_type: "upstream_success",
-            request_id,
-            tenant_id: &claims.tenant_id,
-            product_id: &req.product_id,
-            method: &req.method,
-            path: &req.path,
-            cache_key: Some(cache_key),
-            status: Some(response.status),
-            service_total_ms: Some(mazbri_core::num::millis_u64(
-                response.upstream_wire_duration,
-            )),
-            response: Some(&observation_payload),
-        }),
-    );
 }
 
 #[cfg(test)]

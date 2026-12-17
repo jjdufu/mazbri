@@ -2384,18 +2384,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "mazbri-payload-vault"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arc-swap",
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "flate2",
+ "hex",
+ "hmac 0.13.0",
+ "mazbri-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "mazbri-product"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "base64 0.23.1",
  "chrono",
+ "hex",
+ "mazbri-core",
  "moka",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "sqlx",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

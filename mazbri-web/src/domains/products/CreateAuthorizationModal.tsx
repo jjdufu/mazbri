@@ -144,15 +144,18 @@ export function CreateAuthorizationModal({
     if (!validate() || saving) return;
     setSaving(true);
     try {
+      const effectiveFallback = Boolean(selectedProduct?.cb_pro_enabled) && cbProFallback;
+      const defaultCbpro = createDefaultCBProPolicyConfig();
       await grantProduct(
         tenantCode.trim(),
         productId.trim(),
         {
           unit_price: unitPrice.trim(),
-          cb_pro_fallback: selectedProduct?.cb_pro_enabled
-            ? cbProFallback
-            : false,
-          cbpro: createDefaultCBProPolicyConfig(),
+          cb_pro_fallback: effectiveFallback,
+          cbpro: {
+            ...defaultCbpro,
+            mode: effectiveFallback ? "fallback_only" : "disabled",
+          },
         },
         { showSuccessMessage: false },
       );

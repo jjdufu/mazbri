@@ -220,6 +220,14 @@ pub static GATEWAY_OVERLOAD_REJECT_TOTAL: LazyLock<IntCounter> = LazyLock::new(|
     .expect("gateway_overload_reject_total metric")
 });
 
+pub static PAYLOAD_ARCHIVE_DROPPED_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    IntCounter::with_opts(Opts::new(
+        "mazbri_gateway_payload_archive_dropped_total",
+        "Total payload archive events dropped due to bounded queue saturation or shutdown",
+    ))
+    .expect("mazbri_gateway_payload_archive_dropped_total metric")
+});
+
 /// Map HTTP status (+ optional error hint) to low-cardinality result label.
 #[must_use]
 pub fn classify_proxy_result(status: u16, error_hint: Option<&str>) -> &'static str {
@@ -378,6 +386,7 @@ pub fn register_proxy_metrics() -> Result<(), prometheus::Error> {
         &REGISTRY,
         Box::new(GATEWAY_UPSTREAM_H2_ERRORS_TOTAL.clone()),
     )?;
+    register_collector_once(&REGISTRY, Box::new(PAYLOAD_ARCHIVE_DROPPED_TOTAL.clone()))?;
     Ok(())
 }
 

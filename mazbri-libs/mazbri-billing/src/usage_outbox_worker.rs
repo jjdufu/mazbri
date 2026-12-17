@@ -3,6 +3,7 @@ use crate::error::BillingError;
 use crate::metrics::{attach_chunked_direct_charge_links, record_charge_lag_for_event};
 use crate::repository::transactions::{DirectChargeItem, direct_charge_tenant_groups_in_tx};
 use crate::rollup::DEFAULT_DEDUP_RETENTION_DAYS;
+use crate::service::ServedBy;
 use crate::types::QueueConfig;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use mazbri_core::num::SaturatingFrom;
@@ -39,6 +40,7 @@ RETURNING
     o.api_endpoint, o.http_method, o.response_status, o.request_size,
     o.response_size, o.billing_service_duration_ms, o.unit_price,
     o.billable_units, o.billable_amount, o.billing_code, o.trace_parent,
+    o.served_by, o.saved_upstream_cost,
     o.lease_seq, o.created_at
 ";
 
@@ -112,6 +114,8 @@ struct UsageOutboxItem {
     billable_amount: Decimal,
     billing_code: Option<i16>,
     trace_parent: Option<String>,
+    served_by: String,
+    saved_upstream_cost: Decimal,
     lease_seq: i64,
     created_at: DateTime<Utc>,
 }
@@ -373,6 +377,8 @@ fn to_direct_charge_item(item: &UsageOutboxItem) -> DirectChargeItem {
         billing_code: item.billing_code,
         trace_parent: item.trace_parent.clone(),
         fallback_enqueued_at: item.created_at,
+        served_by: ServedBy::parse_lossy(&item.served_by),
+        saved_upstream_cost: item.saved_upstream_cost,
     }
 }
 
@@ -503,6 +509,16 @@ async fn process_batch_items(
             let err = format!(
                 "Outbox billable_amount must be non-negative, got {}",
                 item.billable_amount
+            );
+            warn!(item_id = item.id, lease_seq = item.lease_seq, error = %err, "UsageOutbox item failed");
+            mark_failed(&ctx.db, &item, item.account_id, &err, &ctx.config).await?;
+            continue;
+        }
+        if item.saved_upstream_cost < Decimal::ZERO {
+            fail_count += 1;
+            let err = format!(
+                "Outbox saved_upstream_cost must be non-negative, got {}",
+                item.saved_upstream_cost
             );
             warn!(item_id = item.id, lease_seq = item.lease_seq, error = %err, "UsageOutbox item failed");
             mark_failed(&ctx.db, &item, item.account_id, &err, &ctx.config).await?;

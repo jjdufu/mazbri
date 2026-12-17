@@ -254,6 +254,8 @@ pub struct CreateAdminRequest {
     pub mfa_required: bool,
     #[serde(default = "default_force_password_reset")]
     pub force_password_reset: bool,
+    #[serde(default)]
+    pub payload_access_enabled: bool,
 }
 fn default_force_password_reset() -> bool {
     true
@@ -268,6 +270,7 @@ pub struct UpdateAdminRequest {
     /// 仅超级管理员可为其他非超管用户设置/清除。
     pub mfa_required: Option<bool>,
     pub force_password_reset: Option<bool>,
+    pub payload_access_enabled: Option<bool>,
 }
 #[derive(Debug, Deserialize, TS)]
 #[ts(export_to = "auth.ts", optional_fields)]

@@ -87,25 +87,36 @@ drained AS (
     DELETE FROM mazbri_billing.daily_revenue_cost_delta d
     USING picked p
     WHERE d.id = p.id
-    RETURNING d.day, d.tenant_id, d.product_id, d.revenue
+    RETURNING d.day, d.tenant_id, d.product_id, d.revenue,
+              d.cbpro_revenue, d.cache_revenue, d.saved_upstream_cost
 ),
 agg AS (
     SELECT
         day, tenant_id, product_id,
-        SUM(revenue)::NUMERIC(18, 6) AS revenue
+        SUM(revenue)::NUMERIC(18, 6) AS revenue,
+        SUM(cbpro_revenue)::NUMERIC(18, 6) AS cbpro_revenue,
+        SUM(cache_revenue)::NUMERIC(18, 6) AS cache_revenue,
+        SUM(saved_upstream_cost)::NUMERIC(18, 6) AS saved_upstream_cost
     FROM drained
     GROUP BY day, tenant_id, product_id
 ),
 upserted AS (
     INSERT INTO mazbri_billing.daily_revenue_cost
-        (day, tenant_id, product_id, supplier_code, revenue, cost, has_cost, updated_at)
+        (day, tenant_id, product_id, supplier_code, revenue,
+         cbpro_revenue, cache_revenue, saved_upstream_cost,
+         cost, has_cost, updated_at)
     SELECT
-        day, tenant_id, product_id, '', revenue, 0::numeric(18, 6), false, NOW()
+        day, tenant_id, product_id, '', revenue,
+        cbpro_revenue, cache_revenue, saved_upstream_cost,
+        0::numeric(18, 6), false, NOW()
     FROM agg
     ORDER BY day, tenant_id, product_id
     ON CONFLICT (day, tenant_id, product_id, supplier_code) DO UPDATE SET
-        revenue = daily_revenue_cost.revenue + EXCLUDED.revenue,
-        updated_at = NOW()
+        revenue             = daily_revenue_cost.revenue + EXCLUDED.revenue,
+        cbpro_revenue       = daily_revenue_cost.cbpro_revenue + EXCLUDED.cbpro_revenue,
+        cache_revenue       = daily_revenue_cost.cache_revenue + EXCLUDED.cache_revenue,
+        saved_upstream_cost = daily_revenue_cost.saved_upstream_cost + EXCLUDED.saved_upstream_cost,
+        updated_at          = NOW()
     RETURNING 1
 )
 SELECT (SELECT COUNT(*)::BIGINT FROM drained) AS drained_count
@@ -279,5 +290,8 @@ mod tests {
             FOLD_DAILY_REVENUE_COST_DELTA_SQL
                 .contains("ON CONFLICT (day, tenant_id, product_id, supplier_code)")
         );
+        assert!(FOLD_DAILY_REVENUE_COST_DELTA_SQL.contains("cbpro_revenue"));
+        assert!(FOLD_DAILY_REVENUE_COST_DELTA_SQL.contains("cache_revenue"));
+        assert!(FOLD_DAILY_REVENUE_COST_DELTA_SQL.contains("saved_upstream_cost"));
     }
 }

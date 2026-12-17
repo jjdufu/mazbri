@@ -7,6 +7,8 @@ use std::time::Duration;
 pub struct CBProServiceConfig {
     pub server: mazbri_core::ServerConfig,
     #[serde(default)]
+    pub platform_database: Option<mazbri_core::DatabaseConfig>,
+    #[serde(default)]
     pub cache: CacheConfig,
     #[serde(default)]
     pub redis: mazbri_core::redis::RedisConfig,
@@ -22,6 +24,10 @@ pub struct CacheConfig {
     pub default_ttl_secs: u64,
     #[serde(default = "default_local_cache_ttl_ms")]
     pub local_cache_ttl_ms: u64,
+    #[serde(default = "default_hot_cache_max_ttl_secs")]
+    pub hot_cache_max_ttl_secs: u64,
+    #[serde(default = "default_fallback_grace_secs")]
+    pub fallback_grace_secs: u64,
 }
 fn default_max_entries() -> usize {
     10_000
@@ -32,12 +38,20 @@ fn default_ttl_secs() -> u64 {
 fn default_local_cache_ttl_ms() -> u64 {
     100
 }
+fn default_hot_cache_max_ttl_secs() -> u64 {
+    86_400
+}
+fn default_fallback_grace_secs() -> u64 {
+    86_400
+}
 impl Default for CacheConfig {
     fn default() -> Self {
         Self {
             max_entries: default_max_entries(),
             default_ttl_secs: default_ttl_secs(),
             local_cache_ttl_ms: default_local_cache_ttl_ms(),
+            hot_cache_max_ttl_secs: default_hot_cache_max_ttl_secs(),
+            fallback_grace_secs: default_fallback_grace_secs(),
         }
     }
 }
@@ -57,6 +71,17 @@ impl ServiceConfig for CBProServiceConfig {
 impl ValidateConfig for CBProServiceConfig {
     fn validate(&self) -> Result<()> {
         self.redis.validate()?;
+        if let Some(ref db) = self.platform_database
+            && db.credentials_file.is_none()
+            && (db.username.is_none() || db.password.is_none())
+        {
+            anyhow::bail!(
+                "platform_database requires 'username'+'password' or 'credentials_file'"
+            );
+        }
+        if self.cache.hot_cache_max_ttl_secs == 0 {
+            anyhow::bail!("cache.hot_cache_max_ttl_secs must be greater than 0");
+        }
         Ok(())
     }
 }

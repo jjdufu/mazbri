@@ -48,4 +48,10 @@ pub struct AppState {
     pub connector_runtime: Arc<RuntimeEngine>,
     /// business/live 经 bypass 隔离管理探针 HTTP（不经 gateway 计费）。
     pub bypass_probe: Arc<BypassProbeClient>,
+    /// `RustFS` 报文归档只读存储（未配置 `[payload_vault]` 时为 `None`）。
+    pub payload_vault_store: Option<Arc<dyn mazbri_payload_vault::PayloadVaultStore>>,
+    /// 懒加载商业根密钥环提供者（支持无许可证冷启动与轮换失效联动）。
+    pub payload_vault_keyring: Arc<mazbri_payload_vault::KeyringProvider>,
+    /// AE-2 加密 ZIP 导出并发信号量（上限 4）。
+    pub payload_export_semaphore: Arc<tokio::sync::Semaphore>,
 }

@@ -87,6 +87,42 @@ impl Default for CBProLatencySimulation {
         }
     }
 }
+/// Boolean flag serialized as JSON `bool` while keeping `CBProPolicyConfig` within `clippy::struct_excessive_bools`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PolicyBoolFlag(pub bool);
+
+impl Default for PolicyBoolFlag {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+impl std::ops::Deref for PolicyBoolFlag {
+    type Target = bool;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<bool> for PolicyBoolFlag {
+    fn from(value: bool) -> Self {
+        Self(value)
+    }
+}
+
+impl Serialize for PolicyBoolFlag {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for PolicyBoolFlag {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        bool::deserialize(deserializer).map(Self)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CBProPolicyConfig {
@@ -120,9 +156,23 @@ pub struct CBProPolicyConfig {
     #[serde(default)]
     pub ignore_json_paths: Vec<String>,
     #[serde(default = "default_cbpro_shadow_validate_enabled")]
-    pub shadow_validate_enabled: bool,
+    pub shadow_validate_enabled: PolicyBoolFlag,
     #[serde(default = "default_cbpro_background_analysis_enabled")]
     pub background_analysis_enabled: bool,
+    #[serde(default = "default_cbpro_vault_capture_mode")]
+    pub vault_capture_mode: String,
+    #[serde(default = "default_cbpro_vault_encryption")]
+    pub vault_encryption: String,
+    #[serde(default = "default_cbpro_tenant_isolated")]
+    pub tenant_isolated: bool,
+    #[serde(default)]
+    pub fingerprint_fields: Vec<String>,
+    #[serde(default)]
+    pub cacheable_biz_rule: Option<mazbri_core::channel_egress::BodyMatchRule>,
+    #[serde(default)]
+    pub pdf_cache_url_jsonpath: Option<String>,
+    #[serde(default = "default_cbpro_sim_delay_mode")]
+    pub sim_delay_mode: String,
 }
 impl Default for CBProPolicyConfig {
     fn default() -> Self {
@@ -143,6 +193,13 @@ impl Default for CBProPolicyConfig {
             ignore_json_paths: vec![],
             shadow_validate_enabled: default_cbpro_shadow_validate_enabled(),
             background_analysis_enabled: default_cbpro_background_analysis_enabled(),
+            vault_capture_mode: default_cbpro_vault_capture_mode(),
+            vault_encryption: default_cbpro_vault_encryption(),
+            tenant_isolated: default_cbpro_tenant_isolated(),
+            fingerprint_fields: vec![],
+            cacheable_biz_rule: None,
+            pdf_cache_url_jsonpath: None,
+            sim_delay_mode: default_cbpro_sim_delay_mode(),
         }
     }
 }
@@ -295,27 +352,91 @@ fn default_cbpro_cacheable_methods() -> Vec<String> {
 fn default_cbpro_ignore_query_keys() -> Vec<String> {
     vec!["seq".to_string()]
 }
-fn default_cbpro_shadow_validate_enabled() -> bool {
-    true
+fn default_cbpro_shadow_validate_enabled() -> PolicyBoolFlag {
+    PolicyBoolFlag(true)
 }
 fn default_cbpro_background_analysis_enabled() -> bool {
     true
 }
+fn default_cbpro_vault_capture_mode() -> String {
+    "off".to_string()
+}
+fn default_cbpro_vault_encryption() -> String {
+    "tenant_sealed".to_string()
+}
+fn default_cbpro_tenant_isolated() -> bool {
+    true
+}
+fn default_cbpro_sim_delay_mode() -> String {
+    "auto_quantile".to_string()
+}
+
+const MAX_CBPRO_TTL_SECS: u64 = 90 * 86_400;
+
 /// # Errors
 ///
 /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
 pub fn validate_cbpro_policy_config(config: &CBProPolicyConfig) -> Result<(), String> {
-    if !matches!(
-        config.mode.trim(),
-        "disabled" | "fallback_only" | "cost_saving"
-    ) {
+    validate_cbpro_policy_enums_and_ttls(config)?;
+    validate_cbpro_policy_rules_and_isolation(config)
+}
+
+fn validate_cbpro_policy_enums_and_ttls(config: &CBProPolicyConfig) -> Result<(), String> {
+    let mode = config.mode.trim();
+    if !matches!(mode, "disabled" | "fallback_only" | "cost_saving") {
         return Err("cbpro.mode must be one of disabled, fallback_only, cost_saving".to_string());
     }
-    if config.base_ttl_secs < config.min_ttl_secs {
-        return Err("cbpro.base_ttl_secs must be >= cbpro.min_ttl_secs".to_string());
+    let vault_capture_mode = config.vault_capture_mode.trim();
+    if !matches!(
+        vault_capture_mode,
+        "off" | "audit_only" | "audit_and_cbpro"
+    ) {
+        return Err(
+            "cbpro.vault_capture_mode must be one of off, audit_only, audit_and_cbpro"
+                .to_string(),
+        );
     }
-    if config.max_ttl_secs < config.base_ttl_secs {
-        return Err("cbpro.max_ttl_secs must be >= cbpro.base_ttl_secs".to_string());
+    let vault_encryption = config.vault_encryption.trim();
+    if !matches!(
+        vault_encryption,
+        "plain" | "tenant_sealed" | "platform_sealed"
+    ) {
+        return Err(
+            "cbpro.vault_encryption must be one of plain, tenant_sealed, platform_sealed"
+                .to_string(),
+        );
+    }
+    let sim_delay_mode = config.sim_delay_mode.trim();
+    if !matches!(sim_delay_mode, "off" | "auto_quantile" | "manual_range") {
+        return Err(
+            "cbpro.sim_delay_mode must be one of off, auto_quantile, manual_range".to_string(),
+        );
+    }
+    if config.min_ttl_secs > config.max_ttl_secs {
+        return Err("cbpro.max_ttl_secs must be >= cbpro.min_ttl_secs".to_string());
+    }
+    if config.max_ttl_secs > MAX_CBPRO_TTL_SECS {
+        return Err(format!(
+            "cbpro.max_ttl_secs must be <= {MAX_CBPRO_TTL_SECS}"
+        ));
+    }
+    if !config.ttl_extend_multiplier.is_finite() || config.ttl_extend_multiplier < 1.0 {
+        return Err("cbpro.ttl_extend_multiplier must be finite and >= 1.0".to_string());
+    }
+    if mode == "cost_saving" {
+        if config.base_ttl_secs > MAX_CBPRO_TTL_SECS {
+            return Err(format!(
+                "cbpro.base_ttl_secs must be <= {MAX_CBPRO_TTL_SECS}"
+            ));
+        }
+    } else if config.base_ttl_secs > 0
+        && (config.base_ttl_secs < config.min_ttl_secs
+            || config.base_ttl_secs > config.max_ttl_secs)
+    {
+        return Err(
+            "cbpro.base_ttl_secs must be within [min_ttl_secs, max_ttl_secs] when non-zero"
+                .to_string(),
+        );
     }
     if config.validate_every_hits < 1 {
         return Err("cbpro.validate_every_hits must be at least 1".to_string());
@@ -334,8 +455,77 @@ pub fn validate_cbpro_policy_config(config: &CBProPolicyConfig) -> Result<(), St
             "cbpro.max_simulated_delay_ms must be >= cbpro.latency_jitter_max_ms".to_string(),
         );
     }
-    if config.ttl_extend_multiplier < 1.0 {
-        return Err("cbpro.ttl_extend_multiplier must be >= 1.0".to_string());
+    if sim_delay_mode == "manual_range"
+        && config.latency.latency_simulation_enabled
+        && config
+            .latency
+            .default_simulated_latency_ms
+            .saturating_add(config.latency.latency_jitter_max_ms)
+            > config.latency.max_simulated_delay_ms
+    {
+        return Err(
+            "cbpro.latency.default_simulated_latency_ms + latency_jitter_max_ms must be <= max_simulated_delay_ms"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn validate_cbpro_policy_rules_and_isolation(config: &CBProPolicyConfig) -> Result<(), String> {
+    let vault_capture_mode = config.vault_capture_mode.trim();
+    let vault_encryption = config.vault_encryption.trim();
+    for (idx, raw_field) in config.fingerprint_fields.iter().enumerate() {
+        let field = raw_field.trim();
+        if field.starts_with("$.") {
+            mazbri_core::json_path::validate_non_root_json_path(field)
+                .map_err(|e| format!("cbpro.fingerprint_fields[{idx}] invalid JSONPath: {e}"))?;
+        } else if let Some(key) = field
+            .strip_prefix("query:")
+            .or_else(|| field.strip_prefix("header:"))
+        {
+            let trimmed_key = key.trim();
+            if trimmed_key.is_empty() || trimmed_key.chars().any(char::is_control) {
+                return Err(format!(
+                    "cbpro.fingerprint_fields[{idx}] query/header key must be non-empty without control chars"
+                ));
+            }
+        } else {
+            return Err(format!(
+                "cbpro.fingerprint_fields[{idx}] must start with '$.', 'query:', or 'header:'"
+            ));
+        }
+    }
+    if let Some(rule) = &config.cacheable_biz_rule {
+        mazbri_core::json_path::validate_non_root_json_path(&rule.path)
+            .map_err(|e| format!("cbpro.cacheable_biz_rule.path invalid: {e}"))?;
+        if rule.equals.is_empty() {
+            return Err("cbpro.cacheable_biz_rule.equals must not be empty".to_string());
+        }
+    }
+    if let Some(pdf_path) = &config.pdf_cache_url_jsonpath {
+        mazbri_core::json_path::validate_non_root_json_path(pdf_path)
+            .map_err(|e| format!("cbpro.pdf_cache_url_jsonpath invalid: {e}"))?;
+    }
+    if config.tenant_isolated && vault_encryption == "platform_sealed" {
+        return Err(
+            "cbpro.vault_encryption='platform_sealed' requires cbpro.tenant_isolated=false"
+                .to_string(),
+        );
+    }
+    if !config.tenant_isolated && vault_encryption == "tenant_sealed" {
+        return Err(
+            "cbpro.vault_encryption='tenant_sealed' requires cbpro.tenant_isolated=true"
+                .to_string(),
+        );
+    }
+    if vault_capture_mode == "audit_only"
+        && !config.tenant_isolated
+        && vault_encryption == "platform_sealed"
+    {
+        return Err(
+            "cbpro.vault_capture_mode='audit_only' is incompatible with shared platform_sealed"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -506,5 +696,106 @@ mod deny_unknown_tests {
                 "expected invalid currency '{bad_currency}' to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn legacy_cbpro_json_deserializes_with_expected_defaults() {
+        let legacy: CBProPolicyConfig = serde_json::from_value(json!({
+            "mode": "cost_saving",
+            "base_ttl_secs": 86400
+        }))
+        .expect("legacy json deserializes");
+        assert_eq!(legacy.mode, "cost_saving");
+        assert_eq!(legacy.base_ttl_secs, 86_400);
+        assert_eq!(legacy.vault_capture_mode, "off");
+        assert_eq!(legacy.vault_encryption, "tenant_sealed");
+        assert!(legacy.tenant_isolated);
+        assert_eq!(legacy.fingerprint_fields, Vec::<String>::new());
+        assert!(legacy.cacheable_biz_rule.is_none());
+        assert!(legacy.pdf_cache_url_jsonpath.is_none());
+        assert_eq!(legacy.sim_delay_mode, "auto_quantile");
+        assert!(super::validate_cbpro_policy_config(&legacy).is_ok());
+    }
+
+    #[test]
+    fn validate_cbpro_policy_config_enforces_enums_ttls_paths_and_mutual_exclusions() {
+        let mut cfg = CBProPolicyConfig {
+            mode: "cost_saving".to_string(),
+            base_ttl_secs: 0,
+            ..CBProPolicyConfig::default()
+        };
+        assert!(super::validate_cbpro_policy_config(&cfg).is_ok());
+
+        cfg.base_ttl_secs = 90 * 86_400 + 1;
+        assert!(super::validate_cbpro_policy_config(&cfg).is_err());
+        cfg.base_ttl_secs = 600;
+
+        cfg.vault_capture_mode = "bogus".to_string();
+        assert!(super::validate_cbpro_policy_config(&cfg).is_err());
+        cfg.vault_capture_mode = "audit_and_cbpro".to_string();
+
+        cfg.vault_encryption = "platform_sealed".to_string();
+        assert!(
+            super::validate_cbpro_policy_config(&cfg).is_err(),
+            "tenant_isolated=true + platform_sealed must conflict"
+        );
+        cfg.tenant_isolated = false;
+        assert!(super::validate_cbpro_policy_config(&cfg).is_ok());
+
+        cfg.vault_encryption = "tenant_sealed".to_string();
+        assert!(
+            super::validate_cbpro_policy_config(&cfg).is_err(),
+            "tenant_isolated=false + tenant_sealed must conflict"
+        );
+        cfg.vault_encryption = "platform_sealed".to_string();
+
+        cfg.vault_capture_mode = "audit_only".to_string();
+        assert!(
+            super::validate_cbpro_policy_config(&cfg).is_err(),
+            "audit_only + !tenant_isolated + platform_sealed must conflict"
+        );
+        cfg.vault_capture_mode = "audit_and_cbpro".to_string();
+
+        cfg.fingerprint_fields = vec![
+            "$.data.id".to_string(),
+            "query:acct".to_string(),
+            "header:X-Tenant".to_string(),
+        ];
+        assert!(super::validate_cbpro_policy_config(&cfg).is_ok());
+
+        for bad_field in ["$", "$.", "$.a..b", "query:", "header:\n", "cookie:sid", "a.b"] {
+            cfg.fingerprint_fields = vec![bad_field.to_string()];
+            assert!(
+                super::validate_cbpro_policy_config(&cfg).is_err(),
+                "expected invalid fingerprint_field: {bad_field:?}"
+            );
+        }
+        cfg.fingerprint_fields = vec![];
+
+        cfg.cacheable_biz_rule = Some(mazbri_core::channel_egress::BodyMatchRule {
+            path: "$.code".to_string(),
+            equals: vec![json!(0)],
+        });
+        assert!(super::validate_cbpro_policy_config(&cfg).is_ok());
+        cfg.cacheable_biz_rule = Some(mazbri_core::channel_egress::BodyMatchRule {
+            path: "$.code".to_string(),
+            equals: vec![],
+        });
+        assert!(super::validate_cbpro_policy_config(&cfg).is_err());
+        cfg.cacheable_biz_rule = None;
+
+        cfg.pdf_cache_url_jsonpath = Some("$.data.pdf_url".to_string());
+        assert!(super::validate_cbpro_policy_config(&cfg).is_ok());
+        cfg.pdf_cache_url_jsonpath = Some("$".to_string());
+        assert!(super::validate_cbpro_policy_config(&cfg).is_err());
+        cfg.pdf_cache_url_jsonpath = None;
+
+        cfg.sim_delay_mode = "manual_range".to_string();
+        cfg.latency.default_simulated_latency_ms = 990;
+        cfg.latency.latency_jitter_max_ms = 20;
+        cfg.latency.max_simulated_delay_ms = 1_000;
+        assert!(super::validate_cbpro_policy_config(&cfg).is_err());
+        cfg.latency.max_simulated_delay_ms = 1_010;
+        assert!(super::validate_cbpro_policy_config(&cfg).is_ok());
     }
 }

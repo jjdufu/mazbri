@@ -6,14 +6,17 @@ import {
   CircleDollarSign,
   HelpCircle,
   Percent,
+  PiggyBank,
   TrendingUp,
   Wallet,
+  Zap,
 } from "lucide-react";
 import {
   fetchFinanceBalances,
   fetchFinanceOverview,
   fetchFinanceRanks,
   type BalanceRow,
+  type DailyFinancePoint,
   type FinanceOverview,
   type FinanceRankRow,
   type FinanceRanks,
@@ -42,6 +45,161 @@ export interface FinanceOverviewPanelProps {
   days?: number;
   reloadTick?: number;
   onLoadingChange?: (loading: boolean) => void;
+}
+
+export function buildFinanceTrendOption(params: {
+  dayList: readonly DailyFinancePoint[];
+  costUnavailable: boolean;
+  tokens: ChartThemeTokens;
+  t: (key: string) => string;
+}): EChartsCoreOption {
+  const { dayList, costUnavailable, tokens, t } = params;
+  const categories = dayList.map((d) => d.day);
+  const revValues = dayList.map((d) => Number(d.revenue) || 0);
+  const costValues = dayList.map((d) => Number(d.cost) || 0);
+  const marginValues = dayList.map((d) =>
+    d.margin == null || d.margin === "" ? 0 : Number(d.margin) || 0,
+  );
+  const cbproRevValues = dayList.map((d) => Number(d.cbpro_revenue) || 0);
+  const savedCostValues = dayList.map(
+    (d) => Number(d.saved_upstream_cost) || 0,
+  );
+
+  const allValues = costUnavailable
+    ? [...revValues, ...cbproRevValues, ...savedCostValues]
+    : [
+        ...revValues,
+        ...costValues,
+        ...marginValues,
+        ...cbproRevValues,
+        ...savedCostValues,
+      ];
+  const yFormatter = buildUniformCurrencyYAxisFormatter(allValues, "¥");
+  const fewDays = categories.length <= 3;
+
+  const series: Array<Record<string, unknown>> = [
+    {
+      name: t("ops.finance.revenue"),
+      type: "bar",
+      barMaxWidth: fewDays ? 36 : 24,
+      barGap: fewDays ? "18%" : "12%",
+      barCategoryGap: fewDays ? "45%" : "30%",
+      itemStyle: {
+        color: tokens.primaryColor,
+        borderRadius: [3, 3, 0, 0],
+      },
+      data: revValues,
+    },
+  ];
+
+  if (!costUnavailable) {
+    series.push(
+      {
+        name: t("ops.finance.cost"),
+        type: "bar",
+        barMaxWidth: fewDays ? 36 : 24,
+        barGap: fewDays ? "18%" : "12%",
+        barCategoryGap: fewDays ? "45%" : "30%",
+        itemStyle: {
+          color: tokens.warningColor,
+          borderRadius: [3, 3, 0, 0],
+        },
+        data: costValues,
+      },
+      {
+        name: t("ops.finance.margin"),
+        type: "bar",
+        barMaxWidth: fewDays ? 36 : 24,
+        barGap: fewDays ? "18%" : "12%",
+        barCategoryGap: fewDays ? "45%" : "30%",
+        itemStyle: {
+          color: tokens.successColor,
+          borderRadius: [3, 3, 0, 0],
+        },
+        data: marginValues,
+      },
+    );
+  }
+
+  series.push(
+    {
+      name: t("ops.finance.cbproRevenue"),
+      type: "line",
+      smooth: 0.25,
+      showSymbol: categories.length <= 14,
+      symbolSize: 5,
+      lineStyle: { width: 2, color: tokens.palette[4] ?? tokens.primaryColor },
+      itemStyle: { color: tokens.palette[4] ?? tokens.primaryColor },
+      data: cbproRevValues,
+    },
+    {
+      name: t("ops.finance.savedUpstreamCost"),
+      type: "line",
+      smooth: 0.25,
+      showSymbol: categories.length <= 14,
+      symbolSize: 5,
+      lineStyle: {
+        width: 2,
+        type: "dashed",
+        color: tokens.palette[5] ?? tokens.successColor,
+      },
+      itemStyle: { color: tokens.palette[5] ?? tokens.successColor },
+      data: savedCostValues,
+    },
+  );
+
+  return {
+    grid: {
+      left: fewDays ? 24 : 14,
+      right: fewDays ? 24 : 16,
+      top: 42,
+      bottom: 26,
+      containLabel: true,
+    },
+    legend: {
+      top: 6,
+      right: 12,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: { color: tokens.textColor, fontSize: 11 },
+    },
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "shadow" },
+      formatter: (entries: unknown) => {
+        const list = Array.isArray(entries) ? entries : [entries];
+        const first = list[0] as { axisValueLabel?: string } | undefined;
+        const title = first?.axisValueLabel ?? "";
+        const rows = list
+          .map((entry) => {
+            const item = entry as {
+              marker?: string;
+              seriesName?: string;
+              value?: number;
+            };
+            return `<div style="display:flex;justify-content:space-between;gap:14px;"><span>${item.marker ?? ""}${item.seriesName ?? ""}</span><b style="font-variant-numeric:tabular-nums;">¥${formatMoney(item.value ?? 0)}</b></div>`;
+          })
+          .join("");
+        return `<div style="font-weight:600;margin-bottom:4px;">${title}</div>${rows}`;
+      },
+    },
+    xAxis: {
+      type: "category",
+      data: categories,
+      axisLine: { lineStyle: { color: tokens.axisLineColor } },
+      axisLabel: { color: tokens.textColor, fontSize: 11 },
+    },
+    yAxis: {
+      type: "value",
+      axisLabel: {
+        color: tokens.textColor,
+        fontSize: 11,
+        formatter: (val: number) => yFormatter(val),
+      },
+      splitLine: { lineStyle: { color: tokens.splitLineColor } },
+    },
+    series,
+  };
 }
 
 export function FinanceOverviewPanel({
@@ -108,117 +266,13 @@ export function FinanceOverviewPanel({
   const dayList = useMemo(() => overview?.days ?? [], [overview?.days]);
 
   const buildTrendOption = useCallback(
-    (tokens: ChartThemeTokens): EChartsCoreOption => {
-      const categories = dayList.map((d) => d.day);
-      const revValues = dayList.map((d) => Number(d.revenue) || 0);
-      const costValues = dayList.map((d) => Number(d.cost) || 0);
-      const marginValues = dayList.map((d) =>
-        d.margin == null || d.margin === "" ? 0 : Number(d.margin) || 0,
-      );
-
-      const allValues = costUnavailable
-        ? revValues
-        : [...revValues, ...costValues, ...marginValues];
-      const yFormatter = buildUniformCurrencyYAxisFormatter(allValues, "¥");
-      const fewDays = categories.length <= 3;
-
-      const series = [
-        {
-          name: t("ops.finance.revenue"),
-          type: "bar",
-          barMaxWidth: fewDays ? 36 : 24,
-          barGap: fewDays ? "18%" : "12%",
-          barCategoryGap: fewDays ? "45%" : "30%",
-          itemStyle: {
-            color: tokens.primaryColor,
-            borderRadius: [3, 3, 0, 0],
-          },
-          data: revValues,
-        },
-      ];
-
-      if (!costUnavailable) {
-        series.push(
-          {
-            name: t("ops.finance.cost"),
-            type: "bar",
-            barMaxWidth: fewDays ? 36 : 24,
-            barGap: fewDays ? "18%" : "12%",
-            barCategoryGap: fewDays ? "45%" : "30%",
-            itemStyle: {
-              color: tokens.warningColor,
-              borderRadius: [3, 3, 0, 0],
-            },
-            data: costValues,
-          },
-          {
-            name: t("ops.finance.margin"),
-            type: "bar",
-            barMaxWidth: fewDays ? 36 : 24,
-            barGap: fewDays ? "18%" : "12%",
-            barCategoryGap: fewDays ? "45%" : "30%",
-            itemStyle: {
-              color: tokens.successColor,
-              borderRadius: [3, 3, 0, 0],
-            },
-            data: marginValues,
-          },
-        );
-      }
-
-      return {
-        grid: {
-          left: fewDays ? 24 : 14,
-          right: fewDays ? 24 : 16,
-          top: 42,
-          bottom: 26,
-          containLabel: true,
-        },
-        legend: {
-          top: 6,
-          right: 12,
-          itemWidth: 10,
-          itemHeight: 10,
-          textStyle: { color: tokens.textColor, fontSize: 11 },
-        },
-        tooltip: {
-          trigger: "axis",
-          axisPointer: { type: "shadow" },
-          formatter: (params: unknown) => {
-            const list = Array.isArray(params) ? params : [params];
-            const first = list[0] as { axisValueLabel?: string } | undefined;
-            const title = first?.axisValueLabel ?? "";
-            const rows = list
-              .map((entry) => {
-                const item = entry as {
-                  marker?: string;
-                  seriesName?: string;
-                  value?: number;
-                };
-                return `<div style="display:flex;justify-content:space-between;gap:14px;"><span>${item.marker ?? ""}${item.seriesName ?? ""}</span><b style="font-variant-numeric:tabular-nums;">¥${formatMoney(item.value ?? 0)}</b></div>`;
-              })
-              .join("");
-            return `<div style="font-weight:600;margin-bottom:4px;">${title}</div>${rows}`;
-          },
-        },
-        xAxis: {
-          type: "category",
-          data: categories,
-          axisLine: { lineStyle: { color: tokens.axisLineColor } },
-          axisLabel: { color: tokens.textColor, fontSize: 11 },
-        },
-        yAxis: {
-          type: "value",
-          axisLabel: {
-            color: tokens.textColor,
-            fontSize: 11,
-            formatter: (val: number) => yFormatter(val),
-          },
-          splitLine: { lineStyle: { color: tokens.splitLineColor } },
-        },
-        series,
-      };
-    },
+    (tokens: ChartThemeTokens): EChartsCoreOption =>
+      buildFinanceTrendOption({
+        dayList,
+        costUnavailable,
+        tokens,
+        t,
+      }),
     [dayList, costUnavailable, t],
   );
 
@@ -254,10 +308,10 @@ export function FinanceOverviewPanel({
         </div>
       )}
 
-      {/* 4 KPI Cards (A-02 Fix: every card has a crisp Lucide icon) */}
+      {/* 6 KPI Cards */}
       <div
         className={cn(
-          "grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4",
+          "grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3",
           loading && "opacity-75 transition-opacity",
         )}
       >
@@ -317,6 +371,36 @@ export function FinanceOverviewPanel({
           icon={
             <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary-soft text-primary">
               <Percent className="h-4 w-4" />
+            </span>
+          }
+        />
+
+        <StatCard
+          label={t("ops.finance.cbproRevenue")}
+          value={
+            overview?.cbpro_revenue_total != null
+              ? `${formatMoney(overview.cbpro_revenue_total)} ${t("common.currencies.cny")}`
+              : EMPTY_PLACEHOLDER
+          }
+          hint={windowHint}
+          icon={
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-xblue-soft text-xblue">
+              <Zap className="h-4 w-4" />
+            </span>
+          }
+        />
+
+        <StatCard
+          label={t("ops.finance.savedUpstreamCost")}
+          value={
+            overview?.saved_upstream_cost_total != null
+              ? `${formatMoney(overview.saved_upstream_cost_total)} ${t("common.currencies.cny")}`
+              : EMPTY_PLACEHOLDER
+          }
+          hint={windowHint}
+          icon={
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-success-fg/12 text-success-fg">
+              <PiggyBank className="h-4 w-4" />
             </span>
           }
         />

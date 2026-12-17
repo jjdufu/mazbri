@@ -126,6 +126,7 @@ async fn main() -> Result<()> {
             bg_shutdown_tx,
             callback_worker: runtime_handles.callback_worker,
             balance_cache: runtime_handles.balance_cache,
+            payload_archive_worker: runtime_handles.payload_archive_worker,
         },
     )
     .await
@@ -137,6 +138,7 @@ struct ShutdownHandles {
     bg_shutdown_tx: tokio::sync::watch::Sender<bool>,
     callback_worker: router::CallbackWorkerRuntimeHandle,
     balance_cache: Option<balance_cache::SharedBalancePrecheckCache>,
+    payload_archive_worker: Option<gateway::payload_archive::PayloadArchiveWorkerHandle>,
 }
 
 async fn serve_with_graceful_drain(
@@ -152,6 +154,7 @@ async fn serve_with_graceful_drain(
         bg_shutdown_tx,
         callback_worker,
         balance_cache,
+        payload_archive_worker,
     } = shutdown;
     let (addr, listener, mut configure) = bind_listener(server_config)?;
     if let Some(ref state) = admin_state {
@@ -224,8 +227,15 @@ async fn serve_with_graceful_drain(
             "In-flight HTTP connection drain timed out; proceeding to billing flush"
         );
     }
-    // Server no longer accepts or serves requests: flush post-response billing events, L2 balance deltas, and queued access logs.
-    drain_gateway_runtime(registry, renewal_task, callback_worker, balance_cache).await;
+    // Server no longer accepts or serves requests: flush post-response billing events, L2 balance deltas, queued access logs, and payload archive batches.
+    drain_gateway_runtime(
+        registry,
+        renewal_task,
+        callback_worker,
+        balance_cache,
+        payload_archive_worker,
+    )
+    .await;
     Ok(())
 }
 
@@ -234,8 +244,9 @@ async fn drain_gateway_runtime(
     renewal_task: mazbri_tls::RenewalTaskHandle,
     callback_worker: router::CallbackWorkerRuntimeHandle,
     balance_cache: Option<balance_cache::SharedBalancePrecheckCache>,
+    payload_archive_worker: Option<gateway::payload_archive::PayloadArchiveWorkerHandle>,
 ) {
-    // Keep (graceful_shutdown_timeout + billing/L2/log drain + callback join) below container 25s stop_grace_period.
+    // Keep (graceful_shutdown_timeout + billing/L2/log/archive drain + callback join) below container 25s stop_grace_period.
     gateway::post_response::drain_on_shutdown(USAGE_CHARGE_DRAIN_TIMEOUT).await;
     tokio::join!(
         async {
@@ -244,6 +255,11 @@ async fn drain_gateway_runtime(
             }
         },
         gateway::access_log::drain_pending_logs(ACCESS_LOG_DRAIN_TIMEOUT),
+        async {
+            if let Some(handle) = payload_archive_worker {
+                handle.shutdown_and_drain(PAYLOAD_ARCHIVE_DRAIN_TIMEOUT).await;
+            }
+        },
     );
     callback_worker
         .join_with_timeout(CALLBACK_WORKER_JOIN_TIMEOUT)
@@ -263,6 +279,8 @@ const USAGE_CHARGE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::fro
 const BALANCE_CACHE_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Upper bound for draining pending asynchronous gateway access log snapshots at shutdown.
 const ACCESS_LOG_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Upper bound for flushing queued payload archive batches to Redpanda at shutdown.
+const PAYLOAD_ARCHIVE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 /// Upper bound for joining the isolated callback worker runtime thread at shutdown.
 const CALLBACK_WORKER_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 

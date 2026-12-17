@@ -28,12 +28,25 @@ async fn main() -> Result<()> {
                 .map_err(|error| anyhow::anyhow!("Failed to connect to Redis: {error}"))?,
         ));
         tracing::info!("Redis connection established");
-        let admin_state = runtime.start_admin(&runtime.ctx.config.admin, None)?;
+        let platform_db = if let Some(ref db_cfg) = runtime.ctx.config.platform_database {
+            let pool = mazbri_core::create_pool(db_cfg, None).await?;
+            tracing::info!("Platform database pool established for CBPro cold-tier snapshots");
+            Some(pool)
+        } else {
+            tracing::info!("No platform_database configured; CBPro running in L1+Redis mode");
+            None
+        };
+        let admin_state =
+            runtime.start_admin(&runtime.ctx.config.admin, platform_db.clone())?;
         mazbri_core::metrics::register_cbpro_metrics()
             .map_err(|e| anyhow::anyhow!("Failed to register cbpro metrics: {e}"))?;
         tracing::info!("CBPro 指标已注册");
-        let manager = Arc::new(FallbackManager::new(&runtime.ctx.config, Some(redis)));
-        tracing::info!("Fallback manager initialized with hybrid cache (memory + redis)");
+        let manager = Arc::new(FallbackManager::new(
+            &runtime.ctx.config,
+            Some(redis),
+            platform_db,
+        ));
+        tracing::info!("Fallback manager initialized with tiered snapshot cache");
         let service = CBProServiceImpl::new(manager);
         let addr = runtime.ctx.config.server.socket_addr()?;
         tracing::info!(

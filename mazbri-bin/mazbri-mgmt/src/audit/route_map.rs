@@ -15,6 +15,8 @@ pub enum RouteKind {
     SensitiveRead,
     /// 普通读取：只写结构化日志，401/403 才落库。
     Read,
+    /// 静默端点：审计前置短路（不缓冲请求体、不写 `audit_logs`、不写审计文件日志）。
+    Silent,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -115,6 +117,20 @@ const fn read_post(path: &'static str, resource_type: R) -> RouteAudit {
     RouteAudit {
         method: "POST",
         ..read(path, resource_type)
+    }
+}
+
+/// 静默端点：前置短路审计中间件（零审计记录、零日志文件输出）。
+const fn silent(method: &'static str, path: &'static str, resource_type: R) -> RouteAudit {
+    RouteAudit {
+        method,
+        path,
+        action: None,
+        resource_type,
+        resource_param: None,
+        kind: RouteKind::Silent,
+        security: false,
+        critical: false,
     }
 }
 
@@ -609,6 +625,10 @@ pub static ROUTES: &[RouteAudit] = &[
     read("/stats/calls/upstream", R::System),
     read("/stats/calls/customer/histogram", R::System),
     read("/stats/calls/upstream/histogram", R::System),
+    silent("POST", "/stats/calls/payload/step-up", R::User),
+    silent("POST", "/stats/calls/payload", R::System),
+    silent("POST", "/stats/calls/payload/export-ticket", R::System),
+    silent("POST", "/stats/calls/payload/export", R::System),
     read("/stats/calls/stages", R::System),
     read("/stats/traces/search", R::System),
     read("/stats/traces/billing", R::System),
@@ -1134,6 +1154,13 @@ mod tests {
                 RouteKind::Write | RouteKind::Auth => {
                     assert_ne!(route.method, "GET", "{}", route.path);
                     assert!(route.action.is_some(), "{}", route.path);
+                }
+                RouteKind::Silent => {
+                    assert!(
+                        route.action.is_none() && !route.security && !route.critical,
+                        "{}",
+                        route.path
+                    );
                 }
             }
             if let Some(param) = route.resource_param {

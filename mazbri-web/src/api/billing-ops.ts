@@ -42,21 +42,27 @@ export async function fetchBillingFailures(
   });
 }
 
+export interface DailyFinancePoint {
+  day: string;
+  revenue: string;
+  cost: string;
+  cost_status: CostStatus;
+  margin: string | null;
+  margin_rate: number | null;
+  cbpro_revenue: string;
+  saved_upstream_cost: string;
+}
+
 export interface FinanceOverview {
   window: MoneyWindow;
-  days: Array<{
-    day: string;
-    revenue: string;
-    cost: string;
-    cost_status: CostStatus;
-    margin: string | null;
-    margin_rate: number | null;
-  }>;
+  days: DailyFinancePoint[];
   revenue_total: string;
   cost_total: string;
   cost_status: CostStatus;
   margin_total: string | null;
   margin_rate: number | null;
+  cbpro_revenue_total: string;
+  saved_upstream_cost_total: string;
   inverted_days: string[];
 }
 

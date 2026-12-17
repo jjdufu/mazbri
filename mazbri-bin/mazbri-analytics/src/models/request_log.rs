@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestLogEntry {
     pub timestamp: DateTime<Utc>,
+    pub timestamp_ns: String,
     pub service: String,
     pub host: String,
     pub instance_id: String,
@@ -53,4 +54,10 @@ pub struct RequestLogEntry {
     pub client_request_id: String,
     pub upstream_request_id: String,
     pub log_file: String,
+    pub event_id: String,
+    pub biz_fingerprint: String,
+    pub request_body_sha256: String,
+    pub response_body_sha256: String,
+    pub payload_stored: bool,
+    pub served_by: String,
 }
