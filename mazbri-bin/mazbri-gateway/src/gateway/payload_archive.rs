@@ -32,6 +32,14 @@ pub(crate) struct QueuedArchiveItem {
     byte_len: usize,
 }
 
+#[cfg(test)]
+impl QueuedArchiveItem {
+    #[must_use]
+    pub(crate) fn payload_bytes(&self) -> &[u8] {
+        &self.payload_bytes
+    }
+}
+
 #[derive(Clone)]
 pub struct PayloadArchiveProducer {
     tx: mpsc::Sender<QueuedArchiveItem>,

@@ -346,6 +346,19 @@ fn try_rewrite_outbound_pdf(
 const FULL_AUDIT_PAYLOAD_LIMIT_BYTES: usize = 1_048_576;
 const SNAPSHOT_ONLY_RESP_LIMIT_BYTES: usize = 2 * 1_048_576;
 
+fn is_payload_archive_active(ctx: &HandlerCtx<'_>, detail: &TenantProductDetail) -> bool {
+    detail.config.cbpro.vault_capture_mode.trim() != "off"
+        && ctx.state.proxy_state.payload_archive.is_some()
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct ArchiveEnqueueOutcome {
+    payload_stored: bool,
+    payload_key: String,
+    request_body_sha256: String,
+    response_body_sha256: String,
+}
+
 struct ArchiveSubmission<'a> {
     ctx: &'a HandlerCtx<'a>,
     args: &'a LivePipelineArgs<'a>,
@@ -353,20 +366,13 @@ struct ArchiveSubmission<'a> {
     scope_key: &'a str,
     biz_fingerprint: &'a str,
     req_body_bytes: &'a [u8],
-    request_body_sha256: &'a str,
     pure_resp_bytes: &'a [u8],
-    response_body_sha256: &'a str,
 }
 
 /// `fallback_only` / 显式启用 `cb_pro_fallback` 且未配置 `base_ttl_secs` 时的默认快照 TTL（秒）。
 const CBPRO_FALLBACK_TTL_SECS: u64 = 300;
 
-fn build_snapshot_capture_spec(
-    sub: &ArchiveSubmission<'_>,
-    vault_encryption: VaultEncryptionMode,
-    response_ct: &str,
-    now_ms: i64,
-) -> Option<SnapshotCaptureSpec> {
+fn resolve_snapshot_ttl_secs(sub: &ArchiveSubmission<'_>) -> Option<u64> {
     if !sub.args.tenant_product_detail.cb_pro_enabled {
         return None;
     }
@@ -382,16 +388,25 @@ fn build_snapshot_capture_spec(
     } else {
         0
     };
-    if !(live_upstream
+    (live_upstream
         && capture_mode == "audit_and_cbpro"
         && snapshot_ttl_secs > 0
         && (200..300).contains(&sub.fetched.response.status)
         && !sub.scope_key.is_empty()
         && sub.biz_fingerprint.len() == 64)
-    {
-        return None;
-    }
-    Some(SnapshotCaptureSpec {
+        .then_some(snapshot_ttl_secs)
+}
+
+fn build_snapshot_capture_spec(
+    sub: &ArchiveSubmission<'_>,
+    snapshot_ttl_secs: u64,
+    vault_encryption: VaultEncryptionMode,
+    response_ct: &str,
+    response_sha256: String,
+    now_ms: i64,
+) -> SnapshotCaptureSpec {
+    let policy = &sub.args.tenant_product_detail.config.cbpro;
+    SnapshotCaptureSpec {
         scope_key: sub.scope_key.to_string(),
         product_id: sub.ctx.req.product_id.to_string(),
         biz_fingerprint: sub.biz_fingerprint.to_string(),
@@ -401,19 +416,21 @@ fn build_snapshot_capture_spec(
         base_ttl_secs: snapshot_ttl_secs,
         status_code: sub.fetched.response.status,
         response_ct: response_ct.to_string(),
-        response_sha256: sub.response_body_sha256.to_string(),
+        response_sha256,
         request_id: sub.ctx.request_id.to_string(),
         upstream_at_unix_ms: now_ms,
         expires_at_unix_ms: now_ms.saturating_add(
             i64::try_from(snapshot_ttl_secs.saturating_mul(1_000)).unwrap_or(i64::MAX),
         ),
-    })
+    }
 }
 
 fn build_audit_bundle(
     sub: &ArchiveSubmission<'_>,
     attempt_order: u32,
     response_ct: String,
+    request_body_sha256: String,
+    response_body_sha256: String,
     recorded_at_unix_ms: i64,
 ) -> AuditArchiveBundle {
     let mut header_pairs: Vec<(&str, &str)> = sub
@@ -444,12 +461,12 @@ fn build_audit_bundle(
         query,
         request_headers: sanitize_audit_headers(header_pairs),
         request_body: sub.req_body_bytes.to_vec(),
-        request_body_sha256: sub.request_body_sha256.to_string(),
+        request_body_sha256,
         status_code: sub.fetched.response.status,
         response_ct,
         response_headers: std::collections::BTreeMap::new(),
         response_body: sub.pure_resp_bytes.to_vec(),
-        response_body_sha256: sub.response_body_sha256.to_string(),
+        response_body_sha256,
         served_by: sub.fetched.served_by.as_str().to_string(),
         recorded_at_unix_ms,
         attachments_manifest: Vec::new(),
@@ -477,14 +494,14 @@ fn resolve_snapshot_and_audit_encryption(
     (snapshot_encryption, audit_encryption)
 }
 
-fn enqueue_payload_archive(sub: &ArchiveSubmission<'_>) -> (bool, String) {
-    let policy = &sub.args.tenant_product_detail.config.cbpro;
-    if policy.vault_capture_mode.trim() == "off" {
-        return (false, String::new());
+fn enqueue_payload_archive(sub: &ArchiveSubmission<'_>) -> ArchiveEnqueueOutcome {
+    if !is_payload_archive_active(sub.ctx, sub.args.tenant_product_detail) {
+        return ArchiveEnqueueOutcome::default();
     }
     let Some(ref producer) = sub.ctx.state.proxy_state.payload_archive else {
-        return (false, String::new());
+        return ArchiveEnqueueOutcome::default();
     };
+    let policy = &sub.args.tenant_product_detail.config.cbpro;
 
     let now = chrono::Utc::now();
     let utc_yyyymmdd = now.format("%Y%m%d").to_string();
@@ -503,13 +520,24 @@ fn enqueue_payload_archive(sub: &ArchiveSubmission<'_>) -> (bool, String) {
         .content_type
         .clone()
         .unwrap_or_else(|| "application/json".to_string());
-    let snapshot = build_snapshot_capture_spec(sub, vault_encryption, &response_ct, now_ms);
 
     let total_payload_len = sub
         .req_body_bytes
         .len()
         .saturating_add(sub.pure_resp_bytes.len());
     if total_payload_len <= FULL_AUDIT_PAYLOAD_LIMIT_BYTES {
+        let req_sha = sha256_hex(sub.req_body_bytes);
+        let resp_sha = sha256_hex(sub.pure_resp_bytes);
+        let snapshot = resolve_snapshot_ttl_secs(sub).map(|ttl_secs| {
+            build_snapshot_capture_spec(
+                sub,
+                ttl_secs,
+                vault_encryption,
+                &response_ct,
+                resp_sha.clone(),
+                now_ms,
+            )
+        });
         let payload_key = build_audit_object_key(
             &sub.ctx.claims.tenant_id,
             &sub.ctx.req.product_id,
@@ -517,7 +545,14 @@ fn enqueue_payload_archive(sub: &ArchiveSubmission<'_>) -> (bool, String) {
             sub.ctx.request_id,
             attempt_order,
         );
-        let bundle = build_audit_bundle(sub, attempt_order, response_ct, now_ms);
+        let bundle = build_audit_bundle(
+            sub,
+            attempt_order,
+            response_ct,
+            req_sha.clone(),
+            resp_sha.clone(),
+            now_ms,
+        );
         let event = PayloadArchiveEvent::FullAudit {
             tenant_id: sub.ctx.claims.tenant_id.to_string(),
             payload_key: payload_key.clone(),
@@ -526,20 +561,34 @@ fn enqueue_payload_archive(sub: &ArchiveSubmission<'_>) -> (bool, String) {
             snapshot,
         };
         if producer.try_enqueue(&event) {
-            return (true, payload_key);
+            return ArchiveEnqueueOutcome {
+                payload_stored: true,
+                payload_key,
+                request_body_sha256: req_sha,
+                response_body_sha256: resp_sha,
+            };
         }
-        return (false, String::new());
+        return ArchiveEnqueueOutcome::default();
     }
-    if let Some(spec) = snapshot
-        && sub.pure_resp_bytes.len() <= SNAPSHOT_ONLY_RESP_LIMIT_BYTES
+    if sub.pure_resp_bytes.len() <= SNAPSHOT_ONLY_RESP_LIMIT_BYTES
+        && let Some(snapshot_ttl_secs) = resolve_snapshot_ttl_secs(sub)
     {
+        let resp_sha = sha256_hex(sub.pure_resp_bytes);
+        let spec = build_snapshot_capture_spec(
+            sub,
+            snapshot_ttl_secs,
+            vault_encryption,
+            &response_ct,
+            resp_sha,
+            now_ms,
+        );
         let event = PayloadArchiveEvent::SnapshotOnly {
             snapshot: spec,
             response_body: sub.pure_resp_bytes.to_vec(),
         };
         let _ = producer.try_enqueue(&event);
     }
-    (false, String::new())
+    ArchiveEnqueueOutcome::default()
 }
 
 async fn apply_outbound_pdf_or_fallback(
@@ -550,27 +599,26 @@ async fn apply_outbound_pdf_or_fallback(
     biz_fingerprint: &str,
     is_encrypted_tenant: bool,
     cache_key: String,
-) -> Result<(Vec<u8>, String, usize), ProxyError> {
+) -> Result<(Vec<u8>, usize), ProxyError> {
+    let archive_active = is_payload_archive_active(ctx, args.tenant_product_detail);
     let cbpro_policy = &args.tenant_product_detail.config.cbpro;
-    let pure_resp_bytes = extract_pure_business_bytes(&fetched.response.body);
-    let response_body_sha256 = sha256_hex(&pure_resp_bytes);
+    let pure_resp_bytes = if archive_active {
+        extract_pure_business_bytes(&fetched.response.body)
+    } else {
+        Vec::new()
+    };
 
     if !(200..300).contains(&fetched.response.status)
         || fetched.pdf_object_key.is_none()
         || cbpro_policy.pdf_cache_url_jsonpath.is_none()
     {
-        return Ok((
-            pure_resp_bytes,
-            response_body_sha256,
-            IDEMPOTENCY_COMPLETED_TTL_SECS,
-        ));
+        return Ok((pure_resp_bytes, IDEMPOTENCY_COMPLETED_TTL_SECS));
     }
 
     if let Ok(maybe_ttl) = try_rewrite_outbound_pdf(ctx, args, fetched, scope_key, biz_fingerprint)
     {
         return Ok((
             pure_resp_bytes,
-            response_body_sha256,
             maybe_ttl.unwrap_or(IDEMPOTENCY_COMPLETED_TTL_SECS),
         ));
     }
@@ -600,22 +648,19 @@ async fn apply_outbound_pdf_or_fallback(
     args.timing.cbpro_sim_delay_us = 0;
     args.timing.upstream_us = mazbri_core::num::micros_u64(fetched.response.upstream_wire_duration);
     solidify_proxy_body(&mut fetched.response.body);
-    let live_resp_bytes = extract_pure_business_bytes(&fetched.response.body);
-    let live_resp_sha256 = sha256_hex(&live_resp_bytes);
-    Ok((
-        live_resp_bytes,
-        live_resp_sha256,
-        IDEMPOTENCY_COMPLETED_TTL_SECS,
-    ))
+    let live_resp_bytes = if archive_active {
+        extract_pure_business_bytes(&fetched.response.body)
+    } else {
+        Vec::new()
+    };
+    Ok((live_resp_bytes, IDEMPOTENCY_COMPLETED_TTL_SECS))
 }
 
 struct EncryptArchiveMeta<'a> {
     scope_key: String,
     biz_fingerprint: String,
     req_body_bytes: &'a [u8],
-    request_body_sha256: String,
     pure_resp_bytes: &'a [u8],
-    response_body_sha256: String,
     idempotency_ttl_secs: usize,
 }
 
@@ -632,9 +677,7 @@ async fn encrypt_archive_and_finalize(
         scope_key,
         biz_fingerprint,
         req_body_bytes,
-        request_body_sha256,
         pure_resp_bytes,
-        response_body_sha256,
         idempotency_ttl_secs,
     } = meta;
     let encrypted_response = match encrypt_stage(
@@ -653,16 +696,14 @@ async fn encrypt_archive_and_finalize(
             return Err(err);
         }
     };
-    let (payload_stored, payload_key) = enqueue_payload_archive(&ArchiveSubmission {
+    let outcome = enqueue_payload_archive(&ArchiveSubmission {
         ctx,
         args: &args,
         fetched,
         scope_key: &scope_key,
         biz_fingerprint: &biz_fingerprint,
         req_body_bytes,
-        request_body_sha256: &request_body_sha256,
         pure_resp_bytes,
-        response_body_sha256: &response_body_sha256,
     });
     finalize_live_response(FinalizeLiveResponseArgs {
         ctx,
@@ -673,11 +714,11 @@ async fn encrypt_archive_and_finalize(
         encrypted_response,
         cache_allowed,
         archive_meta: FinalizeArchiveMeta {
-            payload_key,
+            payload_key: outcome.payload_key,
             biz_fingerprint,
-            request_body_sha256,
-            response_body_sha256,
-            payload_stored,
+            request_body_sha256: outcome.request_body_sha256,
+            response_body_sha256: outcome.response_body_sha256,
+            payload_stored: outcome.payload_stored,
             idempotency_ttl_secs,
         },
     })
@@ -777,26 +818,24 @@ async fn execute_live_gateway_pipeline(
         .body
         .as_ref()
         .map_or(&[][..], |b| b.as_raw_json_str().as_bytes());
-    let request_body_sha256 = sha256_hex(req_body_bytes);
 
-    let (mut pure_resp_bytes, mut response_body_sha256, idempotency_ttl_secs) =
-        match apply_outbound_pdf_or_fallback(
-            ctx,
-            &mut args,
-            &mut fetched,
-            &scope_key,
-            &biz_fingerprint,
-            is_encrypted_tenant,
-            cache_key,
-        )
-        .await
-        {
-            Ok(triple) => triple,
-            Err(err) => {
-                release_guards(&mut args.idem_guard, &mut args.balance_guard).await;
-                return Err(err);
-            }
-        };
+    let (mut pure_resp_bytes, idempotency_ttl_secs) = match apply_outbound_pdf_or_fallback(
+        ctx,
+        &mut args,
+        &mut fetched,
+        &scope_key,
+        &biz_fingerprint,
+        is_encrypted_tenant,
+        cache_key,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            release_guards(&mut args.idem_guard, &mut args.balance_guard).await;
+            return Err(err);
+        }
+    };
 
     let status = fetched.response.status;
     let response_error = (!(200..300).contains(&status)).then(|| fetched.response.error.clone());
@@ -807,9 +846,11 @@ async fn execute_live_gateway_pipeline(
             return Err(err);
         }
     };
-    if !(200..300).contains(&status) && pure_resp_bytes.is_empty() {
-        pure_resp_bytes = serialized.bytes.clone();
-        response_body_sha256 = sha256_hex(&pure_resp_bytes);
+    if is_payload_archive_active(ctx, args.tenant_product_detail)
+        && !(200..300).contains(&status)
+        && pure_resp_bytes.is_empty()
+    {
+        pure_resp_bytes.clone_from(&serialized.bytes);
     }
 
     record_bandwidth(
@@ -831,9 +872,7 @@ async fn execute_live_gateway_pipeline(
             scope_key,
             biz_fingerprint,
             req_body_bytes,
-            request_body_sha256,
             pure_resp_bytes: &pure_resp_bytes,
-            response_body_sha256,
             idempotency_ttl_secs,
         },
     )
@@ -888,7 +927,6 @@ async fn finalize_live_response(fin: FinalizeLiveResponseArgs<'_>) -> Result<Res
         serialized: &serialized,
         served_by: fetched.served_by,
         encryption_mode: enc_mode,
-        response_body_sha256: archive_meta.response_body_sha256.clone(),
         biz_fingerprint: archive_meta.biz_fingerprint.clone(),
         ttl_secs: archive_meta.idempotency_ttl_secs,
     })
@@ -949,12 +987,12 @@ fn build_response(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::auth::claims::{AccountType, MazbriClaims};
     use std::time::Duration;
 
-    fn sample_claims(tenant_id: &str) -> MazbriClaims {
+    pub(crate) fn sample_claims(tenant_id: &str) -> MazbriClaims {
         MazbriClaims {
             sub: tenant_id.to_string(),
             exp: 9_999_999_999,
@@ -1218,7 +1256,7 @@ mod tests {
         }
     }
 
-    fn build_test_app_state(
+    pub(crate) fn build_test_app_state(
         payload_archive: Option<crate::gateway::payload_archive::PayloadArchiveProducer>,
         payload_files: Option<crate::config::PayloadFilesConfig>,
     ) -> AppState {
@@ -1331,7 +1369,25 @@ mod tests {
 
     struct RecordingArchiveSink {
         count: std::sync::atomic::AtomicUsize,
+        events: std::sync::Mutex<Vec<PayloadArchiveEvent>>,
         gate: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    impl RecordingArchiveSink {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                count: std::sync::atomic::AtomicUsize::new(0),
+                events: std::sync::Mutex::new(Vec::new()),
+                gate: None,
+            })
+        }
+
+        fn recorded_events(&self) -> Vec<PayloadArchiveEvent> {
+            self.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
     }
 
     #[async_trait::async_trait]
@@ -1340,6 +1396,17 @@ mod tests {
             &self,
             batch: Vec<crate::gateway::payload_archive::QueuedArchiveItem>,
         ) -> Result<(), String> {
+            let decoded: Vec<PayloadArchiveEvent> = batch
+                .iter()
+                .map(|item| {
+                    serde_json::from_slice(item.payload_bytes())
+                        .expect("queued archive item must be valid PayloadArchiveEvent JSON")
+                })
+                .collect();
+            self.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(decoded);
             self.count
                 .fetch_add(batch.len(), std::sync::atomic::Ordering::SeqCst);
             if let Some(ref notify) = self.gate {
@@ -1368,7 +1435,7 @@ mod tests {
         }
     }
 
-    fn test_gateway_req() -> GatewayRequest {
+    pub(crate) fn test_gateway_req() -> GatewayRequest {
         serde_json::from_value(serde_json::json!({
             "product_id": "8000000001",
             "method": "POST",
@@ -1382,7 +1449,7 @@ mod tests {
         .expect("gateway req")
     }
 
-    fn test_crypto_profile(tenant_uuid: Uuid) -> CachedTenantCryptoProfile {
+    pub(crate) fn test_crypto_profile(tenant_uuid: Uuid) -> CachedTenantCryptoProfile {
         CachedTenantCryptoProfile::from_db(
             tenant_uuid,
             crate::crypto::TenantCryptoProfile {
@@ -1456,7 +1523,7 @@ mod tests {
         scope_key: &str,
         req_body_bytes: &[u8],
         pure_resp_bytes: &[u8],
-    ) -> (bool, String) {
+    ) -> ArchiveEnqueueOutcome {
         let fp = "a".repeat(64);
         enqueue_payload_archive(&ArchiveSubmission {
             ctx,
@@ -1465,9 +1532,7 @@ mod tests {
             scope_key,
             biz_fingerprint: &fp,
             req_body_bytes,
-            request_body_sha256: &sha256_hex(req_body_bytes),
             pure_resp_bytes,
-            response_body_sha256: &sha256_hex(pure_resp_bytes),
         })
     }
 
@@ -1475,10 +1540,7 @@ mod tests {
     async fn enqueue_payload_archive_1mib_full_audit_vs_2mib_snapshot_only() {
         use std::sync::atomic::Ordering;
 
-        let sink = Arc::new(RecordingArchiveSink {
-            count: std::sync::atomic::AtomicUsize::new(0),
-            gate: None,
-        });
+        let sink = RecordingArchiveSink::new();
         let (producer, handle) =
             crate::gateway::payload_archive::PayloadArchiveProducer::spawn_with_sink(
                 test_archive_cfg(32, 32 * 1024 * 1024),
@@ -1514,31 +1576,32 @@ mod tests {
         // 1. Exact 1 MiB (FULL_AUDIT_PAYLOAD_LIMIT_BYTES) -> FullAudit enqueued, payload_stored = true.
         let req_100 = vec![b'r'; 100];
         let resp_at_1m = vec![b'p'; FULL_AUDIT_PAYLOAD_LIMIT_BYTES - 100];
-        let (stored_1m, key_1m) =
-            submit_archive_case(&ctx, &args, &fetched, &tenant_str, &req_100, &resp_at_1m);
-        assert!(stored_1m, "exact 1 MiB must trigger FullAudit");
-        assert!(key_1m.starts_with(&format!("v1/audit/{tenant_str}/")));
+        let out_1m = submit_archive_case(&ctx, &args, &fetched, &tenant_str, &req_100, &resp_at_1m);
+        assert!(out_1m.payload_stored, "exact 1 MiB must trigger FullAudit");
+        assert!(
+            out_1m
+                .payload_key
+                .starts_with(&format!("v1/audit/{tenant_str}/"))
+        );
+        assert_eq!(out_1m.request_body_sha256, sha256_hex(&req_100));
+        assert_eq!(out_1m.response_body_sha256, sha256_hex(&resp_at_1m));
 
         // 2. 1 MiB + 1 -> degrades to SnapshotOnly (payload_stored = false, SnapshotOnly enqueued).
         let resp_over_1m = vec![b'p'; FULL_AUDIT_PAYLOAD_LIMIT_BYTES - 100 + 1];
-        let (stored_over_1m, key_over_1m) =
+        let out_over_1m =
             submit_archive_case(&ctx, &args, &fetched, &tenant_str, &req_100, &resp_over_1m);
-        assert!(!stored_over_1m);
-        assert_eq!(key_over_1m, "");
+        assert_eq!(out_over_1m, ArchiveEnqueueOutcome::default());
 
         // 3. Exact 2 MiB response (SNAPSHOT_ONLY_RESP_LIMIT_BYTES) -> SnapshotOnly enqueued.
         let resp_at_2m = vec![b'q'; SNAPSHOT_ONLY_RESP_LIMIT_BYTES];
-        let (stored_2m, key_2m) =
-            submit_archive_case(&ctx, &args, &fetched, &tenant_str, &[], &resp_at_2m);
-        assert!(!stored_2m);
-        assert_eq!(key_2m, "");
+        let out_2m = submit_archive_case(&ctx, &args, &fetched, &tenant_str, &[], &resp_at_2m);
+        assert_eq!(out_2m, ArchiveEnqueueOutcome::default());
 
         // 4. 2 MiB + 1 response -> exceeds SNAPSHOT_ONLY_RESP_LIMIT_BYTES, nothing enqueued.
         let resp_over_2m = vec![b'q'; SNAPSHOT_ONLY_RESP_LIMIT_BYTES + 1];
-        let (stored_over_2m, key_over_2m) =
+        let out_over_2m =
             submit_archive_case(&ctx, &args, &fetched, &tenant_str, &[], &resp_over_2m);
-        assert!(!stored_over_2m);
-        assert_eq!(key_over_2m, "");
+        assert_eq!(out_over_2m, ArchiveEnqueueOutcome::default());
 
         handle.shutdown_and_drain(Duration::from_secs(2)).await;
         // Exactly 3 items enqueued: 1 FullAudit (<=1 MiB) + 2 SnapshotOnly (1 MiB+1 and 2 MiB), 0 for 2 MiB+1.
@@ -1558,10 +1621,7 @@ mod tests {
         let fetched = test_fetched_response(ProxyBody::Empty, 0, ServedBy::Upstream, None);
 
         // Queue-full fallback -> payload_stored = false without blocking.
-        let tiny_sink = Arc::new(RecordingArchiveSink {
-            count: std::sync::atomic::AtomicUsize::new(0),
-            gate: None,
-        });
+        let tiny_sink = RecordingArchiveSink::new();
         let (tiny_producer, tiny_handle) =
             crate::gateway::payload_archive::PayloadArchiveProducer::spawn_with_sink(
                 test_archive_cfg(1, 1024),
@@ -1585,7 +1645,7 @@ mod tests {
         );
         let req_100 = vec![b'r'; 100];
         let small_resp = vec![b'z'; 2048];
-        let (stored_full, key_full) = submit_archive_case(
+        let out_full = submit_archive_case(
             &tiny_ctx,
             &tiny_args,
             &fetched,
@@ -1593,11 +1653,11 @@ mod tests {
             &req_100,
             &small_resp,
         );
-        assert!(
-            !stored_full,
-            "queue-full fallback must yield payload_stored=false"
+        assert_eq!(
+            out_full,
+            ArchiveEnqueueOutcome::default(),
+            "queue-full fallback must yield empty ArchiveEnqueueOutcome"
         );
-        assert_eq!(key_full, "");
         tiny_handle.shutdown_and_drain(Duration::from_secs(1)).await;
     }
 
@@ -1664,12 +1724,12 @@ mod tests {
                 scope_key: "__shared__",
                 biz_fingerprint: fp,
                 req_body_bytes: req_bytes,
-                request_body_sha256: &sha256_hex(req_bytes),
                 pure_resp_bytes,
-                response_body_sha256: &sha256_hex(pure_resp_bytes),
             },
             1,
             "application/json".to_string(),
+            sha256_hex(req_bytes),
+            sha256_hex(pure_resp_bytes),
             1_767_225_600_000,
         );
         assert!(bundle.verify_hashes());
@@ -1745,5 +1805,507 @@ mod tests {
         let fp = "b".repeat(64);
         assert_outbound_pdf_rewrite(&ctx, &args, &mut fetched, &files_cfg, &fp);
         assert_audit_bundle_zero_token_invariant(&ctx, &args, &fetched, &pure_resp_bytes, &fp);
+    }
+
+    struct ArchiveLogCase<'a> {
+        state: &'a AppState,
+        claims: &'a MazbriClaims,
+        req: &'a GatewayRequest,
+        detail: &'a TenantProductDetail,
+        fetched: &'a FetchedResponse,
+        scope_key: &'a str,
+        req_body_bytes: &'a [u8],
+        pure_resp_bytes: &'a [u8],
+    }
+
+    async fn run_archive_and_capture_access_log(
+        case: ArchiveLogCase<'_>,
+        log_rx: &mut tokio::sync::mpsc::Receiver<
+            crate::gateway::access_log::GatewayAccessLogSnapshot,
+        >,
+    ) -> crate::gateway::access_log::GatewayAccessLogSnapshot {
+        let tenant_uuid = Uuid::parse_str(case.claims.tenant_id.as_ref()).expect("tenant uuid");
+        let crypto_profile = test_crypto_profile(tenant_uuid);
+        let headers = HeaderMap::new();
+        let trace_context = TraceContext::current();
+        let mut timing = GatewayRequestTiming::new(std::time::Instant::now());
+        let ctx = HandlerCtx {
+            state: case.state,
+            claims: case.claims,
+            req: case.req,
+            request_id: "req-p1-flow",
+        };
+        let args = test_live_pipeline_args(
+            tenant_uuid,
+            case.detail,
+            &crypto_profile,
+            &headers,
+            &trace_context,
+            &mut timing,
+        );
+        let serialized = SerializedProxyResponse {
+            status: case.fetched.response.status,
+            success: (200..300).contains(&case.fetched.response.status),
+            response_bytes: u64::try_from(case.pure_resp_bytes.len()).unwrap_or(u64::MAX),
+            content_type: Some("application/json".to_string()),
+            bytes: case.pure_resp_bytes.to_vec(),
+        };
+        let _resp = encrypt_archive_and_finalize(
+            &ctx,
+            args,
+            case.fetched,
+            serialized,
+            None,
+            false,
+            EncryptArchiveMeta {
+                scope_key: case.scope_key.to_string(),
+                biz_fingerprint: "d".repeat(64),
+                req_body_bytes: case.req_body_bytes,
+                pure_resp_bytes: case.pure_resp_bytes,
+                idempotency_ttl_secs: IDEMPOTENCY_COMPLETED_TTL_SECS,
+            },
+        )
+        .await
+        .expect("encrypt_archive_and_finalize ok");
+        log_rx.try_recv().expect("captured access log snapshot")
+    }
+
+    #[tokio::test]
+    async fn p1_archive_off_skips_body_extract_and_leaves_access_log_hashes_empty() {
+        let sink = RecordingArchiveSink::new();
+        let (producer, handle) =
+            crate::gateway::payload_archive::PayloadArchiveProducer::spawn_with_sink(
+                test_archive_cfg(16, 4 * 1024 * 1024),
+                Arc::clone(&sink) as Arc<dyn crate::gateway::payload_archive::ArchiveBatchSink>,
+            );
+        let (log_tx, mut log_rx) = crate::gateway::access_log::test_capture_channel(8);
+        let tenant_uuid = Uuid::now_v7();
+        let tenant_str = tenant_uuid.to_string();
+        let mut state = build_test_app_state(Some(producer), None);
+        state.proxy_state.access_log_tx = Some(log_tx);
+        let claims = sample_claims(&tenant_str);
+        let req = test_gateway_req();
+        let mut detail = test_product_detail(None);
+        detail.config.cbpro.vault_capture_mode = "off".to_string();
+        let crypto_profile = test_crypto_profile(tenant_uuid);
+        let headers = HeaderMap::new();
+        let trace_context = TraceContext::current();
+        let mut timing = GatewayRequestTiming::new(std::time::Instant::now());
+        let body_json = r#"{"code":0,"ok":true}"#;
+        let mut fetched = test_fetched_response(
+            ProxyBody::ValidatedJsonRawStr(
+                ValidatedJsonStr::try_parse(body_json.to_string()).expect("json"),
+            ),
+            u64::try_from(body_json.len()).unwrap_or(u64::MAX),
+            ServedBy::Upstream,
+            None,
+        );
+        let ctx = HandlerCtx {
+            state: &state,
+            claims: &claims,
+            req: &req,
+            request_id: "req-off-1",
+        };
+        let mut args = test_live_pipeline_args(
+            tenant_uuid,
+            &detail,
+            &crypto_profile,
+            &headers,
+            &trace_context,
+            &mut timing,
+        );
+        assert!(!is_payload_archive_active(&ctx, &detail));
+        let (pure_bytes, ttl) = apply_outbound_pdf_or_fallback(
+            &ctx,
+            &mut args,
+            &mut fetched,
+            &tenant_str,
+            &"d".repeat(64),
+            false,
+            String::new(),
+        )
+        .await
+        .expect("off apply ok");
+        assert!(pure_bytes.is_empty(), "off mode must skip body extraction");
+        assert_eq!(ttl, IDEMPOTENCY_COMPLETED_TTL_SECS);
+
+        let snap = run_archive_and_capture_access_log(
+            ArchiveLogCase {
+                state: &state,
+                claims: &claims,
+                req: &req,
+                detail: &detail,
+                fetched: &fetched,
+                scope_key: &tenant_str,
+                req_body_bytes: br#"{"id":"123"}"#,
+                pure_resp_bytes: &pure_bytes,
+            },
+            &mut log_rx,
+        )
+        .await;
+        assert!(!snap.payload.payload_stored);
+        assert_eq!(snap.payload.payload_key.as_ref(), "");
+        assert_eq!(snap.payload.request_body_sha256.as_ref(), "");
+        assert_eq!(snap.payload.response_body_sha256.as_ref(), "");
+
+        let no_archive_state = build_test_app_state(None, None);
+        let no_archive_ctx = HandlerCtx {
+            state: &no_archive_state,
+            claims: &claims,
+            req: &req,
+            request_id: "req-off-2",
+        };
+        let active_detail = test_product_detail(None);
+        assert!(!is_payload_archive_active(&no_archive_ctx, &active_detail));
+
+        handle.shutdown_and_drain(Duration::from_secs(2)).await;
+        assert_eq!(sink.recorded_events().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn p1_audit_only_under_and_over_1mib_access_log_contract() {
+        let sink = RecordingArchiveSink::new();
+        let (producer, handle) =
+            crate::gateway::payload_archive::PayloadArchiveProducer::spawn_with_sink(
+                test_archive_cfg(16, 8 * 1024 * 1024),
+                Arc::clone(&sink) as Arc<dyn crate::gateway::payload_archive::ArchiveBatchSink>,
+            );
+        let (log_tx, mut log_rx) = crate::gateway::access_log::test_capture_channel(8);
+        let tenant_uuid = Uuid::now_v7();
+        let tenant_str = tenant_uuid.to_string();
+        let mut state = build_test_app_state(Some(producer), None);
+        state.proxy_state.access_log_tx = Some(log_tx);
+        let claims = sample_claims(&tenant_str);
+        let req = test_gateway_req();
+        let mut detail = test_product_detail(None);
+        detail.config.cbpro.vault_capture_mode = "audit_only".to_string();
+        let fetched = test_fetched_response(ProxyBody::Empty, 0, ServedBy::Upstream, None);
+
+        let req_bytes = br#"{"id":"audit-1"}"#;
+        let small_resp = br#"{"ok":true}"#;
+        let snap_small = run_archive_and_capture_access_log(
+            ArchiveLogCase {
+                state: &state,
+                claims: &claims,
+                req: &req,
+                detail: &detail,
+                fetched: &fetched,
+                scope_key: &tenant_str,
+                req_body_bytes: req_bytes,
+                pure_resp_bytes: small_resp,
+            },
+            &mut log_rx,
+        )
+        .await;
+        assert!(snap_small.payload.payload_stored);
+        assert_eq!(
+            snap_small.payload.request_body_sha256.as_ref(),
+            sha256_hex(req_bytes)
+        );
+        assert_eq!(
+            snap_small.payload.response_body_sha256.as_ref(),
+            sha256_hex(small_resp)
+        );
+
+        let over_1m = vec![b'x'; FULL_AUDIT_PAYLOAD_LIMIT_BYTES + 1];
+        let snap_large = run_archive_and_capture_access_log(
+            ArchiveLogCase {
+                state: &state,
+                claims: &claims,
+                req: &req,
+                detail: &detail,
+                fetched: &fetched,
+                scope_key: &tenant_str,
+                req_body_bytes: req_bytes,
+                pure_resp_bytes: &over_1m,
+            },
+            &mut log_rx,
+        )
+        .await;
+        assert!(!snap_large.payload.payload_stored);
+        assert_eq!(snap_large.payload.payload_key.as_ref(), "");
+        assert_eq!(snap_large.payload.request_body_sha256.as_ref(), "");
+        assert_eq!(snap_large.payload.response_body_sha256.as_ref(), "");
+
+        handle.shutdown_and_drain(Duration::from_secs(2)).await;
+        let events = sink.recorded_events();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            PayloadArchiveEvent::FullAudit {
+                bundle, snapshot, ..
+            } => {
+                assert!(snapshot.is_none());
+                assert!(bundle.verify_hashes());
+                assert_eq!(
+                    bundle.request_body_sha256,
+                    snap_small.payload.request_body_sha256.as_ref()
+                );
+                assert_eq!(
+                    bundle.response_body_sha256,
+                    snap_small.payload.response_body_sha256.as_ref()
+                );
+            }
+            PayloadArchiveEvent::SnapshotOnly { .. } => panic!("expected FullAudit"),
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_audit_and_cbpro_pdf_zero_token_and_access_log_contract() {
+        let sink = RecordingArchiveSink::new();
+        let (producer, handle) =
+            crate::gateway::payload_archive::PayloadArchiveProducer::spawn_with_sink(
+                test_archive_cfg(16, 16 * 1024 * 1024),
+                Arc::clone(&sink) as Arc<dyn crate::gateway::payload_archive::ArchiveBatchSink>,
+            );
+        let (log_tx, mut log_rx) = crate::gateway::access_log::test_capture_channel(8);
+        let tenant_uuid = Uuid::now_v7();
+        let tenant_str = tenant_uuid.to_string();
+        let files_cfg = test_files_cfg();
+        let mut state = build_test_app_state(Some(producer), Some(files_cfg));
+        state.proxy_state.access_log_tx = Some(log_tx);
+        let claims = sample_claims(&tenant_str);
+        let req = test_gateway_req();
+        let detail = test_product_detail(Some("$.data.report_url"));
+        let crypto_profile = test_crypto_profile(tenant_uuid);
+        let headers = HeaderMap::new();
+        let trace_context = TraceContext::current();
+        let mut timing = GatewayRequestTiming::new(std::time::Instant::now());
+        let raw_json = r#"{"code":0,"data":{"report_url":"https://upstream.example.com/raw.pdf"}}"#;
+        let mut fetched = test_fetched_response(
+            ProxyBody::ValidatedJsonRawStr(
+                ValidatedJsonStr::try_parse(raw_json.to_string()).expect("json"),
+            ),
+            u64::try_from(raw_json.len()).unwrap_or(u64::MAX),
+            ServedBy::Upstream,
+            Some("v1/reports/__shared__/8000000001/fp/pdf.mzpv"),
+        );
+        let ctx = HandlerCtx {
+            state: &state,
+            claims: &claims,
+            req: &req,
+            request_id: "req-pdf-cbpro",
+        };
+        let mut args = test_live_pipeline_args(
+            tenant_uuid,
+            &detail,
+            &crypto_profile,
+            &headers,
+            &trace_context,
+            &mut timing,
+        );
+        let (pure_bytes, ttl) = apply_outbound_pdf_or_fallback(
+            &ctx,
+            &mut args,
+            &mut fetched,
+            &tenant_str,
+            &"d".repeat(64),
+            false,
+            String::new(),
+        )
+        .await
+        .expect("pdf rewrite ok");
+        assert_eq!(ttl, 900);
+        let client_body = extract_pure_business_bytes(&fetched.response.body);
+        assert!(String::from_utf8_lossy(&client_body).contains("/v1/files/"));
+        let snap = run_archive_and_capture_access_log(
+            ArchiveLogCase {
+                state: &state,
+                claims: &claims,
+                req: &req,
+                detail: &detail,
+                fetched: &fetched,
+                scope_key: &tenant_str,
+                req_body_bytes: br#"{"id":"123"}"#,
+                pure_resp_bytes: &pure_bytes,
+            },
+            &mut log_rx,
+        )
+        .await;
+        assert!(snap.payload.payload_stored);
+
+        handle.shutdown_and_drain(Duration::from_secs(2)).await;
+        let events = sink.recorded_events();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            PayloadArchiveEvent::FullAudit {
+                bundle,
+                snapshot: Some(spec),
+                ..
+            } => {
+                assert!(bundle.verify_hashes());
+                assert_eq!(spec.response_sha256, bundle.response_body_sha256);
+                assert_eq!(
+                    bundle.response_body_sha256,
+                    snap.payload.response_body_sha256.as_ref()
+                );
+                let archived = String::from_utf8_lossy(&bundle.response_body);
+                assert!(archived.contains("https://upstream.example.com/raw.pdf"));
+                assert!(!archived.contains("/v1/files/"));
+            }
+            PayloadArchiveEvent::FullAudit { snapshot: None, .. }
+            | PayloadArchiveEvent::SnapshotOnly { .. } => {
+                panic!("expected FullAudit with snapshot")
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_fallback_only_zero_base_ttl_uses_300s_snapshot_ttl() {
+        let sink = RecordingArchiveSink::new();
+        let (producer, handle) =
+            crate::gateway::payload_archive::PayloadArchiveProducer::spawn_with_sink(
+                test_archive_cfg(16, 16 * 1024 * 1024),
+                Arc::clone(&sink) as Arc<dyn crate::gateway::payload_archive::ArchiveBatchSink>,
+            );
+        let tenant_uuid = Uuid::now_v7();
+        let tenant_str = tenant_uuid.to_string();
+        let state = build_test_app_state(Some(producer), None);
+        let claims = sample_claims(&tenant_str);
+        let req = test_gateway_req();
+        let crypto_profile = test_crypto_profile(tenant_uuid);
+        let headers = HeaderMap::new();
+        let trace_context = TraceContext::current();
+        let mut timing = GatewayRequestTiming::new(std::time::Instant::now());
+        let ctx = HandlerCtx {
+            state: &state,
+            claims: &claims,
+            req: &req,
+            request_id: "req-fb-300s",
+        };
+        let mut fb_detail = test_product_detail(None);
+        fb_detail.config.cbpro.base_ttl_secs = 0;
+        fb_detail.config.cbpro.mode = "fallback_only".to_string();
+        let fb_fetched = test_fetched_response(ProxyBody::Empty, 0, ServedBy::Upstream, None);
+        let fb_args = test_live_pipeline_args(
+            tenant_uuid,
+            &fb_detail,
+            &crypto_profile,
+            &headers,
+            &trace_context,
+            &mut timing,
+        );
+        let _ = submit_archive_case(&ctx, &fb_args, &fb_fetched, &tenant_str, b"r", b"resp");
+        let big_resp = vec![b'm'; FULL_AUDIT_PAYLOAD_LIMIT_BYTES + 16];
+        let _ = submit_archive_case(&ctx, &fb_args, &fb_fetched, &tenant_str, b"r", &big_resp);
+
+        let mut flag_detail = test_product_detail(None);
+        flag_detail.config.cbpro.base_ttl_secs = 0;
+        flag_detail.config.cbpro.mode = "cost_saving".to_string();
+        flag_detail.cb_pro_fallback = true;
+        let flag_args = test_live_pipeline_args(
+            tenant_uuid,
+            &flag_detail,
+            &crypto_profile,
+            &headers,
+            &trace_context,
+            &mut timing,
+        );
+        let _ = submit_archive_case(&ctx, &flag_args, &fb_fetched, &tenant_str, b"r", &big_resp);
+
+        handle.shutdown_and_drain(Duration::from_secs(2)).await;
+        let events = sink.recorded_events();
+        assert_eq!(events.len(), 3);
+        match &events[0] {
+            PayloadArchiveEvent::FullAudit {
+                snapshot: Some(spec),
+                ..
+            } => assert_eq!(spec.base_ttl_secs, CBPRO_FALLBACK_TTL_SECS),
+            PayloadArchiveEvent::FullAudit { snapshot: None, .. }
+            | PayloadArchiveEvent::SnapshotOnly { .. } => {
+                panic!("expected FullAudit with 300s fallback snapshot TTL")
+            }
+        }
+        for ev in &events[1..] {
+            match ev {
+                PayloadArchiveEvent::SnapshotOnly { snapshot, .. } => {
+                    assert_eq!(snapshot.base_ttl_secs, CBPRO_FALLBACK_TTL_SECS);
+                }
+                PayloadArchiveEvent::FullAudit { .. } => {
+                    panic!("expected SnapshotOnly with 300s fallback snapshot TTL")
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_snapshot_only_1mib_to_2mib_and_queue_full_leave_access_log_empty() {
+        let sink = RecordingArchiveSink::new();
+        let (producer, handle) =
+            crate::gateway::payload_archive::PayloadArchiveProducer::spawn_with_sink(
+                test_archive_cfg(16, 16 * 1024 * 1024),
+                Arc::clone(&sink) as Arc<dyn crate::gateway::payload_archive::ArchiveBatchSink>,
+            );
+        let (log_tx, mut log_rx) = crate::gateway::access_log::test_capture_channel(8);
+        let tenant_uuid = Uuid::now_v7();
+        let tenant_str = tenant_uuid.to_string();
+        let mut state = build_test_app_state(Some(producer), None);
+        state.proxy_state.access_log_tx = Some(log_tx);
+        let claims = sample_claims(&tenant_str);
+        let req = test_gateway_req();
+        let detail = test_product_detail(None);
+        let fetched = test_fetched_response(ProxyBody::Empty, 0, ServedBy::Upstream, None);
+
+        let resp_1m_plus = vec![b's'; FULL_AUDIT_PAYLOAD_LIMIT_BYTES + 128];
+        let snap_only_log = run_archive_and_capture_access_log(
+            ArchiveLogCase {
+                state: &state,
+                claims: &claims,
+                req: &req,
+                detail: &detail,
+                fetched: &fetched,
+                scope_key: &tenant_str,
+                req_body_bytes: br#"{"id":"big"}"#,
+                pure_resp_bytes: &resp_1m_plus,
+            },
+            &mut log_rx,
+        )
+        .await;
+        assert!(!snap_only_log.payload.payload_stored);
+        assert_eq!(snap_only_log.payload.payload_key.as_ref(), "");
+        assert_eq!(snap_only_log.payload.request_body_sha256.as_ref(), "");
+        assert_eq!(snap_only_log.payload.response_body_sha256.as_ref(), "");
+
+        handle.shutdown_and_drain(Duration::from_secs(2)).await;
+        let events = sink.recorded_events();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            PayloadArchiveEvent::SnapshotOnly {
+                snapshot,
+                response_body,
+            } => {
+                assert_eq!(snapshot.response_sha256.len(), 64);
+                assert_eq!(snapshot.response_sha256, sha256_hex(response_body));
+            }
+            PayloadArchiveEvent::FullAudit { .. } => panic!("expected SnapshotOnly"),
+        }
+
+        let tiny_sink = RecordingArchiveSink::new();
+        let (tiny_producer, tiny_handle) =
+            crate::gateway::payload_archive::PayloadArchiveProducer::spawn_with_sink(
+                test_archive_cfg(1, 1024),
+                tiny_sink,
+            );
+        let (tiny_log_tx, mut tiny_log_rx) = crate::gateway::access_log::test_capture_channel(4);
+        let mut tiny_state = build_test_app_state(Some(tiny_producer), None);
+        tiny_state.proxy_state.access_log_tx = Some(tiny_log_tx);
+        let tiny_log = run_archive_and_capture_access_log(
+            ArchiveLogCase {
+                state: &tiny_state,
+                claims: &claims,
+                req: &req,
+                detail: &detail,
+                fetched: &fetched,
+                scope_key: &tenant_str,
+                req_body_bytes: br#"{"id":"qfull"}"#,
+                pure_resp_bytes: &vec![b'z'; 2048],
+            },
+            &mut tiny_log_rx,
+        )
+        .await;
+        assert!(!tiny_log.payload.payload_stored);
+        assert_eq!(tiny_log.payload.payload_key.as_ref(), "");
+        assert_eq!(tiny_log.payload.request_body_sha256.as_ref(), "");
+        assert_eq!(tiny_log.payload.response_body_sha256.as_ref(), "");
+        tiny_handle.shutdown_and_drain(Duration::from_secs(1)).await;
     }
 }

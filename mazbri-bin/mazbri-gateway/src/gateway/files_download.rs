@@ -1104,7 +1104,7 @@ mod tests {
         let route_engine = Arc::new(arc_swap::ArcSwap::from_pointee(
             crate::route_source::GatewayRouteEngine::default(),
         ));
-        let (log_tx, log_rx) = tokio::sync::mpsc::channel(16);
+        let (log_tx, log_rx) = crate::gateway::access_log::test_capture_channel(16);
         let proxy_state = crate::gateway::ProxyState {
             service_name: Arc::from("mazbri-gateway"),
             product_service,

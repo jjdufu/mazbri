@@ -216,26 +216,42 @@ fn compute_completed_timing(
     (client_body_read_us, upstream_service_time_us, internal_us)
 }
 
+fn collect_root_span_timing_attrs(
+    timing: &GatewayRequestTiming,
+    upstream_service_time_us: u64,
+) -> Vec<(&'static str, i64)> {
+    let min_local = crate::gateway::state::LOCAL_SPAN_TIMING_MIN_US;
+    let mut attrs = Vec::with_capacity(11);
+    for (key, val) in [
+        ("client_body_read_us", timing.client_body_read_us),
+        ("ratelimit_us", timing.ratelimit_us),
+        ("profile_lookup_us", timing.profile_lookup_us),
+        ("nonce_check_us", timing.nonce_check_us),
+        ("balance_check_us", timing.balance_check_us),
+        ("product_detail_lookup_us", timing.product_detail_lookup_us),
+        ("route_match_us", timing.route_match_us),
+        ("cache_lookup_us", timing.cache_lookup_us),
+        ("billing_enqueue_us", timing.billing_enqueue_us),
+        ("post_response_us", timing.post_response_us),
+    ] {
+        if val >= min_local {
+            attrs.push((key, i64::try_from(val).unwrap_or(i64::MAX)));
+        }
+    }
+    if upstream_service_time_us > 0 {
+        attrs.push((
+            "upstream_wire_us",
+            i64::try_from(upstream_service_time_us).unwrap_or(i64::MAX),
+        ));
+    }
+    attrs
+}
+
 fn record_root_span_timing(timing: &GatewayRequestTiming, upstream_service_time_us: u64) {
     let root_span = tracing::Span::current();
-    let set_us = |key: &'static str, val: u64| {
-        mazbri_core::trace_spans::set_span_attr(
-            &root_span,
-            key,
-            i64::try_from(val).unwrap_or(i64::MAX),
-        );
-    };
-    set_us("client_body_read_us", timing.client_body_read_us);
-    set_us("ratelimit_us", timing.ratelimit_us);
-    set_us("profile_lookup_us", timing.profile_lookup_us);
-    set_us("nonce_check_us", timing.nonce_check_us);
-    set_us("balance_check_us", timing.balance_check_us);
-    set_us("product_detail_lookup_us", timing.product_detail_lookup_us);
-    set_us("route_match_us", timing.route_match_us);
-    set_us("cache_lookup_us", timing.cache_lookup_us);
-    set_us("billing_enqueue_us", timing.billing_enqueue_us);
-    set_us("post_response_us", timing.post_response_us);
-    set_us("upstream_wire_us", upstream_service_time_us);
+    for (key, val) in collect_root_span_timing_attrs(timing, upstream_service_time_us) {
+        mazbri_core::trace_spans::set_span_attr(&root_span, key, val);
+    }
 }
 
 fn observe_proxy_histograms(
@@ -502,5 +518,59 @@ mod tests {
         assert_eq!(read_us, 5_000);
         assert_eq!(wire_us, 0);
         assert_eq!(internal_us, 5_000);
+    }
+
+    #[test]
+    fn root_span_timing_gates_local_stages_at_1ms_and_preserves_positive_upstream_wire() {
+        let mut below = GatewayRequestTiming::new(Instant::now());
+        below.client_body_read_us = 0;
+        below.ratelimit_us = 3;
+        below.profile_lookup_us = 999;
+        below.nonce_check_us = 0;
+        below.balance_check_us = 3;
+        below.product_detail_lookup_us = 999;
+        below.route_match_us = 0;
+        below.cache_lookup_us = 3;
+        below.billing_enqueue_us = 999;
+        below.post_response_us = 999;
+
+        assert!(
+            collect_root_span_timing_attrs(&below, 0).is_empty(),
+            "sub-1ms local timings and zero upstream_wire_us must emit no attributes"
+        );
+        assert_eq!(
+            collect_root_span_timing_attrs(&below, 350),
+            vec![("upstream_wire_us", 350)],
+            "sub-1ms positive upstream_wire_us must be preserved for latency attribution"
+        );
+
+        let mut above = GatewayRequestTiming::new(Instant::now());
+        above.client_body_read_us = 1_000;
+        above.ratelimit_us = 25_000;
+        above.profile_lookup_us = 1_000;
+        above.nonce_check_us = 25_000;
+        above.balance_check_us = 1_000;
+        above.product_detail_lookup_us = 25_000;
+        above.route_match_us = 1_000;
+        above.cache_lookup_us = 25_000;
+        above.billing_enqueue_us = 1_000;
+        above.post_response_us = 25_000;
+
+        assert_eq!(
+            collect_root_span_timing_attrs(&above, 4_200),
+            vec![
+                ("client_body_read_us", 1_000),
+                ("ratelimit_us", 25_000),
+                ("profile_lookup_us", 1_000),
+                ("nonce_check_us", 25_000),
+                ("balance_check_us", 1_000),
+                ("product_detail_lookup_us", 25_000),
+                ("route_match_us", 1_000),
+                ("cache_lookup_us", 25_000),
+                ("billing_enqueue_us", 1_000),
+                ("post_response_us", 25_000),
+                ("upstream_wire_us", 4_200),
+            ]
+        );
     }
 }

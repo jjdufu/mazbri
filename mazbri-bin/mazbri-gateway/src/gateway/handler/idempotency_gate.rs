@@ -17,7 +17,6 @@ use mazbri_billing::ServedBy;
 use mazbri_core::{
     AccessBillingFields, AccessPayloadFields, AccessTimingFields, TraceContext, classify_outcome,
 };
-use mazbri_payload_vault::sha256_hex;
 use std::borrow::Cow;
 use std::sync::Arc;
 use tracing::Instrument as _;
@@ -29,7 +28,6 @@ pub(super) struct SettleIdempotencyArgs<'a> {
     pub(super) serialized: &'a SerializedProxyResponse,
     pub(super) served_by: ServedBy,
     pub(super) encryption_mode: &'a str,
-    pub(super) response_body_sha256: String,
     pub(super) biz_fingerprint: String,
     pub(super) ttl_secs: usize,
 }
@@ -45,7 +43,6 @@ pub(super) async fn settle_idempotency_guard(args: SettleIdempotencyArgs<'_>) ->
             .complete(
                 args.serialized,
                 args.encryption_mode,
-                args.response_body_sha256,
                 args.biz_fingerprint,
                 args.served_by,
                 args.ttl_secs,
@@ -120,11 +117,13 @@ pub(super) fn emit_replay_access_log(ctx: &HandlerCtx<'_>, args: &ReplayResponse
     let elapsed_us = mazbri_core::num::micros_u64(args.timing.started_at.elapsed());
     let (client_body_read_us, internal_us) =
         compute_replay_timing(elapsed_us, args.timing.client_body_read_us);
-    mazbri_core::trace_spans::set_span_attr(
-        &tracing::Span::current(),
-        "client_body_read_us",
-        i64::try_from(client_body_read_us).unwrap_or(i64::MAX),
-    );
+    if client_body_read_us >= crate::gateway::state::LOCAL_SPAN_TIMING_MIN_US {
+        mazbri_core::trace_spans::set_span_attr(
+            &tracing::Span::current(),
+            "client_body_read_us",
+            i64::try_from(client_body_read_us).unwrap_or(i64::MAX),
+        );
+    }
     let dependency_wait_us = args.timing.dependency_wait_us();
     let header_str = |name: &str| {
         args.headers
@@ -194,13 +193,8 @@ pub(super) fn emit_replay_access_log(ctx: &HandlerCtx<'_>, args: &ReplayResponse
             payload: AccessPayloadFields {
                 payload_key: Cow::Borrowed(""),
                 biz_fingerprint: Cow::Owned(args.replayed.biz_fingerprint.clone()),
-                request_body_sha256: Cow::Owned(sha256_hex(
-                    ctx.req
-                        .body
-                        .as_ref()
-                        .map_or(&[][..], |b| b.as_raw_json_str().as_bytes()),
-                )),
-                response_body_sha256: Cow::Owned(args.replayed.response_body_sha256.clone()),
+                request_body_sha256: Cow::Borrowed(""),
+                response_body_sha256: Cow::Borrowed(""),
                 payload_stored: false,
                 served_by: Cow::Borrowed(args.replayed.served_by.as_str()),
             },
@@ -256,5 +250,60 @@ mod tests {
         let (clamped_read_us, clamped_internal_us) = compute_replay_timing(40_000, 52_000);
         assert_eq!(clamped_read_us, 40_000);
         assert_eq!(clamped_internal_us, 0);
+    }
+
+    #[tokio::test]
+    async fn emit_replay_access_log_leaves_payload_sha256_empty_and_unarchived() {
+        let tenant_uuid = Uuid::now_v7();
+        let tenant_str = tenant_uuid.to_string();
+        let (log_tx, mut log_rx) = crate::gateway::access_log::test_capture_channel(4);
+        let mut state = super::super::tests::build_test_app_state(None, None);
+        state.proxy_state.access_log_tx = Some(log_tx);
+        let claims = super::super::tests::sample_claims(&tenant_str);
+        let req = super::super::tests::test_gateway_req();
+        let crypto_profile = super::super::tests::test_crypto_profile(tenant_uuid);
+        let headers = HeaderMap::new();
+        let trace_context = TraceContext::current();
+        let timing = GatewayRequestTiming::new(std::time::Instant::now());
+        let replayed = ReplayedIdempotencyResponse {
+            epoch_id: Uuid::now_v7(),
+            serialized: SerializedProxyResponse {
+                status: 200,
+                success: true,
+                response_bytes: 24,
+                content_type: Some("application/json".to_string()),
+                bytes: br#"{"success":true,"data":{}}"#.to_vec(),
+            },
+            biz_fingerprint: "c".repeat(64),
+            served_by: ServedBy::Upstream,
+        };
+        let ctx = HandlerCtx {
+            state: &state,
+            claims: &claims,
+            req: &req,
+            request_id: "req-replay-1",
+        };
+        let args = ReplayResponseArgs {
+            tenant_uuid,
+            crypto_profile: &crypto_profile,
+            tenant_key: None,
+            replayed: &replayed,
+            http_path: "/api/v1/gateway",
+            timing: &timing,
+            headers: &headers,
+            source_ip: "127.0.0.1",
+            user_agent: "test",
+            trace_context: &trace_context,
+            request_size: 16,
+        };
+
+        emit_replay_access_log(&ctx, &args);
+
+        let snap = log_rx.try_recv().expect("captured replay access log");
+        assert!(!snap.payload.payload_stored);
+        assert_eq!(snap.payload.payload_key.as_ref(), "");
+        assert_eq!(snap.payload.request_body_sha256.as_ref(), "");
+        assert_eq!(snap.payload.response_body_sha256.as_ref(), "");
+        assert_eq!(snap.payload.biz_fingerprint.as_ref(), "c".repeat(64));
     }
 }

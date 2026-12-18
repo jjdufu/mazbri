@@ -482,7 +482,7 @@ impl SpanProcessor for BoundedSpanProcessor {
             record_spans_dropped(SpanDropReason::QueueFull, 1);
             return;
         }
-        truncate_span_values(&mut span);
+        sanitize_span_for_export(&mut span);
         self.inner.on_end(span);
     }
 
@@ -544,6 +544,16 @@ fn is_error_span(span: &SpanData) -> bool {
             || (key == "http.response.status_code"
                 && matches!(kv.value, Value::I64(code) if code >= 500))
     })
+}
+
+fn is_redundant_export_attr(key: &str) -> bool {
+    matches!(key, "trace_id" | "span_id" | "parent_span_id" | "target")
+}
+
+fn sanitize_span_for_export(span: &mut SpanData) {
+    span.attributes
+        .retain(|kv| !is_redundant_export_attr(kv.key.as_str()));
+    truncate_span_values(span);
 }
 
 fn truncate_span_values(span: &mut SpanData) {
@@ -817,6 +827,143 @@ mod tests {
             &[],
         );
         assert_eq!(rec_res.decision, SamplingDecision::RecordOnly);
+    }
+
+    #[derive(Debug, Clone)]
+    struct CapturingExporter {
+        exported: Arc<std::sync::Mutex<Vec<SpanData>>>,
+    }
+
+    impl opentelemetry_sdk::trace::SpanExporter for CapturingExporter {
+        fn export(
+            &self,
+            batch: Vec<SpanData>,
+        ) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+            self.exported
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(batch);
+            std::future::ready(Ok(()))
+        }
+    }
+
+    fn sampled_export_test_span() -> SpanData {
+        use opentelemetry::trace::{Event, SpanContext, SpanId, TraceFlags, TraceState};
+
+        let trace_id = TraceId::from_hex("70bb9919f6b955c28f65a7fb75531f7c").expect("trace_id");
+        let span_id = SpanId::from_hex("6f66fd7d41a06520").expect("span_id");
+        let mut events = opentelemetry_sdk::trace::SpanEvents::default();
+        events.events.push(Event::new(
+            "diag_event",
+            std::time::SystemTime::now(),
+            vec![
+                KeyValue::new("target", "mazbri_gateway::diag"),
+                KeyValue::new("trace_id", "70bb9919f6b955c28f65a7fb75531f7c"),
+            ],
+            0,
+        ));
+        SpanData {
+            span_context: SpanContext::new(
+                trace_id,
+                span_id,
+                TraceFlags::SAMPLED,
+                false,
+                TraceState::default(),
+            ),
+            parent_span_id: SpanId::INVALID,
+            parent_span_is_remote: false,
+            span_kind: SpanKind::Server,
+            name: "request".into(),
+            start_time: std::time::SystemTime::now(),
+            end_time: std::time::SystemTime::now(),
+            attributes: vec![
+                KeyValue::new("trace_id", "70bb9919f6b955c28f65a7fb75531f7c"),
+                KeyValue::new("span_id", "6f66fd7d41a06520"),
+                KeyValue::new("parent_span_id", "1111111111111111"),
+                KeyValue::new("target", "mazbri_service::middleware"),
+                KeyValue::new("path", "/api/v1/gateway"),
+                KeyValue::new("supplier_code", "SUP_A"),
+                KeyValue::new("request_id", "req-001"),
+                KeyValue::new("tenant_code", "TENANT01"),
+                KeyValue::new("product_id", "8000000001"),
+                KeyValue::new("upstream_wire_us", 4200_i64),
+                KeyValue::new("detail", "d".repeat(2048)),
+            ],
+            dropped_attributes_count: 0,
+            events,
+            links: opentelemetry_sdk::trace::SpanLinks::default(),
+            status: Status::Unset,
+            instrumentation_scope: opentelemetry::InstrumentationScope::default(),
+        }
+    }
+
+    #[test]
+    fn bounded_processor_strips_redundant_id_attrs_and_preserves_top_level_extractors() {
+        let exported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let processor = BoundedSpanProcessor::new(
+            CapturingExporter {
+                exported: Arc::clone(&exported),
+            },
+            OtlpBatchOptions {
+                max_queue_size: 16,
+                max_export_batch_size: 16,
+                scheduled_delay: Duration::from_secs(3600),
+            },
+        );
+
+        processor.on_end(sampled_export_test_span());
+        processor.force_flush().expect("flush");
+        processor.shutdown().expect("shutdown");
+
+        let captured = exported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(captured.len(), 1);
+        let out = &captured[0];
+        let attr_map: std::collections::HashMap<&str, &Value> = out
+            .attributes
+            .iter()
+            .map(|kv| (kv.key.as_str(), &kv.value))
+            .collect();
+
+        for stripped in ["trace_id", "span_id", "parent_span_id", "target"] {
+            assert!(
+                !attr_map.contains_key(stripped),
+                "redundant attribute `{stripped}` must be stripped before export"
+            );
+        }
+        for (key, expected) in [
+            ("path", "/api/v1/gateway"),
+            ("supplier_code", "SUP_A"),
+            ("request_id", "req-001"),
+            ("tenant_code", "TENANT01"),
+            ("product_id", "8000000001"),
+        ] {
+            assert_eq!(attr_map.get(key).map(|v| v.as_str()), Some(expected.into()));
+        }
+        assert_eq!(
+            attr_map.get("upstream_wire_us"),
+            Some(&&Value::I64(4200_i64))
+        );
+        assert_eq!(
+            attr_map.get("detail").map(|v| v.as_str().len()),
+            Some(MAX_ATTRIBUTE_VALUE_BYTES)
+        );
+
+        assert_eq!(out.events.events.len(), 1);
+        let event_attrs: std::collections::HashMap<&str, &Value> = out.events.events[0]
+            .attributes
+            .iter()
+            .map(|kv| (kv.key.as_str(), &kv.value))
+            .collect();
+        assert_eq!(
+            event_attrs.get("target").map(|v| v.as_str()),
+            Some("mazbri_gateway::diag".into())
+        );
+        assert_eq!(
+            event_attrs.get("trace_id").map(|v| v.as_str()),
+            Some("70bb9919f6b955c28f65a7fb75531f7c".into())
+        );
     }
 
     #[test]
