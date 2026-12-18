@@ -74,8 +74,6 @@ struct StoredIdempotencyRecord {
     #[serde(default)]
     body_b64: String,
     #[serde(default)]
-    response_body_sha256: String,
-    #[serde(default)]
     biz_fingerprint: String,
     #[serde(default)]
     served_by: ServedBy,
@@ -85,7 +83,6 @@ struct StoredIdempotencyRecord {
 pub(crate) struct ReplayedIdempotencyResponse {
     pub(crate) epoch_id: Uuid,
     pub(crate) serialized: SerializedProxyResponse,
-    pub(crate) response_body_sha256: String,
     pub(crate) biz_fingerprint: String,
     pub(crate) served_by: ServedBy,
 }
@@ -116,7 +113,6 @@ impl IdempotencyInFlightGuard {
         &mut self,
         serialized: &SerializedProxyResponse,
         encryption_mode: &str,
-        response_body_sha256: String,
         biz_fingerprint: String,
         served_by: ServedBy,
         ttl_secs: usize,
@@ -145,7 +141,6 @@ impl IdempotencyInFlightGuard {
                     sealed: true,
                     key_version: Some(ver),
                     body_b64: STANDARD.encode(ciphertext),
-                    response_body_sha256,
                     biz_fingerprint,
                     served_by,
                 },
@@ -166,7 +161,6 @@ impl IdempotencyInFlightGuard {
                         sealed: true,
                         key_version: None,
                         body_b64: String::new(),
-                        response_body_sha256,
                         biz_fingerprint,
                         served_by,
                     }
@@ -183,7 +177,6 @@ impl IdempotencyInFlightGuard {
                 sealed: false,
                 key_version: None,
                 body_b64: STANDARD.encode(&serialized.bytes),
-                response_body_sha256,
                 biz_fingerprint,
                 served_by,
             }
@@ -333,7 +326,6 @@ impl IdempotencyManager {
             sealed: false,
             key_version: None,
             body_b64: String::new(),
-            response_body_sha256: String::new(),
             biz_fingerprint: String::new(),
             served_by: ServedBy::Upstream,
         };
@@ -471,7 +463,6 @@ impl IdempotencyManager {
                         content_type: existing.content_type,
                         bytes: plain_bytes,
                     },
-                    response_body_sha256: existing.response_body_sha256,
                     biz_fingerprint: existing.biz_fingerprint,
                     served_by: existing.served_by,
                 }))
@@ -625,7 +616,6 @@ mod tests {
             sealed: true,
             key_version: Some(key_version),
             body_b64: STANDARD.encode(&sealed),
-            response_body_sha256: "resp-sha".into(),
             biz_fingerprint: "fp-biz".into(),
             served_by: ServedBy::CbproInline,
         };
@@ -684,7 +674,6 @@ mod tests {
             sealed: true,
             key_version: None,
             body_b64: String::new(),
-            response_body_sha256: "resp-sha".into(),
             biz_fingerprint: "biz-fp".into(),
             served_by: ServedBy::Upstream,
         };
@@ -723,5 +712,63 @@ mod tests {
             diff_err.into_response().status(),
             axum::http::StatusCode::UNPROCESSABLE_ENTITY
         );
+    }
+
+    #[tokio::test]
+    async fn legacy_redis_record_with_response_body_sha256_deserializes_and_replays() {
+        let redis = RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let kr = RootMaterialKeyring::from_raw_keys(
+            Some("v1".into()),
+            true,
+            [("v1".into(), [0x22u8; 32])],
+        )
+        .unwrap();
+        let mgr = IdempotencyManager::new(
+            redis.clone(),
+            TenantCryptoState::for_test_with_keyring(redis.clone(), kr),
+        );
+        let tenant_id = Uuid::now_v7();
+        let epoch_id = Uuid::now_v7();
+        let redis_key =
+            redis.tenant_idempotency_key(tenant_id, "8000000001", "POST", "/v1", "fp-legacy");
+        let plain = br#"{"success":true,"data":{"ok":1},"status":200}"#;
+        let (key_version, sealed) = mgr
+            .crypto_state
+            .seal_shared_store(IDEMPOTENCY_SEAL_DOMAIN, tenant_id, &redis_key, plain)
+            .await
+            .unwrap();
+        let legacy_json = serde_json::json!({
+            "status": "completed",
+            "epoch_id": epoch_id,
+            "payload_sha256": "same-payload",
+            "http_status": 200,
+            "response_bytes": plain.len(),
+            "content_type": "application/json",
+            "sealed": true,
+            "key_version": key_version,
+            "body_b64": STANDARD.encode(&sealed),
+            "response_body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "biz_fingerprint": "biz-fp-legacy",
+            "served_by": "upstream"
+        })
+        .to_string();
+        let parsed: StoredIdempotencyRecord =
+            serde_json::from_str(&legacy_json).expect("legacy JSON must ignore removed field");
+        let replayed = mgr
+            .inspect_parsed_record(
+                tenant_id,
+                &redis_key,
+                "same-payload",
+                "fp-legacy",
+                "req-legacy",
+                parsed,
+            )
+            .await
+            .expect("inspect ok")
+            .expect("replay returned");
+        assert_eq!(replayed.epoch_id, epoch_id);
+        assert_eq!(replayed.serialized.bytes, plain);
+        assert_eq!(replayed.biz_fingerprint, "biz-fp-legacy");
+        assert_eq!(replayed.served_by, ServedBy::Upstream);
     }
 }

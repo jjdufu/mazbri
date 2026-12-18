@@ -20,6 +20,9 @@ use uuid::Uuid;
 #[derive(Clone, Debug)]
 pub struct GatewayHttpPath(pub String);
 
+/// 本地阶段微秒计时写入 `OTel` 根 Span 的最小耗时阈值（1 ms），过滤常态 1–3 µs 低信息量属性噪音。
+pub(crate) const LOCAL_SPAN_TIMING_MIN_US: u64 = 1_000;
+
 #[derive(Debug, Clone)]
 pub struct GatewayRequestTiming {
     pub started_at: Instant,
@@ -122,8 +125,7 @@ pub struct ProxyState {
     pub services_config: crate::config::ServicesConfig,
     pub fallback_store_semaphore: Arc<tokio::sync::Semaphore>,
     pub cache_populate_semaphore: Arc<tokio::sync::Semaphore>,
-    pub access_log_tx:
-        Option<tokio::sync::mpsc::Sender<super::access_log::GatewayAccessLogSnapshot>>,
+    pub access_log_tx: Option<super::access_log::GatewayLogSender>,
 }
 impl ProxyState {
     pub fn enqueue_access_log(&self, snapshot: super::access_log::GatewayAccessLogSnapshot) {

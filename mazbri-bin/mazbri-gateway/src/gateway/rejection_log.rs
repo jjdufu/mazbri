@@ -170,7 +170,7 @@ pub async fn rejection_access_log_middleware(
         ledger.upstream_wire_us(),
         scope.client_body_read_us,
     );
-    if client_body_read_us > 0 {
+    if client_body_read_us >= super::state::LOCAL_SPAN_TIMING_MIN_US {
         mazbri_core::trace_spans::set_span_attr(
             &tracing::Span::current(),
             "client_body_read_us",

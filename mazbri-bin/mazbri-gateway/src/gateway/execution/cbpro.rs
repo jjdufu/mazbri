@@ -550,9 +550,9 @@ pub(super) fn emit_upstream_success_observation(
     response: &UpstreamResponse,
     biz_fingerprint: &str,
 ) {
-    let raw_bytes = extract_pure_business_bytes(&response.body);
-    let resp_hash = Some(sha256_hex(&raw_bytes));
-    let resp_size = Some(u64::try_from(raw_bytes.len()).unwrap_or(u64::MAX));
+    if state.cbpro_observation_tx.is_none() {
+        return;
+    }
     let cache_key = if biz_fingerprint.is_empty() {
         build_fallback_cache_key(&claims.tenant_id, req)
     } else {
@@ -573,8 +573,8 @@ pub(super) fn emit_upstream_success_observation(
             service_total_ms: Some(mazbri_core::num::millis_u64(
                 response.upstream_wire_duration,
             )),
-            response_hash: resp_hash,
-            response_size_bytes: resp_size,
+            response_hash: None,
+            response_size_bytes: Some(response.body_bytes_len),
             upstream_wire_us: Some(wire_us),
         }),
     );
@@ -703,15 +703,9 @@ fn record_legacy_fallback_hit(
     snapshot: &FallbackSnapshot,
     lookup_started_at: Instant,
 ) -> u64 {
-    let (resp_hash, resp_size) =
-        serde_json::to_vec(&snapshot.data)
-            .ok()
-            .map_or((None, None), |b| {
-                (
-                    Some(sha256_hex(&b)),
-                    Some(u64::try_from(b.len()).unwrap_or(u64::MAX)),
-                )
-            });
+    let resp_size = serde_json::to_vec(&snapshot.data)
+        .ok()
+        .map(|b| u64::try_from(b.len()).unwrap_or(u64::MAX));
     enqueue_cbpro_observation(
         args.state,
         build_observation_request(ObservationRequestParts {
@@ -724,7 +718,7 @@ fn record_legacy_fallback_hit(
             cache_key: Some(cache_key),
             status: Some(snapshot.status),
             service_total_ms: Some(mazbri_core::num::millis_u64(lookup_started_at.elapsed())),
-            response_hash: resp_hash,
+            response_hash: None,
             response_size_bytes: resp_size,
             upstream_wire_us: None,
         }),
@@ -743,7 +737,7 @@ fn record_legacy_fallback_hit(
         status = snapshot.status,
         "cbpro.fallback"
     );
-    serde_json::to_vec(&snapshot.data).map_or(0, |bytes| bytes.len() as u64)
+    resp_size.unwrap_or(0)
 }
 
 async fn try_legacy_cbpro_fallback(
@@ -1230,6 +1224,53 @@ mod tests {
         assert_eq!(
             compute_segmented_simulated_sleep_ms(&q_policy, &decision, Duration::ZERO),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn upstream_success_observation_skips_body_hash_and_uses_body_bytes_len() {
+        let tenant_uuid = Uuid::now_v7();
+        let tenant_str = tenant_uuid.to_string();
+        let mut app_state = crate::gateway::handler::tests::build_test_app_state(None, None);
+        let (obs_tx, mut obs_rx) = tokio::sync::mpsc::channel(4);
+        app_state.proxy_state.cbpro_observation_tx = Some(obs_tx);
+
+        let claims = crate::gateway::handler::tests::sample_claims(&tenant_str);
+        let req = crate::gateway::handler::tests::test_gateway_req();
+        let response = UpstreamResponse {
+            status: 200,
+            body: ProxyBody::JsonRawStr(std::sync::Arc::from(r#"{"code":0,"payload":"ok"}"#)),
+            error: String::new(),
+            content_type: Some("application/json".to_string()),
+            body_bytes_len: 12_345,
+            upstream_wire_duration: Duration::from_micros(4_200),
+            upstream_request_id: "up-obs-1".to_string(),
+        };
+
+        emit_upstream_success_observation(
+            &app_state.proxy_state,
+            &req,
+            &claims,
+            "req-obs-1",
+            &response,
+            "fp-obs-1",
+        );
+
+        let obs = obs_rx.try_recv().expect("observation emitted");
+        assert_eq!(obs.event_type, "upstream_success");
+        assert_eq!(obs.response_hash, None);
+        assert_eq!(obs.response_size_bytes, Some(12_345));
+        assert_eq!(obs.upstream_wire_us, Some(4_200));
+
+        // When cbpro_observation_tx is None, early return is a no-op.
+        app_state.proxy_state.cbpro_observation_tx = None;
+        emit_upstream_success_observation(
+            &app_state.proxy_state,
+            &req,
+            &claims,
+            "req-obs-2",
+            &response,
+            "fp-obs-2",
         );
     }
 }

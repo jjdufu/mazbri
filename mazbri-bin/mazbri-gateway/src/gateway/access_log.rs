@@ -142,14 +142,33 @@ impl GatewayAccessLogSnapshot {
     }
 }
 
+#[derive(Clone)]
+pub struct GatewayLogSender {
+    tx: mpsc::Sender<GatewayAccessLogSnapshot>,
+    track_global_pending: bool,
+}
+
+#[cfg(test)]
 #[must_use]
-pub fn spawn_gateway_log_worker() -> Option<mpsc::Sender<GatewayAccessLogSnapshot>> {
+pub(crate) fn test_capture_channel(
+    capacity: usize,
+) -> (GatewayLogSender, mpsc::Receiver<GatewayAccessLogSnapshot>) {
+    let (tx, rx) = mpsc::channel(capacity.max(1));
+    (
+        GatewayLogSender {
+            tx,
+            track_global_pending: false,
+        },
+        rx,
+    )
+}
+
+#[must_use]
+pub fn spawn_gateway_log_worker() -> Option<GatewayLogSender> {
     spawn_gateway_log_worker_with_capacity(ACCESS_LOG_QUEUE_CAPACITY)
 }
 
-fn spawn_gateway_log_worker_with_capacity(
-    capacity: usize,
-) -> Option<mpsc::Sender<GatewayAccessLogSnapshot>> {
+fn spawn_gateway_log_worker_with_capacity(capacity: usize) -> Option<GatewayLogSender> {
     let handle = tokio::runtime::Handle::try_current().ok()?;
     let (tx, mut rx) = mpsc::channel::<GatewayAccessLogSnapshot>(capacity.max(1));
     handle.spawn(async move {
@@ -160,23 +179,28 @@ fn spawn_gateway_log_worker_with_capacity(
             }
         }
     });
-    Some(tx)
+    Some(GatewayLogSender {
+        tx,
+        track_global_pending: true,
+    })
 }
 
 pub fn enqueue_gateway_log_snapshot(
-    tx: Option<&mpsc::Sender<GatewayAccessLogSnapshot>>,
+    sender: Option<&GatewayLogSender>,
     snapshot: GatewayAccessLogSnapshot,
 ) {
-    let Some(tx) = tx else {
+    let Some(sender) = sender else {
         snapshot.emit();
         return;
     };
-    PENDING_GATEWAY_LOGS.fetch_add(1, Ordering::AcqRel);
-    if let Err(err) = tx.try_send(snapshot) {
+    if sender.track_global_pending {
+        PENDING_GATEWAY_LOGS.fetch_add(1, Ordering::AcqRel);
+    }
+    if let Err(err) = sender.tx.try_send(snapshot) {
         let snapshot = match err {
             mpsc::error::TrySendError::Full(s) | mpsc::error::TrySendError::Closed(s) => s,
         };
-        if PENDING_GATEWAY_LOGS.fetch_sub(1, Ordering::AcqRel) == 1 {
+        if sender.track_global_pending && PENDING_GATEWAY_LOGS.fetch_sub(1, Ordering::AcqRel) == 1 {
             LOG_DRAIN_NOTIFY.notify_waiters();
         }
         snapshot.emit();
@@ -264,7 +288,11 @@ mod tests {
 
         let (closed_tx, rx) = mpsc::channel(1);
         drop(rx);
-        enqueue_gateway_log_snapshot(Some(&closed_tx), sample_snapshot());
+        let closed_sender = GatewayLogSender {
+            tx: closed_tx,
+            track_global_pending: true,
+        };
+        enqueue_gateway_log_snapshot(Some(&closed_sender), sample_snapshot());
         assert_eq!(PENDING_GATEWAY_LOGS.load(Ordering::Acquire), 0);
     }
 }
