@@ -358,19 +358,26 @@ struct ArchiveSubmission<'a> {
     response_body_sha256: &'a str,
 }
 
+/// `fallback_only` / 显式启用 `cb_pro_fallback` 且未配置 `base_ttl_secs` 时的默认快照 TTL（秒）。
+const CBPRO_FALLBACK_TTL_SECS: u64 = 300;
+
 fn build_snapshot_capture_spec(
     sub: &ArchiveSubmission<'_>,
     vault_encryption: VaultEncryptionMode,
     response_ct: &str,
     now_ms: i64,
 ) -> Option<SnapshotCaptureSpec> {
+    if !sub.args.tenant_product_detail.cb_pro_enabled {
+        return None;
+    }
     let policy = &sub.args.tenant_product_detail.config.cbpro;
     let capture_mode = policy.vault_capture_mode.trim();
     let live_upstream = sub.fetched.served_by.is_live_upstream();
     let snapshot_ttl_secs = if policy.base_ttl_secs > 0 {
         policy.base_ttl_secs
-    } else if policy.mode.trim() == "fallback_only" {
-        policy.min_ttl_secs.max(300)
+    } else if policy.mode.trim() == "fallback_only" || sub.args.tenant_product_detail.cb_pro_fallback
+    {
+        CBPRO_FALLBACK_TTL_SECS
     } else {
         0
     };
@@ -426,7 +433,7 @@ fn build_audit_bundle(
         .as_ref()
         .and_then(|q| serde_urlencoded::to_string(q).ok())
         .unwrap_or_default();
-    let mut bundle = AuditArchiveBundle {
+    AuditArchiveBundle {
         request_id: sub.ctx.request_id.to_string(),
         tenant_id: sub.ctx.claims.tenant_id.to_string(),
         product_id: sub.ctx.req.product_id.to_string(),
@@ -445,9 +452,7 @@ fn build_audit_bundle(
         served_by: sub.fetched.served_by.as_str().to_string(),
         recorded_at_unix_ms,
         attachments_manifest: Vec::new(),
-    };
-    bundle.populate_attachments_manifest();
-    bundle
+    }
 }
 
 fn resolve_snapshot_and_audit_encryption(
@@ -566,6 +571,17 @@ async fn apply_outbound_pdf_or_fallback(
             pure_resp_bytes,
             response_body_sha256,
             maybe_ttl.unwrap_or(IDEMPOTENCY_COMPLETED_TTL_SECS),
+        ));
+    }
+
+    if fetched.served_by == ServedBy::CbproFallback {
+        tracing::warn!(
+            request_id = %ctx.request_id,
+            product_id = %ctx.req.product_id,
+            "Outbound PDF shortlink rewrite failed on CBPro fallback snapshot; failing closed without re-running dead upstreams"
+        );
+        return Err(ProxyError::NoHealthyUpstream(
+            "Fallback PDF shortlink rewrite unavailable".to_string(),
         ));
     }
 

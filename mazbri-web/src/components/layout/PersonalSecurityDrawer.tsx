@@ -15,7 +15,6 @@ import {
   SettingRow,
   cn,
 } from "@/components/ui";
-import { fetchMfaSettings } from "@/api/audit";
 import {
   changePassword,
   disableMfa,
@@ -25,7 +24,7 @@ import {
   getMfaStatus,
   regenerateBackupCodes,
 } from "@/api/auth";
-import { fetchPasswordPolicy } from "@/api/settings";
+import { fetchMfaSettings, fetchPasswordPolicy } from "@/api/settings";
 import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import { useMfaStepUpStore } from "@/stores/mfa-step-up";
@@ -50,7 +49,7 @@ import {
 } from "@/utils/password";
 import { logger } from "@/utils/sys/logger";
 import { copyWithFeedback } from "@/utils/ui/copy-feedback";
-import { showWarningToast } from "@/utils/ui/message-guard";
+import { showSuccessToast, showWarningToast } from "@/utils/ui/message-guard";
 
 function isWindowUnavailable(error: unknown): boolean {
   if (!(error instanceof HttpError) || error.code !== 503) return false;
@@ -277,6 +276,7 @@ export function PersonalSecurityDrawer() {
       applyMfaSessionExpiry(enabled);
       setSetupData(null);
       setSetupCode("");
+      showSuccessToast(t("common.feedback.enabled"));
       await refreshAfterMfaChange();
     } catch (error) {
       if (isWindowUnavailable(error)) {
@@ -296,6 +296,7 @@ export function PersonalSecurityDrawer() {
       const result = await regenerateBackupCodes();
       setBackupCodes(result.backup_codes ?? []);
       setRegenConfirmOpen(false);
+      showSuccessToast(t("common.feedback.saveSuccess"));
       await loadStatus();
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
@@ -314,6 +315,7 @@ export function PersonalSecurityDrawer() {
       applyMfaSessionExpiry(refreshed);
       setBackupCodes([]);
       setDisableConfirmOpen(false);
+      showSuccessToast(t("common.feedback.disabled"));
       await refreshAfterMfaChange();
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
@@ -346,6 +348,7 @@ export function PersonalSecurityDrawer() {
     setPasswordLoading(true);
     try {
       await changePassword({ ...passwordForm });
+      showSuccessToast(t("common.feedback.saveSuccess"));
       resetPasswordForm();
       const latest = useAuthStore.getState().info;
       if (latest.id && latest.username && latest.role) {

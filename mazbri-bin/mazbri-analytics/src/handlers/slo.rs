@@ -1,8 +1,10 @@
 //! 步骤 24：SLO 状态（读 Greptime `slo_sli_5m`）。
 
+use super::HandlerError;
 use super::health::AppState;
-use axum::{Json, extract::State, response::IntoResponse};
+use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use chrono::{DateTime, Utc};
+use mazbri_analytics::error::AnalyticsError;
 use mazbri_core::num::SaturatingFrom;
 use serde_json::{Value, json};
 
@@ -25,10 +27,24 @@ WHERE rn = 1
 ORDER BY slo ASC
 ";
 
+fn is_missing_slo_table_error(err: &AnalyticsError) -> bool {
+    let lower = err.to_string().to_ascii_lowercase();
+    (lower.contains("table") && lower.contains("not found"))
+        || lower.contains("doesn't exist")
+        || lower.contains("does not exist")
+}
+
 /// `GET /api/v1/slo/status`
 pub async fn get_slo_status(State(state): State<AppState>) -> axum::response::Response {
     let Some(client) = state.greptimedb_client.as_ref() else {
-        return Json(json!({"items": [], "error": "greptime_unavailable"})).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(HandlerError {
+                error: "service_unavailable".to_string(),
+                message: "GreptimeDB 服务不可用".to_string(),
+            }),
+        )
+            .into_response();
     };
     let query_result = client
         .with_query_timeout(
@@ -63,9 +79,28 @@ pub async fn get_slo_status(State(state): State<AppState>) -> axum::response::Re
             }
             Json(json!({"items": items})).into_response()
         }
+        Err(e) if is_missing_slo_table_error(&e) => Json(json!({"items": []})).into_response(),
+        Err(AnalyticsError::QueryTimeout(msg)) => {
+            tracing::warn!(target: "slo", error = %msg, "查询 slo_sli_5m 超时");
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(HandlerError {
+                    error: "query_timeout".to_string(),
+                    message: "SLO 状态查询超时".to_string(),
+                }),
+            )
+                .into_response()
+        }
         Err(e) => {
             tracing::warn!(target: "slo", error = %e, "查询 slo_sli_5m 失败");
-            Json(json!({"items": [], "error": e.to_string()})).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(HandlerError {
+                    error: "query_failed".to_string(),
+                    message: "SLO 状态查询失败".to_string(),
+                }),
+            )
+                .into_response()
         }
     }
 }

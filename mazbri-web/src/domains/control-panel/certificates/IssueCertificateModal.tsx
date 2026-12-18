@@ -124,10 +124,7 @@ export function IssueCertificateModal({
     }
     setSubmitting(true);
     try {
-      await issueCertificate(
-        { subject, validity_days: validityDays },
-        { showSuccessMessage: false },
-      );
+      await issueCertificate({ subject, validity_days: validityDays });
       showSuccessToast(t("certificate.messages.issueSuccess"));
       onClose();
       onSuccess();
@@ -156,10 +153,7 @@ export function IssueCertificateModal({
     try {
       for (const target of unissuedServices) {
         try {
-          await issueCertificate(
-            { subject: target, validity_days: validityDays },
-            { showSuccessMessage: false },
-          );
+          await issueCertificate({ subject: target, validity_days: validityDays });
           successCount += 1;
         } catch (error) {
           if (isMfaStepUpCancelled(error)) {

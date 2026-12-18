@@ -47,7 +47,7 @@ impl GreptimeDBClient {
                                     proxy_active_connections: proxy_active,
                                     circuit_breaker_open_count: breakers,
                                     billing_pipeline,
-                                    cert_min_expiry_days: cert_days,
+                                    cert_min_expiry_days: cert_days.filter(|v| v.is_finite()),
                                 },
                                 components,
                                 error_budget_connected: error_budget_remaining.is_some(),
@@ -60,13 +60,7 @@ impl GreptimeDBClient {
                 Ok::<_, AnalyticsError>(std::sync::Arc::new(res))
             })
             .await
-            .map_err(|e| {
-                if e.to_string().contains("超时") || e.to_string().contains("timed out") {
-                    AnalyticsError::QueryTimeout(e.to_string())
-                } else {
-                    AnalyticsError::GreptimeDB(e.to_string())
-                }
-            })?;
+            .map_err(|e| AnalyticsError::from_cached(&e))?;
         Ok((*cached).clone())
     }
 
@@ -147,16 +141,7 @@ impl GreptimeDBClient {
                 Ok::<_, AnalyticsError>(std::sync::Arc::new(res))
             })
             .await
-            .map_err(|e| {
-                let msg = e.to_string();
-                if msg.starts_with("配置错误:") {
-                    AnalyticsError::Config(msg.trim_start_matches("配置错误: ").to_string())
-                } else if msg.contains("超时") || msg.contains("timed out") {
-                    AnalyticsError::QueryTimeout(msg)
-                } else {
-                    AnalyticsError::GreptimeDB(msg)
-                }
-            })?;
+            .map_err(|e| AnalyticsError::from_cached(&e))?;
         Ok((*cached).clone())
     }
     #[must_use]

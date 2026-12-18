@@ -114,90 +114,57 @@ impl Zeroize for MfaSecret {
         self.0.zeroize();
     }
 }
-pub struct MfaKeyManager {
-    pool: Arc<PgPool>,
-    cached_key: Option<Zeroizing<[u8; 32]>>,
-    cached_hash: Option<String>,
+/// # Errors
+///
+/// 密钥材料不是合法十六进制或 HKDF 派生失败时返回错误。
+pub fn derive_mfa_key(material: &MfaKeyMaterial) -> Result<Zeroizing<[u8; 32]>, MfaError> {
+    let master_key = hex::decode(&material.master_key)
+        .map_err(|e| MfaError::Encryption(format!("Invalid master key hex: {e}")))?;
+    let salt = hex::decode(&material.salt)
+        .map_err(|e| MfaError::Encryption(format!("Invalid salt hex: {e}")))?;
+    let hkdf = Hkdf::<Sha256>::new(Some(&salt), &master_key);
+    let mut derived_key = Zeroizing::new([0u8; 32]);
+    hkdf.expand(material.context.as_bytes(), &mut *derived_key)
+        .map_err(|e| MfaError::Derivation(format!("HKDF expand failed: {e}")))?;
+    Ok(derived_key)
 }
-impl MfaKeyManager {
-    #[must_use]
-    pub fn new(pool: Arc<PgPool>) -> Self {
-        Self {
-            pool,
-            cached_key: None,
-            cached_hash: None,
-        }
-    }
-    async fn fetch_key_material(&self) -> Result<MfaKeyMaterial, MfaError> {
-        let query = r"
-            SELECT key, value
-            FROM system_settings
-            WHERE key IN ('mfa_master_key', 'mfa_salt', 'mfa_context')
-        ";
-        let rows = sqlx::query(query).fetch_all(&*self.pool).await?;
-        let mut master_key = None;
-        let mut salt = None;
-        let mut context = None;
-        for row in rows {
-            let key: String = row.get("key");
-            let value: serde_json::Value = row.get("value");
-            match key.as_str() {
-                "mfa_master_key" => {
-                    master_key = value.as_str().map(std::string::ToString::to_string);
-                }
-                "mfa_salt" => {
-                    salt = value.as_str().map(std::string::ToString::to_string);
-                }
-                "mfa_context" => {
-                    context = value.as_str().map(std::string::ToString::to_string);
-                }
-                _ => {}
+
+/// # Errors
+///
+/// 数据库查询失败、缺少 MFA 主密钥配置或派生失败时返回错误。
+pub async fn load_mfa_key(pool: &PgPool) -> Result<Zeroizing<[u8; 32]>, MfaError> {
+    let query = r"
+        SELECT key, value
+        FROM system_settings
+        WHERE key IN ('mfa_master_key', 'mfa_salt', 'mfa_context')
+    ";
+    let rows = sqlx::query(query).fetch_all(pool).await?;
+    let mut master_key = None;
+    let mut salt = None;
+    let mut context = None;
+    for row in rows {
+        let key: String = row.get("key");
+        let value: serde_json::Value = row.get("value");
+        match key.as_str() {
+            "mfa_master_key" => {
+                master_key = value.as_str().map(std::string::ToString::to_string);
             }
+            "mfa_salt" => {
+                salt = value.as_str().map(std::string::ToString::to_string);
+            }
+            "mfa_context" => {
+                context = value.as_str().map(std::string::ToString::to_string);
+            }
+            _ => {}
         }
-        let master_key = master_key.ok_or(MfaError::EncryptionKeyMissing)?;
-        let salt = salt.ok_or(MfaError::EncryptionKeyMissing)?;
-        let context = context.unwrap_or_else(|| "mazbri-mfa-v1".to_string());
-        Ok(MfaKeyMaterial {
-            master_key,
-            salt,
-            context,
-        })
     }
-    fn derive_key(material: &MfaKeyMaterial) -> Result<Zeroizing<[u8; 32]>, MfaError> {
-        let master_key = hex::decode(&material.master_key)
-            .map_err(|e| MfaError::Encryption(format!("Invalid master key hex: {e}")))?;
-        let salt = hex::decode(&material.salt)
-            .map_err(|e| MfaError::Encryption(format!("Invalid salt hex: {e}")))?;
-        let hkdf = Hkdf::<Sha256>::new(Some(&salt), &master_key);
-        let mut derived_key = Zeroizing::new([0u8; 32]);
-        hkdf.expand(material.context.as_bytes(), &mut *derived_key)
-            .map_err(|e| MfaError::Derivation(format!("HKDF expand failed: {e}")))?;
-        Ok(derived_key)
-    }
-    fn material_hash(material: &MfaKeyMaterial) -> String {
-        format!(
-            "{}:{}:{}",
-            material.master_key, material.salt, material.context
-        )
-    }
-    /// # Errors
-    ///
-    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn get_encryption_key(&mut self) -> Result<Zeroizing<[u8; 32]>, MfaError> {
-        let material = self.fetch_key_material().await?;
-        let current_hash = Self::material_hash(&material);
-        if let (Some(cached), Some(cached_hash)) = (&self.cached_key, &self.cached_hash)
-            && cached_hash == &current_hash
-        {
-            debug!("Using cached MFA encryption key");
-            return Ok(Zeroizing::new(**cached));
-        }
-        info!("Deriving new MFA encryption key from database key material");
-        let key = Self::derive_key(&material)?;
-        self.cached_key = Some(Zeroizing::new(*key));
-        self.cached_hash = Some(current_hash);
-        Ok(key)
-    }
+    let material = MfaKeyMaterial {
+        master_key: master_key.ok_or(MfaError::EncryptionKeyMissing)?,
+        salt: salt.ok_or(MfaError::EncryptionKeyMissing)?,
+        context: context.unwrap_or_else(|| "mazbri-mfa-v1".to_string()),
+    };
+    info!("Deriving MFA encryption key from database key material");
+    derive_mfa_key(&material)
 }
 pub struct MfaService {
     config: MfaConfig,
@@ -215,8 +182,7 @@ impl MfaService {
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn from_database(mut config: MfaConfig, pool: Arc<PgPool>) -> Result<Self, MfaError> {
-        let mut key_manager = MfaKeyManager::new(pool.clone());
-        let encryption_key = key_manager.get_encryption_key().await?;
+        let encryption_key = load_mfa_key(&pool).await?;
         let settings_query = r"
             SELECT totp_issuer, totp_digits, totp_period, backup_codes_count
             FROM mfa_settings
@@ -549,7 +515,7 @@ mod tests {
             salt: "0102030405060708090a0b0c0d0e0f10".to_owned(),
             context: "mazbri-mfa-v1".to_owned(),
         };
-        let key = MfaKeyManager::derive_key(&material).expect("derive");
+        let key = derive_mfa_key(&material).expect("derive");
         assert_eq!(
             hex::encode(key.as_slice()),
             "ad50b98e42ba9971258d977c1c71c90110ee34ecc8e33f925d72d856332af9b3"

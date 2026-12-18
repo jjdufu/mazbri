@@ -141,7 +141,23 @@ pub async fn import_license_proxy(
     }
 }
 
-proxy_handler! {
-    name = list_certificates_proxy, method = Method::GET, path = "/certificates",
-    forbidden = FORBIDDEN_CERT,
+pub async fn list_certificates_proxy(
+    State(state): State<AppState>,
+    claims: axum::Extension<AdminClaims>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    request: Request,
+) -> impl IntoResponse {
+    if !can_manage_certificates(&claims) {
+        return forbidden(FORBIDDEN_CERT);
+    }
+    let config = get_cert_proxy_config(&state);
+    proxy_request(
+        &state.cert_http_client,
+        &config,
+        request,
+        "/certificates",
+        Method::GET,
+        Some(addr),
+    )
+    .await
 }

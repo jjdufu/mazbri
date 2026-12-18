@@ -13,22 +13,20 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use subtle::ConstantTimeEq;
 use tower_http::catch_panic::CatchPanicLayer;
 
 pub const INTERNAL_TOKEN_HEADER: &str = "x-mazbri-internal-token";
 
-/// Constant-time byte comparison to prevent timing side-channel leaks on internal tokens.
+/// Constant-time token comparison via SHA-256 + `subtle::ConstantTimeEq`,
+/// preventing both byte-content and length timing side-channel leaks.
 #[must_use]
 pub fn constant_time_eq(expected: &[u8], provided: &[u8]) -> bool {
-    let mut diff = expected.len() ^ provided.len();
-    let max_len = expected.len().max(provided.len());
-    for i in 0..max_len {
-        let a = std::hint::black_box(expected.get(i).copied().unwrap_or(0));
-        let b = std::hint::black_box(provided.get(i).copied().unwrap_or(0));
-        diff |= usize::from(a ^ b);
-    }
-    std::hint::black_box(diff) == 0
+    let expected_digest = Sha256::digest(expected);
+    let provided_digest = Sha256::digest(provided);
+    bool::from(expected_digest.as_slice().ct_eq(provided_digest.as_slice()))
 }
 
 /// 内部查询端点鉴权模式：生产默认故障关闭（空令牌返回 503），仅显式 `--dev` 放行。
@@ -317,7 +315,7 @@ mod tests {
             .expect("resp");
         assert_eq!(wrong_resp.status(), StatusCode::UNAUTHORIZED);
 
-        // 4. Correct token on /api/v1/slo/status passes auth and returns 200
+        // 4. Correct token on /api/v1/slo/status passes auth (GreptimeDB unconfigured -> 503)
         let ok_resp = router
             .clone()
             .oneshot(
@@ -329,7 +327,7 @@ mod tests {
             )
             .await
             .expect("resp");
-        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert_eq!(ok_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         // 5. Timeseries > 1500 points or step <= 0 returns 400 when authorized
         let over_limit_resp = router
@@ -396,7 +394,7 @@ mod tests {
             )
             .await
             .expect("resp");
-        assert_eq!(dev_resp.status(), StatusCode::OK);
+        assert_eq!(dev_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]

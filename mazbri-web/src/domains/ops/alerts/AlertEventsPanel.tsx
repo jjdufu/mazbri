@@ -162,7 +162,7 @@ export function AlertEventsPanel() {
         setRows(res.data ?? []);
         setTotal(res.total ?? 0);
       } catch (error) {
-        if (isRequestCancelled(error)) return;
+        if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
         // http layer handles errors
       } finally {
         if (isCurrent()) setLoading(false);
@@ -218,7 +218,12 @@ export function AlertEventsPanel() {
           setRelatedChanges(res.events ?? []);
         })
         .catch((error) => {
-          if (!isCurrent() || isRequestCancelled(error)) return;
+          if (
+            !isCurrent() ||
+            isRequestCancelled(error) ||
+            isMfaStepUpCancelled(error)
+          )
+            return;
           setRelatedChanges([]);
           setChangesError(true);
         })

@@ -21,6 +21,7 @@ import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { fetchAllPages } from "@/utils/paginationFetch";
 import { logger } from "@/utils/sys/logger";
 import { showSuccessToast } from "@/utils/ui/message-guard";
+import { isValidUnitPrice } from "./cbpro-policy-helpers";
 
 export interface CreateAuthorizationModalProps {
   open: boolean;
@@ -132,8 +133,7 @@ export function CreateAuthorizationModal({
       next.productId = t("authorization.grantDialog.selectProduct");
     }
     const priceTrimmed = unitPrice.trim();
-    const parsed = Number(priceTrimmed);
-    if (!priceTrimmed || !Number.isFinite(parsed) || parsed < 0) {
+    if (!isValidUnitPrice(priceTrimmed)) {
       next.unitPrice = t("authorization.grantDialog.enterUnitPrice");
     }
     setErrors(next);
@@ -146,19 +146,14 @@ export function CreateAuthorizationModal({
     try {
       const effectiveFallback = Boolean(selectedProduct?.cb_pro_enabled) && cbProFallback;
       const defaultCbpro = createDefaultCBProPolicyConfig();
-      await grantProduct(
-        tenantCode.trim(),
-        productId.trim(),
-        {
-          unit_price: unitPrice.trim(),
-          cb_pro_fallback: effectiveFallback,
-          cbpro: {
-            ...defaultCbpro,
-            mode: effectiveFallback ? "fallback_only" : "disabled",
-          },
+      await grantProduct(tenantCode.trim(), productId.trim(), {
+        unit_price: unitPrice.trim(),
+        cb_pro_fallback: effectiveFallback,
+        cbpro: {
+          ...defaultCbpro,
+          mode: effectiveFallback ? "fallback_only" : "disabled",
         },
-        { showSuccessMessage: false },
-      );
+      });
       showSuccessToast(t("authorization.grantDialog.success"));
       await onSuccess();
       onClose();

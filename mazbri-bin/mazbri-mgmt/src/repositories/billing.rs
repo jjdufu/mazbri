@@ -338,26 +338,22 @@ pub async fn list_bill_items(
     Ok(snapshot_rows
         .into_iter()
         .enumerate()
-        .map(|(index, row)| BillLineItemRow {
-            item_id: row
-                .get::<String, _>("item_key")
-                .if_empty(format!("item-{}", index + 1)),
-            description: row.get("description"),
-            quantity: row.get("quantity"),
-            total_units: row.get("total_units"),
-            unit_price: row.get("unit_price"),
-            total: row.get("total"),
+        .map(|(index, row)| {
+            let item_key: String = row.get("item_key");
+            BillLineItemRow {
+                item_id: if item_key.is_empty() {
+                    format!("item-{}", index + 1)
+                } else {
+                    item_key
+                },
+                description: row.get("description"),
+                quantity: row.get("quantity"),
+                total_units: row.get("total_units"),
+                unit_price: row.get("unit_price"),
+                total: row.get("total"),
+            }
         })
         .collect())
-}
-
-trait EmptyFallback {
-    fn if_empty(self, fallback: String) -> String;
-}
-impl EmptyFallback for String {
-    fn if_empty(self, fallback: String) -> String {
-        if self.is_empty() { fallback } else { self }
-    }
 }
 /// # Errors
 ///

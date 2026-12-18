@@ -257,18 +257,22 @@ export type DraftListPagination = {
   total_pages: number;
 };
 
-export function listDrafts(params?: {
-  q?: string;
-  status?: string;
-  page?: number;
-  page_size?: number;
-}) {
+export function listDrafts(
+  params?: {
+    q?: string;
+    status?: string;
+    page?: number;
+    page_size?: number;
+  },
+  signal?: AbortSignal,
+) {
   return request.get<{
     drafts: ConnectorDraft[];
     pagination: DraftListPagination;
   }>({
     url: `${BASE}/drafts`,
     params,
+    signal,
   });
 }
 

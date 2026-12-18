@@ -39,17 +39,6 @@ pub enum SanError {
     InvalidDnsName(String),
 }
 
-/// 便于测试注入的环境读取。
-pub trait EnvLookup {
-    fn get(&self, key: &str) -> Option<String>;
-}
-pub struct EnvSource;
-impl EnvLookup for EnvSource {
-    fn get(&self, key: &str) -> Option<String> {
-        std::env::var(key).ok().filter(|v| !v.trim().is_empty())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Resolved {
     Compose,
@@ -87,18 +76,30 @@ fn validate_dns_name(name: &str) -> Result<String, SanError> {
 }
 
 impl SanPolicy {
+    /// 启动时按进程环境变量推导 SAN 策略；任何配置错误 fail fast。
+    ///
+    /// # Errors
+    ///
+    /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
+    pub fn from_env(cfg: &SanConfig) -> Result<Self, SanError> {
+        Self::from_config(cfg, |key| {
+            std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+        })
+    }
+
     /// 启动时调用；任何配置错误 fail fast。
     ///
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub fn from_config(cfg: &SanConfig, env: &impl EnvLookup) -> Result<Self, SanError> {
+    pub fn from_config(
+        cfg: &SanConfig,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, SanError> {
         let resolved = match cfg.mode {
             SanMode::Compose => Resolved::Compose,
             SanMode::K8s => {
-                let namespace = env
-                    .get(POD_NAMESPACE_ENV)
-                    .ok_or(SanError::MissingNamespace)?;
+                let namespace = env(POD_NAMESPACE_ENV).ok_or(SanError::MissingNamespace)?;
                 let namespace = validate_dns_name(&namespace)?;
                 let cluster_domain = validate_dns_name(
                     cfg.cluster_domain
@@ -192,14 +193,7 @@ impl From<SanError> for crate::error::CertError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
-    struct MapEnv(HashMap<&'static str, &'static str>);
-    impl EnvLookup for MapEnv {
-        fn get(&self, key: &str) -> Option<String> {
-            self.0.get(key).map(|v| (*v).to_owned())
-        }
-    }
     fn cfg(mode: SanMode) -> SanConfig {
         SanConfig {
             mode,
@@ -208,21 +202,22 @@ mod tests {
             extra_sans: vec![],
         }
     }
-    fn no_env() -> MapEnv {
-        MapEnv(HashMap::new())
+    fn no_env(_key: &str) -> Option<String> {
+        None
     }
 
     #[test]
     fn compose_is_container_name() -> Result<(), SanError> {
-        let p = SanPolicy::from_config(&cfg(SanMode::Compose), &no_env())?;
+        let p = SanPolicy::from_config(&cfg(SanMode::Compose), no_env)?;
         assert_eq!(p.sans_for_subject("mazbri-auth")?, vec!["mazbri-auth"]);
         Ok(())
     }
 
     #[test]
     fn k8s_four_names_default_domain() -> Result<(), SanError> {
-        let env = MapEnv(HashMap::from([(POD_NAMESPACE_ENV, "mazbri")]));
-        let p = SanPolicy::from_config(&cfg(SanMode::K8s), &env)?;
+        let p = SanPolicy::from_config(&cfg(SanMode::K8s), |key| {
+            (key == POD_NAMESPACE_ENV).then(|| "mazbri".to_owned())
+        })?;
         assert_eq!(
             p.sans_for_subject("mazbri-auth")?,
             vec![
@@ -237,10 +232,11 @@ mod tests {
 
     #[test]
     fn k8s_custom_domain() -> Result<(), SanError> {
-        let env = MapEnv(HashMap::from([(POD_NAMESPACE_ENV, "prod")]));
         let mut c = cfg(SanMode::K8s);
         c.cluster_domain = Some("corp.internal".into());
-        let p = SanPolicy::from_config(&c, &env)?;
+        let p = SanPolicy::from_config(&c, |key| {
+            (key == POD_NAMESPACE_ENV).then(|| "prod".to_owned())
+        })?;
         assert_eq!(
             p.sans_for(ServiceName::Gateway)[3],
             "mazbri-gateway.prod.svc.corp.internal"
@@ -251,7 +247,7 @@ mod tests {
     #[test]
     fn k8s_requires_namespace() {
         assert_eq!(
-            SanPolicy::from_config(&cfg(SanMode::K8s), &no_env()).err(),
+            SanPolicy::from_config(&cfg(SanMode::K8s), no_env).err(),
             Some(SanError::MissingNamespace)
         );
     }
@@ -260,7 +256,7 @@ mod tests {
     fn binary_short_suffix() -> Result<(), SanError> {
         let mut c = cfg(SanMode::Binary);
         c.binary_suffix = Some("mazbri.local".into());
-        let p = SanPolicy::from_config(&c, &no_env())?;
+        let p = SanPolicy::from_config(&c, no_env)?;
         assert_eq!(
             p.sans_for(ServiceName::CbproExt),
             vec!["mazbri-cbpro-ext", "cbpro-ext.mazbri.local"]
@@ -271,7 +267,7 @@ mod tests {
     #[test]
     fn binary_requires_suffix() {
         assert_eq!(
-            SanPolicy::from_config(&cfg(SanMode::Binary), &no_env()).err(),
+            SanPolicy::from_config(&cfg(SanMode::Binary), no_env).err(),
             Some(SanError::MissingBinarySuffix)
         );
     }
@@ -280,7 +276,7 @@ mod tests {
     fn extra_sans_appended_only_for_gateway_dedup_and_validated() -> Result<(), SanError> {
         let mut c = cfg(SanMode::Compose);
         c.extra_sans = vec!["Edge.Example.com".into(), "mazbri-gateway".into()];
-        let p = SanPolicy::from_config(&c, &no_env())?;
+        let p = SanPolicy::from_config(&c, no_env)?;
         assert_eq!(
             p.sans_for(ServiceName::Gateway),
             vec!["mazbri-gateway", "edge.example.com"]
@@ -290,12 +286,12 @@ mod tests {
         assert_eq!(p.sans_for(ServiceName::Billing), vec!["mazbri-billing"]);
         c.extra_sans = vec!["mazbri-cbpro".into()];
         assert!(matches!(
-            SanPolicy::from_config(&c, &no_env()),
+            SanPolicy::from_config(&c, no_env),
             Err(SanError::InvalidDnsName(_))
         ));
         c.extra_sans = vec!["bad_name".into()];
         assert!(matches!(
-            SanPolicy::from_config(&c, &no_env()),
+            SanPolicy::from_config(&c, no_env),
             Err(SanError::InvalidDnsName(_))
         ));
         Ok(())
@@ -303,7 +299,7 @@ mod tests {
 
     #[test]
     fn rejects_unregistered_subject() -> Result<(), SanError> {
-        let p = SanPolicy::from_config(&cfg(SanMode::Compose), &no_env())?;
+        let p = SanPolicy::from_config(&cfg(SanMode::Compose), no_env)?;
         assert!(matches!(
             p.sans_for_subject("mazbri-mgmt-api"),
             Err(SanError::Subject(_))
@@ -317,7 +313,7 @@ mod tests {
 
     #[test]
     fn rejects_http_only_services() -> Result<(), SanError> {
-        let p = SanPolicy::from_config(&cfg(SanMode::Compose), &no_env())?;
+        let p = SanPolicy::from_config(&cfg(SanMode::Compose), no_env)?;
         for name in ["mazbri-cert", "mazbri-mgmt", "mazbri-analytics"] {
             assert!(
                 matches!(p.sans_for_subject(name), Err(SanError::MtlsNotRequired(ref n)) if n == name),

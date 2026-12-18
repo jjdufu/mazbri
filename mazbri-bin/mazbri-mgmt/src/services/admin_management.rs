@@ -109,7 +109,7 @@ pub async fn precheck_create_admin(
     }
     let exists = repo::username_exists(pool, &req.username)
         .await
-        .unwrap_or(true);
+        .map_err(|e| ApiError::internal(format!("Failed to check username existence: {e}")))?;
     if exists {
         info!("Username already exists: {}", req.username);
         return Err(ApiError::validation("用户名已存在".to_string()));

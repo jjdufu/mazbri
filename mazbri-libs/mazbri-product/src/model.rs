@@ -87,42 +87,6 @@ impl Default for CBProLatencySimulation {
         }
     }
 }
-/// Boolean flag serialized as JSON `bool` while keeping `CBProPolicyConfig` within `clippy::struct_excessive_bools`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PolicyBoolFlag(pub bool);
-
-impl Default for PolicyBoolFlag {
-    fn default() -> Self {
-        Self(true)
-    }
-}
-
-impl std::ops::Deref for PolicyBoolFlag {
-    type Target = bool;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl From<bool> for PolicyBoolFlag {
-    fn from(value: bool) -> Self {
-        Self(value)
-    }
-}
-
-impl Serialize for PolicyBoolFlag {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bool(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for PolicyBoolFlag {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        bool::deserialize(deserializer).map(Self)
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CBProPolicyConfig {
@@ -130,20 +94,6 @@ pub struct CBProPolicyConfig {
     pub mode: String,
     #[serde(default = "default_cbpro_base_ttl_secs")]
     pub base_ttl_secs: u64,
-    #[serde(default = "default_cbpro_min_ttl_secs")]
-    pub min_ttl_secs: u64,
-    #[serde(default = "default_cbpro_max_ttl_secs")]
-    pub max_ttl_secs: u64,
-    #[serde(default = "default_cbpro_ttl_extend_step_secs")]
-    pub ttl_extend_step_secs: u64,
-    #[serde(default = "default_cbpro_ttl_extend_multiplier")]
-    pub ttl_extend_multiplier: f64,
-    #[serde(default = "default_cbpro_validate_every_hits")]
-    pub validate_every_hits: u64,
-    #[serde(default = "default_cbpro_max_validate_interval_secs")]
-    pub max_validate_interval_secs: u64,
-    #[serde(default = "default_cbpro_prevalidate_before_expiry_secs")]
-    pub prevalidate_before_expiry_secs: u64,
     /// 延迟模拟参数（嵌套对象 `latency`）。
     #[serde(default)]
     pub latency: CBProLatencySimulation,
@@ -155,10 +105,6 @@ pub struct CBProPolicyConfig {
     pub ignore_query_keys: Vec<String>,
     #[serde(default)]
     pub ignore_json_paths: Vec<String>,
-    #[serde(default = "default_cbpro_shadow_validate_enabled")]
-    pub shadow_validate_enabled: PolicyBoolFlag,
-    #[serde(default = "default_cbpro_background_analysis_enabled")]
-    pub background_analysis_enabled: bool,
     #[serde(default = "default_cbpro_vault_capture_mode")]
     pub vault_capture_mode: String,
     #[serde(default = "default_cbpro_vault_encryption")]
@@ -179,20 +125,11 @@ impl Default for CBProPolicyConfig {
         Self {
             mode: default_cbpro_mode(),
             base_ttl_secs: default_cbpro_base_ttl_secs(),
-            min_ttl_secs: default_cbpro_min_ttl_secs(),
-            max_ttl_secs: default_cbpro_max_ttl_secs(),
-            ttl_extend_step_secs: default_cbpro_ttl_extend_step_secs(),
-            ttl_extend_multiplier: default_cbpro_ttl_extend_multiplier(),
-            validate_every_hits: default_cbpro_validate_every_hits(),
-            max_validate_interval_secs: default_cbpro_max_validate_interval_secs(),
-            prevalidate_before_expiry_secs: default_cbpro_prevalidate_before_expiry_secs(),
             latency: CBProLatencySimulation::default(),
             cacheable_methods: default_cbpro_cacheable_methods(),
             allow_body_cache: false,
             ignore_query_keys: default_cbpro_ignore_query_keys(),
             ignore_json_paths: vec![],
-            shadow_validate_enabled: default_cbpro_shadow_validate_enabled(),
-            background_analysis_enabled: default_cbpro_background_analysis_enabled(),
             vault_capture_mode: default_cbpro_vault_capture_mode(),
             vault_encryption: default_cbpro_vault_encryption(),
             tenant_isolated: default_cbpro_tenant_isolated(),
@@ -310,27 +247,6 @@ fn default_cbpro_mode() -> String {
 fn default_cbpro_base_ttl_secs() -> u64 {
     300
 }
-fn default_cbpro_min_ttl_secs() -> u64 {
-    60
-}
-fn default_cbpro_max_ttl_secs() -> u64 {
-    3_600
-}
-fn default_cbpro_ttl_extend_step_secs() -> u64 {
-    300
-}
-fn default_cbpro_ttl_extend_multiplier() -> f64 {
-    1.5
-}
-fn default_cbpro_validate_every_hits() -> u64 {
-    10
-}
-fn default_cbpro_max_validate_interval_secs() -> u64 {
-    300
-}
-fn default_cbpro_prevalidate_before_expiry_secs() -> u64 {
-    30
-}
 fn default_cbpro_latency_simulation_enabled() -> bool {
     true
 }
@@ -351,12 +267,6 @@ fn default_cbpro_cacheable_methods() -> Vec<String> {
 }
 fn default_cbpro_ignore_query_keys() -> Vec<String> {
     vec!["seq".to_string()]
-}
-fn default_cbpro_shadow_validate_enabled() -> PolicyBoolFlag {
-    PolicyBoolFlag(true)
-}
-fn default_cbpro_background_analysis_enabled() -> bool {
-    true
 }
 fn default_cbpro_vault_capture_mode() -> String {
     "off".to_string()
@@ -408,37 +318,10 @@ fn validate_cbpro_policy_enums_and_ttls(config: &CBProPolicyConfig) -> Result<()
             "cbpro.sim_delay_mode must be one of off, auto_quantile, manual_range".to_string(),
         );
     }
-    if config.min_ttl_secs > config.max_ttl_secs {
-        return Err("cbpro.max_ttl_secs must be >= cbpro.min_ttl_secs".to_string());
-    }
-    if config.max_ttl_secs > MAX_CBPRO_TTL_SECS {
+    if config.base_ttl_secs > MAX_CBPRO_TTL_SECS {
         return Err(format!(
-            "cbpro.max_ttl_secs must be <= {MAX_CBPRO_TTL_SECS}"
+            "cbpro.base_ttl_secs must be <= {MAX_CBPRO_TTL_SECS}"
         ));
-    }
-    if !config.ttl_extend_multiplier.is_finite() || config.ttl_extend_multiplier < 1.0 {
-        return Err("cbpro.ttl_extend_multiplier must be finite and >= 1.0".to_string());
-    }
-    if mode == "cost_saving" {
-        if config.base_ttl_secs > MAX_CBPRO_TTL_SECS {
-            return Err(format!(
-                "cbpro.base_ttl_secs must be <= {MAX_CBPRO_TTL_SECS}"
-            ));
-        }
-    } else if config.base_ttl_secs > 0
-        && (config.base_ttl_secs < config.min_ttl_secs
-            || config.base_ttl_secs > config.max_ttl_secs)
-    {
-        return Err(
-            "cbpro.base_ttl_secs must be within [min_ttl_secs, max_ttl_secs] when non-zero"
-                .to_string(),
-        );
-    }
-    if config.validate_every_hits < 1 {
-        return Err("cbpro.validate_every_hits must be at least 1".to_string());
-    }
-    if config.max_validate_interval_secs < 1 {
-        return Err("cbpro.max_validate_interval_secs must be at least 1".to_string());
     }
     if config.latency.latency_jitter_max_ms < config.latency.latency_jitter_min_ms {
         return Err(

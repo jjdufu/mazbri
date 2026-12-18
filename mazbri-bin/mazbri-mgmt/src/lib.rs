@@ -5,6 +5,7 @@ pub mod error;
 pub mod handlers;
 pub mod list_query;
 pub mod mfa;
+pub(crate) mod mfa_messages;
 pub mod middleware;
 pub mod proxy;
 pub mod repositories;

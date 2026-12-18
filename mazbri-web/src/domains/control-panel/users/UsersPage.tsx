@@ -19,6 +19,7 @@ import { useAuthStore } from "@/stores/auth";
 import type { AdminUser } from "@/types/api/admin";
 import type { ListFilter } from "@/types/list-query";
 import { downloadCsv, generateCsv } from "@/utils/csv";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { getRoleLabel } from "@/utils/display-labels";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
@@ -92,7 +93,7 @@ export function UsersPage() {
       setTotal(res.total ?? 0);
       setSelectedIds([]);
     } catch (error) {
-      if (isRequestCancelled(error)) return;
+      if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
       logger.error("Failed to fetch admin list:", error);
     } finally {
       if (isCurrent()) setLoading(false);
@@ -191,25 +192,26 @@ export function UsersPage() {
       setBatchDeleteIds(null);
       return;
     }
+    const usernameById = new Map(
+      targets.map((target) => [target.id, target.username] as const),
+    );
     setDeleting(true);
-    let deletedCount = 0;
     try {
-      for (const target of targets) {
-        try {
-          await deleteAdmin(target.id);
-          deletedCount += 1;
-        } catch (error) {
-          if (isMfaStepUpCancelled(error)) {
-            break;
-          }
-          logger.error(`Failed to delete user ${target.username}:`, error);
-        }
-      }
-      if (deletedCount > 0) {
+      const result = await runSerialBatchDelete(
+        targets.map((target) => target.id),
+        (id) => deleteAdmin(id),
+        (id, error) => {
+          logger.error(
+            `Failed to delete user ${usernameById.get(id) ?? id}:`,
+            error,
+          );
+        },
+      );
+      if (result.deleted.length > 0) {
         showSuccessToast(t("common.feedback.deleteSuccess"));
-        setSelectedIds([]);
         void loadData();
       }
+      setSelectedIds(result.remaining);
       setBatchDeleteIds(null);
     } finally {
       setDeleting(false);

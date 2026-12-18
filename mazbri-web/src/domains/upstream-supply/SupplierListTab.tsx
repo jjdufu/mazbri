@@ -30,6 +30,10 @@ import type { ListFilter } from "@/types/list-query";
 import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { EMPTY_PLACEHOLDER } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { isBizRole } from "@/utils/ops/roles";
 import {
@@ -89,7 +93,10 @@ export function SupplierListTab({
   const [batchDeleteIds, setBatchDeleteIds] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const listRequest = useAbortableRequest();
+
   const loadData = useCallback(async () => {
+    const { signal, isCurrent } = listRequest.begin();
     setLoading(true);
     try {
       const res = await fetchSuppliers(
@@ -99,17 +106,21 @@ export function SupplierListTab({
           page,
           page_size: pageSize,
         },
-        { showErrorMessage: true },
+        { showErrorMessage: true, signal },
       );
+      if (!isCurrent()) return;
       setRows(res.suppliers ?? []);
       setTotal(res.pagination?.total ?? 0);
       setSelectedIds([]);
     } catch (error) {
+      if (!isCurrent() || isRequestCancelled(error) || isMfaStepUpCancelled(error)) {
+        return;
+      }
       logger.error("Failed to fetch suppliers:", error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [appliedQ, listFilters, page, pageSize]);
+  }, [appliedQ, listFilters, page, pageSize, listRequest]);
 
   useEffect(() => {
     void loadData();

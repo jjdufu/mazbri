@@ -13,10 +13,20 @@ use tracing::info;
 fn default_expires_timestamp() -> DateTime<Utc> {
     Utc::now() + TimeDelta::days(365)
 }
-fn parse_expiration(expires_days: Option<i64>) -> DateTime<Utc> {
-    expires_days.map_or_else(default_expires_timestamp, |days| {
-        Utc::now() + TimeDelta::days(days)
-    })
+fn parse_expiration(expires_days: Option<i64>) -> Result<DateTime<Utc>, ApiError> {
+    let Some(days) = expires_days else {
+        return Ok(default_expires_timestamp());
+    };
+    if !(1..=3650).contains(&days) {
+        return Err(ApiError::validation(
+            "过期天数必须在 1 到 3650 天之间".to_string(),
+        ));
+    }
+    let delta = TimeDelta::try_days(days)
+        .ok_or_else(|| ApiError::validation("过期天数超出有效范围".to_string()))?;
+    Utc::now()
+        .checked_add_signed(delta)
+        .ok_or_else(|| ApiError::validation("过期时间超出有效范围".to_string()))
 }
 fn generate_api_key_material(
     keyring: &RootMaterialKeyring,
@@ -56,7 +66,10 @@ async fn ensure_tenant_exists(
     tenant_id: uuid::Uuid,
     id_str: &str,
 ) -> Result<(), ApiError> {
-    if !repo::tenant_exists(db, tenant_id).await {
+    let exists = repo::tenant_exists(db, tenant_id)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to check tenant existence: {e}")))?;
+    if !exists {
         return Err(ApiError::not_found(
             "tenant".to_string(),
             id_str.to_string(),
@@ -172,7 +185,7 @@ pub async fn create_api_key(params: CreateApiKeyParams<'_>) -> Result<serde_json
         crate::services::tenant::resolve_tenant_id(params.db, params.id_or_code).await?;
     let (full_api_key, prefix, secret_hash, key_hash, key_suffix) =
         generate_api_key_material(params.keyring)?;
-    let expires_at_db = parse_expiration(params.payload.expires_days);
+    let expires_at_db = parse_expiration(params.payload.expires_days)?;
     let mut tx = params
         .auth_db
         .begin()
@@ -397,9 +410,17 @@ pub async fn update_api_key(params: UpdateApiKeyParams<'_>) -> Result<serde_json
             }
         };
     let now = Utc::now();
-    let base_time = current_expires_at.filter(|&exp| exp > now).unwrap_or(now);
-    let days_to_add = params.payload.expires_days.unwrap_or(365);
-    let new_expires_at = base_time + TimeDelta::days(days_to_add);
+    let new_expires_at: Option<DateTime<Utc>> = match params.payload.expires_days {
+        Some(days) => {
+            let delta = TimeDelta::try_days(days)
+                .ok_or_else(|| ApiError::validation("续期天数超出有效范围".to_string()))?;
+            let base_time = current_expires_at.filter(|&exp| exp > now).unwrap_or(now);
+            Some(base_time.checked_add_signed(delta).ok_or_else(|| {
+                ApiError::validation("续期后的过期时间超出范围".to_string())
+            })?)
+        }
+        None => None,
+    };
     let key_info = match repo::update_api_key_expiration(
         &mut tx,
         tenant_id,
@@ -443,7 +464,7 @@ pub async fn update_api_key(params: UpdateApiKeyParams<'_>) -> Result<serde_json
         AuditAction::ApiKeyUpdate,
         tenant_id,
         params.key_prefix,
-        Some(serde_json::json!({ "expires_days": days_to_add })),
+        Some(serde_json::json!({ "expires_days": params.payload.expires_days })),
         params.client_ip,
     ));
     Ok(serde_json::json!(

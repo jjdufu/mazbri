@@ -31,17 +31,7 @@ const STORE_OFFSET_SQL: &str = "INSERT INTO mazbri_cbpro.payload_archive_offsets
      VALUES ($1, $2, $3, NOW()) ON CONFLICT (topic, partition) \
      DO UPDATE SET next_offset = EXCLUDED.next_offset, updated_at = NOW()";
 
-/// Stable partition for a key (FNV-1a), matching `mazbri_billing::usage_events::partition_for`.
-#[must_use]
-pub fn partition_for(key: &[u8], partitions: i32) -> i32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in key {
-        h ^= u32::from(*b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    let n = u32::try_from(partitions.max(1)).unwrap_or(1);
-    i32::try_from(h % n).unwrap_or(0)
-}
+pub use mazbri_payload_vault::partition_for;
 
 /// Computes the deterministic positive `i64` 1-arg `PostgreSQL` advisory lock key for an archive partition.
 #[must_use]
@@ -675,6 +665,7 @@ pub async fn prepare_snapshot_upsert(
         request_id: spec.request_id.clone(),
         upstream_at_unix_ms: spec.upstream_at_unix_ms,
         expires_at_unix_ms: spec.expires_at_unix_ms,
+        vault_encryption: spec.vault_encryption.as_str().to_string(),
     }))
 }
 
@@ -693,7 +684,7 @@ pub async fn process_archive_event(
             tenant_id,
             payload_key,
             audit_encryption,
-            bundle,
+            mut bundle,
             snapshot,
         } => {
             if tenant_id == SHARED_SCOPE_KEY
@@ -705,6 +696,9 @@ pub async fn process_archive_event(
                     "skipping invalid FullAudit event targeting shared scope or platform_sealed"
                 );
                 return Ok(None);
+            }
+            if bundle.attachments_manifest.is_empty() {
+                bundle.populate_attachments_manifest();
             }
             let bundle_json = serde_json::to_vec(&bundle)?;
             let sealed = match keyring

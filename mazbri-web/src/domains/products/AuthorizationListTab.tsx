@@ -32,8 +32,13 @@ import {
 import type { TenantProduct } from "@/types/api/tenant";
 import type { ListFilter } from "@/types/list-query";
 import { EMPTY_PLACEHOLDER, formatDateTime, formatMoney } from "@/utils/format";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { parseBoolean } from "@/utils/parseBoolean";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { isBizRole } from "@/utils/ops/roles";
 import {
@@ -45,6 +50,7 @@ import { logger } from "@/utils/sys/logger";
 import { showSuccessToast } from "@/utils/ui/message-guard";
 import { AuthorizationConfigModal } from "./AuthorizationConfigModal";
 import { CreateAuthorizationModal } from "./CreateAuthorizationModal";
+import { isValidUnitPrice } from "./cbpro-policy-helpers";
 
 interface AuthorizationImportRow extends Record<string, unknown> {
   unique_key: string;
@@ -66,9 +72,9 @@ interface AuthorizationExportRow extends Record<string, unknown> {
 }
 
 function parseUnitPrice(value?: string): string {
-  if (!value?.trim()) return "0.001";
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? value.trim() : "";
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed) return "0.001";
+  return isValidUnitPrice(trimmed) ? trimmed : "";
 }
 
 function buildTenantProductFromAuthorization(
@@ -124,24 +130,34 @@ export function AuthorizationListTab({
   const [batchRevokeIds, setBatchRevokeIds] = useState<string[] | null>(null);
   const [revoking, setRevoking] = useState(false);
 
+  const listRequest = useAbortableRequest();
+
   const loadData = useCallback(async () => {
+    const { signal, isCurrent } = listRequest.begin();
     setLoading(true);
     try {
-      const res = await fetchAuthorizations({
-        q: appliedQ || undefined,
-        filters: encodeFilters(listFilters).filters,
-        page,
-        page_size: pageSize,
-      });
+      const res = await fetchAuthorizations(
+        {
+          q: appliedQ || undefined,
+          filters: encodeFilters(listFilters).filters,
+          page,
+          page_size: pageSize,
+        },
+        signal,
+      );
+      if (!isCurrent()) return;
       setRows(res.authorizations ?? []);
       setTotal(res.pagination?.total ?? 0);
       setSelectedIds([]);
     } catch (error) {
+      if (!isCurrent() || isRequestCancelled(error) || isMfaStepUpCancelled(error)) {
+        return;
+      }
       logger.error("Failed to fetch authorizations:", error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [appliedQ, listFilters, page, pageSize]);
+  }, [appliedQ, listFilters, page, pageSize, listRequest]);
 
   useEffect(() => {
     void loadData();
@@ -182,20 +198,34 @@ export function AuthorizationListTab({
 
   const handleConfirmBatchRevoke = async () => {
     if (!batchRevokeIds || batchRevokeIds.length === 0 || revoking) return;
+    const targetMap = new Map(
+      rows
+        .filter((r) => batchRevokeIds.includes(r.id))
+        .map((r) => [r.id, r] as const),
+    );
+    const targetIds = Array.from(targetMap.keys());
+    if (targetIds.length === 0) {
+      setBatchRevokeIds(null);
+      return;
+    }
     setRevoking(true);
     try {
-      const targets = rows.filter((r) => batchRevokeIds.includes(r.id));
-      for (const item of targets) {
-        await revokeProduct(item.tenant_code, item.product_code);
+      const result = await runSerialBatchDelete(
+        targetIds,
+        async (id) => {
+          const item = targetMap.get(id)!;
+          await revokeProduct(item.tenant_code, item.product_code);
+        },
+        (id, error) => {
+          logger.error(`Failed to revoke authorization ${id}:`, error);
+        },
+      );
+      if (result.deleted.length > 0) {
+        showSuccessToast(t("authorization.list.revokeSuccess"));
+        void loadData();
       }
-      showSuccessToast(t("authorization.list.revokeSuccess"));
+      setSelectedIds(result.remaining);
       setBatchRevokeIds(null);
-      setSelectedIds([]);
-      await loadData();
-    } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to batch revoke authorizations:", error);
-      }
     } finally {
       setRevoking(false);
     }
@@ -287,19 +317,14 @@ export function AuthorizationListTab({
       items,
       async (row) => {
         const defaultCbpro = createDefaultCBProPolicyConfig();
-        await grantProduct(
-          row.tenant_code,
-          row.product_code,
-          {
-            unit_price: row.unit_price,
-            cb_pro_fallback: row.cb_pro_fallback,
-            cbpro: {
-              ...defaultCbpro,
-              mode: row.cb_pro_fallback ? "fallback_only" : "disabled",
-            },
+        await grantProduct(row.tenant_code, row.product_code, {
+          unit_price: row.unit_price,
+          cb_pro_fallback: row.cb_pro_fallback,
+          cbpro: {
+            ...defaultCbpro,
+            mode: row.cb_pro_fallback ? "fallback_only" : "disabled",
           },
-          { showSuccessMessage: false },
-        );
+        });
       },
       {
         onError: (error) => {

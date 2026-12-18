@@ -630,11 +630,20 @@ pub async fn get_tenant_account(
     id_or_code: &str,
     can_write: bool,
 ) -> axum::response::Response {
-    if !repo::tenant_exists(db, tenant_id).await {
-        return crate::response::ApiResponse::err(
-            StatusCode::NOT_FOUND,
-            format!("Tenant not found: {id_or_code}"),
-        );
+    match repo::tenant_exists(db, tenant_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return crate::response::ApiResponse::err(
+                StatusCode::NOT_FOUND,
+                format!("Tenant not found: {id_or_code}"),
+            );
+        }
+        Err(e) => {
+            return crate::response::ApiResponse::err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to check tenant existence: {e}"),
+            );
+        }
     }
     let identities =
         match crate::repositories::tenant::get_tenant_identities(db, &[tenant_id]).await {
@@ -723,11 +732,20 @@ pub async fn recharge_tenant_account(
             "Amount must be a positive number",
         );
     };
-    if !repo::tenant_exists(db, tenant_id).await {
-        return crate::response::ApiResponse::err(
-            StatusCode::NOT_FOUND,
-            format!("Tenant not found: {tenant_id_str}"),
-        );
+    match repo::tenant_exists(db, tenant_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return crate::response::ApiResponse::err(
+                StatusCode::NOT_FOUND,
+                format!("Tenant not found: {tenant_id_str}"),
+            );
+        }
+        Err(e) => {
+            return crate::response::ApiResponse::err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to check tenant existence: {e}"),
+            );
+        }
     }
     let payment_method = req.payment_method.as_deref().unwrap_or("manual");
     let description = req.description.as_deref().unwrap_or("Account recharge");
@@ -825,11 +843,20 @@ pub async fn refund_tenant_account(args: RefundTenantAccountArgs<'_>) -> axum::r
             "Reason must not exceed 500 characters",
         );
     }
-    if !repo::tenant_exists(db, tenant_id).await {
-        return crate::response::ApiResponse::err(
-            StatusCode::NOT_FOUND,
-            format!("Tenant not found: {tenant_id_str}"),
-        );
+    match repo::tenant_exists(db, tenant_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return crate::response::ApiResponse::err(
+                StatusCode::NOT_FOUND,
+                format!("Tenant not found: {tenant_id_str}"),
+            );
+        }
+        Err(e) => {
+            return crate::response::ApiResponse::err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to check tenant existence: {e}"),
+            );
+        }
     }
     match repo::process_refund(
         billing_db,
@@ -892,11 +919,20 @@ pub async fn list_tenant_transactions(
     tenant_id_str: &str,
     query: &TransactionListQuery,
 ) -> axum::response::Response {
-    if !repo::tenant_exists(db, tenant_id).await {
-        return crate::response::ApiResponse::err(
-            StatusCode::NOT_FOUND,
-            format!("Tenant not found: {tenant_id_str}"),
-        );
+    match repo::tenant_exists(db, tenant_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return crate::response::ApiResponse::err(
+                StatusCode::NOT_FOUND,
+                format!("Tenant not found: {tenant_id_str}"),
+            );
+        }
+        Err(e) => {
+            return crate::response::ApiResponse::err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to check tenant existence: {e}"),
+            );
+        }
     }
     if let Some(ref tt) = query.transaction_type
         && !["credit", "refund", "charge", "adjustment", "payment"].contains(&tt.as_str())

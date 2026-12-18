@@ -282,7 +282,9 @@ impl ClickHouseClient {
             .active_products
             .try_get_with(key, async {
                 let sql = super::queries::build_active_products_sql_for_span(
-                    end_unix.saturating_sub(start_unix),
+                    start_unix,
+                    end_unix,
+                    chrono::Utc::now().timestamp(),
                 );
                 let binds = [BoundValue::I64(start_unix), BoundValue::I64(end_unix)];
                 let rows = self
@@ -296,13 +298,7 @@ impl ClickHouseClient {
                 ))
             })
             .await
-            .map_err(|e| {
-                if e.to_string().contains("超时") || e.to_string().contains("timed out") {
-                    AnalyticsError::QueryTimeout(e.to_string())
-                } else {
-                    AnalyticsError::ClickHouse(e.to_string())
-                }
-            })?;
+            .map_err(|e| AnalyticsError::from_cached(&e))?;
         Ok((*cached).clone())
     }
 

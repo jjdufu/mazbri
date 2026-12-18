@@ -25,7 +25,7 @@ pub const PDF_RETRY_BACKOFF_SECS: [i32; 3] = [15, 60, 180];
 const CLAIM_PDF_JOBS_SQL: &str = r"
 WITH claimed AS (
     SELECT scope_key, product_id, biz_fingerprint, pdf_source_url,
-           pdf_retry_count, upstream_at, expires_at
+           pdf_retry_count, upstream_at, expires_at, vault_encryption
     FROM mazbri_cbpro.payload_snapshots
     WHERE pdf_status = 'pending'
       AND (expires_at > NOW() OR updated_at + make_interval(secs => $1) > NOW())
@@ -44,7 +44,8 @@ WHERE target.scope_key = claimed.scope_key
   AND target.upstream_at = claimed.upstream_at
 RETURNING
     target.scope_key, target.product_id, target.biz_fingerprint,
-    target.pdf_source_url, target.pdf_retry_count, target.upstream_at, target.expires_at
+    target.pdf_source_url, target.pdf_retry_count, target.upstream_at, target.expires_at,
+    target.vault_encryption
 ";
 
 const ACTIVATE_PDF_SQL: &str = r"
@@ -81,6 +82,7 @@ pub struct ClaimedPdfJob {
     pub pdf_source_url: String,
     pub pdf_retry_count: i16,
     pub upstream_at: DateTime<Utc>,
+    pub vault_encryption: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,11 +292,17 @@ pub async fn seal_and_store_pdf(
         &job.biz_fingerprint,
         &pdf_sha256,
     );
-    let mode = if job.scope_key == SHARED_SCOPE_KEY {
-        VaultEncryptionMode::PlatformSealed
-    } else {
-        VaultEncryptionMode::TenantSealed
-    };
+    let mode = job
+        .vault_encryption
+        .as_deref()
+        .and_then(|raw| VaultEncryptionMode::parse(raw).ok())
+        .unwrap_or_else(|| {
+            if job.scope_key == SHARED_SCOPE_KEY {
+                VaultEncryptionMode::PlatformSealed
+            } else {
+                VaultEncryptionMode::TenantSealed
+            }
+        });
     let sealed = keyring
         .seal_envelope(
             mode,
@@ -465,6 +473,7 @@ impl PdfWorker {
                 pdf_source_url,
                 pdf_retry_count: row.get("pdf_retry_count"),
                 upstream_at: row.get("upstream_at"),
+                vault_encryption: row.get("vault_encryption"),
             });
         }
         Ok(jobs)
@@ -753,6 +762,7 @@ mod tests {
             pdf_source_url: "https://example.com/r.pdf".to_string(),
             pdf_retry_count: 0,
             upstream_at: Utc::now(),
+            vault_encryption: None,
         };
         let key = seal_and_store_pdf(&kr, &store, &job, b"%PDF-1.5\nbody".to_vec())
             .await
@@ -775,6 +785,36 @@ mod tests {
         )
         .expect("open");
         assert_eq!(plain, b"%PDF-1.5\nbody");
+
+        // Plain vault_encryption mode must succeed and open without any root keyring.
+        let plain_job = ClaimedPdfJob {
+            scope_key: "tenant-plain".to_string(),
+            product_id: "8000000001".to_string(),
+            biz_fingerprint: "c".repeat(64),
+            pdf_source_url: "https://example.com/plain.pdf".to_string(),
+            pdf_retry_count: 0,
+            upstream_at: Utc::now(),
+            vault_encryption: Some("plain".to_string()),
+        };
+        let plain_key = seal_and_store_pdf(&kr, &store, &plain_job, b"%PDF-1.5\nplain".to_vec())
+            .await
+            .expect("plain seal and put");
+        let plain_stored = store
+            .get_object(&plain_key, 1024)
+            .await
+            .expect("get plain")
+            .expect("plain exists");
+        let plain_opened = open_envelope(
+            None,
+            VaultAadContext::ReportPdf {
+                scope_key: "tenant-plain",
+                object_key: &plain_key,
+            },
+            &plain_stored,
+            1024,
+        )
+        .expect("open plain without keyring");
+        assert_eq!(plain_opened, b"%PDF-1.5\nplain");
 
         // Retry schedule: 15s -> 60s -> 180s -> failed.
         let t = PdfFetchError::Transient("timeout".into());

@@ -18,9 +18,7 @@ import {
   updateProduct,
 } from "@/api/product";
 import {
-  createDefaultCBProPolicyConfig,
   fetchTenantProductConfig,
-  mergeTenantProductConfig,
   revokeProduct,
 } from "@/api/tenant";
 import {
@@ -220,6 +218,8 @@ export function ProductDetailPage() {
     };
   }, [productCode]);
 
+  const tenantsLoaded = loadedTabs.has("tenants");
+
   useEffect(() => {
     setLoadedTabs((prev) => {
       if (prev.has(activeTab)) return prev;
@@ -230,10 +230,10 @@ export function ProductDetailPage() {
   }, [activeTab]);
 
   useEffect(() => {
-    if (activeTab === "tenants" || loadedTabs.has("tenants")) {
+    if (activeTab === "tenants" || tenantsLoaded) {
       void loadAuthorizedTenants();
     }
-  }, [activeTab, loadedTabs, loadAuthorizedTenants]);
+  }, [activeTab, tenantsLoaded, loadAuthorizedTenants]);
 
   useEffect(() => {
     return () => {
@@ -256,6 +256,9 @@ export function ProductDetailPage() {
       setProduct(updated);
       syncEditForm(updated);
       setToggleStatusOpen(false);
+      showSuccessToast(
+        nextEnabled ? t("common.feedback.enabled") : t("common.feedback.disabled"),
+      );
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
         logger.error("Failed to change status:", error);
@@ -319,6 +322,7 @@ export function ProductDetailPage() {
       });
       setProduct(updated);
       setEditOpen(false);
+      showSuccessToast(t("common.feedback.saveSuccess"));
     } catch (error) {
       if (!isMfaStepUpCancelled(error)) {
         logger.error("Failed to update product:", error);
@@ -366,32 +370,18 @@ export function ProductDetailPage() {
   };
 
   const handleOpenTenantAuthConfig = async (row: ProductTenantAccess) => {
-    setConfigTenantCode(row.tenant_code);
     try {
       const latest = await fetchTenantProductConfig(
         row.tenant_code,
         productCode,
       );
+      setConfigTenantCode(row.tenant_code);
       setConfigProduct(latest);
       setConfigOpen(true);
-    } catch {
-      const defaultCbpro = createDefaultCBProPolicyConfig();
-      setConfigProduct({
-        product_id: productCode,
-        name: product?.name ?? productCode,
-        cb_pro_enabled: product?.cb_pro_enabled,
-        config: mergeTenantProductConfig({
-          unit_price: "0.001",
-          currency: "CNY",
-          cb_pro_fallback: false,
-          cbpro: {
-            ...defaultCbpro,
-            mode: "disabled",
-          },
-        }),
-        granted_at: row.created_at,
-      });
-      setConfigOpen(true);
+    } catch (error) {
+      if (!isMfaStepUpCancelled(error)) {
+        logger.error("Failed to fetch tenant product config:", error);
+      }
     }
   };
 
@@ -942,6 +932,7 @@ export function ProductDetailPage() {
         open={configOpen}
         tenantCode={configTenantCode}
         product={configProduct}
+        authoritative
         onClose={() => setConfigOpen(false)}
         onUpdated={loadAuthorizedTenants}
       />

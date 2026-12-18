@@ -23,6 +23,24 @@ pub enum AnalyticsError {
     Http(#[from] reqwest::Error),
 }
 pub type Result<T> = std::result::Result<T, AnalyticsError>;
+
+impl AnalyticsError {
+    /// 从 `moka` 缓存返回的 `Arc<AnalyticsError>` 还原同类错误变体，保留超时、限流与参数校验语义。
+    #[must_use]
+    pub fn from_cached(err: &std::sync::Arc<Self>) -> Self {
+        match err.as_ref() {
+            Self::Core(CoreError::Validation(msg)) => Self::Core(CoreError::Validation(msg.clone())),
+            Self::Core(CoreError::Config(msg)) | Self::Config(msg) => Self::Config(msg.clone()),
+            Self::Core(other) => Self::Core(CoreError::Internal(other.to_string())),
+            Self::GreptimeDB(msg) => Self::GreptimeDB(msg.clone()),
+            Self::ClickHouse(msg) => Self::ClickHouse(msg.clone()),
+            Self::QueryTimeout(msg) => Self::QueryTimeout(msg.clone()),
+            Self::TooManyRequests(msg) => Self::TooManyRequests(msg.clone()),
+            Self::Http(err) if err.is_timeout() => Self::QueryTimeout(err.to_string()),
+            Self::Http(err) => Self::GreptimeDB(err.to_string()),
+        }
+    }
+}
 impl ErrorResponse for AnalyticsError {
     fn status_code(&self) -> StatusCode {
         core_error_response_match!(self, status_code, {
@@ -64,6 +82,6 @@ impl IntoResponse for AnalyticsError {
 }
 impl From<SanitizationError> for AnalyticsError {
     fn from(e: SanitizationError) -> Self {
-        Self::GreptimeDB(e.0)
+        Self::Core(CoreError::Validation(e.0))
     }
 }

@@ -1,4 +1,5 @@
 use crate::config::ServiceEndpoint;
+use crate::tarpc_client::TarpcEndpointCache;
 use mazbri_core::metrics::RpcMetricsChannel;
 use mazbri_core::{CoreError, DEFAULT_RETRY_CONFIG, IsTransient, RetryConfig};
 use mazbri_rpc::{
@@ -6,37 +7,20 @@ use mazbri_rpc::{
     FallbackResponse, FallbackSource, RpcError, SnapshotLookupRequest, SnapshotLookupResponse,
     SnapshotPayload, StoreRequest, StoreResponse,
 };
+use std::time::{Duration, Instant};
+use tracing::{debug, warn};
 
 type InstrumentedCBProClient =
     CBProServiceClient<RpcMetricsChannel<CBProServiceRequest, CBProServiceResponse>>;
-use parking_lot::Mutex as SyncMutex;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
-use tracing::{debug, info, warn};
-
-const CONNECT_FAILURE_BACKOFF: Duration = Duration::from_secs(1);
-
-/// Cached tarpc client with creation time for TTL eviction.
-struct CachedClient {
-    client: InstrumentedCBProClient,
-    created_at: Instant,
-}
 
 /// Gateway-side `CBPro` RPC client.
 ///
-/// Holds at most one live tarpc channel. On transient transport errors
-/// (`Shutdown` / `Send` / `Channel` / deadline) the cached client is dropped and
-/// the next attempt reconnects — otherwise a dead channel would stick until
-/// process restart.
+/// Backed by [`TarpcEndpointCache`] with TTL rotation, single-flight connect,
+/// 1s failure backoff, and `created_at`-guarded eviction on transient failures.
 #[derive(Clone)]
 pub struct CBProClient {
     endpoint: ServiceEndpoint,
-    client: Arc<RwLock<Option<CachedClient>>>,
-    connect_lock: Arc<tokio::sync::Mutex<()>>,
-    connect_backoff_until: Arc<SyncMutex<Option<Instant>>>,
-    tls_connector: mazbri_tls::TlsConnector,
-    client_ttl: Duration,
+    cache: TarpcEndpointCache<InstrumentedCBProClient, CBProServiceRequest, CBProServiceResponse>,
 }
 
 impl CBProClient {
@@ -51,14 +35,13 @@ impl CBProClient {
     ) -> Result<Self, CoreError> {
         let tls_connector = mazbri_tls::TlsConnector::from_cert_handle(cert_handle, tls_config)
             .map_err(|e| CoreError::Tls(e.to_string()))?;
-        Ok(Self {
-            endpoint,
-            client: Arc::new(RwLock::new(None)),
-            connect_lock: Arc::new(tokio::sync::Mutex::new(())),
-            connect_backoff_until: Arc::new(SyncMutex::new(None)),
+        let cache = TarpcEndpointCache::new(
+            "CBPro",
+            mazbri_core::ServiceName::Cbpro.as_str(),
             tls_connector,
-            client_ttl: Duration::from_secs(client_ttl_secs.max(1)),
-        })
+            Duration::from_secs(client_ttl_secs.max(1)),
+        );
+        Ok(Self { endpoint, cache })
     }
 
     #[must_use]
@@ -72,104 +55,7 @@ impl CBProClient {
         ctx
     }
 
-    async fn invalidate_client(&self) {
-        let mut guard = self.client.write().await;
-        if guard.take().is_some() {
-            debug!(
-                url = %self.endpoint.url(),
-                "Invalidated cached CBPro tarpc client"
-            );
-        }
-    }
-
-    async fn get_client(&self) -> Result<InstrumentedCBProClient, CoreError> {
-        {
-            let guard = self.client.read().await;
-            if let Some(cached) = guard.as_ref()
-                && cached.created_at.elapsed() < self.client_ttl
-            {
-                debug!(url = %self.endpoint.url(), "Using cached CBPro client");
-                return Ok(cached.client.clone());
-            }
-        }
-
-        if let Some(until) = *self.connect_backoff_until.lock()
-            && Instant::now() < until
-        {
-            return Err(CoreError::Network(
-                "CBPro client in short reconnect backoff".to_string(),
-            ));
-        }
-
-        let _connect_guard = self.connect_lock.lock().await;
-        {
-            let guard = self.client.read().await;
-            if let Some(cached) = guard.as_ref()
-                && cached.created_at.elapsed() < self.client_ttl
-            {
-                return Ok(cached.client.clone());
-            }
-        }
-        if let Some(until) = *self.connect_backoff_until.lock()
-            && Instant::now() < until
-        {
-            return Err(CoreError::Network(
-                "CBPro client in short reconnect backoff".to_string(),
-            ));
-        }
-
-        debug!(url = %self.endpoint.url(), "Creating new CBPro client (mTLS)");
-        let connect_res: Result<(mazbri_tls::ConnectTarget, InstrumentedCBProClient), CoreError> =
-            async {
-                let target = mazbri_tls::resolve_connect_target(self.endpoint.url())
-                    .await
-                    .map_err(mazbri_tls::TlsError::into_core)?;
-                let transport = mazbri_tls::tls_connect_with_server_name(
-                    target.socket_addr,
-                    self.tls_connector.clone(),
-                    target.server_name.as_deref(),
-                    tarpc::tokio_serde::formats::Bincode::default(),
-                )
-                .await
-                .map_err(|e| CoreError::Tls(e.to_string()))?;
-                let new_client: InstrumentedCBProClient = mazbri_core::metrics::spawn_rpc_client(
-                    tarpc::client::Config::default(),
-                    transport,
-                    mazbri_core::ServiceName::Gateway.as_str(),
-                    mazbri_core::ServiceName::Cbpro.as_str(),
-                );
-                Ok((target, new_client))
-            }
-            .await;
-        let (target, new_client) = match connect_res {
-            Ok(pair) => {
-                *self.connect_backoff_until.lock() = None;
-                pair
-            }
-            Err(err) => {
-                *self.connect_backoff_until.lock() = Some(Instant::now() + CONNECT_FAILURE_BACKOFF);
-                return Err(err);
-            }
-        };
-        {
-            let mut guard = self.client.write().await;
-            *guard = Some(CachedClient {
-                client: new_client.clone(),
-                created_at: Instant::now(),
-            });
-        }
-        info!(
-            url = %self.endpoint.url(),
-            server_name = ?target.server_name,
-            "CBPro tarpc client connected (mTLS)"
-        );
-        Ok(new_client)
-    }
-
-    /// Run an RPC, reconnecting on transient transport failures.
-    ///
-    /// Unlike `retry_rpc` alone, each retry after a transient error drops the
-    /// cached channel so `get_client` builds a fresh connection.
+    /// Run an RPC, reconnecting on transient transport failures using `created_at`-guarded eviction.
     async fn call_with_reconnect<T, F, Fut>(
         &self,
         config: &RetryConfig,
@@ -181,45 +67,45 @@ impl CBProClient {
     {
         let total_budget = self.endpoint.timeout().max(Duration::from_millis(50));
         let deadline = Instant::now() + total_budget;
+        let url = self.endpoint.url();
         let mut attempt: u32 = 0;
         loop {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 return Err(tarpc::client::RpcError::Shutdown);
             };
-            let client = match tokio::time::timeout(remaining, self.get_client()).await {
-                Ok(Ok(c)) => c,
-                Ok(Err(e)) => {
-                    if attempt < config.max_retries {
-                        let cap =
-                            config.initial_delay_ms * u64::from(config.multiplier).pow(attempt);
-                        let delay_ms = cap;
-                        warn!(
-                            attempt = attempt + 1,
-                            max_retries = config.max_retries,
-                            delay_ms,
-                            error = %e,
-                            "CBPro connect failed, retrying after invalidate"
-                        );
-                        self.invalidate_client().await;
-                        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                            return Err(tarpc::client::RpcError::Shutdown);
-                        };
-                        let sleep_dur = Duration::from_millis(delay_ms);
-                        if sleep_dur >= left {
-                            return Err(tarpc::client::RpcError::Shutdown);
+            let (client, created_at) =
+                match tokio::time::timeout(remaining, self.cache.get_with_created_at(url)).await {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err(e)) => {
+                        if attempt < config.max_retries {
+                            let delay_ms = config.initial_delay_ms.saturating_mul(
+                                u64::from(config.multiplier).saturating_pow(attempt),
+                            );
+                            warn!(
+                                attempt = attempt + 1,
+                                max_retries = config.max_retries,
+                                delay_ms,
+                                error = %e,
+                                "CBPro connect failed, retrying"
+                            );
+                            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                                return Err(tarpc::client::RpcError::Shutdown);
+                            };
+                            let sleep_dur = Duration::from_millis(delay_ms);
+                            if sleep_dur >= left {
+                                return Err(tarpc::client::RpcError::Shutdown);
+                            }
+                            tokio::time::sleep(sleep_dur).await;
+                            attempt += 1;
+                            continue;
                         }
-                        tokio::time::sleep(sleep_dur).await;
-                        attempt += 1;
-                        continue;
+                        return Err(tarpc::client::RpcError::Shutdown);
                     }
-                    return Err(tarpc::client::RpcError::Shutdown);
-                }
-                Err(_) => {
-                    *self.connect_backoff_until.lock() =
-                        Some(Instant::now() + CONNECT_FAILURE_BACKOFF);
-                    return Err(tarpc::client::RpcError::Shutdown);
-                }
-            };
+                    Err(_) => {
+                        self.cache.record_backoff(url);
+                        return Err(tarpc::client::RpcError::Shutdown);
+                    }
+                };
 
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 return Err(tarpc::client::RpcError::Shutdown);
@@ -227,16 +113,17 @@ impl CBProClient {
             match tokio::time::timeout(remaining, op(client)).await {
                 Ok(Ok(val)) => return Ok(val),
                 Ok(Err(e)) if e.is_transient() && attempt < config.max_retries => {
-                    let cap = config.initial_delay_ms * u64::from(config.multiplier).pow(attempt);
-                    let delay_ms = cap;
+                    let delay_ms = config
+                        .initial_delay_ms
+                        .saturating_mul(u64::from(config.multiplier).saturating_pow(attempt));
                     warn!(
                         attempt = attempt + 1,
                         max_retries = config.max_retries,
                         delay_ms,
                         error = %e,
-                        "Transient CBPro RPC error, invalidating client and retrying"
+                        "Transient CBPro RPC error, evicting matching client and retrying"
                     );
-                    self.invalidate_client().await;
+                    self.cache.evict_if_created_at(url, created_at);
                     let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                         return Err(e);
                     };
@@ -249,12 +136,12 @@ impl CBProClient {
                 }
                 Ok(Err(e)) => {
                     if e.is_transient() {
-                        self.invalidate_client().await;
+                        self.cache.evict_if_created_at(url, created_at);
                     }
                     return Err(e);
                 }
                 Err(_) => {
-                    self.invalidate_client().await;
+                    self.cache.evict_if_created_at(url, created_at);
                     return Err(tarpc::client::RpcError::Shutdown);
                 }
             }

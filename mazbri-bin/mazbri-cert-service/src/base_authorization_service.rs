@@ -9,34 +9,72 @@ use crate::config::CertConfig;
 use crate::db::CertificateRepository;
 use crate::error::{CertError, CertResult};
 
+#[derive(Clone)]
+struct ActiveAuthRuntime {
+    ca_manager: Arc<CaManager>,
+    cert_config: Arc<CertConfig>,
+    key_version: String,
+}
+
 pub struct BaseAuthorizationState {
     repo: Arc<CertificateRepository>,
-    ca_manager: RwLock<Option<Arc<CaManager>>>,
-    cert_config: RwLock<Option<Arc<CertConfig>>>,
+    default_cert_config: CertConfig,
+    runtime: RwLock<Option<ActiveAuthRuntime>>,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl BaseAuthorizationState {
     #[must_use]
     pub fn new(repo: Arc<CertificateRepository>) -> Self {
+        Self::with_config_and_lock(
+            repo,
+            CertConfig::default(),
+            Arc::new(tokio::sync::Mutex::new(())),
+        )
+    }
+
+    #[must_use]
+    pub fn with_config_and_lock(
+        repo: Arc<CertificateRepository>,
+        default_cert_config: CertConfig,
+        refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    ) -> Self {
         Self {
             repo,
-            ca_manager: RwLock::new(None),
-            cert_config: RwLock::new(None),
+            default_cert_config,
+            runtime: RwLock::new(None),
+            refresh_lock,
         }
+    }
+
+    #[must_use]
+    pub fn default_cert_config(&self) -> &CertConfig {
+        &self.default_cert_config
+    }
+
+    pub async fn active_key_version(&self) -> Option<String> {
+        self.runtime
+            .read()
+            .await
+            .as_ref()
+            .map(|rt| rt.key_version.clone())
     }
 
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn require_issuance(&self) -> CertResult<Arc<CaManager>> {
-        if crate::license_service::has_v3_state(self.repo.get_pool()).await? {
-            let decision =
-                crate::license_service::current_decision(self.repo.get_pool(), Utc::now()).await?;
+        let pool = self.repo.get_pool();
+        if crate::license_service::has_v3_state(pool).await? {
+            let decision = crate::license_service::current_decision(pool, Utc::now()).await?;
             if !decision.issuance_allowed() {
                 if decision.status == "grace" || decision.status == "expired" {
                     return Err(CertError::BaseAuthorizationExpired);
                 }
                 return Err(CertError::BaseAuthorizationNotActive);
+            }
+            if decision.key_version.as_deref() != self.active_key_version().await.as_deref() {
+                self.restore_active_package_if_needed(pool).await?;
             }
         }
         self.require_ca_manager().await
@@ -45,19 +83,25 @@ impl BaseAuthorizationState {
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-    pub async fn activate(&self, cert_config: CertConfig) -> CertResult<Arc<CaManager>> {
+    pub async fn activate(
+        &self,
+        cert_config: CertConfig,
+        key_version: String,
+    ) -> CertResult<Arc<CaManager>> {
         validate_runtime_config(&cert_config)?;
         let cert_config = Arc::new(cert_config);
         let ca_store = CaStore::new(self.repo.clone(), cert_config.clone());
         let ca_manager = Arc::new(ca_store.initialize().await?);
-        *self.cert_config.write().await = Some(cert_config);
-        *self.ca_manager.write().await = Some(ca_manager.clone());
+        *self.runtime.write().await = Some(ActiveAuthRuntime {
+            ca_manager: ca_manager.clone(),
+            cert_config,
+            key_version,
+        });
         Ok(ca_manager)
     }
 
     pub async fn deactivate(&self) {
-        *self.ca_manager.write().await = None;
-        *self.cert_config.write().await = None;
+        *self.runtime.write().await = None;
     }
 
     /// 配置中心写入的许可证闸，判定见 `management_writes_decision`。
@@ -75,10 +119,11 @@ impl BaseAuthorizationState {
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn require_ca_manager(&self) -> CertResult<Arc<CaManager>> {
-        self.ca_manager
+        self.runtime
             .read()
             .await
-            .clone()
+            .as_ref()
+            .map(|rt| rt.ca_manager.clone())
             .ok_or(CertError::BaseAuthorizationNotActive)
     }
 
@@ -86,26 +131,47 @@ impl BaseAuthorizationState {
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn require_cert_config(&self) -> CertResult<Arc<CertConfig>> {
-        self.cert_config
+        self.runtime
             .read()
             .await
-            .clone()
+            .as_ref()
+            .map(|rt| rt.cert_config.clone())
+            .ok_or(CertError::BaseAuthorizationNotActive)
+    }
+
+    /// # Errors
+    ///
+    /// 运行态尚未激活时返回 `BaseAuthorizationNotActive`。
+    pub async fn require_runtime_config(&self) -> CertResult<(Arc<CertConfig>, String)> {
+        self.runtime
+            .read()
+            .await
+            .as_ref()
+            .map(|rt| (rt.cert_config.clone(), rt.key_version.clone()))
             .ok_or(CertError::BaseAuthorizationNotActive)
     }
 
     pub async fn is_active(&self) -> bool {
-        self.ca_manager.read().await.is_some()
+        self.runtime.read().await.is_some()
     }
 
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
     pub async fn restore_active_package_if_needed(&self, pool: &PgPool) -> CertResult<bool> {
-        if self.is_active().await {
+        let Some(db_key_version) = crate::license_service::current_key_version(pool).await? else {
+            return Ok(false);
+        };
+        if self.active_key_version().await.as_deref() == Some(db_key_version.as_str()) {
             return Ok(true);
         }
-        if !crate::license_service::has_v3_state(pool).await? {
+        let _guard = self.refresh_lock.lock().await;
+        let Some(latest_db_key_version) = crate::license_service::current_key_version(pool).await?
+        else {
             return Ok(false);
+        };
+        if self.active_key_version().await.as_deref() == Some(latest_db_key_version.as_str()) {
+            return Ok(true);
         }
         crate::license_service::restore_v3(self, pool).await
     }

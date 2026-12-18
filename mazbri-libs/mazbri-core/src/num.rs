@@ -9,6 +9,18 @@ const TWO_POW_32: f64 = 4_294_967_296.0;
 const MANTISSA_BITS: u32 = 52;
 const EXP_BIAS: i32 = 1023;
 
+/// Stable FNV-1a partition hash mapping a key to `0..partitions.max(1)`.
+#[must_use]
+pub fn fnv1a_partition(key: &[u8], partitions: i32) -> i32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in key {
+        h ^= u32::from(*b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    let n = u32::try_from(partitions.max(1)).unwrap_or(1);
+    i32::try_from(h % n).unwrap_or(0)
+}
+
 /// `Duration` 的毫秒数（饱和到 `u64::MAX`）。
 #[must_use]
 pub fn millis_u64(d: Duration) -> u64 {

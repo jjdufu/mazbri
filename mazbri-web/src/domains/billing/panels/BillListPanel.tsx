@@ -63,7 +63,7 @@ import {
   formatDisplayDateYmd,
   formatMoney,
 } from "@/utils/format";
-import { getHttpErrorRawMessage } from "@/utils/http/error";
+import { HttpError, getHttpErrorRawMessage } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isBizRole } from "@/utils/ops/roles";
 import { runSerialBatchDelete } from "@/utils/batchDelete";
@@ -212,7 +212,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
       setTotal(res.pagination?.total ?? 0);
       setSelectedIds([]);
     } catch (error) {
-      if (isRequestCancelled(error)) return;
+      if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
       logger.error("Failed to load bills:", error);
     } finally {
       if (isCurrent()) setLoading(false);
@@ -353,7 +353,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
       if (!isCurrent()) return;
       setAdjustments(res.items ?? []);
     } catch (error) {
-      if (isRequestCancelled(error)) return;
+      if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
       logger.error("Failed to load bill adjustments:", error);
       setAdjustments([]);
     } finally {
@@ -378,7 +378,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
       setBillItems(detail.items ?? []);
       await loadBillAdjustments(detail.bill.id);
     } catch (error) {
-      if (isRequestCancelled(error)) return;
+      if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
       logger.error("Failed to load bill detail:", error);
       showErrorToast(t("billing.messages.loadBillDetailFailed"));
     } finally {
@@ -391,6 +391,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
     setStatusUpdating(true);
     try {
       await updateBillStatus(statusConfirm.row.id, statusConfirm.status);
+      showSuccessToast(t("common.feedback.saveSuccess"));
       const updatedId = statusConfirm.row.id;
       const updatedRow = statusConfirm.row;
       setStatusConfirm(null);
@@ -412,6 +413,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
     setDeleting(true);
     try {
       await deleteBill(deleteTarget.id);
+      showSuccessToast(t("common.feedback.deleteSuccess"));
       setDeleteTarget(null);
       void loadData();
     } catch (error) {
@@ -468,6 +470,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         amount: trimmedAmt,
         reason: adjReason.trim(),
       });
+      showSuccessToast(t("common.feedback.createSuccess"));
       setAdjOpen(false);
       await loadBillAdjustments(currentBill.id);
     } catch (error) {
@@ -484,6 +487,7 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
     setVoiding(true);
     try {
       await voidBillAdjustment(voidTarget.id);
+      showSuccessToast(t("common.feedback.revokeSuccess"));
       setVoidTarget(null);
       if (currentBill) {
         await loadBillAdjustments(currentBill.id);
@@ -614,29 +618,29 @@ export function BillListPanel({ active = true }: BillListPanelProps) {
         void loadData();
       } catch (error) {
         if (isMfaStepUpCancelled(error)) return;
-        const resp = (
-          error as {
-            response?: {
-              status?: number;
-              data?: {
+        const data =
+          error instanceof HttpError &&
+          error.data &&
+          typeof error.data === "object" &&
+          !Array.isArray(error.data)
+            ? (error.data as {
                 code?: string;
                 discrepancy_count?: number;
                 period_from?: string;
                 period_to?: string;
-              };
-            };
-          }
-        )?.response;
+              })
+            : null;
         if (
-          resp?.status === 409 &&
-          resp.data?.code === "OPEN_DISCREPANCIES_CONFIRM_REQUIRED" &&
+          error instanceof HttpError &&
+          error.code === 409 &&
+          data?.code === "OPEN_DISCREPANCIES_CONFIRM_REQUIRED" &&
           !reqPayload.force_ignore_discrepancies
         ) {
           setDiscrepancyConfirm({
             payload: reqPayload,
-            count: resp.data.discrepancy_count ?? 1,
-            periodFrom: resp.data.period_from ?? periodStart,
-            periodTo: resp.data.period_to ?? periodEnd,
+            count: data.discrepancy_count ?? 1,
+            periodFrom: data.period_from ?? periodStart,
+            periodTo: data.period_to ?? periodEnd,
           });
           return;
         }

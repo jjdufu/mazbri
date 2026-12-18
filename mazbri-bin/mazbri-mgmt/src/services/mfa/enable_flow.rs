@@ -47,21 +47,21 @@ pub async fn enable(params: EnableParams<'_>) -> axum::response::Response {
             tracing::error!("Database error during MFA enable: {}", error);
             return ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             );
         }
     };
     let Some(state) = state else {
-        return ApiResponse::err(StatusCode::NOT_FOUND, mazbri_i18n::mfa::user_not_found());
+        return ApiResponse::err(StatusCode::NOT_FOUND, crate::mfa_messages::USER_NOT_FOUND);
     };
     if state.mfa_enabled {
         return ApiResponse::err(
             StatusCode::BAD_REQUEST,
-            mazbri_i18n::mfa::already_enabled_simple(),
+            crate::mfa_messages::ALREADY_ENABLED_SIMPLE,
         );
     }
     let Some(encrypted_secret) = state.mfa_secret else {
-        return ApiResponse::err(StatusCode::BAD_REQUEST, mazbri_i18n::mfa::not_setup());
+        return ApiResponse::err(StatusCode::BAD_REQUEST, crate::mfa_messages::NOT_SETUP);
     };
     let issued_at = chrono::Utc::now().timestamp();
     let rotation = match guard_session_rotation(claims, refresh_token, jwt_secret, issued_at) {
@@ -144,7 +144,7 @@ async fn finish_enabled_session(params: FinishEnable<'_>) -> axum::response::Res
     info!("MFA enabled for user: {}", params.username);
     crate::middleware::auth::json_with_session_cookies(
         serde_json::json!({
-            "message": mazbri_i18n::mfa::enabled_success(),
+            "message": crate::mfa_messages::ENABLED_SUCCESS,
             "messageKey": "api.mfa.enabled_success",
             "token": resigned.access_token,
             "refresh_token": resigned.refresh_token,

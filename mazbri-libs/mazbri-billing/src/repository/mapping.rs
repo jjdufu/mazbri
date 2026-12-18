@@ -1,4 +1,4 @@
-use crate::service::{AccountBalance, BillInfo};
+use crate::service::AccountBalance;
 use rust_decimal::Decimal;
 use sqlx::Row;
 #[derive(Debug, Clone)]
@@ -24,15 +24,5 @@ pub fn map_account_balance_row(r: &sqlx::postgres::PgRow) -> AccountBalanceRow {
         credit_limit: r.get("credit_limit"),
         available_balance: r.get("available_balance"),
         billing_cycle: r.get("billing_cycle"),
-    }
-}
-pub fn map_bill_info(r: &sqlx::postgres::PgRow) -> BillInfo {
-    BillInfo {
-        id: r.get("id"),
-        tenant_id: r.get("tenant_id"),
-        status: r.get("status"),
-        total_amount: r.get("total_amount"),
-        created_at: r.get("created_at"),
-        paid_at: r.get("paid_at"),
     }
 }

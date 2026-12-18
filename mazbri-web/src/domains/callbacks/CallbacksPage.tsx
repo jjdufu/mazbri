@@ -44,6 +44,10 @@ import type { ListFilter } from "@/types/list-query";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { getUserFacingErrorMessage } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { isBizRole } from "@/utils/ops/roles";
 import {
@@ -132,6 +136,10 @@ export function CallbacksPage() {
     null,
   );
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const subRequest = useAbortableRequest();
+  const delRequest = useAbortableRequest();
+  const subsLoaded = loadedTabs.has("subscriptions");
+  const delsLoaded = loadedTabs.has("deliveries");
 
   useEffect(() => {
     setLoadedTabs((prev) => {
@@ -149,38 +157,54 @@ export function CallbacksPage() {
   };
 
   const loadSubscriptions = useCallback(async () => {
+    const { signal, isCurrent } = subRequest.begin();
     setSubLoading(true);
     try {
-      const res = await fetchCallbackSubscriptions({
-        q: subAppliedQ || undefined,
-        filters: encodeFilters(subFilters).filters,
-        page: subPage,
-        page_size: subPageSize,
-      });
+      const res = await fetchCallbackSubscriptions(
+        {
+          q: subAppliedQ || undefined,
+          filters: encodeFilters(subFilters).filters,
+          page: subPage,
+          page_size: subPageSize,
+        },
+        signal,
+      );
+      if (!isCurrent()) return;
       setSubscriptions(res.data ?? []);
       setSubTotal(res.total ?? 0);
       setSelectedSubIds([]);
     } catch (error) {
+      if (!isCurrent() || isRequestCancelled(error) || isMfaStepUpCancelled(error)) {
+        return;
+      }
       showErrorToast(
         getUserFacingErrorMessage(error, $t("callbacks.messages.fetchListFailed")),
       );
     } finally {
-      setSubLoading(false);
+      if (isCurrent()) setSubLoading(false);
     }
-  }, [subAppliedQ, subFilters, subPage, subPageSize]);
+  }, [subAppliedQ, subFilters, subPage, subPageSize, subRequest]);
 
   const loadDeliveries = useCallback(async () => {
+    const { signal, isCurrent } = delRequest.begin();
     setDelLoading(true);
     try {
-      const res = await fetchCallbackDeliveries({
-        q: delAppliedQ || undefined,
-        filters: encodeFilters(delFilters).filters,
-        page: delPage,
-        page_size: delPageSize,
-      });
+      const res = await fetchCallbackDeliveries(
+        {
+          q: delAppliedQ || undefined,
+          filters: encodeFilters(delFilters).filters,
+          page: delPage,
+          page_size: delPageSize,
+        },
+        signal,
+      );
+      if (!isCurrent()) return;
       setDeliveries(res.data ?? []);
       setDelTotal(res.total ?? 0);
     } catch (error) {
+      if (!isCurrent() || isRequestCancelled(error) || isMfaStepUpCancelled(error)) {
+        return;
+      }
       showErrorToast(
         getUserFacingErrorMessage(
           error,
@@ -188,9 +212,9 @@ export function CallbacksPage() {
         ),
       );
     } finally {
-      setDelLoading(false);
+      if (isCurrent()) setDelLoading(false);
     }
-  }, [delAppliedQ, delFilters, delPage, delPageSize]);
+  }, [delAppliedQ, delFilters, delPage, delPageSize, delRequest]);
 
   const handleSubSearch = useCallback(() => {
     setSubPage(1);
@@ -213,16 +237,16 @@ export function CallbacksPage() {
   }, []);
 
   useEffect(() => {
-    if (loadedTabs.has("subscriptions")) {
+    if (subsLoaded) {
       void loadSubscriptions();
     }
-  }, [loadedTabs, loadSubscriptions]);
+  }, [subsLoaded, loadSubscriptions]);
 
   useEffect(() => {
-    if (loadedTabs.has("deliveries")) {
+    if (delsLoaded) {
       void loadDeliveries();
     }
-  }, [loadedTabs, loadDeliveries]);
+  }, [delsLoaded, loadDeliveries]);
 
   const deliveryStatusLabel = useCallback(
     (status: string) => {
@@ -386,15 +410,12 @@ export function CallbacksPage() {
     await runResourceCsvImport<SubscriptionImportRow>(
       items,
       async (row) => {
-        await createCallbackSubscription(
-          {
-            tenant_code: row.tenant_code,
-            product_code: row.product_code,
-            callback_url: row.callback_url,
-            secret_key: row.secret_key,
-          },
-          { showSuccessMessage: false },
-        );
+        await createCallbackSubscription({
+          tenant_code: row.tenant_code,
+          product_code: row.product_code,
+          callback_url: row.callback_url,
+          secret_key: row.secret_key,
+        });
       },
       {
         onError: (error) => {

@@ -27,26 +27,26 @@ pub async fn ensure_mfa_can_be_disabled(
             error!("Database error during MFA disable: {error}");
             Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             ))
         })?
         .ok_or_else(|| {
             Box::new(ApiResponse::err(
                 StatusCode::NOT_FOUND,
-                mazbri_i18n::mfa::user_not_found(),
+                crate::mfa_messages::USER_NOT_FOUND,
             ))
         })?;
     if !state.mfa_enabled {
         return Err(Box::new(ApiResponse::err(
             StatusCode::BAD_REQUEST,
-            mazbri_i18n::mfa::not_enabled(),
+            crate::mfa_messages::NOT_ENABLED,
         )));
     }
     if state.mfa_required {
         crate::audit::set_failure_reason("mfa_required_by_policy");
         return Err(Box::new(ApiResponse::err(
             StatusCode::FORBIDDEN,
-            mazbri_i18n::mfa::required_cannot_disable(),
+            crate::mfa_messages::REQUIRED_CANNOT_DISABLE,
         )));
     }
     Ok(())
@@ -94,12 +94,12 @@ pub async fn disable(params: DisableParams<'_>) -> axum::response::Response {
             Err(_) => {
                 return ApiResponse::err(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    mazbri_i18n::mfa::failed_disable(),
+                    crate::mfa_messages::FAILED_DISABLE,
                 );
             }
         })
     else {
-        return ApiResponse::err(StatusCode::NOT_FOUND, mazbri_i18n::mfa::user_not_found());
+        return ApiResponse::err(StatusCode::NOT_FOUND, crate::mfa_messages::USER_NOT_FOUND);
     };
     crate::middleware::auth::invalidate_admin_subject_state(redis, user_id).await;
     let resigned = match resign_bound_session(
@@ -129,7 +129,7 @@ pub async fn disable(params: DisableParams<'_>) -> axum::response::Response {
     info!("MFA disabled for user: {}", username);
     crate::middleware::auth::json_with_session_cookies(
         serde_json::json!({
-            "message": mazbri_i18n::mfa::disabled_success(),
+            "message": crate::mfa_messages::DISABLED_SUCCESS,
             "messageKey": "api.mfa.disabled_success",
             "token": resigned.access_token,
             "refresh_token": resigned.refresh_token,
@@ -196,7 +196,7 @@ async fn issue_verified_token(
         error!("Failed to generate JWT: {}", error);
         Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::failed_generate_token(),
+            crate::mfa_messages::FAILED_GENERATE_TOKEN,
         ))
     })?;
     let refresh_token = crate::services::admin::issue_refresh_token(
@@ -212,7 +212,7 @@ async fn issue_verified_token(
         error!("Failed to generate refresh token: {}", error);
         Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::failed_generate_token(),
+            crate::mfa_messages::FAILED_GENERATE_TOKEN,
         ))
     })?;
     let expires_in =
@@ -243,7 +243,7 @@ fn factor_login_error(
             crate::response::coded_err(
                 StatusCode::BAD_REQUEST,
                 "MFA_INVALID_REQUEST",
-                mazbri_i18n::mfa::invalid_request(),
+                crate::mfa_messages::INVALID_REQUEST,
                 &serde_json::json!({}),
             )
         }
@@ -252,7 +252,7 @@ fn factor_login_error(
             crate::response::coded_err(
                 StatusCode::BAD_REQUEST,
                 "MFA_INVALID_CODE",
-                mazbri_i18n::mfa::invalid_code(),
+                crate::mfa_messages::INVALID_CODE,
                 &serde_json::json!({ "attempts_remaining": attempts_remaining }),
             )
         }
@@ -261,7 +261,7 @@ fn factor_login_error(
             crate::response::coded_err(
                 StatusCode::BAD_REQUEST,
                 "MFA_CODE_REUSED",
-                mazbri_i18n::mfa::code_reused(),
+                crate::mfa_messages::CODE_REUSED,
                 &serde_json::json!({}),
             )
         }
@@ -278,19 +278,19 @@ fn factor_login_error(
             crate::response::coded_err(
                 StatusCode::FORBIDDEN,
                 "MFA_LOCKED",
-                mazbri_i18n::mfa::locked(),
+                crate::mfa_messages::LOCKED,
                 &serde_json::json!({ "retry_after_secs": retry_after_secs }),
             )
         }
         FactorError::NotEnabled => {
-            ApiResponse::err(StatusCode::BAD_REQUEST, mazbri_i18n::mfa::not_enabled())
+            ApiResponse::err(StatusCode::BAD_REQUEST, crate::mfa_messages::NOT_ENABLED)
         }
         FactorError::Unavailable => {
             crate::audit::set_failure_reason("mfa_check_unavailable");
             crate::response::coded_err(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "MFA_CHECK_UNAVAILABLE",
-                mazbri_i18n::mfa::check_unavailable(),
+                crate::mfa_messages::CHECK_UNAVAILABLE,
                 &serde_json::json!({}),
             )
         }
@@ -310,14 +310,14 @@ async fn recheck_session_state_before_issue(
                 crate::audit::mark_security_event();
                 return Err(Box::new(ApiResponse::err(
                     StatusCode::UNAUTHORIZED,
-                    mazbri_i18n::mfa::invalid_temp_token(),
+                    crate::mfa_messages::INVALID_TEMP_TOKEN,
                 )));
             }
             Err(error) => {
                 error!("Database error rechecking account before MFA token issue: {error}");
                 return Err(Box::new(ApiResponse::err(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    mazbri_i18n::mfa::database_error(),
+                    crate::mfa_messages::DATABASE_ERROR,
                 )));
             }
         };
@@ -335,7 +335,7 @@ async fn recheck_session_state_before_issue(
         crate::audit::mark_security_event();
         return Err(Box::new(ApiResponse::err(
             StatusCode::UNAUTHORIZED,
-            mazbri_i18n::mfa::invalid_temp_token(),
+            crate::mfa_messages::INVALID_TEMP_TOKEN,
         )));
     }
     Ok(session_state)
@@ -350,27 +350,27 @@ async fn load_enabled_mfa_state(
         Ok(None) => {
             return Err(Box::new(ApiResponse::err(
                 StatusCode::NOT_FOUND,
-                mazbri_i18n::mfa::user_not_found(),
+                crate::mfa_messages::USER_NOT_FOUND,
             )));
         }
         Err(error) => {
             error!("Database error during MFA verify: {}", error);
             return Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             )));
         }
     };
     if !state.mfa_enabled {
         return Err(Box::new(ApiResponse::err(
             StatusCode::BAD_REQUEST,
-            mazbri_i18n::mfa::not_enabled(),
+            crate::mfa_messages::NOT_ENABLED,
         )));
     }
     if state.mfa_secret.is_none() {
         return Err(Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::not_setup(),
+            crate::mfa_messages::NOT_SETUP,
         )));
     }
     Ok(state)
@@ -509,7 +509,7 @@ async fn finish_verified_login(params: FinishVerifiedLoginParams<'_>) -> axum::r
                 crate::audit::set_failure_reason("mfa_verify_post_commit_failed");
                 return ApiResponse::err(
                     StatusCode::UNAUTHORIZED,
-                    mazbri_i18n::mfa::invalid_temp_token(),
+                    crate::mfa_messages::INVALID_TEMP_TOKEN,
                 );
             }
         };
@@ -562,12 +562,12 @@ pub async fn status(
             error!("Database error during MFA status: {}", error);
             return ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             );
         }
     };
     let Some(row) = row else {
-        return ApiResponse::err(StatusCode::NOT_FOUND, mazbri_i18n::mfa::user_not_found());
+        return ApiResponse::err(StatusCode::NOT_FOUND, crate::mfa_messages::USER_NOT_FOUND);
     };
     let backup_codes_remaining = row
         .mfa_backup_codes

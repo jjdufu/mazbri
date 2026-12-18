@@ -136,8 +136,7 @@ pub(super) async fn execute_live_upstream_only(
     cache_key: String,
     trace_context: &TraceContext,
 ) -> Result<FetchedResponse, ProxyError> {
-    let fallback_enabled =
-        tenant_product_detail.cb_pro_enabled && tenant_product_detail.cb_pro_fallback;
+    let fallback_enabled = false;
     let breaker_thresholds = ProductBreakerThresholds::from_detail(tenant_product_detail);
     let outcome = execute_gateway_request_with_event(
         &ctx.state.proxy_state,

@@ -90,7 +90,7 @@ export function UserDetailDrawer({
         setUser(detail);
         setDetailLoaded(true);
       } catch (error) {
-        if (isRequestCancelled(error)) return;
+        if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
         logger.error("Failed to load admin detail:", error);
       } finally {
         if (isCurrent()) setLoading(false);

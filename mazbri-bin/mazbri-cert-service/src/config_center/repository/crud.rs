@@ -13,8 +13,10 @@ impl super::super::repository::ConfigRepository {
     ) -> ConfigResult<ConfigEntry> {
         validate_toml(&req.content)?;
         let (stored_content, content_hash) = if req.is_sensitive {
-            let enc = self.encryption.lock().await;
-            let encrypted = enc.encrypt(&req.service_name, &req.content).await?;
+            let encrypted = self
+                .encryption
+                .encrypt(&req.service_name, &req.content)
+                .await?;
             (encrypted, compute_content_hash(&req.content))
         } else {
             (req.content.clone(), compute_content_hash(&req.content))
@@ -79,8 +81,7 @@ impl super::super::repository::ConfigRepository {
             return Ok(existing);
         }
         let (stored_content, content_hash) = if is_sensitive {
-            let enc = self.encryption.lock().await;
-            let encrypted = enc.encrypt(service_name, content).await?;
+            let encrypted = self.encryption.encrypt(service_name, content).await?;
             (encrypted, compute_content_hash(content))
         } else {
             (content.to_string(), compute_content_hash(content))
@@ -138,8 +139,10 @@ impl super::super::repository::ConfigRepository {
     /// 历史密文损坏、AAD 归属不匹配或格式不受支持时返回错误。
     pub async fn decrypt_history_content(&self, history: &ConfigHistory) -> ConfigResult<String> {
         if history.is_sensitive || ConfigEncryption::is_encrypted(&history.content) {
-            let enc = self.encryption.lock().await;
-            Ok(enc.decrypt(&history.service_name, &history.content).await?)
+            Ok(self
+                .encryption
+                .decrypt(&history.service_name, &history.content)
+                .await?)
         } else {
             Ok(history.content.clone())
         }
@@ -160,8 +163,9 @@ impl super::super::repository::ConfigRepository {
         validate_toml(plaintext_content)?;
         let content_hash = compute_content_hash(plaintext_content);
         let stored_content = if is_sensitive {
-            let enc = self.encryption.lock().await;
-            enc.encrypt(service_name, plaintext_content).await?
+            self.encryption
+                .encrypt(service_name, plaintext_content)
+                .await?
         } else {
             plaintext_content.to_string()
         };
@@ -235,8 +239,10 @@ impl super::super::repository::ConfigRepository {
             service_name: service_name.to_string(),
         })?;
         if decrypt && entry.is_sensitive {
-            let enc = self.encryption.lock().await;
-            entry.content = enc.decrypt(&entry.service_name, &entry.content).await?;
+            entry.content = self
+                .encryption
+                .decrypt(&entry.service_name, &entry.content)
+                .await?;
         }
         Ok(entry)
     }
@@ -257,10 +263,14 @@ impl super::super::repository::ConfigRepository {
         .fetch_all(&*self.db)
         .await?;
         if entries.iter().any(|e| e.is_sensitive) {
-            let enc = self.encryption.lock().await;
+            let key = self.encryption.current_key().await?;
             for entry in &mut entries {
                 if entry.is_sensitive {
-                    entry.content = enc.decrypt(&entry.service_name, &entry.content).await?;
+                    entry.content = ConfigEncryption::decrypt_with_key(
+                        &key,
+                        &entry.service_name,
+                        &entry.content,
+                    )?;
                 }
             }
         }

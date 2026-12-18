@@ -26,10 +26,10 @@ pub use reconcile::{
 pub use repository::queries::deterministic_recorded_at;
 pub use repository::{AccountBalanceRow, BillingRepository, PgBillingRepository};
 pub use service::{
-    AccountBalance, BillInfo, BillingMiddlewareState, BillingService, BillingServiceConfig,
-    ServedBy, UsageOutboxEvent,
+    AccountBalance, BillingMiddlewareState, BillingService, BillingServiceConfig, ServedBy,
+    UsageOutboxEvent,
 };
-pub use types::{AdjustmentDirection, QueueConfig};
+pub use types::QueueConfig;
 pub use usage_events::{
     UsageEventConsumer, UsageEventProducer, UsageEventProducerHandles, UsageEventsConfig,
 };

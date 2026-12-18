@@ -1,35 +1,26 @@
 use crate::config::ServiceEndpoint;
+use crate::tarpc_client::TarpcEndpointCache;
 use mazbri_core::metrics::RpcMetricsChannel;
 use mazbri_core::{CoreError, IsTransient};
 use mazbri_rpc::{
     CBProExtServiceClient, CBProExtServiceRequest, CBProExtServiceResponse, ObservationRequest,
     ObservationResponse, RpcError, RuntimeDecisionRequest, RuntimeDecisionResponse,
 };
+use std::time::{Duration, Instant};
+use tracing::warn;
 
 type InstrumentedCBProExtClient =
     CBProExtServiceClient<RpcMetricsChannel<CBProExtServiceRequest, CBProExtServiceResponse>>;
-use parking_lot::Mutex as SyncMutex;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
-use tracing::{debug, info, warn};
 
-const CONNECT_FAILURE_BACKOFF: Duration = Duration::from_secs(1);
-
-struct CachedClient {
-    client: InstrumentedCBProExtClient,
-    created_at: Instant,
-}
-
-/// Gateway-side CBPro-Ext RPC client with TTL + reconnect-on-transient-failure.
+/// Gateway-side CBPro-Ext RPC client backed by [`TarpcEndpointCache`].
 #[derive(Clone)]
 pub struct CBProExtClient {
     endpoint: ServiceEndpoint,
-    client: Arc<RwLock<Option<CachedClient>>>,
-    connect_lock: Arc<tokio::sync::Mutex<()>>,
-    connect_backoff_until: Arc<SyncMutex<Option<Instant>>>,
-    tls_connector: mazbri_tls::TlsConnector,
-    client_ttl: Duration,
+    cache: TarpcEndpointCache<
+        InstrumentedCBProExtClient,
+        CBProExtServiceRequest,
+        CBProExtServiceResponse,
+    >,
 }
 
 impl CBProExtClient {
@@ -44,114 +35,19 @@ impl CBProExtClient {
     ) -> Result<Self, CoreError> {
         let tls_connector = mazbri_tls::TlsConnector::from_cert_handle(cert_handle, tls_config)
             .map_err(|error| CoreError::Tls(error.to_string()))?;
-        Ok(Self {
-            endpoint,
-            client: Arc::new(RwLock::new(None)),
-            connect_lock: Arc::new(tokio::sync::Mutex::new(())),
-            connect_backoff_until: Arc::new(SyncMutex::new(None)),
+        let cache = TarpcEndpointCache::new(
+            "CBPro-Ext",
+            mazbri_core::ServiceName::CbproExt.as_str(),
             tls_connector,
-            client_ttl: Duration::from_secs(client_ttl_secs.max(1)),
-        })
+            Duration::from_secs(client_ttl_secs.max(1)),
+        );
+        Ok(Self { endpoint, cache })
     }
 
     fn rpc_context(&self) -> tarpc::context::Context {
         let mut ctx = tarpc::context::current();
         ctx.deadline = Instant::now() + self.endpoint.timeout().max(Duration::from_millis(50));
         ctx
-    }
-
-    async fn invalidate_client(&self) {
-        let mut guard = self.client.write().await;
-        if guard.take().is_some() {
-            debug!(
-                url = %self.endpoint.url(),
-                "Invalidated cached CBPro-Ext tarpc client"
-            );
-        }
-    }
-
-    async fn get_client(&self) -> Result<InstrumentedCBProExtClient, CoreError> {
-        {
-            let guard = self.client.read().await;
-            if let Some(cached) = guard.as_ref()
-                && cached.created_at.elapsed() < self.client_ttl
-            {
-                debug!(url = %self.endpoint.url(), "Using cached CBPro-Ext client");
-                return Ok(cached.client.clone());
-            }
-        }
-        if let Some(until) = *self.connect_backoff_until.lock()
-            && Instant::now() < until
-        {
-            return Err(CoreError::Network(
-                "CBPro-Ext client in short reconnect backoff".to_string(),
-            ));
-        }
-        let _connect_guard = self.connect_lock.lock().await;
-        {
-            let guard = self.client.read().await;
-            if let Some(cached) = guard.as_ref()
-                && cached.created_at.elapsed() < self.client_ttl
-            {
-                return Ok(cached.client.clone());
-            }
-        }
-        if let Some(until) = *self.connect_backoff_until.lock()
-            && Instant::now() < until
-        {
-            return Err(CoreError::Network(
-                "CBPro-Ext client in short reconnect backoff".to_string(),
-            ));
-        }
-
-        debug!(url = %self.endpoint.url(), "Creating new CBPro-Ext client (mTLS)");
-        let connect_res: Result<
-            (mazbri_tls::ConnectTarget, InstrumentedCBProExtClient),
-            CoreError,
-        > = async {
-            let target = mazbri_tls::resolve_connect_target(self.endpoint.url())
-                .await
-                .map_err(mazbri_tls::TlsError::into_core)?;
-            let transport = mazbri_tls::tls_connect_with_server_name(
-                target.socket_addr,
-                self.tls_connector.clone(),
-                target.server_name.as_deref(),
-                tarpc::tokio_serde::formats::Bincode::default(),
-            )
-            .await
-            .map_err(|error| CoreError::Tls(error.to_string()))?;
-            let new_client: InstrumentedCBProExtClient = mazbri_core::metrics::spawn_rpc_client(
-                tarpc::client::Config::default(),
-                transport,
-                mazbri_core::ServiceName::Gateway.as_str(),
-                mazbri_core::ServiceName::CbproExt.as_str(),
-            );
-            Ok((target, new_client))
-        }
-        .await;
-        let (target, new_client) = match connect_res {
-            Ok(pair) => {
-                *self.connect_backoff_until.lock() = None;
-                pair
-            }
-            Err(err) => {
-                *self.connect_backoff_until.lock() = Some(Instant::now() + CONNECT_FAILURE_BACKOFF);
-                return Err(err);
-            }
-        };
-        {
-            let mut guard = self.client.write().await;
-            *guard = Some(CachedClient {
-                client: new_client.clone(),
-                created_at: Instant::now(),
-            });
-        }
-        info!(
-            url = %self.endpoint.url(),
-            server_name = ?target.server_name,
-            "CBPro-Ext tarpc client connected (mTLS)"
-        );
-        Ok(new_client)
     }
 
     /// One reconnect attempt after transient RPC / timeout errors within a single timeout budget.
@@ -167,19 +63,29 @@ impl CBProExtClient {
             .endpoint
             .timeout()
             .max(std::time::Duration::from_millis(1));
+        let url = self.endpoint.url();
+        let active_created_at = parking_lot::Mutex::new(None::<Instant>);
         let fut = async {
-            let client = self.get_client().await?;
+            let (client, created_at) = self.cache.get_with_created_at(url).await?;
+            *active_created_at.lock() = Some(created_at);
             let op_clone = op.clone();
             match op_clone(client).await {
                 Ok(v) => Ok(Ok(v)),
                 Err(e) if e.is_transient() => {
                     warn!(
                         error = %e,
-                        "Transient CBPro-Ext RPC error, invalidating client and retrying once"
+                        "Transient CBPro-Ext RPC error, evicting matching client and retrying once"
                     );
-                    self.invalidate_client().await;
-                    let client = self.get_client().await?;
-                    Ok(op(client).await)
+                    self.cache.evict_if_created_at(url, created_at);
+                    let (client, next_created_at) = self.cache.get_with_created_at(url).await?;
+                    *active_created_at.lock() = Some(next_created_at);
+                    let res = op(client).await;
+                    if let Err(ref retry_err) = res
+                        && retry_err.is_transient()
+                    {
+                        self.cache.evict_if_created_at(url, next_created_at);
+                    }
+                    Ok(res)
                 }
                 Err(e) => Ok(Err(e)),
             }
@@ -187,8 +93,10 @@ impl CBProExtClient {
         if let Ok(res) = tokio::time::timeout(total_timeout, fut).await {
             res
         } else {
-            *self.connect_backoff_until.lock() = Some(Instant::now() + CONNECT_FAILURE_BACKOFF);
-            self.invalidate_client().await;
+            self.cache.record_backoff(url);
+            if let Some(created_at) = *active_created_at.lock() {
+                self.cache.evict_if_created_at(url, created_at);
+            }
             Err(CoreError::Network(format!(
                 "cbpro-ext timeout after {} ms",
                 total_timeout.as_millis()

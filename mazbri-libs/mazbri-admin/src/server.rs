@@ -33,35 +33,40 @@ impl AdminServer {
             .route("/routes/status", get(handlers::routes_status_handler))
             .with_state(Arc::clone(&self.state))
     }
-    pub fn spawn(self) -> JoinHandle<Result<(), anyhow::Error>> {
+    /// 同步完成 TCP 监听绑定后在后台启动管理 HTTP 服务；端口冲突或绑定失败立即返回错误。
+    ///
+    /// # Errors
+    ///
+    /// TCP 端口绑定失败时返回错误。
+    pub fn spawn(self) -> anyhow::Result<JoinHandle<Result<(), anyhow::Error>>> {
         let addr = self.addr;
         let router = self.build_router();
         let service_name = self.state.service_name.clone();
         tracing::info!(
-            service = % service_name, addr = % addr, "Admin HTTP server starting"
+            service = %service_name, addr = %addr, "Admin HTTP server starting"
         );
-        tokio::spawn(async move {
-            let listener = match tokio::net::TcpListener::bind(addr).await {
-                Ok(l) => l,
-                Err(e) => {
+        let listener =
+            mazbri_core::net::bind_tcp_listener(addr, mazbri_core::net::MIN_TCP_LISTEN_BACKLOG)
+                .map_err(|e| {
                     tracing::error!(
-                        service = % service_name, error = % e,
+                        service = %service_name, addr = %addr, error = %e,
                         "Failed to bind admin server"
                     );
-                    return Err(e.into());
-                }
-            };
-            tracing::info!(
-                service = % service_name, addr = % addr, "Admin HTTP server listening"
-            );
+                    anyhow::anyhow!("Failed to bind admin server on {addr}: {e}")
+                })?;
+        let bound_addr = listener.local_addr().unwrap_or(addr);
+        tracing::info!(
+            service = %service_name, addr = %bound_addr, "Admin HTTP server listening"
+        );
+        Ok(tokio::spawn(async move {
             if let Err(e) = axum::serve(listener, router).await {
                 tracing::error!(
-                    service = % service_name, error = % e, "Admin server error"
+                    service = %service_name, error = %e, "Admin server error"
                 );
                 return Err(e.into());
             }
             Ok(())
-        })
+        }))
     }
 }
 

@@ -34,14 +34,14 @@ pub(super) async fn get_mfa_service(
             error!("MFA encryption key not configured in database");
             Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::server_not_configured(),
+                crate::mfa_messages::SERVER_NOT_CONFIGURED,
             )))
         }
         Err(error) => {
             error!("Failed to create MFA service: {:?}", error);
             Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::internal_error(),
+                crate::mfa_messages::INTERNAL_ERROR,
             )))
         }
     }
@@ -49,7 +49,7 @@ pub(super) async fn get_mfa_service(
 pub(super) fn hash_backup_codes(
     mfa_service: &MfaService,
     backup_codes: &[String],
-    error_message: String,
+    error_message: &'static str,
 ) -> Result<Vec<String>, Box<axum::response::Response>> {
     let mut hashed_codes = Vec::with_capacity(backup_codes.len());
     for code in backup_codes {
@@ -79,12 +79,12 @@ pub(super) fn prepare_setup_artifacts(
             error!("Failed to encrypt MFA secret: {}", error);
             return Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::failed_setup(),
+                crate::mfa_messages::FAILED_SETUP,
             )));
         }
     };
     let hashed_codes =
-        hash_backup_codes(mfa_service, &backup_codes, mazbri_i18n::mfa::failed_setup())?;
+        hash_backup_codes(mfa_service, &backup_codes, crate::mfa_messages::FAILED_SETUP)?;
     let qr_code_url =
         mfa_service.generate_qr_code_url_with_issuer(&secret, username, issuer_override);
     Ok(SetupArtifacts {
@@ -99,11 +99,10 @@ pub(super) fn prepare_setup_artifacts(
 pub(super) async fn hash_backup_codes_async(
     mfa_service: &Arc<MfaService>,
     backup_codes: &[String],
-    error_message: String,
+    error_message: &'static str,
 ) -> Result<Vec<String>, Box<axum::response::Response>> {
     let svc = Arc::clone(mfa_service);
     let codes = backup_codes.to_vec();
-    let msg_for_join = error_message.clone();
     mazbri_core::panic_policy::spawn_blocking_recoverable(move || {
         hash_backup_codes(&svc, &codes, error_message)
     })
@@ -112,14 +111,14 @@ pub(super) async fn hash_backup_codes_async(
         error!("Backup code hash join error: {error}");
         Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            msg_for_join.clone(),
+            error_message,
         ))
     })?
     .map_err(|error| {
         error!("Backup code hash panicked: {error}");
         Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            msg_for_join,
+            error_message,
         ))
     })?
 }
@@ -139,14 +138,14 @@ pub(super) async fn prepare_setup_artifacts_async(
         error!("MFA setup artifact join error: {error}");
         Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::failed_setup(),
+            crate::mfa_messages::FAILED_SETUP,
         ))
     })?
     .map_err(|error| {
         error!("MFA setup artifact panicked: {error}");
         Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::failed_setup(),
+            crate::mfa_messages::FAILED_SETUP,
         ))
     })?
 }
@@ -166,7 +165,7 @@ pub(super) async fn store_setup_artifacts(
         error!("Failed to store MFA secret: {}", error);
         return Err(Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::failed_store(),
+            crate::mfa_messages::FAILED_STORE,
         )));
     }
     Ok(())
@@ -314,7 +313,7 @@ pub(super) fn resign_bound_session(
         error!("failed to resign access token: {error}");
         Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::failed_generate_token(),
+            crate::mfa_messages::FAILED_GENERATE_TOKEN,
         ))
     })?;
     let refresh = crate::services::admin::issue_refresh_token(
@@ -330,7 +329,7 @@ pub(super) fn resign_bound_session(
         error!("failed to resign refresh token: {error}");
         Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::failed_generate_token(),
+            crate::mfa_messages::FAILED_GENERATE_TOKEN,
         ))
     })?;
     let refresh_max_age = u64::try_from(sxp.saturating_sub(issued_at).max(1)).unwrap_or(1);
@@ -365,7 +364,7 @@ pub(super) fn verify_totp_for_enable(
             error!("Failed to decrypt MFA secret: {}", error);
             return Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::failed_verify(),
+                crate::mfa_messages::FAILED_VERIFY,
             )));
         }
     };
@@ -374,7 +373,7 @@ pub(super) fn verify_totp_for_enable(
         crate::audit::set_failure_reason("mfa_invalid_code");
         return Err(Box::new(ApiResponse::err(
             StatusCode::BAD_REQUEST,
-            mazbri_i18n::mfa::invalid_totp(),
+            crate::mfa_messages::INVALID_TOTP,
         )));
     };
     Ok(step_at)
@@ -385,7 +384,7 @@ pub(super) fn reused_enable_response() -> axum::response::Response {
     crate::response::coded_err(
         StatusCode::BAD_REQUEST,
         "MFA_CODE_REUSED",
-        mazbri_i18n::mfa::code_reused(),
+        crate::mfa_messages::CODE_REUSED,
         &serde_json::json!({}),
     )
 }
@@ -407,7 +406,7 @@ pub(super) async fn commit_voluntary_enable(
             error!("Failed to enable MFA: {}", error);
             Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::failed_enable(),
+                crate::mfa_messages::FAILED_ENABLE,
             )))
         }
     }
@@ -436,7 +435,7 @@ fn stage_status_message(rejection: TokenRejection) -> String {
     if rejection == TokenRejection::CheckUnavailable {
         rejection.message().to_string()
     } else {
-        mazbri_i18n::mfa::invalid_temp_token()
+        crate::mfa_messages::INVALID_TEMP_TOKEN.to_string()
     }
 }
 
@@ -523,7 +522,7 @@ pub(crate) async fn write_required_setup(
             );
             return Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::failed_store(),
+                crate::mfa_messages::FAILED_STORE,
             )));
         }
     };
@@ -538,11 +537,11 @@ pub(crate) async fn write_required_setup(
             consumed.retain();
             Err(Box::new(ApiResponse::err(
                 StatusCode::UNAUTHORIZED,
-                mazbri_i18n::mfa::invalid_temp_token(),
+                crate::mfa_messages::INVALID_TEMP_TOKEN,
             )))
         }
         Err(error) => {
-            Err(fail_required_write(consumed, error, redis, mazbri_i18n::mfa::failed_store()).await)
+            Err(fail_required_write(consumed, error, redis, crate::mfa_messages::FAILED_STORE).await)
         }
     }
 }
@@ -571,7 +570,7 @@ pub(crate) async fn write_required_enable(
             );
             return Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::failed_enable(),
+                crate::mfa_messages::FAILED_ENABLE,
             )));
         }
     };
@@ -589,12 +588,12 @@ pub(crate) async fn write_required_enable(
             consumed.retain();
             Err(Box::new(ApiResponse::err(
                 StatusCode::UNAUTHORIZED,
-                mazbri_i18n::mfa::invalid_temp_token(),
+                crate::mfa_messages::INVALID_TEMP_TOKEN,
             )))
         }
         Err(error) => {
             Err(
-                fail_required_write(consumed, error, redis, mazbri_i18n::mfa::failed_enable())
+                fail_required_write(consumed, error, redis, crate::mfa_messages::FAILED_ENABLE)
                     .await,
             )
         }
@@ -605,7 +604,7 @@ async fn fail_required_write(
     consumed: admin_token::ConsumedTemporaryToken,
     error: sqlx::Error,
     redis: &RedisClient,
-    uncommitted_message: String,
+    uncommitted_message: &'static str,
 ) -> Box<Response> {
     let failure = admin_token::classify_acquired_execute_error(error);
     let rollback = matches!(failure, admin_token::StageWriteFailure::Uncommitted(_));
@@ -620,7 +619,7 @@ async fn fail_required_write(
         error!("Indeterminate required MFA write: {}", failure.error());
         Box::new(ApiResponse::err(
             StatusCode::UNAUTHORIZED,
-            mazbri_i18n::mfa::invalid_temp_token(),
+            crate::mfa_messages::INVALID_TEMP_TOKEN,
         ))
     }
 }

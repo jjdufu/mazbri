@@ -153,7 +153,7 @@ pub fn start_simple_admin_server(
         })
         .build()?;
     let state = server.state();
-    let _handle = server.spawn();
+    let _handle = server.spawn()?;
     tracing::info!("Admin server started on port {}", admin_config.port);
     if let Err(e) = register_health_metrics() {
         tracing::debug!(

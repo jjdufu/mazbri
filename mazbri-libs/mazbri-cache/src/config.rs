@@ -28,35 +28,27 @@ impl CacheConfig {
         if let Some(&ttl) = self.api_ttl.get(endpoint) {
             return std::time::Duration::from_secs(ttl);
         }
-        for (pattern, ttl) in &self.api_ttl {
-            if pattern.ends_with('*') {
-                let prefix = &pattern[..pattern.len() - 1];
-                if endpoint.starts_with(prefix) {
-                    return std::time::Duration::from_secs(*ttl);
+        let mut best: Option<(&str, usize, u64)> = None;
+        for (pattern, &ttl) in &self.api_ttl {
+            if let Some(prefix) = pattern.strip_suffix('*')
+                && endpoint.starts_with(prefix)
+            {
+                let pref_len = prefix.len();
+                let replace = match best {
+                    None => true,
+                    Some((best_pat, best_len, _)) => {
+                        pref_len > best_len
+                            || (pref_len == best_len && pattern.as_str() < best_pat)
+                    }
+                };
+                if replace {
+                    best = Some((pattern.as_str(), pref_len, ttl));
                 }
             }
         }
+        if let Some((_, _, ttl)) = best {
+            return std::time::Duration::from_secs(ttl);
+        }
         std::time::Duration::from_secs(self.default_ttl)
-    }
-    /// Returns `true` when `endpoint` matches an explicit non-wildcard path rule in `api_ttl`
-    /// (excluding catch-all `"*"` or `"/*"` rules and zero-TTL entries).
-    #[must_use]
-    pub fn has_explicit_api_ttl(&self, endpoint: &str) -> bool {
-        if self.api_ttl.get(endpoint).is_some_and(|ttl| *ttl > 0) {
-            return true;
-        }
-        for (pattern, ttl) in &self.api_ttl {
-            if *ttl == 0 {
-                continue;
-            }
-            if let Some(prefix) = pattern.strip_suffix('*')
-                && !prefix.is_empty()
-                && prefix != "/"
-                && endpoint.starts_with(prefix)
-            {
-                return true;
-            }
-        }
-        false
     }
 }

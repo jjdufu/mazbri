@@ -24,14 +24,14 @@ pub async fn regenerate_backup_codes(
         Ok(_) => {
             return crate::response::ApiResponse::err(
                 axum::http::StatusCode::NOT_FOUND,
-                mazbri_i18n::mfa::user_not_found(),
+                crate::mfa_messages::USER_NOT_FOUND,
             );
         }
         Err(error) => {
             tracing::error!("failed to read MFA state before regenerating codes: {error}");
             return crate::response::ApiResponse::err(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             );
         }
     }

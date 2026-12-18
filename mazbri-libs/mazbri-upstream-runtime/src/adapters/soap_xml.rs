@@ -211,6 +211,7 @@ struct XmlElem {
 
 enum XmlNode {
     Text(String),
+    CData(String),
     Elem(XmlElem),
 }
 
@@ -224,7 +225,9 @@ fn xml_body_to_json(
     let Some(root) = find_named(&roots, &response_tag)
         .or_else(|| find_named(&roots, "Body").and_then(|body| first_element(&body)))
     else {
-        return Ok(serde_json::Value::Object(serde_json::Map::new()));
+        return Err(ExecuteError::AdapterFailed(format!(
+            "SOAP XML response missing <{response_tag}> and <Body> payload"
+        )));
     };
     Ok(element_to_value(&root, field_map))
 }
@@ -262,6 +265,7 @@ fn clone_elem(elem: &XmlElem) -> XmlElem {
 fn clone_node(node: &XmlNode) -> XmlNode {
     match node {
         XmlNode::Text(text) => XmlNode::Text(text.clone()),
+        XmlNode::CData(text) => XmlNode::CData(text.clone()),
         XmlNode::Elem(elem) => XmlNode::Elem(clone_elem(elem)),
     }
 }
@@ -269,7 +273,7 @@ fn clone_node(node: &XmlNode) -> XmlNode {
 fn first_element(elem: &XmlElem) -> Option<XmlElem> {
     elem.children.iter().find_map(|node| match node {
         XmlNode::Elem(inner) => Some(clone_elem(inner)),
-        XmlNode::Text(_) => None,
+        XmlNode::Text(_) | XmlNode::CData(_) => None,
     })
 }
 
@@ -282,7 +286,7 @@ fn element_to_value(
         .iter()
         .filter_map(|node| match node {
             XmlNode::Elem(inner) => Some(inner),
-            XmlNode::Text(_) => None,
+            XmlNode::Text(_) | XmlNode::CData(_) => None,
         })
         .collect();
     if elements.is_empty() {
@@ -329,11 +333,13 @@ fn tenant_name(tag: &str, field_map: &std::collections::HashMap<String, String>)
 fn text_content(elem: &XmlElem) -> String {
     let mut out = String::new();
     for child in &elem.children {
-        if let XmlNode::Text(text) = child {
-            out.push_str(text);
+        match child {
+            XmlNode::Text(text) => out.push_str(&unescape_xml(text)),
+            XmlNode::CData(text) => out.push_str(text),
+            XmlNode::Elem(_) => {}
         }
     }
-    unescape_xml(out.trim())
+    out.trim().to_string()
 }
 
 fn scalar_text(text: &str) -> serde_json::Value {
@@ -379,88 +385,124 @@ fn parse_fragment(input: &str) -> Result<Vec<XmlElem>, ExecuteError> {
     let mut rest = input;
     let mut out = Vec::new();
     loop {
-        rest = skip_noise(rest);
+        rest = skip_noise(rest)?;
         if rest.is_empty() {
             break;
         }
-        let Some((elem, next)) = parse_element(rest, 0)? else {
-            break;
-        };
+        let (elem, next) = parse_element(rest, 0)?;
         out.push(elem);
         rest = next;
+    }
+    if out.is_empty() {
+        return Err(ExecuteError::AdapterFailed(
+            "SOAP XML response contains no XML elements".into(),
+        ));
     }
     Ok(out)
 }
 
-fn parse_element(input: &str, depth: usize) -> Result<Option<(XmlElem, &str)>, ExecuteError> {
+fn parse_closing_tag<'a>(after_slash: &'a str, expected: &str) -> Result<&'a str, ExecuteError> {
+    let Some((end_name, after_end)) = read_name(after_slash) else {
+        return Err(ExecuteError::AdapterFailed(format!(
+            "SOAP XML response has invalid closing tag for <{expected}>"
+        )));
+    };
+    let end_local = local_name(end_name);
+    if end_local != expected {
+        return Err(ExecuteError::AdapterFailed(format!(
+            "SOAP XML mismatched closing tag: expected </{expected}>, got </{end_local}>"
+        )));
+    }
+    let Some(after_end) = skip_ascii_ws(after_end).strip_prefix('>') else {
+        return Err(ExecuteError::AdapterFailed(format!(
+            "SOAP XML response has unterminated closing tag </{expected}>"
+        )));
+    };
+    Ok(after_end)
+}
+
+fn parse_element(input: &str, depth: usize) -> Result<(XmlElem, &str), ExecuteError> {
     if depth >= MAX_XML_DEPTH {
         return Err(ExecuteError::AdapterFailed(format!(
             "SOAP XML response exceeded maximum nesting depth ({MAX_XML_DEPTH})"
         )));
     }
     let Some(rest) = input.strip_prefix('<') else {
-        return Ok(None);
+        return Err(ExecuteError::AdapterFailed(
+            "SOAP XML response contains unexpected non-XML text".into(),
+        ));
     };
     if rest.starts_with('/') || rest.starts_with('!') || rest.starts_with('?') {
-        return Ok(None);
+        return Err(ExecuteError::AdapterFailed(
+            "SOAP XML response contains unexpected tag syntax".into(),
+        ));
     }
     let Some((raw_name, after_name)) = read_name(rest) else {
-        return Ok(None);
+        return Err(ExecuteError::AdapterFailed(
+            "SOAP XML response missing element name".into(),
+        ));
     };
     let name = local_name(raw_name).to_string();
     let Some(after_attrs) = skip_to_tag_end(after_name) else {
-        return Ok(None);
+        return Err(ExecuteError::AdapterFailed(format!(
+            "SOAP XML response has unterminated start tag <{name}>"
+        )));
     };
     if let Some(rest) = after_attrs.strip_prefix("/>") {
-        return Ok(Some((
+        return Ok((
             XmlElem {
                 name,
                 children: Vec::new(),
             },
             rest,
-        )));
+        ));
     }
     let Some(mut rest) = after_attrs.strip_prefix('>') else {
-        return Ok(None);
+        return Err(ExecuteError::AdapterFailed(format!(
+            "SOAP XML response missing '>' for tag <{name}>"
+        )));
     };
     let mut children = Vec::new();
     loop {
         if rest.is_empty() {
-            return Ok(None);
+            return Err(ExecuteError::AdapterFailed(format!(
+                "SOAP XML response truncated before closing </{name}>"
+            )));
         }
-        if rest.starts_with("</") {
-            let Some(after) = rest.strip_prefix("</") else {
-                return Ok(None);
+        if let Some(after) = rest.strip_prefix("</") {
+            let after_end = parse_closing_tag(after, &name)?;
+            return Ok((XmlElem { name, children }, after_end));
+        }
+        if let Some(after_cdata) = rest.strip_prefix("<![CDATA[") {
+            let Some(end) = after_cdata.find("]]>") else {
+                return Err(ExecuteError::AdapterFailed(
+                    "SOAP XML response has unterminated CDATA section".into(),
+                ));
             };
-            let Some((end_name, after_end)) = read_name(after) else {
-                return Ok(None);
-            };
-            if local_name(end_name) != name {
-                return Ok(None);
-            }
-            let Some(after_end) = skip_ascii_ws(after_end).strip_prefix('>') else {
-                return Ok(None);
-            };
-            return Ok(Some((XmlElem { name, children }, after_end)));
+            children.push(XmlNode::CData(after_cdata[..end].to_string()));
+            rest = &after_cdata[end + 3..];
+            continue;
         }
         if rest.starts_with("<!--") {
             let Some(next) = skip_comment(rest) else {
-                return Ok(None);
+                return Err(ExecuteError::AdapterFailed(
+                    "SOAP XML response has unterminated comment".into(),
+                ));
             };
             rest = next;
             continue;
         }
         if rest.starts_with("<?") {
             let Some(next) = skip_until(rest, "?>") else {
-                return Ok(None);
+                return Err(ExecuteError::AdapterFailed(
+                    "SOAP XML response has unterminated processing instruction".into(),
+                ));
             };
             rest = next;
             continue;
         }
         if rest.starts_with('<') {
-            let Some((child, next)) = parse_element(rest, depth + 1)? else {
-                return Ok(None);
-            };
+            let (child, next) = parse_element(rest, depth + 1)?;
             children.push(XmlNode::Elem(child));
             rest = next;
             continue;
@@ -508,24 +550,28 @@ fn skip_to_tag_end(input: &str) -> Option<&str> {
     None
 }
 
-fn skip_noise(input: &str) -> &str {
+fn skip_noise(input: &str) -> Result<&str, ExecuteError> {
     let mut rest = skip_ascii_ws(input);
     loop {
         if rest.starts_with("<!--") {
             let Some(next) = skip_comment(rest) else {
-                return rest;
+                return Err(ExecuteError::AdapterFailed(
+                    "SOAP XML response has unterminated comment".into(),
+                ));
             };
             rest = skip_ascii_ws(next);
             continue;
         }
         if rest.starts_with("<?") {
             let Some(next) = skip_until(rest, "?>") else {
-                return rest;
+                return Err(ExecuteError::AdapterFailed(
+                    "SOAP XML response has unterminated processing instruction".into(),
+                ));
             };
             rest = skip_ascii_ws(next);
             continue;
         }
-        return rest;
+        return Ok(rest);
     }
 }
 
@@ -629,5 +675,31 @@ mod tests {
         let err = xml_body_to_json(&xml, "DeepOp", &empty_map())
             .expect_err("deeply nested XML must fail with AdapterFailed");
         assert!(matches!(err, crate::types::ExecuteError::AdapterFailed(_)));
+    }
+
+    #[test]
+    fn xml_parser_supports_cdata_and_preserves_literal_entities() {
+        let xml = r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><GetNoteResponse><content><![CDATA[a < b &amp; "c"]]></content><escaped>a &lt; b &amp; c</escaped></GetNoteResponse></soap:Body></soap:Envelope>"#;
+        let value = xml_body_to_json(xml, "GetNote", &empty_map()).expect("parse cdata soap xml");
+        assert_eq!(value["content"], r#"a < b &amp; "c""#);
+        assert_eq!(value["escaped"], "a < b & c");
+    }
+
+    #[test]
+    fn xml_parser_rejects_malformed_truncated_and_missing_body() {
+        for bad in [
+            "plain text prefix <soap:Body><OpResponse><x>1</x></OpResponse></soap:Body>",
+            "<soap:Body><OpResponse><x>1</x>",
+            "<soap:Body><OpResponse><x>1</y></OpResponse></soap:Body>",
+            "<soap:Envelope><soap:Header><id>1</id></soap:Header></soap:Envelope>",
+            "<soap:Body><OpResponse><x><![CDATA[unterminated</x></OpResponse></soap:Body>",
+        ] {
+            let err = xml_body_to_json(bad, "Op", &empty_map())
+                .expect_err("malformed SOAP XML must return AdapterFailed");
+            assert!(
+                matches!(err, crate::types::ExecuteError::AdapterFailed(_)),
+                "unexpected error for input {bad}: {err:?}"
+            );
+        }
     }
 }

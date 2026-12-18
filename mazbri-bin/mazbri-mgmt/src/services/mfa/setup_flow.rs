@@ -100,17 +100,17 @@ pub async fn setup(params: SetupParams<'_>) -> axum::response::Response {
             error!("Database error during MFA setup: {}", error);
             return ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             );
         }
     };
     let Some(state) = state else {
-        return ApiResponse::err(StatusCode::NOT_FOUND, mazbri_i18n::mfa::user_not_found());
+        return ApiResponse::err(StatusCode::NOT_FOUND, crate::mfa_messages::USER_NOT_FOUND);
     };
     if state.mfa_enabled {
         return ApiResponse::err(
             StatusCode::BAD_REQUEST,
-            mazbri_i18n::mfa::already_enabled_disable(),
+            crate::mfa_messages::ALREADY_ENABLED_DISABLE,
         );
     }
     if let Err(response) = verify_current_password(
@@ -189,14 +189,14 @@ async fn verify_current_password(
         Ok(None) => {
             return Err(Box::new(ApiResponse::err(
                 StatusCode::NOT_FOUND,
-                mazbri_i18n::mfa::user_not_found(),
+                crate::mfa_messages::USER_NOT_FOUND,
             )));
         }
         Err(error) => {
             error!("Database error during MFA setup password check: {error}");
             return Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             )));
         }
     };
@@ -212,7 +212,7 @@ async fn verify_current_password(
             error!("Database error reading account lock during MFA setup: {error}");
             return Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             )));
         }
     };
@@ -226,17 +226,31 @@ async fn verify_current_password(
     let Some(hash) = user.password_hash.clone() else {
         return Err(Box::new(ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::internal_error(),
+            crate::mfa_messages::INTERNAL_ERROR,
         )));
     };
     let password_bytes = current_password.as_bytes().to_vec();
-    let verified_ok = mazbri_core::panic_policy::spawn_blocking_recoverable(move || {
+    let verified_ok = match mazbri_core::panic_policy::spawn_blocking_recoverable(move || {
         mazbri_auth::constant_time_argon2_verify(&password_bytes, &hash).is_ok()
     })
     .await
-    .ok()
-    .and_then(Result::ok)
-    .unwrap_or(false);
+    {
+        Ok(Ok(matched)) => matched,
+        Ok(Err(panic_err)) => {
+            tracing::error!(error = %panic_err, "MFA setup password verification panicked");
+            return Err(Box::new(ApiResponse::err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::mfa_messages::INTERNAL_ERROR,
+            )));
+        }
+        Err(join_err) => {
+            tracing::error!(error = %join_err, "MFA setup password verification task failed");
+            return Err(Box::new(ApiResponse::err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::mfa_messages::INTERNAL_ERROR,
+            )));
+        }
+    };
     if !verified_ok {
         return Err(record_setup_password_failure(
             pool,
@@ -286,7 +300,7 @@ async fn record_setup_password_failure(
                 error!("failed to record setup password failure: {error}");
                 return Box::new(ApiResponse::err(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    mazbri_i18n::mfa::database_error(),
+                    crate::mfa_messages::DATABASE_ERROR,
                 ));
             }
         }
@@ -309,12 +323,12 @@ pub async fn regenerate_backup_codes(
             error!("Database error during backup codes regeneration: {}", error);
             return ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             );
         }
     };
     let Some(true) = mfa_enabled else {
-        return ApiResponse::err(StatusCode::NOT_FOUND, mazbri_i18n::mfa::user_not_found());
+        return ApiResponse::err(StatusCode::NOT_FOUND, crate::mfa_messages::USER_NOT_FOUND);
     };
     let mfa_service = match get_mfa_service(mfa_cache, MfaServiceErrorMode::InternalError).await {
         Ok(service) => service,
@@ -324,7 +338,7 @@ pub async fn regenerate_backup_codes(
     let hashed_codes = match hash_backup_codes_async(
         &mfa_service,
         &backup_codes,
-        mazbri_i18n::mfa::failed_backup_codes(),
+        crate::mfa_messages::FAILED_BACKUP_CODES,
     )
     .await
     {
@@ -336,7 +350,7 @@ pub async fn regenerate_backup_codes(
         error!("Failed to update backup codes: {}", error);
         return ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::failed_update_backup(),
+            crate::mfa_messages::FAILED_UPDATE_BACKUP,
         );
     }
     audit.log(user_audit(

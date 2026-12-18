@@ -417,9 +417,7 @@ impl LocalRateLimitEngine {
         let stale = self.is_snapshot_stale(snapshot);
         let mut degraded = stale;
         let now_unix = chrono::Utc::now().timestamp();
-        if let Some(deny_until_unix) = self.commands.is_denied(input.tenant_id, now_unix)
-            && deny_until_unix > now_unix
-        {
+        if let Some(deny_until_unix) = self.commands.is_denied(input.tenant_id, now_unix) {
             let retry_after_ms = u64::saturating_from((deny_until_unix - now_unix).max(1)) * 1000;
             return Err(self.deny(input, meta, true, "deny_until", retry_after_ms));
         }

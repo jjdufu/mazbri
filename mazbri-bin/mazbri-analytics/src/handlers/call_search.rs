@@ -9,7 +9,6 @@ use super::{AppState, HandlerError};
 use axum::{
     Json,
     extract::{Query, State},
-    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Duration, Utc};
@@ -64,16 +63,9 @@ fn invalid(error: &str, message: impl Into<String>) -> HandlerError {
     }
 }
 
-fn query_failed(context: &str, e: &impl std::fmt::Display) -> Response {
+fn query_failed(context: &str, e: &mazbri_analytics::error::AnalyticsError) -> Response {
     warn!("{context}: {e}");
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(HandlerError {
-            error: "query_failed".to_string(),
-            message: "查询失败".to_string(),
-        }),
-    )
-        .into_response()
+    super::analytics_error_response(e)
 }
 
 /// 校验并归一化直方图时间窗：必须给出起止，且落在 `request_logs` 明细保留期内。

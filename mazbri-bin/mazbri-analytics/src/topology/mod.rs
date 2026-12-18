@@ -491,12 +491,43 @@ fn ch_upstream_edges(rows: &[UpstreamAggRow], window_secs: f64) -> Vec<TopologyE
         .collect()
 }
 
+/// 拓扑查询错误类型，避免 handler 靠字符串嗅探区分未配置与超时。
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum TopologyError {
+    #[error("GreptimeDB 服务不可用")]
+    GreptimeUnavailable,
+    #[error("拓扑查询超时: {0}")]
+    Timeout(String),
+    #[error("拓扑查询失败: {0}")]
+    QueryFailed(String),
+}
+
+fn ensure_any_primary_source_succeeded<A, B, C, D>(
+    rpc_qps: &crate::error::Result<A>,
+    dep_qps: &crate::error::Result<B>,
+    span_res: &crate::error::Result<C>,
+    ch_res: &crate::error::Result<D>,
+) -> Result<(), TopologyError> {
+    if rpc_qps.is_err() && dep_qps.is_err() && span_res.is_err() && ch_res.is_err() {
+        tracing::warn!("拓扑：所有主查询（RPC/依赖/Span/上游）全部失败");
+        let is_timeout = matches!(rpc_qps, Err(crate::error::AnalyticsError::QueryTimeout(_)))
+            || matches!(dep_qps, Err(crate::error::AnalyticsError::QueryTimeout(_)))
+            || matches!(span_res, Err(crate::error::AnalyticsError::QueryTimeout(_)))
+            || matches!(ch_res, Err(crate::error::AnalyticsError::QueryTimeout(_)));
+        if is_timeout {
+            return Err(TopologyError::Timeout("拓扑主查询全部超时".to_string()));
+        }
+        return Err(TopologyError::QueryFailed("拓扑主查询全部失败".to_string()));
+    }
+    Ok(())
+}
+
 async fn build_topology_with_completeness(
     greptime: &GreptimeDBClient,
     clickhouse: &ClickHouseClient,
     start: i64,
     end: i64,
-) -> Result<(TopologyGraph, bool), String> {
+) -> Result<(TopologyGraph, bool), TopologyError> {
     let window_secs = window_secs_f64(start, end);
     let static_edges = static_skeleton_edges();
 
@@ -524,10 +555,7 @@ async fn build_topology_with_completeness(
         clickhouse.execute_bound_query::<UpstreamAggRow>(upstream_sql(), &ch_binds),
     );
 
-    if rpc_qps.is_err() && dep_qps.is_err() && span_res.is_err() && ch_res.is_err() {
-        tracing::warn!("拓扑：所有主查询（RPC/依赖/Span/上游）全部失败");
-        return Err("拓扑主查询全部失败".to_string());
-    }
+    ensure_any_primary_source_succeeded(&rpc_qps, &dep_qps, &span_res, &ch_res)?;
 
     let mut complete = true;
     if let Err(ref e) = rpc_qps {
@@ -608,13 +636,13 @@ async fn build_topology_with_completeness(
 ///
 /// # Errors
 ///
-/// `GreptimeDB` / `ClickHouse` 主查询全部失败时返回错误字符串。
+/// `GreptimeDB` / `ClickHouse` 主查询全部失败时返回错误。
 pub async fn build_topology(
     greptime: &GreptimeDBClient,
     clickhouse: &ClickHouseClient,
     start: i64,
     end: i64,
-) -> Result<TopologyGraph, String> {
+) -> Result<TopologyGraph, TopologyError> {
     Box::pin(build_topology_with_completeness(
         greptime, clickhouse, start, end,
     ))
@@ -625,22 +653,22 @@ pub async fn build_topology(
 #[derive(Debug)]
 enum TopologyCacheBypass {
     Degraded(TopologyGraph),
-    Failed(String),
+    Failed(TopologyError),
 }
 
 /// 供 handler 使用的薄包装（完整结果缓存，降级结果跳过写缓存）。
 ///
 /// # Errors
 ///
-/// `GreptimeDB` 未配置或主查询全部失败时返回错误字符串。
+/// `GreptimeDB` 未配置或主查询全部失败时返回错误。
 pub async fn query_topology(
     greptime: Option<Arc<GreptimeDBClient>>,
     clickhouse: Arc<ClickHouseClient>,
     start: i64,
     end: i64,
-) -> Result<TopologyGraph, String> {
+) -> Result<TopologyGraph, TopologyError> {
     let Some(gt) = greptime.as_deref() else {
-        return Err("greptimedb_unavailable".into());
+        return Err(TopologyError::GreptimeUnavailable);
     };
     let key = ((start / 30) * 30, (end / 30) * 30);
     match gt
@@ -657,7 +685,7 @@ pub async fn query_topology(
             {
                 Ok((graph, true)) => Ok(Arc::new(graph)),
                 Ok((graph, false)) => Err(TopologyCacheBypass::Degraded(graph)),
-                Err(msg) => Err(TopologyCacheBypass::Failed(msg)),
+                Err(err) => Err(TopologyCacheBypass::Failed(err)),
             }
         })
         .await
@@ -665,7 +693,7 @@ pub async fn query_topology(
         Ok(cached) => Ok((*cached).clone()),
         Err(err) => match err.as_ref() {
             TopologyCacheBypass::Degraded(graph) => Ok(graph.clone()),
-            TopologyCacheBypass::Failed(msg) => Err(msg.clone()),
+            TopologyCacheBypass::Failed(err) => Err(err.clone()),
         },
     }
 }

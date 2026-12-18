@@ -1,7 +1,7 @@
 use crate::http_config_client::HttpConfigClient;
 use crate::registry::connection::ConnectionManager;
-use crate::registry::pipeline::ConfigPipeline;
-use crate::registry::types::{ConfigPush, ServiceMetadata};
+use crate::registry::registry_impl::ConfigValidator;
+use crate::registry::types::ServiceMetadata;
 use mazbri_tls::{CertClient, ManagedCertHandle};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -17,25 +17,27 @@ fn is_not_registered_error(message: &str) -> bool {
     lower.contains("not registered") || message.contains("未注册")
 }
 
-async fn apply_heartbeat_config_change(
+async fn check_heartbeat_config_change(
     client: &HttpConfigClient,
     metadata: &parking_lot::RwLock<ServiceMetadata>,
-    pipeline: &ConfigPipeline,
-    pipeline_mutex: &Mutex<()>,
+    config_validator: Option<&ConfigValidator>,
+    check_mutex: &Mutex<()>,
     latest_version: i32,
 ) -> Option<i32> {
-    info!(
-        server_version = latest_version,
-        "心跳检测到配置变更，触发管线处理"
-    );
     let service_name = metadata.read().service_name.clone();
-    let _guard = pipeline_mutex.lock().await;
+    info!(
+        service = %service_name,
+        server_version = latest_version,
+        "心跳检测到配置变更，拉取最新配置进行校验"
+    );
+    let _guard = check_mutex.lock().await;
     let config_resp = match client.fetch_config().await {
         Ok(config_resp) => config_resp,
         Err(e) => {
             warn!(
+                service = %service_name,
                 error = %e,
-                "心跳触发的配置获取失败，中止本次更新并保留当前生效配置"
+                "心跳触发的配置获取失败，保留当前生效配置"
             );
             return None;
         }
@@ -45,30 +47,28 @@ async fn apply_heartbeat_config_change(
     } else {
         latest_version
     };
-    let push = ConfigPush {
-        service_name,
-        version,
-        content: config_resp.content,
-        content_hash: config_resp.content_hash,
-        pushed_by: "heartbeat".to_string(),
-    };
-    match pipeline.process_config_change(&push).await {
-        Ok(res) if res.applied => {
-            client
-                .update_cached_config(push.content_hash, version)
-                .await;
-            metadata.write().config_version = version;
-        }
-        Ok(res) => {
+    if let Some(validator) = config_validator {
+        if let Err(e) = validator(&config_resp.content) {
             warn!(
-                accepted = res.accepted,
-                message = ?res.message,
-                "心跳触发的配置未通过管线应用，保留当前配置版本"
+                service = %service_name,
+                version,
+                error = %e,
+                "心跳拉取的新配置未通过 TOML 校验，保留当前生效配置"
+            );
+        } else {
+            info!(
+                service = %service_name,
+                version,
+                "配置已变更并通过校验，需重启服务生效"
             );
         }
-        Err(e) => {
-            warn!(error = %e, "心跳触发的管线处理失败");
-        }
+    } else {
+        info!(
+            service = %service_name,
+            version,
+            content_length = config_resp.content.len(),
+            "收到配置变更通知，需重启服务生效"
+        );
     }
     Some(version)
 }
@@ -92,7 +92,7 @@ async fn attempt_reregister(
         .await
     {
         Ok(reg) => {
-            connection_manager.on_ws_connected().await;
+            connection_manager.mark_connected();
             info!(
                 node_id = %reg.id,
                 config_version = reg.config_version,
@@ -100,7 +100,7 @@ async fn attempt_reregister(
             );
         }
         Err(e) => {
-            connection_manager.on_disconnect().await;
+            connection_manager.mark_disconnected();
             warn!(error = %e, "节点自动重注册失败");
         }
     }
@@ -110,8 +110,8 @@ pub(crate) fn spawn_heartbeat_task(
     token: tokio_util::sync::CancellationToken,
     client: Arc<HttpConfigClient>,
     metadata: Arc<parking_lot::RwLock<ServiceMetadata>>,
-    pipeline: Arc<ConfigPipeline>,
-    pipeline_mutex: Arc<Mutex<()>>,
+    config_validator: Option<ConfigValidator>,
+    check_mutex: Arc<Mutex<()>>,
     connection_manager: Arc<ConnectionManager>,
     revocation_sync: Option<Arc<RevocationSyncTarget>>,
 ) -> tokio::task::JoinHandle<()> {
@@ -132,7 +132,7 @@ pub(crate) fn spawn_heartbeat_task(
                     };
                     match client.send_heartbeat(&ip, port).await {
                         Ok(resp) if resp.success => {
-                            connection_manager.on_ws_connected().await;
+                            connection_manager.mark_connected();
                             if let Some(ref sync_target) = revocation_sync
                                 && !resp.revoked_serials_digest.is_empty()
                                 && let Err(e) = sync_target
@@ -149,11 +149,11 @@ pub(crate) fn spawn_heartbeat_task(
                                 );
                             }
                             if resp.config_changed && resp.latest_version > last_checked_remote_version {
-                                if let Some(checked_version) = apply_heartbeat_config_change(
+                                if let Some(checked_version) = check_heartbeat_config_change(
                                     &client,
                                     &metadata,
-                                    &pipeline,
-                                    &pipeline_mutex,
+                                    config_validator.as_ref(),
+                                    &check_mutex,
                                     resp.latest_version,
                                 )
                                 .await
@@ -167,14 +167,14 @@ pub(crate) fn spawn_heartbeat_task(
                             }
                         }
                         Ok(resp) => {
-                            connection_manager.on_disconnect().await;
+                            connection_manager.mark_disconnected();
                             warn!(error = %resp.error_message, "心跳失败");
                             if is_not_registered_error(&resp.error_message) {
                                 attempt_reregister(&client, &metadata, &connection_manager).await;
                             }
                         }
                         Err(e) => {
-                            connection_manager.on_disconnect().await;
+                            connection_manager.mark_disconnected();
                             warn!(error = %e, "心跳请求失败");
                         }
                     }

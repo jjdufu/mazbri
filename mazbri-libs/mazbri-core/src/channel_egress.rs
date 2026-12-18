@@ -1129,15 +1129,6 @@ pub fn hash_egress_spec_json(json: &str) -> String {
     hex::encode(digest)
 }
 
-/// # Errors
-///
-/// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
-pub fn hash_egress_spec(spec: &ChannelEgressSpec) -> Result<String, ChannelEgressError> {
-    let json = serde_json::to_string(spec)
-        .map_err(|e| ChannelEgressError::new(format!("serialize egress: {e}")))?;
-    Ok(hash_egress_spec_json(&json))
-}
-
 /// Parse and validate an `egress` object (not the whole `channels.config`).
 ///
 /// # Errors

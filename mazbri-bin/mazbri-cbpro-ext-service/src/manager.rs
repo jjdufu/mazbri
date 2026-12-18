@@ -202,6 +202,19 @@ impl CbProExtManager {
     ///
     /// 数据库批量写入失败时返回错误（同时将未落库的 `hit_count_delta` 回滚到内存以便下次重试）。
     pub async fn flush_dirty_runtime_decisions(&self) -> Result<usize> {
+        self.flush_dirty_runtime_decisions_with(|chunk| {
+            let repo = Arc::clone(&self.repo);
+            let owned = chunk.to_vec();
+            async move { repo.batch_upsert_runtime_decisions(&owned).await }
+        })
+        .await
+    }
+
+    async fn flush_dirty_runtime_decisions_with<F, Fut>(&self, mut flush_chunk: F) -> Result<usize>
+    where
+        F: FnMut(&[RuntimeDecisionFlushItem]) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
         let keys: Vec<String> = {
             let mut guard = self.dirty_keys.lock();
             guard.drain().collect()
@@ -221,10 +234,10 @@ impl CbProExtManager {
         }
         let mut flushed = 0usize;
         for chunk in items.chunks(BATCH_UPSERT_CHUNK_SIZE) {
-            if let Err(error) = self.repo.batch_upsert_runtime_decisions(chunk).await {
-                // Requeue deltas for the failed chunk so hit counts are never dropped.
+            if let Err(error) = flush_chunk(chunk).await {
+                // Requeue deltas for the failed chunk AND all remaining uncommitted chunks.
                 let mut dirty = self.dirty_keys.lock();
-                for item in chunk {
+                for item in &items[flushed..] {
                     if let Some(cell) = self.runtime_state.get(&item.decision.cache_key) {
                         let mut state = cell.lock();
                         state.pending_hit_delta =
@@ -254,9 +267,12 @@ impl CbProExtManager {
         }
         match self.repo.get_runtime_decision(&key).await {
             Ok(Some(restored)) => {
-                let decision = restored.decision.clone();
-                self.runtime_state
-                    .insert(key, Arc::new(Mutex::new(state_from_restored(restored))));
+                // Use get_with_by_ref so concurrent record_observation entries and their
+                // pending_hit_delta are never overwritten by a cold DB read.
+                let cell = self
+                    .runtime_state
+                    .get_with_by_ref(&key, || Arc::new(Mutex::new(state_from_restored(restored))));
+                let decision = cell.lock().decision.clone();
                 RuntimeDecisionResponse {
                     available: true,
                     decision: Some(decision),
@@ -511,5 +527,65 @@ mod tests {
         assert_eq!(d.latency_p50_ms, 200);
         assert_eq!(d.latency_p75_ms, 200);
         assert_eq!(d.latency_p95_ms, 200);
+    }
+
+    #[tokio::test]
+    async fn multi_chunk_flush_failure_restores_all_remaining_chunks_and_dirty_keys() {
+        let repo = Arc::new(CbProExtRepository::new(None));
+        let mut cfg = test_config();
+        cfg.runtime.max_runtime_entries = BATCH_UPSERT_CHUNK_SIZE * 4;
+        let manager = CbProExtManager::new(cfg, repo);
+        let total = BATCH_UPSERT_CHUNK_SIZE * 2 + 17;
+        for i in 0..total {
+            let resp = manager.record_observation(&ObservationRequest {
+                event_type: "cbpro_cache_hit".into(),
+                request_id: format!("req-hit-{i}"),
+                tenant_id: "t1".into(),
+                product_id: "8000000001".into(),
+                method: "POST".into(),
+                path: "/v1/credit".into(),
+                cache_key: Some(format!("fp-chunk-{i}")),
+                status: Some(200),
+                service_total_ms: Some(10),
+                response_hash: None,
+                response_size_bytes: None,
+                occurred_at_unix_ms: now_unix_ms(),
+                upstream_wire_us: None,
+            });
+            assert!(resp.success);
+        }
+
+        let mut chunk_idx = 0usize;
+        let err = manager
+            .flush_dirty_runtime_decisions_with(|_chunk| {
+                chunk_idx += 1;
+                let fail = chunk_idx == 2;
+                async move {
+                    if fail {
+                        anyhow::bail!("simulated chunk 2 DB failure");
+                    }
+                    Ok(())
+                }
+            })
+            .await
+            .expect_err("chunk 2 failure must propagate");
+        assert!(err.to_string().contains("simulated chunk 2"));
+
+        let remaining = total - BATCH_UPSERT_CHUNK_SIZE;
+        assert_eq!(
+            manager.dirty_keys.lock().len(),
+            remaining,
+            "all remaining uncommitted chunks (2 and 3) must remain dirty"
+        );
+        let restored_pending: u64 = manager
+            .runtime_state
+            .iter()
+            .map(|(_, cell)| cell.lock().pending_hit_delta)
+            .sum();
+        assert_eq!(
+            restored_pending,
+            remaining as u64,
+            "pending_hit_delta must be restored for every uncommitted chunk"
+        );
     }
 }

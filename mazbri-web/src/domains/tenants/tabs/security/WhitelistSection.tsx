@@ -33,6 +33,7 @@ import {
   formatDateTime,
   formatDisplayDateYmd,
 } from "@/utils/format";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isBizRole } from "@/utils/ops/roles";
 import { exportResourceCsv, type ColumnConfig } from "@/utils/resource-csv";
@@ -406,22 +407,19 @@ export function WhitelistSection({ tenantCode }: WhitelistSectionProps) {
   const handleConfirmBatchDelete = async () => {
     if (!batchDeleteKeys || batchDeleteKeys.length === 0 || deleting) return;
     setDeleting(true);
-    let deletedCount = 0;
     try {
-      for (const ipIdentifier of batchDeleteKeys) {
-        try {
-          await removeFromWhitelist(tenantCode, ipIdentifier);
-          deletedCount += 1;
-        } catch (error) {
-          if (isMfaStepUpCancelled(error)) break;
+      const result = await runSerialBatchDelete(
+        batchDeleteKeys,
+        (ipIdentifier) => removeFromWhitelist(tenantCode, ipIdentifier),
+        (ipIdentifier, error) => {
           logger.error(`Failed to delete whitelist ${ipIdentifier}:`, error);
-        }
-      }
-      if (deletedCount > 0) {
+        },
+      );
+      if (result.deleted.length > 0) {
         showSuccessToast(t("common.feedback.deleteSuccess"));
-        setSelectedIds([]);
         void loadData();
       }
+      setSelectedIds(result.remaining);
       setBatchDeleteKeys(null);
     } finally {
       setDeleting(false);

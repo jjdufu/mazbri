@@ -56,28 +56,49 @@ pub async fn get_config_history_version(
         service = % service, version = version, request_id = % request_context.request_id,
         trace_id = % request_context.trace_id, "获取特定版本的配置历史记录请求"
     );
-    if let Ok(history) = state.repo.get_history_version(&service, version).await {
-        info!(
-            service = % service, version = version,
-            "特定版本的配置历史记录已获取"
-        );
-        (StatusCode::OK, Json(history)).into_response()
-    } else {
-        let message = format!("历史版本不存在: {service}/v{version}");
-        log_config_error(
-            "config_history_version_not_found",
-            mazbri_core::error_codes::NOT_FOUND,
-            &request_context.request_id,
-            &request_context.trace_id,
-            &message,
-        );
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!(
-                { "error" : mazbri_core::error_codes::NOT_FOUND, "message" :
-                NOT_FOUND_MESSAGE }
-            )),
-        )
-            .into_response()
+    match state.repo.get_history_version(&service, version).await {
+        Ok(history) => {
+            info!(
+                service = % service, version = version,
+                "特定版本的配置历史记录已获取"
+            );
+            (StatusCode::OK, Json(history)).into_response()
+        }
+        Err(crate::config_center::ConfigError::NotFound { .. }) => {
+            let message = format!("历史版本不存在: {service}/v{version}");
+            log_config_error(
+                "config_history_version_not_found",
+                mazbri_core::error_codes::NOT_FOUND,
+                &request_context.request_id,
+                &request_context.trace_id,
+                &message,
+            );
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!(
+                    { "error" : mazbri_core::error_codes::NOT_FOUND, "message" :
+                    NOT_FOUND_MESSAGE }
+                )),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            let message = format!("获取特定版本配置历史失败: {service}/v{version} - {e}");
+            log_config_error(
+                "config_history_version_get_failed",
+                mazbri_core::error_codes::INTERNAL_ERROR,
+                &request_context.request_id,
+                &request_context.trace_id,
+                &message,
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!(
+                    { "error" : mazbri_core::error_codes::INTERNAL_ERROR, "message" :
+                    "获取历史版本失败" }
+                )),
+            )
+                .into_response()
+        }
     }
 }

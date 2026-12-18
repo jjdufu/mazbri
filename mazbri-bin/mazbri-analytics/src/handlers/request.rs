@@ -635,14 +635,7 @@ pub async fn query_request_logs(
         }
         Err(e) => {
             warn!("查询请求日志失败: {}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(HandlerError {
-                    error: "query_failed".to_string(),
-                    message: "查询失败".to_string(),
-                }),
-            )
-                .into_response()
+            super::analytics_error_response(&e)
         }
     }
 }

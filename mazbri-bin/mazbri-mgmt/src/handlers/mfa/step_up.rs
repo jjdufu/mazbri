@@ -66,19 +66,19 @@ fn factor_error(error: &FactorError) -> Response {
         FactorError::InvalidRequest => error_response(
             StatusCode::BAD_REQUEST,
             "MFA_INVALID_REQUEST",
-            mazbri_i18n::mfa::invalid_request(),
+            crate::mfa_messages::INVALID_REQUEST,
             &serde_json::json!({}),
         ),
         FactorError::Invalid { attempts_remaining } => error_response(
             StatusCode::BAD_REQUEST,
             "MFA_INVALID_CODE",
-            mazbri_i18n::mfa::invalid_code(),
+            crate::mfa_messages::INVALID_CODE,
             &serde_json::json!({ "attempts_remaining": attempts_remaining }),
         ),
         FactorError::Reused => error_response(
             StatusCode::BAD_REQUEST,
             "MFA_CODE_REUSED",
-            mazbri_i18n::mfa::code_reused(),
+            crate::mfa_messages::CODE_REUSED,
             &serde_json::json!({}),
         ),
         FactorError::Locked {
@@ -114,7 +114,7 @@ fn factor_error(error: &FactorError) -> Response {
         FactorError::Unavailable => error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "MFA_CHECK_UNAVAILABLE",
-            mazbri_i18n::mfa::check_unavailable(),
+            crate::mfa_messages::CHECK_UNAVAILABLE,
             &serde_json::json!({}),
         ),
     }
@@ -124,7 +124,7 @@ fn invalid_request() -> Response {
     error_response(
         StatusCode::BAD_REQUEST,
         "MFA_INVALID_REQUEST",
-        mazbri_i18n::mfa::invalid_request(),
+        crate::mfa_messages::INVALID_REQUEST,
         &serde_json::json!({}),
     )
 }

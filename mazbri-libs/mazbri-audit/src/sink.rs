@@ -445,7 +445,7 @@ impl AuditSink {
         .await;
         match attempt {
             Ok(Ok(())) => true,
-            Ok(Err(error)) => {
+            Ok(Err((_, error))) => {
                 AUDIT_WRITE_FAILED_TOTAL.with_label_values(&["sync"]).inc();
                 tracing::error!(target: "audit", error = %error, "关键审计记录同步落库失败");
                 self.fallback.write(&records, "db_error");
@@ -463,10 +463,11 @@ impl AuditSink {
 
 /// 插入；外键冲突时先尝试过滤缺失管理员，若只写角色无权限查 `admin_users` 或仍有并发冲突，
 /// 按二分法递归拆分批次，仅将冲突单条置 `user_id = None` 重插（保留其余记录 `user_id` 与 `actor_username`）。
+/// 返回 `Err((committed, message))` 标明已成功落库的前缀条数，调用方重试前裁除前缀防重复写入。
 async fn insert_fixing_fk(
     store: &dyn AuditStore,
     records: &mut [AuditRecord],
-) -> Result<(), String> {
+) -> Result<(), (usize, String)> {
     match store.insert_batch(records).await {
         Ok(()) => Ok(()),
         Err(StoreError::ForeignKey) => {
@@ -490,19 +491,21 @@ async fn insert_fixing_fk(
                 match store.insert_batch(records).await {
                     Ok(()) => return Ok(()),
                     Err(StoreError::ForeignKey) => {}
-                    Err(StoreError::Other(message)) => return Err(message),
+                    Err(StoreError::Other(message)) => return Err((0, message)),
                 }
             }
             insert_binary_split_fk(store, records).await
         }
-        Err(StoreError::Other(message)) => Err(message),
+        Err(StoreError::Other(message)) => Err((0, message)),
     }
 }
+
+type BoxedInsertFuture<'a> = Pin<Box<dyn Future<Output = Result<(), (usize, String)>> + Send + 'a>>;
 
 fn insert_binary_split_fk<'a>(
     store: &'a dyn AuditStore,
     records: &'a mut [AuditRecord],
-) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+) -> BoxedInsertFuture<'a> {
     Box::pin(async move {
         if records.is_empty() {
             return Ok(());
@@ -513,21 +516,23 @@ fn insert_binary_split_fk<'a>(
                 .insert_batch(records)
                 .await
                 .map_err(|error| match error {
-                    StoreError::ForeignKey => "foreign key violation".to_string(),
-                    StoreError::Other(message) => message,
+                    StoreError::ForeignKey => (0, "foreign key violation".to_string()),
+                    StoreError::Other(message) => (0, message),
                 });
         }
         let mid = records.len() / 2;
         let (left, right) = records.split_at_mut(mid);
         insert_half_fixing_fk(store, left).await?;
-        insert_half_fixing_fk(store, right).await
+        insert_half_fixing_fk(store, right)
+            .await
+            .map_err(|(committed, msg)| (mid + committed, msg))
     })
 }
 
 fn insert_half_fixing_fk<'a>(
     store: &'a dyn AuditStore,
     records: &'a mut [AuditRecord],
-) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+) -> BoxedInsertFuture<'a> {
     Box::pin(async move {
         if records.is_empty() {
             return Ok(());
@@ -535,7 +540,7 @@ fn insert_half_fixing_fk<'a>(
         match store.insert_batch(records).await {
             Ok(()) => Ok(()),
             Err(StoreError::ForeignKey) => insert_binary_split_fk(store, records).await,
-            Err(StoreError::Other(message)) => Err(message),
+            Err(StoreError::Other(message)) => Err((0, message)),
         }
     })
 }
@@ -636,36 +641,42 @@ impl Writer {
             {
                 return true;
             }
-            let write_outcome = if let Some(dl) = *shutdown_deadline {
-                match tokio::time::timeout_at(dl, insert_fixing_fk(self.store.as_ref(), batch))
-                    .await
-                {
-                    Ok(res) => res,
-                    Err(_) => return true,
-                }
-            } else if let Some(sig) = shutdown.as_mut() {
-                tokio::select! {
-                    res = insert_fixing_fk(self.store.as_ref(), batch) => res,
-                    drain = sig => {
-                        rx.close();
-                        *shutdown = None;
-                        let dl = tokio::time::Instant::now() + drain.unwrap_or(Duration::ZERO);
-                        *shutdown_deadline = Some(dl);
-                        match tokio::time::timeout_at(dl, insert_fixing_fk(self.store.as_ref(), batch)).await {
-                            Ok(res) => res,
-                            Err(_) => return true,
+            let write_outcome = {
+                let fut = insert_fixing_fk(self.store.as_ref(), batch);
+                tokio::pin!(fut);
+                if let Some(dl) = *shutdown_deadline {
+                    match tokio::time::timeout_at(dl, &mut fut).await {
+                        Ok(res) => res,
+                        Err(_) => return true,
+                    }
+                } else if let Some(sig) = shutdown.as_mut() {
+                    tokio::select! {
+                        res = &mut fut => res,
+                        drain = sig => {
+                            rx.close();
+                            *shutdown = None;
+                            let dl = tokio::time::Instant::now() + drain.unwrap_or(Duration::ZERO);
+                            *shutdown_deadline = Some(dl);
+                            match tokio::time::timeout_at(dl, &mut fut).await {
+                                Ok(res) => res,
+                                Err(_) => return true,
+                            }
                         }
                     }
+                } else {
+                    fut.await
                 }
-            } else {
-                insert_fixing_fk(self.store.as_ref(), batch).await
             };
             match write_outcome {
                 Ok(()) => {
                     batch.clear();
                     return false;
                 }
-                Err(error) => {
+                Err((committed, error)) => {
+                    if committed > 0 {
+                        let drain_end = committed.min(batch.len());
+                        batch.drain(..drain_end);
+                    }
                     AUDIT_WRITE_FAILED_TOTAL.with_label_values(&["batch"]).inc();
                     tracing::warn!(
                         target: "audit",
@@ -1088,5 +1099,31 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn shutdown_during_inflight_insert_awaits_same_future_without_duplicate_rows() {
+        let store = Arc::new(MemoryStore::default());
+        *store.write_delay.lock().unwrap() = Some(Duration::from_millis(80));
+        let opts = SinkOptions {
+            queue_capacity: 16,
+            batch_size: 2,
+            flush_interval: Duration::from_millis(5),
+            retry_backoff: Duration::from_millis(20),
+            max_attempts: 3,
+            sync_timeout: Duration::from_secs(1),
+        };
+        let (sink, handle) =
+            AuditSink::start(store.clone(), Arc::new(FallbackWriter::new(None)), opts);
+        sink.enqueue(record());
+        sink.enqueue(record());
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        // Shutdown fires while insert_batch is in-flight; drain budget allows it to finish.
+        handle.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(
+            store.rows().len(),
+            2,
+            "in-flight insert must complete once without replay duplication"
+        );
     }
 }

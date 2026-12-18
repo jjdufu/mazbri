@@ -24,6 +24,10 @@ import type { ConfigEntry, ConfigSummary } from "@/types/api/config-center";
 import type { ListFilter } from "@/types/list-query";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { logger } from "@/utils/sys/logger";
 import {
@@ -106,26 +110,36 @@ export function ConfigCenterPage() {
     }
   }, []);
 
+  const listRequest = useAbortableRequest();
+
   const loadData = useCallback(async () => {
+    const { signal, isCurrent } = listRequest.begin();
     setLoading(true);
     try {
-      const res = await fetchConfigList({
-        page,
-        page_size: pageSize,
-        q: appliedQ || undefined,
-        filters:
-          listFilters.length > 0
-            ? encodeFilters(listFilters).filters
-            : undefined,
-      });
+      const res = await fetchConfigList(
+        {
+          page,
+          page_size: pageSize,
+          q: appliedQ || undefined,
+          filters:
+            listFilters.length > 0
+              ? encodeFilters(listFilters).filters
+              : undefined,
+        },
+        signal,
+      );
+      if (!isCurrent()) return;
       setRows(res.configs ?? []);
       setTotal(res.total ?? 0);
     } catch (error) {
+      if (!isCurrent() || isRequestCancelled(error) || isMfaStepUpCancelled(error)) {
+        return;
+      }
       logger.error("Failed to load config list:", error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [page, pageSize, appliedQ, listFilters]);
+  }, [page, pageSize, appliedQ, listFilters, listRequest]);
 
   useEffect(() => {
     void loadLicenseStatus();

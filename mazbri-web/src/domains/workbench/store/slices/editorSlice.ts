@@ -1,5 +1,6 @@
 import { $t } from "@/locales";
 import { type ConnectorEndpoint, uploadArtifact } from "@/api/upstream-connectors";
+import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isMaskedSecretValue } from "@/utils/originPinning";
 import { showSuccessToast, showWarningToast } from "@/utils/ui/message-guard";
 import {
@@ -299,6 +300,8 @@ export function createEditorSlice(
     async uploadArtifactFile(file) {
       const ep = selectActiveEp(get());
       if (!ep) return;
+      const targetEpId = ep.id;
+      const seq = workbenchRuntime.sessionSeq;
       set({ uploadingArtifact: true });
       try {
         const content_base64 = await fileToBase64(file);
@@ -307,13 +310,21 @@ export function createEditorSlice(
           name: file.name,
           content_base64,
         });
-        get().updateActiveEndpoint((cur) => ({
-          ...cur,
-          artifact_id: art.id,
+        if (seq !== workbenchRuntime.sessionSeq) return;
+        set((state) => ({
+          endpoints: state.endpoints.map((cur) =>
+            cur.id === targetEpId ? { ...cur, artifact_id: art.id } : cur,
+          ),
         }));
         showSuccessToast($t("upstreamConnector.artifactUploaded"));
+      } catch (err) {
+        if (!isMfaStepUpCancelled(err)) {
+          throw err;
+        }
       } finally {
-        set({ uploadingArtifact: false });
+        if (seq === workbenchRuntime.sessionSeq) {
+          set({ uploadingArtifact: false });
+        }
       }
     },
 

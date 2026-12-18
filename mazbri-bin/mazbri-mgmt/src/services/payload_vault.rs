@@ -335,16 +335,32 @@ fn validate_lookup_request(
     })
 }
 
+fn classify_step_up_factor(
+    raw_code: &str,
+    expected_digits: u32,
+) -> Result<(Option<&str>, Option<String>), &'static str> {
+    const BACKUP_CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let trimmed = raw_code.trim();
+    let expected_len = if expected_digits == 8 { 8 } else { 6 };
+    if trimmed.len() == expected_len && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok((Some(trimmed), None));
+    }
+    let normalized = trimmed.to_ascii_uppercase();
+    if normalized.len() == 8
+        && normalized
+            .bytes()
+            .all(|byte| BACKUP_CHARSET.contains(&byte))
+    {
+        return Ok((None, Some(normalized)));
+    }
+    Err("INVALID_CODE")
+}
+
 async fn verify_step_up_factor(
     state: &AppState,
     user_id: uuid::Uuid,
     code: &str,
 ) -> SilentResult<second_factor::FactorSuccess> {
-    let (totp_code, backup_code) = if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
-        (Some(code), None)
-    } else {
-        (None, Some(code))
-    };
     let Ok(mfa_service) = state.mfa_cache.get().await else {
         return fail_silent(silent_unavailable(
             "mfa_cache_error",
@@ -353,13 +369,22 @@ async fn verify_step_up_factor(
             "服务暂不可用",
         ));
     };
+    let Ok((totp_code, backup_code)) =
+        classify_step_up_factor(code, mfa_service.config().digits)
+    else {
+        return Err(Box::new(silent_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CODE",
+            "验证码无效",
+        )));
+    };
     second_factor::verify_second_factor(FactorInput {
         pool: &state.admin_db,
         redis: &state.redis,
         service: &mfa_service,
         user_id,
         totp_code,
-        backup_code,
+        backup_code: backup_code.as_deref(),
     })
     .await
     .map_err(|err| {
@@ -1786,5 +1811,25 @@ mod tests {
             .err()
             .expect("single response > 64 MiB must fail with 413");
         assert_eq!(direct_err.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn classify_step_up_factor_supports_8_digit_totp_and_rejects_malformed_backup_code() {
+        assert_eq!(
+            classify_step_up_factor("12345678", 8),
+            Ok((Some("12345678"), None))
+        );
+        assert_eq!(
+            classify_step_up_factor(" 123456 ", 6),
+            Ok((Some("123456"), None))
+        );
+        assert_eq!(
+            classify_step_up_factor("abcd2345", 8),
+            Ok((None, Some("ABCD2345".to_string())))
+        );
+        // 6-digit numeric code under 8-digit TOTP policy must fail format check immediately
+        // instead of entering Argon2id backup-code verification.
+        assert!(classify_step_up_factor("123456", 8).is_err());
+        assert!(classify_step_up_factor("invalid!", 6).is_err());
     }
 }

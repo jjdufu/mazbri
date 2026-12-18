@@ -33,7 +33,7 @@ pub fn parse_www_authenticate_digest(header: &str) -> Option<DigestChallenge> {
     let mut opaque = None;
     let mut algorithm = String::new();
     let mut qop = None;
-    for part in rest.split(',') {
+    for part in split_digest_params(rest) {
         let part = part.trim();
         let Some((k, v)) = part.split_once('=') else {
             continue;
@@ -81,19 +81,22 @@ pub fn build_digest_authorization(
         .filter(|s| !s.is_empty())
         .unwrap_or(challenge.realm.as_str());
     let uri = request_uri(url);
-    let qop = challenge
-        .qop
-        .as_deref()
-        .unwrap_or("auth")
-        .split(',')
-        .map(str::trim)
-        .find(|s| s.eq_ignore_ascii_case("auth"))
-        .unwrap_or("auth");
-    if !qop.eq_ignore_ascii_case("auth") {
-        return Err(ExecuteError::AuthTokenFailed(
-            "digest qop=auth required".into(),
-        ));
-    }
+    let qop = match challenge.qop.as_deref() {
+        None => "auth",
+        Some(raw_qop)
+            if raw_qop
+                .split(',')
+                .map(str::trim)
+                .any(|s| s.eq_ignore_ascii_case("auth")) =>
+        {
+            "auth"
+        }
+        Some(raw_qop) => {
+            return Err(ExecuteError::AuthTokenFailed(format!(
+                "digest qop=auth required, server offered: {raw_qop}"
+            )));
+        }
+    };
     let ha1 = hash(
         algo,
         &format!("{}:{realm}:{}", attempt.username, attempt.password),
@@ -120,6 +123,30 @@ pub fn build_digest_authorization(
         parts.push(format!("opaque=\"{op}\""));
     }
     Ok(format!("Digest {}", parts.join(", ")))
+}
+
+fn split_digest_params(input: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut start = 0;
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                parts.push(&input[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&input[start..]);
+    parts
 }
 
 fn normalize_algo(a: &str) -> &'static str {
@@ -161,7 +188,28 @@ mod tests {
         let h = r#"Digest realm="testrealm@host.com", qop="auth,auth-int", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="5ccc069c403ebaf9f0171e9517f40e41""#;
         let c = parse_www_authenticate_digest(h).unwrap();
         assert_eq!(c.realm, "testrealm@host.com");
+        assert_eq!(c.qop.as_deref(), Some("auth,auth-int"));
         assert!(c.nonce.starts_with("dcd98b"));
+    }
+
+    #[test]
+    fn digest_rejects_qop_without_auth() {
+        let attempt = DigestAttempt {
+            username: "Mufasa".into(),
+            password: "Circle Of Life".into(),
+            algorithm: "MD5".into(),
+            realm: None,
+        };
+        let chal = DigestChallenge {
+            realm: "testrealm@host.com".into(),
+            nonce: "dcd98b7102dd2f0e8b11d0f600bfb0c093".into(),
+            opaque: None,
+            algorithm: "MD5".into(),
+            qop: Some("auth-int".into()),
+        };
+        let err = build_digest_authorization(&attempt, &chal, "GET", "https://example.com/a")
+            .expect_err("auth-int only must be rejected");
+        assert!(matches!(err, ExecuteError::AuthTokenFailed(_)));
     }
 
     #[test]

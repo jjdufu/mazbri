@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { HttpError } from "./error";
-import { isMfaStepUpCancelled } from "./mfa-cancelled";
 
 export function isRequestCancelled(error: unknown): boolean {
-  if (isMfaStepUpCancelled(error)) return true;
   if (error instanceof HttpError && error.cancelled) return true;
   if (error instanceof DOMException && error.name === "AbortError") return true;
   if (error && typeof error === "object") {

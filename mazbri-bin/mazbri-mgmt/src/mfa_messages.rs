@@ -1,0 +1,32 @@
+//! MFA API 默认中文文案常量（前端按 `error_code` 映射双语提示）。
+
+pub(crate) const NOT_SETUP: &str = "MFA 未设置。请先调用 /auth/mfa/setup。";
+pub(crate) const ALREADY_ENABLED: &str = "MFA 已启用。请使用 /auth/mfa/verify。";
+pub(crate) const NOT_REQUIRED: &str = "该用户不需要 MFA。请使用 /auth/mfa/setup。";
+pub(crate) const REQUIRED_SETUP_NEEDED: &str = "MFA 未设置。请先调用 /auth/mfa/required-setup。";
+pub(crate) const REQUIRED_CANNOT_DISABLE: &str = "管理员要求启用 MFA，无法禁用。";
+pub(crate) const ALREADY_ENABLED_DISABLE: &str = "MFA 已启用。请先禁用以重新配置。";
+pub(crate) const SERVER_NOT_CONFIGURED: &str = "服务器未正确配置 MFA";
+pub(crate) const FAILED_SETUP: &str = "设置 MFA 失败";
+pub(crate) const FAILED_STORE: &str = "存储 MFA 配置失败";
+pub(crate) const ALREADY_ENABLED_SIMPLE: &str = "MFA 已启用";
+pub(crate) const FAILED_VERIFY: &str = "验证 MFA 代码失败";
+pub(crate) const INVALID_TOTP: &str = "无效的 TOTP 代码";
+pub(crate) const CODE_REUSED: &str = "这个验证码已经用过，请等待下一个周期";
+pub(crate) const STEP_UP_REQUIRED: &str = "需要 MFA 验证";
+pub(crate) const CHECK_UNAVAILABLE: &str = "MFA 状态暂时无法确认，请稍后重试";
+pub(crate) const INVALID_REQUEST: &str = "请只提交 TOTP 或备用码中的一个";
+pub(crate) const FAILED_ENABLE: &str = "启用 MFA 失败";
+pub(crate) const ENABLED_SUCCESS: &str = "MFA 启用成功";
+pub(crate) const NOT_ENABLED: &str = "MFA 未启用";
+pub(crate) const FAILED_DISABLE: &str = "禁用 MFA 失败";
+pub(crate) const DISABLED_SUCCESS: &str = "MFA 禁用成功";
+pub(crate) const INVALID_TEMP_TOKEN: &str = "无效或过期的临时 Token";
+pub(crate) const USER_NOT_FOUND: &str = "用户不存在";
+pub(crate) const LOCKED: &str = "由于失败次数过多，MFA 已锁定。请稍后再试。";
+pub(crate) const INVALID_CODE: &str = "无效的 MFA 代码";
+pub(crate) const FAILED_GENERATE_TOKEN: &str = "生成认证令牌失败";
+pub(crate) const FAILED_BACKUP_CODES: &str = "生成备用代码失败";
+pub(crate) const FAILED_UPDATE_BACKUP: &str = "更新备用代码失败";
+pub(crate) const DATABASE_ERROR: &str = "数据库错误";
+pub(crate) const INTERNAL_ERROR: &str = "内部服务器错误";

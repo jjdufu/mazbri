@@ -37,10 +37,8 @@ const fn default_manifest_version() -> u32 {
     1
 }
 
-async fn fetch_decrypted_export_entries(
-    ctx: ConfigCenterCtx<'_>,
+fn extract_export_entries(
     configs: Vec<serde_json::Value>,
-    client_ip: Option<String>,
     request_id: &str,
     trace_id: &str,
 ) -> Result<(ExportManifest, Vec<(String, String)>), ApiError> {
@@ -62,45 +60,19 @@ async fn fetch_decrypted_export_entries(
             .get("is_sensitive")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
-        let fallback_content = config
+        let plaintext = config
             .get("content")
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string();
-
-        let detail_path = format!("/configs/{}", urlencoding::encode(service_name));
-        let detail_resp = cert_service_request(
-            ctx,
-            reqwest::Method::GET,
-            &detail_path,
-            None,
-            client_ip.clone(),
-            request_id,
-            trace_id,
-        )
-        .await?;
-        let plaintext = if detail_resp.status().is_success() {
-            detail_resp.text().await.map_err(|e| {
-                dependency_internal_error(
-                    "config_center_export_read_plaintext_failed",
-                    request_id,
-                    trace_id,
-                    &e,
-                )
-            })?
-        } else if !is_sensitive && !fallback_content.trim_start().starts_with("enc:") {
-            fallback_content
-        } else {
+        if is_sensitive && plaintext.trim_start().starts_with("enc:") {
             return Err(dependency_internal_error(
                 "config_center_export_decrypt_failed",
                 request_id,
                 trace_id,
-                &format!(
-                    "failed to fetch decrypted plaintext for {service_name}: {}",
-                    detail_resp.status()
-                ),
+                &format!("config {service_name} returned undecrypted ciphertext from /configs"),
             ));
-        };
+        }
 
         manifest.services.insert(
             service_name.to_string(),
@@ -194,9 +166,7 @@ pub async fn export_configs(
         })
         .collect();
 
-    let (manifest, exported_entries) =
-        fetch_decrypted_export_entries(ctx, configs, client_ip.clone(), request_id, trace_id)
-            .await?;
+    let (manifest, exported_entries) = extract_export_entries(configs, request_id, trace_id)?;
     let config_count = exported_entries.len();
     let exported_service_names: Vec<String> = exported_entries
         .iter()

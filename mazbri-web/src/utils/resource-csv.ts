@@ -5,6 +5,10 @@ import {
   parseCsvLine,
   parseCsvRecords,
 } from "@/utils/csv";
+import { isSessionLockedError } from "@/utils/http";
+import { HttpError } from "@/utils/http/error";
+import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import { ApiStatus } from "@/utils/http/status";
 import {
   showErrorToast,
   showSuccessToast,
@@ -215,6 +219,7 @@ export async function runResourceCsvImport<T>(
     imported: 0,
     failed: 0,
   };
+  let mfaCancelledError: unknown = null;
 
   for (const item of items) {
     const typedItem = item as T;
@@ -222,9 +227,24 @@ export async function runResourceCsvImport<T>(
       await importItem(typedItem);
       result.imported++;
     } catch (error) {
+      if (isMfaStepUpCancelled(error)) {
+        mfaCancelledError = error;
+        break;
+      }
+      const isUnauthorized =
+        error instanceof HttpError && error.code === ApiStatus.unauthorized;
+      if (isUnauthorized || isSessionLockedError(error)) {
+        result.failed++;
+        options.onError?.(error, typedItem);
+        break;
+      }
       result.failed++;
       options.onError?.(error, typedItem);
     }
+  }
+
+  if (mfaCancelledError !== null && result.imported === 0) {
+    throw mfaCancelledError;
   }
 
   notifyResourceImportResult(result.imported, result.failed);

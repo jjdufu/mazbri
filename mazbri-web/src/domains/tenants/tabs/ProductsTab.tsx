@@ -41,13 +41,12 @@ import {
   showWarningToast,
 } from "@/utils/ui/message-guard";
 import { AuthorizationConfigModal } from "@/domains/products/AuthorizationConfigModal";
+import { isValidUnitPrice } from "@/domains/products/cbpro-policy-helpers";
 
 export interface ProductsTabProps {
   tenantCode: string;
   onTotalChange?: (total: number) => void;
 }
-
-const UNIT_PRICE_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,6})?$/;
 
 export function ProductsTab({ tenantCode, onTotalChange }: ProductsTabProps) {
   const { t } = useT();
@@ -186,7 +185,7 @@ export function ProductsTab({ tenantCode, onTotalChange }: ProductsTabProps) {
       nextErrors.productId = t("tenant.messages.selectProductToGrant");
     }
     const trimmedPrice = grantUnitPrice.trim();
-    if (!UNIT_PRICE_RE.test(trimmedPrice)) {
+    if (!isValidUnitPrice(trimmedPrice)) {
       nextErrors.unit_price = t(
         "tenant.products.grantDialog.unitPricePlaceholder",
       );

@@ -42,7 +42,7 @@ pub async fn get_metrics_overview(
         Ok(overview) => (StatusCode::OK, Json(overview)).into_response(),
         Err(e) => {
             error!("指标概览查询失败: {}", e);
-            query_failed_for(&e)
+            super::analytics_error_response(&e)
         }
     }
 }
@@ -67,20 +67,20 @@ pub async fn get_metric_timeseries(
     };
     match client.query_metric_series(&params).await {
         Ok(series) => (StatusCode::OK, Json(series)).into_response(),
+        Err(
+            mazbri_analytics::error::AnalyticsError::Config(msg)
+            | mazbri_analytics::error::AnalyticsError::Core(mazbri_core::CoreError::Validation(msg)),
+        ) => (
+            StatusCode::BAD_REQUEST,
+            Json(HandlerError {
+                error: "invalid_metric_params".to_string(),
+                message: msg,
+            }),
+        )
+            .into_response(),
         Err(e) => {
-            let msg = e.to_string();
-            if msg.starts_with("配置错误:") {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(HandlerError {
-                        error: "invalid_metric_params".to_string(),
-                        message: msg,
-                    }),
-                )
-                    .into_response();
-            }
             error!("指标时序查询失败: {}", e);
-            query_failed_for(&e)
+            super::analytics_error_response(&e)
         }
     }
 }
@@ -110,26 +110,6 @@ fn greptimedb_unavailable() -> Response {
     )
         .into_response()
 }
-fn query_failed_for(e: &mazbri_analytics::error::AnalyticsError) -> Response {
-    if matches!(e, mazbri_analytics::error::AnalyticsError::QueryTimeout(_)) {
-        return (
-            StatusCode::GATEWAY_TIMEOUT,
-            Json(HandlerError {
-                error: "query_timeout".to_string(),
-                message: "查询超时，请缩小时间范围后重试".to_string(),
-            }),
-        )
-            .into_response();
-    }
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(HandlerError {
-            error: "query_failed".to_string(),
-            message: "查询失败".to_string(),
-        }),
-    )
-        .into_response()
-}
 pub async fn get_services_health(State(state): State<AppState>) -> Response {
     let Some(client) = metrics_client(&state) else {
         return greptimedb_unavailable();
@@ -138,7 +118,7 @@ pub async fn get_services_health(State(state): State<AppState>) -> Response {
         Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
         Err(e) => {
             error!("服务健康矩阵查询失败: {}", e);
-            query_failed_for(&e)
+            super::analytics_error_response(&e)
         }
     }
 }

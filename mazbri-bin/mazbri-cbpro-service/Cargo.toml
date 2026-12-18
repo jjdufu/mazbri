@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 mazbri-core = { workspace = true }
+mazbri-payload-vault = { workspace = true }
 mazbri-registry = { workspace = true }
 mazbri-rpc = { workspace = true }
 mazbri-service = { workspace = true }

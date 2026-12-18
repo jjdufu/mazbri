@@ -156,15 +156,12 @@ export function CreateCallbackModal({
     if (!validate() || submitting) return;
     setSubmitting(true);
     try {
-      await createCallbackSubscription(
-        {
-          tenant_code: tenantCode.trim(),
-          product_code: productCode.trim(),
-          callback_url: callbackUrl.trim(),
-          secret_key: secretKey.trim(),
-        },
-        { showSuccessMessage: false },
-      );
+      await createCallbackSubscription({
+        tenant_code: tenantCode.trim(),
+        product_code: productCode.trim(),
+        callback_url: callbackUrl.trim(),
+        secret_key: secretKey.trim(),
+      });
       showSuccessToast(t("common.feedback.createSuccess"));
       onClose();
       await onSuccess();

@@ -217,20 +217,11 @@ export interface BodyMatchRule {
 export interface CBProPolicyConfig {
   mode: "disabled" | "fallback_only" | "cost_saving";
   base_ttl_secs: number;
-  min_ttl_secs: number;
-  max_ttl_secs: number;
-  ttl_extend_step_secs: number;
-  ttl_extend_multiplier: number;
-  validate_every_hits: number;
-  max_validate_interval_secs: number;
-  prevalidate_before_expiry_secs: number;
   latency: CBProLatencySimulation;
   cacheable_methods: string[];
   allow_body_cache: boolean;
   ignore_query_keys: string[];
   ignore_json_paths: string[];
-  shadow_validate_enabled: boolean;
-  background_analysis_enabled: boolean;
   vault_capture_mode: VaultCaptureMode;
   vault_encryption: VaultEncryptionMode;
   tenant_isolated: boolean;

@@ -49,8 +49,18 @@ pub async fn add_to_whitelist(
         Ok(uuid) => uuid,
         Err(e) => return e.into_response(),
     };
-    if !crate::repositories::whitelist::tenant_exists(&state.db, tenant_id).await {
-        return ApiResponse::err(StatusCode::NOT_FOUND, format!("Tenant not found: {code}"));
+    match crate::repositories::whitelist::tenant_exists(&state.db, tenant_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return ApiResponse::err(StatusCode::NOT_FOUND, format!("Tenant not found: {code}"));
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "Failed to check tenant existence");
+            return ApiResponse::err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to check tenant existence",
+            );
+        }
     }
     let result = svc::add_entries(
         &state.db,

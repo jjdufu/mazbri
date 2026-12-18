@@ -53,8 +53,6 @@ test("DEFAULT_CBPRO_POLICY_CONFIG and mergeCBProPolicyConfig align 1:1 with mode
   assert.deepEqual(def.cacheable_methods, ["GET"]);
   assert.equal(def.allow_body_cache, false);
   assert.deepEqual(def.ignore_query_keys, ["seq"]);
-  assert.equal(def.shadow_validate_enabled, true);
-  assert.equal(def.background_analysis_enabled, true);
   assert.equal(def.vault_capture_mode, "off");
   assert.equal(def.vault_encryption, "tenant_sealed");
   assert.equal(def.tenant_isolated, true);
@@ -122,24 +120,18 @@ test("tenant_isolated, vault_encryption, and audit_only mutual exclusion invaria
   assert.equal(stillIsolated.tenant_isolated, true);
 });
 
-test("base_ttl_secs syncs min_ttl_secs/max_ttl_secs and allow_body_cache syncs POST method", () => {
+test("base_ttl_secs clamps to [0, MAX_HARD_TTL_SECS] and allow_body_cache syncs POST method", () => {
   const base = createDefaultCBProPolicyConfig();
 
-  // Increasing base_ttl_secs to 30d expands max_ttl_secs
   const ttl30d = applyBaseTtlSecsChange(base, 30 * 86_400);
   assert.equal(ttl30d.base_ttl_secs, 30 * 86_400);
-  assert.equal(ttl30d.max_ttl_secs, 30 * 86_400);
-  assert.equal(ttl30d.min_ttl_secs, 60);
 
-  // Decreasing base_ttl_secs below min_ttl_secs clamps min_ttl_secs
   const ttl30s = applyBaseTtlSecsChange(ttl30d, 30);
   assert.equal(ttl30s.base_ttl_secs, 30);
-  assert.equal(ttl30s.min_ttl_secs, 30);
 
   // Exceeding 90d caps at MAX_HARD_TTL_SECS
   const ttlOver = applyBaseTtlSecsChange(base, MAX_HARD_TTL_SECS + 999);
   assert.equal(ttlOver.base_ttl_secs, MAX_HARD_TTL_SECS);
-  assert.equal(ttlOver.max_ttl_secs, MAX_HARD_TTL_SECS);
 
   // allow_body_cache toggles POST in cacheable_methods
   const withPost = applyAllowBodyCacheChange(base, true);
@@ -287,4 +279,115 @@ test("AuthorizationConfigModal renders as FormDrawer and preserves unsaved input
   assert.equal(priceInputAfter, priceInput);
   assert.equal(priceInputAfter?.value, "0.123");
   assert.ok(document.body.textContent?.includes("Billing & Mode"));
+});
+
+test("AuthorizationConfigModal disables save on fetch failure and guards against stale product A response after switching to product B", async () => {
+  const productA: TenantProduct = {
+    product_id: "8000000001",
+    name: "Product A",
+    cb_pro_enabled: true,
+    config: mergeTenantProductConfig({ unit_price: "0.05" }),
+    granted_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  const productB: TenantProduct = {
+    product_id: "8000000002",
+    name: "Product B",
+    cb_pro_enabled: true,
+    config: mergeTenantProductConfig({ unit_price: "0.25" }),
+    granted_at: "2026-01-02T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+  };
+
+  let resolveProductA!: (v: unknown) => void;
+  let capturedPutUrl = "";
+  let capturedPutPayload: Record<string, unknown> | null = null;
+
+  mock.method(httpApi, "get", async (opts: { url?: string }) => {
+    if (opts.url?.includes("8000000001")) {
+      return await new Promise((resolve) => {
+        resolveProductA = resolve;
+      });
+    }
+    return {
+      id: "tp-b",
+      product_id: "p-b",
+      product_code: "8000000002",
+      product_name: "Product B",
+      cb_pro_enabled: true,
+      config: mergeTenantProductConfig({ unit_price: "0.33" }),
+      created_at: productB.granted_at,
+      updated_at: "2026-01-02T12:00:00Z",
+    };
+  });
+  mock.method(httpApi, "put", async (opts: { url?: string; params?: Record<string, unknown> }) => {
+    capturedPutUrl = opts.url ?? "";
+    capturedPutPayload = opts.params ?? null;
+    return undefined;
+  });
+
+  mountEl = document.createElement("div");
+  document.body.appendChild(mountEl);
+  root = createRoot(mountEl);
+
+  await act(async () => {
+    root!.render(
+      React.createElement(AuthorizationConfigModal, {
+        open: true,
+        tenantCode: "T001",
+        product: productA,
+        onClose: () => {},
+        onUpdated: () => {},
+      }),
+    );
+  });
+
+  // Switch rapidly to Product B before Product A resolves
+  await act(async () => {
+    root!.render(
+      React.createElement(AuthorizationConfigModal, {
+        open: true,
+        tenantCode: "T001",
+        product: productB,
+        onClose: () => {},
+        onUpdated: () => {},
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+  });
+
+  // Now Product A's slow response arrives and must be ignored
+  await act(async () => {
+    resolveProductA({
+      id: "tp-a",
+      product_id: "p-a",
+      product_code: "8000000001",
+      product_name: "Product A",
+      cb_pro_enabled: true,
+      config: mergeTenantProductConfig({ unit_price: "0.99" }),
+      created_at: productA.granted_at,
+      updated_at: "2026-01-01T12:00:00Z",
+    });
+    await new Promise((r) => setTimeout(r, 15));
+  });
+
+  const priceInput = document.body.querySelector<HTMLInputElement>(
+    "#tenant-product-unit-price",
+  );
+  assert.equal(priceInput?.value, "0.33");
+
+  const form = document.body.querySelector<HTMLFormElement>(
+    '[data-testid="tenant-product-config-modal"] form',
+  );
+  assert.ok(form, "FormDrawer should render a form");
+  await act(async () => {
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+  });
+
+  assert.ok(capturedPutUrl.includes("8000000002"), `expected Product B url, got ${capturedPutUrl}`);
+  assert.equal(
+    (capturedPutPayload as Record<string, unknown> | null)?.expected_updated_at,
+    "2026-01-02T12:00:00Z",
+  );
 });

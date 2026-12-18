@@ -164,16 +164,7 @@ impl UsageEventsConfig {
 
 /// Stable partition for a key (FNV-1a). The producer keys by `tenant_id` so same-tenant
 /// events stay affine to one consumer partition (minimizing `tenant_accounts` row lock contention).
-#[must_use]
-pub fn partition_for(key: &[u8], partitions: i32) -> i32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in key {
-        h ^= u32::from(*b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    let n = u32::try_from(partitions.max(1)).unwrap_or(1);
-    i32::try_from(h % n).unwrap_or(0)
-}
+pub use mazbri_core::num::fnv1a_partition as partition_for;
 
 /// Default bounded in-memory queue capacity for response-path enqueue.
 const USAGE_EVENT_QUEUE_CAPACITY: usize = 32_768;

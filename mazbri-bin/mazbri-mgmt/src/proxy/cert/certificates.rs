@@ -246,17 +246,102 @@ pub async fn configure_auto_renewal_proxy(
     }
     response
 }
-proxy_handler_with_audit! {
-    name = renew_certificate_proxy, method = Method::POST, path = "/renew/{}", path_param
-    = id, audit_action = AuditAction::CertificateRenew, resource_id_fn = id.to_string(),
-    audit_details = Some(serde_json::json!({ "certificate_id" : id })), log =
-    "Admin {} renewing certificate {}", require_mfa = "certificate",
+struct CertIdAuditSpec {
+    path_prefix: &'static str,
+    audit_action: AuditAction,
+    log_verb: &'static str,
 }
-proxy_handler_with_audit! {
-    name = revoke_certificate_proxy, method = Method::POST, path = "/revoke/{}",
-    path_param = id, audit_action = AuditAction::CertificateRevoke, resource_id_fn = id
-    .to_string(), audit_details = Some(serde_json::json!({ "certificate_id" : id })), log =
-    "Admin {} revoking certificate {}", require_mfa = "certificate",
+
+async fn proxy_cert_id_action_with_audit(
+    state: AppState,
+    claims: axum::Extension<AdminClaims>,
+    addr: std::net::SocketAddr,
+    id: uuid::Uuid,
+    request: Request,
+    spec: CertIdAuditSpec,
+) -> Result<Response, ApiError> {
+    if !can_manage_certificates(&claims) {
+        return Err(ApiError::Forbidden);
+    }
+    info!("Admin {} {} certificate {}", claims.sub, spec.log_verb, id);
+    require_license_issuance(&state).await?;
+    if let Err(response) = crate::handlers::mfa_guard::require_category(
+        &state,
+        &claims,
+        crate::services::mfa::Category::Certificate,
+    )
+    .await
+    {
+        return Ok(*response);
+    }
+    let client_ip = extract_client_ip(request.headers(), Some(addr));
+    let config = get_cert_proxy_config(&state);
+    let resolved_path = format!("{}/{id}", spec.path_prefix);
+    let response = proxy_request(
+        &state.cert_http_client,
+        &config,
+        request,
+        &resolved_path,
+        Method::POST,
+        Some(addr),
+    )
+    .await;
+    if response.status().is_success() {
+        let audit_user_id = extract_user_id(&claims)?;
+        state.audit.log(create_audit_log(
+            audit_user_id,
+            spec.audit_action,
+            AuditResourceType::Certificate,
+            id.to_string(),
+            Some(serde_json::json!({ "certificate_id": id })),
+            client_ip,
+        ));
+    }
+    Ok(response)
+}
+
+pub async fn renew_certificate_proxy(
+    State(state): State<AppState>,
+    claims: axum::Extension<AdminClaims>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    Path(id): Path<uuid::Uuid>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    proxy_cert_id_action_with_audit(
+        state,
+        claims,
+        addr,
+        id,
+        request,
+        CertIdAuditSpec {
+            path_prefix: "/renew",
+            audit_action: AuditAction::CertificateRenew,
+            log_verb: "renewing",
+        },
+    )
+    .await
+}
+
+pub async fn revoke_certificate_proxy(
+    State(state): State<AppState>,
+    claims: axum::Extension<AdminClaims>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    Path(id): Path<uuid::Uuid>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    proxy_cert_id_action_with_audit(
+        state,
+        claims,
+        addr,
+        id,
+        request,
+        CertIdAuditSpec {
+            path_prefix: "/revoke",
+            audit_action: AuditAction::CertificateRevoke,
+            log_verb: "revoking",
+        },
+    )
+    .await
 }
 pub async fn issue_certificate_proxy(
     State(state): State<AppState>,

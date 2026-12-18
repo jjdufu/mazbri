@@ -2,12 +2,11 @@ use crate::base_authorization_service::BaseAuthorizationState;
 use crate::ca::CaManager;
 use crate::config::CertConfig;
 use crate::error::{CertError, CertResult};
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::{DateTime, Utc};
 use mazbri_cert::root_package::{
     COMMERCIAL_ROOT_PROTECTION_INTEGRITY_MATERIAL_TYPE,
     COMMERCIAL_ROOT_PROTECTION_MASTER_MATERIAL_TYPE, COMMERCIAL_ROOT_PROTECTION_STORAGE_KEY_ID,
-    material_digest, unwrap_root_material, wrap_root_material,
+    decode_material_bytes, material_digest, unwrap_root_material, wrap_root_material,
 };
 
 use mazbri_cert::license::{
@@ -31,6 +30,8 @@ struct LicenseStateRow {
     key_password_sealed: String,
     expired_sticky_sequence: Option<i64>,
     last_seen_at: Option<DateTime<Utc>>,
+    ca_validity_days: Option<i64>,
+    cert_validity_days: Option<i64>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -59,6 +60,20 @@ pub async fn has_v3_state(pool: &PgPool) -> CertResult<bool> {
     .fetch_one(pool)
     .await?;
     Ok(exists)
+}
+
+/// 读取当前数据库持久化许可证的 `key_version`（无记录返回 `Ok(None)`）。
+///
+/// # Errors
+///
+/// 数据库查询失败时返回错误。
+pub async fn current_key_version(pool: &PgPool) -> CertResult<Option<String>> {
+    let version = sqlx::query_scalar::<_, String>(
+        "SELECT key_version FROM commercial_license_state WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(version)
 }
 
 #[must_use]
@@ -187,7 +202,7 @@ pub async fn sync_runtime(pool: &PgPool, now: DateTime<Utc>) -> CertResult<Licen
         crate::license_metrics::publish(&decision, now);
         return Ok(decision);
     };
-    let installation = load_installation_key_db(pool).await.ok().flatten();
+    let installation = load_installation_key_db(pool).await?;
     let verified = license::verify_compact_license(&row.raw_license).ok();
     let installation_matches = match (&verified, &installation) {
         (Some(license), Some(file)) => license.installation_id == file.installation_id,
@@ -324,8 +339,8 @@ async fn import_in_transaction(
                 &verified.payload.key_version,
                 &assets.key_password,
             )?;
-            insert_state(&mut tx, verified, &sealed).await?;
-            Some(assets)
+            insert_state(&mut tx, verified, &sealed, &assets).await?;
+            Some((assets, verified.payload.key_version.clone()))
         }
         LicenseOperation::Renewal => {
             let current = current.as_ref().ok_or_else(|| {
@@ -343,7 +358,7 @@ async fn import_in_transaction(
                     "续期许可证的 assetDigest 与当前不一致",
                 ));
             }
-            update_license_row(&mut tx, verified, None, None, None).await?;
+            update_license_row(&mut tx, verified, &LicenseRowUpdate::default()).await?;
             None
         }
         LicenseOperation::Rekey => {
@@ -351,17 +366,16 @@ async fn import_in_transaction(
                 CertError::InvalidRequest("尚未开通，不能导入换钥许可证".to_string())
             })?;
             let keys = (&private_key, &public_key);
-            Some(
-                apply_rekey(
-                    &mut tx,
-                    verified,
-                    installation,
-                    current,
-                    keys,
-                    args.actor_id,
-                )
-                .await?,
+            let assets = apply_rekey(
+                &mut tx,
+                verified,
+                installation,
+                current,
+                keys,
+                args.actor_id,
             )
+            .await?;
+            Some((assets, verified.payload.key_version.clone()))
         }
     };
     record_event_tx(
@@ -378,8 +392,8 @@ async fn import_in_transaction(
     )
     .await?;
     tx.commit().await?;
-    if let Some(assets) = activation {
-        activate_runtime(args, &assets.key_password, &assets).await;
+    if let Some((assets, key_version)) = activation {
+        activate_runtime(args, &assets.key_password, &assets, key_version).await;
     }
     sync_runtime(args.pool, Utc::now()).await
 }
@@ -416,22 +430,35 @@ async fn apply_rekey(
     update_license_row(
         tx,
         verified,
-        Some(&sealed),
-        Some(&verified.payload.key_version),
-        Some(&verified.payload.asset_digest),
+        &LicenseRowUpdate {
+            sealed_password: Some(&sealed),
+            key_version: Some(&verified.payload.key_version),
+            asset_digest: Some(&verified.payload.asset_digest),
+            ca_validity_days: Some(assets.ca_validity_days),
+            cert_validity_days: Some(assets.cert_validity_days),
+        },
     )
     .await?;
     Ok(assets)
 }
 
-async fn activate_runtime(args: &ImportArgs<'_>, password: &str, assets: &LicenseAssets) {
+async fn activate_runtime(
+    args: &ImportArgs<'_>,
+    password: &str,
+    assets: &LicenseAssets,
+    key_version: String,
+) {
     let cert_config = CertConfig {
         ca_validity_days: assets.ca_validity_days,
         cert_validity_days: assets.cert_validity_days,
         key_password: Some(password.to_string()),
     };
-    if let Err(error) = args.state.activate(cert_config).await {
-        tracing::warn!(error = %error, "许可证已写入，但 CA 运行态装载失败，重启后会再次恢复");
+    if let Err(error) = args.state.activate(cert_config, key_version).await {
+        args.state.deactivate().await;
+        tracing::error!(
+            error = %error,
+            "许可证已写入，但 CA 运行态装载失败；已置为待对齐状态，后续请求或后台同步将通过 restore_v3 自动恢复"
+        );
     }
 }
 
@@ -514,9 +541,7 @@ async fn insert_wrapped_material(
     encoded: &str,
     actor_id: Option<Uuid>,
 ) -> CertResult<()> {
-    let bytes = BASE64.decode(encoded.as_bytes()).map_err(|error| {
-        CertError::InvalidRequest(format!("Invalid material encoding: {error}"))
-    })?;
+    let bytes = decode_material_bytes(encoded)?;
     let (encrypted, digest, _) =
         wrap_root_material(password, package_id, material_type, key_version, &bytes)?;
     sqlx::query(
@@ -564,13 +589,9 @@ async fn ensure_bootstrap_matches_existing(
                 license_error(LICENSE_ASSET_DIGEST_MISMATCH, "开通资产与现有根材料不一致")
             })?;
         let expected = if row.material_type == COMMERCIAL_ROOT_PROTECTION_MASTER_MATERIAL_TYPE {
-            BASE64
-                .decode(assets.master_key.as_bytes())
-                .unwrap_or_default()
+            decode_material_bytes(&assets.master_key)?
         } else {
-            BASE64
-                .decode(assets.integrity_key.as_bytes())
-                .unwrap_or_default()
+            decode_material_bytes(&assets.integrity_key)?
         };
         let digest = material_digest(
             row.package_id,
@@ -743,7 +764,8 @@ async fn load_state(pool: &PgPool) -> CertResult<Option<LicenseStateRow>> {
     let row = sqlx::query_as::<_, LicenseStateRow>(
         r"
         SELECT customer_id, raw_license, max_accepted_sequence, current_sequence,
-            key_version, asset_digest, key_password_sealed, expired_sticky_sequence, last_seen_at
+            key_version, asset_digest, key_password_sealed, expired_sticky_sequence,
+            last_seen_at, ca_validity_days, cert_validity_days
         FROM commercial_license_state
         WHERE id = 1
         ",
@@ -757,7 +779,8 @@ async fn lock_state(tx: &mut Transaction<'_, Postgres>) -> CertResult<Option<Lic
     let row = sqlx::query_as::<_, LicenseStateRow>(
         r"
         SELECT customer_id, raw_license, max_accepted_sequence, current_sequence,
-            key_version, asset_digest, key_password_sealed, expired_sticky_sequence, last_seen_at
+            key_version, asset_digest, key_password_sealed, expired_sticky_sequence,
+            last_seen_at, ca_validity_days, cert_validity_days
         FROM commercial_license_state
         WHERE id = 1
         FOR UPDATE
@@ -772,14 +795,16 @@ async fn insert_state(
     tx: &mut Transaction<'_, Postgres>,
     verified: &VerifiedLicense,
     sealed_password: &str,
+    assets: &LicenseAssets,
 ) -> CertResult<()> {
     sqlx::query(
         r"
         INSERT INTO commercial_license_state (
             id, installation_id, customer_id, raw_license, license_sha256,
             max_accepted_sequence, current_sequence, key_version, asset_digest,
-            key_password_sealed, not_before, expires_at, grace_until
-        ) VALUES (1, $1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11)
+            key_password_sealed, not_before, expires_at, grace_until,
+            ca_validity_days, cert_validity_days
+        ) VALUES (1, $1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         ",
     )
     .bind(verified.installation_id)
@@ -793,17 +818,26 @@ async fn insert_state(
     .bind(verified.not_before)
     .bind(verified.expires_at)
     .bind(verified.grace_until)
+    .bind(assets.ca_validity_days)
+    .bind(assets.cert_validity_days)
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
+#[derive(Default)]
+struct LicenseRowUpdate<'a> {
+    sealed_password: Option<&'a str>,
+    key_version: Option<&'a str>,
+    asset_digest: Option<&'a str>,
+    ca_validity_days: Option<i64>,
+    cert_validity_days: Option<i64>,
+}
+
 async fn update_license_row(
     tx: &mut Transaction<'_, Postgres>,
     verified: &VerifiedLicense,
-    sealed_password: Option<&str>,
-    key_version: Option<&str>,
-    asset_digest: Option<&str>,
+    update: &LicenseRowUpdate<'_>,
 ) -> CertResult<()> {
     sqlx::query(
         r"
@@ -819,6 +853,8 @@ async fn update_license_row(
             key_password_sealed = COALESCE($8, key_password_sealed),
             key_version = COALESCE($9, key_version),
             asset_digest = COALESCE($10, asset_digest),
+            ca_validity_days = COALESCE($11, ca_validity_days),
+            cert_validity_days = COALESCE($12, cert_validity_days),
             updated_at = NOW()
         WHERE id = 1
         ",
@@ -830,9 +866,11 @@ async fn update_license_row(
     .bind(verified.not_before)
     .bind(verified.expires_at)
     .bind(verified.grace_until)
-    .bind(sealed_password)
-    .bind(key_version)
-    .bind(asset_digest)
+    .bind(update.sealed_password)
+    .bind(update.key_version)
+    .bind(update.asset_digest)
+    .bind(update.ca_validity_days)
+    .bind(update.cert_validity_days)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -1074,11 +1112,66 @@ pub async fn restore_v3(state: &BaseAuthorizationState, pool: &PgPool) -> CertRe
         ));
     }
     let password = open_stored_password(&installation, &row, &verified)?;
+    let fallback = state.default_cert_config();
     let cert_config = CertConfig {
-        ca_validity_days: 3650,
-        cert_validity_days: 365,
+        ca_validity_days: row.ca_validity_days.unwrap_or(fallback.ca_validity_days),
+        cert_validity_days: row
+            .cert_validity_days
+            .unwrap_or(fallback.cert_validity_days),
         key_password: Some(password),
     };
-    state.activate(cert_config).await?;
+    state.activate(cert_config, row.key_version).await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{
+        Engine as _,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    };
+    use mazbri_core::crypto::tenant_key::decode_configured_key;
+    use sqlx::postgres::PgPoolOptions;
+
+    #[tokio::test]
+    async fn sync_runtime_propagates_db_error_instead_of_marking_invalid() {
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
+            .expect("lazy pool");
+        let err = sync_runtime(&pool, Utc::now())
+            .await
+            .expect_err("DB outage must propagate error instead of reporting invalid status");
+        assert!(matches!(
+            err,
+            CertError::Core(mazbri_core::CoreError::Database(_))
+        ));
+    }
+
+    #[test]
+    fn hex_and_base64_root_materials_decode_to_32_bytes_and_roundtrip_configured_key() {
+        let raw = [0x5Au8; 32];
+        let hex_encoded = hex::encode(raw);
+        let b64_encoded = STANDARD.encode(raw);
+        let url_encoded = URL_SAFE_NO_PAD.encode(raw);
+
+        for encoded in [&hex_encoded, &b64_encoded, &url_encoded] {
+            let decoded = decode_material_bytes(encoded).expect("decode_material_bytes");
+            assert_eq!(decoded.as_slice(), raw.as_slice());
+            let downstream = decode_configured_key(encoded).expect("decode_configured_key");
+            assert_eq!(downstream, decoded);
+            let wrapped = wrap_root_material(
+                "passphrase-1234",
+                Uuid::nil(),
+                COMMERCIAL_ROOT_PROTECTION_MASTER_MATERIAL_TYPE,
+                "v1",
+                &decoded,
+            )
+            .expect("wrap");
+            let unwrapped =
+                unwrap_root_material("passphrase-1234", &wrapped.0).expect("unwrap");
+            assert_eq!(unwrapped.as_slice(), raw.as_slice());
+        }
+    }
 }

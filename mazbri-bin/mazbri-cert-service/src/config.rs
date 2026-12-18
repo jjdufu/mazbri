@@ -38,6 +38,16 @@ pub struct CertConfig {
     #[serde(skip)]
     pub key_password: Option<String>,
 }
+impl Default for CertConfig {
+    fn default() -> Self {
+        Self {
+            ca_validity_days: default_ca_validity_days(),
+            cert_validity_days: default_cert_validity_days(),
+            key_password: None,
+        }
+    }
+}
+
 impl CertConfig {
     #[must_use]
     pub fn key_password(&self) -> &str {

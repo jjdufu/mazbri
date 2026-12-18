@@ -131,7 +131,7 @@ export function AuditLogsPage() {
       setSelectedIds([]);
       setExpandedRequestIds(new Set());
     } catch (error) {
-      if (isRequestCancelled(error)) return;
+      if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
       logger.error("Failed to load audit logs:", error);
     } finally {
       if (isCurrent()) setLoading(false);
@@ -158,7 +158,7 @@ export function AuditLogsPage() {
         if (!isCurrent()) return;
         setCurrentLog(detail);
       } catch (error) {
-        if (isRequestCancelled(error)) return;
+        if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
         logger.error("Failed to load audit log detail:", error);
       } finally {
         if (isCurrent()) setDetailLoading(false);

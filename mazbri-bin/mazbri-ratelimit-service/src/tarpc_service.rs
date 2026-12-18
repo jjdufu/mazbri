@@ -160,13 +160,13 @@ fn validate_usage_deltas(
     deltas: &[UsageDelta],
 ) -> Result<Vec<ValidatedDelta<'_>>, IngestUsageDeltasResponse> {
     let mut validated_deltas = Vec::with_capacity(deltas.len());
-    for (idx, delta) in deltas.iter().enumerate() {
+    for delta in deltas {
         let tenant_id = match Uuid::parse_str(&delta.tenant_id) {
             Ok(uuid) => uuid,
             Err(error) => {
                 return Err(IngestUsageDeltasResponse {
                     success: false,
-                    ingested: i64::saturating_from(idx),
+                    ingested: 0,
                     error: Some(rpc_validation(
                         format!("invalid tenant id: {error}"),
                         Some("tenant_id"),
@@ -179,7 +179,7 @@ fn validate_usage_deltas(
             Err(error) => {
                 return Err(IngestUsageDeltasResponse {
                     success: false,
-                    ingested: i64::saturating_from(idx),
+                    ingested: 0,
                     error: Some(rpc_validation(error, Some("window_start_unix"))),
                 });
             }

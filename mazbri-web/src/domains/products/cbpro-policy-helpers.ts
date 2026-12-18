@@ -151,16 +151,9 @@ export function applyBaseTtlSecsChange(
     0,
     Math.min(MAX_HARD_TTL_SECS, Math.trunc(Number.isFinite(rawSecs) ? rawSecs : 0)),
   );
-  const maxTtl = Math.min(MAX_HARD_TTL_SECS, Math.max(prev.max_ttl_secs, base));
-  const minTtl =
-    base > 0
-      ? Math.min(prev.min_ttl_secs, base, maxTtl)
-      : Math.min(prev.min_ttl_secs, maxTtl);
   return {
     ...prev,
     base_ttl_secs: base,
-    min_ttl_secs: Math.max(0, minTtl),
-    max_ttl_secs: maxTtl,
   };
 }
 

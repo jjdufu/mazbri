@@ -30,6 +30,7 @@ import { useAuthStore } from "@/stores/auth";
 import type { Tenant } from "@/types/api/tenant";
 import type { ListFilter } from "@/types/list-query";
 import { getStatusLabel } from "@/utils/display-labels";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isBizRole } from "@/utils/ops/roles";
@@ -283,18 +284,14 @@ export function TenantListPage() {
       await runResourceCsvImport<TenantImportRow>(
         items,
         async (row) => {
-          await createTenant(
-            {
-              tenant_code: row.tenant_code,
-              tenant_id: row.tenant_id,
-              name: row.name,
-              contact_person: row.contact_person,
-              contact_phone: row.contact_phone,
-              contact_email: row.contact_email,
-            },
-            undefined,
-            { showSuccessMessage: false },
-          );
+          await createTenant({
+            tenant_code: row.tenant_code,
+            tenant_id: row.tenant_id,
+            name: row.name,
+            contact_person: row.contact_person,
+            contact_phone: row.contact_phone,
+            contact_email: row.contact_email,
+          });
         },
         {
           onError: (error) => {
@@ -373,24 +370,19 @@ export function TenantListPage() {
   const handleConfirmBatchDelete = async () => {
     if (!batchDeleteCodes || batchDeleteCodes.length === 0 || deleting) return;
     setDeleting(true);
-    let deletedCount = 0;
     try {
-      for (const code of batchDeleteCodes) {
-        try {
-          await deleteTenant(code);
-          deletedCount += 1;
-        } catch (error) {
-          if (isMfaStepUpCancelled(error)) {
-            break;
-          }
+      const result = await runSerialBatchDelete(
+        batchDeleteCodes,
+        (code) => deleteTenant(code),
+        (code, error) => {
           logger.error(`Failed to delete tenant ${code}:`, error);
-        }
-      }
-      if (deletedCount > 0) {
+        },
+      );
+      if (result.deleted.length > 0) {
         showSuccessToast(t("common.feedback.deleteSuccess"));
-        setSelectedCodes([]);
         void loadData();
       }
+      setSelectedCodes(result.remaining);
       setBatchDeleteCodes(null);
     } finally {
       setDeleting(false);

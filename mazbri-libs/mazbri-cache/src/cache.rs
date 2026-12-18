@@ -1,7 +1,4 @@
-use super::metrics::{
-    CACHE_ENTRIES, CACHE_MEMORY_BYTES, EvictionRecorder, add_tenant_size_estimate,
-    clear_all_tenant_size_estimates, sub_tenant_size_estimate,
-};
+use super::metrics::{CACHE_ENTRIES, CACHE_MEMORY_BYTES, EvictionRecorder};
 use chrono::{DateTime, Utc};
 use mazbri_core::num::SaturatingFrom;
 use moka::notification::RemovalCause;
@@ -97,22 +94,16 @@ impl MemoryCache {
                 u32::try_from(entry.value.len()).unwrap_or(u32::MAX).max(1)
             })
             .support_invalidation_closures()
-            .eviction_listener(move |key, value: Arc<CacheEntry>, cause| {
-                let bytes = i64::saturating_from(value.value.len());
-                if let Some((tenant_id, _)) = key.split_once(':') {
-                    sub_tenant_size_estimate(tenant_id, bytes);
+            .eviction_listener(move |_key, _value: Arc<CacheEntry>, cause| match cause {
+                RemovalCause::Size => {
+                    evictions_for_listener.fetch_add(1, Ordering::Relaxed);
+                    EvictionRecorder::new("size").record();
                 }
-                match cause {
-                    RemovalCause::Size => {
-                        evictions_for_listener.fetch_add(1, Ordering::Relaxed);
-                        EvictionRecorder::new("size").record();
-                    }
-                    RemovalCause::Expired => {
-                        evictions_for_listener.fetch_add(1, Ordering::Relaxed);
-                        EvictionRecorder::new("expired").record();
-                    }
-                    RemovalCause::Explicit | RemovalCause::Replaced => {}
+                RemovalCause::Expired => {
+                    evictions_for_listener.fetch_add(1, Ordering::Relaxed);
+                    EvictionRecorder::new("expired").record();
                 }
+                RemovalCause::Explicit | RemovalCause::Replaced => {}
             })
             .build();
         Self {
@@ -127,6 +118,11 @@ impl MemoryCache {
     fn publish_gauges(&self) {
         CACHE_ENTRIES.set(i64::saturating_from(self.data.entry_count()));
         CACHE_MEMORY_BYTES.set(i64::saturating_from(self.data.weighted_size()));
+    }
+
+    pub fn run_maintenance_and_publish_gauges(&self) {
+        self.data.run_pending_tasks();
+        self.publish_gauges();
     }
 
     fn make_key(tenant_id: &str, key: &str) -> String {
@@ -149,12 +145,8 @@ impl MemoryCache {
                 self.max_entry_size
             )));
         }
-        let entry_len = i64::saturating_from(entry.value.len());
         let cache_key = Self::make_key(tenant_id, key);
         self.data.insert(cache_key, Arc::new(entry));
-        add_tenant_size_estimate(tenant_id, entry_len);
-        self.data.run_pending_tasks();
-        self.publish_gauges();
         Ok(())
     }
 
@@ -190,7 +182,6 @@ impl MemoryCache {
     pub fn clear_all(&self) {
         self.data.invalidate_all();
         self.data.run_pending_tasks();
-        clear_all_tenant_size_estimates();
         CACHE_ENTRIES.set(0);
         CACHE_MEMORY_BYTES.set(0);
     }

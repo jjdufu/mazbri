@@ -25,7 +25,6 @@ async-trait = { workspace = true }
 moka = { workspace = true }
 
 prometheus = { workspace = true }
-dashmap = { workspace = true }
 
 [lints]
 workspace = true

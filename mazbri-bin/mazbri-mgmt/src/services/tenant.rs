@@ -462,7 +462,7 @@ async fn cleanup_tenant_satellite_records(
         ApiError::internal(format!("Failed to clean empty tenant billing account: {e}"))
     })?;
 
-    // Step 2e: CBPro schema runtime decisions (idempotent on platform DB).
+    // Step 2e: CBPro schema runtime decisions and tenant-scoped payload snapshots (idempotent on platform DB).
     sqlx::query(
         "DELETE FROM mazbri_cbpro.runtime_decisions WHERE tenant_id = $1 OR tenant_id = $2",
     )
@@ -475,6 +475,15 @@ async fn cleanup_tenant_satellite_records(
             "Failed to delete tenant cbpro runtime decisions: {e}"
         ))
     })?;
+    sqlx::query("DELETE FROM mazbri_cbpro.payload_snapshots WHERE scope_key = $1")
+        .bind(&tenant_id_str)
+        .execute(params.pool)
+        .await
+        .map_err(|e| {
+            ApiError::internal(format!(
+                "Failed to delete tenant cbpro payload snapshots: {e}"
+            ))
+        })?;
     Ok(())
 }
 

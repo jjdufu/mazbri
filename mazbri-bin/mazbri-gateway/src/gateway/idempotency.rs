@@ -24,6 +24,21 @@ pub const IDEMPOTENCY_PROCESSING_TTL_SECS: usize = 60;
 pub const IDEMPOTENCY_COMPLETED_TTL_SECS: usize = 86_400;
 const IDEMPOTENCY_SEAL_DOMAIN: &str = "idempotency";
 
+/// Atomically writes a completed (or `completed_unsealed`) record if and only if
+/// the key does not exist or still matches `ARGV[1]` (`"epoch_id":"<uuid>"`).
+static COMPLETE_CAS_LUA: LazyLock<RedisScript> = LazyLock::new(|| {
+    RedisScript::new(
+        r"
+local raw = redis.call('GET', KEYS[1])
+if not raw or string.find(raw, ARGV[1], 1, true) then
+    redis.call('SET', KEYS[1], ARGV[2], 'EX', tonumber(ARGV[3]))
+    return 1
+end
+return 0
+",
+    )
+});
+
 /// Atomically releases a processing lock if and only if the lock is still `"processing"`
 /// and owned by `ARGV[1]` (`"epoch_id":"<uuid>"`).
 static RELEASE_LOCK_LUA: LazyLock<RedisScript> = LazyLock::new(|| {
@@ -108,7 +123,8 @@ impl IdempotencyInFlightGuard {
     ) {
         self.committed = true;
         let should_seal = encryption_mode != "none";
-        let (key_version, encoded_bytes) = if should_seal {
+        let effective_ttl = ttl_secs.clamp(1, IDEMPOTENCY_COMPLETED_TTL_SECS);
+        let record = if should_seal {
             match self
                 .crypto_state
                 .seal_shared_store(
@@ -119,47 +135,101 @@ impl IdempotencyInFlightGuard {
                 )
                 .await
             {
-                Ok((ver, ciphertext)) => (Some(ver), ciphertext),
+                Ok((ver, ciphertext)) => StoredIdempotencyRecord {
+                    status: "completed".to_string(),
+                    epoch_id: self.epoch_id,
+                    payload_sha256: self.payload_sha256.clone(),
+                    http_status: serialized.status,
+                    response_bytes: serialized.response_bytes,
+                    content_type: serialized.content_type.clone(),
+                    sealed: true,
+                    key_version: Some(ver),
+                    body_b64: STANDARD.encode(ciphertext),
+                    response_body_sha256,
+                    biz_fingerprint,
+                    served_by,
+                },
                 Err(err) => {
-                    warn!(error = %err, "Failed to seal idempotency response; releasing lock");
-                    self.release_redis_lock().await;
-                    return;
+                    warn!(
+                        redis_key = %self.redis_key,
+                        epoch_id = %self.epoch_id,
+                        error = %err,
+                        "Failed to seal idempotency response; persisting completed_unsealed barrier without releasing lock"
+                    );
+                    StoredIdempotencyRecord {
+                        status: "completed_unsealed".to_string(),
+                        epoch_id: self.epoch_id,
+                        payload_sha256: self.payload_sha256.clone(),
+                        http_status: serialized.status,
+                        response_bytes: serialized.response_bytes,
+                        content_type: serialized.content_type.clone(),
+                        sealed: true,
+                        key_version: None,
+                        body_b64: String::new(),
+                        response_body_sha256,
+                        biz_fingerprint,
+                        served_by,
+                    }
                 }
             }
         } else {
-            (None, serialized.bytes.clone())
-        };
-        let record = StoredIdempotencyRecord {
-            status: "completed".to_string(),
-            epoch_id: self.epoch_id,
-            payload_sha256: self.payload_sha256.clone(),
-            http_status: serialized.status,
-            response_bytes: serialized.response_bytes,
-            content_type: serialized.content_type.clone(),
-            sealed: should_seal,
-            key_version,
-            body_b64: STANDARD.encode(encoded_bytes),
-            response_body_sha256,
-            biz_fingerprint,
-            served_by,
-        };
-        let effective_ttl = ttl_secs.clamp(1, IDEMPOTENCY_COMPLETED_TTL_SECS);
-        match serde_json::to_vec(&record) {
-            Ok(bytes) => {
-                if let Err(err) = self
-                    .redis
-                    .set_ex_bytes(&self.redis_key, &bytes, effective_ttl)
-                    .await
-                {
-                    warn!(
-                        redis_key = %self.redis_key,
-                        error = %err,
-                        "Failed to persist completed idempotency record"
-                    );
-                }
+            StoredIdempotencyRecord {
+                status: "completed".to_string(),
+                epoch_id: self.epoch_id,
+                payload_sha256: self.payload_sha256.clone(),
+                http_status: serialized.status,
+                response_bytes: serialized.response_bytes,
+                content_type: serialized.content_type.clone(),
+                sealed: false,
+                key_version: None,
+                body_b64: STANDARD.encode(&serialized.bytes),
+                response_body_sha256,
+                biz_fingerprint,
+                served_by,
             }
+        };
+        self.persist_record_cas(&record, effective_ttl).await;
+    }
+
+    async fn persist_record_cas(&self, record: &StoredIdempotencyRecord, effective_ttl: usize) {
+        let payload = match serde_json::to_string(record) {
+            Ok(json) => json,
             Err(err) => {
                 warn!(error = %err, "Failed to serialize completed idempotency record");
+                return;
+            }
+        };
+        let args = [
+            epoch_json_marker(self.epoch_id),
+            payload,
+            effective_ttl.to_string(),
+        ];
+        match self
+            .redis
+            .invoke_script_i64(
+                &COMPLETE_CAS_LUA,
+                std::slice::from_ref(&self.redis_key),
+                &args,
+            )
+            .await
+        {
+            Ok(0) => {
+                warn!(
+                    redis_key = %self.redis_key,
+                    epoch_id = %self.epoch_id,
+                    status = %record.status,
+                    "Skipped persisting idempotency completion because lock epoch was superseded"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                warn!(
+                    redis_key = %self.redis_key,
+                    epoch_id = %self.epoch_id,
+                    status = %record.status,
+                    error = %err,
+                    "Failed to persist completed idempotency record via CAS"
+                );
             }
         }
     }
@@ -341,9 +411,40 @@ impl IdempotencyManager {
                     "Duplicate request is still processing: {fingerprint}"
                 ))
             })?;
+        self.inspect_parsed_record(
+            tenant_id,
+            redis_key,
+            payload_sha256,
+            fingerprint,
+            request_id,
+            existing,
+        )
+        .await
+    }
+
+    async fn inspect_parsed_record(
+        &self,
+        tenant_id: Uuid,
+        redis_key: &str,
+        payload_sha256: &str,
+        fingerprint: &str,
+        request_id: &str,
+        existing: StoredIdempotencyRecord,
+    ) -> Result<Option<ReplayedIdempotencyResponse>, ProxyError> {
         if existing.payload_sha256 != payload_sha256 {
             return Err(ProxyError::UnprocessableEntity(
                 "Idempotency fingerprint reused with a different request payload".to_string(),
+            ));
+        }
+        if existing.status == "completed_unsealed" {
+            error!(
+                request_id = %request_id,
+                tenant_id = %tenant_id,
+                redis_key = %redis_key,
+                "Idempotency record completed without sealed body; refusing to delete or re-execute upstream"
+            );
+            return Err(ProxyError::ServiceUnavailable(
+                "Completed idempotency response unavailable".to_string(),
             ));
         }
         if existing.status != "completed" {
@@ -556,6 +657,67 @@ mod tests {
                 .get(axum::http::header::RETRY_AFTER)
                 .is_none(),
             "ServiceUnavailable must not attach Retry-After: 1"
+        );
+    }
+
+    #[tokio::test]
+    async fn completed_unsealed_fails_closed_with_503_for_same_payload_and_422_for_mismatch() {
+        let redis = RedisClient::unconnected("redis://127.0.0.1:1").unwrap();
+        let kr = RootMaterialKeyring::from_raw_keys(
+            Some("v1".into()),
+            true,
+            [("v1".into(), [0x11u8; 32])],
+        )
+        .unwrap();
+        let mgr = IdempotencyManager::new(
+            redis.clone(),
+            TenantCryptoState::for_test_with_keyring(redis, kr),
+        );
+        let tenant_id = Uuid::new_v4();
+        let unsealed_record = StoredIdempotencyRecord {
+            status: "completed_unsealed".into(),
+            epoch_id: Uuid::now_v7(),
+            payload_sha256: "same-payload".into(),
+            http_status: 200,
+            response_bytes: 128,
+            content_type: Some("application/json".into()),
+            sealed: true,
+            key_version: None,
+            body_b64: String::new(),
+            response_body_sha256: "resp-sha".into(),
+            biz_fingerprint: "biz-fp".into(),
+            served_by: ServedBy::Upstream,
+        };
+
+        let same_err = mgr
+            .inspect_parsed_record(
+                tenant_id,
+                "k1",
+                "same-payload",
+                "fp-1",
+                "req-1",
+                unsealed_record.clone(),
+            )
+            .await
+            .expect_err("completed_unsealed must fail closed");
+        let resp = same_err.into_response();
+        assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert!(resp.headers().get(axum::http::header::RETRY_AFTER).is_none());
+
+        let diff_err = mgr
+            .inspect_parsed_record(
+                tenant_id,
+                "k1",
+                "different-payload",
+                "fp-1",
+                "req-2",
+                unsealed_record,
+            )
+            .await
+            .expect_err("payload mismatch must return 422");
+        assert_eq!(
+            diff_err.into_response().status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
         );
     }
 }

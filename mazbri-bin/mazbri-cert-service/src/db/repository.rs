@@ -554,14 +554,14 @@ fn push_cert_list_scope(
         builder.push(" AND revoked = false");
     }
     if let Some(raw) = q.map(str::trim).filter(|s| !s.is_empty()) {
-        let pat = format!("%{raw}%");
+        let pat = mazbri_core::config::contains_ilike_pattern(raw);
         builder.push(" AND (subject ILIKE ");
         builder.push_bind(pat.clone());
-        builder.push(" OR encode(fingerprint, 'hex') ILIKE ");
+        builder.push(" ESCAPE '\\' OR encode(fingerprint, 'hex') ILIKE ");
         builder.push_bind(pat.clone());
-        builder.push(" OR array_to_string(dns_names, ',') ILIKE ");
+        builder.push(" ESCAPE '\\' OR array_to_string(dns_names, ',') ILIKE ");
         builder.push_bind(pat);
-        builder.push(")");
+        builder.push(" ESCAPE '\\')");
     }
     for f in filters {
         push_cert_filter(builder, f)?;
@@ -623,26 +623,19 @@ fn push_str_filter(
             builder.push(if op == "eq" { " = " } else { " != " });
             builder.push_bind(s);
         }
-        "contains" => {
-            let s = filter_string(value)?;
+        "contains" | "starts_with" | "ends_with" => {
+            let escaped = mazbri_core::config::escape_ilike_pattern(&filter_string(value)?);
+            let pat = match op {
+                "contains" => format!("%{escaped}%"),
+                "starts_with" => format!("{escaped}%"),
+                "ends_with" => format!("%{escaped}"),
+                _ => unreachable!(),
+            };
             builder.push(" AND ");
             builder.push(expr);
             builder.push(" ILIKE ");
-            builder.push_bind(format!("%{s}%"));
-        }
-        "starts_with" => {
-            let s = filter_string(value)?;
-            builder.push(" AND ");
-            builder.push(expr);
-            builder.push(" ILIKE ");
-            builder.push_bind(format!("{s}%"));
-        }
-        "ends_with" => {
-            let s = filter_string(value)?;
-            builder.push(" AND ");
-            builder.push(expr);
-            builder.push(" ILIKE ");
-            builder.push_bind(format!("%{s}"));
+            builder.push_bind(pat);
+            builder.push(" ESCAPE '\\'");
         }
         "in" => {
             let items = match value {

@@ -17,12 +17,10 @@ use reqwest::{
 use serde_json::{Value, json};
 use tracing::{error, info};
 
-#[macro_use]
 mod common;
 mod authorization;
 mod certificates;
 mod client;
-// Route builders reference handler fns expanded in authorization/certificates — load last.
 mod routes;
 
 use client::{
