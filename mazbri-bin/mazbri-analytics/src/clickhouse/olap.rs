@@ -2247,98 +2247,47 @@ mod tests {
     fn all_23_olap_templates_bind_counts_match_sql_placeholders() {
         let multi_filters =
             r#""tenant_code":"acme","product_id":"p1","channel_code":"ch1","supplier_code":"sup1""#;
-        let samples = vec![
+        let window = win(H1);
+        let common_templates = [
+            "latency_quantiles",
+            "latency_breakdown",
+            "latency_heatmap",
+            "status_heatmap",
+            "bytes_trend",
+            "slow_requests",
+            "error_matrix",
+            "error_attribution",
+            "response_flags",
+            "new_error_codes",
+            "call_histogram",
+            "cost_trend",
+            "supplier_sla",
+            "billing_funnel_ch",
+            "response_cache_hit",
+        ];
+        let mut samples: Vec<String> = common_templates
+            .into_iter()
+            .map(|tpl| format!(r#"{{"template":"{tpl}","params":{{{window},{multi_filters}}}}}"#))
+            .collect();
+        samples.extend([
             format!(
-                r#"{{"template":"top_by_dim","params":{{"dim":"product_id","metric":"count",{},{multi_filters}}}}}"#,
-                win(H1)
+                r#"{{"template":"top_by_dim","params":{{"dim":"product_id","metric":"count",{window},{multi_filters}}}}}"#
             ),
             format!(
-                r#"{{"template":"latency_quantiles","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"latency_breakdown","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"latency_heatmap","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"status_heatmap","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"bytes_trend","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"slow_requests","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"slow_requests","params":{{{},"min_duration_us":250000,{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"error_matrix","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"error_attribution","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"response_flags","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"new_error_codes","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"call_histogram","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"cost_trend","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"supplier_sla","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"billing_funnel_ch","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
+                r#"{{"template":"slow_requests","params":{{{window},"min_duration_us":250000,{multi_filters}}}}}"#
             ),
             format!(r#"{{"template":"exemplar_traces","params":{{"ts":{END},{multi_filters}}}}}"#),
-            format!(r#"{{"template":"quota_top","params":{{{}}}}}"#, win(H1)),
+            format!(r#"{{"template":"quota_top","params":{{{window}}}}}"#),
             format!(
-                r#"{{"template":"tenant_overview","params":{{"tenant_code":"acme",{}}}}}"#,
-                win(H1)
+                r#"{{"template":"tenant_overview","params":{{"tenant_code":"acme",{window}}}}}"#
             ),
+            format!(r#"{{"template":"tenant_errors","params":{{"tenant_code":"acme",{window}}}}}"#),
+            format!(r#"{{"template":"security_top","params":{{"dim":"ip",{window}}}}}"#),
             format!(
-                r#"{{"template":"tenant_errors","params":{{"tenant_code":"acme",{}}}}}"#,
-                win(H1)
+                r#"{{"template":"security_events","params":{{"event_type":"key_spike",{window}}}}}"#
             ),
-            format!(
-                r#"{{"template":"response_cache_hit","params":{{{},{multi_filters}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"security_top","params":{{"dim":"ip",{}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"security_events","params":{{"event_type":"key_spike",{}}}}}"#,
-                win(H1)
-            ),
-            format!(
-                r#"{{"template":"product_rank","params":{{"metric":"req_count",{}}}}}"#,
-                win(H1)
-            ),
-        ];
+            format!(r#"{{"template":"product_rank","params":{{"metric":"req_count",{window}}}}}"#),
+        ]);
         assert_eq!(samples.len(), 24);
         for raw in samples {
             let query = parse(&raw).unwrap_or_else(|err| panic!("failed to parse {raw}: {err}"));
