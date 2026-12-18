@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.4](https://github.com/jjdufu/mazbri/compare/v0.8.3...v0.8.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **observability:** 归档与 SHA-256 门控、OTLP 冗余属性剥离及根 Span 1ms 微秒计时阈值 ([#138](https://github.com/jjdufu/mazbri/issues/138)) ([dd0987f](https://github.com/jjdufu/mazbri/commit/dd0987faf1bc0e598f0bdbff33a45296eeaaebca))
+
 ## [0.8.3](https://github.com/jjdufu/mazbri/compare/v0.8.2...v0.8.3) (2026-12-18)
 
 
