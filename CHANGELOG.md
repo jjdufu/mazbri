@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.3](https://github.com/jjdufu/mazbri/compare/v0.8.2...v0.8.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **audit:** 全量落地代码审计 51 项整改（安全门禁、数据面并发、可靠性与结构收敛） ([#136](https://github.com/jjdufu/mazbri/issues/136)) ([de4206c](https://github.com/jjdufu/mazbri/commit/de4206cdd69ae23a72473d569607e3f586d09500))
+
 ## [0.8.2](https://github.com/jjdufu/mazbri/compare/v0.8.1...v0.8.2) (2026-12-17)
 
 
