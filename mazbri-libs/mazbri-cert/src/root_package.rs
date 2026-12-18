@@ -1,5 +1,8 @@
 use crate::error::{CertError, CertResult};
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD},
+};
 use chrono::{DateTime, Utc};
 use hkdf::Hkdf;
 use mazbri_crypto::aead::AEAD_NONCE_LEN;
@@ -80,6 +83,8 @@ pub fn decode_material_bytes(value: &str) -> CertResult<Vec<u8>> {
             CertError::InvalidRequest("Material must be base64 or hex encoded".to_string())
         })?
     } else if let Ok(bytes) = BASE64.decode(trimmed.as_bytes()) {
+        bytes
+    } else if let Ok(bytes) = URL_SAFE_NO_PAD.decode(trimmed.as_bytes()) {
         bytes
     } else {
         return Err(CertError::InvalidRequest(

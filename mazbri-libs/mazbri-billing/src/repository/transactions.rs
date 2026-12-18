@@ -3,7 +3,6 @@ use crate::charge_publisher::{ChargeReceipt, DirectChargeReceiptInput};
 use crate::metrics::{BILLING_DEDUP_GUARD_REJECTED_TOTAL, DeductionRecorder};
 use crate::rollup::{floor_utc_hour, floor_utc_minute, is_utc_hour_aligned, minute_stats_shard};
 use crate::service::ServedBy;
-use crate::types::AdjustmentDirection;
 use chrono::{DateTime, NaiveDate, Utc};
 use mazbri_core::CoreError;
 use rust_decimal::Decimal;
@@ -72,17 +71,6 @@ FROM UNNEST($1::uuid[], $2::timestamptz[], $3::uuid[], $4::numeric[])
 ON CONFLICT (event_id, recorded_at) DO NOTHING
 RETURNING event_id, recorded_at, billable_amount, NOW() AS charged_at";
 
-struct LedgerEntry<'a> {
-    tenant_id: Uuid,
-    event_id: Option<Uuid>,
-    entry_type: &'a str,
-    amount: Decimal,
-    direction: &'a str,
-    balance_before: Decimal,
-    balance_after: Decimal,
-    description: Option<&'a str>,
-}
-
 fn validate_non_negative_debit_amount(amount: Decimal) -> Result<(), CoreError> {
     if amount < Decimal::ZERO {
         return Err(CoreError::Validation(format!(
@@ -90,126 +78,6 @@ fn validate_non_negative_debit_amount(amount: Decimal) -> Result<(), CoreError> 
         )));
     }
     Ok(())
-}
-
-fn validate_adjustment_amount_and_overdraft(
-    amount: Decimal,
-    direction: AdjustmentDirection,
-    balance_before: Decimal,
-    credit_limit: Decimal,
-    allow_overdraft: bool,
-) -> Result<Decimal, CoreError> {
-    if amount <= Decimal::ZERO {
-        return Err(CoreError::Validation(format!(
-            "Adjustment amount must be greater than zero, got {amount}"
-        )));
-    }
-    let balance_after = match direction {
-        AdjustmentDirection::Credit => balance_before + amount,
-        AdjustmentDirection::Debit => {
-            let after = balance_before - amount;
-            if !allow_overdraft && after < -credit_limit {
-                return Err(CoreError::Validation(format!(
-                    "Insufficient balance for debit adjustment: balance_after {after} < -credit_limit (-{credit_limit})"
-                )));
-            }
-            after
-        }
-    };
-    Ok(balance_after)
-}
-
-async fn insert_ledger_entry(
-    tx: &mut Transaction<'_, Postgres>,
-    entry: LedgerEntry<'_>,
-) -> Result<(), CoreError> {
-    sqlx::query(
-        r"
-        INSERT INTO mazbri_billing.ledger_entries
-        (tenant_id, interaction_event_id, entry_type, amount, direction, balance_before, balance_after, description)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        ",
-    )
-    .bind(entry.tenant_id)
-    .bind(entry.event_id)
-    .bind(entry.entry_type)
-    .bind(entry.amount)
-    .bind(entry.direction)
-    .bind(entry.balance_before)
-    .bind(entry.balance_after)
-    .bind(entry.description)
-    .execute(&mut **tx)
-    .await
-    .map_err(PgBillingRepository::map_error)?;
-    Ok(())
-}
-
-pub(crate) async fn deduct_balance(
-    repo: &PgBillingRepository,
-    tenant_id: Uuid,
-    amount: Decimal,
-) -> Result<Decimal, CoreError> {
-    validate_non_negative_debit_amount(amount)?;
-    if amount.is_zero() {
-        let balance: Option<Decimal> =
-            sqlx::query_scalar("SELECT balance FROM tenant_accounts WHERE tenant_id = $1")
-                .bind(tenant_id)
-                .fetch_optional(&*repo.pool)
-                .await
-                .map_err(PgBillingRepository::map_error)?;
-        return balance.ok_or_else(|| CoreError::NotFound {
-            resource: "tenant_account".to_string(),
-            id: tenant_id.to_string(),
-        });
-    }
-    let mut tx = repo
-        .pool
-        .begin()
-        .await
-        .map_err(PgBillingRepository::map_error)?;
-    let account_id: Uuid =
-        sqlx::query_scalar("SELECT id FROM tenant_accounts WHERE tenant_id = $1")
-            .bind(tenant_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(PgBillingRepository::map_error)?
-            .ok_or_else(|| CoreError::NotFound {
-                resource: "tenant_account".to_string(),
-                id: tenant_id.to_string(),
-            })?;
-    let (balance_before, new_balance) = debit_balance(&mut tx, tenant_id, amount).await?;
-    let transaction_id = Uuid::now_v7();
-    sqlx::query(
-        r"INSERT INTO transactions
-           (id, tenant_id, account_id, transaction_type, amount,
-            balance_before, balance_after, status)
-           VALUES ($1, $2, $3, 'charge', $4, $5, $6, 'completed')",
-    )
-    .bind(transaction_id)
-    .bind(tenant_id)
-    .bind(account_id)
-    .bind(amount)
-    .bind(balance_before)
-    .bind(new_balance)
-    .execute(&mut *tx)
-    .await
-    .map_err(PgBillingRepository::map_error)?;
-    insert_ledger_entry(
-        &mut tx,
-        LedgerEntry {
-            tenant_id,
-            event_id: None,
-            entry_type: "CHARGE",
-            amount,
-            direction: "DEBIT",
-            balance_before,
-            balance_after: new_balance,
-            description: Some("Direct deduction"),
-        },
-    )
-    .await?;
-    tx.commit().await.map_err(PgBillingRepository::map_error)?;
-    Ok(new_balance)
 }
 
 /// 统计账期内已入账且正金额的调用数、数据量与基础费用（UTC 整点半开区间 `[period_start, period_end)`），
@@ -374,6 +242,10 @@ pub(crate) async fn generate_bill(
     let mut tx = repo
         .pool
         .begin()
+        .await
+        .map_err(PgBillingRepository::map_error)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
         .await
         .map_err(PgBillingRepository::map_error)?;
     let existing_bill: Option<(Uuid, String)> = sqlx::query_as(
@@ -1217,9 +1089,8 @@ async fn debit_and_record_batch_in_tx(
         positive_rows,
     )
     .await?;
-    let recorder = DeductionRecorder::new(actual_total);
-    for _ in 0..positive_rows.len() {
-        recorder.record_success();
+    for row in positive_rows {
+        DeductionRecorder::new(row.billable_amount).record_success();
     }
     crate::metrics::BILLING_CHARGE_BATCH_TOTAL
         .with_label_values(&["success"])
@@ -1441,84 +1312,6 @@ async fn insert_batch_charge_rows(
     Ok(Some(batch_tx_id))
 }
 
-pub(crate) async fn create_adjustment(
-    repo: &PgBillingRepository,
-    tenant_id: Uuid,
-    amount: Decimal,
-    direction: AdjustmentDirection,
-    allow_overdraft: bool,
-    description: &str,
-) -> Result<Uuid, CoreError> {
-    if amount <= Decimal::ZERO {
-        return Err(CoreError::Validation(format!(
-            "Adjustment amount must be greater than zero, got {amount}"
-        )));
-    }
-    let mut tx = repo
-        .pool
-        .begin()
-        .await
-        .map_err(PgBillingRepository::map_error)?;
-    let row = sqlx::query(
-        "SELECT id, balance, credit_limit FROM tenant_accounts WHERE tenant_id = $1 FOR NO KEY UPDATE",
-    )
-    .bind(tenant_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(PgBillingRepository::map_error)?
-    .ok_or_else(|| CoreError::NotFound {
-        resource: "tenant_account".to_string(),
-        id: tenant_id.to_string(),
-    })?;
-    let account_id: Uuid = row.get("id");
-    let balance_before: Decimal = row.get("balance");
-    let credit_limit: Decimal = row.get("credit_limit");
-    let balance_after = validate_adjustment_amount_and_overdraft(
-        amount,
-        direction,
-        balance_before,
-        credit_limit,
-        allow_overdraft,
-    )?;
-    sqlx::query("UPDATE tenant_accounts SET balance = $2, updated_at = NOW() WHERE id = $1")
-        .bind(account_id)
-        .bind(balance_after)
-        .execute(&mut *tx)
-        .await
-        .map_err(PgBillingRepository::map_error)?;
-    let transaction_id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO transactions (id, tenant_id, account_id, transaction_type, amount, balance_before, balance_after, status, description)
-         VALUES ($1, $2, $3, 'adjustment', $4, $5, $6, 'completed', $7)",
-    )
-    .bind(transaction_id)
-    .bind(tenant_id)
-    .bind(account_id)
-    .bind(amount)
-    .bind(balance_before)
-    .bind(balance_after)
-    .bind(description)
-    .execute(&mut *tx)
-    .await
-    .map_err(PgBillingRepository::map_error)?;
-    insert_ledger_entry(
-        &mut tx,
-        LedgerEntry {
-            tenant_id,
-            event_id: None,
-            entry_type: "ADJUSTMENT",
-            amount,
-            direction: direction.as_str(),
-            balance_before,
-            balance_after,
-            description: Some(description),
-        },
-    )
-    .await?;
-    tx.commit().await.map_err(PgBillingRepository::map_error)?;
-    Ok(transaction_id)
-}
-
 #[cfg(test)]
 mod batch_plan_tests {
     use super::*;
@@ -1646,65 +1439,10 @@ mod batch_plan_tests {
     }
 
     #[test]
-    fn debit_and_adjustment_validation_enforces_sign_and_credit_limit() {
+    fn debit_validation_enforces_non_negative_sign() {
         assert!(validate_non_negative_debit_amount(d("-0.000001")).is_err());
         assert!(validate_non_negative_debit_amount(d("0")).is_ok());
         assert!(validate_non_negative_debit_amount(d("0.000001")).is_ok());
-
-        assert!(
-            validate_adjustment_amount_and_overdraft(
-                d("0"),
-                AdjustmentDirection::Credit,
-                d("10"),
-                d("5"),
-                false
-            )
-            .is_err()
-        );
-        assert!(
-            validate_adjustment_amount_and_overdraft(
-                d("-1"),
-                AdjustmentDirection::Debit,
-                d("10"),
-                d("5"),
-                false
-            )
-            .is_err()
-        );
-
-        assert_eq!(
-            validate_adjustment_amount_and_overdraft(
-                d("15.000000"),
-                AdjustmentDirection::Debit,
-                d("10.000000"),
-                d("5.000000"),
-                false
-            )
-            .expect("exact credit limit boundary allowed"),
-            d("-5.000000")
-        );
-        assert!(
-            validate_adjustment_amount_and_overdraft(
-                d("15.000001"),
-                AdjustmentDirection::Debit,
-                d("10.000000"),
-                d("5.000000"),
-                false
-            )
-            .is_err()
-        );
-
-        assert_eq!(
-            validate_adjustment_amount_and_overdraft(
-                d("15.000001"),
-                AdjustmentDirection::Debit,
-                d("10.000000"),
-                d("5.000000"),
-                true
-            )
-            .expect("super-admin reversal allowed"),
-            d("-5.000001")
-        );
     }
 
     #[test]

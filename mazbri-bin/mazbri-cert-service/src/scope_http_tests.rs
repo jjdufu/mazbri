@@ -15,7 +15,7 @@ use crate::base_authorization_service::BaseAuthorizationState;
 use crate::config_center::ConfigRepository;
 use crate::db::{CertificateRepository, RevocationCache};
 use crate::node_registry::NodeRegistryRepository;
-use crate::san::{EnvSource, SanConfig, SanMode, SanPolicy};
+use crate::san::{SanConfig, SanMode, SanPolicy};
 use crate::server::{AppState, create_app};
 use crate::token::{ScopeMode, TokenTable};
 
@@ -46,15 +46,12 @@ fn build_app(scope_mode: ScopeMode, actor_mode: ActorMode) -> axum::Router {
         Arc::clone(&tokens),
     )
     .expect("audit");
-    let san = SanPolicy::from_config(
-        &SanConfig {
-            mode: SanMode::Compose,
-            cluster_domain: None,
-            binary_suffix: None,
-            extra_sans: Vec::new(),
-        },
-        &EnvSource,
-    )
+    let san = SanPolicy::from_env(&SanConfig {
+        mode: SanMode::Compose,
+        cluster_domain: None,
+        binary_suffix: None,
+        extra_sans: Vec::new(),
+    })
     .expect("san");
     create_app(AppState {
         base_authorization: Arc::new(BaseAuthorizationState::new(repo.clone())),

@@ -9,7 +9,8 @@ use thiserror::Error;
 pub use archive::{
     AttachmentManifestEntry, AuditArchiveBundle, ExtractedDataUriAttachment, PayloadArchiveEvent,
     SnapshotCaptureSpec, build_audit_object_key, build_report_pdf_object_key,
-    build_snapshot_object_key, extract_data_uri_attachments, sanitize_audit_headers, sha256_hex,
+    build_snapshot_object_key, compute_snapshot_redis_ttl_secs, extract_data_uri_attachments,
+    partition_for, sanitize_audit_headers, sha256_hex,
 };
 pub use config::VaultConfig;
 pub use envelope::{

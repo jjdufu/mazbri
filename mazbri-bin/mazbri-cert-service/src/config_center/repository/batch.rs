@@ -1,4 +1,5 @@
-use super::super::error::ConfigResult;
+use super::super::encryption::ConfigEncryption;
+use super::super::error::{ConfigError, ConfigResult};
 use super::super::models::{BatchUpsertConfigItem, BatchUpsertConfigResponse, ConfigEntry};
 use super::super::validator::{compute_content_hash, validate_toml};
 
@@ -16,6 +17,14 @@ impl super::super::ConfigRepository {
         for item in items {
             validate_toml(&item.content)?;
         }
+        // 开启事务前预取一次派生密钥，严禁在事务内再次向同一连接池借连查询 system_settings。
+        let prefetched_key = self.encryption.current_key().await;
+        let resolve_key = || -> ConfigResult<&[u8; 32]> {
+            match &prefetched_key {
+                Ok(key) => Ok(key),
+                Err(err) => Err(ConfigError::Encryption(err.to_string())),
+            }
+        };
         let mut tx = self.db.begin().await?;
         let mut imported = 0u32;
         let mut skipped = 0u32;
@@ -31,8 +40,9 @@ impl super::super::ConfigRepository {
 
             if let Some(mut curr) = existing {
                 if curr.is_sensitive {
-                    let enc = self.encryption.lock().await;
-                    curr.content = enc.decrypt(&curr.service_name, &curr.content).await?;
+                    let key = resolve_key()?;
+                    curr.content =
+                        ConfigEncryption::decrypt_with_key(key, &curr.service_name, &curr.content)?;
                 }
                 let target_sensitive = item.is_sensitive.unwrap_or(curr.is_sensitive);
                 let content_hash = compute_content_hash(&item.content);
@@ -42,8 +52,8 @@ impl super::super::ConfigRepository {
                     continue;
                 }
                 let stored_content = if target_sensitive {
-                    let enc = self.encryption.lock().await;
-                    enc.encrypt(&item.service_name, &item.content).await?
+                    let key = resolve_key()?;
+                    ConfigEncryption::encrypt_with_key(key, &item.service_name, &item.content)?
                 } else {
                     item.content.clone()
                 };
@@ -67,8 +77,8 @@ impl super::super::ConfigRepository {
                 let target_sensitive = item.is_sensitive.unwrap_or(false);
                 let content_hash = compute_content_hash(&item.content);
                 let stored_content = if target_sensitive {
-                    let enc = self.encryption.lock().await;
-                    enc.encrypt(&item.service_name, &item.content).await?
+                    let key = resolve_key()?;
+                    ConfigEncryption::encrypt_with_key(key, &item.service_name, &item.content)?
                 } else {
                     item.content.clone()
                 };

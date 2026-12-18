@@ -47,7 +47,7 @@ impl GreptimeDBClient {
     /// 当前时刻的仪表类读数：(计费链路, 活跃连接, 代理连接, 熔断打开数, 证书最短天数)。
     pub(super) async fn fetch_realtime_gauges(
         &self,
-    ) -> Result<(BillingPipelineOverview, f64, f64, f64, f64)> {
+    ) -> Result<(BillingPipelineOverview, f64, f64, f64, Option<f64>)> {
         tokio::try_join!(
             self.query_billing_pipeline_overview(REALTIME_LOOKBACK_SECS),
             self.prometheus_instant_value_at("sum(active_connections)", None),
@@ -56,7 +56,7 @@ impl GreptimeDBClient {
                 "count(max by (channel_code, name) (circuit_breaker_state) == 2)",
                 None
             ),
-            self.prometheus_instant_value_at("min(cert_min_expiry_days)", None),
+            self.prometheus_instant_value_opt_at("min(cert_min_expiry_days)", None),
         )
     }
 

@@ -37,7 +37,6 @@ export async function fetchBillById(
 export async function deleteBill(id: string) {
   await request.del<void>({
     url: `${API_BASE_PATH}${API_PATHS.BILLING}/bills/${id}`,
-    showSuccessMessage: true,
   });
 }
 
@@ -97,7 +96,6 @@ export function generateBill(data: GenerateBillRequest) {
   return request.post<GenerateBillResponse>({
     url: `${API_BASE_PATH}${API_PATHS.BILLING}/bills/generate`,
     data,
-    showSuccessMessage: false,
     showErrorMessage: false,
   });
 }
@@ -106,7 +104,6 @@ export function generateBillAsync(data: GenerateBillRequest) {
   return request.post<{ bill_id: string; total_channels?: number; total_calls?: number; total_amount?: string }>({
     url: `${API_BASE_PATH}${API_PATHS.BILLING}/bills/generate-async`,
     data,
-    showSuccessMessage: false,
     showErrorMessage: false,
   });
 }
@@ -178,7 +175,6 @@ export function updateReconciliationSettings(
   return request.put<ReconciliationSettings>({
     url: `${API_BASE_PATH}${API_PATHS.BILLING}/reconciliation/settings`,
     data,
-    showSuccessMessage: true,
   });
 }
 
@@ -189,7 +185,6 @@ export function updateReconciliationDiscrepancy(
   return request.patch<ReconciliationDiscrepancy>({
     url: `${API_BASE_PATH}${API_PATHS.BILLING}/reconciliation/discrepancies/${id}`,
     data,
-    showSuccessMessage: true,
   });
 }
 
@@ -197,7 +192,6 @@ export function updateReconciliationDiscrepancy(
 export async function deleteReconciliationDiscrepancy(id: string) {
   await request.del<{ id: string; message: string }>({
     url: `${API_BASE_PATH}${API_PATHS.BILLING}/reconciliation/discrepancies/${id}`,
-    showSuccessMessage: true,
   });
 }
 
@@ -230,14 +224,12 @@ export function createBillAdjustment(
   return request.post<BillAdjustment>({
     url: `${API_BASE_PATH}${API_PATHS.BILLING}/bills/${billId}/adjustments`,
     data,
-    showSuccessMessage: true,
   });
 }
 
 export function voidBillAdjustment(adjustmentId: string) {
   return request.post<BillAdjustment>({
     url: `${API_BASE_PATH}${API_PATHS.BILLING}/adjustments/${adjustmentId}/void`,
-    showSuccessMessage: true,
   });
 }
 
@@ -248,7 +240,6 @@ export function updateBillStatus(
   return request.post<BillDetailResponse>({
     url: `${API_BASE_PATH}${API_PATHS.BILLING}/bills/${id}/status`,
     data: { status },
-    showSuccessMessage: true,
   });
 }
 

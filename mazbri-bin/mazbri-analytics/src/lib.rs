@@ -6,6 +6,7 @@ pub mod error;
 pub mod greptimedb;
 pub mod metrics;
 pub mod models;
+pub mod pg_lock;
 pub mod pipeline_freshness;
 pub mod security;
 pub mod slo;

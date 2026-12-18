@@ -742,9 +742,16 @@ pub fn build_upstream_usage_summary_bound(
 }
 
 /// 窗口 `[start, end)`（Unix 秒，UTC）内全量有调用去重 `product_id` 集合（走预聚合表 `req_agg_1m` / `req_agg_1h`）。
+/// 当跨度超过 24h 或起点早于 `req_agg_1m` 3 天 TTL 安全边界时切换 `req_agg_1h`。
 #[must_use]
-pub const fn build_active_products_sql_for_span(span_secs: i64) -> &'static str {
-    if span_secs <= 86_400 {
+pub const fn build_active_products_sql_for_span(
+    start_unix: i64,
+    end_unix: i64,
+    now_unix: i64,
+) -> &'static str {
+    let span_secs = end_unix.saturating_sub(start_unix);
+    let age_secs = now_unix.saturating_sub(start_unix);
+    if span_secs <= 86_400 && age_secs <= 3 * 86_400 - 300 {
         "SELECT DISTINCT toString(product_id) AS product_id \
          FROM req_agg_1m \
          WHERE product_id != '' \
@@ -890,7 +897,12 @@ mod upstream_usage_sql_tests {
 
     #[test]
     fn active_products_sql_uses_preagg_no_topn_limit_and_window() {
-        let short_sql = squash(super::build_active_products_sql_for_span(3600));
+        let now = 1_700_000_000_i64;
+        let short_sql = squash(super::build_active_products_sql_for_span(
+            now - 3600,
+            now,
+            now,
+        ));
         assert!(
             short_sql
                 .contains("SELECT DISTINCT toString(product_id) AS product_id FROM req_agg_1m")
@@ -898,12 +910,28 @@ mod upstream_usage_sql_tests {
         assert!(short_sql.contains("ts_1m >= toStartOfMinute(toDateTime(?, 'UTC'))"));
         assert!(!short_sql.to_uppercase().contains("LIMIT"));
 
-        let long_sql = squash(super::build_active_products_sql_for_span(100_000));
+        let long_sql = squash(super::build_active_products_sql_for_span(
+            now - 100_000,
+            now,
+            now,
+        ));
         assert!(
             long_sql.contains("SELECT DISTINCT toString(product_id) AS product_id FROM req_agg_1h")
         );
         assert!(long_sql.contains("ts_1h >= toStartOfHour(toDateTime(?, 'UTC'))"));
         assert!(!long_sql.to_uppercase().contains("LIMIT"));
+
+        // 4 days ago 24h window must route to req_agg_1h instead of expired req_agg_1m.
+        let old_start = now - 4 * 86_400;
+        let old_short_sql = squash(super::build_active_products_sql_for_span(
+            old_start,
+            old_start + 86_400,
+            now,
+        ));
+        assert!(
+            old_short_sql
+                .contains("SELECT DISTINCT toString(product_id) AS product_id FROM req_agg_1h")
+        );
     }
 
     #[test]

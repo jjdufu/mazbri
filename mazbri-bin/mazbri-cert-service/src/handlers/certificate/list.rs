@@ -203,6 +203,10 @@ async fn get_certificate_by_subject_inner(
         .get_by_subject(subject)
         .await?
         .ok_or_else(|| CertError::NotFound(format!("{subject} (no active certificate)")))?;
+    let _ = state
+        .base_authorization
+        .restore_active_package_if_needed(state.repo.get_pool())
+        .await?;
     let ca_manager = state.base_authorization.require_ca_manager().await?;
     let key_pem = ca_manager.decrypt_key(&record.key_pem)?;
     let auto_renewal = state.repo.get_auto_renewal_config(record.id).await?;
@@ -251,6 +255,10 @@ async fn get_certificate_full_inner(
     id: uuid::Uuid,
 ) -> Result<Response, CertError> {
     let record = state.repo.get_by_id(id).await?;
+    let _ = state
+        .base_authorization
+        .restore_active_package_if_needed(state.repo.get_pool())
+        .await?;
     let ca_manager = state.base_authorization.require_ca_manager().await?;
     let key_pem = ca_manager.decrypt_key(&record.key_pem)?;
     let auto_renewal = state.repo.get_auto_renewal_config(record.id).await?;

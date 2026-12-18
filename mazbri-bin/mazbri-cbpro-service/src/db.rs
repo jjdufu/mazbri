@@ -132,35 +132,7 @@ impl RedisFallbackRepository {
     }
 }
 
-/// Computes the Redis hot-cache TTL in seconds, capping at `hot_cache_max_ttl_secs`.
-///
-/// Returns `None` if `now_unix_ms` is already past `expires_at_unix_ms + fallback_grace_secs * 1000`.
-#[must_use]
-pub fn compute_snapshot_redis_ttl_secs(
-    expires_at_unix_ms: i64,
-    now_unix_ms: i64,
-    fallback_grace_secs: u64,
-    hot_cache_max_ttl_secs: u64,
-) -> Option<usize> {
-    let cap = hot_cache_max_ttl_secs.max(1);
-    let grace_ms = i64::try_from(fallback_grace_secs)
-        .unwrap_or(i64::MAX)
-        .saturating_mul(1_000);
-    let grace_deadline_ms = expires_at_unix_ms.saturating_add(grace_ms);
-    if now_unix_ms > grace_deadline_ms {
-        return None;
-    }
-    let ttl_secs_u64 = if now_unix_ms <= expires_at_unix_ms {
-        let remaining_secs = ((expires_at_unix_ms - now_unix_ms) / 1_000).max(1);
-        u64::saturating_from(remaining_secs)
-            .saturating_add(fallback_grace_secs)
-            .min(cap)
-    } else {
-        let grace_remaining_secs = ((grace_deadline_ms - now_unix_ms) / 1_000).max(1);
-        u64::saturating_from(grace_remaining_secs).min(cap)
-    };
-    Some(usize::saturating_from(ttl_secs_u64.max(1)))
-}
+pub use mazbri_payload_vault::compute_snapshot_redis_ttl_secs;
 
 #[derive(Clone)]
 pub struct SnapshotRedisCache {

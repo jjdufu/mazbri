@@ -21,7 +21,10 @@ pub async fn list_slo_status(
     };
     let status = match state.analytics_client.slo_status().await {
         Ok(v) => v,
-        Err(e) => return e.into_response("SLO 状态查询"),
+        Err(e) => {
+            tracing::warn!(error = %e, "SLO 状态查询失败，降级返回空状态");
+            json!({ "items": [] })
+        }
     };
     let mut definitions = defs.get("items").cloned().unwrap_or(json!([]));
     crate::middleware::role_projection::RoleDataProjection::for_claims(&claims)

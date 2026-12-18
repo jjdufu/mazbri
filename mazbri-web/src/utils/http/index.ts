@@ -50,24 +50,11 @@ let failedQueue: Array<{
   reject: (error: unknown) => void;
 }> = [];
 
-interface UnauthorizedRuntimeBoundary {
-  scheduleLogout: () => void;
-  presentUnauthorizedError: (error: HttpError) => void;
-}
-
 function scheduleStoreLogout(): void {
   setTimeout(() => {
     void useAuthStore.getState().logOut({ skipRemote: true });
   }, LOGOUT_DELAY);
 }
-
-const defaultUnauthorizedRuntimeBoundary: UnauthorizedRuntimeBoundary = {
-  scheduleLogout: scheduleStoreLogout,
-  presentUnauthorizedError: (error) => showError(error, true),
-};
-
-let unauthorizedRuntimeBoundary: UnauthorizedRuntimeBoundary =
-  defaultUnauthorizedRuntimeBoundary;
 
 const CSRF_HEADER_NAME = "X-Mazbri-Requested-With";
 const CSRF_HEADER_VALUE = "XMLHttpRequest";
@@ -138,34 +125,8 @@ export async function refreshAccessToken(): Promise<boolean> {
   }
 }
 
-export function configureUnauthorizedRuntimeBoundary(
-  boundary: Partial<UnauthorizedRuntimeBoundary>,
-): void {
-  unauthorizedRuntimeBoundary = {
-    ...defaultUnauthorizedRuntimeBoundary,
-    ...boundary,
-  };
-}
-
-export function resetHttpRuntimeBoundaryForTest(): void {
-  unauthorizedRuntimeBoundary = defaultUnauthorizedRuntimeBoundary;
-  resetUnauthorizedError();
-  isRefreshing = false;
-  failedQueue = [];
-}
-
-export function triggerUnauthorizedFlowForTest(message?: string): HttpError {
-  try {
-    handleUnauthorizedError(message);
-  } catch (error) {
-    return error as HttpError;
-  }
-  throw new Error("Unauthorized flow should always throw");
-}
-
 export interface ExtendedAxiosRequestConfig extends AxiosRequestConfig {
   showErrorMessage?: boolean;
-  showSuccessMessage?: boolean;
   suppressUnauthorizedToast?: boolean;
   signal?: AbortSignal;
   _mfaRetry?: boolean;
@@ -381,12 +342,12 @@ function handleUnauthorizedError(message?: string): never {
   });
   if (!isUnauthorizedErrorShown) {
     isUnauthorizedErrorShown = true;
-    unauthorizedRuntimeBoundary.scheduleLogout();
+    scheduleStoreLogout();
     unauthorizedTimer = setTimeout(
       resetUnauthorizedError,
       UNAUTHORIZED_DEBOUNCE_TIME,
     );
-    unauthorizedRuntimeBoundary.presentUnauthorizedError(error);
+    showError(error, true);
     throw error;
   }
   throw error;

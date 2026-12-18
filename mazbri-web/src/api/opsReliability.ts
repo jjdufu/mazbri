@@ -88,5 +88,6 @@ export interface SloStatusRow {
 export function listSloStatus() {
   return request.get<{ definitions: SloDefinition[]; status: SloStatusRow[] }>({
     url: `${BASE}/slos/status`,
+    showErrorMessage: false,
   });
 }

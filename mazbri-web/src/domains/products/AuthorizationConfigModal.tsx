@@ -31,6 +31,10 @@ import type {
 } from "@/types/api/tenant";
 import { HttpError } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { logger } from "@/utils/sys/logger";
 import { showSuccessToast } from "@/utils/ui/message-guard";
 import { summarizeTenantProductConflict } from "@/utils/conflictSummary";
@@ -56,6 +60,8 @@ export interface AuthorizationConfigModalProps {
   open: boolean;
   tenantCode: string;
   product: TenantProduct | null;
+  /** True when the caller already fetched authoritative latest config immediately before opening. */
+  authoritative?: boolean;
   onClose: () => void;
   onUpdated: () => void | Promise<void>;
 }
@@ -64,12 +70,15 @@ export function AuthorizationConfigModal({
   open,
   tenantCode,
   product,
+  authoritative = false,
   onClose,
   onUpdated,
 }: AuthorizationConfigModalProps) {
   const { t } = useT();
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
+  const configRequest = useAbortableRequest();
   const [currentProduct, setCurrentProduct] = useState<TenantProduct | null>(
     null,
   );
@@ -105,32 +114,56 @@ export function AuthorizationConfigModal({
 
   const loadCurrentConfig = useCallback(async () => {
     if (!product || !tenantCode) return;
-    syncFromProduct(product);
+    setLoadError(false);
+    if (authoritative && product.updated_at) {
+      configRequest.abort();
+      setLoading(false);
+      syncFromProduct(product);
+      return;
+    }
+    const req = configRequest.begin();
+    setCurrentProduct(null);
     setLoading(true);
     try {
       const latest = await fetchTenantProductConfig(
         tenantCode,
         product.product_id,
+        req.signal,
       );
+      if (!req.isCurrent()) return;
       syncFromProduct(latest);
+      setLoadError(false);
     } catch (error) {
-      logger.error("Failed to load latest tenant product config:", error);
+      if (!req.isCurrent() || isRequestCancelled(error)) return;
+      setCurrentProduct(null);
+      setLoadError(true);
+      if (!isMfaStepUpCancelled(error)) {
+        logger.error("Failed to load latest tenant product config:", error);
+      }
     } finally {
-      setLoading(false);
+      if (req.isCurrent()) {
+        setLoading(false);
+      }
     }
-  }, [product, tenantCode, syncFromProduct]);
+  }, [authoritative, configRequest, product, tenantCode, syncFromProduct]);
 
   useEffect(() => {
     if (open && product) {
       setConflictSummary(null);
       void loadCurrentConfig();
+    } else if (!open) {
+      configRequest.abort();
+      setCurrentProduct(null);
+      setLoadError(false);
+      setLoading(false);
     }
-  }, [open, product, loadCurrentConfig]);
+  }, [open, product, loadCurrentConfig, configRequest]);
 
-  const activeProduct = currentProduct ?? product;
+  const activeProduct = currentProduct;
+  const headerProduct = currentProduct ?? product;
   const productCbProEnabled = Boolean(activeProduct?.cb_pro_enabled);
-  const title = activeProduct
-    ? `${t("authorization.config.title")} · ${activeProduct.name}`
+  const title = headerProduct
+    ? `${t("authorization.config.title")} · ${headerProduct.name}`
     : t("authorization.config.title");
 
   const handleAddFingerprintField = () => {
@@ -162,8 +195,8 @@ export function AuthorizationConfigModal({
   };
 
   const handleSave = async () => {
-    const target = currentProduct ?? product;
-    if (!target || saving) return;
+    const target = currentProduct;
+    if (!target || !target.updated_at || saving || loading || loadError) return;
 
     let nextCbpro = normalizeCbproForProduct(cbpro, target.cb_pro_enabled);
     const draftTrimmed = fingerprintDraft.trim();
@@ -273,7 +306,9 @@ export function AuthorizationConfigModal({
         submitLabel={t("common.actions.save")}
         cancelLabel={t("common.cancel")}
         submitting={saving}
-        submitDisabled={!activeProduct || loading}
+        submitDisabled={
+          !activeProduct || !activeProduct.updated_at || loading || loadError
+        }
         testId="tenant-product-config-modal"
       >
         {loading && !currentProduct ? (

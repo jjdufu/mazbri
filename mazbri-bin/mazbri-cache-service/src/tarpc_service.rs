@@ -85,7 +85,7 @@ impl CacheService for CacheTarpcService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mazbri_cache::{CacheConfig, CacheEntry, CacheService as LibCacheService};
+    use mazbri_cache::{CacheConfig, CacheEntry};
     use sqlx::PgPool;
 
     fn test_tarpc_service() -> (CacheTarpcService, Arc<RedisCache>) {
@@ -93,13 +93,16 @@ mod tests {
             mazbri_core::redis::RedisClient::unconnected("redis://127.0.0.1:1").expect("redis url");
         let db =
             PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool");
-        let lib_svc = LibCacheService::new(Arc::new(db), CacheConfig::default(), redis);
-        let cache = Arc::clone(lib_svc.cache());
+        let cache = Arc::new(RedisCache::with_client(
+            Arc::new(db),
+            CacheConfig::default(),
+            redis,
+        ));
         (CacheTarpcService::new(Arc::clone(&cache)), cache)
     }
 
     #[tokio::test]
-    async fn health_and_memory_cache_stats_work_without_redis() {
+    async fn health_and_memory_cache_work_without_redis() {
         let (svc, cache) = test_tarpc_service();
         cache
             .memory_cache()
@@ -109,10 +112,8 @@ mod tests {
                 CacheEntry::new(vec![1u8; 64], 60, serde_json::json!({})),
             )
             .expect("insert L1");
-
-        assert!(cache.stats(None).is_ok());
-        assert!(cache.stats(Some("tenant-stats")).is_ok());
-        assert!(cache.stats(Some("tenant-*")).is_err());
+        cache.memory_cache().run_maintenance_and_publish_gauges();
+        assert!(cache.memory_cache().get("tenant-stats", "k1").is_some());
 
         let health = svc.health(tarpc::context::current()).await;
         assert_eq!(health.status, "ok");

@@ -425,9 +425,9 @@ fn handle_live_channel_success(
             ctx.options.biz_fingerprint,
         );
     }
-    if ctx.options.fallback_enabled
-        && ctx.options.cbpro_policy.vault_capture_mode.trim() != "audit_and_cbpro"
-    {
+    let use_vault_snapshot_fallback = ctx.state.payload_archive.is_some()
+        && ctx.options.cbpro_policy.vault_capture_mode.trim() == "audit_and_cbpro";
+    if ctx.options.fallback_enabled && !use_vault_snapshot_fallback {
         spawn_store_fallback_snapshot(
             ctx.state,
             ctx.req,

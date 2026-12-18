@@ -14,15 +14,20 @@ import type {
 import { API_BASE_PATH, API_PATHS } from "@/config/api";
 const BASE_PATH = `${API_BASE_PATH}${API_PATHS.PRODUCTS}`;
 const AUTH_BASE_PATH = `${API_BASE_PATH}${API_PATHS.AUTHORIZATIONS}`;
-export function fetchProductList(params?: ProductListQuery) {
+export function fetchProductList(
+  params?: ProductListQuery,
+  signal?: AbortSignal,
+) {
   return request.get<ProductListResponse>({
     url: BASE_PATH,
     params,
+    signal,
   });
 }
-export function fetchProductById(id: string) {
+export function fetchProductById(id: string, signal?: AbortSignal) {
   return request.get<Product>({
     url: `${BASE_PATH}/${id}`,
+    signal,
   });
 }
 export function createProduct(data: CreateProductRequest) {
@@ -32,7 +37,6 @@ export function createProduct(data: CreateProductRequest) {
   return request.post<Product>({
     url: BASE_PATH,
     params: payload,
-    showSuccessMessage: true,
   });
 }
 export function createProductReservation() {
@@ -54,13 +58,11 @@ export function updateProduct(id: string, data: UpdateProductRequest) {
   return request.put<Product>({
     url: `${BASE_PATH}/${id}`,
     params: payload,
-    showSuccessMessage: true,
   });
 }
 export function deleteProduct(id: string) {
   return request.del<void>({
     url: `${BASE_PATH}/${id}`,
-    showSuccessMessage: true,
   });
 }
 export function fetchProductTenants(
@@ -74,9 +76,13 @@ export function fetchProductTenants(
     signal,
   });
 }
-export function fetchAuthorizations(params?: AuthorizationListQuery) {
+export function fetchAuthorizations(
+  params?: AuthorizationListQuery,
+  signal?: AbortSignal,
+) {
   return request.get<AuthorizationListResponse>({
     url: AUTH_BASE_PATH,
     params,
+    signal,
   });
 }

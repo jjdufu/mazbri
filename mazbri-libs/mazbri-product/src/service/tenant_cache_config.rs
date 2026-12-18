@@ -168,7 +168,6 @@ struct StoreInner {
     snapshot: ArcSwap<HashMap<Uuid, TenantCacheConfigSnapshot>>,
     refresh_lock: Mutex<()>,
     refresh_pending: AtomicBool,
-    refresh_notify: Notify,
     round_waiters: StdMutex<Vec<Arc<Notify>>>,
     hard_timeout: Duration,
 }
@@ -204,7 +203,6 @@ impl StoreInner {
     async fn run_one_round_locked(&self) -> anyhow::Result<usize> {
         let waiters = self.take_round_waiters();
         let result = self.refresh_once_locked().await;
-        self.refresh_notify.notify_waiters();
         for waiter in waiters {
             waiter.notify_one();
         }
@@ -249,7 +247,6 @@ impl TenantCacheConfigStore {
                 snapshot: ArcSwap::from_pointee(HashMap::new()),
                 refresh_lock: Mutex::new(()),
                 refresh_pending: AtomicBool::new(false),
-                refresh_notify: Notify::new(),
                 round_waiters: StdMutex::new(Vec::new()),
                 hard_timeout,
             }),

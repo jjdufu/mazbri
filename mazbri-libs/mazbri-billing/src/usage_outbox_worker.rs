@@ -249,16 +249,8 @@ async fn run_outbox_loop(
             reclaim_ticker = Instant::now();
         }
 
-        let batch_result = tokio::select! {
-            biased;
-            changed = shutdown_rx.changed() => {
-                if changed.is_err() || *shutdown_rx.borrow() {
-                    break;
-                }
-                continue;
-            }
-            result = process_batch(&ctx) => result,
-        };
+        // 仅在批次间隙检查停机信号，避免在途事务已提交但 WAL LSN/收据尚未入队时被 select! 取消。
+        let batch_result = process_batch(&ctx).await;
 
         match batch_result {
             Ok(0) => {

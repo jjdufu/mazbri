@@ -27,6 +27,7 @@ pub async fn create_api_key(
     if !can_manage_tenants(&claims) {
         return Err(ApiError::Forbidden);
     }
+    payload.validate().map_err(ApiError::validation)?;
     svc::precheck_create_api_key(&state.db, &state.auth_db, &code, payload.scopes.as_slice())
         .await?;
     if let Err(response) = crate::handlers::mfa_guard::require_category(

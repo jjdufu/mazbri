@@ -400,7 +400,7 @@ INSERT INTO mazbri_cbpro.payload_snapshots (
     pdf_status, pdf_source_url, pdf_object_key,
     pdf_retry_count, pdf_next_retry_at,
     response_ct, response_sha256, request_id,
-    upstream_at, expires_at, updated_at
+    upstream_at, expires_at, vault_encryption, updated_at
 )
 VALUES (
     $1, $2, $3,
@@ -408,7 +408,7 @@ VALUES (
     $7, $8, NULL,
     0, NULL,
     $9, $10, $11,
-    $12, $13, NOW()
+    $12, $13, $14, NOW()
 )
 ON CONFLICT (scope_key, product_id, biz_fingerprint) DO UPDATE SET
     storage_tier = EXCLUDED.storage_tier,
@@ -428,6 +428,7 @@ ON CONFLICT (scope_key, product_id, biz_fingerprint) DO UPDATE SET
         THEN GREATEST(mazbri_cbpro.payload_snapshots.expires_at, EXCLUDED.expires_at)
         ELSE EXCLUDED.expires_at
     END,
+    vault_encryption = EXCLUDED.vault_encryption,
     updated_at = NOW()
 WHERE mazbri_cbpro.payload_snapshots.upstream_at <= EXCLUDED.upstream_at
 RETURNING
@@ -450,6 +451,7 @@ pub struct SnapshotUpsertParams {
     pub request_id: String,
     pub upstream_at_unix_ms: i64,
     pub expires_at_unix_ms: i64,
+    pub vault_encryption: String,
 }
 
 #[must_use]
@@ -469,33 +471,7 @@ pub fn cached_record_from_row(row: &sqlx::postgres::PgRow) -> CachedSnapshotReco
     }
 }
 
-/// Computes the `Redis` hot-cache TTL in seconds, capping at `hot_cache_max_ttl_secs`.
-#[must_use]
-pub fn compute_snapshot_redis_ttl_secs(
-    expires_at_unix_ms: i64,
-    now_unix_ms: i64,
-    fallback_grace_secs: u64,
-    hot_cache_max_ttl_secs: u64,
-) -> Option<usize> {
-    let cap = hot_cache_max_ttl_secs.max(1);
-    let grace_ms = i64::try_from(fallback_grace_secs)
-        .unwrap_or(i64::MAX)
-        .saturating_mul(1_000);
-    let grace_deadline_ms = expires_at_unix_ms.saturating_add(grace_ms);
-    if now_unix_ms > grace_deadline_ms {
-        return None;
-    }
-    let ttl_secs_u64 = if now_unix_ms <= expires_at_unix_ms {
-        let remaining_secs = ((expires_at_unix_ms - now_unix_ms) / 1_000).max(1);
-        u64::saturating_from(remaining_secs)
-            .saturating_add(fallback_grace_secs)
-            .min(cap)
-    } else {
-        let grace_remaining_secs = ((grace_deadline_ms - now_unix_ms) / 1_000).max(1);
-        u64::saturating_from(grace_remaining_secs).min(cap)
-    };
-    Some(usize::saturating_from(ttl_secs_u64.max(1)))
-}
+pub use mazbri_payload_vault::compute_snapshot_redis_ttl_secs;
 
 /// Writes `record` to `Redis` using `bincode::DefaultOptions::new()` and capped TTL.
 ///
@@ -565,6 +541,7 @@ pub async fn upsert_payload_snapshot_in_tx(
         .bind(&params.request_id)
         .bind(upstream_at)
         .bind(expires_at)
+        .bind(&params.vault_encryption)
         .fetch_optional(&mut **tx)
         .await?;
 

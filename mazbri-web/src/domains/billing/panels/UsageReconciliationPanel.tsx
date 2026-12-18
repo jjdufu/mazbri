@@ -261,7 +261,7 @@ export function UsageReconciliationPanel({
       if (!isCurrent()) return;
       setCalendar(res ?? []);
     } catch (error) {
-      if (isRequestCancelled(error)) return;
+      if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
       logger.error("Failed to load reconcile calendar:", error);
       showErrorToast($t("ops.reconcile.loadFailed"));
     }
@@ -288,7 +288,7 @@ export function UsageReconciliationPanel({
       setTotal(res.total ?? 0);
       setSelectedIds([]);
     } catch (error) {
-      if (isRequestCancelled(error)) return;
+      if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
       logger.error("Failed to load reconciliation discrepancies:", error);
     } finally {
       if (isCurrent()) setLoading(false);
@@ -434,6 +434,7 @@ export function UsageReconciliationPanel({
         status: resolveState.target,
         resolution_note: resolveNote.trim() || undefined,
       });
+      showSuccessToast(t("common.feedback.saveSuccess"));
       setResolveState(null);
       await reloadAll();
     } catch (error) {
@@ -450,6 +451,7 @@ export function UsageReconciliationPanel({
     setDeleting(true);
     try {
       await deleteReconciliationDiscrepancy(deleteTarget.id);
+      showSuccessToast(t("common.feedback.deleteSuccess"));
       setDeleteTarget(null);
       await reloadAll();
     } catch (error) {

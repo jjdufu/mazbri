@@ -599,7 +599,8 @@ pub(super) async fn try_cbpro_fallback(
         return None;
     }
     let cbpro_client = args.state.cbpro_client.as_ref()?;
-    if args.policy.vault_capture_mode.trim() == "audit_and_cbpro"
+    if args.state.payload_archive.is_some()
+        && args.policy.vault_capture_mode.trim() == "audit_and_cbpro"
         && !args.biz_fingerprint.is_empty()
     {
         return try_vault_snapshot_fallback(&args, cbpro_client).await;

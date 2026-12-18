@@ -330,21 +330,11 @@ pub struct AccountBalance {
     pub available: Decimal,
     pub billing_cycle: Option<String>,
 }
-#[derive(Debug, Clone, Serialize)]
-pub struct BillInfo {
-    pub id: Uuid,
-    pub tenant_id: Uuid,
-    pub status: String,
-    pub total_amount: Decimal,
-    pub created_at: DateTime<Utc>,
-    pub paid_at: Option<DateTime<Utc>>,
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::repository::AccountBalanceRow;
-    use crate::types::AdjustmentDirection;
     use async_trait::async_trait;
     use mazbri_core::CoreError;
     use std::str::FromStr;
@@ -359,7 +349,6 @@ mod tests {
         account_id: Uuid,
         balance: Decimal,
         credit_limit: Decimal,
-        ledger_events: Vec<(Option<Uuid>, Decimal, String)>,
         extra_accounts: Vec<(Uuid, String, Decimal)>,
         last_list_limit: Option<i64>,
     }
@@ -378,7 +367,6 @@ mod tests {
                     account_id: Uuid::now_v7(),
                     balance,
                     credit_limit,
-                    ledger_events: Vec::new(),
                     extra_accounts: Vec::new(),
                     last_list_limit: None,
                 }),
@@ -402,22 +390,6 @@ mod tests {
             tenant_id: Uuid,
         ) -> Result<Option<AccountBalanceRow>, CoreError> {
             self.get_balance(tenant_id).await
-        }
-
-        async fn deduct_balance(
-            &self,
-            _tenant_id: Uuid,
-            amount: Decimal,
-        ) -> Result<Decimal, CoreError> {
-            if amount < Decimal::ZERO {
-                return Err(CoreError::Validation("negative debit".into()));
-            }
-            let mut st = self.state.lock().expect("lock");
-            if st.balance + st.credit_limit < amount {
-                return Err(CoreError::Validation("Insufficient balance".into()));
-            }
-            st.balance -= amount;
-            Ok(st.balance)
         }
 
         async fn get_balance(
@@ -480,62 +452,12 @@ mod tests {
             Ok(out)
         }
 
-        async fn get_bill(
-            &self,
-            _tenant_id: Uuid,
-            _bill_id: Uuid,
-        ) -> Result<Option<BillInfo>, CoreError> {
-            Ok(None)
-        }
-
-        async fn list_bills(
-            &self,
-            _tenant_id: Uuid,
-            _page_size: i32,
-            _start_time: Option<i64>,
-            _end_time: Option<i64>,
-            _status: Option<&str>,
-        ) -> Result<Vec<BillInfo>, CoreError> {
-            Ok(Vec::new())
-        }
-
         async fn generate_bill(
             &self,
             _tenant_id: Uuid,
             _period_start: DateTime<Utc>,
             _period_end: DateTime<Utc>,
         ) -> Result<Uuid, CoreError> {
-            Ok(Uuid::now_v7())
-        }
-
-        async fn account_exists(&self, tenant_id: Uuid) -> Result<bool, CoreError> {
-            Ok(tenant_id == self.tenant_id)
-        }
-
-        async fn create_adjustment(
-            &self,
-            _tenant_id: Uuid,
-            amount: Decimal,
-            direction: AdjustmentDirection,
-            allow_overdraft: bool,
-            _description: &str,
-        ) -> Result<Uuid, CoreError> {
-            if amount <= Decimal::ZERO {
-                return Err(CoreError::Validation("non-positive adjustment".into()));
-            }
-            let mut st = self.state.lock().expect("lock");
-            match direction {
-                AdjustmentDirection::Credit => st.balance += amount,
-                AdjustmentDirection::Debit => {
-                    let after = st.balance - amount;
-                    if !allow_overdraft && after < -st.credit_limit {
-                        return Err(CoreError::Validation("Insufficient balance".into()));
-                    }
-                    st.balance = after;
-                }
-            }
-            st.ledger_events
-                .push((None, amount, direction.as_str().to_string()));
             Ok(Uuid::now_v7())
         }
     }

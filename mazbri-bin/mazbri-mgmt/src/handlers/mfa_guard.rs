@@ -113,11 +113,11 @@ fn audit_reason(code: &str) -> &'static str {
 }
 
 fn unavailable() -> Response {
-    let message = mazbri_i18n::mfa::check_unavailable();
+    let message = crate::mfa_messages::CHECK_UNAVAILABLE;
     json_error(
         StatusCode::SERVICE_UNAVAILABLE,
         "MFA_CHECK_UNAVAILABLE",
-        &message,
+        message,
         serde_json::json!({
             "success": false,
             "code": "MFA_CHECK_UNAVAILABLE",
@@ -157,7 +157,7 @@ fn locked(retry_after_secs: i64) -> Response {
 }
 
 fn step_up_required(category: Category, reason: WindowReason) -> Response {
-    let message = mazbri_i18n::mfa::step_up_required();
+    let message = crate::mfa_messages::STEP_UP_REQUIRED;
     let body = serde_json::json!({
         "success": false,
         "code": "MFA_REQUIRED",
@@ -169,10 +169,10 @@ fn step_up_required(category: Category, reason: WindowReason) -> Response {
         crate::audit::set_failure_reason("mfa_step_up_invalidated");
         crate::audit::mark_security_event();
         let mut response = (StatusCode::FORBIDDEN, Json(body)).into_response();
-        crate::audit::AuditErrorInfo::attach(&mut response, "MFA_REQUIRED", &message);
+        crate::audit::AuditErrorInfo::attach(&mut response, "MFA_REQUIRED", message);
         return response;
     }
-    json_error(StatusCode::FORBIDDEN, "MFA_REQUIRED", &message, body)
+    json_error(StatusCode::FORBIDDEN, "MFA_REQUIRED", message, body)
 }
 
 fn unauthorized(stale: bool) -> Response {
@@ -278,7 +278,7 @@ pub(crate) async fn load_checked_subject(
 }
 
 fn step_up_fresh_required(category: Category) -> Response {
-    let message = mazbri_i18n::mfa::step_up_required();
+    let message = crate::mfa_messages::STEP_UP_REQUIRED;
     let body = serde_json::json!({
         "success": false,
         "code": "MFA_REQUIRED",
@@ -289,7 +289,7 @@ fn step_up_fresh_required(category: Category) -> Response {
     crate::audit::set_failure_reason("mfa_fresh_required");
     crate::audit::mark_security_event();
     let mut response = (StatusCode::FORBIDDEN, Json(body)).into_response();
-    crate::audit::AuditErrorInfo::attach(&mut response, "MFA_REQUIRED", &message);
+    crate::audit::AuditErrorInfo::attach(&mut response, "MFA_REQUIRED", message);
     response
 }
 
@@ -476,7 +476,23 @@ mod tests {
             ar_json < ar_exists && ar_exists < ar_mfa,
             "auto-renewal must validate JSON and existence before MFA"
         );
-        assert_eq!(certs.matches("require_mfa = \"certificate\"").count(), 2);
+        let id_action_start = certs
+            .find("async fn proxy_cert_id_action_with_audit(")
+            .expect("proxy_cert_id_action_with_audit helper");
+        let id_action_rest = &certs[id_action_start..];
+        let id_action_end = id_action_rest.find("\n}\n").unwrap_or(id_action_rest.len());
+        let id_action_body = &id_action_rest[..id_action_end];
+        assert!(
+            id_action_body.contains("require_category(")
+                && id_action_body.contains("Category::Certificate"),
+            "proxy_cert_id_action_with_audit must require Category::Certificate"
+        );
+        for handler in ["renew_certificate_proxy", "revoke_certificate_proxy"] {
+            assert!(
+                handler_source(certs, handler).contains("proxy_cert_id_action_with_audit"),
+                "{handler} must delegate to proxy_cert_id_action_with_audit"
+            );
+        }
         let full = handler_source(certs, "get_full_certificate_proxy");
         let exists = full
             .find("CertificateLookup::Present")

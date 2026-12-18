@@ -317,7 +317,7 @@ export const useMfaStepUpStore = create<MfaStepUpState>((set, get) => {
         return Promise.resolve();
       }
       const ticket = epoch;
-      refreshInflight = (async () => {
+      const currentPromise = (async () => {
         if (!(await isLoggedIn())) return;
         const { getMfaStepUp } = await import("@/api/auth");
         const data = await getMfaStepUp();
@@ -336,11 +336,15 @@ export const useMfaStepUpStore = create<MfaStepUpState>((set, get) => {
           throw error;
         })
         .finally(() => {
-          refreshInflight = null;
+          if (refreshInflight === currentPromise) {
+            refreshInflight = null;
+          }
         });
-      return refreshInflight;
+      refreshInflight = currentPromise;
+      return currentPromise;
     },
     stepUp: async (payload: MfaStepUpRequest) => {
+      epoch += 1;
       const ticket = epoch;
       const { stepUpMfa } = await import("@/api/auth");
       const data = await stepUpMfa(payload);
@@ -353,6 +357,7 @@ export const useMfaStepUpStore = create<MfaStepUpState>((set, get) => {
       return data;
     },
     lock: async () => {
+      epoch += 1;
       const ticket = epoch;
       const { endMfaStepUp } = await import("@/api/auth");
       const data = await endMfaStepUp();

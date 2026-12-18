@@ -220,19 +220,26 @@ export function CertificateDetailDrawer({
 
   const handleUnlockPrivateKey = async () => {
     if (!cert || authorizationDisabled || unlockingKey) return;
+    const reqId = activeRequestIdRef.current;
     setUnlockingKey(true);
     try {
       const full = await fetchCertificateFullWithPrivateKey(cert.id);
+      if (activeRequestIdRef.current !== reqId) return;
       setKeyPem(full.key_pem);
       if (full.ca_cert_pem && !caPem) {
         setCaPem(full.ca_cert_pem);
       }
     } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
+      if (
+        activeRequestIdRef.current === reqId &&
+        !isMfaStepUpCancelled(error)
+      ) {
         logger.error("Failed to unlock certificate private key:", error);
       }
     } finally {
-      setUnlockingKey(false);
+      if (activeRequestIdRef.current === reqId) {
+        setUnlockingKey(false);
+      }
     }
   };
 
@@ -245,10 +252,12 @@ export function CertificateDetailDrawer({
 
   const handleDownloadFullBundle = async () => {
     if (!cert || authorizationDisabled || downloadingBundle) return;
+    const reqId = activeRequestIdRef.current;
     setDownloadMenuOpen(false);
     setDownloadingBundle(true);
     try {
       const full = await fetchCertificateFullWithPrivateKey(cert.id);
+      if (activeRequestIdRef.current !== reqId) return;
       const safeSubject = cert.subject || "certificate";
       const parts = [
         `=== cert.pem ===\n${full.cert_pem}`,
@@ -259,11 +268,16 @@ export function CertificateDetailDrawer({
       }
       triggerPemDownload(`${safeSubject}-certificates.pem`, parts.join("\n\n"));
     } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
+      if (
+        activeRequestIdRef.current === reqId &&
+        !isMfaStepUpCancelled(error)
+      ) {
         logger.error("Failed to download full certificate bundle:", error);
       }
     } finally {
-      setDownloadingBundle(false);
+      if (activeRequestIdRef.current === reqId) {
+        setDownloadingBundle(false);
+      }
     }
   };
 
@@ -315,6 +329,7 @@ export function CertificateDetailDrawer({
     setRenewing(true);
     try {
       await renewCertificate(cert.id, { validity_days: renewDays });
+      showSuccessToast(t("common.feedback.renewSuccess"));
       setKeyPem("");
       setRenewModalOpen(false);
       await loadPublicData(cert.id);
@@ -333,6 +348,7 @@ export function CertificateDetailDrawer({
     setRevoking(true);
     try {
       await revokeCertificate(cert.id);
+      showSuccessToast(t("common.feedback.revokeSuccess"));
       setKeyPem("");
       setRevokeConfirmOpen(false);
       await loadPublicData(cert.id);

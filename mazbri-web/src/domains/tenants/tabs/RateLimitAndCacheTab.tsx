@@ -53,6 +53,10 @@ import type {
 } from "@/types/api/tenant";
 import { HttpError } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { isBizRole } from "@/utils/ops/roles";
 import {
   RATE_LIMIT_REASON_GUIDE,
@@ -191,42 +195,66 @@ export function RateLimitAndCacheTab({
     setCacheBaseline(res);
   }, []);
 
+  const policiesRequest = useAbortableRequest();
+  const commandsRequest = useAbortableRequest();
+
   const loadPolicies = useCallback(async () => {
     if (!tenantCode) return;
+    const req = policiesRequest.begin();
     setLoading(true);
     try {
       const [rlRes, cacheRes] = await Promise.all([
-        fetchTenantRateLimitConfig(tenantCode),
-        fetchTenantCacheConfig(tenantCode),
+        fetchTenantRateLimitConfig(tenantCode, req.signal),
+        fetchTenantCacheConfig(tenantCode, req.signal),
       ]);
+      if (!req.isCurrent()) return;
       applyRateLimit(rlRes);
       if (cacheRes) applyCacheConfig(cacheRes);
     } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to load rate limit and cache policy:", error);
-      }
+      if (
+        !req.isCurrent() ||
+        isRequestCancelled(error) ||
+        isMfaStepUpCancelled(error)
+      )
+        return;
+      logger.error("Failed to load rate limit and cache policy:", error);
     } finally {
-      setLoading(false);
+      if (req.isCurrent()) {
+        setLoading(false);
+      }
     }
-  }, [tenantCode, applyRateLimit, applyCacheConfig]);
+  }, [tenantCode, applyRateLimit, applyCacheConfig, policiesRequest]);
 
   const loadCommands = useCallback(async () => {
     if (!tenantCode || !canWrite) {
+      commandsRequest.abort();
       setCommands([]);
       return;
     }
+    const req = commandsRequest.begin();
     setCommandsLoading(true);
     try {
-      const res = await fetchTenantRateLimitCommands(tenantCode, 50);
+      const res = await fetchTenantRateLimitCommands(
+        tenantCode,
+        50,
+        req.signal,
+      );
+      if (!req.isCurrent()) return;
       setCommands(res.commands ?? []);
     } catch (error) {
-      if (!isMfaStepUpCancelled(error)) {
-        logger.error("Failed to load rate limit commands:", error);
-      }
+      if (
+        !req.isCurrent() ||
+        isRequestCancelled(error) ||
+        isMfaStepUpCancelled(error)
+      )
+        return;
+      logger.error("Failed to load rate limit commands:", error);
     } finally {
-      setCommandsLoading(false);
+      if (req.isCurrent()) {
+        setCommandsLoading(false);
+      }
     }
-  }, [tenantCode, canWrite]);
+  }, [tenantCode, canWrite, commandsRequest]);
 
   useEffect(() => {
     void loadPolicies();
@@ -497,6 +525,7 @@ export function RateLimitAndCacheTab({
     setOpsBusy(true);
     try {
       await cancelTenantRateLimitCommand(tenantCode, cancelTarget.id);
+      showSuccessToast(t("common.feedback.revokeSuccess"));
       setCancelTarget(null);
       await loadCommands();
     } catch (error) {

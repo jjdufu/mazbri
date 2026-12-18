@@ -1,10 +1,8 @@
 use super::config::CircuitBreakerConfig;
 use super::metrics::{record_failure, record_state, record_success_rate};
-use super::state::{CircuitState, circuit_values as state_constants};
+use super::state::CircuitState;
 use super::types::{CircuitBreakerEvent, CircuitResult};
-use crate::num::SaturatingFrom;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use parking_lot::Mutex;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
@@ -65,34 +63,50 @@ pub(crate) fn log_event(
     }
 }
 
-struct HalfOpenInFlightGuard<'a>(&'a AtomicU32);
+struct BreakerState {
+    state: CircuitState,
+    failure_count: u64,
+    success_count: u64,
+    half_open_in_flight: u32,
+    last_state_change: Instant,
+    generation: u64,
+}
+
+enum Admission {
+    Closed {
+        generation: u64,
+    },
+    HalfOpen {
+        generation: u64,
+    },
+    Rejected {
+        reason: String,
+        retry_after: Duration,
+    },
+}
+
+struct HalfOpenInFlightGuard<'a> {
+    state: &'a Mutex<BreakerState>,
+    generation: u64,
+}
 
 impl Drop for HalfOpenInFlightGuard<'_> {
     fn drop(&mut self) {
-        let _ = self
-            .0
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-                Some(cur.saturating_sub(1))
-            });
+        let mut st = self.state.lock();
+        if st.generation == self.generation {
+            st.half_open_in_flight = st.half_open_in_flight.saturating_sub(1);
+        }
     }
 }
 
 pub struct CircuitBreaker {
     config: CircuitBreakerConfig,
-    state: Arc<AtomicU8>,
-    failure_count: Arc<AtomicU64>,
-    success_count: Arc<AtomicU64>,
-    half_open_in_flight: Arc<AtomicU32>,
-    origin: Instant,
-    last_state_change_ns: Arc<AtomicU64>,
+    state: Mutex<BreakerState>,
     name: String,
 }
 
 impl CircuitBreaker {
     pub fn new(name: String, config: CircuitBreakerConfig) -> Self {
-        let state = Arc::new(AtomicU8::new(state_constants::CLOSED));
-        let origin = Instant::now();
-        let last_state_change_ns = Arc::new(AtomicU64::new(0));
         record_state(&name, CircuitState::Closed);
         debug!(
             circuit_breaker = %name,
@@ -104,45 +118,41 @@ impl CircuitBreaker {
         );
         Self {
             config,
-            state,
-            failure_count: Arc::new(AtomicU64::new(0)),
-            success_count: Arc::new(AtomicU64::new(0)),
-            half_open_in_flight: Arc::new(AtomicU32::new(0)),
-            origin,
-            last_state_change_ns,
+            state: Mutex::new(BreakerState {
+                state: CircuitState::Closed,
+                failure_count: 0,
+                success_count: 0,
+                half_open_in_flight: 0,
+                last_state_change: Instant::now(),
+                generation: 0,
+            }),
             name,
         }
     }
 
-    fn now_offset_ns(&self) -> u64 {
-        u64::saturating_from(self.origin.elapsed().as_nanos())
-    }
-
     #[must_use]
     pub fn state(&self) -> CircuitState {
-        CircuitState::from_u8(self.state.load(Ordering::Acquire))
+        self.state.lock().state
     }
 
     #[must_use]
     pub fn failure_count(&self) -> u64 {
-        self.failure_count.load(Ordering::Relaxed)
+        self.state.lock().failure_count
     }
 
     #[must_use]
     pub fn success_count(&self) -> u64 {
-        self.success_count.load(Ordering::Relaxed)
+        self.state.lock().success_count
     }
 
     #[must_use]
     pub fn half_open_in_flight(&self) -> u32 {
-        self.half_open_in_flight.load(Ordering::Acquire)
+        self.state.lock().half_open_in_flight
     }
 
     #[must_use]
     pub fn time_since_last_state_change(&self) -> Duration {
-        let last_ns = self.last_state_change_ns.load(Ordering::Acquire);
-        let now_ns = self.now_offset_ns();
-        Duration::from_nanos(now_ns.saturating_sub(last_ns))
+        self.state.lock().last_state_change.elapsed()
     }
 
     pub async fn execute<F, T, Fut>(&self, request_fn: F) -> CircuitResult<T>
@@ -151,6 +161,81 @@ impl CircuitBreaker {
         Fut: std::future::Future<Output = Result<T, String>>,
     {
         self.execute_with_classifier(request_fn, |_| None).await
+    }
+
+    fn try_admit(&self) -> Admission {
+        let mut transition_to_half_open = false;
+        let admission = {
+            let mut st = self.state.lock();
+            if st.state == CircuitState::Open
+                && st.last_state_change.elapsed() >= self.config.cooldown_duration
+            {
+                st.state = CircuitState::HalfOpen;
+                st.last_state_change = Instant::now();
+                st.failure_count = 0;
+                st.success_count = 0;
+                st.half_open_in_flight = 0;
+                st.generation = st.generation.wrapping_add(1);
+                transition_to_half_open = true;
+            }
+            match st.state {
+                CircuitState::Open => {
+                    let elapsed = st.last_state_change.elapsed();
+                    let retry_after = self.config.cooldown_duration.saturating_sub(elapsed);
+                    Admission::Rejected {
+                        reason: "断路器打开".to_string(),
+                        retry_after,
+                    }
+                }
+                CircuitState::HalfOpen => {
+                    let max_calls = self.config.half_open_max_calls.max(1);
+                    if st.half_open_in_flight >= max_calls {
+                        Admission::Rejected {
+                            reason: "断路器半开探测并发超限".to_string(),
+                            retry_after: Duration::from_millis(50),
+                        }
+                    } else {
+                        st.half_open_in_flight += 1;
+                        Admission::HalfOpen {
+                            generation: st.generation,
+                        }
+                    }
+                }
+                CircuitState::Closed => Admission::Closed {
+                    generation: st.generation,
+                },
+            }
+        };
+
+        if transition_to_half_open {
+            record_state(&self.name, CircuitState::HalfOpen);
+            log_event(
+                &self.name,
+                CircuitBreakerEvent::CooldownElapsed,
+                Some(CircuitState::Open),
+                Some(CircuitState::HalfOpen),
+                "Cooldown period elapsed, transitioning to half-open",
+            );
+        }
+        if let Admission::Rejected {
+            ref reason,
+            retry_after,
+        } = admission
+        {
+            let from_state = if reason.contains("半开") {
+                CircuitState::HalfOpen
+            } else {
+                CircuitState::Open
+            };
+            log_event(
+                &self.name,
+                CircuitBreakerEvent::RequestRejected,
+                Some(from_state),
+                None,
+                &format!("{reason}, retry after {retry_after:?}"),
+            );
+        }
+        admission
     }
 
     pub async fn execute_with_classifier<F, T, Fut, C>(
@@ -163,282 +248,258 @@ impl CircuitBreaker {
         Fut: std::future::Future<Output = Result<T, String>>,
         C: FnOnce(&T) -> Option<String>,
     {
-        let mut current_state = CircuitState::from_u8(self.state.load(Ordering::Acquire));
-        if current_state == CircuitState::Open {
-            let elapsed = self.time_since_last_state_change();
-            if elapsed >= self.config.cooldown_duration {
-                match self.state.compare_exchange(
-                    state_constants::OPEN,
-                    state_constants::HALF_OPEN,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => {
-                        self.last_state_change_ns
-                            .store(self.now_offset_ns(), Ordering::Release);
-                        self.reset_counters();
-                        record_state(&self.name, CircuitState::HalfOpen);
-                        log_event(
-                            &self.name,
-                            CircuitBreakerEvent::CooldownElapsed,
-                            Some(CircuitState::Open),
-                            Some(CircuitState::HalfOpen),
-                            "Cooldown period elapsed, transitioning to half-open",
-                        );
-                        current_state = CircuitState::HalfOpen;
-                    }
-                    Err(actual) => {
-                        current_state = CircuitState::from_u8(actual);
-                    }
-                }
-            }
-        }
-
-        match current_state {
-            CircuitState::Open => {
-                let elapsed = self.time_since_last_state_change();
-                let retry_after = self.config.cooldown_duration.saturating_sub(elapsed);
-                log_event(
-                    &self.name,
-                    CircuitBreakerEvent::RequestRejected,
-                    Some(CircuitState::Open),
-                    None,
-                    &format!("Circuit is open, retry after {retry_after:?}"),
-                );
-                CircuitResult::Rejected {
-                    reason: "断路器打开".to_string(),
-                    retry_after,
-                }
-            }
-            CircuitState::HalfOpen => {
-                let max_calls = self.config.half_open_max_calls.max(1);
-                let admitted = self.half_open_in_flight.try_update(
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                    |cur| (cur < max_calls).then_some(cur + 1),
-                );
-                if admitted.is_err() {
-                    log_event(
-                        &self.name,
-                        CircuitBreakerEvent::RequestRejected,
-                        Some(CircuitState::HalfOpen),
-                        None,
-                        "Half-open probe concurrency limit reached",
-                    );
-                    return CircuitResult::Rejected {
-                        reason: "断路器半开探测并发超限".to_string(),
-                        retry_after: Duration::from_millis(50),
-                    };
-                }
-                let guard = HalfOpenInFlightGuard(&self.half_open_in_flight);
+        match self.try_admit() {
+            Admission::Rejected {
+                reason,
+                retry_after,
+            } => CircuitResult::Rejected {
+                reason,
+                retry_after,
+            },
+            Admission::HalfOpen { generation } => {
+                let guard = HalfOpenInFlightGuard {
+                    state: &self.state,
+                    generation,
+                };
                 let result = request_fn().await;
                 drop(guard);
-                self.handle_half_open(result, classify_err)
+                self.handle_outcome(result, classify_err, Some(generation))
             }
-            CircuitState::Closed => {
+            Admission::Closed { generation } => {
                 let result = request_fn().await;
-                self.handle_closed(result, classify_err)
+                self.handle_outcome(result, classify_err, Some(generation))
             }
         }
     }
 
     /// Explicitly records an external failure (such as an outer timeout cancellation).
     pub fn record_failure(&self, error: &str) {
-        match self.state() {
-            CircuitState::HalfOpen => self.record_half_open_failure(error),
-            CircuitState::Closed => self.record_closed_failure(error),
-            CircuitState::Open => {
-                record_failure(&self.name, error);
-            }
-        }
+        self.settle_failure(error, None);
     }
 
     /// Explicitly records an external success.
     pub fn record_success(&self) {
-        match self.state() {
-            CircuitState::HalfOpen => self.record_half_open_success(),
-            CircuitState::Closed => self.record_closed_success(),
-            CircuitState::Open => {}
+        self.settle_success(None);
+    }
+
+    fn settle_success(&self, expected_generation: Option<u64>) {
+        enum SuccessAction {
+            Ignore,
+            Closed,
+            HalfOpenProgress {
+                successes: u64,
+                total_requests: u64,
+                closed_now: bool,
+            },
+        }
+
+        let action = {
+            let mut st = self.state.lock();
+            if let Some(expected) = expected_generation
+                && st.generation != expected
+            {
+                SuccessAction::Ignore
+            } else {
+                match st.state {
+                    CircuitState::Open => SuccessAction::Ignore,
+                    CircuitState::Closed => {
+                        st.failure_count = 0;
+                        SuccessAction::Closed
+                    }
+                    CircuitState::HalfOpen => {
+                        st.success_count = st.success_count.saturating_add(1);
+                        let successes = st.success_count;
+                        let total_requests = successes.saturating_add(st.failure_count);
+                        let closed_now = successes >= self.config.success_threshold;
+                        if closed_now {
+                            st.state = CircuitState::Closed;
+                            st.last_state_change = Instant::now();
+                            st.failure_count = 0;
+                            st.success_count = 0;
+                            st.half_open_in_flight = 0;
+                            st.generation = st.generation.wrapping_add(1);
+                        }
+                        SuccessAction::HalfOpenProgress {
+                            successes,
+                            total_requests,
+                            closed_now,
+                        }
+                    }
+                }
+            }
+        };
+
+        match action {
+            SuccessAction::Ignore => {}
+            SuccessAction::Closed => {
+                log_event(
+                    &self.name,
+                    CircuitBreakerEvent::RequestSuccess,
+                    Some(CircuitState::Closed),
+                    None,
+                    "Request succeeded",
+                );
+            }
+            SuccessAction::HalfOpenProgress {
+                successes,
+                total_requests,
+                closed_now,
+            } => {
+                record_success_rate(&self.name, successes, total_requests);
+                log_event(
+                    &self.name,
+                    CircuitBreakerEvent::RequestSuccess,
+                    Some(CircuitState::HalfOpen),
+                    None,
+                    &format!(
+                        "Test request succeeded ({}/{})",
+                        successes, self.config.success_threshold
+                    ),
+                );
+                if closed_now {
+                    record_state(&self.name, CircuitState::Closed);
+                    log_event(
+                        &self.name,
+                        CircuitBreakerEvent::StateTransition,
+                        Some(CircuitState::HalfOpen),
+                        Some(CircuitState::Closed),
+                        &format!("Success threshold ({successes}) reached"),
+                    );
+                }
+            }
         }
     }
 
-    fn record_half_open_success(&self) {
-        let successes = self.success_count.fetch_add(1, Ordering::Relaxed) + 1;
-        let total_requests = successes + self.failure_count.load(Ordering::Relaxed);
-        record_success_rate(&self.name, successes, total_requests);
-        log_event(
-            &self.name,
-            CircuitBreakerEvent::RequestSuccess,
-            Some(CircuitState::HalfOpen),
-            None,
-            &format!(
-                "Test request succeeded ({}/{})",
-                successes, self.config.success_threshold
-            ),
-        );
-        if successes >= self.config.success_threshold
-            && self
-                .state
-                .compare_exchange(
-                    state_constants::HALF_OPEN,
-                    state_constants::CLOSED,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-        {
-            self.last_state_change_ns
-                .store(self.now_offset_ns(), Ordering::Release);
-            self.reset_counters();
-            record_state(&self.name, CircuitState::Closed);
-            log_event(
-                &self.name,
-                CircuitBreakerEvent::StateTransition,
-                Some(CircuitState::HalfOpen),
-                Some(CircuitState::Closed),
-                &format!("Success threshold ({successes}) reached"),
-            );
+    fn settle_failure(&self, error: &str, expected_generation: Option<u64>) {
+        enum FailureAction {
+            Ignore,
+            OpenOnly,
+            HalfOpenReopen,
+            ClosedFailure { failures: u64, opened_now: bool },
+        }
+
+        let action = {
+            let mut st = self.state.lock();
+            if let Some(expected) = expected_generation
+                && st.generation != expected
+            {
+                FailureAction::Ignore
+            } else {
+                match st.state {
+                    CircuitState::Open => FailureAction::OpenOnly,
+                    CircuitState::HalfOpen => {
+                        st.state = CircuitState::Open;
+                        st.last_state_change = Instant::now();
+                        st.failure_count = 0;
+                        st.success_count = 0;
+                        st.half_open_in_flight = 0;
+                        st.generation = st.generation.wrapping_add(1);
+                        FailureAction::HalfOpenReopen
+                    }
+                    CircuitState::Closed => {
+                        st.failure_count = st.failure_count.saturating_add(1);
+                        let failures = st.failure_count;
+                        let opened_now = failures >= self.config.failure_threshold;
+                        if opened_now {
+                            st.state = CircuitState::Open;
+                            st.last_state_change = Instant::now();
+                            st.failure_count = 0;
+                            st.success_count = 0;
+                            st.half_open_in_flight = 0;
+                            st.generation = st.generation.wrapping_add(1);
+                        }
+                        FailureAction::ClosedFailure {
+                            failures,
+                            opened_now,
+                        }
+                    }
+                }
+            }
+        };
+
+        match action {
+            FailureAction::Ignore => {}
+            FailureAction::OpenOnly => {
+                record_failure(&self.name, error);
+            }
+            FailureAction::HalfOpenReopen => {
+                record_failure(&self.name, error);
+                log_event(
+                    &self.name,
+                    CircuitBreakerEvent::RequestFailure,
+                    Some(CircuitState::HalfOpen),
+                    None,
+                    &format!("Test request failed: {error}"),
+                );
+                record_state(&self.name, CircuitState::Open);
+                log_event(
+                    &self.name,
+                    CircuitBreakerEvent::StateTransition,
+                    Some(CircuitState::HalfOpen),
+                    Some(CircuitState::Open),
+                    "Test request failed, reopening circuit",
+                );
+            }
+            FailureAction::ClosedFailure {
+                failures,
+                opened_now,
+            } => {
+                record_failure(&self.name, error);
+                log_event(
+                    &self.name,
+                    CircuitBreakerEvent::RequestFailure,
+                    Some(CircuitState::Closed),
+                    None,
+                    &format!(
+                        "Request failed ({}/{})",
+                        failures, self.config.failure_threshold
+                    ),
+                );
+                if opened_now {
+                    record_state(&self.name, CircuitState::Open);
+                    log_event(
+                        &self.name,
+                        CircuitBreakerEvent::StateTransition,
+                        Some(CircuitState::Closed),
+                        Some(CircuitState::Open),
+                        &format!("Failure threshold ({failures}) reached"),
+                    );
+                }
+            }
         }
     }
 
-    fn record_half_open_failure(&self, error: &str) {
-        record_failure(&self.name, error);
-        log_event(
-            &self.name,
-            CircuitBreakerEvent::RequestFailure,
-            Some(CircuitState::HalfOpen),
-            None,
-            &format!("Test request failed: {error}"),
-        );
-        if self
-            .state
-            .compare_exchange(
-                state_constants::HALF_OPEN,
-                state_constants::OPEN,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-        {
-            self.last_state_change_ns
-                .store(self.now_offset_ns(), Ordering::Release);
-            self.reset_counters();
-            record_state(&self.name, CircuitState::Open);
-            log_event(
-                &self.name,
-                CircuitBreakerEvent::StateTransition,
-                Some(CircuitState::HalfOpen),
-                Some(CircuitState::Open),
-                "Test request failed, reopening circuit",
-            );
-        }
-    }
-
-    fn record_closed_success(&self) {
-        self.reset_failure_count_if_nonzero();
-        log_event(
-            &self.name,
-            CircuitBreakerEvent::RequestSuccess,
-            Some(CircuitState::Closed),
-            None,
-            "Request succeeded",
-        );
-    }
-
-    fn record_closed_failure(&self, error: &str) {
-        let failures = self.failure_count.fetch_add(1, Ordering::Relaxed) + 1;
-        record_failure(&self.name, error);
-        log_event(
-            &self.name,
-            CircuitBreakerEvent::RequestFailure,
-            Some(CircuitState::Closed),
-            None,
-            &format!(
-                "Request failed ({}/{})",
-                failures, self.config.failure_threshold
-            ),
-        );
-        if failures >= self.config.failure_threshold
-            && self
-                .state
-                .compare_exchange(
-                    state_constants::CLOSED,
-                    state_constants::OPEN,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-        {
-            self.last_state_change_ns
-                .store(self.now_offset_ns(), Ordering::Release);
-            self.reset_counters();
-            record_state(&self.name, CircuitState::Open);
-            log_event(
-                &self.name,
-                CircuitBreakerEvent::StateTransition,
-                Some(CircuitState::Closed),
-                Some(CircuitState::Open),
-                &format!("Failure threshold ({failures}) reached"),
-            );
-        }
-    }
-
-    fn handle_half_open<T, C>(&self, result: Result<T, String>, classify_err: C) -> CircuitResult<T>
+    fn handle_outcome<T, C>(
+        &self,
+        result: Result<T, String>,
+        classify_err: C,
+        expected_generation: Option<u64>,
+    ) -> CircuitResult<T>
     where
         C: FnOnce(&T) -> Option<String>,
     {
         match result {
             Ok(value) => {
                 if let Some(error) = classify_err(&value) {
-                    self.record_half_open_failure(&error);
+                    self.settle_failure(&error, expected_generation);
                 } else {
-                    self.record_half_open_success();
+                    self.settle_success(expected_generation);
                 }
                 CircuitResult::Success(value)
             }
             Err(error) => {
-                self.record_half_open_failure(&error);
+                self.settle_failure(&error, expected_generation);
                 CircuitResult::Failure { error }
             }
         }
-    }
-
-    fn handle_closed<T, C>(&self, result: Result<T, String>, classify_err: C) -> CircuitResult<T>
-    where
-        C: FnOnce(&T) -> Option<String>,
-    {
-        match result {
-            Ok(value) => {
-                if let Some(error) = classify_err(&value) {
-                    self.record_closed_failure(&error);
-                } else {
-                    self.record_closed_success();
-                }
-                CircuitResult::Success(value)
-            }
-            Err(error) => {
-                self.record_closed_failure(&error);
-                CircuitResult::Failure { error }
-            }
-        }
-    }
-
-    fn reset_failure_count_if_nonzero(&self) {
-        if self.failure_count.load(Ordering::Relaxed) > 0 {
-            self.failure_count.store(0, Ordering::Release);
-        }
-    }
-
-    fn reset_counters(&self) {
-        self.failure_count.store(0, Ordering::Relaxed);
-        self.success_count.store(0, Ordering::Relaxed);
-        self.half_open_in_flight.store(0, Ordering::Release);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
     async fn open_cooldown_cas_admits_probe_and_caps_half_open_concurrency() {
@@ -532,5 +593,49 @@ mod tests {
         );
         cb.record_failure("upstream timeout");
         assert_eq!(cb.state(), CircuitState::Open);
+    }
+
+    #[tokio::test]
+    async fn concurrent_half_open_storm_strictly_caps_in_flight_and_ignores_stale_generation() {
+        let cb = Arc::new(CircuitBreaker::new(
+            "channel:ch-storm".to_string(),
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                success_threshold: 2,
+                cooldown_duration: Duration::from_millis(15),
+                half_open_max_calls: 2,
+            },
+        ));
+        cb.record_failure("trip");
+        assert_eq!(cb.state(), CircuitState::Open);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let cb_c = Arc::clone(&cb);
+            let active_c = Arc::clone(&active);
+            let max_c = Arc::clone(&max_seen);
+            handles.push(tokio::spawn(async move {
+                cb_c.execute(|| async move {
+                    let cur = active_c.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_c.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    active_c.fetch_sub(1, Ordering::SeqCst);
+                    Ok::<_, String>(())
+                })
+                .await
+            }));
+        }
+        let mut admitted = 0usize;
+        for h in handles {
+            if matches!(h.await.expect("join"), CircuitResult::Success(())) {
+                admitted += 1;
+            }
+        }
+        assert_eq!(admitted, 2);
+        assert!(max_seen.load(Ordering::SeqCst) <= 2);
+        assert_eq!(cb.state(), CircuitState::Closed);
     }
 }

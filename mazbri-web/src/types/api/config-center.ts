@@ -46,6 +46,7 @@ export interface CreateConfigRequest {
 export interface UpdateConfigRequest {
   content: string;
   updated_by?: string;
+  expected_content_hash?: string | null;
 }
 export interface ServiceListResponse {
   services: string[];

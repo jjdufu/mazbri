@@ -15,7 +15,7 @@ use mazbri_core::metrics::health::{
 use mazbri_core::num::SaturatingFrom;
 use mazbri_core::rate_limited_log::RateLimitedLog;
 use mazbri_registry::{
-    ConfigCenterRegistry, ConfigHandler, HttpConfigClientBuilder, ServiceRegistry,
+    ConfigCenterRegistry, ConfigValidator, HttpConfigClientBuilder, toml_config_validator,
 };
 use mazbri_tls::{CertManager, ManagedCertHandle, RenewalTaskHandle, TlsAcceptor, TlsConfig};
 use sqlx::PgPool;
@@ -173,12 +173,11 @@ where
         let config = C::load_from_config_center(&bootstrap).await?;
         config.validate()?;
         let mtls = init_mtls(&tls_config).await?;
-        let handler: Arc<dyn ConfigHandler> =
-            crate::registry_helpers::create_toml_config_handler::<C>(service_name);
+        let validator = toml_config_validator::<C>();
         let registry = init_registry(
             &bootstrap,
             &config,
-            handler,
+            validator,
             mtls.cert_handle.clone(),
             &tls_config,
         )
@@ -422,7 +421,7 @@ pub(crate) fn start_admin_server(
         shutdown_token.clone(),
     )?;
     let state = server.state();
-    let _handle = server.spawn();
+    let _handle = server.spawn()?;
     tracing::info!("Admin server started on port {}", admin_config.port);
     if let Err(e) = register_health_metrics() {
         tracing::debug!(
@@ -478,7 +477,7 @@ async fn init_mtls(tls_config: &TlsConfig) -> Result<MtlsInitResult> {
 async fn init_registry<C: ServiceConfig>(
     bootstrap: &PureBootstrap,
     config: &C,
-    handler: Arc<dyn ConfigHandler>,
+    validator: ConfigValidator,
     cert_handle: ManagedCertHandle,
     tls_config: &TlsConfig,
 ) -> Result<Option<Arc<ConfigCenterRegistry>>> {
@@ -510,7 +509,8 @@ async fn init_registry<C: ServiceConfig>(
         &tls_config.cert_service_token,
     ));
     let registry = Arc::new(
-        ConfigCenterRegistry::new(http_client, handler, metadata)
+        ConfigCenterRegistry::new(http_client, metadata)
+            .with_config_validator(validator)
             .with_revocation_sync(cert_handle, cert_client),
     );
     registry

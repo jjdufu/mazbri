@@ -455,12 +455,18 @@ export function createExecutionPublishSlice(
       }
       const curDraft = get().draft;
       if (!curDraft) return;
-      const col = await exportPostman(curDraft.id);
-      downloadBinary(
-        `${curDraft.name || "connector"}.postman.json`,
-        JSON.stringify(col, null, 2),
-        "application/json",
-      );
+      try {
+        const col = await exportPostman(curDraft.id);
+        downloadBinary(
+          `${curDraft.name || "connector"}.postman.json`,
+          JSON.stringify(col, null, 2),
+          "application/json",
+        );
+      } catch (err) {
+        if (!isMfaStepUpCancelled(err)) {
+          throw err;
+        }
+      }
     },
 
     async openPublish(navigate) {

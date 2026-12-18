@@ -632,7 +632,6 @@ fn setup_file_logging(
         )?
     };
     let log_dir_path = log_dir.to_path_buf();
-    let basenames_for_task = basenames.clone();
     let config_format = config.format.clone();
     let config_log_dir = config.log_dir.clone();
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
@@ -650,8 +649,8 @@ fn setup_file_logging(
         config_format
     );
     let cleanup_task = spawn(async move {
-        check_and_rotate_logs(&log_dir_path, &basenames_for_task);
-        cleanup_rotated_logs(&log_dir_path);
+        let dir = log_dir_path.clone();
+        let _ = tokio::task::spawn_blocking(move || cleanup_rotated_logs(&dir)).await;
         let mut timer = interval(Duration::from_secs(600));
         timer.tick().await;
         loop {
@@ -659,8 +658,8 @@ fn setup_file_logging(
                 biased; _ = & mut shutdown_rx => {
                 tracing::info!("Log cleanup task received shutdown signal"); break; } _ =
                 timer.tick() => {
-                    check_and_rotate_logs(&log_dir_path, &basenames_for_task);
-                    cleanup_rotated_logs(&log_dir_path);
+                    let dir = log_dir_path.clone();
+                    let _ = tokio::task::spawn_blocking(move || cleanup_rotated_logs(&dir)).await;
                 }
             }
         }
@@ -1145,28 +1144,6 @@ fn setup_console_only(
         format
     );
     (FileWriterGuards::default(), None, None)
-}
-fn check_and_rotate_logs(log_dir: &Path, basenames: &[String]) {
-    for basename in basenames {
-        check_and_rotate_log(log_dir, basename);
-    }
-}
-fn check_and_rotate_log(log_dir: &Path, basename: &str) {
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let current_log_path = log_dir.join(format!("{basename}.log"));
-    if current_log_path.exists()
-        && let Ok(metadata) = fs::metadata(&current_log_path)
-        && let Ok(modified) = metadata.modified()
-    {
-        let file_datetime: chrono::DateTime<chrono::Local> = modified.into();
-        let file_date = file_datetime.format("%Y-%m-%d").to_string();
-        if file_date != today {
-            let dated_path = log_dir.join(format!("{basename}.{file_date}.log"));
-            if fs::rename(&current_log_path, &dated_path).is_ok() {
-                tracing::info!("Rotated log: {:?} -> {:?}", current_log_path, dated_path);
-            }
-        }
-    }
 }
 fn is_active_fallback_jsonl(file_name: &str) -> bool {
     file_name.ends_with("-audit-fallback.jsonl") || file_name.ends_with("-panic.jsonl")

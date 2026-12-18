@@ -19,6 +19,7 @@ import {
 import { $t, useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
+import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import {
   isRequestCancelled,
   useAbortableRequest,
@@ -93,7 +94,7 @@ export function ChannelDetailDrawer({
       if (!isCurrent()) return;
       setChannel(data);
     } catch (error) {
-      if (isRequestCancelled(error)) return;
+      if (isRequestCancelled(error) || isMfaStepUpCancelled(error)) return;
       logger.error("Failed to load channel detail:", error);
       showErrorToast($t("channels.detail.loadFailed"));
     } finally {

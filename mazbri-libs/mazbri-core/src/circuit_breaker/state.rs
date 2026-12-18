@@ -26,13 +26,6 @@ impl CircuitState {
             CircuitState::Open => "open",
         }
     }
-    pub(crate) fn from_u8(value: u8) -> Self {
-        match value {
-            circuit_values::HALF_OPEN => CircuitState::HalfOpen,
-            circuit_values::OPEN => CircuitState::Open,
-            _ => CircuitState::Closed,
-        }
-    }
 }
 impl std::fmt::Display for CircuitState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

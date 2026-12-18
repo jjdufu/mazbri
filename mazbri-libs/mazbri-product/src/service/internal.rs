@@ -257,22 +257,6 @@ impl ProductService {
             ));
         }
         if expires_at <= Utc::now() {
-            sqlx::query(
-                r"
-                UPDATE product_id_reservations
-                SET status = 'available',
-                    active_reservation_id = NULL,
-                    reserved_by = NULL,
-                    reserved_at = NULL,
-                    expires_at = NULL,
-                    released_at = NOW()
-                WHERE active_reservation_id = $1
-                ",
-            )
-            .bind(reservation_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(ProductWriteError::Database)?;
             return Err(ProductWriteError::ProductIdReservationExpired(
                 reservation_id,
             ));
@@ -285,21 +269,33 @@ impl ProductService {
     pub(crate) async fn mark_reservation_consumed(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        reservation_id: Uuid,
+        reservation_row_id: Uuid,
         product_record_id: Uuid,
     ) -> std::result::Result<(), ProductWriteError> {
-        sqlx::query(
+        let result = sqlx::query(
             r"
             UPDATE product_id_reservations
-            SET status = 'consumed', consumed_at = NOW(), product_record_id = $2
-            WHERE active_reservation_id = $1
+            SET status = 'consumed',
+                consumed_at = NOW(),
+                product_record_id = $2,
+                active_reservation_id = NULL,
+                reserved_by = NULL,
+                reserved_at = NULL,
+                expires_at = NULL
+            WHERE id = $1
+              AND status = 'reserved'
             ",
         )
-        .bind(reservation_id)
+        .bind(reservation_row_id)
         .bind(product_record_id)
         .execute(tx.as_mut())
         .await
         .map_err(ProductWriteError::Database)?;
+        if result.rows_affected() != 1 {
+            return Err(ProductWriteError::ProductIdReservationUnavailable(
+                reservation_row_id,
+            ));
+        }
         Ok(())
     }
 }

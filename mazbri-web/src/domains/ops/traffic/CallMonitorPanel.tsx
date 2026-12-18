@@ -40,6 +40,7 @@ import {
   callMonitorCatalogFor,
 } from "@/list-catalog";
 import { $t, useT } from "@/locales";
+import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import {
   isRequestCancelled,
   useAbortableRequest,
@@ -443,7 +444,13 @@ export function CallMonitorPanel({
           setHistogram(res);
         })
         .catch((error) => {
-          if (silent || !histHandle.isCurrent() || isRequestCancelled(error)) return;
+          if (
+            silent ||
+            !histHandle.isCurrent() ||
+            isRequestCancelled(error) ||
+            isMfaStepUpCancelled(error)
+          )
+            return;
           showErrorToast($t("ops.calls.histogram.loadFailed"));
         })
         .finally(() => {
@@ -506,7 +513,13 @@ export function CallMonitorPanel({
           }
         })
         .catch((error) => {
-          if (silent || !logHandle.isCurrent() || isRequestCancelled(error)) return;
+          if (
+            silent ||
+            !logHandle.isCurrent() ||
+            isRequestCancelled(error) ||
+            isMfaStepUpCancelled(error)
+          )
+            return;
           showErrorToast($t("common.table.fetchFailed"));
         })
         .finally(() => {

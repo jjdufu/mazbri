@@ -16,18 +16,22 @@ const BASE_PATH = `${API_BASE_PATH}${API_PATHS.CERTIFICATES}`;
 
 let cachedCaCertPromise: Promise<CaCertificateResponse> | null = null;
 
-export function fetchCertificateList(params?: {
-  page?: number;
-  limit?: number;
-  status?: string;
-  offset?: number;
-  q?: string;
-  filters?: string;
-  include_revoked?: boolean;
-}) {
+export function fetchCertificateList(
+  params?: {
+    page?: number;
+    limit?: number;
+    status?: string;
+    offset?: number;
+    q?: string;
+    filters?: string;
+    include_revoked?: boolean;
+  },
+  signal?: AbortSignal,
+) {
   return request.get<CertificateListResponse>({
     url: BASE_PATH,
     params,
+    signal,
   });
 }
 
@@ -77,13 +81,11 @@ export function issueCertificate(
   data: IssueCertificateRequest,
   options?: {
     signal?: AbortSignal;
-    showSuccessMessage?: boolean;
   },
 ) {
   return request.post<IssueCertificateResponse>({
     url: `${BASE_PATH}/issue`,
     params: data,
-    showSuccessMessage: options?.showSuccessMessage ?? true,
     signal: options?.signal,
   });
 }
@@ -92,14 +94,12 @@ export function renewCertificate(id: string, data?: RenewCertificateRequest) {
   return request.post<IssueCertificateResponse>({
     url: `${BASE_PATH}/renew/${id}`,
     params: data,
-    showSuccessMessage: true,
   });
 }
 
 export function revokeCertificate(id: string) {
   return request.post<void>({
     url: `${BASE_PATH}/revoke/${id}`,
-    showSuccessMessage: true,
   });
 }
 
@@ -107,7 +107,6 @@ export function updateAutoRenewal(id: string, config: AutoRenewalConfig) {
   return request.put<void>({
     url: `${BASE_PATH}/${id}/auto-renewal`,
     params: config,
-    showSuccessMessage: true,
   });
 }
 

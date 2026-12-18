@@ -20,6 +20,12 @@ use std::sync::Arc;
 use tower::ServiceBuilder;
 use tower_http::catch_panic::CatchPanicLayer;
 #[derive(Clone)]
+pub struct CachedRootMaterialBundle {
+    pub key_version: String,
+    pub bundle: RootProtectionMaterialBundle,
+}
+
+#[derive(Clone)]
 pub struct AppState {
     pub base_authorization: Arc<BaseAuthorizationState>,
     pub auth_state: Arc<AuthState>,
@@ -28,12 +34,82 @@ pub struct AppState {
     pub node_repo: Arc<NodeRegistryRepository>,
     pub config_repo: Arc<ConfigRepository>,
     pub san_policy: Arc<crate::san::SanPolicy>,
-    pub root_material_cache: Arc<Mutex<Option<RootProtectionMaterialBundle>>>,
+    pub root_material_cache: Arc<Mutex<Option<CachedRootMaterialBundle>>>,
     pub root_material_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     pub audit: Arc<crate::audit::CertAudit>,
 }
 
 impl AppState {
+    async fn align_runtime_locked(&self) -> Result<Option<String>, crate::error::CertError> {
+        let pool = self.repo.get_pool();
+        let Some(db_key_version) = crate::license_service::current_key_version(pool).await? else {
+            return Ok(None);
+        };
+        if self
+            .base_authorization
+            .active_key_version()
+            .await
+            .as_deref()
+            != Some(db_key_version.as_str())
+        {
+            crate::license_service::restore_v3(&self.base_authorization, pool).await?;
+            self.invalidate_root_material_cache();
+        }
+        Ok(Some(db_key_version))
+    }
+
+    /// 校验并对齐本地运行态与数据库 `commercial_license_state.key_version`。
+    /// 锁序严格遵循：释放 `ActiveAuthRuntime` 读守卫 -> 持 `root_material_refresh_lock` -> `restore_v3`。
+    ///
+    /// # Errors
+    ///
+    /// 数据库查询或 `restore_v3` 重载失败时返回错误。
+    pub async fn ensure_runtime_aligned(&self) -> Result<Option<String>, crate::error::CertError> {
+        let pool = self.repo.get_pool();
+        let Some(db_key_version) = crate::license_service::current_key_version(pool).await? else {
+            return Ok(None);
+        };
+        if self
+            .base_authorization
+            .active_key_version()
+            .await
+            .as_deref()
+            == Some(db_key_version.as_str())
+        {
+            return Ok(Some(db_key_version));
+        }
+        let _guard = self.root_material_refresh_lock.lock().await;
+        self.align_runtime_locked().await
+    }
+
+    /// 后台同步许可证运行态与多副本换钥对齐。
+    pub async fn sync_authorization_runtime(&self) {
+        let pool = self.repo.get_pool();
+        if let Err(error) = crate::license_service::sync_runtime(pool, chrono::Utc::now()).await {
+            tracing::warn!("Failed to sync commercial license runtime: {}", error);
+            return;
+        }
+        if let Err(error) = self.ensure_runtime_aligned().await {
+            tracing::warn!(
+                error = %error,
+                "Failed to align commercial authorization runtime with database key version"
+            );
+        }
+    }
+
+    fn cached_root_material_for_version(
+        &self,
+        expected_key_version: Option<&str>,
+    ) -> Option<RootProtectionMaterialBundle> {
+        let guard = self.root_material_cache.lock();
+        let cached = guard.as_ref()?;
+        if expected_key_version.is_none_or(|ver| cached.key_version == ver) {
+            Some(cached.bundle.clone())
+        } else {
+            None
+        }
+    }
+
     /// # Errors
     ///
     /// 底层依赖（数据库、网络、序列化或参数校验）失败时返回错误。
@@ -49,14 +125,17 @@ impl AppState {
                 return Ok(None);
             }
         }
-        if let Some(bundle) = self.root_material_cache.lock().clone() {
+        let db_key_version = self.ensure_runtime_aligned().await?;
+        if let Some(bundle) = self.cached_root_material_for_version(db_key_version.as_deref()) {
             return Ok(Some(bundle));
         }
         let _guard = self.root_material_refresh_lock.lock().await;
-        if let Some(bundle) = self.root_material_cache.lock().clone() {
+        let db_key_version = self.align_runtime_locked().await?;
+        if let Some(bundle) = self.cached_root_material_for_version(db_key_version.as_deref()) {
             return Ok(Some(bundle));
         }
-        let cert_config = self.base_authorization.require_cert_config().await?;
+        let (cert_config, active_key_version) =
+            self.base_authorization.require_runtime_config().await?;
         let storage_password = zeroize::Zeroizing::new(
             crate::root_package_service::read_storage_password(&cert_config)?,
         );
@@ -66,7 +145,10 @@ impl AppState {
         )
         .await?;
         if let Some(bundle) = bundle.clone() {
-            *self.root_material_cache.lock() = Some(bundle);
+            *self.root_material_cache.lock() = Some(CachedRootMaterialBundle {
+                key_version: active_key_version,
+                bundle,
+            });
         }
         Ok(bundle)
     }
@@ -77,14 +159,17 @@ impl AppState {
     pub async fn current_root_material_bundle_for_decryption(
         &self,
     ) -> Result<Option<RootProtectionMaterialBundle>, crate::error::CertError> {
-        if let Some(bundle) = self.root_material_cache.lock().clone() {
+        let db_key_version = self.ensure_runtime_aligned().await?;
+        if let Some(bundle) = self.cached_root_material_for_version(db_key_version.as_deref()) {
             return Ok(Some(bundle));
         }
         let _guard = self.root_material_refresh_lock.lock().await;
-        if let Some(bundle) = self.root_material_cache.lock().clone() {
+        let db_key_version = self.align_runtime_locked().await?;
+        if let Some(bundle) = self.cached_root_material_for_version(db_key_version.as_deref()) {
             return Ok(Some(bundle));
         }
-        let cert_config = self.base_authorization.require_cert_config().await?;
+        let (cert_config, active_key_version) =
+            self.base_authorization.require_runtime_config().await?;
         let storage_password = zeroize::Zeroizing::new(
             crate::root_package_service::read_storage_password(&cert_config)?,
         );
@@ -94,7 +179,10 @@ impl AppState {
         )
         .await?;
         if let Some(bundle) = bundle.clone() {
-            *self.root_material_cache.lock() = Some(bundle);
+            *self.root_material_cache.lock() = Some(CachedRootMaterialBundle {
+                key_version: active_key_version,
+                bundle,
+            });
         }
         Ok(bundle)
     }
@@ -108,6 +196,7 @@ impl AppState {
         &self,
         issuance_allowed: bool,
     ) -> Result<RootProtectionKeyring, crate::error::CertError> {
+        let _ = self.ensure_runtime_aligned().await?;
         let cert_config = self.base_authorization.require_cert_config().await?;
         let storage_password = zeroize::Zeroizing::new(
             crate::root_package_service::read_storage_password(&cert_config)?,

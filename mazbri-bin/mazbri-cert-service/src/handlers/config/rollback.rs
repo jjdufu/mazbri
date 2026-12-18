@@ -103,23 +103,44 @@ pub async fn rollback_config(
         request_id = %ctx.request_id, trace_id = %ctx.trace_id,
         "配置回滚请求"
     );
-    let Ok(history_version) = state.repo.get_history_version(&service, req.version).await else {
-        let message = format!("要回滚的版本不存在: {service}/v{}", req.version);
-        log_config_error(
-            "config_rollback_target_not_found",
-            mazbri_core::error_codes::NOT_FOUND,
-            &ctx.request_id,
-            &ctx.trace_id,
-            &message,
-        );
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "error": mazbri_core::error_codes::NOT_FOUND,
-                "message": "指定的历史版本未找到，无法回滚"
-            })),
-        )
-            .into_response();
+    let history_version = match state.repo.get_history_version(&service, req.version).await {
+        Ok(version) => version,
+        Err(crate::config_center::ConfigError::NotFound { .. }) => {
+            let message = format!("要回滚的版本不存在: {service}/v{}", req.version);
+            log_config_error(
+                "config_rollback_target_not_found",
+                mazbri_core::error_codes::NOT_FOUND,
+                &ctx.request_id,
+                &ctx.trace_id,
+                &message,
+            );
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": mazbri_core::error_codes::NOT_FOUND,
+                    "message": "指定的历史版本未找到，无法回滚"
+                })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            let message = format!("查询待回滚历史版本失败: {service}/v{} - {e}", req.version);
+            log_config_error(
+                "config_rollback_target_query_failed",
+                mazbri_core::error_codes::INTERNAL_ERROR,
+                &ctx.request_id,
+                &ctx.trace_id,
+                &message,
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": mazbri_core::error_codes::INTERNAL_ERROR,
+                    "message": "查询历史版本失败，无法回滚"
+                })),
+            )
+                .into_response();
+        }
     };
 
     let plaintext_toml = match decrypt_and_validate_history(

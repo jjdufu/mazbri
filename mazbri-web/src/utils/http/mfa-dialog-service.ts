@@ -55,11 +55,22 @@ const viewState: MfaDialogViewModel = {
   submitting: false,
 };
 
+type HostWaiter = {
+  resolve: () => void;
+  reject: (error: unknown) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
 const listeners = new Set<() => void>();
 let hostBound = false;
-const hostWaiters: Array<() => void> = [];
+const hostWaiters: HostWaiter[] = [];
 let activeDecision: Decision | null = null;
 let sessionSerial = 0;
+let cancelledUpToSessionId = 0;
+
+function isSessionCancelled(sessionId: number): boolean {
+  return sessionId <= cancelledUpToSessionId;
+}
 
 const queue: QueueTask[] = [];
 let pumping = false;
@@ -80,7 +91,10 @@ export function bindMfaStepUpDialog(listener: () => void): () => void {
   listeners.add(listener);
   hostBound = true;
   const waiters = hostWaiters.splice(0);
-  for (const waiter of waiters) waiter();
+  for (const waiter of waiters) {
+    clearTimeout(waiter.timer);
+    waiter.resolve();
+  }
   listener();
   return () => {
     listeners.delete(listener);
@@ -106,15 +120,21 @@ export function bindMfaSetupPrompt(
 function waitForHost(): Promise<void> {
   if (hostBound) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(
-        createSafeHttpError($t("common.mfaDialog.unavailable"), ApiStatus.error),
-      );
-    }, 15000);
-    hostWaiters.push(() => {
-      clearTimeout(timer);
-      resolve();
-    });
+    const waiter: HostWaiter = {
+      resolve,
+      reject,
+      timer: setTimeout(() => {
+        const idx = hostWaiters.indexOf(waiter);
+        if (idx >= 0) hostWaiters.splice(idx, 1);
+        reject(
+          createSafeHttpError(
+            $t("common.mfaDialog.unavailable"),
+            ApiStatus.error,
+          ),
+        );
+      }, 15000),
+    };
+    hostWaiters.push(waiter);
   });
 }
 
@@ -190,6 +210,9 @@ export function submitMfaDialog(raw: string): void {
 
 export function cancelMfaDialog(sessionId?: number): void {
   if (sessionId != null && sessionId !== viewState.sessionId) return;
+  if (viewState.sessionId > cancelledUpToSessionId) {
+    cancelledUpToSessionId = viewState.sessionId;
+  }
   const decision = activeDecision;
   activeDecision = null;
   viewState.visible = false;
@@ -197,6 +220,33 @@ export function cancelMfaDialog(sessionId?: number): void {
   publish();
   // U1 公理：用户取消提权抛出独立 MfaStepUpCancelledError，与网络取消信号严格正交。
   decision?.reject(new MfaStepUpCancelledError());
+}
+
+/** 登出或会话重置时清空 MFA 提权弹窗队列与所有待办等待者，防止队列死锁或跨账号串扰。 */
+export function resetMfaDialogQueue(): void {
+  if (viewState.sessionId > cancelledUpToSessionId) {
+    cancelledUpToSessionId = viewState.sessionId;
+  }
+  const decision = activeDecision;
+  activeDecision = null;
+  viewState.visible = false;
+  viewState.submitting = false;
+  viewState.errorCode = null;
+  viewState.attemptsRemaining = null;
+  publish();
+  decision?.reject(new MfaStepUpCancelledError());
+
+  const waiters = hostWaiters.splice(0);
+  for (const waiter of waiters) {
+    clearTimeout(waiter.timer);
+    waiter.reject(new MfaStepUpCancelledError());
+  }
+
+  const pending = queue.splice(0);
+  for (const task of pending) {
+    task.reject(new MfaStepUpCancelledError());
+  }
+  categoryWaiters.clear();
 }
 
 async function execute(task: QueueTask): Promise<void> {
@@ -216,8 +266,12 @@ async function execute(task: QueueTask): Promise<void> {
     useMfaStepUpStore.getState().totpDigits === 8 ? 8 : 6;
   await waitForHost();
   beginSession(task, digits);
+  const mySessionId = viewState.sessionId;
   try {
     while (true) {
+      if (isSessionCancelled(mySessionId) || !hostBound) {
+        throw new MfaStepUpCancelledError();
+      }
       const code = await waitForDecision();
       try {
         await useMfaStepUpStore
@@ -239,6 +293,9 @@ async function execute(task: QueueTask): Promise<void> {
           );
         }
         if (!isRecoverable(error)) throw error;
+        if (isSessionCancelled(mySessionId) || !hostBound) {
+          throw new MfaStepUpCancelledError();
+        }
         viewState.submitting = false;
         viewState.errorCode = readErrorCode(error);
         viewState.attemptsRemaining = readAttempts(error);
@@ -278,20 +335,6 @@ export function ensureCategory(category: MfaCategory): Promise<void> {
   });
   categoryWaiters.set(category, promise);
   return promise;
-}
-
-export async function ensureMfaBeforeOpen(
-  category: MfaCategory,
-): Promise<boolean> {
-  try {
-    await ensureCategory(category);
-    return true;
-  } catch (error: unknown) {
-    if (isMfaStepUpCancelled(error)) {
-      return false;
-    }
-    throw error;
-  }
 }
 
 export async function promptSetup(setupPath: unknown): Promise<void> {

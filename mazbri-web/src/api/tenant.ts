@@ -61,13 +61,6 @@ function tenantPath(code: unknown, ...segments: string[]): string {
 export const DEFAULT_CBPRO_POLICY_CONFIG: CBProPolicyConfig = {
   mode: "fallback_only",
   base_ttl_secs: 300,
-  min_ttl_secs: 60,
-  max_ttl_secs: 3600,
-  ttl_extend_step_secs: 300,
-  ttl_extend_multiplier: 1.5,
-  validate_every_hits: 10,
-  max_validate_interval_secs: 300,
-  prevalidate_before_expiry_secs: 30,
   latency: {
     latency_simulation_enabled: true,
     default_simulated_latency_ms: 120,
@@ -79,8 +72,6 @@ export const DEFAULT_CBPRO_POLICY_CONFIG: CBProPolicyConfig = {
   allow_body_cache: false,
   ignore_query_keys: ["seq"],
   ignore_json_paths: [],
-  shadow_validate_enabled: true,
-  background_analysis_enabled: true,
   vault_capture_mode: "off",
   vault_encryption: "tenant_sealed",
   tenant_isolated: true,
@@ -195,14 +186,10 @@ export function fetchTenantById(code: string, signal?: AbortSignal) {
 export function createTenant(
   data: CreateTenantRequest,
   signal?: AbortSignal,
-  options?: {
-    showSuccessMessage?: boolean;
-  },
 ) {
   return request.post<Tenant>({
     url: BASE_PATH,
     params: data,
-    showSuccessMessage: options?.showSuccessMessage ?? true,
     signal,
   });
 }
@@ -214,14 +201,12 @@ export function updateTenant(
   return request.put<Tenant>({
     url: tenantPath(code),
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
 export function deleteTenant(code: string, signal?: AbortSignal) {
   return request.del<void>({
     url: tenantPath(code),
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -233,7 +218,6 @@ export function setTenantEnabled(
   return request.put<void>({
     url: tenantPath(code, "enabled"),
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -251,28 +235,24 @@ export function updateTenantCryptoProfile(
   return request.put<TenantCryptoProfile>({
     url: tenantPath(code, "crypto-profile"),
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
 export function createTenantCryptoKey(code: string, signal?: AbortSignal) {
   return request.post<TenantCryptoKeyCreateResponse>({
     url: tenantPath(code, "crypto-keys"),
-    showSuccessMessage: true,
     signal,
   });
 }
 export function rotateTenantCryptoKey(code: string, signal?: AbortSignal) {
   return request.post<TenantCryptoKeyCreateResponse>({
     url: tenantPath(code, "crypto-keys", "rotate"),
-    showSuccessMessage: true,
     signal,
   });
 }
 export function deleteTenantCryptoKey(code: string, signal?: AbortSignal) {
   return request.del<void>({
     url: tenantPath(code, "crypto-keys"),
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -314,7 +294,6 @@ export function rechargeTenantAccount(
   return request.post<RechargeResponse>({
     url: `${BASE_PATH}/${code}/account/recharge`,
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -326,7 +305,6 @@ export function refundTenantAccount(
   return request.post<RefundResponse>({
     url: `${BASE_PATH}/${code}/account/refund`,
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -358,7 +336,6 @@ export function updateTenantRateLimitConfig(
   return request.put<TenantRateLimitConfig>({
     url: `${BASE_PATH}/${tenantCode}/config/ratelimit`,
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -383,7 +360,6 @@ export function createTenantRateLimitCommand(
   return request.post<RateLimitControlCommand>({
     url: `${BASE_PATH}/${tenantCode}/ratelimit/commands`,
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -395,7 +371,6 @@ export function cancelTenantRateLimitCommand(
 ) {
   return request.post<RateLimitControlCommand>({
     url: `${BASE_PATH}/${tenantCode}/ratelimit/commands/${commandId}/cancel`,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -416,7 +391,6 @@ export function updateTenantCacheConfig(
   return request.put<TenantCacheConfig>({
     url: `${BASE_PATH}/${tenantCode}/config/cache`,
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -434,7 +408,7 @@ export function createApiKey(
   return request.post<CreateApiKeyResponse>({
     url: `${BASE_PATH}/${tenantCode}/api-keys`,
     params: data,
-    showSuccessMessage: false,
+    showErrorMessage: false,
     signal,
   });
 }
@@ -445,7 +419,6 @@ export function rotateApiKey(
 ) {
   return request.post<RotateApiKeyResponse>({
     url: `${BASE_PATH}/${tenantCode}/api-keys/${keyPrefix}/rotate`,
-    showSuccessMessage: false,
     signal,
   });
 }
@@ -456,7 +429,6 @@ export function deleteApiKey(
 ) {
   return request.del<void>({
     url: `${BASE_PATH}/${tenantCode}/api-keys/${keyId}`,
-    showSuccessMessage: false,
     signal,
   });
 }
@@ -506,7 +478,6 @@ export function grantProduct(
   config?: Partial<TenantProductConfig>,
   options?: {
     signal?: AbortSignal;
-    showSuccessMessage?: boolean;
   },
 ) {
   const params = config
@@ -521,7 +492,6 @@ export function grantProduct(
   return request.post<void>({
     url: `${PRODUCT_BASE_PATH}/${productId}/grant`,
     params,
-    showSuccessMessage: options?.showSuccessMessage ?? true,
     signal: options?.signal,
   });
 }
@@ -533,7 +503,6 @@ export function revokeProduct(
   return request.post<void>({
     url: `${PRODUCT_BASE_PATH}/${productId}/revoke`,
     params: { tenant_code: tenantCode },
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -546,7 +515,6 @@ export function updateTenantProductConfig(
   return request.put<void>({
     url: tenantPath(tenantCode, "products", productId, "config"),
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -564,7 +532,6 @@ export function addToWhitelist(
   return request.post<AddToWhitelistResponse>({
     url: `${BASE_PATH}/${tenantCode}/whitelist`,
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -575,7 +542,6 @@ export function removeFromWhitelist(
 ) {
   return request.del<RemoveFromWhitelistResponse>({
     url: `${BASE_PATH}/${tenantCode}/whitelist/${encodeURIComponent(ipAddress)}`,
-    showSuccessMessage: true,
     signal,
   });
 }

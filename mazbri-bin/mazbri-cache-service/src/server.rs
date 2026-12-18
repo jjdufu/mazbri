@@ -1,6 +1,6 @@
 use crate::tarpc_service::CacheTarpcService;
 use anyhow::Result;
-use mazbri_cache::{CacheConfig, CacheService};
+use mazbri_cache::{CacheConfig, RedisCache};
 use mazbri_core::config_watch::{CACHE_L1_VERSION_KEY, ConfigWatchConfig, spawn_config_watch};
 use mazbri_rpc::cache::CacheService as CacheRpcService;
 use mazbri_tls::TlsAcceptor;
@@ -53,8 +53,30 @@ pub async fn serve(opts: CacheServeOptions) -> Result<()> {
         "Starting tarpc cache server on {} (max connections: {})",
         addr, max_connections
     );
-    let cache_service = CacheService::new(db, cache_config.clone(), redis.clone());
-    let cache = Arc::clone(cache_service.cache());
+    let cache = Arc::new(RedisCache::with_client(
+        db,
+        cache_config.clone(),
+        redis.clone(),
+    ));
+
+    {
+        let cache_for_maint = Arc::clone(&cache);
+        let maint_shutdown = shutdown_token.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    () = maint_shutdown.cancelled() => break,
+                    _ = interval.tick() => {
+                        cache_for_maint
+                            .memory_cache()
+                            .run_maintenance_and_publish_gauges();
+                    }
+                }
+            }
+        });
+    }
 
     // Cross-replica L1 eviction via Redis Pub/Sub (always active even without platform_database).
     {

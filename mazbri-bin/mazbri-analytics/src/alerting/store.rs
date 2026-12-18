@@ -1,5 +1,6 @@
 //! 告警规则与事件的 PostgreSQL（`mazbri_admin` 库）读写。
 use super::rule::{ActiveEvent, AlertRule, CompareOp, NotifyConfig, ResolvedEvent, RuleKind};
+use crate::pg_lock::PgAdvisoryLockSession;
 use chrono::{DateTime, Utc};
 use mazbri_core::sqlx::{self, PgPool, Postgres, Row, pool::PoolConnection, postgres::PgRow};
 use std::collections::BTreeMap;
@@ -53,51 +54,21 @@ impl AlertStore {
 ///   不会把带锁连接还回连接池；
 /// - 实例崩溃或网络断开同样由会话结束释放锁，其他实例下一轮接手。
 pub struct EvaluationSession {
-    conn: PoolConnection<Postgres>,
-    released: bool,
-}
-
-impl Drop for EvaluationSession {
-    fn drop(&mut self) {
-        if !self.released {
-            self.conn.close_on_drop();
-        }
-    }
+    lock: PgAdvisoryLockSession,
 }
 
 impl EvaluationSession {
-    async fn try_acquire(mut conn: PoolConnection<Postgres>) -> Result<Option<Self>, sqlx::Error> {
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-            .bind(EVALUATION_LOCK_KEY)
-            .fetch_one(&mut *conn)
-            .await?;
-        if !acquired {
-            // 未抢到锁：立刻归还连接，避免空占池槽（与 mgmt 共用 mazbri_admin 时尤其重要）。
-            drop(conn);
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            conn,
-            released: false,
-        }))
+    async fn try_acquire(conn: PoolConnection<Postgres>) -> Result<Option<Self>, sqlx::Error> {
+        Ok(
+            PgAdvisoryLockSession::try_acquire_conn(conn, EVALUATION_LOCK_KEY, "alerting")
+                .await?
+                .map(|lock| Self { lock }),
+        )
     }
 
     /// 解锁并归还连接；解锁失败时关闭连接以确保锁释放。
-    pub async fn release(mut self) {
-        let unlocked: Result<bool, sqlx::Error> =
-            sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-                .bind(EVALUATION_LOCK_KEY)
-                .fetch_one(&mut *self.conn)
-                .await;
-        match unlocked {
-            Ok(true) => self.released = true,
-            Ok(false) => {
-                tracing::warn!(target: "alerting", "评估锁已不在本会话持有，关闭连接");
-            }
-            Err(error) => {
-                tracing::warn!(target: "alerting", %error, "释放评估锁失败，关闭连接");
-            }
-        }
+    pub async fn release(self) {
+        self.lock.release().await;
     }
 
     /// 加载全部规则；无法解析的行记录告警日志后跳过。
@@ -110,7 +81,7 @@ impl EvaluationSession {
             "SELECT id, name, kind, expr, threshold, op, for_seconds, severity, labels, notify, enabled \
              FROM alert_rules ORDER BY name",
         )
-        .fetch_all(&mut *self.conn)
+        .fetch_all(self.lock.conn_mut())
         .await?;
         let mut rules = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -134,7 +105,7 @@ impl EvaluationSession {
             "SELECT id, rule_id, fingerprint, value FROM alert_events \
              WHERE status = 'firing'",
         )
-        .fetch_all(&mut *self.conn)
+        .fetch_all(self.lock.conn_mut())
         .await?;
         rows.iter()
             .map(|row| {
@@ -174,7 +145,7 @@ impl EvaluationSession {
         .bind(params.trace_ids)
         .bind(params.silenced)
         .bind(params.inhibited)
-        .fetch_optional(&mut *self.conn)
+        .fetch_optional(self.lock.conn_mut())
         .await?;
         row.map(|r| r.try_get("id")).transpose()
     }
@@ -190,7 +161,7 @@ impl EvaluationSession {
         )
         .bind(event_id)
         .bind(value)
-        .execute(&mut *self.conn)
+        .execute(self.lock.conn_mut())
         .await?;
         Ok(())
     }
@@ -207,7 +178,7 @@ impl EvaluationSession {
              RETURNING id, rule_id, labels, value, started_at, resolved_at, silenced, inhibited",
         )
         .bind(event_id)
-        .fetch_optional(&mut *self.conn)
+        .fetch_optional(self.lock.conn_mut())
         .await?;
         row.map(|row| {
             let labels: serde_json::Value = row.try_get("labels")?;
@@ -238,7 +209,7 @@ impl EvaluationSession {
         let rows = sqlx::query(
             "SELECT matchers, starts_at, ends_at FROM alert_silences WHERE ends_at > now()",
         )
-        .fetch_all(&mut *self.conn)
+        .fetch_all(self.lock.conn_mut())
         .await?;
         rows.iter()
             .map(|row| {
@@ -262,7 +233,7 @@ impl EvaluationSession {
         let rows = sqlx::query(
             "SELECT source_matchers, target_matchers, equal_labels FROM alert_inhibit_rules WHERE enabled",
         )
-        .fetch_all(&mut *self.conn)
+        .fetch_all(self.lock.conn_mut())
         .await?;
         rows.iter()
             .map(|row| {
@@ -284,7 +255,7 @@ impl EvaluationSession {
         &mut self,
     ) -> Result<Vec<crate::alerting::filter::ActiveLabels>, sqlx::Error> {
         let rows = sqlx::query("SELECT id, labels FROM alert_events WHERE status = 'firing'")
-            .fetch_all(&mut *self.conn)
+            .fetch_all(self.lock.conn_mut())
             .await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -305,7 +276,7 @@ impl EvaluationSession {
     pub async fn set_inhibited(&mut self, event_id: Uuid) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE alert_events SET inhibited = TRUE, updated_at = now() WHERE id = $1")
             .bind(event_id)
-            .execute(&mut *self.conn)
+            .execute(self.lock.conn_mut())
             .await?;
         Ok(())
     }

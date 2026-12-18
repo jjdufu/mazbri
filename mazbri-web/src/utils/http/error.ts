@@ -5,7 +5,7 @@ import { logger } from "@/utils/sys";
 import { isProblemDetails } from "./error-normalization";
 import { extractErrorCode } from "@/types/error";
 import { resolveFallbackKeyForErrorCode } from "@/utils/error-message-policy";
-import { showErrorToast, showSuccessToast } from "@/utils/ui/message-guard";
+import { showErrorToast } from "@/utils/ui/message-guard";
 
 export interface ErrorResponse {
   message?: string;
@@ -209,15 +209,6 @@ export function showError(error: HttpError, showMessage: boolean = true): void {
     showErrorToast(message, error.networkError ? "network" : "error");
   }
   logger.error("[HTTP Error]", error.toLogData());
-}
-
-export function showSuccess(
-  message: string,
-  showMessage: boolean = true,
-): void {
-  if (showMessage) {
-    showSuccessToast(message);
-  }
 }
 
 export const isHttpError = (error: unknown): error is HttpError => {

@@ -5,11 +5,10 @@ mod metadata;
 use super::encryption::ConfigEncryption;
 use sqlx::PgPool;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 #[derive(Clone)]
 pub struct ConfigRepository {
     pub(super) db: Arc<PgPool>,
-    pub(super) encryption: Arc<Mutex<ConfigEncryption>>,
+    pub(super) encryption: Arc<ConfigEncryption>,
 }
 impl ConfigRepository {
     #[must_use]
@@ -17,7 +16,7 @@ impl ConfigRepository {
         let encryption = ConfigEncryption::new(db.clone());
         Self {
             db,
-            encryption: Arc::new(Mutex::new(encryption)),
+            encryption: Arc::new(encryption),
         }
     }
 }

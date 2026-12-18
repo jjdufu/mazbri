@@ -220,7 +220,7 @@ export function createSessionSlice(
 
     async saveDraft(opts) {
       if (opts?.navigate) workbenchRuntime.lastNavigate = opts.navigate;
-      if (!selectCanWriteWorkbench() || !get().draft) return;
+      if (!selectCanWriteWorkbench() || !get().draft || get().saving) return;
       if (internals.blockIfOriginCredsMissing()) {
         set({ saveError: true });
         throw new Error($t("upstreamConnector.originChangedCredRequired"));
@@ -231,6 +231,7 @@ export function createSessionSlice(
         set({ saveError: true });
         throw new Error(tlsMsgs[0]);
       }
+      const seq = workbenchRuntime.sessionSeq;
       set({ saving: true });
       try {
         const flushedEndpoints = flushActiveBuffersIntoEndpoints(get());
@@ -257,6 +258,7 @@ export function createSessionSlice(
               reqOpts,
             );
 
+        if (seq !== workbenchRuntime.sessionSeq) return;
         workbenchRuntime.ephemeralRunIds = [];
         const latestEndpoints = [...get().endpoints];
         if (Array.isArray(updated.endpoints)) {
@@ -314,12 +316,15 @@ export function createSessionSlice(
           showSuccessToast($t("common.feedback.saveSuccess"));
         }
       } catch (err) {
+        if (seq !== workbenchRuntime.sessionSeq) return;
         if (!isMfaStepUpCancelled(err)) {
           set({ saveError: true });
         }
         throw err;
       } finally {
-        set({ saving: false });
+        if (seq === workbenchRuntime.sessionSeq) {
+          set({ saving: false });
+        }
       }
     },
 

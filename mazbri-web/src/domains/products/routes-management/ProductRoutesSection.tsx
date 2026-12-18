@@ -62,6 +62,10 @@ import {
 } from "@/utils/format";
 import { getUserFacingErrorMessage } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { fetchAllPages } from "@/utils/paginationFetch";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { isBizRole } from "@/utils/ops/roles";
@@ -357,21 +361,29 @@ export function ProductRoutesSection({
     }
   }, [initialProductId]);
 
+  const listRequest = useAbortableRequest();
+
   const loadData = useCallback(async () => {
     if (lockProductProp && !initialProductId) {
+      listRequest.abort();
       setTableData([]);
       setTotal(0);
       return;
     }
+    const { signal, isCurrent } = listRequest.begin();
     setLoading(true);
     try {
-      const routes = await fetchRouteRules({
-        page,
-        page_size: pageSize,
-        q: appliedQ || undefined,
-        filters: encodeFilters(listFilters).filters,
-        product_id: initialProductId || undefined,
-      });
+      const routes = await fetchRouteRules(
+        {
+          page,
+          page_size: pageSize,
+          q: appliedQ || undefined,
+          filters: encodeFilters(listFilters).filters,
+          product_id: initialProductId || undefined,
+        },
+        signal,
+      );
+      if (!isCurrent()) return;
       const nextTotal = routes.pagination?.total ?? 0;
       setTableData(routes.route_rules ?? []);
       setTotal(nextTotal);
@@ -380,11 +392,14 @@ export function ProductRoutesSection({
       }
       setSelectedIds([]);
     } catch (error) {
+      if (!isCurrent() || isRequestCancelled(error) || isMfaStepUpCancelled(error)) {
+        return;
+      }
       showErrorToast(
         getUserFacingErrorMessage(error, $t("routes.messages.fetchRoutesFailed")),
       );
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [
     lockProductProp,
@@ -394,6 +409,7 @@ export function ProductRoutesSection({
     appliedQ,
     listFilters,
     onTotalChange,
+    listRequest,
   ]);
 
   useEffect(() => {

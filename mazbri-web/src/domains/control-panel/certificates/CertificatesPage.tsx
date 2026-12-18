@@ -25,8 +25,13 @@ import { useT } from "@/locales";
 import type { Certificate, CertificateStatus } from "@/types/api/certificate";
 import type { ListFilter } from "@/types/list-query";
 import { getStatusLabel } from "@/utils/display-labels";
+import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { logger } from "@/utils/sys/logger";
 import { showSuccessToast } from "@/utils/ui/message-guard";
@@ -86,10 +91,14 @@ export function CertificatesPage() {
   const [batchRevokeIds, setBatchRevokeIds] = useState<string[] | null>(null);
   const [revoking, setRevoking] = useState(false);
 
+  const listRequest = useAbortableRequest();
+
   const loadData = useCallback(async () => {
+    const { signal, isCurrent } = listRequest.begin();
     setLoading(true);
     try {
       const active = await loadLicenseStatus();
+      if (!isCurrent()) return;
       const offset = (page - 1) * pageSize;
       const hasRevokedStatusFilter = listFilters.some(
         (f) =>
@@ -99,21 +108,28 @@ export function CertificatesPage() {
               f.value.some((v) => String(v) === "revoked"))),
       );
       try {
-        const res = await fetchCertificateList({
-          page,
-          limit: pageSize,
-          offset,
-          q: appliedQ || undefined,
-          filters:
-            listFilters.length > 0
-              ? encodeFilters(listFilters).filters
-              : undefined,
-          include_revoked: hasRevokedStatusFilter ? true : undefined,
-        });
+        const res = await fetchCertificateList(
+          {
+            page,
+            limit: pageSize,
+            offset,
+            q: appliedQ || undefined,
+            filters:
+              listFilters.length > 0
+                ? encodeFilters(listFilters).filters
+                : undefined,
+            include_revoked: hasRevokedStatusFilter ? true : undefined,
+          },
+          signal,
+        );
+        if (!isCurrent()) return;
         setRows(res.data ?? []);
         setTotal(res.pagination?.total ?? 0);
         setSelectedIds([]);
       } catch (error) {
+        if (!isCurrent() || isRequestCancelled(error) || isMfaStepUpCancelled(error)) {
+          return;
+        }
         setRows([]);
         setTotal(0);
         if (active) {
@@ -121,9 +137,9 @@ export function CertificatesPage() {
         }
       }
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [page, pageSize, appliedQ, listFilters, loadLicenseStatus]);
+  }, [page, pageSize, appliedQ, listFilters, loadLicenseStatus, listRequest]);
 
   useEffect(() => {
     void loadData();
@@ -178,25 +194,24 @@ export function CertificatesPage() {
       setBatchRevokeIds(null);
       return;
     }
+    const subjectById = new Map(targets.map((t) => [t.id, t.subject] as const));
     setRevoking(true);
-    let revokedCount = 0;
     try {
-      for (const target of targets) {
-        try {
-          await revokeCertificate(target.id);
-          revokedCount += 1;
-        } catch (error) {
-          if (isMfaStepUpCancelled(error)) {
-            break;
-          }
-          logger.error(`Failed to revoke certificate ${target.subject}:`, error);
-        }
-      }
-      if (revokedCount > 0) {
+      const result = await runSerialBatchDelete(
+        targets.map((target) => target.id),
+        (id) => revokeCertificate(id),
+        (id, error) => {
+          logger.error(
+            `Failed to revoke certificate ${subjectById.get(id) ?? id}:`,
+            error,
+          );
+        },
+      );
+      if (result.deleted.length > 0) {
         showSuccessToast(t("common.feedback.revokeSuccess"));
-        setSelectedIds([]);
         void loadData();
       }
+      setSelectedIds(result.remaining);
       setBatchRevokeIds(null);
     } finally {
       setRevoking(false);

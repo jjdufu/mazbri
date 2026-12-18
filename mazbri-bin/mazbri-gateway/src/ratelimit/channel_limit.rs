@@ -87,6 +87,10 @@ impl BucketCell {
             Err(self.bucket.retry_after_ms(amount, now))
         }
     }
+
+    fn retry_after_ms_peek(&mut self, amount: u64, now: Instant) -> u64 {
+        self.bucket.retry_after_ms(amount, now).max(1)
+    }
 }
 
 /// Decrements queue depth when dropped (including cancel/timeout paths).
@@ -183,6 +187,13 @@ impl ChannelRateLimitEngine {
         let mut guard = cell.lock();
         guard.refresh_if_needed(&spec, now);
         guard.allow_or_retry_after(1, now)
+    }
+
+    fn peek_retry_after_ms(&self, channel_id: &Arc<str>, spec: BucketSpec, now: Instant) -> u64 {
+        let cell = self.load_or_create_bucket(channel_id, &spec, now);
+        let mut guard = cell.lock();
+        guard.refresh_if_needed(&spec, now);
+        guard.retry_after_ms_peek(1, now)
     }
 
     fn record_allow(
@@ -313,11 +324,8 @@ impl ChannelRateLimitEngine {
         loop {
             let now = Instant::now();
             if now >= deadline {
-                let retry_after_ms = self
-                    .try_consume_once(&req.channel_id, spec, now)
-                    .err()
-                    .unwrap_or(1)
-                    .max(1);
+                // 只读估算重试毫秒数，严禁在超时拒绝分支再消费桶内令牌。
+                let retry_after_ms = self.peek_retry_after_ms(&req.channel_id, spec, now);
                 Self::record_deny(started_at, mode, "queue_timeout");
                 return ChannelRateLimitDecision::Deny {
                     retry_after_ms,

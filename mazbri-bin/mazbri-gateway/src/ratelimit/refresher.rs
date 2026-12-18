@@ -154,9 +154,7 @@ pub fn spawn_usage_flusher(
                     super::metrics::LOCAL_RATELIMIT_USAGE_FLUSH_TOTAL
                         .with_label_values(&["error"])
                         .inc();
-                    for delta in deltas {
-                        engine.usage_buffer().record(delta);
-                    }
+                    engine.usage_buffer().requeue_batch(deltas);
                     continue;
                 }
             };
@@ -184,9 +182,7 @@ pub fn spawn_usage_flusher(
                         ingested = response.ingested,
                         "Gateway ratelimit usage flush rejected; re-queuing deltas"
                     );
-                    for delta in deltas {
-                        engine.usage_buffer().record(delta);
-                    }
+                    engine.usage_buffer().requeue_batch(deltas);
                 }
                 Err(error) => {
                     super::metrics::LOCAL_RATELIMIT_USAGE_FLUSH_TOTAL
@@ -194,9 +190,7 @@ pub fn spawn_usage_flusher(
                         .inc();
                     warn!(error = % error, "Gateway ratelimit usage flush failed");
                     tarpc_pool.remove_client(ratelimit_endpoint.url());
-                    for delta in deltas {
-                        engine.usage_buffer().record(delta);
-                    }
+                    engine.usage_buffer().requeue_batch(deltas);
                 }
             }
         }

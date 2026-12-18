@@ -163,7 +163,10 @@ fn spawn_terminal_queue_cleanup(cleanup_db: Arc<PgPool>, cleanup_cfg: &CleanupCo
 
 const ROLLUP_DELTA_FOLD_INTERVAL_SECS: u64 = 60;
 
-fn spawn_rollup_delta_folder(db: Arc<PgPool>, shutdown: mazbri_service::CancellationToken) {
+fn spawn_rollup_delta_folder(
+    db: Arc<PgPool>,
+    shutdown: mazbri_service::CancellationToken,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(
             ROLLUP_DELTA_FOLD_INTERVAL_SECS,
@@ -194,7 +197,7 @@ fn spawn_rollup_delta_folder(db: Arc<PgPool>, shutdown: mazbri_service::Cancella
                 }
             }
         }
-    });
+    })
 }
 
 #[tokio::main]
@@ -219,7 +222,7 @@ async fn main() -> Result<()> {
             .await?;
         let admin_state = runtime.start_admin(&runtime.ctx.config.admin, Some(db.clone()))?;
         spawn_terminal_queue_cleanup(db.clone(), &runtime.ctx.config.cleanup);
-        spawn_rollup_delta_folder(db.clone(), runtime.shutdown_token());
+        let rollup_handle = spawn_rollup_delta_folder(db.clone(), runtime.shutdown_token());
         mazbri_billing::register_billing_metrics()
             .map_err(|e| anyhow::anyhow!("Failed to register billing metrics: {e}"))?;
         tracing::info!("计费指标已注册");
@@ -242,6 +245,16 @@ async fn main() -> Result<()> {
             runtime.ctx.config.server.max_connections,
             runtime.shutdown_token(),
         );
+        let server_future = async move {
+            let result = server_future.await;
+            if tokio::time::timeout(std::time::Duration::from_secs(10), rollup_handle)
+                .await
+                .is_err()
+            {
+                tracing::warn!("Timed out waiting for final billing rollup delta fold on shutdown");
+            }
+            result
+        };
         Ok(runtime.into_graceful_output(admin_state, server_future))
     })
     .await

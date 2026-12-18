@@ -47,18 +47,21 @@ pub async fn required_setup(params: RequiredSetupParams<'_>) -> axum::response::
             error!("Database error during MFA required setup: {}", error);
             return ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             );
         }
     };
     let Some(state) = state else {
-        return ApiResponse::err(StatusCode::NOT_FOUND, mazbri_i18n::mfa::user_not_found());
+        return ApiResponse::err(StatusCode::NOT_FOUND, crate::mfa_messages::USER_NOT_FOUND);
     };
     if state.mfa_enabled {
-        return ApiResponse::err(StatusCode::BAD_REQUEST, mazbri_i18n::mfa::already_enabled());
+        return ApiResponse::err(
+            StatusCode::BAD_REQUEST,
+            crate::mfa_messages::ALREADY_ENABLED,
+        );
     }
     if !state.mfa_required {
-        return ApiResponse::err(StatusCode::BAD_REQUEST, mazbri_i18n::mfa::not_required());
+        return ApiResponse::err(StatusCode::BAD_REQUEST, crate::mfa_messages::NOT_REQUIRED);
     }
     let mfa_service =
         match get_mfa_service(params.mfa_cache, MfaServiceErrorMode::InternalError).await {
@@ -84,7 +87,7 @@ pub async fn required_setup(params: RequiredSetupParams<'_>) -> axum::response::
     ) else {
         return ApiResponse::err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            mazbri_i18n::mfa::failed_generate_token(),
+            crate::mfa_messages::FAILED_GENERATE_TOKEN,
         );
     };
     let consumed = match consume_stage_token(params.redis, &claims).await {
@@ -145,32 +148,32 @@ async fn load_required_enable_state(
             error!("Database error during MFA required enable: {}", error);
             return Err(Box::new(ApiResponse::err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                mazbri_i18n::mfa::database_error(),
+                crate::mfa_messages::DATABASE_ERROR,
             )));
         }
     };
     let Some(mut state) = state else {
         return Err(Box::new(ApiResponse::err(
             StatusCode::NOT_FOUND,
-            mazbri_i18n::mfa::user_not_found(),
+            crate::mfa_messages::USER_NOT_FOUND,
         )));
     };
     if state.mfa_enabled {
         return Err(Box::new(ApiResponse::err(
             StatusCode::BAD_REQUEST,
-            mazbri_i18n::mfa::already_enabled_simple(),
+            crate::mfa_messages::ALREADY_ENABLED_SIMPLE,
         )));
     }
     if !state.mfa_required {
         return Err(Box::new(ApiResponse::err(
             StatusCode::BAD_REQUEST,
-            mazbri_i18n::mfa::not_required(),
+            crate::mfa_messages::NOT_REQUIRED,
         )));
     }
     let Some(encrypted_secret) = state.mfa_secret.take() else {
         return Err(Box::new(ApiResponse::err(
             StatusCode::BAD_REQUEST,
-            mazbri_i18n::mfa::required_setup_needed(),
+            crate::mfa_messages::REQUIRED_SETUP_NEEDED,
         )));
     };
     Ok((state, encrypted_secret))
@@ -189,14 +192,14 @@ async fn reload_and_verify_required_enable_session(
                 crate::audit::mark_security_event();
                 return Err(Box::new(ApiResponse::err(
                     StatusCode::UNAUTHORIZED,
-                    mazbri_i18n::mfa::invalid_temp_token(),
+                    crate::mfa_messages::INVALID_TEMP_TOKEN,
                 )));
             }
             Err(error) => {
                 error!("Database error rechecking account after required MFA enable: {error}");
                 return Err(Box::new(ApiResponse::err(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    mazbri_i18n::mfa::database_error(),
+                    crate::mfa_messages::DATABASE_ERROR,
                 )));
             }
         };
@@ -215,7 +218,7 @@ async fn reload_and_verify_required_enable_session(
         crate::audit::mark_security_event();
         return Err(Box::new(ApiResponse::err(
             StatusCode::UNAUTHORIZED,
-            mazbri_i18n::mfa::invalid_temp_token(),
+            crate::mfa_messages::INVALID_TEMP_TOKEN,
         )));
     }
     Ok(session_state)
@@ -332,7 +335,7 @@ async fn finish_required_enable(args: FinishRequiredEnable<'_>) -> axum::respons
             error!("failed to issue session after required MFA enable");
             return ApiResponse::err(
                 StatusCode::UNAUTHORIZED,
-                mazbri_i18n::mfa::invalid_temp_token(),
+                crate::mfa_messages::INVALID_TEMP_TOKEN,
             );
         }
     };
@@ -386,7 +389,7 @@ async fn finish_required_enable(args: FinishRequiredEnable<'_>) -> axum::respons
     };
     crate::middleware::auth::json_with_session_cookies(
         serde_json::json!({
-            "message": mazbri_i18n::mfa::enabled_success(),
+            "message": crate::mfa_messages::ENABLED_SUCCESS,
             "messageKey": "api.mfa.enabled_success",
             "token": resigned.access_token,
             "refresh_token": resigned.refresh_token,

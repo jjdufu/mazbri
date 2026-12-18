@@ -53,3 +53,39 @@ export function fetchPasswordPolicy() {
     url: `${BASE_PATH}/password-policy`,
   });
 }
+export interface UpdatePasswordPolicyRequest {
+  min_length?: number;
+  max_length?: number;
+  require_uppercase?: boolean;
+  require_lowercase?: boolean;
+  require_digit?: boolean;
+  require_special_char?: boolean;
+  max_age_days?: number;
+  warning_days?: number;
+  prevent_reuse_count?: number;
+  max_login_attempts?: number;
+  lockout_duration_minutes?: number;
+  totp_issuer?: string;
+}
+export function updatePasswordPolicy(data: UpdatePasswordPolicyRequest) {
+  return request.put<{
+    data: PasswordPolicy;
+  }>({
+    url: `${BASE_PATH}/password-policy`,
+    params: data,
+  });
+}
+export interface MfaSettings {
+  totp_issuer: string;
+  totp_digits: number;
+  totp_period: number;
+  backup_codes_count: number;
+  updated_at?: string;
+}
+export function fetchMfaSettings() {
+  return request.get<{
+    data: MfaSettings;
+  }>({
+    url: `${BASE_PATH}/mfa`,
+  });
+}

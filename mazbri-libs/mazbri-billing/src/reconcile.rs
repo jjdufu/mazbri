@@ -1239,7 +1239,7 @@ impl ReconcileJob {
         let mut stats = RunStats::default();
         let span = ChronoDuration::seconds(
             self.cfg
-                .window_secs
+                .chunk_secs
                 .clamp(MIN_CHUNK_SECS, MAX_BUCKET_WINDOW_SECS),
         );
         let mut s = start;
@@ -2601,10 +2601,11 @@ mod tests {
         let cfg = ReconcileConfig {
             enabled: true,
             clickhouse_url: ch_url,
+            chunk_secs: 3600,
             chunk_pause_ms: 0,
             ..ReconcileConfig::default()
         };
-        let job = ReconcileJob::with_store(cfg, store.clone()).expect("job");
+        let job = ReconcileJob::with_store(cfg.clone(), store.clone()).expect("job");
         let (_tx, mut rx) = watch::channel(false);
         let outcome = job.run_window(7, s, e, &mut rx).await.expect("run_window");
         match outcome {
@@ -2612,6 +2613,29 @@ mod tests {
             other => panic!("expected Completed, got {other:?}"),
         }
         assert_eq!(*seen_buckets.lock().expect("lock"), vec![0, 1, 2, 3]);
+
+        // Smaller chunk_secs slices the 1h window into multiple chunks.
+        seen_buckets.lock().expect("lock").clear();
+        let half_hour_job = ReconcileJob::with_store(
+            ReconcileConfig {
+                chunk_secs: 1800,
+                ..cfg
+            },
+            store.clone(),
+        )
+        .expect("half_hour_job");
+        let outcome2 = half_hour_job
+            .run_window(8, s, e, &mut rx)
+            .await
+            .expect("run_window 2 chunks");
+        match outcome2 {
+            RunOutcome::Completed(stats) => assert_eq!(stats.billable, (1 + 2 + 3 + 4) * 2),
+            other => panic!("expected Completed, got {other:?}"),
+        }
+        assert_eq!(
+            *seen_buckets.lock().expect("lock"),
+            vec![0, 1, 2, 3, 0, 1, 2, 3]
+        );
         srv.abort();
 
         // Non-UUID bad_id returned from CH must fail closed.

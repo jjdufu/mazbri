@@ -99,4 +99,30 @@ describe("config-center helpers and contracts", () => {
     assert.doesNotMatch(apiSrc, /multipart\/form-data/);
     assert.match(apiSrc, /formData\.append\("files"/);
   });
+
+  it("defaults allow_credentials to false, ignores commented [cors], handles IPv6, and forces false for wildcard origin", () => {
+    assert.deepEqual(parseGatewayCors("port = 8080\n"), {
+      allowed_origins: [],
+      allow_credentials: false,
+    });
+    const toml = [
+      "# [cors]",
+      "# allow_credentials = true",
+      "[server]",
+      "port = 8080",
+      "",
+      "[cors]",
+      'allowed_origins = ["http://[::1]:3000", "https://console.example.com"]',
+      "# allow_credentials = true",
+      "",
+    ].join("\n");
+    assert.deepEqual(parseGatewayCors(toml), {
+      allowed_origins: ["http://[::1]:3000", "https://console.example.com"],
+      allow_credentials: false,
+    });
+    const serialized = serializeGatewayCors(toml, ["*"], true);
+    assert.match(serialized, /allowed_origins = \["\*"\]/);
+    assert.match(serialized, /allow_credentials = false/);
+    assert.match(serialized, /# \[cors\]/);
+  });
 });

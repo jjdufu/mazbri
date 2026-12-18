@@ -19,6 +19,7 @@ import type {
   PayloadVaultPreviewResponse,
 } from "@/types/api/call-monitor";
 import { downloadBinary } from "@/utils/archive";
+import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isRequestCancelled } from "@/utils/http/useAbortableRequest";
 import {
   buildSafeExportZipFilename,
@@ -73,7 +74,12 @@ export function PayloadVaultSection({
         setPreview(res);
       })
       .catch((error) => {
-        if (controller.signal.aborted || isRequestCancelled(error)) return;
+        if (
+          controller.signal.aborted ||
+          isRequestCancelled(error) ||
+          isMfaStepUpCancelled(error)
+        )
+          return;
         if (getHttpStatusFromError(error) === 403) {
           setPreview(null);
           onVaultExpiredRef.current();

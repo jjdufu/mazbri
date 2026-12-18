@@ -297,7 +297,7 @@ pub async fn update_api_key_expiration(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant_id: uuid::Uuid,
     prefix: &str,
-    expires_at: DateTime<Utc>,
+    expires_at: Option<DateTime<Utc>>,
 ) -> Result<Option<ApiKeyRow>, sqlx::Error> {
     sqlx::query_as::<_, ApiKeyRow>(
         r"
@@ -325,7 +325,7 @@ pub async fn update_credential_expiration(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant_id: uuid::Uuid,
     prefix: &str,
-    expires_at: DateTime<Utc>,
+    expires_at: Option<DateTime<Utc>>,
 ) -> Result<(), sqlx::Error> {
     let query = r"
         UPDATE auth_credentials

@@ -113,17 +113,13 @@ impl ControlCommandStore {
         }
     }
 
+    #[must_use]
     pub fn is_denied(&self, tenant_id: Uuid, now_unix: i64) -> Option<i64> {
-        let mut guard = self.inner.write();
-        let state = guard.get_mut(&tenant_id)?;
-        let deny_until_unix = state.deny_until_unix?;
-        if deny_until_unix > now_unix {
-            Some(deny_until_unix)
-        } else {
-            // Local expiry cleanup (command may already be gone from server list).
-            state.deny_until_unix = None;
-            None
-        }
+        self.inner
+            .read()
+            .get(&tenant_id)?
+            .deny_until_unix
+            .filter(|&ts| ts > now_unix)
     }
 
     pub fn quota_multiplier(&self, tenant_id: Uuid) -> f64 {

@@ -28,6 +28,10 @@ import { useAuthStore } from "@/stores/auth";
 import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { canWriteUpstreamConnector } from "@/utils/ops/roles";
 import { logger } from "@/utils/sys/logger";
 import {
@@ -67,23 +71,33 @@ export function ConnectorDraftsTab({
   const [batchDeleteIds, setBatchDeleteIds] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const listRequest = useAbortableRequest();
+
   const loadData = useCallback(async () => {
+    const { signal, isCurrent } = listRequest.begin();
     setLoading(true);
     try {
-      const res = await listDrafts({
-        q: appliedKeyword || undefined,
-        page,
-        page_size: pageSize,
-      });
+      const res = await listDrafts(
+        {
+          q: appliedKeyword || undefined,
+          page,
+          page_size: pageSize,
+        },
+        signal,
+      );
+      if (!isCurrent()) return;
       setRows(res?.drafts ?? []);
       setTotal(res?.pagination?.total ?? 0);
       setSelectedIds([]);
     } catch (error) {
+      if (!isCurrent() || isRequestCancelled(error) || isMfaStepUpCancelled(error)) {
+        return;
+      }
       logger.error("Failed to fetch connector drafts:", error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [appliedKeyword, page, pageSize]);
+  }, [appliedKeyword, page, pageSize, listRequest]);
 
   useEffect(() => {
     void loadData();

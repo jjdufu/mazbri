@@ -123,6 +123,9 @@ pub const OLAP_MIN_SECS: i64 = 60;
 /// 最长窗长（秒）—— 31 天。
 pub const OLAP_MAX_SECS: i64 = 31 * 24 * 60 * 60;
 
+/// `req_agg_1m` 3 天 TTL 安全边界（留 300s 缓冲，对齐 `queries.rs::can_use_req_agg_1m`）。
+const REQ_AGG_1M_SAFE_AGE_SECS: i64 = 3 * 86_400 - 300;
+
 impl QueryWindow {
     /// 校验绝对时间窗；非法时返回明确错误文案（禁止静默钳制）。
     ///
@@ -147,9 +150,11 @@ impl QueryWindow {
         self.end - self.start
     }
 
-    /// ≤24h 读分钟表，更长读小时表。
-    fn agg_source(self) -> AggSource {
-        if self.duration_secs() <= 86_400 {
+    /// 跨度 ≤24h 且起点距今不超过 `req_agg_1m` 3 天 TTL 安全边界时读分钟表，否则切小时表。
+    fn agg_source_at(self, now_unix: i64) -> AggSource {
+        if self.duration_secs() <= 86_400
+            && now_unix.saturating_sub(self.start) <= REQ_AGG_1M_SAFE_AGE_SECS
+        {
             AggSource::Minute
         } else {
             AggSource::Hour
@@ -163,6 +168,15 @@ impl QueryWindow {
             s if s <= 86_400 => Bucket::M15,
             s if s <= 604_800 => Bucket::H1,
             _ => Bucket::D1,
+        }
+    }
+
+    fn default_bucket_at(self, now_unix: i64) -> Bucket {
+        let natural = self.default_bucket();
+        if self.agg_source_at(now_unix) == AggSource::Hour && natural.seconds() < 3_600 {
+            Bucket::H1
+        } else {
+            natural
         }
     }
 
@@ -931,7 +945,7 @@ impl OlapQuery {
             Self::LatencyQuantiles(p)
             | Self::StatusHeatmap(p)
             | Self::BytesTrend(p)
-            | Self::CostTrend(p) => validate_trend(p),
+            | Self::CostTrend(p) => validate_trend(p, now_unix),
             Self::LatencyHeatmap(p) => {
                 reject_over_day(p.start, p.end, "latency_heatmap")?;
                 reject_before_detail_retention(
@@ -940,7 +954,7 @@ impl OlapQuery {
                     retention_days,
                     "latency_heatmap",
                 )?;
-                validate_trend(p)
+                p.filters.validate()
             }
             Self::LatencyBreakdown(p) => {
                 reject_over_day(p.start, p.end, "latency_breakdown")?;
@@ -1063,31 +1077,36 @@ impl OlapQuery {
     fn sql_at(&self, now_unix: i64, retention_days: u32) -> Sql {
         let mut binds = Vec::new();
         let text = match self {
-            Self::TopByDim(p) => top_by_dim_sql(p, &mut binds),
+            Self::TopByDim(p) => top_by_dim_sql(p, &mut binds, now_unix),
             Self::LatencyQuantiles(p) => format!(
                 "SELECT ts, count, toFloat64(dq[1]) / 1000.0 AS duration_p50, toFloat64(dq[2]) / 1000.0 AS duration_p95, \
                  toFloat64(dq[3]) / 1000.0 AS duration_p99, toFloat64(iq[1]) / 1000.0 AS internal_p50, \
                  toFloat64(iq[2]) / 1000.0 AS internal_p95, toFloat64(iq[3]) / 1000.0 AS internal_p99, \
                  toFloat64(uq[1]) / 1000.0 AS upstream_p50, toFloat64(uq[2]) / 1000.0 AS upstream_p95, \
                  toFloat64(uq[3]) / 1000.0 AS upstream_p99 FROM ({inner})",
-                inner = trend_sql(p, &mut binds, LATENCY_MEASURES),
+                inner = trend_sql(p, &mut binds, LATENCY_MEASURES, now_unix),
             ),
             Self::LatencyBreakdown(p) => latency_breakdown_sql(p, &mut binds),
             Self::LatencyHeatmap(p) => latency_heatmap_sql(p, &mut binds),
-            Self::StatusHeatmap(p) => {
-                trend_sql(p, &mut binds, "status_class, countMerge(c) AS count")
-            }
+            Self::StatusHeatmap(p) => trend_sql(
+                p,
+                &mut binds,
+                "status_class, countMerge(c) AS count",
+                now_unix,
+            ),
             Self::BytesTrend(p) => trend_sql(
                 p,
                 &mut binds,
                 "sumMerge(request_bytes) AS request_bytes, sumMerge(response_bytes) AS response_bytes",
+                now_unix,
             ),
             Self::CostTrend(p) => trend_sql(
                 p,
                 &mut binds,
                 "countMerge(c) AS count, toString(sumMerge(cost)) AS cost",
+                now_unix,
             ),
-            Self::SlowRequests(p) => slow_requests_sql(p, &mut binds),
+            Self::SlowRequests(p) => slow_requests_sql(p, &mut binds, now_unix),
             Self::ErrorMatrix(p) => error_matrix_sql(p, &mut binds),
             Self::ErrorAttribution(p) => error_attribution_sql(p, &mut binds),
             Self::ResponseFlags(p) => response_flags_sql(p, &mut binds),
@@ -1101,9 +1120,9 @@ impl OlapQuery {
             Self::QuotaTop(p) => quota_top_sql(p, &mut binds),
             Self::SecurityTop(p) => security_top_sql(p, &mut binds),
             Self::SecurityEvents(p) => security_events_sql(p, &mut binds),
-            Self::ProductRank(p) => product_rank_sql(p, &mut binds),
-            Self::TenantOverview(p) => tenant_overview_sql(p, &mut binds),
-            Self::TenantErrors(p) => tenant_errors_sql(p, &mut binds),
+            Self::ProductRank(p) => product_rank_sql(p, &mut binds, now_unix),
+            Self::TenantOverview(p) => tenant_overview_sql(p, &mut binds, now_unix),
+            Self::TenantErrors(p) => tenant_errors_sql(p, &mut binds, now_unix),
             Self::ResponseCacheHit(p) => response_cache_hit_sql(p, &mut binds),
         };
         Sql { text, binds }
@@ -1118,24 +1137,26 @@ fn reject_over_day(start: i64, end: i64, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_trend(p: &TrendParams) -> Result<()> {
+fn validate_trend(p: &TrendParams, now_unix: i64) -> Result<()> {
     let w = window_from_params(p.start, p.end)?;
     p.filters.validate()?;
     if let Some(bucket) = p.bucket
-        && w.agg_source() == AggSource::Hour
+        && w.agg_source_at(now_unix) == AggSource::Hour
         && bucket.seconds() < 3_600
     {
-        return Err(invalid("超过 24h 的范围桶宽不能小于 1h".to_string()));
+        return Err(invalid(
+            "超过 24h 或早于 3 天前的范围桶宽不能小于 1h".to_string(),
+        ));
     }
     Ok(())
 }
 
-fn top_by_dim_sql(p: &TopByDimParams, binds: &mut Vec<String>) -> String {
+fn top_by_dim_sql(p: &TopByDimParams, binds: &mut Vec<String>, now_unix: i64) -> String {
     let w = QueryWindow {
         start: p.start,
         end: p.end,
     };
-    let src = w.agg_source();
+    let src = w.agg_source_at(now_unix);
     let win = window_clause(w, src.ts(), binds);
     let filters = filter_clause(&p.filters, binds);
     let having = if p.metric == Metric::Cost {
@@ -1228,15 +1249,15 @@ fn exemplar_traces_sql(p: &ExemplarParams, binds: &mut Vec<String>) -> String {
     )
 }
 
-fn slow_requests_sql(p: &SlowRequestsParams, binds: &mut Vec<String>) -> String {
+fn slow_requests_sql(p: &SlowRequestsParams, binds: &mut Vec<String>, now_unix: i64) -> String {
     let w = QueryWindow {
         start: p.start,
         end: p.end,
     };
-    let win = window_clause(w, "timestamp", binds);
-    let filters = filter_clause(&p.filters, binds);
     let limit = clamp_limit(p.limit, 50);
     if let Some(min) = p.min_duration_us {
+        let win = window_clause(w, "timestamp", binds);
+        let filters = filter_clause(&p.filters, binds);
         return format!(
             "SELECT toUInt32(toUnixTimestamp(timestamp)) AS ts, request_id, trace_id, \
              tenant_code, product_id, channel_code, status_code, duration_us, \
@@ -1245,7 +1266,7 @@ fn slow_requests_sql(p: &SlowRequestsParams, binds: &mut Vec<String>) -> String 
              ORDER BY duration_us DESC LIMIT {limit}"
         );
     }
-    let src = w.agg_source();
+    let src = w.agg_source_at(now_unix);
     let agg_win = window_clause(w, src.ts(), binds);
     let filters_agg = filter_clause(&p.filters, binds);
     let win_r = window_clause(w, "timestamp", binds);
@@ -1448,7 +1469,7 @@ fn security_top_sql(p: &SecurityTopParams, binds: &mut Vec<String>) -> String {
     )
 }
 
-fn product_rank_sql(p: &ProductRankParams, binds: &mut Vec<String>) -> String {
+fn product_rank_sql(p: &ProductRankParams, binds: &mut Vec<String>, now_unix: i64) -> String {
     let w = QueryWindow {
         start: p.start,
         end: p.end,
@@ -1465,9 +1486,14 @@ fn product_rank_sql(p: &ProductRankParams, binds: &mut Vec<String>) -> String {
         ProductRankMetric::Cost => "cost DESC",
     };
     let limit = clamp_limit(p.limit, 20);
-    // 当前窗与环比前窗统一走预聚合表（≤24h 用 req_agg_1m，>24h 用 req_agg_1h），
-    // 避免首页产品排行扫全表 request_logs FINAL 耗时 5s+。
-    let src = w.agg_source();
+    // 当前窗与环比前窗统一走预聚合表：跨度 ≤24h 且环比前窗起点仍在 req_agg_1m 3 天 TTL 内才读分钟表，否则切小时表。
+    let src = if w.duration_secs() <= 86_400
+        && now_unix.saturating_sub(prev.start) <= REQ_AGG_1M_SAFE_AGE_SECS
+    {
+        AggSource::Minute
+    } else {
+        AggSource::Hour
+    };
     let cur_win = window_clause(w, src.ts(), binds);
     let prev_win = window_clause(prev, src.ts(), binds);
     format!(
@@ -1543,12 +1569,12 @@ fn quota_top_sql(p: &QuotaTopParams, binds: &mut Vec<String>) -> String {
     )
 }
 
-fn tenant_overview_sql(p: &TenantScopedParams, binds: &mut Vec<String>) -> String {
+fn tenant_overview_sql(p: &TenantScopedParams, binds: &mut Vec<String>, now_unix: i64) -> String {
     let w = QueryWindow {
         start: p.start,
         end: p.end,
     };
-    let src = w.agg_source();
+    let src = w.agg_source_at(now_unix);
     let win = window_clause(w, src.ts(), binds);
     binds.push(p.tenant_code.trim().to_string());
     format!(
@@ -1562,13 +1588,13 @@ fn tenant_overview_sql(p: &TenantScopedParams, binds: &mut Vec<String>) -> Strin
     )
 }
 
-fn tenant_errors_sql(p: &TenantScopedParams, binds: &mut Vec<String>) -> String {
+fn tenant_errors_sql(p: &TenantScopedParams, binds: &mut Vec<String>, now_unix: i64) -> String {
     let w = QueryWindow {
         start: p.start,
         end: p.end,
     };
     let limit = clamp_limit(p.limit, 50);
-    let src = w.agg_source();
+    let src = w.agg_source_at(now_unix);
     let win = window_clause(w, src.ts(), binds);
     binds.push(p.tenant_code.trim().to_string());
     // 显式限定物理表名 `{table}.error_code`，防止 `SELECT ... AS error_code` 投影别名在
@@ -1598,7 +1624,7 @@ fn response_cache_hit_sql(p: &WindowParams, binds: &mut Vec<String>) -> String {
 }
 
 /// 趋势查询：`measures` 中若以 `status_class,` 开头则同时按状态分组。
-fn trend_sql(p: &TrendParams, binds: &mut Vec<String>, measures: &str) -> String {
+fn trend_sql(p: &TrendParams, binds: &mut Vec<String>, measures: &str, now_unix: i64) -> String {
     let keys = if measures.starts_with("status_class,") {
         "ts, status_class"
     } else {
@@ -1608,8 +1634,8 @@ fn trend_sql(p: &TrendParams, binds: &mut Vec<String>, measures: &str) -> String
         start: p.start,
         end: p.end,
     };
-    let src = w.agg_source();
-    let bucket = p.bucket.unwrap_or_else(|| w.default_bucket());
+    let src = w.agg_source_at(now_unix);
+    let bucket = p.bucket.unwrap_or_else(|| w.default_bucket_at(now_unix));
     let win = window_clause(w, src.ts(), binds);
     let filters = filter_clause(&p.filters, binds);
     format!(
@@ -1716,7 +1742,7 @@ impl ClickHouseClient {
                         Ok::<_, AnalyticsError>(std::sync::Arc::new(rows))
                     })
                     .await
-                    .map_err(|e| AnalyticsError::ClickHouse(e.to_string()))?;
+                    .map_err(|e| AnalyticsError::from_cached(&e))?;
                 OlapRows::ProductRank((*cached).clone())
             }
             OlapQuery::TenantOverview(_) => OlapRows::TenantOverview(self.fetch_bound(&sql).await?),
@@ -2215,5 +2241,109 @@ mod tests {
         assert!(err_sql.contains("FROM req_agg_1h"), "{err_sql}");
         assert!(!err_sql.contains("request_logs FINAL"), "{err_sql}");
         assert!(err_sql.contains("UNKNOWN"), "{err_sql}");
+    }
+
+    #[test]
+    fn all_23_olap_templates_bind_counts_match_sql_placeholders() {
+        let multi_filters =
+            r#""tenant_code":"acme","product_id":"p1","channel_code":"ch1","supplier_code":"sup1""#;
+        let window = win(H1);
+        let common_templates = [
+            "latency_quantiles",
+            "latency_breakdown",
+            "latency_heatmap",
+            "status_heatmap",
+            "bytes_trend",
+            "slow_requests",
+            "error_matrix",
+            "error_attribution",
+            "response_flags",
+            "new_error_codes",
+            "call_histogram",
+            "cost_trend",
+            "supplier_sla",
+            "billing_funnel_ch",
+            "response_cache_hit",
+        ];
+        let mut samples: Vec<String> = common_templates
+            .into_iter()
+            .map(|tpl| format!(r#"{{"template":"{tpl}","params":{{{window},{multi_filters}}}}}"#))
+            .collect();
+        samples.extend([
+            format!(
+                r#"{{"template":"top_by_dim","params":{{"dim":"product_id","metric":"count",{window},{multi_filters}}}}}"#
+            ),
+            format!(
+                r#"{{"template":"slow_requests","params":{{{window},"min_duration_us":250000,{multi_filters}}}}}"#
+            ),
+            format!(r#"{{"template":"exemplar_traces","params":{{"ts":{END},{multi_filters}}}}}"#),
+            format!(r#"{{"template":"quota_top","params":{{{window}}}}}"#),
+            format!(
+                r#"{{"template":"tenant_overview","params":{{"tenant_code":"acme",{window}}}}}"#
+            ),
+            format!(r#"{{"template":"tenant_errors","params":{{"tenant_code":"acme",{window}}}}}"#),
+            format!(r#"{{"template":"security_top","params":{{"dim":"ip",{window}}}}}"#),
+            format!(
+                r#"{{"template":"security_events","params":{{"event_type":"key_spike",{window}}}}}"#
+            ),
+            format!(r#"{{"template":"product_rank","params":{{"metric":"req_count",{window}}}}}"#),
+        ]);
+        assert_eq!(samples.len(), 24);
+        for raw in samples {
+            let query = parse(&raw).unwrap_or_else(|err| panic!("failed to parse {raw}: {err}"));
+            query
+                .validate()
+                .unwrap_or_else(|err| panic!("failed to validate {raw}: {err}"));
+            let sql = query.sql();
+            let placeholder_count = sql.text.matches('?').count();
+            assert_eq!(
+                sql.binds.len(),
+                placeholder_count,
+                "template {} bind/placeholder mismatch:\nSQL: {}\nBINDS: {:?}",
+                query.template_name(),
+                sql.text,
+                sql.binds
+            );
+        }
+    }
+
+    #[test]
+    fn historical_24h_window_older_than_3_days_routes_to_hourly_table_and_clamps_bucket() {
+        let now = END;
+        let start = now - 4 * 86_400;
+        let end = start + 86_400;
+
+        let trend = parse(&format!(
+            r#"{{"template":"cost_trend","params":{{"start":{start},"end":{end}}}}}"#
+        ))
+        .expect("parses");
+        assert!(trend.validate_at(now, 7).is_ok());
+        let sql = trend.sql_at(now, 7);
+        assert!(sql.text.contains("FROM req_agg_1h"), "{}", sql.text);
+        assert!(
+            sql.text
+                .contains("toStartOfInterval(ts_1h, INTERVAL 3600 SECOND)"),
+            "{}",
+            sql.text
+        );
+
+        let fine = parse(&format!(
+            r#"{{"template":"cost_trend","params":{{"start":{start},"end":{end},"bucket":"1m"}}}}"#
+        ))
+        .expect("parses");
+        assert!(
+            fine.validate_at(now, 7).is_err(),
+            "sub-1h bucket on >3d historical window must be rejected"
+        );
+
+        // product_rank at 2.5 days ago has prev.start at 3.5 days ago -> must route to req_agg_1h.
+        let pr_start = now - 2 * 86_400 - 43_200;
+        let pr_end = pr_start + 86_400;
+        let pr = parse(&format!(
+            r#"{{"template":"product_rank","params":{{"metric":"req_count","start":{pr_start},"end":{pr_end}}}}}"#
+        ))
+        .expect("parses");
+        let pr_sql = pr.sql_at(now, 7);
+        assert!(pr_sql.text.contains("FROM req_agg_1h"), "{}", pr_sql.text);
     }
 }

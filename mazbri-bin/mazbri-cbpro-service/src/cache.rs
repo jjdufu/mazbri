@@ -14,7 +14,6 @@ use parking_lot::Mutex;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
@@ -77,7 +76,6 @@ pub struct HybridFallbackCache {
     max_entries: usize,
     default_ttl: Duration,
     local_cache_ttl: Duration,
-    active_count: AtomicUsize,
 }
 
 impl HybridFallbackCache {
@@ -104,7 +102,6 @@ impl HybridFallbackCache {
             max_entries: config.max_entries,
             default_ttl: config.default_ttl(),
             local_cache_ttl: config.local_cache_ttl(),
-            active_count: AtomicUsize::new(0),
         }
     }
 
@@ -132,11 +129,7 @@ impl HybridFallbackCache {
         let l1_entry = L1CacheEntry::from_db_entry(redis_entry, self.local_cache_ttl);
         let out = l1_entry.to_cache_entry();
         let mut cache = self.memory.lock();
-        let len_before = cache.len();
         cache.put(key.to_string(), l1_entry);
-        if cache.len() > len_before {
-            self.active_count.fetch_add(1, Ordering::Relaxed);
-        }
         debug!(key = %key, source = "L2_redis", "Cache hit");
         out
     }
@@ -148,13 +141,9 @@ impl HybridFallbackCache {
         {
             let mut cache = self.memory.lock();
             if cache.len() >= self.max_entries {
-                Self::evict_expired_locked(&mut cache, &self.active_count);
+                Self::evict_expired_locked(&mut cache);
             }
-            let len_before = cache.len();
-            let old = cache.put(params.key.clone(), l1_entry);
-            if old.is_none() && cache.len() > len_before {
-                self.active_count.fetch_add(1, Ordering::Relaxed);
-            }
+            cache.put(params.key.clone(), l1_entry);
         }
         if let Some(ref redis) = self.redis {
             let db_params = SetCacheParams {
@@ -174,10 +163,7 @@ impl HybridFallbackCache {
         debug!(key = %params.key, ttl_secs = ttl_secs, "Cache entry set");
     }
 
-    fn evict_expired_locked(
-        cache: &mut LruCache<String, L1CacheEntry>,
-        active_count: &AtomicUsize,
-    ) {
+    fn evict_expired_locked(cache: &mut LruCache<String, L1CacheEntry>) {
         let expired_keys: Vec<String> = cache
             .iter()
             .filter(|(_, entry)| entry.is_local_expired())
@@ -192,8 +178,6 @@ impl HybridFallbackCache {
                 evicted_count = evicted,
                 "Evicted expired entries from memory"
             );
-            let new_count = cache.iter().filter(|(_, e)| !e.is_local_expired()).count();
-            active_count.store(new_count, Ordering::Relaxed);
         }
     }
 }

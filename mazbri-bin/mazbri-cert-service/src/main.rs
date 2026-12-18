@@ -9,7 +9,7 @@ use mazbri_cert_service::handlers::certificate::common::{
     update_certificate_inventory_metrics, validate_validity_days,
 };
 use mazbri_cert_service::node_registry::NodeRegistryRepository;
-use mazbri_cert_service::san::{EnvSource, SanPolicy};
+use mazbri_cert_service::san::SanPolicy;
 use mazbri_cert_service::server;
 use mazbri_cert_service::token::TokenTable;
 use mazbri_core::ServiceName;
@@ -66,12 +66,12 @@ fn spawn_node_cleanup(node_repo: Arc<NodeRegistryRepository>) -> tokio::task::Jo
 }
 
 fn spawn_authorization_sync(state: &server::AppState) -> tokio::task::JoinHandle<()> {
-    let sync_repo = state.repo.clone();
+    let sync_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
-            sync_authorization_expiry(&sync_repo).await;
+            sync_state.sync_authorization_runtime().await;
         }
     })
 }
@@ -332,12 +332,17 @@ async fn main() -> Result<()> {
         info!("Service marked as ready for authorization import");
     }
     let auth_state = Arc::new(AuthState::new(tokens.clone(), config.auth.scope_mode));
-    let base_authorization = Arc::new(base_authorization_service::BaseAuthorizationState::new(
-        repo.clone(),
-    ));
+    let root_material_refresh_lock = Arc::new(tokio::sync::Mutex::new(()));
+    let base_authorization = Arc::new(
+        base_authorization_service::BaseAuthorizationState::with_config_and_lock(
+            repo.clone(),
+            config.cert.clone(),
+            Arc::clone(&root_material_refresh_lock),
+        ),
+    );
     let node_repo = Arc::new(NodeRegistryRepository::new(db.clone()));
     let config_repo = Arc::new(ConfigRepository::new(db.clone()));
-    let san_policy = Arc::new(SanPolicy::from_config(&config.san, &EnvSource)?);
+    let san_policy = Arc::new(SanPolicy::from_env(&config.san)?);
     let cleanup_handle = spawn_node_cleanup(node_repo.clone());
     sync_authorization_expiry(&repo).await;
     if let Err(error) = base_authorization
@@ -364,7 +369,7 @@ async fn main() -> Result<()> {
         config_repo,
         san_policy,
         root_material_cache: Arc::new(Mutex::new(None)),
-        root_material_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+        root_material_refresh_lock,
         audit,
     };
     if let Err(error) = state.current_root_material_bundle().await {

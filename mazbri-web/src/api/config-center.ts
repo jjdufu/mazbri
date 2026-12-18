@@ -34,7 +34,6 @@ export function createConfig(data: CreateConfigRequest) {
   return request.post<ConfigEntry>({
     url: `${BASE_PATH}/configs`,
     data,
-    showSuccessMessage: true,
   });
 }
 export function updateConfig(
@@ -44,13 +43,11 @@ export function updateConfig(
   return request.put<ConfigEntry>({
     url: `${BASE_PATH}/configs/${serviceName}`,
     data,
-    showSuccessMessage: true,
   });
 }
 export function deleteConfig(serviceName: string) {
   return request.del<void>({
     url: `${BASE_PATH}/configs/${serviceName}`,
-    showSuccessMessage: true,
   });
 }
 export function fetchConfigHistory(
@@ -66,7 +63,6 @@ export function fetchConfigHistory(
 export function rollbackConfig(data: RollbackRequest) {
   return request.post<ConfigEntry>({
     url: `${BASE_PATH}/configs/${data.service_name}/rollback/${data.version}`,
-    showSuccessMessage: true,
   });
 }
 export function fetchServiceList(signal?: AbortSignal) {
@@ -78,10 +74,11 @@ export function fetchServiceList(signal?: AbortSignal) {
 export function exportConfigs(params: ExportQuery) {
   const queryParams = new URLSearchParams();
   if (params.service_names?.length) {
-    params.service_names.forEach((s) => queryParams.append("service_names", s));
+    queryParams.set("service_names", params.service_names.join(","));
   }
+  const qs = queryParams.toString();
   return request.get<Blob>({
-    url: `${BASE_PATH}/export?${queryParams.toString()}`,
+    url: qs ? `${BASE_PATH}/export?${qs}` : `${BASE_PATH}/export`,
     responseType: "blob",
   });
 }

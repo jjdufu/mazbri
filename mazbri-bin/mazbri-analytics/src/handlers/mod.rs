@@ -14,6 +14,48 @@ pub(crate) struct HandlerError {
     pub error: String,
     pub message: String,
 }
+
+pub(crate) fn analytics_error_response(
+    e: &mazbri_analytics::error::AnalyticsError,
+) -> axum::response::Response {
+    use axum::{Json, http::StatusCode, response::IntoResponse};
+    use mazbri_analytics::error::AnalyticsError;
+    match e {
+        AnalyticsError::Core(mazbri_core::CoreError::Validation(msg))
+        | AnalyticsError::Config(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(HandlerError {
+                error: "invalid_params".to_string(),
+                message: msg.clone(),
+            }),
+        )
+            .into_response(),
+        AnalyticsError::TooManyRequests(_) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(HandlerError {
+                error: "too_many_requests".to_string(),
+                message: "并发明细查询过多，请稍后重试".to_string(),
+            }),
+        )
+            .into_response(),
+        AnalyticsError::QueryTimeout(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(HandlerError {
+                error: "query_timeout".to_string(),
+                message: "查询超时，请缩小时间范围后重试".to_string(),
+            }),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(HandlerError {
+                error: "query_failed".to_string(),
+                message: "查询失败".to_string(),
+            }),
+        )
+            .into_response(),
+    }
+}
 pub use billing_charges::{
     query_billing_charges_by_request_ids, query_billing_charges_product_summary,
 };

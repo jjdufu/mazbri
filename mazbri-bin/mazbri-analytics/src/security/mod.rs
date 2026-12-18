@@ -1,10 +1,11 @@
 //! 步骤 25：安全规则任务——Key 突增 / 新 IP / IP 失败突增，经冷却去重后单轮批量写入 `security_events`。
 
 use crate::clickhouse::ClickHouseClient;
+use crate::pg_lock::PgAdvisoryLockSession;
 use chrono::Utc;
 use mazbri_core::call_semantics::SQL_IS_FAILURE;
 use mazbri_core::list_query::BoundValue;
-use mazbri_core::sqlx::{self, PgPool, Postgres, pool::PoolConnection};
+use mazbri_core::sqlx::PgPool;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,55 +13,6 @@ use std::time::{Duration, Instant};
 
 /// 安全规则巡检的 PG advisory lock 键（"mzbrsec1"，独立于告警与 SLO 咨询锁）。
 pub const SECURITY_LOCK_KEY: i64 = 0x6D7A_6272_7365_6331;
-
-/// 持有安全巡检咨询锁的单条连接；未解锁即丢弃时关闭物理连接。
-struct SecurityLockSession {
-    conn: PoolConnection<Postgres>,
-    released: bool,
-}
-
-impl Drop for SecurityLockSession {
-    fn drop(&mut self) {
-        if !self.released {
-            self.conn.close_on_drop();
-        }
-    }
-}
-
-impl SecurityLockSession {
-    async fn try_acquire(pool: &PgPool) -> Result<Option<Self>, sqlx::Error> {
-        let mut conn = pool.acquire().await?;
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-            .bind(SECURITY_LOCK_KEY)
-            .fetch_one(&mut *conn)
-            .await?;
-        if !acquired {
-            drop(conn);
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            conn,
-            released: false,
-        }))
-    }
-
-    async fn release(mut self) {
-        let unlocked: Result<bool, sqlx::Error> =
-            sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-                .bind(SECURITY_LOCK_KEY)
-                .fetch_one(&mut *self.conn)
-                .await;
-        match unlocked {
-            Ok(true) => self.released = true,
-            Ok(false) => {
-                tracing::warn!(target: "security", "安全巡检咨询锁已不在本会话持有，关闭连接");
-            }
-            Err(error) => {
-                tracing::warn!(target: "security", %error, "释放安全巡检咨询锁失败，关闭连接");
-            }
-        }
-    }
-}
 
 /// 同一 `(kind, tenant_code, api_key_id, client_ip)` 安全事件内存冷却时长（15 分钟）。
 pub const COOLDOWN_TTL: Duration = Duration::from_mins(15);
@@ -311,7 +263,9 @@ struct Runner {
 impl Runner {
     async fn tick(&mut self) {
         let lock_session = if let Some(ref pool) = self.admin_pool {
-            match SecurityLockSession::try_acquire(pool.as_ref()).await {
+            match PgAdvisoryLockSession::try_acquire(pool.as_ref(), SECURITY_LOCK_KEY, "security")
+                .await
+            {
                 Ok(Some(session)) => Some(session),
                 Ok(None) => {
                     tracing::debug!(target: "security", "其他实例持有安全巡检咨询锁，本轮跳过");

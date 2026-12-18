@@ -46,7 +46,7 @@ pub async fn get_topology(
     .await
     {
         Ok(graph) => (StatusCode::OK, Json(graph)).into_response(),
-        Err(e) if e == "greptimedb_unavailable" => (
+        Err(mazbri_analytics::topology::TopologyError::GreptimeUnavailable) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(HandlerError {
                 error: "service_unavailable".into(),
@@ -54,7 +54,7 @@ pub async fn get_topology(
             }),
         )
             .into_response(),
-        Err(e) if e.contains("timed out") || e.contains("超时") => {
+        Err(mazbri_analytics::topology::TopologyError::Timeout(e)) => {
             warn!(error = %e, "拓扑查询超时");
             (
                 StatusCode::GATEWAY_TIMEOUT,
@@ -65,7 +65,7 @@ pub async fn get_topology(
             )
                 .into_response()
         }
-        Err(e) => {
+        Err(mazbri_analytics::topology::TopologyError::QueryFailed(e)) => {
             warn!(error = %e, "拓扑查询失败");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,

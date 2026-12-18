@@ -4,32 +4,43 @@ use mazbri_core::crypto::supplier_secrets::{
     RootMaterialKeyring, clear_root_material_keyring, install_root_material_keyring,
 };
 use mazbri_core::crypto::tenant_key::{RootProtectionKeyring, RootProtectionMaterialBundle};
-use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
-use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, RwLock};
+use std::time::Duration;
 
 const ROOT_MATERIAL_CACHE_TTL: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone)]
-struct CachedEntry<T> {
-    value: T,
-    fetched_at: Instant,
+fn clone_api_error(err: &ApiError) -> ApiError {
+    match err {
+        ApiError::Unauthorized => ApiError::Unauthorized,
+        ApiError::Forbidden => ApiError::Forbidden,
+        ApiError::LicenseIssuanceNotAllowed => ApiError::LicenseIssuanceNotAllowed,
+        ApiError::SuperAdminProtected => ApiError::SuperAdminProtected,
+        ApiError::CoreServiceConfigProtected => ApiError::CoreServiceConfigProtected,
+        ApiError::ConfigInUse => ApiError::ConfigInUse,
+        ApiError::SupplierCodeExists(s) => ApiError::SupplierCodeExists(s.clone()),
+        ApiError::ChannelCodeOwnedByOtherSupplier(s) => {
+            ApiError::ChannelCodeOwnedByOtherSupplier(s.clone())
+        }
+        ApiError::RouteConflict(s) => ApiError::RouteConflict(s.clone()),
+        ApiError::ConfigConflict(s) => ApiError::ConfigConflict(s.clone()),
+        ApiError::TenantConflict(s) => ApiError::TenantConflict(s.clone()),
+        ApiError::UnprocessableEntity(s) => ApiError::UnprocessableEntity(s.clone()),
+        ApiError::Core(core_err) => ApiError::internal(core_err.to_string()),
+    }
 }
 
 struct RootCache<T> {
-    entries: RwLock<HashMap<String, CachedEntry<T>>>,
-    refresh_gate: Mutex<()>,
-    ttl: Duration,
+    cache: moka::future::Cache<String, T>,
 }
 
-impl<T: Clone> RootCache<T> {
+impl<T: Clone + Send + Sync + 'static> RootCache<T> {
     fn new(ttl: Duration) -> Self {
         Self {
-            entries: RwLock::new(HashMap::new()),
-            refresh_gate: Mutex::new(()),
-            ttl,
+            cache: moka::future::Cache::builder()
+                .time_to_live(ttl)
+                .max_capacity(64)
+                .build(),
         }
     }
 
@@ -43,40 +54,15 @@ impl<T: Clone> RootCache<T> {
         Fut: Future<Output = Result<T, ApiError>>,
     {
         let key = Self::normalize_key(base_url);
-        {
-            let guard = self.entries.read().await;
-            if let Some(entry) = guard.get(&key)
-                && entry.fetched_at.elapsed() < self.ttl
-            {
-                return Ok(entry.value.clone());
-            }
-        }
-
-        let _gate = self.refresh_gate.lock().await;
-        {
-            let guard = self.entries.read().await;
-            if let Some(entry) = guard.get(&key)
-                && entry.fetched_at.elapsed() < self.ttl
-            {
-                return Ok(entry.value.clone());
-            }
-        }
-
-        let value = fetch().await?;
-        let mut guard = self.entries.write().await;
-        guard.insert(
-            key,
-            CachedEntry {
-                value: value.clone(),
-                fetched_at: Instant::now(),
-            },
-        );
-        Ok(value)
+        self.cache
+            .try_get_with(key, fetch())
+            .await
+            .map_err(|err| clone_api_error(&err))
     }
 
     async fn invalidate(&self) {
-        let mut guard = self.entries.write().await;
-        guard.clear();
+        self.cache.invalidate_all();
+        self.cache.run_pending_tasks().await;
     }
 }
 

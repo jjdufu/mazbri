@@ -1,11 +1,5 @@
-import { $t } from "@/locales";
 import { ErrorCodes, type ErrorCode } from "@/constants/error-codes";
-export type ErrorMessageSeverity = "error" | "warning";
-export interface ErrorMessageResolution {
-  message: string;
-  severity: ErrorMessageSeverity;
-  source: "backend" | "fallback";
-}
+type ErrorMessageSeverity = "error" | "warning";
 interface ErrorFallbackPolicy {
   fallbackKey: string;
   severity: ErrorMessageSeverity;
@@ -96,33 +90,8 @@ function getFallbackPolicy(errorCode?: string): ErrorFallbackPolicy {
     }
   );
 }
-export function resolveErrorMessageResolution(options: {
-  errorCode?: string;
-  detail?: string;
-  title?: string;
-}): ErrorMessageResolution {
-  const backendMessage = options.detail || options.title;
-  const policy = getFallbackPolicy(options.errorCode);
-  if (backendMessage) {
-    return {
-      message: backendMessage,
-      severity: policy.severity,
-      source: "backend",
-    };
-  }
-  return {
-    message: $t(policy.fallbackKey),
-    severity: policy.severity,
-    source: "fallback",
-  };
-}
 export function resolveFallbackKeyForErrorCode(
   errorCode?: ErrorCode | string,
 ): string {
   return getFallbackPolicy(errorCode).fallbackKey;
-}
-export function resolveSeverityForErrorCode(
-  errorCode?: ErrorCode | string,
-): ErrorMessageSeverity {
-  return getFallbackPolicy(errorCode).severity;
 }

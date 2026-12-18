@@ -21,7 +21,6 @@ mazbri-auth = { workspace = true }
 mazbri-billing = { workspace = true }
 mazbri-service = { workspace = true }
 mazbri-product = { workspace = true }
-mazbri-i18n = { workspace = true }
 mazbri-admin = { workspace = true }
 mazbri-upstream-runtime = { workspace = true }
 mazbri-upstream-contracts = { workspace = true }

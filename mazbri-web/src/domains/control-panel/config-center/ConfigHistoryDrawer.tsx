@@ -17,6 +17,10 @@ import { useT } from "@/locales";
 import type { ConfigHistory, ConfigSummary } from "@/types/api/config-center";
 import { formatDateTime } from "@/utils/format";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { logger } from "@/utils/sys/logger";
 import {
   showSuccessToast,
@@ -65,12 +69,15 @@ export function ConfigHistoryDrawer({
   );
   const [rollingBack, setRollingBack] = useState(false);
   const historyScrollRef = useRef<HTMLDivElement | null>(null);
+  const historyPageRequest = useAbortableRequest();
 
   useEffect(() => {
     if (!open || !initialData) {
+      historyPageRequest.abort();
       setRollbackTarget(null);
       return;
     }
+    historyPageRequest.abort();
     setActiveContent(initialData.activeContent);
     setHistoryData(initialData.history);
     setTotal(initialData.total);
@@ -78,31 +85,50 @@ export function ConfigHistoryDrawer({
     setPageSize(DEFAULT_PAGE_SIZE);
     setSelectedVersion(initialData.history[0] ?? null);
     setCompareTarget("current");
-  }, [open, initialData]);
+  }, [open, initialData, historyPageRequest]);
 
   const loadPage = useCallback(
     async (nextPage: number, nextSize: number) => {
       if (!initialData) return;
+      const req = historyPageRequest.begin();
       setLoadingPage(true);
       try {
-        const res = await fetchConfigHistory({
-          service_name: initialData.config.service_name,
-          page: nextPage,
-          page_size: nextSize,
-        });
+        const res = await fetchConfigHistory(
+          {
+            service_name: initialData.config.service_name,
+            page: nextPage,
+            page_size: nextSize,
+          },
+          req.signal,
+        );
+        if (!req.isCurrent()) return;
+        setPage(nextPage);
+        setPageSize(nextSize);
         setHistoryData(res.history ?? []);
         setTotal(res.total ?? 0);
         setSelectedVersion(res.history?.[0] ?? null);
         setCompareTarget("current");
+        if (
+          historyScrollRef.current &&
+          historyScrollRef.current.scrollTop > 0
+        ) {
+          historyScrollRef.current.scrollTo({
+            top: 0,
+            behavior: "smooth",
+          });
+        }
       } catch (error) {
+        if (!req.isCurrent() || isRequestCancelled(error)) return;
         if (!isMfaStepUpCancelled(error)) {
           logger.error("Failed to load config history page:", error);
         }
       } finally {
-        setLoadingPage(false);
+        if (req.isCurrent()) {
+          setLoadingPage(false);
+        }
       }
     },
-    [initialData],
+    [initialData, historyPageRequest],
   );
 
   const compareOptions = useMemo(() => {
@@ -304,30 +330,9 @@ export function ConfigHistoryDrawer({
                         pageSize={pageSize}
                         total={total}
                         onPageChange={(next) => {
-                          setPage(next);
-                          if (
-                            historyScrollRef.current &&
-                            historyScrollRef.current.scrollTop > 0
-                          ) {
-                            historyScrollRef.current.scrollTo({
-                              top: 0,
-                              behavior: "smooth",
-                            });
-                          }
                           void loadPage(next, pageSize);
                         }}
                         onPageSizeChange={(nextSize) => {
-                          setPageSize(nextSize);
-                          setPage(1);
-                          if (
-                            historyScrollRef.current &&
-                            historyScrollRef.current.scrollTop > 0
-                          ) {
-                            historyScrollRef.current.scrollTo({
-                              top: 0,
-                              behavior: "smooth",
-                            });
-                          }
                           void loadPage(1, nextSize);
                         }}
                       />

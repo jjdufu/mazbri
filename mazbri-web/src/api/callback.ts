@@ -50,24 +50,26 @@ export interface PaginatedCallbackDeliveries {
   page_size: number;
 }
 
-export async function fetchCallbackSubscriptions(params?: CallbackListQuery) {
+export async function fetchCallbackSubscriptions(
+  params?: CallbackListQuery,
+  signal?: AbortSignal,
+) {
   return request.get<PaginatedCallbackSubscriptions>({
     url: `${API_BASE_PATH}/callbacks/subscriptions`,
     params,
     showErrorMessage: false,
+    signal,
   });
 }
 export function createCallbackSubscription(
   data: CreateSubscriptionRequest,
   options?: {
     signal?: AbortSignal;
-    showSuccessMessage?: boolean;
   },
 ) {
   return request.post<CallbackSubscription>({
     url: `${API_BASE_PATH}/callbacks/subscriptions`,
     params: data,
-    showSuccessMessage: options?.showSuccessMessage ?? true,
     signal: options?.signal,
   });
 }
@@ -76,11 +78,15 @@ export function deleteCallbackSubscription(id: string) {
     url: `${API_BASE_PATH}/callbacks/subscriptions/${id}`,
   });
 }
-export async function fetchCallbackDeliveries(params?: CallbackListQuery) {
+export async function fetchCallbackDeliveries(
+  params?: CallbackListQuery,
+  signal?: AbortSignal,
+) {
   return request.get<PaginatedCallbackDeliveries>({
     url: `${API_BASE_PATH}/callbacks/deliveries`,
     params,
     showErrorMessage: false,
+    signal,
   });
 }
 export function retryCallbackDelivery(id: string) {

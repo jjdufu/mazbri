@@ -100,6 +100,19 @@ pub struct CreateApiKeyRequest {
     #[ts(type = "number | null")]
     pub expires_days: Option<i64>,
 }
+impl CreateApiKeyRequest {
+    /// # Errors
+    ///
+    /// 过期天数不在 `[1, 3650]` 范围内时返回错误说明。
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(days) = self.expires_days
+            && !(1..=3650).contains(&days)
+        {
+            return Err("过期天数必须在 1 到 3650 天之间".to_string());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Deserialize, TS)]
 #[ts(export_to = "auth.ts")]

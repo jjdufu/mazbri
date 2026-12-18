@@ -72,12 +72,13 @@ impl HttpConfigClientBuilder {
     pub async fn build(self) -> Result<HttpConfigClient, HttpConfigClientError> {
         let http_client = match self.http_client {
             Some(client) => client,
-            None => Client::builder()
-                .timeout(self.request_timeout)
-                .build()
-                .map_err(|e| {
-                    HttpConfigClientError::RequestFailed(format!("无法创建 HTTP 客户端: {e}"))
-                })?,
+            None => mazbri_core::net::build_internal_http_client(
+                self.request_timeout,
+                self.request_timeout.min(Duration::from_secs(5)),
+            )
+            .map_err(|e| {
+                HttpConfigClientError::RequestFailed(format!("无法创建 HTTP 客户端: {e}"))
+            })?,
         };
         let client = HttpConfigClient {
             http_client,
@@ -120,12 +121,19 @@ impl HttpConfigClient {
             .send()
             .await
             .map_err(|e| HttpConfigClientError::RequestFailed(e.to_string()))?;
-        if !response.status().is_success() {
+        let status = response.status();
+        if !status.is_success() {
             let error_body = response.text().await.unwrap_or_default();
-            return Err(HttpConfigClientError::ConfigNotFound {
-                service_name: self.service_name.clone(),
-                message: error_body,
-            });
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Err(HttpConfigClientError::ConfigNotFound {
+                    service_name: self.service_name.clone(),
+                    message: error_body,
+                });
+            }
+            let summary: String = error_body.chars().take(256).collect();
+            return Err(HttpConfigClientError::RequestFailed(format!(
+                "获取配置失败 HTTP {status}: {summary}"
+            )));
         }
         let header_version = response
             .headers()
@@ -234,6 +242,14 @@ impl HttpConfigClient {
             .send()
             .await
             .map_err(|e| HttpConfigClientError::RequestFailed(e.to_string()))?;
+        let status = response.status();
+        if !status.is_success() {
+            let error_body = response.text().await.unwrap_or_default();
+            let summary: String = error_body.chars().take(256).collect();
+            return Err(HttpConfigClientError::RequestFailed(format!(
+                "心跳请求失败 HTTP {status}: {summary}"
+            )));
+        }
         response
             .json::<HeartbeatResponse>()
             .await

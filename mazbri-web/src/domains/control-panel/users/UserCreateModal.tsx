@@ -223,9 +223,7 @@ export function UserCreateModal({
           }) && form.payload_access_enabled
             ? { payload_access_enabled: true }
             : {}),
-        },
-        { showSuccessMessage: false },
-      );
+        });
       showSuccessToast(t("userManagement.createDialog.messages.createSuccess"));
       onClose();
       onSuccess();

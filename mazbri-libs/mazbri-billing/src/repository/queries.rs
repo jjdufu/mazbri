@@ -1,8 +1,7 @@
-use super::mapping::{map_account_balance_row, map_bill_info};
+use super::mapping::map_account_balance_row;
 use super::transactions;
 use super::{BillingRepository, PgBillingRepository};
 use crate::service::UsageOutboxEvent;
-use crate::types::AdjustmentDirection;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use mazbri_core::CoreError;
@@ -111,82 +110,6 @@ impl BillingRepository for PgBillingRepository {
             })
             .collect())
     }
-    async fn get_bill(
-        &self,
-        tenant_id: Uuid,
-        bill_id: Uuid,
-    ) -> Result<Option<crate::service::BillInfo>, CoreError> {
-        let row = sqlx::query(
-            "SELECT id, tenant_id, status, total_amount, created_at, paid_at
-             FROM bills WHERE id = $1 AND tenant_id = $2",
-        )
-        .bind(bill_id)
-        .bind(tenant_id)
-        .fetch_optional(&*self.read_pool)
-        .await
-        .map_err(Self::map_error)?;
-        Ok(row.map(|r| map_bill_info(&r)))
-    }
-    async fn list_bills(
-        &self,
-        tenant_id: Uuid,
-        page_size: i32,
-        start_time: Option<i64>,
-        end_time: Option<i64>,
-        status: Option<&str>,
-    ) -> Result<Vec<crate::service::BillInfo>, CoreError> {
-        const MAX_PAGE_SIZE: i32 = 100;
-        if page_size <= 0 {
-            return Err(CoreError::Validation(
-                "page_size must be a positive integer".to_string(),
-            ));
-        }
-        if page_size > MAX_PAGE_SIZE {
-            return Err(CoreError::Validation(format!(
-                "page_size must not exceed {MAX_PAGE_SIZE}"
-            )));
-        }
-        let mut builder = sqlx::QueryBuilder::<sqlx::Postgres>::new(
-            "SELECT id, tenant_id, status, total_amount, created_at, paid_at \
-             FROM bills \
-             WHERE tenant_id = ",
-        );
-        builder.push_bind(tenant_id);
-        if let Some(start) = start_time {
-            builder.push(" AND created_at >= to_timestamp(");
-            builder.push_bind(start);
-            builder.push(")");
-        }
-        if let Some(end) = end_time {
-            builder.push(" AND created_at < to_timestamp(");
-            builder.push_bind(end);
-            builder.push(")");
-        }
-        if let Some(s) = status.filter(|s| !s.is_empty()) {
-            builder.push(" AND status = ");
-            builder.push_bind(s);
-        }
-        builder.push(" ORDER BY created_at DESC LIMIT ");
-        builder.push_bind(i64::from(page_size));
-        let rows = builder
-            .build()
-            .fetch_all(&*self.read_pool)
-            .await
-            .map_err(Self::map_error)?;
-        Ok(rows.into_iter().map(|r| map_bill_info(&r)).collect())
-    }
-    async fn account_exists(&self, tenant_id: Uuid) -> Result<bool, CoreError> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tenant_accounts WHERE tenant_id = $1)")
-                .bind(tenant_id)
-                .fetch_one(&*self.read_pool)
-                .await
-                .map_err(Self::map_error)?;
-        Ok(exists)
-    }
-    async fn deduct_balance(&self, tenant_id: Uuid, amount: Decimal) -> Result<Decimal, CoreError> {
-        transactions::deduct_balance(self, tenant_id, amount).await
-    }
     async fn generate_bill(
         &self,
         tenant_id: Uuid,
@@ -194,24 +117,6 @@ impl BillingRepository for PgBillingRepository {
         period_end: DateTime<Utc>,
     ) -> Result<Uuid, CoreError> {
         transactions::generate_bill(self, tenant_id, period_start, period_end).await
-    }
-    async fn create_adjustment(
-        &self,
-        tenant_id: Uuid,
-        amount: Decimal,
-        direction: AdjustmentDirection,
-        allow_overdraft: bool,
-        description: &str,
-    ) -> Result<Uuid, CoreError> {
-        transactions::create_adjustment(
-            self,
-            tenant_id,
-            amount,
-            direction,
-            allow_overdraft,
-            description,
-        )
-        .await
     }
 }
 

@@ -1,5 +1,5 @@
 use super::{AuthResult, AuthServiceConfig, error::AuthError};
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -122,7 +122,8 @@ enum InflightSlot {
 }
 
 pub struct LastUsedBatchWriter {
-    buffer: Arc<DashMap<Uuid, std::time::SystemTime>>,
+    buffer: Arc<DashSet<Uuid>>,
+    buffered_len: Arc<AtomicUsize>,
     db: Arc<PgPool>,
     cancel_token: CancellationToken,
     /// Join handle is set once at construction and taken once at shutdown.
@@ -135,6 +136,7 @@ impl Clone for LastUsedBatchWriter {
     fn clone(&self) -> Self {
         Self {
             buffer: Arc::clone(&self.buffer),
+            buffered_len: Arc::clone(&self.buffered_len),
             db: Arc::clone(&self.db),
             cancel_token: self.cancel_token.clone(),
             flush_task_handle: Arc::clone(&self.flush_task_handle),
@@ -145,18 +147,20 @@ impl Clone for LastUsedBatchWriter {
 impl LastUsedBatchWriter {
     pub fn new(db: Arc<PgPool>) -> Self {
         let cancel_token = CancellationToken::new();
-        let buffer = Arc::new(DashMap::new());
+        let buffer = Arc::new(DashSet::new());
+        let buffered_len = Arc::new(AtomicUsize::new(0));
         let buffer_task = Arc::clone(&buffer);
+        let buffered_len_task = Arc::clone(&buffered_len);
         let db_task = Arc::clone(&db);
         let cancel = cancel_token.clone();
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
             loop {
                 tokio::select! {
-                    _ = interval.tick() => { Self::flush(&buffer_task, &db_task).await; }
+                    _ = interval.tick() => { Self::flush(&buffer_task, &buffered_len_task, &db_task).await; }
                     () = cancel.cancelled() => {
                         debug!("LastUsedBatchWriter shutdown signal received, performing final flush");
-                        Self::flush(&buffer_task, &db_task).await;
+                        Self::flush(&buffer_task, &buffered_len_task, &db_task).await;
                         break;
                     }
                 }
@@ -164,6 +168,7 @@ impl LastUsedBatchWriter {
         });
         Self {
             buffer,
+            buffered_len,
             db,
             cancel_token,
             flush_task_handle: Arc::new(std::sync::Mutex::new(Some(handle))),
@@ -171,16 +176,21 @@ impl LastUsedBatchWriter {
     }
 
     pub fn record(&self, credential_id: Uuid) {
-        if self.buffer.len() >= MAX_BUFFER_SIZE {
+        if self.buffer.contains(&credential_id) {
+            return;
+        }
+        let current = self.buffered_len.load(Ordering::Relaxed);
+        if current >= MAX_BUFFER_SIZE {
             crate::metrics::API_KEY_LAST_USED_DROPPED_TOTAL.inc();
             warn!(
-                buffer_size = self.buffer.len(),
+                buffer_size = current,
                 "LastUsedBatchWriter buffer at capacity, dropping record"
             );
             return;
         }
-        self.buffer
-            .insert(credential_id, std::time::SystemTime::now());
+        if self.buffer.insert(credential_id) {
+            self.buffered_len.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub async fn shutdown(&self) {
@@ -198,15 +208,11 @@ impl LastUsedBatchWriter {
         }
     }
 
-    async fn flush(buffer: &DashMap<Uuid, std::time::SystemTime>, db: &PgPool) {
-        let mut ids = HashSet::new();
-        for entry in buffer {
-            ids.insert(*entry.key());
-        }
+    async fn flush(buffer: &DashSet<Uuid>, buffered_len: &AtomicUsize, db: &PgPool) {
+        let ids: Vec<Uuid> = buffer.iter().map(|entry| *entry.key()).collect();
         if ids.is_empty() {
             return;
         }
-        let ids: Vec<Uuid> = ids.into_iter().collect();
         match sqlx::query("UPDATE auth_credentials SET last_used_at = NOW() WHERE id = ANY($1)")
             .bind(&ids)
             .execute(db)
@@ -218,7 +224,9 @@ impl LastUsedBatchWriter {
                     "Flushed last_used_at batch"
                 );
                 for id in &ids {
-                    buffer.remove(id);
+                    if buffer.remove(id).is_some() {
+                        buffered_len.fetch_sub(1, Ordering::Relaxed);
+                    }
                 }
             }
             Err(e) => {
@@ -425,22 +433,6 @@ impl ApiKeyValidator {
         }
 
         let warm_commit_epoch = self.cred_epoch_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let mut cur_min = self.min_valid_cred_epoch.load(Ordering::Acquire);
-        loop {
-            if cur_min > warm_start_epoch {
-                return Ok(0);
-            }
-            match self.min_valid_cred_epoch.compare_exchange_weak(
-                cur_min,
-                warm_commit_epoch,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(actual) => cur_min = actual,
-            }
-        }
-
         let grouped = group_warm_hmac_rows(rows);
 
         let mut loaded_prefixes = HashSet::with_capacity(grouped.len());
@@ -452,7 +444,7 @@ impl ApiKeyValidator {
             if entries.is_empty() {
                 continue;
             }
-            if self.min_valid_cred_epoch.load(Ordering::Acquire) != warm_commit_epoch {
+            if self.min_valid_cred_epoch.load(Ordering::Acquire) > warm_start_epoch {
                 return Ok(loaded_count);
             }
             loaded_prefixes.insert(prefix.clone());
@@ -471,6 +463,23 @@ impl ApiKeyValidator {
                         epoch: warm_commit_epoch,
                     },
                 );
+            }
+        }
+
+        // 全部新快照写入后再 CAS 推进 min_valid_cred_epoch，防止预热中途出现全量缓存击穿。
+        let mut cur_min = self.min_valid_cred_epoch.load(Ordering::Acquire);
+        loop {
+            if cur_min > warm_start_epoch {
+                return Ok(loaded_count);
+            }
+            match self.min_valid_cred_epoch.compare_exchange_weak(
+                cur_min,
+                warm_commit_epoch,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur_min = actual,
             }
         }
 

@@ -21,6 +21,7 @@ export function useWorkbenchHotkeys(
     if (!enabled || typeof window === "undefined") return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if (useLockScreenStore.getState().isLocked) return;
 
       const store = useWorkbenchStore.getState();

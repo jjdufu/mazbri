@@ -53,37 +53,7 @@ pub async fn olap_query(State(state): State<AppState>, body: Bytes) -> Response 
             .into_response(),
         Err(e) => {
             error!(template = query.template_name(), error = %e, "OLAP 查询失败");
-            if matches!(
-                e,
-                mazbri_analytics::error::AnalyticsError::TooManyRequests(_)
-            ) {
-                return (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Json(HandlerError {
-                        error: "too_many_requests".to_string(),
-                        message: "并发明细查询过多，请稍后重试".to_string(),
-                    }),
-                )
-                    .into_response();
-            }
-            if matches!(e, mazbri_analytics::error::AnalyticsError::QueryTimeout(_)) {
-                return (
-                    StatusCode::GATEWAY_TIMEOUT,
-                    Json(HandlerError {
-                        error: "query_timeout".to_string(),
-                        message: "查询超时，请缩小时间范围后重试".to_string(),
-                    }),
-                )
-                    .into_response();
-            }
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(HandlerError {
-                    error: "query_failed".to_string(),
-                    message: "查询失败".to_string(),
-                }),
-            )
-                .into_response()
+            super::analytics_error_response(&e)
         }
     }
 }

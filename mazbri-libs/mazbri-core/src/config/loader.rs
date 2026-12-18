@@ -1,6 +1,5 @@
 use super::sections::PureBootstrap;
 use anyhow::{Context, Result};
-use reqwest::Client;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -91,10 +90,11 @@ pub trait ServiceConfig: Sized + DeserializeOwned {
     ) -> impl Future<Output = Result<Self>> + Send {
         async {
             let service_name = bootstrap.service_name.as_str();
-            let client = Client::builder()
-                .timeout(Duration::from_secs(10))
-                .build()
-                .context("无法创建 HTTP 客户端")?;
+            let client = crate::net::build_internal_http_client(
+                Duration::from_secs(10),
+                Duration::from_secs(5),
+            )
+            .context("无法创建 HTTP 客户端")?;
             let url = format!("{}/configs/{}", bootstrap.cert_service.base(), service_name);
             tracing::info!(service = % service_name, url = % url, "从配置中心获取配置");
             let token = get_cert_service_token()?;

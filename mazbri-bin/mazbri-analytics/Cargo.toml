@@ -41,6 +41,8 @@ clickhouse = { workspace = true }
 uuid = { workspace = true }
 lettre = { workspace = true }
 moka = { workspace = true, features = ["future"] }
+sha2 = { workspace = true }
+subtle = { workspace = true }
 
 [lints]
 workspace = true

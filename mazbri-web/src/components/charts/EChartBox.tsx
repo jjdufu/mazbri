@@ -200,31 +200,7 @@ export function formatChartMetricValue(
  * so charts always stay synchronized across light/dark transitions.
  */
 export function useChartDarkMode(): boolean {
-  const storeIsDark = useThemeStore((s) => s.isDark);
-  const [domDark, setDomDark] = useState<boolean>(() => {
-    if (typeof document === "undefined") return storeIsDark;
-    return document.documentElement.classList.contains("dark");
-  });
-
-  useEffect(() => {
-    setDomDark(storeIsDark);
-  }, [storeIsDark]);
-
-  useEffect(() => {
-    if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
-      return;
-    }
-    const root = document.documentElement;
-    const sync = () => {
-      setDomDark(root.classList.contains("dark"));
-    };
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(root, { attributes: true, attributeFilter: ["class"] });
-    return () => observer.disconnect();
-  }, []);
-
-  return storeIsDark || domDark;
+  return useThemeStore((s) => s.isDark);
 }
 
 function countSeriesPoints(rawSeries: unknown): number {

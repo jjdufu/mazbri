@@ -7,7 +7,8 @@ use crate::metrics::{
     MAZBRI_SLO_BURN_PAGE, MAZBRI_SLO_BURN_TICKET, MAZBRI_SLO_ERROR_BUDGET_REMAINING,
     MAZBRI_SLO_EVAL_ERRORS_TOTAL, MAZBRI_SLO_SLI,
 };
-use mazbri_core::sqlx::{self, PgPool, Postgres, Row, pool::PoolConnection};
+use crate::pg_lock::PgAdvisoryLockSession;
+use mazbri_core::sqlx::{self, PgPool, Row};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -15,55 +16,6 @@ use std::time::Duration;
 
 /// SLO 巡检轮次的 PG advisory lock 键（"mzbrslo1"，独立于告警评估锁 `0x6D7A_6272_616C_7274`）。
 pub const SLO_LOCK_KEY: i64 = 0x6D7A_6272_736C_6F31;
-
-/// 持有 SLO 巡检咨询锁的单条连接；异常提前丢弃时销毁物理连接，避免带锁归还连接池。
-struct SloLockSession {
-    conn: PoolConnection<Postgres>,
-    released: bool,
-}
-
-impl Drop for SloLockSession {
-    fn drop(&mut self) {
-        if !self.released {
-            self.conn.close_on_drop();
-        }
-    }
-}
-
-impl SloLockSession {
-    async fn try_acquire(pool: &PgPool) -> Result<Option<Self>, sqlx::Error> {
-        let mut conn = pool.acquire().await?;
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-            .bind(SLO_LOCK_KEY)
-            .fetch_one(&mut *conn)
-            .await?;
-        if !acquired {
-            drop(conn);
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            conn,
-            released: false,
-        }))
-    }
-
-    async fn release(mut self) {
-        let unlocked: Result<bool, sqlx::Error> =
-            sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-                .bind(SLO_LOCK_KEY)
-                .fetch_one(&mut *self.conn)
-                .await;
-        match unlocked {
-            Ok(true) => self.released = true,
-            Ok(false) => {
-                tracing::warn!(target: "slo", "SLO 咨询锁已不在本会话持有，关闭连接");
-            }
-            Err(error) => {
-                tracing::warn!(target: "slo", %error, "释放 SLO 咨询锁失败，关闭连接");
-            }
-        }
-    }
-}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -197,12 +149,16 @@ struct Runner {
     pool: Arc<PgPool>,
     interval_secs: u64,
     active_slos: HashSet<String>,
+    table_ready: bool,
 }
 
 impl Runner {
     async fn run(mut self, interval: Duration) {
-        if let Err(e) = self.ensure_table().await {
-            tracing::warn!(target: "slo", error = %e, "创建 slo_sli_5m 失败（将重试）");
+        match self.ensure_table().await {
+            Ok(()) => self.table_ready = true,
+            Err(e) => {
+                tracing::warn!(target: "slo", error = %e, "创建 slo_sli_5m 失败（将在后续周期重试）");
+            }
         }
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -244,9 +200,10 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
     }
 
     async fn tick(&mut self) -> Result<(), String> {
-        let Some(mut session) = SloLockSession::try_acquire(self.pool.as_ref())
-            .await
-            .map_err(|e| e.to_string())?
+        let Some(mut session) =
+            PgAdvisoryLockSession::try_acquire(self.pool.as_ref(), SLO_LOCK_KEY, "slo")
+                .await
+                .map_err(|e| e.to_string())?
         else {
             tracing::debug!(target: "slo", "其他实例持有 SLO 咨询锁，本轮跳过");
             return Ok(());
@@ -256,7 +213,11 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         result
     }
 
-    async fn tick_locked(&mut self, session: &mut SloLockSession) -> Result<(), String> {
+    async fn tick_locked(&mut self, session: &mut PgAdvisoryLockSession) -> Result<(), String> {
+        if !self.table_ready {
+            self.ensure_table().await?;
+            self.table_ready = true;
+        }
         let defs = Self::load_defs(session).await?;
         if let Err(e) = self.cleanup_orphan_burn_alerts(session, &defs).await {
             tracing::warn!(target: "slo", error = %e, "清理孤儿 SLO 告警规则失败");
@@ -301,7 +262,7 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
     /// 停用 SLO 保留规则与全部历史 `alert_events`，但会移除其 Prometheus 活跃指标标签。
     async fn cleanup_orphan_burn_alerts(
         &mut self,
-        session: &mut SloLockSession,
+        session: &mut PgAdvisoryLockSession,
         defs: &[SloDef],
     ) -> Result<(), String> {
         let mut expected_rule_names = Vec::with_capacity(defs.len().saturating_mul(2));
@@ -315,7 +276,7 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         }
         sqlx::query(ORPHAN_BURN_ALERT_DELETE_SQL)
             .bind(&expected_rule_names)
-            .execute(&mut *session.conn)
+            .execute(session.conn_mut())
             .await
             .map_err(|e| e.to_string())?;
 
@@ -331,7 +292,7 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
     }
 
     async fn disable_burn_alerts(
-        session: &mut SloLockSession,
+        session: &mut PgAdvisoryLockSession,
         slo_name: &str,
     ) -> Result<(), String> {
         let names = [
@@ -340,18 +301,18 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         ];
         sqlx::query(DISABLE_BURN_ALERT_SQL)
             .bind(&names[..])
-            .execute(&mut *session.conn)
+            .execute(session.conn_mut())
             .await
             .map_err(|e| e.to_string())?;
         Ok(())
     }
 
-    async fn load_defs(session: &mut SloLockSession) -> Result<Vec<SloDef>, String> {
+    async fn load_defs(session: &mut PgAdvisoryLockSession) -> Result<Vec<SloDef>, String> {
         let rows = sqlx::query(
             "SELECT id, name, query_kind, query, objective, window_days, enabled \
              FROM slo_definitions ORDER BY name",
         )
-        .fetch_all(&mut *session.conn)
+        .fetch_all(session.conn_mut())
         .await
         .map_err(|e| e.to_string())?;
         let mut out = Vec::with_capacity(rows.len());
@@ -369,7 +330,11 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         Ok(out)
     }
 
-    async fn eval_one(&self, session: &mut SloLockSession, def: &SloDef) -> Result<(), String> {
+    async fn eval_one(
+        &self,
+        session: &mut PgAdvisoryLockSession,
+        def: &SloDef,
+    ) -> Result<(), String> {
         let base_query = rewrite_window(&def.query, "5m");
         let sample = self.instant_sli(&base_query).await?;
         let sli = sample_sli_value(sample);
@@ -533,7 +498,10 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         Ok(())
     }
 
-    async fn ensure_burn_alerts(session: &mut SloLockSession, def: &SloDef) -> Result<(), String> {
+    async fn ensure_burn_alerts(
+        session: &mut PgAdvisoryLockSession,
+        def: &SloDef,
+    ) -> Result<(), String> {
         let name_page = format!("SLO 快烧 {}", def.name);
         let name_ticket = format!("SLO 慢烧 {}", def.name);
         let slo_label = def.name.replace('\\', "\\\\").replace('"', "\\\"");
@@ -554,7 +522,7 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
     }
 
     async fn upsert_rule(
-        session: &mut SloLockSession,
+        session: &mut PgAdvisoryLockSession,
         name: &str,
         expr: &str,
         threshold: f64,
@@ -584,7 +552,7 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         .bind(severity)
         .bind(labels)
         .bind(notify)
-        .execute(&mut *session.conn)
+        .execute(session.conn_mut())
         .await
         .map_err(|e| e.to_string())?;
         Ok(())
@@ -649,21 +617,23 @@ pub fn rewrite_window(query: &str, new_window: &str) -> String {
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = quote {
-            out.push(char::from(b));
-            if b == b'\\' && q != b'`' && i + 1 < bytes.len() {
-                // Copy full UTF-8 char after escape
-                let next_str = &query[i + 1..];
-                if let Some(ch) = next_str.chars().next() {
-                    out.push(ch);
-                    i += 1 + ch.len_utf8();
-                    continue;
+            if let Some(ch) = query[i..].chars().next() {
+                out.push(ch);
+                if b == b'\\' && q != b'`' && i + 1 < bytes.len() {
+                    let next_str = &query[i + 1..];
+                    if let Some(escaped) = next_str.chars().next() {
+                        out.push(escaped);
+                        i += 1 + escaped.len_utf8();
+                        continue;
+                    }
                 }
+                if b == q {
+                    quote = None;
+                }
+                i += ch.len_utf8();
+                continue;
             }
-            if b == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
+            break;
         }
 
         if matches!(b, b'"' | b'\'' | b'`') {
@@ -742,6 +712,7 @@ pub fn spawn(
         pool,
         interval_secs: config.interval_secs,
         active_slos: HashSet::new(),
+        table_ready: false,
     };
     let interval = Duration::from_secs(config.interval_secs);
     tokio::spawn(runner.run(interval));
@@ -757,6 +728,16 @@ mod tests {
     fn burn_rate_basic() {
         assert!((burn_rate(0.95, 0.999) - 50.0).abs() < 1e-9);
         assert!((burn_rate(1.0, 0.999) - 0.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn rewrite_window_preserves_utf8_labels_inside_quotes() {
+        let expr = r#"sum(rate(http_requests_total{service="网关-核验",path=~"/v1/[0-9]+"}[5m]))"#;
+        let rewritten = rewrite_window(expr, "1h");
+        assert_eq!(
+            rewritten,
+            r#"sum(rate(http_requests_total{service="网关-核验",path=~"/v1/[0-9]+"}[1h]))"#
+        );
     }
 
     #[test]

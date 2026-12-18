@@ -32,6 +32,7 @@ import { useT } from "@/locales";
 import { useAuthStore } from "@/stores/auth";
 import type { ApiKey, CreateApiKeyRequest } from "@/types/api/api-key";
 import { EMPTY_PLACEHOLDER, formatDateTime } from "@/utils/format";
+import { HttpError } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
 import { isBizRole } from "@/utils/ops/roles";
 import { logger } from "@/utils/sys/logger";
@@ -131,14 +132,17 @@ export function CredentialsAndSecurityTab({
       if (isMfaStepUpCancelled(error)) return;
       const apiError = error as {
         data?: { error?: string };
-        response?: { data?: { error?: string } };
       };
-      const code =
-        apiError?.data?.error ?? apiError?.response?.data?.error ?? "";
+      const code = apiError?.data?.error ?? "";
       if (code === "api_key_already_exists") {
         showWarningToast(t("tenant.messages.apiKeyExists"));
       } else {
         logger.error("Failed to create API key:", error);
+        showErrorToast(
+          error instanceof HttpError && error.message.trim()
+            ? error.message
+            : t("httpMsg.requestFailed"),
+        );
       }
     } finally {
       setCreatingKey(false);

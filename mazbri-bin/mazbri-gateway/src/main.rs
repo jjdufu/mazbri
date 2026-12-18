@@ -9,7 +9,6 @@ mod health;
 mod http2_upstream_client;
 mod openapi;
 mod ratelimit;
-mod registry_handler;
 mod route_reload;
 mod route_source;
 mod router;
@@ -31,9 +30,7 @@ use mazbri_core::{
     },
     create_pool, init_tracing_with_routes, register_log_writer_metrics, register_metrics,
 };
-use mazbri_registry::{
-    ConfigCenterRegistry, ConfigHandler, HttpConfigClientBuilder, ServiceRegistry,
-};
+use mazbri_registry::{ConfigCenterRegistry, HttpConfigClientBuilder};
 use mazbri_service::start_simple_admin_server;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -369,7 +366,6 @@ async fn start_registry(
                     .build()
                     .await?,
             );
-            let handler = registry_handler::create_gateway_config_handler();
             let metadata = registration.to_service_metadata(
                 service,
                 config.server.port,
@@ -380,7 +376,7 @@ async fn start_registry(
                 &tls_config.cert_service_token,
             ));
             let registry = Arc::new(
-                ConfigCenterRegistry::new(http_client, handler as Arc<dyn ConfigHandler>, metadata)
+                ConfigCenterRegistry::new(http_client, metadata)
                     .with_revocation_sync(cert_handle, cert_client),
             );
             registry

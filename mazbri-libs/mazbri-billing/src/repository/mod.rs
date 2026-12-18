@@ -1,5 +1,4 @@
-use crate::service::{BillInfo, UsageOutboxEvent};
-use crate::types::AdjustmentDirection;
+use crate::service::UsageOutboxEvent;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use mazbri_core::CoreError;
@@ -16,7 +15,6 @@ pub trait BillingRepository: Send + Sync + std::fmt::Debug {
     async fn get_account_id(&self, tenant_id: Uuid) -> Result<Option<Uuid>, CoreError>;
     async fn insert_usage_outbox(&self, event: &UsageOutboxEvent) -> Result<(), CoreError>;
     async fn check_balance(&self, tenant_id: Uuid) -> Result<Option<AccountBalanceRow>, CoreError>;
-    async fn deduct_balance(&self, tenant_id: Uuid, amount: Decimal) -> Result<Decimal, CoreError>;
     async fn get_balance(&self, tenant_id: Uuid) -> Result<Option<AccountBalanceRow>, CoreError>;
     async fn list_active_balances(&self, limit: i64) -> Result<Vec<(Uuid, Decimal)>, CoreError>;
     async fn list_high_balances(
@@ -24,30 +22,11 @@ pub trait BillingRepository: Send + Sync + std::fmt::Debug {
         min_available: Decimal,
         limit: i64,
     ) -> Result<Vec<(Uuid, Decimal)>, CoreError>;
-    async fn get_bill(&self, tenant_id: Uuid, bill_id: Uuid)
-    -> Result<Option<BillInfo>, CoreError>;
-    async fn list_bills(
-        &self,
-        tenant_id: Uuid,
-        page_size: i32,
-        start_time: Option<i64>,
-        end_time: Option<i64>,
-        status: Option<&str>,
-    ) -> Result<Vec<BillInfo>, CoreError>;
     async fn generate_bill(
         &self,
         tenant_id: Uuid,
         period_start: DateTime<Utc>,
         period_end: DateTime<Utc>,
-    ) -> Result<Uuid, CoreError>;
-    async fn account_exists(&self, tenant_id: Uuid) -> Result<bool, CoreError>;
-    async fn create_adjustment(
-        &self,
-        tenant_id: Uuid,
-        amount: Decimal,
-        direction: AdjustmentDirection,
-        allow_overdraft: bool,
-        description: &str,
     ) -> Result<Uuid, CoreError>;
 }
 #[derive(Clone)]

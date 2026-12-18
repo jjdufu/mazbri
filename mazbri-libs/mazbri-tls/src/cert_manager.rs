@@ -82,6 +82,7 @@ pub struct CertManager {
     ca_cert_pem: Arc<ArcSwapOption<String>>,
     revoked_serials: Arc<ArcSwap<HashSet<Vec<u8>>>>,
     revoked_digest: Arc<Mutex<String>>,
+    revoked_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     expires_at_unix: Arc<AtomicI64>,
     renewal_threshold_days: Arc<AtomicI64>,
     auto_renewal_enabled: Arc<AtomicBool>,
@@ -109,6 +110,7 @@ impl CertManager {
             ca_cert_pem: Arc::new(ArcSwapOption::from(None)),
             revoked_serials: Arc::new(ArcSwap::from_pointee(HashSet::new())),
             revoked_digest: Arc::new(Mutex::new(String::new())),
+            revoked_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             expires_at_unix: Arc::new(AtomicI64::new(NO_CERT_EXPIRES_AT)),
             renewal_threshold_days: Arc::new(AtomicI64::new(initial_threshold)),
             auto_renewal_enabled: Arc::new(AtomicBool::new(true)),
@@ -150,7 +152,9 @@ impl CertManager {
             "Fetching certificate from cert-service (centralized mode)"
         );
         let cert = self.fetch_from_cert_service().await?;
-        let _ = self.refresh_revoked_serials().await;
+        if let Err(err) = self.refresh_revoked_serials().await {
+            warn!(error = %err, "Initial revoked certificate serials sync failed");
+        }
         let threshold = self.effective_renewal_threshold_days();
         if !self.is_auto_renewal_enabled() {
             if cert.needs_renewal(threshold) {
@@ -308,6 +312,7 @@ impl CertManager {
             ca_cert_pem: Arc::clone(&self.ca_cert_pem),
             revoked_serials: Arc::clone(&self.revoked_serials),
             revoked_digest: Arc::clone(&self.revoked_digest),
+            revoked_refresh_lock: Arc::clone(&self.revoked_refresh_lock),
             expires_at_unix: Arc::clone(&self.expires_at_unix),
             renewal_threshold_days: Arc::clone(&self.renewal_threshold_days),
             auto_renewal_enabled: Arc::clone(&self.auto_renewal_enabled),
@@ -404,6 +409,7 @@ impl CertManager {
             ca_cert_pem: Arc::clone(&self.ca_cert_pem),
             revoked_serials: Arc::clone(&self.revoked_serials),
             revoked_digest: Arc::clone(&self.revoked_digest),
+            revoked_refresh_lock: Arc::clone(&self.revoked_refresh_lock),
             expires_at_unix: Arc::clone(&self.expires_at_unix),
             renewal_threshold_days: Arc::clone(&self.renewal_threshold_days),
         }
@@ -417,6 +423,7 @@ pub struct ManagedCertHandle {
     ca_cert_pem: Arc<ArcSwapOption<String>>,
     revoked_serials: Arc<ArcSwap<HashSet<Vec<u8>>>>,
     revoked_digest: Arc<Mutex<String>>,
+    revoked_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     expires_at_unix: Arc<AtomicI64>,
     renewal_threshold_days: Arc<AtomicI64>,
 }
@@ -439,6 +446,7 @@ impl ManagedCertHandle {
             ca_cert_pem: Arc::new(ArcSwapOption::from(None)),
             revoked_serials: Arc::new(ArcSwap::from_pointee(HashSet::new())),
             revoked_digest: Arc::new(Mutex::new(String::new())),
+            revoked_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             expires_at_unix: Arc::new(AtomicI64::new(NO_CERT_EXPIRES_AT)),
             renewal_threshold_days: Arc::new(AtomicI64::new(0)),
         }
@@ -459,6 +467,7 @@ impl ManagedCertHandle {
             ca_cert_pem: Arc::new(ArcSwapOption::from(ca)),
             revoked_serials: Arc::new(ArcSwap::from_pointee(HashSet::new())),
             revoked_digest: Arc::new(Mutex::new(String::new())),
+            revoked_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             expires_at_unix: Arc::new(AtomicI64::new(ts)),
             renewal_threshold_days: Arc::new(AtomicI64::new(0)),
         }
@@ -499,13 +508,17 @@ impl ManagedCertHandle {
         Arc::clone(&self.revoked_serials)
     }
 
-    /// 直接替换本地已吊销证书序列号集合（字节序已规范化）。
+    /// 直接替换本地已吊销证书序列号集合（字节序已规范化），并同步清空摘要迫使下次轮询重新核对。
     pub fn set_revoked_serials(&self, serials: HashSet<Vec<u8>>) {
         let normalized = serials
             .into_iter()
             .map(|s| normalize_serial_bytes(&s))
             .collect();
         self.revoked_serials.store(Arc::new(normalized));
+        self.revoked_digest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// 当心跳返回的 `expected_digest` 与本地不一致时拉取最新已吊销序列号。
@@ -533,33 +546,34 @@ impl ManagedCertHandle {
         self.refresh_revoked_serials(client).await
     }
 
-    /// 从 `cert-service` 拉取并原子更新已吊销序列号集合。
+    /// 从 `cert-service` 拉取并原子更新已吊销序列号集合（持锁串行化刷新，防止旧响应覆写新集合并钉死新摘要）。
     ///
     /// # Errors
     ///
     /// 网络或响应解析失败时返回错误。
     pub async fn refresh_revoked_serials(&self, client: &CertClient) -> TlsResult<bool> {
+        let _refresh_guard = self.revoked_refresh_lock.lock().await;
         let resp = client.get_revoked_serials().await?;
-        {
-            let guard = self
-                .revoked_digest
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if guard.as_str() == resp.digest {
-                return Ok(false);
-            }
+        let mut digest_guard = self
+            .revoked_digest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if digest_guard.as_str() == resp.digest {
+            return Ok(false);
         }
         let mut set = HashSet::with_capacity(resp.serials.len());
         for hex_serial in &resp.serials {
             if let Some(raw) = decode_hex_bytes(hex_serial.trim()) {
                 set.insert(normalize_serial_bytes(&raw));
+            } else {
+                warn!(
+                    hex_serial = %hex_serial,
+                    "Ignoring malformed revoked certificate serial in CRL response"
+                );
             }
         }
         self.revoked_serials.store(Arc::new(set));
-        *self
-            .revoked_digest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = resp.digest;
+        *digest_guard = resp.digest;
         Ok(true)
     }
 

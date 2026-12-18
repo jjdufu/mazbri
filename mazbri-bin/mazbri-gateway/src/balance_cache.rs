@@ -1460,27 +1460,13 @@ impl BalancePrecheckCache {
                         .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
                     {
-                        let demoted = Arc::new(L1BalanceSlot {
-                            micros: AtomicI64::new(slot.micros.load(Ordering::Acquire)),
-                            last_l2_micros: AtomicI64::new(
-                                slot.last_l2_micros.load(Ordering::Acquire),
-                            ),
-                            l3_gen: AtomicU64::new(slot.l3_gen.load(Ordering::Acquire)),
-                            epoch: slot.epoch,
-                            fetched_at: slot.fetched_at,
-                            l2_synced: AtomicBool::new(slot.l2_synced.load(Ordering::Acquire)),
-                            high_tier: AtomicBool::new(false),
-                        });
-                        if self.inner.is_exact_tenant_epoch(tenant_id, slot.epoch) {
-                            self.inner.l1.insert(tenant_id, Arc::clone(&demoted));
-                            // Preserve any concurrent L2 SET completion that landed on `slot` just before re-insert.
-                            if slot.l2_synced.load(Ordering::Acquire) {
-                                demoted.l3_gen.fetch_max(
-                                    slot.l3_gen.load(Ordering::Acquire),
-                                    Ordering::AcqRel,
-                                );
-                                demoted.l2_synced.store(true, Ordering::Release);
-                                self.inner.l2_sync_done_notify.notify_one();
+                        {
+                            let _install_guard = self.inner.install_lock.lock();
+                            if self.inner.is_exact_tenant_epoch(tenant_id, slot.epoch) {
+                                // Re-insert the SAME Arc<L1BalanceSlot> under install_lock so Moka
+                                // refreshes TTL to low_ttl via expire_after_update without splitting
+                                // AtomicI64 accounting or resurrecting a concurrently invalidated epoch.
+                                self.inner.l1.insert(tenant_id, Arc::clone(&slot));
                             }
                         }
                         self.inner.demote_urgent_notify.notify_one();
@@ -3102,5 +3088,38 @@ mod tests {
             .get_entry(&cache.inner.redis_key(high_still))
             .expect("high_still l2");
         assert_eq!(micros_to_decimal(high_l2), Decimal::from(989));
+    }
+
+    #[tokio::test]
+    async fn concurrent_demotion_and_invalidation_never_resurrects_stale_slot_or_splits_accounting()
+    {
+        let l2 = ArcMockL2Backend::new();
+        let cache = mock_l2_cache(
+            Arc::clone(&l2),
+            &BalanceCacheConfig::default(),
+            [Duration::from_millis(5); 3],
+            (0, 0),
+        );
+        let tenant = Uuid::now_v7();
+        cache.put_available(tenant, Decimal::from(510));
+        let before_slot = cache.inner.l1.get(&tenant).expect("slot present");
+
+        // Trigger demotion (510 -> 490) and confirm the exact same Arc is retained in L1.
+        assert_eq!(
+            cache.try_reserve_l1(tenant, Decimal::from(21), Decimal::from(20)),
+            L1ReserveOutcome::Allowed {
+                needs_soft_refresh: true
+            }
+        );
+        let after_slot = cache.inner.l1.get(&tenant).expect("slot retained");
+        assert!(
+            Arc::ptr_eq(&before_slot, &after_slot),
+            "demotion must re-insert the same Arc<L1BalanceSlot> instead of cloning"
+        );
+        assert!(!after_slot.high_tier.load(Ordering::Acquire));
+
+        // Concurrent invalidation must keep the slot evicted cleanly.
+        cache.apply_invalidation_payload(&tenant.to_string());
+        assert!(cache.inner.l1.get(&tenant).is_none());
     }
 }

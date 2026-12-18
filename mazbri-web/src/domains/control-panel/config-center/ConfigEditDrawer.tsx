@@ -63,7 +63,7 @@ export function ConfigEditDrawer({
   const [activeTab, setActiveTab] = useState<GatewayTab>("toml");
 
   const [allowedOrigins, setAllowedOrigins] = useState<string[]>([]);
-  const [allowCredentials, setAllowCredentials] = useState(true);
+  const [allowCredentials, setAllowCredentials] = useState(false);
   const [originDraft, setOriginDraft] = useState("");
 
   const [serviceError, setServiceError] = useState<string | undefined>(
@@ -114,16 +114,20 @@ export function ConfigEditDrawer({
       if (config.service_name === "mazbri-gateway") {
         const parsed = parseGatewayCors(config.content);
         setAllowedOrigins(parsed.allowed_origins);
-        setAllowCredentials(parsed.allow_credentials);
+        setAllowCredentials(
+          parsed.allowed_origins.includes("*")
+            ? false
+            : parsed.allow_credentials,
+        );
       } else {
         setAllowedOrigins([]);
-        setAllowCredentials(true);
+        setAllowCredentials(false);
       }
     } else {
       setServiceName("");
       setContent("");
       setAllowedOrigins([]);
-      setAllowCredentials(true);
+      setAllowCredentials(false);
     }
   }, [open, config]);
 
@@ -165,10 +169,11 @@ export function ConfigEditDrawer({
   };
 
   const syncCorsToContent = (nextOrigins: string[], nextCreds: boolean) => {
+    const safeCreds = nextOrigins.includes("*") ? false : nextCreds;
     setAllowedOrigins(nextOrigins);
-    setAllowCredentials(nextCreds);
+    setAllowCredentials(safeCreds);
     if (isGateway) {
-      setContent((prev) => serializeGatewayCors(prev, nextOrigins, nextCreds));
+      setContent((prev) => serializeGatewayCors(prev, nextOrigins, safeCreds));
     }
   };
 
@@ -246,6 +251,7 @@ export function ConfigEditDrawer({
         await updateConfig(config.service_name, {
           content: finalContent,
           updated_by: currentUsername,
+          expected_content_hash: config.content_hash ?? undefined,
         });
       } else {
         await createConfig({
@@ -437,7 +443,8 @@ export function ConfigEditDrawer({
                 key: "allowCredentials",
                 id: "cors-allow-credentials-switch",
                 label: t("configCenter.editDialog.cors.allowCredentials"),
-                checked: allowCredentials,
+                checked: allowedOrigins.includes("*") ? false : allowCredentials,
+                disabled: allowedOrigins.includes("*"),
                 onCheckedChange: (checked) =>
                   syncCorsToContent(allowedOrigins, checked),
               },

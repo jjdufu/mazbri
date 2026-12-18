@@ -99,19 +99,23 @@ export interface UpdateRouteBindingRequest {
   weight?: number | null;
   version_tag?: string | null;
 }
-export async function fetchRouteRules(params?: {
-  page?: number;
-  page_size?: number;
-  q?: string;
-  status?: string;
-  tenant_id?: string;
-  product_id?: string;
-  filters?: string;
-}) {
+export async function fetchRouteRules(
+  params?: {
+    page?: number;
+    page_size?: number;
+    q?: string;
+    status?: string;
+    tenant_id?: string;
+    product_id?: string;
+    filters?: string;
+  },
+  signal?: AbortSignal,
+) {
   return request.get<RouteRuleListResponse>({
     url: `${API_BASE_PATH}/route-rules`,
     params,
     showErrorMessage: false,
+    signal,
   });
 }
 export function createRouteRule(data: CreateRouteRuleRequest) {

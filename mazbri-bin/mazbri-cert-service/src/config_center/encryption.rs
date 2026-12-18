@@ -8,9 +8,13 @@ use rand::random;
 use sha2::Sha256;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tracing::info;
 use zeroize::Zeroizing;
+
+/// 派生密钥短缓存 TTL：避免批量加解密反复查库，同时保持密钥轮换秒级收敛。
+const CONFIG_KEY_CACHE_TTL: Duration = Duration::from_secs(15);
 
 /// 配置中心敏感配置单一密文前缀。
 pub const CONFIG_ENCRYPTION_PREFIX: &str = "enc:cfg:v2:";
@@ -41,10 +45,15 @@ struct KeyMaterial {
     salt: String,
 }
 
+struct CachedKey {
+    key: Zeroizing<[u8; 32]>,
+    material_hash: String,
+    cached_at: Instant,
+}
+
 pub struct ConfigEncryption {
     pool: Arc<PgPool>,
-    cached_key: parking_lot::RwLock<Option<Zeroizing<[u8; 32]>>>,
-    cached_hash: parking_lot::RwLock<Option<String>>,
+    cached: parking_lot::RwLock<Option<CachedKey>>,
 }
 
 impl ConfigEncryption {
@@ -52,37 +61,52 @@ impl ConfigEncryption {
     pub fn new(pool: Arc<PgPool>) -> Self {
         Self {
             pool,
-            cached_key: parking_lot::RwLock::new(None),
-            cached_hash: parking_lot::RwLock::new(None),
+            cached: parking_lot::RwLock::new(None),
         }
     }
 
-    async fn get_encryption_key(&self) -> Result<Zeroizing<[u8; 32]>, EncryptionError> {
+    /// 获取当前派生加密密钥（优先命中短 TTL 原子缓存，过期后查库核对材料摘要）。
+    ///
+    /// # Errors
+    ///
+    /// 密钥材料不可用或 HKDF 派生失败时返回错误。
+    pub async fn current_key(&self) -> Result<Zeroizing<[u8; 32]>, EncryptionError> {
+        {
+            let guard = self.cached.read();
+            if let Some(cached) = guard.as_ref()
+                && cached.cached_at.elapsed() < CONFIG_KEY_CACHE_TTL
+            {
+                return Ok(cached.key.clone());
+            }
+        }
         let material = self.fetch_key_material().await?;
         let current_hash = Self::material_hash(&material);
         {
-            let cached_key = self.cached_key.read();
-            let cached_hash = self.cached_hash.read();
-            if let (Some(cached), Some(cached_hash)) = (&*cached_key, &*cached_hash)
-                && cached_hash == &current_hash
+            let mut guard = self.cached.write();
+            if let Some(cached) = guard.as_mut()
+                && cached.material_hash == current_hash
             {
-                return Ok(cached.clone());
+                cached.cached_at = Instant::now();
+                return Ok(cached.key.clone());
             }
         }
         info!("Deriving dedicated config-center v2 encryption key");
         let key = Self::derive_key(&material)?;
-        *self.cached_key.write() = Some(key.clone());
-        *self.cached_hash.write() = Some(current_hash);
+        *self.cached.write() = Some(CachedKey {
+            key: key.clone(),
+            material_hash: current_hash,
+            cached_at: Instant::now(),
+        });
         Ok(key)
     }
 
-    /// 使用绑定 `service_name` AAD 的 AES-256-GCM 加密配置正文，输出 `enc:cfg:v2:<b64>`。
+    /// 使用已获取的派生密钥加密配置正文（适用于数据库事务内零重入借连）。
     ///
     /// # Errors
     ///
-    /// `service_name` 为空、密钥不可用或 AEAD 密封失败时返回错误。
-    pub async fn encrypt(
-        &self,
+    /// `service_name` 为空、密文前缀非法或 AEAD 密封失败时返回错误。
+    pub fn encrypt_with_key(
+        key: &[u8; 32],
         service_name: &str,
         plaintext: &str,
     ) -> Result<String, EncryptionError> {
@@ -100,8 +124,43 @@ impl ConfigEncryption {
                 "unsupported legacy config ciphertext format; expected enc:cfg:v2:".to_string(),
             ));
         }
-        let key = self.get_encryption_key().await?;
-        Self::seal_with_derived_key(&key, svc, plaintext)
+        Self::seal_with_derived_key(key, svc, plaintext)
+    }
+
+    /// 使用已获取的派生密钥解密配置正文（适用于数据库事务内零重入借连）。
+    ///
+    /// # Errors
+    ///
+    /// 遇到不支持的前缀、跨服务 AAD 失配或密文损坏时返回错误。
+    pub fn decrypt_with_key(
+        key: &[u8; 32],
+        service_name: &str,
+        content: &str,
+    ) -> Result<String, EncryptionError> {
+        if !Self::is_encrypted(content) {
+            return Ok(content.to_string());
+        }
+        let svc = service_name.trim();
+        if svc.is_empty() {
+            return Err(EncryptionError::Decryption(
+                "service_name is required for config AAD verification".to_string(),
+            ));
+        }
+        Self::open_with_derived_key(key, svc, content)
+    }
+
+    /// 使用绑定 `service_name` AAD 的 AES-256-GCM 加密配置正文，输出 `enc:cfg:v2:<b64>`。
+    ///
+    /// # Errors
+    ///
+    /// `service_name` 为空、密钥不可用或 AEAD 密封失败时返回错误。
+    pub async fn encrypt(
+        &self,
+        service_name: &str,
+        plaintext: &str,
+    ) -> Result<String, EncryptionError> {
+        let key = self.current_key().await?;
+        Self::encrypt_with_key(&key, service_name, plaintext)
     }
 
     /// 使用绑定 `service_name` AAD 解密 `enc:cfg:v2:<b64>` 密文；非 `enc:` 前缀原样返回明文。
@@ -117,14 +176,8 @@ impl ConfigEncryption {
         if !Self::is_encrypted(content) {
             return Ok(content.to_string());
         }
-        let svc = service_name.trim();
-        if svc.is_empty() {
-            return Err(EncryptionError::Decryption(
-                "service_name is required for config AAD verification".to_string(),
-            ));
-        }
-        let key = self.get_encryption_key().await?;
-        Self::open_with_derived_key(&key, svc, content)
+        let key = self.current_key().await?;
+        Self::decrypt_with_key(&key, service_name, content)
     }
 
     #[must_use]

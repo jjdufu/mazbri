@@ -143,7 +143,12 @@ export const useAuthStore = create<AuthState>()(
       logOut: async (options?: { skipRemote?: boolean }) => {
         set({ isLoggingOut: true });
         try {
-          const { useMfaStepUpStore } = await import("@/stores/mfa-step-up");
+          const [{ useMfaStepUpStore }, { resetMfaDialogQueue }] =
+            await Promise.all([
+              import("@/stores/mfa-step-up"),
+              import("@/utils/http/mfa-dialog-service"),
+            ]);
+          resetMfaDialogQueue();
           useMfaStepUpStore.getState().reset();
           if (!options?.skipRemote) {
             try {

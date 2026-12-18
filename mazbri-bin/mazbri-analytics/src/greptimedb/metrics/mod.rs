@@ -216,8 +216,9 @@ pub struct RealtimeStatus {
     pub circuit_breaker_open_count: f64,
     /// 计费链路健康（billing 自出指标）；mgmt 对观察者省略。
     pub billing_pipeline: BillingPipelineOverview,
-    /// 证书最短到期天数；mgmt 仅对超管保留。
-    pub cert_min_expiry_days: f64,
+    /// 证书最短到期天数；mgmt 仅对超管保留；采集空窗期无数据时省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cert_min_expiry_days: Option<f64>,
 }
 
 /// Dashboard 概览：`traffic` 跟所选时间窗；`realtime` / `components` 为当前时刻。

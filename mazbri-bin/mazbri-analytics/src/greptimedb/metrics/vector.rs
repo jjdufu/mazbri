@@ -30,13 +30,7 @@ impl GreptimeDBClient {
                 Ok::<_, AnalyticsError>(std::sync::Arc::new(tuple))
             })
             .await
-            .map_err(|e| {
-                if e.to_string().contains("超时") || e.to_string().contains("timed out") {
-                    AnalyticsError::QueryTimeout(e.to_string())
-                } else {
-                    AnalyticsError::GreptimeDB(e.to_string())
-                }
-            })
+            .map_err(|e| AnalyticsError::from_cached(&e))
     }
 
     /// 组件健康列表（应用服务 + 中间件 + 观测组件），异常在前。
@@ -88,13 +82,7 @@ impl GreptimeDBClient {
                 Ok::<_, AnalyticsError>(std::sync::Arc::new(rows))
             })
             .await
-            .map_err(|e| {
-                if e.to_string().contains("超时") || e.to_string().contains("timed out") {
-                    AnalyticsError::QueryTimeout(e.to_string())
-                } else {
-                    AnalyticsError::GreptimeDB(e.to_string())
-                }
-            })?;
+            .map_err(|e| AnalyticsError::from_cached(&e))?;
         Ok((*cached).clone())
     }
 

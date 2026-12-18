@@ -17,7 +17,6 @@ pub enum ServiceHealthState {
 #[derive(Debug, Clone, Default)]
 pub struct CachedServiceHealth {
     pub state: ServiceHealthState,
-    pub healthy: bool,
     pub last_scrape_error: Option<String>,
 }
 #[derive(Clone)]
@@ -91,7 +90,6 @@ impl ServiceHealthCache {
                                     } else {
                                         ServiceHealthState::Unhealthy
                                     },
-                                    healthy,
                                     last_scrape_error: None,
                                 },
                             );
@@ -103,7 +101,6 @@ impl ServiceHealthCache {
                             );
                             let entry = map.entry(name).or_default();
                             entry.state = ServiceHealthState::Unknown;
-                            entry.healthy = false;
                             entry.last_scrape_error = Some(e.to_string());
                         }
                     }

@@ -2,63 +2,15 @@
 //! 对比 7 个历史同整点小时样本计算同比、中位数/MAD 与 3σ，去重写入 `anomaly_events`。
 
 use crate::clickhouse::ClickHouseClient;
+use crate::pg_lock::PgAdvisoryLockSession;
 use chrono::{DateTime, Utc};
-use mazbri_core::sqlx::{self, PgPool, Postgres, pool::PoolConnection};
+use mazbri_core::sqlx::{self, PgPool};
 use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// 异常检测轮次的 PG advisory lock 键（"mzbrano1"，独立于 alerting / slo / security 锁）。
 pub const ANOMALY_LOCK_KEY: i64 = 0x6D7A_6272_616E_6F31;
-
-/// 持有异常检测咨询锁的单条连接；异常提前丢弃时销毁物理连接，避免带锁归还连接池。
-struct AnomalyLockSession {
-    conn: PoolConnection<Postgres>,
-    released: bool,
-}
-
-impl Drop for AnomalyLockSession {
-    fn drop(&mut self) {
-        if !self.released {
-            self.conn.close_on_drop();
-        }
-    }
-}
-
-impl AnomalyLockSession {
-    async fn try_acquire(pool: &PgPool) -> Result<Option<Self>, sqlx::Error> {
-        let mut conn = pool.acquire().await?;
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-            .bind(ANOMALY_LOCK_KEY)
-            .fetch_one(&mut *conn)
-            .await?;
-        if !acquired {
-            drop(conn);
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            conn,
-            released: false,
-        }))
-    }
-
-    async fn release(mut self) {
-        let unlocked: Result<bool, sqlx::Error> =
-            sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-                .bind(ANOMALY_LOCK_KEY)
-                .fetch_one(&mut *self.conn)
-                .await;
-        match unlocked {
-            Ok(true) => self.released = true,
-            Ok(false) => {
-                tracing::warn!(target: "anomaly", "异常检测咨询锁已不在本会话持有，关闭连接");
-            }
-            Err(error) => {
-                tracing::warn!(target: "anomaly", %error, "释放异常检测咨询锁失败，关闭连接");
-            }
-        }
-    }
-}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -199,7 +151,13 @@ struct Runner {
 
 impl Runner {
     async fn tick(&self) {
-        let mut session = match AnomalyLockSession::try_acquire(self.pool.as_ref()).await {
+        let mut session = match PgAdvisoryLockSession::try_acquire(
+            self.pool.as_ref(),
+            ANOMALY_LOCK_KEY,
+            "anomaly",
+        )
+        .await
+        {
             Ok(Some(session)) => session,
             Ok(None) => return,
             Err(e) => {
@@ -213,7 +171,7 @@ impl Runner {
         session.release().await;
     }
 
-    async fn detect(&self, session: &mut AnomalyLockSession) -> anyhow::Result<()> {
+    async fn detect(&self, session: &mut PgAdvisoryLockSession) -> anyhow::Result<()> {
         let rows: Vec<ProductHourRow> =
             match self.clickhouse.execute_query(CLOSED_HOUR_ANOMALY_SQL).await {
                 Ok(r) => r,
@@ -279,7 +237,7 @@ impl Runner {
             .bind(baseline)
             .bind(score)
             .bind(detail)
-            .execute(&mut *session.conn)
+            .execute(session.conn_mut())
             .await?;
         }
         Ok(())

@@ -32,6 +32,10 @@ import { runSerialBatchDelete } from "@/utils/batchDelete";
 import { EMPTY_PLACEHOLDER } from "@/utils/format";
 import { HttpError } from "@/utils/http/error";
 import { isMfaStepUpCancelled } from "@/utils/http/mfa-cancelled";
+import {
+  isRequestCancelled,
+  useAbortableRequest,
+} from "@/utils/http/useAbortableRequest";
 import { ApiStatus } from "@/utils/http/status";
 import { encodeFilters } from "@/utils/list-query/serialize";
 import { isBizRole, isViewerRole } from "@/utils/ops/roles";
@@ -175,13 +179,17 @@ export function ChannelListTab({
     };
   }, [lockedSupplier, role]);
 
+  const listRequest = useAbortableRequest();
+
   const loadData = useCallback(async () => {
     if (lockedSupplier && !lockedSupplier.code) {
+      listRequest.abort();
       setRows([]);
       setTotal(0);
       onTotalChange?.(0);
       return;
     }
+    const { signal, isCurrent } = listRequest.begin();
     setLoading(true);
     try {
       const mergedFilters: ListFilter[] = lockedSupplier
@@ -203,8 +211,9 @@ export function ChannelListTab({
           page,
           page_size: pageSize,
         },
-        { showErrorMessage: true },
+        { showErrorMessage: true, signal },
       );
+      if (!isCurrent()) return;
       const nextTotal = res.pagination?.total ?? 0;
       setRows(res.channels ?? []);
       setTotal(nextTotal);
@@ -213,11 +222,14 @@ export function ChannelListTab({
       }
       setSelectedIds([]);
     } catch (error) {
+      if (!isCurrent() || isRequestCancelled(error) || isMfaStepUpCancelled(error)) {
+        return;
+      }
       logger.error("Failed to fetch channels:", error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [appliedQ, listFilters, lockedSupplier, onTotalChange, page, pageSize]);
+  }, [appliedQ, listFilters, lockedSupplier, onTotalChange, page, pageSize, listRequest]);
 
   useEffect(() => {
     void loadData();

@@ -41,7 +41,6 @@ export function firstLoginChangePassword(
   return request.post<LoginResponse>({
     url: `${AUTH_PATH}/first-login-change-password`,
     params: data,
-    showSuccessMessage: true,
     suppressUnauthorizedToast: true,
     signal,
     headers: tempToken ? { Authorization: `Bearer ${tempToken}` } : undefined,
@@ -55,7 +54,6 @@ export function changePassword(
   return request.put<void>({
     url: `${AUTH_PATH}/change-password`,
     params: data,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -114,14 +112,12 @@ export function enableMfa(
   return request.post<MfaSessionRefresh>({
     url: `${AUTH_PATH}/mfa/enable`,
     data,
-    showSuccessMessage: true,
     signal,
   });
 }
 export function disableMfa(signal?: AbortSignal) {
   return request.post<MfaSessionRefresh>({
     url: `${AUTH_PATH}/mfa/disable`,
-    showSuccessMessage: true,
     signal,
   });
 }
@@ -210,7 +206,6 @@ export function mfaRequiredEnable(
   return request.post<LoginResponse>({
     url: `${AUTH_PATH}/mfa/required-enable`,
     params: data,
-    showSuccessMessage: true,
     suppressUnauthorizedToast: true,
     signal,
   });

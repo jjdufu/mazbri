@@ -1246,15 +1246,6 @@ fn assemble_graph(
     }
 }
 
-fn map_cache_err(e: impl std::fmt::Display) -> AnalyticsError {
-    let msg = e.to_string();
-    if msg.contains("超时") || msg.contains("timed out") {
-        AnalyticsError::QueryTimeout(msg)
-    } else {
-        AnalyticsError::ClickHouse(msg)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // ClickHouseClient methods
 // ---------------------------------------------------------------------------
@@ -1499,7 +1490,7 @@ impl ClickHouseClient {
                 Ok::<_, AnalyticsError>(Arc::new(list))
             })
             .await
-            .map_err(map_cache_err)?;
+            .map_err(|e| AnalyticsError::from_cached(&e))?;
         Ok((*cached).clone())
     }
 
@@ -1527,7 +1518,7 @@ impl ClickHouseClient {
                 )))
             })
             .await
-            .map_err(map_cache_err)?;
+            .map_err(|e| AnalyticsError::from_cached(&e))?;
         Ok((*cached).clone())
     }
 }

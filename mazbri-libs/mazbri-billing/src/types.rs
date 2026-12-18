@@ -1,42 +1,3 @@
-use crate::error::BillingError;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-pub enum AdjustmentDirection {
-    Credit,
-    Debit,
-}
-
-impl AdjustmentDirection {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Credit => "CREDIT",
-            Self::Debit => "DEBIT",
-        }
-    }
-}
-
-impl std::fmt::Display for AdjustmentDirection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl std::str::FromStr for AdjustmentDirection {
-    type Err = BillingError;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_uppercase().as_str() {
-            "CREDIT" => Ok(Self::Credit),
-            "DEBIT" => Ok(Self::Debit),
-            other => Err(BillingError::InvalidConfig(format!(
-                "Invalid adjustment direction '{other}': must be CREDIT or DEBIT"
-            ))),
-        }
-    }
-}
-
 /// Shared worker queue settings for outbox consumers.
 ///
 /// Production semantics:
@@ -103,32 +64,5 @@ impl QueueConfig {
             self.retry_interval_secs = 1;
         }
         self
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::AdjustmentDirection;
-
-    #[test]
-    fn adjustment_direction_parses_strictly() {
-        assert_eq!(
-            "CREDIT".parse::<AdjustmentDirection>().expect("CREDIT"),
-            AdjustmentDirection::Credit
-        );
-        assert_eq!(
-            "credit".parse::<AdjustmentDirection>().expect("credit"),
-            AdjustmentDirection::Credit
-        );
-        assert_eq!(
-            "DEBIT".parse::<AdjustmentDirection>().expect("DEBIT"),
-            AdjustmentDirection::Debit
-        );
-        assert_eq!(
-            "debit".parse::<AdjustmentDirection>().expect("debit"),
-            AdjustmentDirection::Debit
-        );
-        assert!("UNKNOWN".parse::<AdjustmentDirection>().is_err());
-        assert!("".parse::<AdjustmentDirection>().is_err());
     }
 }
