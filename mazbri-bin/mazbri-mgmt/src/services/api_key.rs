@@ -415,9 +415,11 @@ pub async fn update_api_key(params: UpdateApiKeyParams<'_>) -> Result<serde_json
             let delta = TimeDelta::try_days(days)
                 .ok_or_else(|| ApiError::validation("续期天数超出有效范围".to_string()))?;
             let base_time = current_expires_at.filter(|&exp| exp > now).unwrap_or(now);
-            Some(base_time.checked_add_signed(delta).ok_or_else(|| {
-                ApiError::validation("续期后的过期时间超出范围".to_string())
-            })?)
+            Some(
+                base_time
+                    .checked_add_signed(delta)
+                    .ok_or_else(|| ApiError::validation("续期后的过期时间超出范围".to_string()))?,
+            )
         }
         None => None,
     };

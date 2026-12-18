@@ -55,7 +55,10 @@ pub async fn required_setup(params: RequiredSetupParams<'_>) -> axum::response::
         return ApiResponse::err(StatusCode::NOT_FOUND, crate::mfa_messages::USER_NOT_FOUND);
     };
     if state.mfa_enabled {
-        return ApiResponse::err(StatusCode::BAD_REQUEST, crate::mfa_messages::ALREADY_ENABLED);
+        return ApiResponse::err(
+            StatusCode::BAD_REQUEST,
+            crate::mfa_messages::ALREADY_ENABLED,
+        );
     }
     if !state.mfa_required {
         return ApiResponse::err(StatusCode::BAD_REQUEST, crate::mfa_messages::NOT_REQUIRED);

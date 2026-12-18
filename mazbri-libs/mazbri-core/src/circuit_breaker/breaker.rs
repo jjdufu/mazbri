@@ -73,9 +73,16 @@ struct BreakerState {
 }
 
 enum Admission {
-    Closed { generation: u64 },
-    HalfOpen { generation: u64 },
-    Rejected { reason: String, retry_after: Duration },
+    Closed {
+        generation: u64,
+    },
+    HalfOpen {
+        generation: u64,
+    },
+    Rejected {
+        reason: String,
+        retry_after: Duration,
+    },
 }
 
 struct HalfOpenInFlightGuard<'a> {

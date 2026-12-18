@@ -369,8 +369,7 @@ async fn verify_step_up_factor(
             "服务暂不可用",
         ));
     };
-    let Ok((totp_code, backup_code)) =
-        classify_step_up_factor(code, mfa_service.config().digits)
+    let Ok((totp_code, backup_code)) = classify_step_up_factor(code, mfa_service.config().digits)
     else {
         return Err(Box::new(silent_error(
             StatusCode::BAD_REQUEST,

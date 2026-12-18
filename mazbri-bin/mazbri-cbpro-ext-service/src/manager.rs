@@ -583,8 +583,7 @@ mod tests {
             .map(|(_, cell)| cell.lock().pending_hit_delta)
             .sum();
         assert_eq!(
-            restored_pending,
-            remaining as u64,
+            restored_pending, remaining as u64,
             "pending_hit_delta must be restored for every uncommitted chunk"
         );
     }

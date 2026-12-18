@@ -83,8 +83,11 @@ pub(super) fn prepare_setup_artifacts(
             )));
         }
     };
-    let hashed_codes =
-        hash_backup_codes(mfa_service, &backup_codes, crate::mfa_messages::FAILED_SETUP)?;
+    let hashed_codes = hash_backup_codes(
+        mfa_service,
+        &backup_codes,
+        crate::mfa_messages::FAILED_SETUP,
+    )?;
     let qr_code_url =
         mfa_service.generate_qr_code_url_with_issuer(&secret, username, issuer_override);
     Ok(SetupArtifacts {
@@ -541,7 +544,10 @@ pub(crate) async fn write_required_setup(
             )))
         }
         Err(error) => {
-            Err(fail_required_write(consumed, error, redis, crate::mfa_messages::FAILED_STORE).await)
+            Err(
+                fail_required_write(consumed, error, redis, crate::mfa_messages::FAILED_STORE)
+                    .await,
+            )
         }
     }
 }

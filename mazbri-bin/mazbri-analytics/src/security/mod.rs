@@ -263,12 +263,8 @@ struct Runner {
 impl Runner {
     async fn tick(&mut self) {
         let lock_session = if let Some(ref pool) = self.admin_pool {
-            match PgAdvisoryLockSession::try_acquire(
-                pool.as_ref(),
-                SECURITY_LOCK_KEY,
-                "security",
-            )
-            .await
+            match PgAdvisoryLockSession::try_acquire(pool.as_ref(), SECURITY_LOCK_KEY, "security")
+                .await
             {
                 Ok(Some(session)) => Some(session),
                 Ok(None) => {

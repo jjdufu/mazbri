@@ -53,7 +53,11 @@ pub async fn serve(opts: CacheServeOptions) -> Result<()> {
         "Starting tarpc cache server on {} (max connections: {})",
         addr, max_connections
     );
-    let cache = Arc::new(RedisCache::with_client(db, cache_config.clone(), redis.clone()));
+    let cache = Arc::new(RedisCache::with_client(
+        db,
+        cache_config.clone(),
+        redis.clone(),
+    ));
 
     {
         let cache_for_maint = Arc::clone(&cache);

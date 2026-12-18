@@ -29,7 +29,9 @@ impl AnalyticsError {
     #[must_use]
     pub fn from_cached(err: &std::sync::Arc<Self>) -> Self {
         match err.as_ref() {
-            Self::Core(CoreError::Validation(msg)) => Self::Core(CoreError::Validation(msg.clone())),
+            Self::Core(CoreError::Validation(msg)) => {
+                Self::Core(CoreError::Validation(msg.clone()))
+            }
             Self::Core(CoreError::Config(msg)) | Self::Config(msg) => Self::Config(msg.clone()),
             Self::Core(other) => Self::Core(CoreError::Internal(other.to_string())),
             Self::GreptimeDB(msg) => Self::GreptimeDB(msg.clone()),

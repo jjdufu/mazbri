@@ -330,7 +330,11 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         Ok(out)
     }
 
-    async fn eval_one(&self, session: &mut PgAdvisoryLockSession, def: &SloDef) -> Result<(), String> {
+    async fn eval_one(
+        &self,
+        session: &mut PgAdvisoryLockSession,
+        def: &SloDef,
+    ) -> Result<(), String> {
         let base_query = rewrite_window(&def.query, "5m");
         let sample = self.instant_sli(&base_query).await?;
         let sli = sample_sli_value(sample);
@@ -494,7 +498,10 @@ CREATE TABLE IF NOT EXISTS slo_sli_5m (
         Ok(())
     }
 
-    async fn ensure_burn_alerts(session: &mut PgAdvisoryLockSession, def: &SloDef) -> Result<(), String> {
+    async fn ensure_burn_alerts(
+        session: &mut PgAdvisoryLockSession,
+        def: &SloDef,
+    ) -> Result<(), String> {
         let name_page = format!("SLO 快烧 {}", def.name);
         let name_ticket = format!("SLO 慢烧 {}", def.name);
         let slo_label = def.name.replace('\\', "\\\\").replace('"', "\\\"");

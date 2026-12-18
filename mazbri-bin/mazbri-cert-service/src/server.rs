@@ -45,7 +45,11 @@ impl AppState {
         let Some(db_key_version) = crate::license_service::current_key_version(pool).await? else {
             return Ok(None);
         };
-        if self.base_authorization.active_key_version().await.as_deref()
+        if self
+            .base_authorization
+            .active_key_version()
+            .await
+            .as_deref()
             != Some(db_key_version.as_str())
         {
             crate::license_service::restore_v3(&self.base_authorization, pool).await?;
@@ -65,7 +69,11 @@ impl AppState {
         let Some(db_key_version) = crate::license_service::current_key_version(pool).await? else {
             return Ok(None);
         };
-        if self.base_authorization.active_key_version().await.as_deref()
+        if self
+            .base_authorization
+            .active_key_version()
+            .await
+            .as_deref()
             == Some(db_key_version.as_str())
         {
             return Ok(Some(db_key_version));
@@ -77,9 +85,7 @@ impl AppState {
     /// 后台同步许可证运行态与多副本换钥对齐。
     pub async fn sync_authorization_runtime(&self) {
         let pool = self.repo.get_pool();
-        if let Err(error) =
-            crate::license_service::sync_runtime(pool, chrono::Utc::now()).await
-        {
+        if let Err(error) = crate::license_service::sync_runtime(pool, chrono::Utc::now()).await {
             tracing::warn!("Failed to sync commercial license runtime: {}", error);
             return;
         }

@@ -37,8 +37,7 @@ impl CacheConfig {
                 let replace = match best {
                     None => true,
                     Some((best_pat, best_len, _)) => {
-                        pref_len > best_len
-                            || (pref_len == best_len && pattern.as_str() < best_pat)
+                        pref_len > best_len || (pref_len == best_len && pattern.as_str() < best_pat)
                     }
                 };
                 if replace {

@@ -702,7 +702,11 @@ mod tests {
             .expect_err("completed_unsealed must fail closed");
         let resp = same_err.into_response();
         assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        assert!(resp.headers().get(axum::http::header::RETRY_AFTER).is_none());
+        assert!(
+            resp.headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .is_none()
+        );
 
         let diff_err = mgr
             .inspect_parsed_record(

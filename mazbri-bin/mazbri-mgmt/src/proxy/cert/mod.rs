@@ -17,10 +17,10 @@ use reqwest::{
 use serde_json::{Value, json};
 use tracing::{error, info};
 
-mod common;
 mod authorization;
 mod certificates;
 mod client;
+mod common;
 mod routes;
 
 use client::{

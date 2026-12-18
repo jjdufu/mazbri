@@ -189,12 +189,7 @@ impl ChannelRateLimitEngine {
         guard.allow_or_retry_after(1, now)
     }
 
-    fn peek_retry_after_ms(
-        &self,
-        channel_id: &Arc<str>,
-        spec: BucketSpec,
-        now: Instant,
-    ) -> u64 {
+    fn peek_retry_after_ms(&self, channel_id: &Arc<str>, spec: BucketSpec, now: Instant) -> u64 {
         let cell = self.load_or_create_bucket(channel_id, &spec, now);
         let mut guard = cell.lock();
         guard.refresh_if_needed(&spec, now);

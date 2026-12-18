@@ -1169,8 +1169,7 @@ mod tests {
                 &decoded,
             )
             .expect("wrap");
-            let unwrapped =
-                unwrap_root_material("passphrase-1234", &wrapped.0).expect("unwrap");
+            let unwrapped = unwrap_root_material("passphrase-1234", &wrapped.0).expect("unwrap");
             assert_eq!(unwrapped.as_slice(), raw.as_slice());
         }
     }

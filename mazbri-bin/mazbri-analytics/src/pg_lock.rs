@@ -77,10 +77,7 @@ impl PgAdvisoryLockSession {
         match unlocked {
             Ok(true) => self.released = true,
             Ok(false) => {
-                tracing::warn!(
-                    lock = self.label,
-                    "PG 咨询锁已不在本会话持有，关闭连接"
-                );
+                tracing::warn!(lock = self.label, "PG 咨询锁已不在本会话持有，关闭连接");
             }
             Err(error) => {
                 tracing::warn!(

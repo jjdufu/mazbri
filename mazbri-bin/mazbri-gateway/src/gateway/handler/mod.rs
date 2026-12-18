@@ -375,7 +375,8 @@ fn build_snapshot_capture_spec(
     let live_upstream = sub.fetched.served_by.is_live_upstream();
     let snapshot_ttl_secs = if policy.base_ttl_secs > 0 {
         policy.base_ttl_secs
-    } else if policy.mode.trim() == "fallback_only" || sub.args.tenant_product_detail.cb_pro_fallback
+    } else if policy.mode.trim() == "fallback_only"
+        || sub.args.tenant_product_detail.cb_pro_fallback
     {
         CBPRO_FALLBACK_TTL_SECS
     } else {

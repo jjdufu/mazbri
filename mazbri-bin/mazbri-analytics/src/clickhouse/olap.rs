@@ -1088,9 +1088,12 @@ impl OlapQuery {
             ),
             Self::LatencyBreakdown(p) => latency_breakdown_sql(p, &mut binds),
             Self::LatencyHeatmap(p) => latency_heatmap_sql(p, &mut binds),
-            Self::StatusHeatmap(p) => {
-                trend_sql(p, &mut binds, "status_class, countMerge(c) AS count", now_unix)
-            }
+            Self::StatusHeatmap(p) => trend_sql(
+                p,
+                &mut binds,
+                "status_class, countMerge(c) AS count",
+                now_unix,
+            ),
             Self::BytesTrend(p) => trend_sql(
                 p,
                 &mut binds,
@@ -1566,11 +1569,7 @@ fn quota_top_sql(p: &QuotaTopParams, binds: &mut Vec<String>) -> String {
     )
 }
 
-fn tenant_overview_sql(
-    p: &TenantScopedParams,
-    binds: &mut Vec<String>,
-    now_unix: i64,
-) -> String {
+fn tenant_overview_sql(p: &TenantScopedParams, binds: &mut Vec<String>, now_unix: i64) -> String {
     let w = QueryWindow {
         start: p.start,
         end: p.end,
@@ -1589,11 +1588,7 @@ fn tenant_overview_sql(
     )
 }
 
-fn tenant_errors_sql(
-    p: &TenantScopedParams,
-    binds: &mut Vec<String>,
-    now_unix: i64,
-) -> String {
+fn tenant_errors_sql(p: &TenantScopedParams, binds: &mut Vec<String>, now_unix: i64) -> String {
     let w = QueryWindow {
         start: p.start,
         end: p.end,
@@ -2250,32 +2245,99 @@ mod tests {
 
     #[test]
     fn all_23_olap_templates_bind_counts_match_sql_placeholders() {
-        let multi_filters = r#""tenant_code":"acme","product_id":"p1","channel_code":"ch1","supplier_code":"sup1""#;
+        let multi_filters =
+            r#""tenant_code":"acme","product_id":"p1","channel_code":"ch1","supplier_code":"sup1""#;
         let samples = vec![
-            format!(r#"{{"template":"top_by_dim","params":{{"dim":"product_id","metric":"count",{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"latency_quantiles","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"latency_breakdown","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"latency_heatmap","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"status_heatmap","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"bytes_trend","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"slow_requests","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"slow_requests","params":{{{},"min_duration_us":250000,{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"error_matrix","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"error_attribution","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"response_flags","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"new_error_codes","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"call_histogram","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"cost_trend","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"supplier_sla","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"billing_funnel_ch","params":{{{},{multi_filters}}}}}"#, win(H1)),
+            format!(
+                r#"{{"template":"top_by_dim","params":{{"dim":"product_id","metric":"count",{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"latency_quantiles","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"latency_breakdown","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"latency_heatmap","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"status_heatmap","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"bytes_trend","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"slow_requests","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"slow_requests","params":{{{},"min_duration_us":250000,{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"error_matrix","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"error_attribution","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"response_flags","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"new_error_codes","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"call_histogram","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"cost_trend","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"supplier_sla","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"billing_funnel_ch","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
             format!(r#"{{"template":"exemplar_traces","params":{{"ts":{END},{multi_filters}}}}}"#),
             format!(r#"{{"template":"quota_top","params":{{{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"tenant_overview","params":{{"tenant_code":"acme",{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"tenant_errors","params":{{"tenant_code":"acme",{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"response_cache_hit","params":{{{},{multi_filters}}}}}"#, win(H1)),
-            format!(r#"{{"template":"security_top","params":{{"dim":"ip",{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"security_events","params":{{"event_type":"key_spike",{}}}}}"#, win(H1)),
-            format!(r#"{{"template":"product_rank","params":{{"metric":"req_count",{}}}}}"#, win(H1)),
+            format!(
+                r#"{{"template":"tenant_overview","params":{{"tenant_code":"acme",{}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"tenant_errors","params":{{"tenant_code":"acme",{}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"response_cache_hit","params":{{{},{multi_filters}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"security_top","params":{{"dim":"ip",{}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"security_events","params":{{"event_type":"key_spike",{}}}}}"#,
+                win(H1)
+            ),
+            format!(
+                r#"{{"template":"product_rank","params":{{"metric":"req_count",{}}}}}"#,
+                win(H1)
+            ),
         ];
         assert_eq!(samples.len(), 24);
         for raw in samples {
@@ -2310,7 +2372,8 @@ mod tests {
         let sql = trend.sql_at(now, 7);
         assert!(sql.text.contains("FROM req_agg_1h"), "{}", sql.text);
         assert!(
-            sql.text.contains("toStartOfInterval(ts_1h, INTERVAL 3600 SECOND)"),
+            sql.text
+                .contains("toStartOfInterval(ts_1h, INTERVAL 3600 SECOND)"),
             "{}",
             sql.text
         );
