@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.5](https://github.com/jjdufu/mazbri/compare/v0.8.4...v0.8.5) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ops:** 收敛流量页时间窗与跨保留期切 Tab，并对齐概览页 security_top 多日窗口 ([#140](https://github.com/jjdufu/mazbri/issues/140)) ([af4c7f7](https://github.com/jjdufu/mazbri/commit/af4c7f7000ac043572b08ffdf0afdf57edc1c417))
+
 ## [0.8.4](https://github.com/jjdufu/mazbri/compare/v0.8.3...v0.8.4) (2026-12-18)
 
 
