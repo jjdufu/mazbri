@@ -70,7 +70,7 @@ import { resolveCallChannel } from "@/utils/ops/call-channel";
 import { timestampFiltersToUnix } from "@/utils/ops/call-filters";
 import { CALLS_FILTER_KEYS } from "@/utils/ops/calls-link";
 import {
-  resolveRange,
+  resolveRetentionRange,
   sameRange,
   type TimeRangeValue,
 } from "@/utils/ops/time-range";
@@ -95,6 +95,7 @@ import { buildPayloadVaultLookupRequest } from "./payload-vault-helpers";
 
 const NUMERIC_QUERY_KEYS = new Set(["status_code", "duration_us_gte"]);
 const TIME_ZONE = "Asia/Shanghai";
+const CALL_LOG_RETENTION_DAYS = 7;
 
 const DETAIL_COPYABLE_KEYS = new Set([
   "request_id",
@@ -340,7 +341,8 @@ export function CallMonitorPanel({
       reqFilters: readonly ListFilter[],
       rangeOverride?: TimeRangeValue,
     ): CallMonitorQuery => {
-      const effectiveRange = rangeOverride ?? timeRange;
+      const effectiveRange =
+        rangeOverride ?? resolveRetentionRange(timeRange, CALL_LOG_RETENTION_DAYS);
       const mapped = timestampFiltersToUnix([...reqFilters]);
       const selectiveSerial =
         parseRequestIdLookup(reqQ) ?? requestIdFromFilters([...reqFilters]);
@@ -399,7 +401,8 @@ export function CallMonitorPanel({
       reqFilters: readonly ListFilter[],
       rangeOverride?: TimeRangeValue,
     ): CallHistogramQuery => {
-      const effectiveRange = rangeOverride ?? timeRange;
+      const effectiveRange =
+        rangeOverride ?? resolveRetentionRange(timeRange, CALL_LOG_RETENTION_DAYS);
       const mapped = timestampFiltersToUnix([...reqFilters]);
       const params = buildListQueryParams({
         q: reqQ,
@@ -425,7 +428,9 @@ export function CallMonitorPanel({
       opts?: { silent?: boolean; rangeOverride?: TimeRangeValue },
     ) => {
       const silent = Boolean(opts?.silent);
-      const rangeOverride = opts?.rangeOverride;
+      const queryRange =
+        opts?.rangeOverride ??
+        resolveRetentionRange(timeRange, CALL_LOG_RETENTION_DAYS);
       const logHandle = logReq.begin();
       const histHandle = histReq.begin();
 
@@ -436,7 +441,7 @@ export function CallMonitorPanel({
 
       const histPromise = fetchCallHistogram(
         mode,
-        buildHistogramQuery(reqQ, reqFilters, rangeOverride),
+        buildHistogramQuery(reqQ, reqFilters, queryRange),
         histHandle.signal,
       )
         .then((res) => {
@@ -458,7 +463,7 @@ export function CallMonitorPanel({
         });
 
       const logsPromise = fetchLogs(
-        buildQuery(reqPage, reqPageSize, reqQ, reqFilters, rangeOverride),
+        buildQuery(reqPage, reqPageSize, reqQ, reqFilters, queryRange),
         logHandle.signal,
       )
         .then(async (response) => {
@@ -477,7 +482,7 @@ export function CallMonitorPanel({
           if (rows.length === 0 && respTotal > 0 && safePage !== reqPage) {
             setPage(safePage);
             const retry = await fetchLogs(
-              buildQuery(safePage, reqPageSize, reqQ, reqFilters, rangeOverride),
+              buildQuery(safePage, reqPageSize, reqQ, reqFilters, queryRange),
               logHandle.signal,
             );
             if (!logHandle.isCurrent()) return;
@@ -528,7 +533,16 @@ export function CallMonitorPanel({
 
       await Promise.all([histPromise, logsPromise]);
     },
-    [mode, buildHistogramQuery, buildQuery, fetchLogs, initialSeedFilters, logReq, histReq],
+    [
+      mode,
+      timeRange,
+      buildHistogramQuery,
+      buildQuery,
+      fetchLogs,
+      initialSeedFilters,
+      logReq,
+      histReq,
+    ],
   );
 
   useEffect(() => {
@@ -540,7 +554,7 @@ export function CallMonitorPanel({
     setPage(1);
     setExpandedKeys(new Set());
     void loadAll(1, pageSize, q, validFilters);
-  }, [mode, listCatalog, timeRange.start, timeRange.end, reloadTick]);
+  }, [mode, listCatalog, timeRange.preset, timeRange.start, timeRange.end, reloadTick]);
 
   useEffect(() => {
     if (silentTick === lastSilentTickRef.current) return;
@@ -556,7 +570,7 @@ export function CallMonitorPanel({
     ) {
       return;
     }
-    const freshRange = resolveRange(timeRange);
+    const freshRange = resolveRetentionRange(timeRange, CALL_LOG_RETENTION_DAYS);
     void loadAll(1, pageSize, q, filters, {
       silent: true,
       rangeOverride: freshRange,
@@ -747,7 +761,7 @@ export function CallMonitorPanel({
     const prev = previousRange;
     setPreviousRange(null);
     lastBrushRef.current = null;
-    onTimeRangeChange(prev);
+    onTimeRangeChange(resolveRetentionRange(prev, CALL_LOG_RETENTION_DAYS));
   };
 
   const buildHistogramOption = useCallback(

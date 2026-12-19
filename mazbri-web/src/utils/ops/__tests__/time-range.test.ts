@@ -7,7 +7,9 @@ import {
   formatAxisTime,
   formatClockHm,
   resolveRange,
+  resolveRetentionRange,
   retentionMinDateYmd,
+  shouldSyncTimeRangeUrl,
   PRESET_SECONDS,
   rangeFromQuery,
   sameRange,
@@ -114,6 +116,76 @@ test("clampTimeRangeToRetention keeps valid presets and clamps expired ranges", 
     start: now - PRESET_SECONDS["7d"],
     end: now,
   });
+});
+
+test("clampTimeRangeToRetention rolls forward stale valid presets and clamps over-span custom ranges", () => {
+  const now = 2_000_000_000;
+  const stale7d = {
+    preset: "7d" as const,
+    start: now - PRESET_SECONDS["7d"] - 180,
+    end: now - 180,
+  };
+  const expected7d = {
+    preset: "7d" as const,
+    start: now - PRESET_SECONDS["7d"],
+    end: now,
+  };
+  assert.deepEqual(clampTimeRangeToRetention(stale7d, 7, now), expected7d);
+  assert.deepEqual(resolveRetentionRange(stale7d, 7, now), expected7d);
+
+  const stale15m = {
+    preset: "15m" as const,
+    start: now - 900 - 300,
+    end: now - 300,
+  };
+  assert.deepEqual(resolveRetentionRange(stale15m, 7, now), {
+    preset: "15m",
+    start: now - 900,
+    end: now,
+  });
+
+  const overSpanCustom = clampTimeRangeToRetention(
+    { preset: "custom", start: now - 2 * 86400, end: now + 2 * 86400 },
+    3,
+    now,
+  );
+  assert.deepEqual(overSpanCustom, {
+    preset: "custom",
+    start: now - 86400,
+    end: now + 2 * 86400,
+  });
+  assert.equal(overSpanCustom.end - overSpanCustom.start, 3 * 86400);
+});
+
+test("shouldSyncTimeRangeUrl is fixed-point idempotent across seconds including narrow boundary windows", () => {
+  const now = 2_000_000_000;
+  const range7d = { preset: "7d" as const, start: now - PRESET_SECONDS["7d"], end: now };
+  assert.equal(shouldSyncTimeRangeUrl(range7d, 3, now), true);
+
+  const clamped3d = clampTimeRangeToRetention(range7d, 3, now);
+  assert.equal(shouldSyncTimeRangeUrl(clamped3d, 3, now), false);
+  assert.equal(shouldSyncTimeRangeUrl(clamped3d, 3, now + 1), false);
+  assert.equal(shouldSyncTimeRangeUrl(clamped3d, 3, now + 300), false);
+
+  const partialCustom = clampTimeRangeToRetention(
+    { preset: "custom", start: now - 10 * 86400, end: now - 86400 },
+    3,
+    now,
+  );
+  assert.equal(shouldSyncTimeRangeUrl(partialCustom, 3, now), false);
+  assert.equal(shouldSyncTimeRangeUrl(partialCustom, 3, now + 1), false);
+  assert.equal(shouldSyncTimeRangeUrl(partialCustom, 3, now + 30), false);
+  assert.equal(shouldSyncTimeRangeUrl(partialCustom, 3, now + 31), true);
+
+  const nearExpiryNarrowCustom = clampTimeRangeToRetention(
+    { preset: "custom", start: now - 5 * 86400, end: now - 3 * 86400 + 1 },
+    3,
+    now,
+  );
+  assert.equal(shouldSyncTimeRangeUrl(nearExpiryNarrowCustom, 3, now), false);
+  assert.equal(shouldSyncTimeRangeUrl(nearExpiryNarrowCustom, 3, now + 1), false);
+  assert.equal(shouldSyncTimeRangeUrl(nearExpiryNarrowCustom, 3, now + 30), false);
+  assert.equal(shouldSyncTimeRangeUrl(nearExpiryNarrowCustom, 3, now + 31), true);
 });
 
 test("retentionMinDateYmd returns Asia/Shanghai YYYY-MM-DD minus retention days", () => {

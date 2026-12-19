@@ -1013,7 +1013,10 @@ impl OlapQuery {
                 reject_over_day(p.start, p.end, "quota_top")?;
                 reject_before_detail_retention(p.start, now_unix, retention_days, "quota_top")
             }
-            Self::SecurityTop(p) => reject_over_day(p.start, p.end, "security_top"),
+            Self::SecurityTop(p) => {
+                window_from_params(p.start, p.end)?;
+                Ok(())
+            }
             Self::SecurityEvents(p) => {
                 reject_over_day(p.start, p.end, "security_events")?;
                 if let Some(ref et) = p.event_type {
@@ -2054,6 +2057,46 @@ mod tests {
         assert!(q.validate().is_ok());
         assert!(q.sql().text.contains("security_agg_1h"));
         assert!(q.sql().text.contains("AS dim_value"));
+    }
+
+    #[test]
+    fn security_top_supports_multi_day_windows_up_to_31d()
+    -> std::result::Result<(), serde_json::Error> {
+        let d7 = 7 * 86_400;
+        let q7 = parse(&format!(
+            r#"{{"template":"security_top","params":{{{},"dim":"ip","limit":5}}}}"#,
+            win(d7)
+        ))?;
+        assert!(q7.validate().is_ok());
+        let sql7 = q7.sql();
+        assert!(sql7.text.contains("FROM security_agg_1h"));
+        assert_eq!(sql7.binds, vec![(END - d7).to_string(), END.to_string()]);
+
+        let q30 = parse(&format!(
+            r#"{{"template":"security_top","params":{{{},"dim":"key","limit":5}}}}"#,
+            win(D30)
+        ))?;
+        assert!(q30.validate().is_ok());
+        assert!(q30.sql().text.contains("key_id AS dim_value"));
+
+        let over_31d = parse(&format!(
+            r#"{{"template":"security_top","params":{{{},"dim":"ip","limit":5}}}}"#,
+            win(32 * 86_400)
+        ))?;
+        assert!(
+            over_31d.validate().is_err(),
+            "security_top 超出 31d OLAP 上限须拒绝"
+        );
+
+        let under_60s = parse(&format!(
+            r#"{{"template":"security_top","params":{{{},"dim":"ip","limit":5}}}}"#,
+            win(30)
+        ))?;
+        assert!(
+            under_60s.validate().is_err(),
+            "security_top 小于 60s OLAP 下限须拒绝"
+        );
+        Ok(())
     }
 
     #[test]

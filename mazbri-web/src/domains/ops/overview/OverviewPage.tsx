@@ -48,7 +48,7 @@ import {
   resolveOverviewDrill,
   type OverviewDrillId,
 } from "@/utils/ops/overview-drill";
-import { resolveRange } from "@/utils/ops/time-range";
+import { resolveRange, resolveRetentionRange } from "@/utils/ops/time-range";
 import { useOpsAutoRefresh } from "@/utils/ops/useSilentPoll";
 import { showErrorToast, showInfoToast } from "@/utils/ui/message-guard";
 import { OpsTimeBar } from "../shared/OpsTimeBar";
@@ -207,7 +207,7 @@ export function OverviewPage() {
   const [p99Series, setP99Series] = useState<MetricSeries | null>(null);
   const [alertSummary, setAlertSummary] = useState<AlertSummary | null>(null);
 
-  const resolvedRange = useMemo(() => resolveRange(timeRange), [timeRange]);
+  const resolvedRange = useMemo(() => resolveRange(timeRange), [timeRange, reloadTick]);
   const chartWindow = useMemo(
     () => ({ start: resolvedRange.start, end: resolvedRange.end }),
     [resolvedRange.start, resolvedRange.end],
@@ -369,10 +369,19 @@ export function OverviewPage() {
     const target = resolveOverviewDrill(id, drillRole);
     if (!target) return;
     const query: Record<string, string> = { ...target.query };
-    if (WINDOWED_DRILLS.has(id) && chartWindow) {
-      query.tr_preset = timeRange.preset;
-      query.tr_start = String(chartWindow.start);
-      query.tr_end = String(chartWindow.end);
+    if (WINDOWED_DRILLS.has(id)) {
+      if (target.path === TRAFFIC_PATH) {
+        const drillWin = resolveRetentionRange(timeRange, 7);
+        query.tr_preset = drillWin.preset;
+        query.tr_start = String(drillWin.start);
+        query.tr_end = String(drillWin.end);
+      } else {
+        const drillWin =
+          timeRange.preset === "custom" ? liveChartWindow : resolveRange(timeRange);
+        query.tr_preset = timeRange.preset;
+        query.tr_start = String(drillWin.start);
+        query.tr_end = String(drillWin.end);
+      }
     }
     if (target.path === TRAFFIC_PATH && !query.tab) {
       query.tab = "customer";
@@ -381,13 +390,12 @@ export function OverviewPage() {
   };
 
   const openCallsWindow = () => {
-    const target = chartWindow
-      ? buildCallsRoute({
-          tab: "customer",
-          start: chartWindow.start,
-          end: chartWindow.end,
-        })
-      : buildCallsRoute({ tab: "customer" });
+    const drillWin = resolveRetentionRange(timeRange, 7);
+    const target = buildCallsRoute({
+      tab: "customer",
+      start: drillWin.start,
+      end: drillWin.end,
+    });
     void navigate(toLocationHref(target));
   };
 
@@ -835,6 +843,7 @@ export function OverviewPage() {
             <SecurityGovSummary
               start={chartWindow.start}
               end={chartWindow.end}
+              timeRange={timeRange}
               reloadTick={reloadTick}
             />
           </section>

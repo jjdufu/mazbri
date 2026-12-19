@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
 import { createPayloadExportTicket } from "@/api/call-monitor";
 import { PageHeaderActions, PageHeaderTabs } from "@/components/layout";
 import { Tabs, type TabOption } from "@/components/ui";
@@ -9,7 +10,13 @@ import {
   getMergedRouteTabs,
   type MergedTabId,
 } from "@/utils/ops/merged-route-tabs";
-import { clampTimeRangeToRetention, sameRange } from "@/utils/ops/time-range";
+import {
+  clampTimeRangeToRetention,
+  rangeFromQuery,
+  resolveRetentionRange,
+  sameRange,
+  shouldSyncTimeRangeUrl,
+} from "@/utils/ops/time-range";
 import { useOpsAutoRefresh } from "@/utils/ops/useSilentPoll";
 import { showErrorToast } from "@/utils/ui/message-guard";
 import { OpsTimeBar } from "../shared/OpsTimeBar";
@@ -37,6 +44,12 @@ const LABEL_MAP: Record<TrafficTabId, string> = {
 
 export function TrafficPage() {
   const { t } = useT();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
+  const setSearchParamsRef = useRef(setSearchParams);
+  setSearchParamsRef.current = setSearchParams;
+
   const { timeRange, setTimeRange } = useOpsTimeRangeUrl();
   const [reloadTick, setReloadTick] = useState(0);
   const [stepUpModalOpen, setStepUpModalOpen] = useState(false);
@@ -132,22 +145,69 @@ export function TrafficPage() {
     [t],
   );
 
-  const { visibleTabs, activeTab, setActiveTab } = useOpsTabUrl<TrafficTabId>(
+  const { visibleTabs, activeTab } = useOpsTabUrl<TrafficTabId>(
     tabDefs,
     MERGED_DEFAULT_TAB.traffic,
   );
 
-  const maxRetentionDays = activeTab === "traces" ? 3 : 7;
-  const effectiveTimeRange = useMemo(
-    () => clampTimeRangeToRetention(timeRange, maxRetentionDays),
-    [timeRange, maxRetentionDays],
+  const handleTabChange = useCallback(
+    (nextTab: TrafficTabId) => {
+      const nextMaxDays = nextTab === "traces" ? 3 : 7;
+      const current = searchParamsRef.current;
+      const next = new URLSearchParams(current);
+      next.set("tab", nextTab);
+      const prevQueryRange = rangeFromQuery({
+        tr_preset: current.get("tr_preset"),
+        tr_start: current.get("tr_start"),
+        tr_end: current.get("tr_end"),
+      });
+      const baseRange = prevQueryRange ?? timeRange;
+      const nextRange = resolveRetentionRange(baseRange, nextMaxDays);
+      if (
+        prevQueryRange !== null ||
+        shouldSyncTimeRangeUrl(baseRange, nextMaxDays)
+      ) {
+        next.set("tr_preset", nextRange.preset);
+        next.set("tr_start", String(Math.floor(nextRange.start)));
+        next.set("tr_end", String(Math.floor(nextRange.end)));
+      }
+      if (next.toString() === current.toString()) {
+        return;
+      }
+      setSearchParamsRef.current(next, { replace: true });
+    },
+    [timeRange],
   );
 
+  const maxRetentionDays = activeTab === "traces" ? 3 : 7;
+  const { needsUrlClamp, effectiveTimeRange } = useMemo(() => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const clampNeeded = shouldSyncTimeRangeUrl(
+      timeRange,
+      maxRetentionDays,
+      nowSec,
+    );
+    return {
+      needsUrlClamp: clampNeeded,
+      effectiveTimeRange: clampNeeded
+        ? clampTimeRangeToRetention(timeRange, maxRetentionDays, nowSec)
+        : timeRange,
+    };
+  }, [timeRange, maxRetentionDays]);
+
   useEffect(() => {
-    if (!sameRange(effectiveTimeRange, timeRange)) {
-      setTimeRange(effectiveTimeRange);
+    if (!needsUrlClamp || sameRange(effectiveTimeRange, timeRange)) return;
+    const current = searchParamsRef.current;
+    const next = new URLSearchParams(current);
+    if (current.get("tab") && current.get("tab") !== activeTab) {
+      next.set("tab", activeTab);
     }
-  }, [effectiveTimeRange, timeRange, setTimeRange]);
+    next.set("tr_preset", effectiveTimeRange.preset);
+    next.set("tr_start", String(Math.floor(effectiveTimeRange.start)));
+    next.set("tr_end", String(Math.floor(effectiveTimeRange.end)));
+    if (next.toString() === current.toString()) return;
+    setSearchParamsRef.current(next, { replace: true });
+  }, [needsUrlClamp, effectiveTimeRange, timeRange, activeTab]);
 
   const {
     autoRefresh,
@@ -161,6 +221,7 @@ export function TrafficPage() {
       visibleTabs.map((item) => ({
         key: item.id,
         label: item.label ?? item.id,
+        testId: `traffic-tab-${item.id}`,
       })),
     [visibleTabs],
   );
@@ -173,7 +234,7 @@ export function TrafficPage() {
             variant="inline"
             items={tabOptions}
             value={activeTab}
-            onChange={setActiveTab}
+            onChange={handleTabChange}
           />
         </PageHeaderTabs>
       )}
