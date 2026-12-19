@@ -48,7 +48,7 @@ import {
   resolveOverviewDrill,
   type OverviewDrillId,
 } from "@/utils/ops/overview-drill";
-import { resolveRange } from "@/utils/ops/time-range";
+import { resolveRange, resolveRetentionRange } from "@/utils/ops/time-range";
 import { useOpsAutoRefresh } from "@/utils/ops/useSilentPoll";
 import { showErrorToast, showInfoToast } from "@/utils/ui/message-guard";
 import { OpsTimeBar } from "../shared/OpsTimeBar";
@@ -370,11 +370,18 @@ export function OverviewPage() {
     if (!target) return;
     const query: Record<string, string> = { ...target.query };
     if (WINDOWED_DRILLS.has(id)) {
-      const drillWin =
-        timeRange.preset === "custom" ? liveChartWindow : resolveRange(timeRange);
-      query.tr_preset = timeRange.preset;
-      query.tr_start = String(drillWin.start);
-      query.tr_end = String(drillWin.end);
+      if (target.path === TRAFFIC_PATH) {
+        const drillWin = resolveRetentionRange(timeRange, 7);
+        query.tr_preset = drillWin.preset;
+        query.tr_start = String(drillWin.start);
+        query.tr_end = String(drillWin.end);
+      } else {
+        const drillWin =
+          timeRange.preset === "custom" ? liveChartWindow : resolveRange(timeRange);
+        query.tr_preset = timeRange.preset;
+        query.tr_start = String(drillWin.start);
+        query.tr_end = String(drillWin.end);
+      }
     }
     if (target.path === TRAFFIC_PATH && !query.tab) {
       query.tab = "customer";
@@ -383,8 +390,7 @@ export function OverviewPage() {
   };
 
   const openCallsWindow = () => {
-    const drillWin =
-      timeRange.preset === "custom" ? liveChartWindow : resolveRange(timeRange);
+    const drillWin = resolveRetentionRange(timeRange, 7);
     const target = buildCallsRoute({
       tab: "customer",
       start: drillWin.start,
@@ -837,6 +843,7 @@ export function OverviewPage() {
             <SecurityGovSummary
               start={chartWindow.start}
               end={chartWindow.end}
+              timeRange={timeRange}
               reloadTick={reloadTick}
             />
           </section>

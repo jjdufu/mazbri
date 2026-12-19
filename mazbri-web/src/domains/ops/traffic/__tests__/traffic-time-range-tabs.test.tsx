@@ -3,6 +3,7 @@ import { afterEach, beforeEach, test } from "node:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { SecurityGovSummary } from "@/domains/ops/overview/SecurityGovSummary";
 import { TrafficPage } from "@/domains/ops/traffic/TrafficPage";
 import { useAuthStore } from "@/stores/auth";
 import { useLockScreenStore } from "@/stores/lockscreen";
@@ -15,6 +16,11 @@ interface RecordedGet {
   params: Record<string, unknown> | undefined;
 }
 
+interface RecordedPost {
+  url: string;
+  data: unknown;
+}
+
 class StubIntersectionObserver {
   observe(): void {}
   unobserve(): void {}
@@ -25,6 +31,7 @@ class StubIntersectionObserver {
 }
 
 const originalGet = httpClient.get.bind(httpClient);
+const originalPost = httpClient.post.bind(httpClient);
 const originalDateNow = Date.now;
 const originalIntersectionObserver = globalThis.IntersectionObserver;
 
@@ -33,7 +40,9 @@ let savedAutoRefresh: string | null = null;
 let mountEl: HTMLDivElement | null = null;
 let root: Root | null = null;
 let recordedGets: RecordedGet[] = [];
+let recordedPosts: RecordedPost[] = [];
 let locationHistory: string[] = [];
+let pathnameHistory: string[] = [];
 
 async function flushAll(): Promise<void> {
   for (let i = 0; i < 6; i += 1) {
@@ -51,6 +60,9 @@ function LocationProbe() {
   const location = useLocation();
   if (locationHistory[locationHistory.length - 1] !== location.search) {
     locationHistory.push(location.search);
+  }
+  if (pathnameHistory[pathnameHistory.length - 1] !== location.pathname) {
+    pathnameHistory.push(location.pathname);
   }
   return null;
 }
@@ -144,6 +156,35 @@ function installDefaultHttpStub(
 
     throw new Error(`Unexpected GET ${url}`);
   }) as typeof httpClient.get;
+
+  httpClient.post = (async <T,>(config: {
+    url?: string;
+    data?: unknown;
+    params?: unknown;
+  }): Promise<T> => {
+    const url = String(config.url ?? "");
+    const payload = config.data ?? config.params;
+    recordedPosts.push({ url, data: payload });
+
+    if (url.endsWith("/stats/olap/query")) {
+      const body = (payload ?? {}) as {
+        template?: string;
+        params?: { dim?: string };
+      };
+      if (body.template === "security_top") {
+        if (body.params?.dim === "ip") {
+          return {
+            rows: [{ dim_value: "198.51.100.8", fail_count: 17, req_count: 20 }],
+          } as T;
+        }
+        return {
+          rows: [{ dim_value: "ak_demo_1", fail_count: 9, req_count: 12 }],
+        } as T;
+      }
+    }
+
+    throw new Error(`Unexpected POST ${url}`);
+  }) as typeof httpClient.post;
 }
 
 function lastSearchParams(): URLSearchParams {
@@ -162,7 +203,9 @@ beforeEach(() => {
   currentNowSec = 2_000_000_000;
   Date.now = () => currentNowSec * 1000;
   recordedGets = [];
+  recordedPosts = [];
   locationHistory = [];
+  pathnameHistory = [];
   useAuthStore.setState({
     isLogin: true,
     isLoggingOut: false,
@@ -190,6 +233,7 @@ afterEach(async () => {
     value: originalIntersectionObserver,
   });
   httpClient.get = originalGet;
+  httpClient.post = originalPost;
   if (savedAutoRefresh === null) {
     window.localStorage.removeItem(AUTO_REFRESH_STORAGE_KEY);
   } else {
@@ -415,5 +459,108 @@ test("scenario 4: R_VIEWER deep-linking to traces with 30d merges tab fallback a
     mountEl?.querySelector('[data-testid="traffic-tab-traces"]'),
     null,
     "R_VIEWER must not see traces tab",
+  );
+});
+
+test("scenario 5: dashboard SecurityGovSummary queries 30d security_top and drills down into 7d /ops/traffic after idle", async () => {
+  const T0 = currentNowSec;
+  const start30d = T0 - PRESET_SECONDS["30d"];
+  const range30d = { preset: "30d" as const, start: start30d, end: T0 };
+
+  mountEl = document.createElement("div");
+  document.body.appendChild(mountEl);
+  root = createRoot(mountEl);
+
+  const renderTree = async (tick: number) => {
+    await act(async () => {
+      root!.render(
+        <div data-render-tick={tick}>
+          <MemoryRouter initialEntries={["/dashboard"]}>
+            <LocationProbe />
+            <Routes>
+              <Route
+                path="/dashboard"
+                element={
+                  <SecurityGovSummary
+                    start={start30d}
+                    end={T0}
+                    timeRange={range30d}
+                    reloadTick={0}
+                  />
+                }
+              />
+              <Route path="/ops/traffic" element={<TrafficPage />} />
+            </Routes>
+          </MemoryRouter>
+        </div>,
+      );
+      await flushAll();
+    });
+  };
+
+  await renderTree(0);
+
+  const olapCalls = recordedPosts.filter((p) =>
+    p.url.endsWith("/stats/olap/query"),
+  );
+  assert.equal(olapCalls.length, 2);
+  const dims = olapCalls
+    .map((p) => (p.data as { params?: { dim?: string } })?.params?.dim)
+    .sort();
+  assert.deepEqual(dims, ["ip", "key"]);
+  for (const call of olapCalls) {
+    const body = call.data as {
+      template?: string;
+      params?: { start?: number; end?: number };
+    };
+    assert.equal(body.template, "security_top");
+    assert.equal(body.params?.start, start30d);
+    assert.equal(body.params?.end, T0);
+  }
+
+  const T1 = T0 + 120;
+  currentNowSec = T1;
+  recordedGets = [];
+  locationHistory = [];
+
+  const ipBtn = Array.from(mountEl.querySelectorAll("button")).find((btn) =>
+    btn.textContent?.includes("198.51.100.8"),
+  );
+  assert.ok(ipBtn, "Top IP drill button must render");
+
+  await act(async () => {
+    ipBtn.click();
+    await flushAll();
+  });
+
+  assert.equal(pathnameHistory[pathnameHistory.length - 1], "/ops/traffic");
+  const expectedStart = T1 - PRESET_SECONDS["7d"];
+  const sp = lastSearchParams();
+  assert.equal(sp.get("tab"), "customer");
+  assert.equal(sp.get("tr_preset"), "custom");
+  assert.equal(sp.get("tr_start"), String(expectedStart));
+  assert.equal(sp.get("tr_end"), String(T1));
+  assert.equal(sp.get("client_ip"), "198.51.100.8");
+  assert.equal(locationHistory.length, 1);
+
+  const customerList = recordedGets.filter((r) =>
+    r.url.endsWith("/stats/calls/customer"),
+  );
+  const customerHist = recordedGets.filter((r) =>
+    r.url.endsWith("/stats/calls/customer/histogram"),
+  );
+  assert.equal(customerList.length, 1);
+  assert.equal(customerHist.length, 1);
+  assert.equal(customerList[0]?.params?.start_time, expectedStart);
+  assert.equal(customerList[0]?.params?.end_time, T1);
+  assert.equal(customerHist[0]?.params?.start_time, expectedStart);
+  assert.equal(customerHist[0]?.params?.end_time, T1);
+
+  currentNowSec = T1 + 1;
+  await renderTree(1);
+  assert.equal(
+    locationHistory.length,
+    1,
+    `expected zero secondary URL jump across T1+1, got: ${JSON.stringify(locationHistory)}`,
   );
 });

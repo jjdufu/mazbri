@@ -6,6 +6,11 @@ import { postOlapQuery } from "@/api/olap";
 import { useT } from "@/locales";
 import { EMPTY_PLACEHOLDER } from "@/utils/format";
 import { buildCallsRoute } from "@/utils/ops/opsRoutes";
+import {
+  clampTimeRangeToRetention,
+  resolveRetentionRange,
+  type TimeRangeValue,
+} from "@/utils/ops/time-range";
 import { toLocationHref } from "../shared/opsHelpers";
 
 interface SecurityTopRow {
@@ -17,12 +22,14 @@ interface SecurityTopRow {
 export interface SecurityGovSummaryProps {
   start: number;
   end: number;
+  timeRange?: TimeRangeValue;
   reloadTick: number;
 }
 
 export function SecurityGovSummary({
   start,
   end,
+  timeRange,
   reloadTick,
 }: SecurityGovSummaryProps) {
   const { t } = useT();
@@ -66,10 +73,13 @@ export function SecurityGovSummary({
   }, [start, end, reloadTick, retryTick]);
 
   const openCalls = (filters?: { client_ip?: string; api_key_id?: string }) => {
+    const callWin = timeRange
+      ? resolveRetentionRange(timeRange, 7)
+      : clampTimeRangeToRetention({ preset: "custom", start, end }, 7);
     const target = buildCallsRoute({
       tab: "customer",
-      start,
-      end,
+      start: callWin.start,
+      end: callWin.end,
       filters,
     });
     void navigate(toLocationHref(target));
