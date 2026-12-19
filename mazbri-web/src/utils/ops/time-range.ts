@@ -131,18 +131,76 @@ export function clampTimeRangeToRetention(
   nowSec = Math.floor(Date.now() / 1000),
 ): TimeRangeValue {
   const maxSeconds = Math.max(1, Math.floor(maxRetentionDays)) * 86400;
-  if (value.preset !== "custom") {
-    if (PRESET_SECONDS[value.preset] <= maxSeconds) return value;
-    const preset = largestPresetWithin(maxSeconds);
-    return { preset, start: nowSec - PRESET_SECONDS[preset], end: nowSec };
-  }
   const minStart = nowSec - maxSeconds;
-  if (value.start >= minStart) return value;
+  if (value.preset !== "custom") {
+    if (PRESET_SECONDS[value.preset] > maxSeconds) {
+      const preset = largestPresetWithin(maxSeconds);
+      return { preset, start: nowSec - PRESET_SECONDS[preset], end: nowSec };
+    }
+    if (value.start < minStart || value.end - value.start > maxSeconds) {
+      return {
+        preset: value.preset,
+        start: nowSec - PRESET_SECONDS[value.preset],
+        end: nowSec,
+      };
+    }
+    return value;
+  }
+  if (
+    value.start >= minStart &&
+    value.end > value.start &&
+    value.end - value.start <= maxSeconds
+  ) {
+    return value;
+  }
   if (value.end <= minStart) {
     const preset = largestPresetWithin(maxSeconds);
     return { preset, start: nowSec - PRESET_SECONDS[preset], end: nowSec };
   }
-  return { preset: "custom", start: minStart, end: value.end };
+  const clampedStart = Math.max(minStart, value.end - maxSeconds);
+  return { preset: "custom", start: clampedStart, end: value.end };
+}
+
+/**
+ * 面板请求实时求值：滚动预设先按当前时刻重算 [nowSec - span, nowSec]，再按可选保留期（天）裁剪下界与最大跨度。
+ */
+export function resolveRetentionRange(
+  value: TimeRangeValue,
+  maxRetentionDays?: number,
+  nowSec = Math.floor(Date.now() / 1000),
+): TimeRangeValue {
+  const rolled = resolveRange(value, nowSec);
+  if (maxRetentionDays === undefined || maxRetentionDays <= 0) {
+    return rolled;
+  }
+  return clampTimeRangeToRetention(rolled, maxRetentionDays, nowSec);
+}
+
+/** custom 区间 URL 二次改写防抖余量（秒），取后端 60 秒时钟偏斜容忍窗口的一半。 */
+export const CUSTOM_URL_CLAMP_SLACK_SECS = 30;
+
+/**
+ * 判定当前路由时间窗是否违反目标保留期而必须回写 URL：
+ * - 滚动预设仅在预设跨度本身超出 maxRetentionDays 时返回 true（合法预设不随秒级时钟推进反复改写 URL）；
+ * - custom 区间仅在反转、跨度超限或起点早于 (minStart - 30s) 时返回 true。
+ *   任意在 t0 经 clampTimeRangeToRetention 收口得到的 c 均满足 c.start >= t0 - maxSeconds 且 c.end > c.start，
+ *   在 [t0, t0 + 30s] 内对本函数恒为定点 false（含 end 紧邻保留下界的窄窗口）。
+ */
+export function shouldSyncTimeRangeUrl(
+  value: TimeRangeValue,
+  maxRetentionDays: number,
+  nowSec = Math.floor(Date.now() / 1000),
+): boolean {
+  const maxSeconds = Math.max(1, Math.floor(maxRetentionDays)) * 86400;
+  if (value.preset !== "custom") {
+    return PRESET_SECONDS[value.preset] > maxSeconds;
+  }
+  const minStart = nowSec - maxSeconds;
+  return (
+    value.end <= value.start ||
+    value.end - value.start > maxSeconds ||
+    value.start < minStart - CUSTOM_URL_CLAMP_SLACK_SECS
+  );
 }
 
 /** 计算给定保留天数对应的最早可选自然日（Asia/Shanghai，YYYY-MM-DD）。 */

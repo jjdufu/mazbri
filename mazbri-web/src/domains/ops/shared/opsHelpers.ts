@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router";
 import { useAuthStore } from "@/stores/auth";
 import type { OpsRange } from "@/types/api/billing-ops";
@@ -10,7 +10,6 @@ import {
   PRESET_SECONDS,
   defaultTimeRange,
   rangeFromQuery,
-  sameRange,
   type TimeRangePreset,
   type TimeRangeValue,
 } from "@/utils/ops/time-range";
@@ -90,6 +89,11 @@ export function useOpsTabUrl<T extends string>(
 ) {
   const { role } = useOpsRole();
   const [searchParams, setSearchParams] = useSearchParams();
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
+  const setSearchParamsRef = useRef(setSearchParams);
+  setSearchParamsRef.current = setSearchParams;
+
   const queryTab = searchParams.get("tab") ?? undefined;
 
   const resolved = useMemo(
@@ -107,30 +111,20 @@ export function useOpsTabUrl<T extends string>(
 
   useEffect(() => {
     if (resolved.activeTab && queryTab && resolved.fellBack) {
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.set("tab", resolved.activeTab!);
-          return next;
-        },
-        { replace: true },
-      );
+      const targetTab = resolved.activeTab;
+      if (searchParamsRef.current.get("tab") === targetTab) return;
+      const next = new URLSearchParams(searchParamsRef.current);
+      next.set("tab", targetTab);
+      setSearchParamsRef.current(next, { replace: true });
     }
-  }, [resolved.activeTab, resolved.fellBack, queryTab, setSearchParams]);
+  }, [resolved.activeTab, resolved.fellBack, queryTab]);
 
-  const setActiveTab = useCallback(
-    (nextTab: T) => {
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.set("tab", nextTab);
-          return next;
-        },
-        { replace: true },
-      );
-    },
-    [setSearchParams],
-  );
+  const setActiveTab = useCallback((nextTab: T) => {
+    if (searchParamsRef.current.get("tab") === nextTab) return;
+    const next = new URLSearchParams(searchParamsRef.current);
+    next.set("tab", nextTab);
+    setSearchParamsRef.current(next, { replace: true });
+  }, []);
 
   return {
     visibleTabs: resolved.visibleTabs,
@@ -143,42 +137,65 @@ export function useOpsTimeRangeUrl(
   defaultPreset: Exclude<TimeRangePreset, "custom"> = DEFAULT_TIME_RANGE_PRESET,
 ) {
   const [searchParams, setSearchParams] = useSearchParams();
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
+  const setSearchParamsRef = useRef(setSearchParams);
+  setSearchParamsRef.current = setSearchParams;
 
-  const queryRange = useMemo(() => {
-    const obj: Record<string, string | null> = {
-      tr_preset: searchParams.get("tr_preset"),
-      tr_start: searchParams.get("tr_start"),
-      tr_end: searchParams.get("tr_end"),
-    };
-    return rangeFromQuery(obj);
-  }, [searchParams]);
+  const trPreset = searchParams.get("tr_preset");
+  const trStart = searchParams.get("tr_start");
+  const trEnd = searchParams.get("tr_end");
 
-  const [timeRange, setTimeRangeState] = useState<TimeRangeValue>(
-    () => queryRange ?? defaultTimeRange(defaultPreset),
+  const queryRange = useMemo(
+    () =>
+      rangeFromQuery({
+        tr_preset: trPreset,
+        tr_start: trStart,
+        tr_end: trEnd,
+      }),
+    [trPreset, trStart, trEnd],
   );
 
-  useEffect(() => {
-    if (queryRange && !sameRange(queryRange, timeRange)) {
-      setTimeRangeState(queryRange);
+  const fallbackRef = useRef<{
+    preset: Exclude<TimeRangePreset, "custom">;
+    range: TimeRangeValue;
+  } | null>(null);
+
+  let timeRange: TimeRangeValue;
+  if (queryRange !== null) {
+    fallbackRef.current = null;
+    timeRange = queryRange;
+  } else {
+    if (
+      fallbackRef.current === null ||
+      fallbackRef.current.preset !== defaultPreset
+    ) {
+      fallbackRef.current = {
+        preset: defaultPreset,
+        range: defaultTimeRange(defaultPreset),
+      };
     }
-  }, [queryRange, timeRange]);
+    timeRange = fallbackRef.current.range;
+  }
 
-  const setTimeRange = useCallback(
-    (next: TimeRangeValue) => {
-      setTimeRangeState(next);
-      setSearchParams(
-        (prev) => {
-          const params = new URLSearchParams(prev);
-          params.set("tr_preset", next.preset);
-          params.set("tr_start", String(Math.floor(next.start)));
-          params.set("tr_end", String(Math.floor(next.end)));
-          return params;
-        },
-        { replace: true },
-      );
-    },
-    [setSearchParams],
-  );
+  const setTimeRange = useCallback((next: TimeRangeValue) => {
+    const nextPreset = next.preset;
+    const nextStart = String(Math.floor(next.start));
+    const nextEnd = String(Math.floor(next.end));
+    const current = searchParamsRef.current;
+    if (
+      current.get("tr_preset") === nextPreset &&
+      current.get("tr_start") === nextStart &&
+      current.get("tr_end") === nextEnd
+    ) {
+      return;
+    }
+    const params = new URLSearchParams(current);
+    params.set("tr_preset", nextPreset);
+    params.set("tr_start", nextStart);
+    params.set("tr_end", nextEnd);
+    setSearchParamsRef.current(params, { replace: true });
+  }, []);
 
   const selectPreset = useCallback(
     (preset: Exclude<TimeRangePreset, "custom">) => {

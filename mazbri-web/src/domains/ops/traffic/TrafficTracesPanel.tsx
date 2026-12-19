@@ -27,12 +27,15 @@ import type { ListFilter, ResourceFilterCatalog } from "@/types/list-query";
 import { formatDateTime } from "@/utils/format";
 import { escapeHtml } from "@/utils/html";
 import { HttpError } from "@/utils/http/error";
-import { resolveRange, type TimeRangeValue } from "@/utils/ops/time-range";
+import {
+  resolveRetentionRange,
+  type TimeRangeValue,
+} from "@/utils/ops/time-range";
 import { buildTraceRoute } from "@/utils/ops/trace-link";
 import { showErrorToast } from "@/utils/ui/message-guard";
 import { toLocationHref } from "../shared/opsHelpers";
 
-const MAX_SEARCH_SECONDS = 3 * 86400;
+const TRACE_LOG_RETENTION_DAYS = 3;
 
 export interface TrafficTracesPanelProps {
   timeRange: TimeRangeValue;
@@ -48,6 +51,10 @@ export function TrafficTracesPanel({
   const { t } = useT();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
+  const setSearchParamsRef = useRef(setSearchParams);
+  setSearchParamsRef.current = setSearchParams;
 
   const initialKeyword =
     searchParams.get("trace_id")?.trim() ||
@@ -102,10 +109,13 @@ export function TrafficTracesPanel({
   const loadingRef = useRef(false);
   loadingRef.current = loading;
 
-  const clampedRange = useMemo(() => {
-    const start = Math.max(timeRange.start, timeRange.end - MAX_SEARCH_SECONDS);
-    return { start, end: timeRange.end };
-  }, [timeRange.start, timeRange.end]);
+  const [activeWindow, setActiveWindow] = useState<{
+    start: number;
+    end: number;
+  }>(() => {
+    const r = resolveRetentionRange(timeRange, TRACE_LOG_RETENTION_DAYS);
+    return { start: r.start, end: r.end };
+  });
 
   const serviceOptions = useMemo(() => {
     const set = new Set<string>(catalogServices);
@@ -185,7 +195,9 @@ export function TrafficTracesPanel({
       rangeOverride?: { start: number; end: number };
     }) => {
       const silent = Boolean(opts.silent);
-      const effectiveRange = opts.rangeOverride ?? clampedRange;
+      const effectiveRange =
+        opts.rangeOverride ??
+        resolveRetentionRange(timeRange, TRACE_LOG_RETENTION_DAYS);
       const seq = ++seqRef.current;
       if (!silent) setLoading(true);
       const query: TraceSearchQuery = {
@@ -224,6 +236,11 @@ export function TrafficTracesPanel({
       try {
         const res = await searchTraces(query);
         if (seq !== seqRef.current) return;
+        setActiveWindow((prev) =>
+          prev.start === effectiveRange.start && prev.end === effectiveRange.end
+            ? prev
+            : { start: effectiveRange.start, end: effectiveRange.end },
+        );
         setTraces(res.traces ?? []);
         setTotal(res.total ?? 0);
         setHasMore(Boolean(res.has_more));
@@ -233,26 +250,24 @@ export function TrafficTracesPanel({
         setSearched(true);
 
         if (!silent) {
-          setSearchParams(
-            (prev) => {
-              const next = new URLSearchParams(prev);
-              const setOrDel = (k: string, v: string | number | boolean | undefined) => {
-                if (v === undefined || v === "" || v === false) next.delete(k);
-                else next.set(k, String(v));
-              };
-              setOrDel("trace_id", query.trace_id);
-              setOrDel("request_id", query.request_id);
-              setOrDel("tenant_code", query.tenant_code);
-              setOrDel("product_id", query.product_id);
-              setOrDel("service", query.service);
-              setOrDel("min_duration_ms", query.min_duration_ms);
-              setOrDel("max_duration_ms", query.max_duration_ms);
-              setOrDel("errors_only", query.errors_only);
-              setOrDel("include_internal", query.include_internal);
-              return next;
-            },
-            { replace: true },
-          );
+          const current = searchParamsRef.current;
+          const next = new URLSearchParams(current);
+          const setOrDel = (k: string, v: string | number | boolean | undefined) => {
+            if (v === undefined || v === "" || v === false) next.delete(k);
+            else next.set(k, String(v));
+          };
+          setOrDel("trace_id", query.trace_id);
+          setOrDel("request_id", query.request_id);
+          setOrDel("tenant_code", query.tenant_code);
+          setOrDel("product_id", query.product_id);
+          setOrDel("service", query.service);
+          setOrDel("min_duration_ms", query.min_duration_ms);
+          setOrDel("max_duration_ms", query.max_duration_ms);
+          setOrDel("errors_only", query.errors_only);
+          setOrDel("include_internal", query.include_internal);
+          if (next.toString() !== current.toString()) {
+            setSearchParamsRef.current(next, { replace: true });
+          }
         }
       } catch (error: unknown) {
         if (!silent && seq === seqRef.current) {
@@ -266,14 +281,18 @@ export function TrafficTracesPanel({
         if (seq === seqRef.current) setLoading(false);
       }
     },
-    [clampedRange.start, clampedRange.end, setSearchParams, t],
+    [timeRange, t],
   );
 
   useEffect(() => {
-    const key = `${clampedRange.start}:${clampedRange.end}`;
+    const freshWindow = resolveRetentionRange(
+      timeRange,
+      TRACE_LOG_RETENTION_DAYS,
+    );
+    const key = `${freshWindow.start}:${freshWindow.end}`;
     if (key !== lastCatalogKeyRef.current) {
       lastCatalogKeyRef.current = key;
-      fetchTraceServices(clampedRange)
+      fetchTraceServices({ start: freshWindow.start, end: freshWindow.end })
         .then((rows) => {
           setCatalogServices(
             (rows ?? [])
@@ -293,18 +312,18 @@ export function TrafficTracesPanel({
       reqFilters: listFilters,
       reqErrorsOnly: errorsOnly,
       reqIncludeInternal: includeInternal,
+      rangeOverride: freshWindow,
     });
-  }, [clampedRange.start, clampedRange.end, reloadTick]);
+  }, [timeRange.preset, timeRange.start, timeRange.end, reloadTick]);
 
   useEffect(() => {
     if (silentTick === lastSilentTickRef.current) return;
     lastSilentTickRef.current = silentTick;
     if (loadingRef.current || page > 1 || filterDropdownOpenRef.current) return;
-    const fresh = resolveRange(timeRange);
-    const freshClamped = {
-      start: Math.max(fresh.start, fresh.end - MAX_SEARCH_SECONDS),
-      end: fresh.end,
-    };
+    const freshClamped = resolveRetentionRange(
+      timeRange,
+      TRACE_LOG_RETENTION_DAYS,
+    );
     void runSearch({
       reqPage: 1,
       reqPageSize: pageSize,
@@ -351,7 +370,7 @@ export function TrafficTracesPanel({
 
   const buildScatterOption = useCallback(
     (tokens: ChartThemeTokens): EChartsCoreOption => {
-      const spanMs = Math.max(0, (clampedRange.end - clampedRange.start) * 1000);
+      const spanMs = Math.max(0, (activeWindow.end - activeWindow.start) * 1000);
       const toPoint = (r: TraceSummary) => [
         r.start_ms,
         Number(r.duration_ms.toFixed(2)),
@@ -381,8 +400,8 @@ export function TrafficTracesPanel({
         },
         xAxis: {
           type: "time",
-          min: clampedRange.start * 1000,
-          max: clampedRange.end * 1000,
+          min: activeWindow.start * 1000,
+          max: activeWindow.end * 1000,
           axisLine: { lineStyle: { color: tokens.axisLineColor } },
           axisTick: { lineStyle: { color: tokens.axisLineColor } },
           splitLine: { show: false },
@@ -423,7 +442,7 @@ export function TrafficTracesPanel({
         ],
       };
     },
-    [clampedRange.start, clampedRange.end, okTraces, errorTraces, t],
+    [activeWindow.start, activeWindow.end, okTraces, errorTraces, t],
   );
 
   const handleScatterClick = useCallback(

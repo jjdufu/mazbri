@@ -207,7 +207,7 @@ export function OverviewPage() {
   const [p99Series, setP99Series] = useState<MetricSeries | null>(null);
   const [alertSummary, setAlertSummary] = useState<AlertSummary | null>(null);
 
-  const resolvedRange = useMemo(() => resolveRange(timeRange), [timeRange]);
+  const resolvedRange = useMemo(() => resolveRange(timeRange), [timeRange, reloadTick]);
   const chartWindow = useMemo(
     () => ({ start: resolvedRange.start, end: resolvedRange.end }),
     [resolvedRange.start, resolvedRange.end],
@@ -369,10 +369,12 @@ export function OverviewPage() {
     const target = resolveOverviewDrill(id, drillRole);
     if (!target) return;
     const query: Record<string, string> = { ...target.query };
-    if (WINDOWED_DRILLS.has(id) && chartWindow) {
+    if (WINDOWED_DRILLS.has(id)) {
+      const drillWin =
+        timeRange.preset === "custom" ? liveChartWindow : resolveRange(timeRange);
       query.tr_preset = timeRange.preset;
-      query.tr_start = String(chartWindow.start);
-      query.tr_end = String(chartWindow.end);
+      query.tr_start = String(drillWin.start);
+      query.tr_end = String(drillWin.end);
     }
     if (target.path === TRAFFIC_PATH && !query.tab) {
       query.tab = "customer";
@@ -381,13 +383,13 @@ export function OverviewPage() {
   };
 
   const openCallsWindow = () => {
-    const target = chartWindow
-      ? buildCallsRoute({
-          tab: "customer",
-          start: chartWindow.start,
-          end: chartWindow.end,
-        })
-      : buildCallsRoute({ tab: "customer" });
+    const drillWin =
+      timeRange.preset === "custom" ? liveChartWindow : resolveRange(timeRange);
+    const target = buildCallsRoute({
+      tab: "customer",
+      start: drillWin.start,
+      end: drillWin.end,
+    });
     void navigate(toLocationHref(target));
   };
 
